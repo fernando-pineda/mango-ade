@@ -1,1 +1,8 @@
+mod family;
+mod service;
+mod store;
+mod typing;
 
+pub use family::{Entry, EntrySummary, Password, Vault, VaultError, VaultRequest, VaultResponse};
+pub use service::VaultService;
+pub use typing::{TypingFailed, Typist};

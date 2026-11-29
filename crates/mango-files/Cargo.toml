@@ -8,3 +8,18 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+getrandom.workspace = true
+mango-daemon.workspace = true
+mango-protocol.workspace = true
+postcard.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+mango-client.workspace = true
+mango-transport.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

@@ -8,3 +8,16 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+mango-daemon.workspace = true
+mango-protocol.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[dev-dependencies]
+futures-util.workspace = true
+mango-client.workspace = true
+mango-transport.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
