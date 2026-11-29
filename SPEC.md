@@ -121,6 +121,7 @@ Tiling
 UI rules (hard)
 
 - The main UI is built only from Cult UI components (https://www.cult-ui.com), themed or modified. A custom component is allowed only when it is strictly necessary and no Cult UI component can do the job; each one is listed in the PR with the reason. The terminal view (xterm.js with the WebGL renderer) and the display video canvas are the known cases.
+- Icons come only from Animate UI's Lucide icons (https://animate-ui.com/docs/icons/lucide-icons).
 - Dense, dark by default, minimal. Animations are kept away from the terminal.
 - Terminal bytes go from Rust to xterm.js through a binary channel and never through React state. Only visible panes have a mounted terminal. Lists are virtualized.
 
