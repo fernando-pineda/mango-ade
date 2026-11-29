@@ -1,0 +1,495 @@
+use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
+use std::time::Duration;
+
+use mango_daemon::{EventSink, Service};
+use tokio::sync::{Mutex, Notify};
+use tokio::time::Instant;
+
+use crate::apps;
+use crate::chrome::{self, Launch};
+use crate::doctor;
+use crate::family::{
+    Action, ActionOutput, Display, DisplayError, DisplayInfo, DisplayRequest, DisplayResponse,
+    DoctorReport, Target,
+};
+use crate::files::{self, failed};
+use crate::input;
+use crate::state::{Record, State};
+use crate::systemd::{self, Slice};
+use crate::tools;
+use crate::x11::{Screen, SharedScreen};
+use crate::xvfb;
+
+const DISPOSABLE_PROFILE: &str = "chrome-profile";
+const APPS_LOG: &str = "apps.log";
+const MAX_PROFILE_NAME: usize = 64;
+const APP_EXIT_GRACE: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+pub struct DisplayService {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    state_dir: PathBuf,
+    instance: String,
+    idle_timeout: Duration,
+    registry: Mutex<Registry>,
+    doctor: Mutex<()>,
+}
+
+#[derive(Default)]
+struct Registry {
+    displays: HashMap<Target, Arc<Live>>,
+    profiles: HashMap<String, Target>,
+    closing: HashMap<Target, Arc<Notify>>,
+}
+
+struct Live {
+    target: Target,
+    number: u32,
+    slice: Slice,
+    dir: PathBuf,
+    screen: SharedScreen,
+    activity: StdMutex<Activity>,
+}
+
+impl DisplayService {
+    pub async fn new(state_dir: PathBuf, idle_timeout: Duration) -> Result<Self, DisplayError> {
+        files::create_private_dir(&state_dir)?;
+        let state = State::load_or_create(&state_dir)?;
+        let inner = Arc::new(Inner {
+            state_dir,
+            instance: state.instance,
+            idle_timeout,
+            registry: Mutex::new(Registry::default()),
+            doctor: Mutex::new(()),
+        });
+        let mut registry = inner.registry.lock().await;
+        let mut stale = Vec::new();
+        for record in state.displays {
+            match inner.adopt(&record).await {
+                Ok(live) => {
+                    for profile in record.profiles {
+                        registry.profiles.insert(profile, record.target);
+                    }
+                    registry.displays.insert(record.target, live);
+                }
+                Err(error) => {
+                    eprintln!("display of {:?} not adopted: {error}", record.target);
+                    stale.push(inner.display_dir(record.target));
+                }
+            }
+        }
+        let adopted: Vec<Slice> = registry
+            .displays
+            .values()
+            .map(|live| live.slice.clone())
+            .collect();
+        if let Err(error) = systemd::sweep(&inner.instance, &adopted).await {
+            eprintln!("display slices of an earlier run not swept: {error}");
+        }
+        for dir in stale {
+            files::remove_dir(&dir)?;
+        }
+        inner.persist(&registry)?;
+        for live in registry.displays.values() {
+            inner.watch_idle(live);
+        }
+        drop(registry);
+        Ok(Self { inner })
+    }
+
+    pub async fn act(&self, target: Target, action: Action) -> Result<ActionOutput, DisplayError> {
+        let live = self.inner.display(target).await?;
+        let _busy = live.busy();
+        input::perform(&live.screen, action).await
+    }
+
+    pub async fn close(&self, target: Target) -> Result<(), DisplayError> {
+        let mut registry = self.inner.registry.lock().await;
+        let live = registry
+            .displays
+            .get(&target)
+            .cloned()
+            .ok_or(DisplayError::NotOpen(target))?;
+        Inner::begin_close(&mut registry, &live);
+        drop(registry);
+        self.inner.finish_close(&live).await
+    }
+
+    async fn open_url(
+        &self,
+        target: Target,
+        url: &str,
+        profile: Option<String>,
+    ) -> Result<(), DisplayError> {
+        if let Some(name) = &profile {
+            validate_profile(name)?;
+        }
+        let live = self.inner.display(target).await?;
+        let _busy = live.busy();
+        let profile_dir = match profile {
+            Some(name) => self.inner.hold_profile(name, target).await?,
+            None => live.dir.join(DISPOSABLE_PROFILE),
+        };
+        files::create_private_dir(&profile_dir)?;
+        let launch = Launch {
+            slice: &live.slice,
+            number: live.number,
+            dir: &live.dir,
+            xauthority: &xvfb::xauthority(&live.dir),
+            screen: live.screen.clone(),
+        };
+        chrome::open(launch, &profile_dir, url).await
+    }
+
+    async fn launch_app(&self, target: Target, id: &str) -> Result<(), DisplayError> {
+        let app = apps::list()?
+            .into_iter()
+            .find(|app| app.id == id)
+            .ok_or_else(|| DisplayError::UnknownApp(id.to_owned()))?;
+        let argv =
+            apps::exec_argv(&app.exec).ok_or_else(|| DisplayError::UnknownApp(id.to_owned()))?;
+        let program = resolve_program(&argv[0])?;
+        let live = self.inner.display(target).await?;
+        let _busy = live.busy();
+        let log_path = live.dir.join(APPS_LOG);
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .map_err(|error| failed(&log_path, error))?;
+        let log_err = log.try_clone().map_err(|error| failed(&log_path, error))?;
+        live.slice
+            .app_command(&program, live.number, &xvfb::xauthority(&live.dir))?
+            .args(&argv[1..])
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .map_err(|error| DisplayError::Failed(format!("cannot launch {id}: {error}")))?;
+        Ok(())
+    }
+
+    async fn list(&self) -> Vec<DisplayInfo> {
+        let registry = self.inner.registry.lock().await;
+        let mut displays: Vec<DisplayInfo> = registry
+            .displays
+            .values()
+            .map(|live| DisplayInfo {
+                target: live.target,
+                number: live.number,
+                slice: live.slice.unit(),
+                profiles: registry.profiles_of(live.target),
+            })
+            .collect();
+        displays.sort_by_key(|display| display.number);
+        displays
+    }
+
+    async fn doctor(&self) -> DoctorReport {
+        let _probe = self.inner.doctor.lock().await;
+        doctor::report(&self.inner.instance, &self.inner.state_dir.join("doctor")).await
+    }
+}
+
+impl Service for DisplayService {
+    type Family = Display;
+
+    async fn handle(
+        &self,
+        request: DisplayRequest,
+        _events: EventSink<Display>,
+    ) -> DisplayResponse {
+        let result = match request {
+            DisplayRequest::Act { target, action } => {
+                self.act(target, action).await.map(DisplayResponse::Acted)
+            }
+            DisplayRequest::OpenUrl {
+                target,
+                url,
+                profile,
+            } => self
+                .open_url(target, &url, profile)
+                .await
+                .map(|()| DisplayResponse::Opened),
+            DisplayRequest::Apps => apps::list().map(DisplayResponse::Apps),
+            DisplayRequest::LaunchApp { target, app } => self
+                .launch_app(target, &app)
+                .await
+                .map(|()| DisplayResponse::Launched),
+            DisplayRequest::Close { target } => {
+                self.close(target).await.map(|()| DisplayResponse::Closed)
+            }
+            DisplayRequest::List => Ok(DisplayResponse::Displays(self.list().await)),
+            DisplayRequest::Doctor => Ok(DisplayResponse::Doctor(self.doctor().await)),
+        };
+        result.unwrap_or_else(DisplayResponse::Error)
+    }
+}
+
+impl Inner {
+    fn display_dir(&self, target: Target) -> PathBuf {
+        let key = match target {
+            Target::Owner => "owner".to_owned(),
+            Target::Agent(session) => format!("s{}", session.0),
+        };
+        self.state_dir.join("displays").join(key)
+    }
+
+    async fn adopt(&self, record: &Record) -> Result<Arc<Live>, DisplayError> {
+        let slice = Slice::of(&self.instance, record.target);
+        if !slice.runs_xvfb().await? {
+            return Err(DisplayError::Failed(format!(
+                "{} has no running Xvfb",
+                slice.unit()
+            )));
+        }
+        let dir = self.display_dir(record.target);
+        let screen = xvfb::reconnect(record.number, &dir).await?;
+        Ok(Arc::new(Live::new(
+            record.target,
+            record.number,
+            slice,
+            dir,
+            screen,
+        )))
+    }
+
+    async fn display(self: &Arc<Self>, target: Target) -> Result<Arc<Live>, DisplayError> {
+        let mut registry = self.registry.lock().await;
+        while let Some(closed) = registry.closing.get(&target).cloned() {
+            let notified = closed.notified();
+            drop(registry);
+            notified.await;
+            registry = self.registry.lock().await;
+        }
+        if let Some(live) = registry.displays.get(&target) {
+            return Ok(live.clone());
+        }
+        tools::require(tools::XVFB)?;
+        let dir = self.display_dir(target);
+        files::remove_dir(&dir)?;
+        files::create_private_dir(&dir)?;
+        let slice = Slice::of(&self.instance, target);
+        let started = xvfb::start(&slice, &dir).await?;
+        let live = Arc::new(Live::new(
+            target,
+            started.number,
+            slice,
+            dir,
+            started.screen,
+        ));
+        registry.displays.insert(target, live.clone());
+        self.persist(&registry)?;
+        self.watch_idle(&live);
+        Ok(live)
+    }
+
+    async fn hold_profile(&self, name: String, target: Target) -> Result<PathBuf, DisplayError> {
+        let mut registry = self.registry.lock().await;
+        if !registry.displays.contains_key(&target) {
+            return Err(DisplayError::NotOpen(target));
+        }
+        match registry.profiles.get(&name) {
+            Some(holder) if *holder != target => {
+                return Err(DisplayError::ProfileHeld {
+                    profile: name,
+                    holder: *holder,
+                });
+            }
+            Some(_) => {}
+            None => {
+                registry.profiles.insert(name.clone(), target);
+                self.persist(&registry)?;
+            }
+        }
+        Ok(self.state_dir.join("profiles").join(name))
+    }
+
+    fn begin_close(registry: &mut Registry, live: &Live) {
+        registry.displays.remove(&live.target);
+        registry
+            .closing
+            .insert(live.target, Arc::new(Notify::new()));
+    }
+
+    async fn finish_close(&self, live: &Live) -> Result<(), DisplayError> {
+        let teardown = async {
+            if let Err(error) = ask_windows_to_close(live).await {
+                eprintln!("windows of {:?} not asked to close: {error}", live.target);
+            }
+            live.slice.wait_for_apps_to_exit(APP_EXIT_GRACE).await?;
+            live.slice.stop().await?;
+            files::remove_dir(&live.dir)
+        };
+        let result = teardown.await;
+        let mut registry = self.registry.lock().await;
+        registry.profiles.retain(|_, holder| *holder != live.target);
+        if let Some(closed) = registry.closing.remove(&live.target) {
+            closed.notify_waiters();
+        }
+        result.and(self.persist(&registry))
+    }
+
+    fn persist(&self, registry: &Registry) -> Result<(), DisplayError> {
+        let state = State {
+            instance: self.instance.clone(),
+            displays: registry
+                .displays
+                .values()
+                .map(|live| Record {
+                    target: live.target,
+                    number: live.number,
+                    profiles: registry.profiles_of(live.target),
+                })
+                .collect(),
+        };
+        state.save(&self.state_dir)
+    }
+
+    fn watch_idle(self: &Arc<Self>, live: &Arc<Live>) {
+        if live.target == Target::Owner {
+            return;
+        }
+        tokio::spawn(close_when_idle(Arc::downgrade(self), Arc::downgrade(live)));
+    }
+
+    async fn close_if_idle(&self, live: &Arc<Live>) -> Result<Watch, DisplayError> {
+        let mut registry = self.registry.lock().await;
+        let is_current = registry
+            .displays
+            .get(&live.target)
+            .is_some_and(|current| Arc::ptr_eq(current, live));
+        if !is_current {
+            return Ok(Watch::Stop);
+        }
+        if live.idle_deadline(self.idle_timeout) > Instant::now() {
+            return Ok(Watch::Continue);
+        }
+        Self::begin_close(&mut registry, live);
+        drop(registry);
+        self.finish_close(live).await?;
+        Ok(Watch::Stop)
+    }
+}
+
+async fn ask_windows_to_close(live: &Live) -> Result<(), DisplayError> {
+    let screen = xvfb::reconnect(live.number, &live.dir).await?;
+    tokio::task::spawn_blocking(move || screen.ask_windows_to_close())
+        .await
+        .map_err(|error| DisplayError::Failed(format!("display task failed: {error}")))?
+}
+
+enum Watch {
+    Continue,
+    Stop,
+}
+
+async fn close_when_idle(inner: Weak<Inner>, live: Weak<Live>) {
+    loop {
+        let Some(deadline) = inner
+            .upgrade()
+            .zip(live.upgrade())
+            .map(|(inner, live)| live.idle_deadline(inner.idle_timeout))
+        else {
+            return;
+        };
+        tokio::time::sleep_until(deadline).await;
+        let (Some(inner), Some(live)) = (inner.upgrade(), live.upgrade()) else {
+            return;
+        };
+        match inner.close_if_idle(&live).await {
+            Ok(Watch::Stop) => return,
+            Ok(Watch::Continue) => {}
+            Err(error) => {
+                eprintln!("idle close of {:?} failed: {error}", live.target);
+                tokio::time::sleep(inner.idle_timeout).await;
+            }
+        }
+    }
+}
+
+impl Live {
+    fn new(target: Target, number: u32, slice: Slice, dir: PathBuf, screen: Screen) -> Self {
+        Self {
+            target,
+            number,
+            slice,
+            dir,
+            screen: Arc::new(StdMutex::new(screen)),
+            activity: StdMutex::new(Activity {
+                last: Instant::now(),
+                running: 0,
+            }),
+        }
+    }
+
+    fn busy(&self) -> Busy<'_> {
+        self.update_activity(|activity| activity.running += 1);
+        Busy(self)
+    }
+
+    fn update_activity(&self, change: impl FnOnce(&mut Activity)) {
+        let mut activity = self.activity.lock().unwrap_or_else(PoisonError::into_inner);
+        change(&mut activity);
+        activity.last = Instant::now();
+    }
+
+    fn idle_deadline(&self, timeout: Duration) -> Instant {
+        let activity = self.activity.lock().unwrap_or_else(PoisonError::into_inner);
+        if activity.running > 0 {
+            Instant::now() + timeout
+        } else {
+            activity.last + timeout
+        }
+    }
+}
+
+struct Activity {
+    last: Instant,
+    running: usize,
+}
+
+struct Busy<'a>(&'a Live);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.update_activity(|activity| activity.running -= 1);
+    }
+}
+
+impl Registry {
+    fn profiles_of(&self, target: Target) -> Vec<String> {
+        let mut profiles: Vec<String> = self
+            .profiles
+            .iter()
+            .filter(|(_, holder)| **holder == target)
+            .map(|(name, _)| name.clone())
+            .collect();
+        profiles.sort();
+        profiles
+    }
+}
+
+fn validate_profile(name: &str) -> Result<(), DisplayError> {
+    let is_valid = (1..=MAX_PROFILE_NAME).contains(&name.len())
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
+    if is_valid {
+        Ok(())
+    } else {
+        Err(DisplayError::InvalidProfile(name.to_owned()))
+    }
+}
+
+fn resolve_program(program: &str) -> Result<PathBuf, DisplayError> {
+    if program.contains('/') {
+        return Ok(Path::new(program).to_path_buf());
+    }
+    tools::require(program)
+}

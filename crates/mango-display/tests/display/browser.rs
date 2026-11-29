@@ -1,0 +1,237 @@
+use std::time::Duration;
+
+use mango_display::family::{
+    Action, ActionOutput, Click, DisplayError, DisplayResponse, Point, ScrollDirection,
+};
+
+use crate::support::{Harness, IDLE_NEVER, TestPage, agent, cgroup_of, pids_in, processes_naming};
+
+const FIELD: Point = Point { x: 640, y: 100 };
+const BODY: Point = Point { x: 640, y: 600 };
+const READY: Point = Point { x: 1000, y: 700 };
+const READY_ATTEMPTS: usize = 30;
+const READY_WAIT: Duration = Duration::from_secs(1);
+
+fn click(at: Point) -> Click {
+    Click {
+        at: Some(at),
+        modifiers: None,
+    }
+}
+
+fn key(combo: &str) -> Action {
+    Action::Key {
+        combo: combo.to_owned(),
+        repeat: 1,
+    }
+}
+
+async fn open_page(harness: &mut Harness, page: &mut TestPage) {
+    assert_eq!(
+        harness.open(agent(1), &page.url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie", "").await;
+    wait_for_input(harness, page).await;
+}
+
+async fn wait_for_input(harness: &mut Harness, page: &mut TestPage) {
+    for _ in 0..READY_ATTEMPTS {
+        harness.act(agent(1), Action::LeftClick(click(READY))).await;
+        if page.arrives("click", "1000,700", READY_WAIT).await {
+            return;
+        }
+    }
+    panic!("the page never received a click");
+}
+
+#[tokio::test]
+async fn mouse_actions_reach_the_page() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    open_page(&mut harness, &mut page).await;
+
+    harness.act(agent(1), Action::LeftClick(click(BODY))).await;
+    page.expect("click", "640,600").await;
+    harness
+        .act(agent(1), Action::DoubleClick(click(BODY)))
+        .await;
+    page.expect("dblclick", "640,600").await;
+    harness
+        .act(
+            agent(1),
+            Action::LeftClickDrag {
+                start: Point { x: 300, y: 400 },
+                end: Point { x: 500, y: 450 },
+                modifiers: None,
+            },
+        )
+        .await;
+    page.expect("mousedown", "300,400").await;
+    page.expect("mouseup", "500,450").await;
+    harness
+        .act(
+            agent(1),
+            Action::Scroll {
+                direction: ScrollDirection::Down,
+                amount: 5,
+                at: Some(BODY),
+                modifiers: None,
+            },
+        )
+        .await;
+    let scrolled = page.next_value("scroll").await;
+    let (_, y) = scrolled.split_once(',').unwrap();
+    assert!(
+        y.parse::<f64>().unwrap() > 0.0,
+        "scroll position {scrolled}"
+    );
+}
+
+#[tokio::test]
+async fn typing_after_restart_rebinds_keycodes_of_the_earlier_run() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    open_page(&mut harness, &mut page).await;
+    harness.act(agent(1), Action::LeftClick(click(FIELD))).await;
+    page.expect("click", "640,100").await;
+    let more_than_free_keycodes = "αβγδεζηθικλμνξοπρστυφχψω";
+    harness
+        .act(agent(1), Action::Type(more_than_free_keycodes.to_owned()))
+        .await;
+    page.expect("input", more_than_free_keycodes).await;
+
+    harness.restart(IDLE_NEVER).await;
+
+    harness.act(agent(1), Action::Type("ж".to_owned())).await;
+    page.expect("input", &format!("{more_than_free_keycodes}ж"))
+        .await;
+}
+
+#[tokio::test]
+async fn keyboard_actions_reach_the_page() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    open_page(&mut harness, &mut page).await;
+    harness.act(agent(1), Action::LeftClick(click(FIELD))).await;
+    page.expect("click", "640,100").await;
+
+    harness
+        .act(agent(1), Action::Type("hello mango".to_owned()))
+        .await;
+    page.expect("input", "hello mango").await;
+    harness.act(agent(1), Action::Type("é".to_owned())).await;
+    page.expect("input", "hello mangoé").await;
+    harness.act(agent(1), key("ctrl+a")).await;
+    harness.act(agent(1), key("BackSpace")).await;
+    page.expect("input", "").await;
+
+    for (combo, dom_key) in [
+        ("Return", "Enter"),
+        ("Page_Down", "PageDown"),
+        ("Prior", "PageUp"),
+        ("KP_Enter", "Enter"),
+    ] {
+        harness.act(agent(1), key(combo)).await;
+        page.expect("keydown", dom_key).await;
+    }
+    assert_eq!(
+        harness.act(agent(1), key("XF86AudioMute")).await,
+        ActionOutput::Done
+    );
+
+    harness.act(agent(1), key("ctrl+é+ü")).await;
+    page.expect("keydown", "Control").await;
+    harness.act(agent(1), Action::Type("ok".to_owned())).await;
+    page.expect("input", "ok").await;
+}
+
+#[tokio::test]
+async fn named_profile_is_held_and_keeps_cookies() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    let set_url = format!("{}?set=1", page.url);
+    assert_eq!(
+        harness.open(agent(1), &set_url, Some("work")).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie-set", "mango=kept").await;
+    assert_eq!(harness.display(agent(1)).await.profiles, ["work"]);
+
+    assert_eq!(
+        harness.open(agent(2), &page.url, Some("work")).await,
+        DisplayResponse::Error(DisplayError::ProfileHeld {
+            profile: "work".to_owned(),
+            holder: agent(1),
+        })
+    );
+    assert_eq!(
+        harness.open(agent(2), &page.url, Some("../work")).await,
+        DisplayResponse::Error(DisplayError::InvalidProfile("../work".to_owned()))
+    );
+
+    harness.close(agent(1)).await;
+    assert_eq!(
+        processes_naming(&harness.state.join("profiles/work")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        harness.open(agent(2), &page.url, Some("work")).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie", "mango=kept").await;
+}
+
+#[tokio::test]
+async fn e2e_recipe() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+
+    harness.screenshot(agent(1)).await;
+    open_page(&mut harness, &mut page).await;
+    save_artifact(&mut harness, "e2e-opened.png").await;
+    harness.act(agent(1), Action::LeftClick(click(FIELD))).await;
+    page.expect("click", "640,100").await;
+    harness
+        .act(agent(1), Action::Type("e2e works".to_owned()))
+        .await;
+    page.expect("input", "e2e works").await;
+    save_artifact(&mut harness, "e2e-typed.png").await;
+    let slice = harness.display(agent(1)).await.slice;
+    let cgroup = cgroup_of(&slice);
+    assert!(
+        pids_in(&cgroup).len() >= 2,
+        "Xvfb and Chrome run in {slice}"
+    );
+
+    harness.close(agent(1)).await;
+
+    assert!(pids_in(&cgroup).is_empty());
+    assert!(!cgroup.exists());
+    assert_eq!(processes_naming(&harness.state), Vec::<String>::new());
+    assert!(harness.displays().await.is_empty());
+}
+
+async fn save_artifact(harness: &mut Harness, name: &str) {
+    let Some(dir) = std::env::var_os("MANGO_E2E_ARTIFACTS") else {
+        return;
+    };
+    if let ActionOutput::Screenshot(shot) = harness.act(agent(1), Action::Screenshot).await {
+        std::fs::write(std::path::Path::new(&dir).join(name), &shot.png).unwrap();
+    }
+}

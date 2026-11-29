@@ -1,0 +1,197 @@
+use xkeysym::{Keysym, RawKeysym, key};
+
+use crate::family::DisplayError;
+
+const NAMED: &[(&str, RawKeysym)] = &[
+    ("BackSpace", key::BackSpace),
+    ("Tab", key::Tab),
+    ("Linefeed", key::Linefeed),
+    ("Clear", key::Clear),
+    ("Return", key::Return),
+    ("Pause", key::Pause),
+    ("Scroll_Lock", key::Scroll_Lock),
+    ("Sys_Req", key::Sys_Req),
+    ("Escape", key::Escape),
+    ("Delete", key::Delete),
+    ("Home", key::Home),
+    ("Left", key::Left),
+    ("Up", key::Up),
+    ("Right", key::Right),
+    ("Down", key::Down),
+    ("Prior", key::Prior),
+    ("Page_Up", key::Page_Up),
+    ("Next", key::Next),
+    ("Page_Down", key::Page_Down),
+    ("End", key::End),
+    ("Begin", key::Begin),
+    ("Select", key::Select),
+    ("Print", key::Print),
+    ("Execute", key::Execute),
+    ("Insert", key::Insert),
+    ("Undo", key::Undo),
+    ("Redo", key::Redo),
+    ("Menu", key::Menu),
+    ("Find", key::Find),
+    ("Cancel", key::Cancel),
+    ("Help", key::Help),
+    ("Break", key::Break),
+    ("Num_Lock", key::Num_Lock),
+    ("Caps_Lock", key::Caps_Lock),
+    ("KP_Space", key::KP_Space),
+    ("KP_Tab", key::KP_Tab),
+    ("KP_Enter", key::KP_Enter),
+    ("KP_Home", key::KP_Home),
+    ("KP_Left", key::KP_Left),
+    ("KP_Up", key::KP_Up),
+    ("KP_Right", key::KP_Right),
+    ("KP_Down", key::KP_Down),
+    ("KP_Prior", key::KP_Prior),
+    ("KP_Page_Up", key::KP_Page_Up),
+    ("KP_Next", key::KP_Next),
+    ("KP_Page_Down", key::KP_Page_Down),
+    ("KP_End", key::KP_End),
+    ("KP_Begin", key::KP_Begin),
+    ("KP_Insert", key::KP_Insert),
+    ("KP_Delete", key::KP_Delete),
+    ("KP_Equal", key::KP_Equal),
+    ("KP_Multiply", key::KP_Multiply),
+    ("KP_Add", key::KP_Add),
+    ("KP_Separator", key::KP_Separator),
+    ("KP_Subtract", key::KP_Subtract),
+    ("KP_Decimal", key::KP_Decimal),
+    ("KP_Divide", key::KP_Divide),
+    ("KP_0", key::KP_0),
+    ("KP_1", key::KP_1),
+    ("KP_2", key::KP_2),
+    ("KP_3", key::KP_3),
+    ("KP_4", key::KP_4),
+    ("KP_5", key::KP_5),
+    ("KP_6", key::KP_6),
+    ("KP_7", key::KP_7),
+    ("KP_8", key::KP_8),
+    ("KP_9", key::KP_9),
+    ("F1", key::F1),
+    ("F2", key::F2),
+    ("F3", key::F3),
+    ("F4", key::F4),
+    ("F5", key::F5),
+    ("F6", key::F6),
+    ("F7", key::F7),
+    ("F8", key::F8),
+    ("F9", key::F9),
+    ("F10", key::F10),
+    ("F11", key::F11),
+    ("F12", key::F12),
+    ("F13", key::F13),
+    ("F14", key::F14),
+    ("F15", key::F15),
+    ("F16", key::F16),
+    ("F17", key::F17),
+    ("F18", key::F18),
+    ("F19", key::F19),
+    ("F20", key::F20),
+    ("F21", key::F21),
+    ("F22", key::F22),
+    ("F23", key::F23),
+    ("F24", key::F24),
+    ("Shift_L", key::Shift_L),
+    ("Shift_R", key::Shift_R),
+    ("Control_L", key::Control_L),
+    ("Control_R", key::Control_R),
+    ("Meta_L", key::Meta_L),
+    ("Meta_R", key::Meta_R),
+    ("Alt_L", key::Alt_L),
+    ("Alt_R", key::Alt_R),
+    ("Super_L", key::Super_L),
+    ("Super_R", key::Super_R),
+    ("Hyper_L", key::Hyper_L),
+    ("Hyper_R", key::Hyper_R),
+    ("ISO_Level3_Shift", key::ISO_Level3_Shift),
+    ("Mode_switch", key::Mode_switch),
+    ("space", key::space),
+    ("exclam", key::exclam),
+    ("quotedbl", key::quotedbl),
+    ("numbersign", key::numbersign),
+    ("dollar", key::dollar),
+    ("percent", key::percent),
+    ("ampersand", key::ampersand),
+    ("apostrophe", key::apostrophe),
+    ("parenleft", key::parenleft),
+    ("parenright", key::parenright),
+    ("asterisk", key::asterisk),
+    ("plus", key::plus),
+    ("comma", key::comma),
+    ("minus", key::minus),
+    ("period", key::period),
+    ("slash", key::slash),
+    ("colon", key::colon),
+    ("semicolon", key::semicolon),
+    ("less", key::less),
+    ("equal", key::equal),
+    ("greater", key::greater),
+    ("question", key::question),
+    ("at", key::at),
+    ("bracketleft", key::bracketleft),
+    ("backslash", key::backslash),
+    ("bracketright", key::bracketright),
+    ("asciicircum", key::asciicircum),
+    ("underscore", key::underscore),
+    ("grave", key::grave),
+    ("braceleft", key::braceleft),
+    ("bar", key::bar),
+    ("braceright", key::braceright),
+    ("asciitilde", key::asciitilde),
+    ("XF86AudioMute", key::XF86_AudioMute),
+    ("XF86AudioLowerVolume", key::XF86_AudioLowerVolume),
+    ("XF86AudioRaiseVolume", key::XF86_AudioRaiseVolume),
+    ("XF86AudioPlay", key::XF86_AudioPlay),
+    ("XF86AudioPause", key::XF86_AudioPause),
+    ("XF86AudioStop", key::XF86_AudioStop),
+    ("XF86AudioPrev", key::XF86_AudioPrev),
+    ("XF86AudioNext", key::XF86_AudioNext),
+    ("XF86Back", key::XF86_Back),
+    ("XF86Forward", key::XF86_Forward),
+    ("XF86Refresh", key::XF86_Refresh),
+    ("XF86Search", key::XF86_Search),
+    ("XF86HomePage", key::XF86_HomePage),
+    ("XF86Reload", key::XF86_Reload),
+];
+
+pub fn parse_combo(combo: &str) -> Result<Vec<Keysym>, DisplayError> {
+    if combo == "+" {
+        return Ok(vec![Keysym::from_char('+')]);
+    }
+    combo
+        .split('+')
+        .map(|part| keysym(part).ok_or_else(|| DisplayError::UnknownKey(part.to_owned())))
+        .collect()
+}
+
+fn keysym(name: &str) -> Option<Keysym> {
+    if let Some(alias) = alias(name) {
+        return Some(Keysym::new(alias));
+    }
+    if let Some((_, raw)) = NAMED.iter().find(|(named, _)| *named == name) {
+        return Some(Keysym::new(*raw));
+    }
+    let mut chars = name.chars();
+    if let (Some(single), None) = (chars.next(), chars.next()) {
+        return Some(Keysym::from_char(single)).filter(|keysym| *keysym != Keysym::NoSymbol);
+    }
+    NAMED
+        .iter()
+        .find(|(named, _)| named.eq_ignore_ascii_case(name))
+        .map(|(_, raw)| Keysym::new(*raw))
+}
+
+fn alias(name: &str) -> Option<RawKeysym> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "ctrl" | "control" => key::Control_L,
+        "shift" => key::Shift_L,
+        "alt" => key::Alt_L,
+        "super" | "cmd" | "win" => key::Super_L,
+        "enter" => key::Return,
+        "esc" => key::Escape,
+        _ => return None,
+    })
+}
