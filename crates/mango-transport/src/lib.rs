@@ -1,0 +1,13 @@
+mod identity;
+mod quic;
+mod socket_path;
+mod tailscale;
+mod unix;
+
+pub use identity::{IdentityError, IdentitySource, LocalNode, UserId};
+pub use quic::{
+    HostCredentialPaths, QUIC_PORT, QuicConnection, QuicError, QuicListener, connect_quic,
+};
+pub use socket_path::{SocketPathError, default_socket_path};
+pub use tailscale::TailscaleCli;
+pub use unix::{UnixError, UnixServer};

@@ -1,0 +1,25 @@
+[package]
+name = "mango"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mango"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+mango-client.workspace = true
+mango-daemon.workspace = true
+mango-protocol.workspace = true
+mango-transport.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
