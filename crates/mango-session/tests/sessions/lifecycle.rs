@@ -1,0 +1,223 @@
+use mango_protocol::session::{
+    AgentState, ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionRequest,
+    SessionResponse,
+};
+
+use crate::support::{
+    Host, Rendered, attach, is_alive, next_event, output_until, parent_pid, sh,
+    snapshot_containing, wait_gone,
+};
+
+#[tokio::test]
+async fn sessions_get_their_identity_in_the_environment() {
+    let mut host = Host::start().await;
+    let script =
+        r#"echo "S=$MANGO_SESSION P=${MANGO_PARENT:-none} K=$MANGO_SOCK T=$TERM"; exec cat"#;
+    let parent = host.create(None, "agent", script).await;
+    let child = host.create(Some(parent.id), "worker", script).await;
+    assert!(is_alive(parent.pid));
+    assert_eq!(child.parent, Some(parent.id));
+
+    let socket = host.socket.display().to_string();
+    for (info, expected_parent) in [
+        (&parent, "none".to_owned()),
+        (&child, parent.id.0.to_string()),
+    ] {
+        let expected = format!(
+            "S={} P={} K={} T=xterm-256color",
+            info.id.0, expected_parent, socket
+        );
+        let snapshot = snapshot_containing(&host, info.id, 200, 10, expected.as_bytes()).await;
+        assert_eq!(Rendered::new(&snapshot).row(0), expected);
+    }
+}
+
+#[tokio::test]
+async fn list_shows_the_tree_with_names_commands_and_pids() {
+    let mut host = Host::start().await;
+    let agent = host.create(None, "agent", "exec cat").await;
+    let child = host.create(Some(agent.id), "child", "exec cat").await;
+    let grandchild = host.create(Some(child.id), "grandchild", "exec cat").await;
+
+    let sessions = host.list().await;
+    let tree: Vec<_> = sessions
+        .iter()
+        .map(|info| (info.id, info.parent, info.name.as_str(), info.pid))
+        .collect();
+    assert_eq!(
+        tree,
+        vec![
+            (agent.id, None, "agent", agent.pid),
+            (child.id, Some(agent.id), "child", child.pid),
+            (grandchild.id, Some(child.id), "grandchild", grandchild.pid),
+        ]
+    );
+    assert_eq!(sessions[0].command, sh("exec cat"));
+    assert_eq!(
+        sessions[0].cwd,
+        std::env::current_dir().unwrap().display().to_string()
+    );
+    assert_eq!(sessions[1].cwd, sessions[0].cwd);
+}
+
+#[tokio::test]
+async fn reported_status_is_stored_and_activity_follows_output() {
+    let mut host = Host::start().await;
+    let info = host.create(None, "agent", "exec cat").await;
+    let mut client = host.client().await;
+    let response = client
+        .request::<Session>(SessionRequest::Status {
+            session: info.id,
+            state: AgentState::Working,
+            text: Some("building".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(response, SessionResponse::Accepted);
+    let listed = host.list().await.remove(0);
+    assert_eq!(
+        listed.status,
+        Some(ReportedStatus {
+            state: AgentState::Working,
+            text: Some("building".to_owned()),
+        })
+    );
+    let reported_at = listed.last_activity_ms;
+    assert!(reported_at >= info.last_activity_ms);
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let mut watcher = host.client().await;
+    let (_, mut events) = attach(&mut watcher, info.id, 80, 24).await;
+    host.input(info.id, b"ping\n").await;
+    output_until(&mut events, b"ping").await;
+    let after_output = host.list().await.remove(0).last_activity_ms;
+    assert!(after_output > reported_at);
+}
+
+#[tokio::test]
+async fn closing_one_session_ends_it_and_reparents_its_children() {
+    let mut host = Host::start().await;
+    let agent = host.create(None, "agent", "exec cat").await;
+    let middle = host.create(Some(agent.id), "middle", "exec cat").await;
+    let leaf = host.create(Some(middle.id), "leaf", "exec cat").await;
+    let middle_holder = parent_pid(middle.pid).unwrap();
+
+    assert_eq!(host.close(middle.id, false).await, vec![middle.id]);
+    wait_gone(middle.pid).await;
+    wait_gone(middle_holder).await;
+    assert!(is_alive(leaf.pid));
+    let tree: Vec<_> = host
+        .list()
+        .await
+        .iter()
+        .map(|info| (info.id, info.parent))
+        .collect();
+    assert_eq!(tree, vec![(agent.id, None), (leaf.id, Some(agent.id))]);
+}
+
+#[tokio::test]
+async fn closing_a_tree_ends_every_process_and_holder_in_it() {
+    let mut host = Host::start().await;
+    let agent = host
+        .create(None, "agent", "trap '' HUP; exec sleep 600")
+        .await;
+    let child = host.create(Some(agent.id), "child", "exec cat").await;
+    let grandchild = host.create(Some(child.id), "grandchild", "sleep 600").await;
+    let other = host.create(None, "other", "exec cat").await;
+    let processes: Vec<u32> = [&agent, &child, &grandchild]
+        .iter()
+        .flat_map(|info| [info.pid, parent_pid(info.pid).unwrap()])
+        .collect();
+
+    let mut closed = host.close(agent.id, true).await;
+    closed.sort_by_key(|id| id.0);
+    assert_eq!(closed, vec![agent.id, child.id, grandchild.id]);
+    for pid in processes {
+        wait_gone(pid).await;
+    }
+    let remaining: Vec<_> = host.list().await.iter().map(|info| info.id).collect();
+    assert_eq!(remaining, vec![other.id]);
+}
+
+#[tokio::test]
+async fn a_session_whose_process_exits_emits_ended_and_disappears() {
+    let mut host = Host::start().await;
+    let info = host
+        .create(None, "short", "read line; echo bye-$line")
+        .await;
+    let holder = parent_pid(info.pid).unwrap();
+    let mut client = host.client().await;
+    let (_, mut events) = attach(&mut client, info.id, 80, 24).await;
+    host.input(info.id, b"now\n").await;
+    output_until(&mut events, b"bye-now").await;
+    loop {
+        match next_event(&mut events).await {
+            SessionEvent::Output { .. } => {}
+            SessionEvent::Ended { session } => {
+                assert_eq!(session, info.id);
+                break;
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    wait_gone(holder).await;
+    assert!(host.list().await.is_empty());
+}
+
+#[tokio::test]
+async fn requests_report_unknown_sessions_empty_commands_and_launch_failures() {
+    let host = Host::start().await;
+    let mut client = host.client().await;
+    let missing = SessionId(999);
+    let input = client
+        .request::<Session>(SessionRequest::Input {
+            session: missing,
+            bytes: b"x".to_vec(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        input,
+        SessionResponse::Error(SessionError::NotFound(missing))
+    );
+
+    let orphan = client
+        .request::<Session>(SessionRequest::Create {
+            parent: Some(missing),
+            name: "orphan".to_owned(),
+            cwd: None,
+            command: sh("exec cat"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        orphan,
+        SessionResponse::Error(SessionError::NotFound(missing))
+    );
+
+    let empty = client
+        .request::<Session>(SessionRequest::Create {
+            parent: None,
+            name: "empty".to_owned(),
+            cwd: None,
+            command: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(empty, SessionResponse::Error(SessionError::EmptyCommand));
+
+    let bad_cwd = client
+        .request::<Session>(SessionRequest::Create {
+            parent: None,
+            name: "nowhere".to_owned(),
+            cwd: Some("/nonexistent/mango".to_owned()),
+            command: sh("exec cat"),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(bad_cwd, SessionResponse::Error(SessionError::Launch(_))),
+        "{bad_cwd:?}"
+    );
+    assert!(host.list().await.is_empty());
+}

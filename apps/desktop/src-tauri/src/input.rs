@@ -21,11 +21,33 @@ pub fn start(connector: Connector) -> mpsc::Sender<InputChunk> {
     sender
 }
 
+enum Stop {
+    Closed,
+    Broken { progressed: bool },
+}
+
 async fn deliver(connector: Connector, mut chunks: mpsc::Receiver<InputChunk>) {
+    let mut unsent = Vec::new();
+    let mut retried = false;
     loop {
         let flowing = match connector.connect().await {
-            Ok(mut client) => forward(&mut client, &mut chunks).await,
-            Err(_) => discard_for(&mut chunks, RETRY).await,
+            Ok(mut client) => match forward(&mut client, &mut chunks, &mut unsent).await {
+                Stop::Closed => false,
+                Stop::Broken { progressed } if progressed || !retried => {
+                    retried = !progressed;
+                    true
+                }
+                Stop::Broken { .. } => {
+                    retried = false;
+                    unsent.clear();
+                    discard_for(&mut chunks, RETRY).await
+                }
+            },
+            Err(_) => {
+                retried = false;
+                unsent.clear();
+                discard_for(&mut chunks, RETRY).await
+            }
         };
         if !flowing {
             return;
@@ -33,24 +55,36 @@ async fn deliver(connector: Connector, mut chunks: mpsc::Receiver<InputChunk>) {
     }
 }
 
-async fn forward(client: &mut Client, chunks: &mut mpsc::Receiver<InputChunk>) -> bool {
-    while let Some(first) = chunks.recv().await {
-        for chunk in coalesce(first, chunks) {
+async fn forward(
+    client: &mut Client,
+    chunks: &mut mpsc::Receiver<InputChunk>,
+    unsent: &mut Vec<InputChunk>,
+) -> Stop {
+    let mut progressed = false;
+    loop {
+        if unsent.is_empty() {
+            let Some(first) = chunks.recv().await else {
+                return Stop::Closed;
+            };
+            *unsent = coalesce(first, chunks);
+        }
+        while let Some(chunk) = unsent.first() {
             let request = SessionRequest::Input {
                 session: chunk.session,
-                bytes: chunk.bytes,
+                bytes: chunk.bytes.clone(),
             };
             match client.request::<Session>(request).await {
                 Ok(SessionResponse::Accepted | SessionResponse::Error(_)) => {}
                 Ok(_) => eprintln!("input: unexpected response"),
                 Err(error) => {
-                    eprintln!("input dropped, reconnecting: {error}");
-                    return true;
+                    eprintln!("input connection lost, resending on a new one: {error}");
+                    return Stop::Broken { progressed };
                 }
             }
+            unsent.remove(0);
+            progressed = true;
         }
     }
-    false
 }
 
 async fn discard_for(chunks: &mut mpsc::Receiver<InputChunk>, wait: Duration) -> bool {

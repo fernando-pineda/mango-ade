@@ -1,10 +1,10 @@
 mod attach;
 mod commands;
 mod config;
-#[cfg(test)]
-mod fake_daemon;
 mod input;
 mod place;
+#[cfg(test)]
+mod test_daemon;
 #[cfg(test)]
 mod tests;
 

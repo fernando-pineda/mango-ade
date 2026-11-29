@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mango_client::ClientError;
-use mango_protocol::session::{Session, SessionEvent, SessionId, SessionRequest, SessionResponse};
+use mango_protocol::session::{
+    Session, SessionError, SessionEvent, SessionId, SessionRequest, SessionResponse, Snapshot,
+};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -14,6 +16,10 @@ pub const SNAPSHOT: u8 = 0;
 pub const OUTPUT: u8 = 1;
 pub const LOST: u8 = 2;
 pub const ENDED: u8 = 3;
+
+const HISTORY_BYTES: u32 = 256 * 1024;
+const FULL_RESET: &[u8] = b"\x1bc";
+const AFTER_HISTORY: &[u8] = b"\x18\x1b[?1049l\x1b[!p\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1004l\x1b>\x1b[0 q\x1b[2J\x1b[H";
 
 pub type FrameSink = Box<dyn Fn(Vec<u8>) -> bool + Send + Sync>;
 
@@ -89,6 +95,15 @@ impl Drop for Attachments {
 enum Stop {
     Ended,
     SinkGone,
+    Detached,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum Broken {
+    #[error(transparent)]
+    Client(#[from] ClientError),
+    #[error("the session holder is restarting")]
+    Interrupted,
 }
 
 async fn stream(
@@ -105,6 +120,7 @@ async fn stream(
                 return;
             }
             Ok(Stop::SinkGone) => return,
+            Ok(Stop::Detached) => {}
             Err(error) => {
                 if !lost {
                     eprintln!("attachment to session {} lost: {error}", session.0);
@@ -125,7 +141,7 @@ async fn follow(
     size: &watch::Receiver<Size>,
     sink: &FrameSink,
     lost: &mut bool,
-) -> Result<Stop, ClientError> {
+) -> Result<Stop, Broken> {
     let mut client = connector.connect().await?;
     let Size { cols, rows } = *size.borrow();
     let request = SessionRequest::Attach {
@@ -136,10 +152,12 @@ async fn follow(
     let (response, mut events) = client.request_stream::<Session>(request).await?;
     let snapshot = match response {
         SessionResponse::Attached(snapshot) => snapshot,
+        SessionResponse::Error(SessionError::Interrupted(_)) => return Err(Broken::Interrupted),
         SessionResponse::Error(_) => return Ok(Stop::Ended),
-        _ => return Err(ClientError::UnexpectedFrame),
+        _ => return Err(ClientError::UnexpectedFrame.into()),
     };
-    if !sink(frame(SNAPSHOT, &snapshot.screen)) {
+    let history = history(connector, session, snapshot.offset).await?;
+    if !sink(frame(SNAPSHOT, &with_history(&history, &snapshot))) {
         return Ok(Stop::SinkGone);
     }
     *lost = false;
@@ -151,9 +169,58 @@ async fn follow(
                 }
             }
             SessionEvent::Ended { .. } => return Ok(Stop::Ended),
+            SessionEvent::Detached { .. } => return Ok(Stop::Detached),
         }
     }
-    Err(ClientError::Closed)
+    Err(ClientError::Closed.into())
+}
+
+async fn history(
+    connector: &Connector,
+    session: SessionId,
+    offset: u64,
+) -> Result<Vec<u8>, Broken> {
+    let start = offset.saturating_sub(u64::from(HISTORY_BYTES));
+    let len = u32::try_from(offset - start).unwrap_or(HISTORY_BYTES);
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let mut client = connector.connect().await?;
+    match client
+        .request::<Session>(SessionRequest::Scrollback {
+            session,
+            start,
+            len,
+        })
+        .await?
+    {
+        SessionResponse::Scrollback {
+            start, mut bytes, ..
+        } => {
+            if start > 0 {
+                let first_line = bytes
+                    .iter()
+                    .position(|&byte| byte == b'\n')
+                    .map_or(bytes.len(), |end| end + 1);
+                bytes.drain(..first_line);
+            }
+            Ok(bytes)
+        }
+        SessionResponse::Error(SessionError::Interrupted(_)) => Err(Broken::Interrupted),
+        SessionResponse::Error(_) => Ok(Vec::new()),
+        _ => Err(ClientError::UnexpectedFrame.into()),
+    }
+}
+
+fn with_history(history: &[u8], snapshot: &Snapshot) -> Vec<u8> {
+    if history.is_empty() {
+        return snapshot.screen.clone();
+    }
+    let screen = snapshot
+        .screen
+        .strip_prefix(FULL_RESET)
+        .unwrap_or(&snapshot.screen);
+    [history, AFTER_HISTORY, screen].concat()
 }
 
 fn frame(tag: u8, bytes: &[u8]) -> Vec<u8> {

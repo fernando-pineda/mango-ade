@@ -1,25 +1,30 @@
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use mango_client::Client;
 use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
-use mango_protocol::session::SessionId;
+use mango_protocol::session::{Session, SessionId, SessionInfo, SessionRequest, SessionResponse};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::attach::{self, Attachments, Size};
 use crate::config::{PlaceConfig, PlaceId, Target};
-use crate::fake_daemon::{FakeSessions, NoNetwork, serve_mismatch};
 use crate::place::{NewSession, PlaceSnapshot, PlaceStatus, Places, Update};
+use crate::test_daemon::{NoNetwork, serve_mismatch, session_services};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const SIZE: Size = Size { cols: 80, rows: 24 };
 
-struct TempDir(PathBuf);
+struct Host {
+    dir: PathBuf,
+    session_pids: Mutex<Vec<u32>>,
+}
 
-impl TempDir {
+impl Host {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!(
@@ -27,20 +32,89 @@ impl TempDir {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         );
-        let path = std::env::temp_dir().join(name);
-        DirBuilder::new().mode(0o700).create(&path).unwrap();
-        Self(path)
+        let dir = std::env::temp_dir().join(name);
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        Self {
+            dir,
+            session_pids: Mutex::new(Vec::new()),
+        }
     }
 
     fn socket(&self) -> PathBuf {
-        self.0.join("mango.sock")
+        self.dir.join("mango.sock")
+    }
+
+    fn track(&self, info: &SessionInfo) {
+        self.session_pids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(info.pid);
+    }
+
+    async fn track_listed(&self) {
+        let mut client = Client::connect_unix(&self.socket()).await.unwrap();
+        let SessionResponse::Sessions(sessions) = client
+            .request::<Session>(SessionRequest::List)
+            .await
+            .unwrap()
+        else {
+            panic!("list failed");
+        };
+        for info in &sessions {
+            self.track(info);
+        }
+    }
+
+    async fn create(&self, line: &str) -> SessionId {
+        let mut client = Client::connect_unix(&self.socket()).await.unwrap();
+        let request = SessionRequest::Create {
+            parent: None,
+            name: "test".to_owned(),
+            cwd: None,
+            command: command(line),
+        };
+        let SessionResponse::Created(info) = client.request::<Session>(request).await.unwrap()
+        else {
+            panic!("create failed");
+        };
+        self.track(&info);
+        info.id
     }
 }
 
-impl Drop for TempDir {
+impl Drop for Host {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        for &pid in self
+            .session_pids
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            kill_session(pid);
+        }
+        std::fs::remove_dir_all(&self.dir).unwrap();
     }
+}
+
+fn kill_session(pid: u32) {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let holder = stat
+        .rsplit_once(") ")
+        .and_then(|(_, fields)| fields.split(' ').nth(1))
+        .and_then(|parent| parent.parse::<i32>().ok())
+        .and_then(Pid::from_raw);
+    if let Some(holder) = holder {
+        let _ = kill_process(holder, Signal::KILL);
+    }
+    if let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+}
+
+fn holder_program() -> PathBuf {
+    let test_binary = std::env::current_exe().unwrap();
+    let profile = test_binary.parent().and_then(Path::parent).unwrap();
+    profile.join("examples").join("test_daemon")
 }
 
 struct Daemon {
@@ -49,10 +123,12 @@ struct Daemon {
 }
 
 impl Daemon {
-    async fn start(socket: &Path, services: Services) -> Self {
+    async fn start(host: &Host, with_sessions: bool) -> Self {
         let (shutdown, stopped) = oneshot::channel::<()>();
+        let socket = host.socket();
+        let state = host.dir.join("state");
         let config = DaemonConfig {
-            socket: socket.to_owned(),
+            socket: socket.clone(),
             quic_port: 0,
         };
         let thread = std::thread::spawn(move || {
@@ -61,13 +137,22 @@ impl Daemon {
                 .enable_all()
                 .build()
                 .unwrap();
-            let served = runtime.block_on(serve_until(config, NoNetwork, services, async {
-                let _ = stopped.await;
-            }));
+            let served = runtime.block_on(async {
+                let services = if with_sessions {
+                    session_services(&state, &config.socket, holder_program())
+                        .await
+                        .unwrap()
+                } else {
+                    Services::new()
+                };
+                serve_until(config, NoNetwork, services, async {
+                    let _ = stopped.await;
+                })
+                .await
+            });
             runtime.shutdown_timeout(Duration::from_secs(1));
             served
         });
-        let socket = socket.to_owned();
         within(async move {
             while !socket.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -77,8 +162,8 @@ impl Daemon {
         Self { shutdown, thread }
     }
 
-    async fn sessions(socket: &Path, fake: &FakeSessions) -> Self {
-        Self::start(socket, Services::new().with(fake.clone()).unwrap()).await
+    async fn sessions(host: &Host) -> Self {
+        Self::start(host, true).await
     }
 
     async fn stop(self) {
@@ -178,20 +263,15 @@ fn command(line: &str) -> Vec<String> {
     vec!["sh".to_owned(), "-c".to_owned(), line.to_owned()]
 }
 
-fn spawn(fake: &FakeSessions, line: &str) -> SessionId {
-    fake.create(None, "test".to_owned(), None, command(line)).id
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_daemon_is_unreachable_until_it_starts() {
-    let dir = TempDir::new();
-    let fake = FakeSessions::default();
-    spawn(&fake, "exec cat");
-    let mut watch = Watch::local(&dir.socket());
+    let host = Host::new();
+    let mut watch = Watch::local(&host.socket());
     watch
         .until(|snapshot| matches!(snapshot.status, PlaceStatus::Unreachable { .. }))
         .await;
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
+    let daemon = Daemon::sessions(&host).await;
+    host.create("exec cat").await;
     watch
         .until(|snapshot| is_connected(snapshot) && snapshot.sessions.len() == 1)
         .await;
@@ -200,26 +280,25 @@ async fn missing_daemon_is_unreachable_until_it_starts() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stopped_daemon_is_lost_then_reconnects() {
-    let dir = TempDir::new();
-    let fake = FakeSessions::default();
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
-    let mut watch = Watch::local(&dir.socket());
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let mut watch = Watch::local(&host.socket());
     watch.until(is_connected).await;
     daemon.stop().await;
     watch
         .until(|snapshot| matches!(snapshot.status, PlaceStatus::Lost { .. }))
         .await;
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
+    let daemon = Daemon::sessions(&host).await;
     watch.until(is_connected).await;
     daemon.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn newer_daemon_protocol_asks_to_update_the_app() {
-    let dir = TempDir::new();
-    let socket = dir.socket();
+    let host = Host::new();
+    let socket = host.socket();
     let server = tokio::spawn(async move { serve_mismatch(&socket).await });
-    let mut watch = Watch::local(&dir.socket());
+    let mut watch = Watch::local(&host.socket());
     let snapshot = watch
         .until(|snapshot| matches!(snapshot.status, PlaceStatus::Mismatch { .. }))
         .await;
@@ -236,9 +315,9 @@ async fn newer_daemon_protocol_asks_to_update_the_app() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn daemon_without_session_service_is_unsupported() {
-    let dir = TempDir::new();
-    let daemon = Daemon::start(&dir.socket(), Services::new()).await;
-    let mut watch = Watch::local(&dir.socket());
+    let host = Host::new();
+    let daemon = Daemon::start(&host, false).await;
+    let mut watch = Watch::local(&host.socket());
     watch
         .until(|snapshot| snapshot.status == PlaceStatus::Unsupported)
         .await;
@@ -247,10 +326,9 @@ async fn daemon_without_session_service_is_unsupported() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn created_session_is_listed_before_the_next_poll() {
-    let dir = TempDir::new();
-    let fake = FakeSessions::default();
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
-    let mut watch = Watch::local(&dir.socket());
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let mut watch = Watch::local(&host.socket());
     watch.until(is_connected).await;
     let created = watch
         .places
@@ -265,6 +343,7 @@ async fn created_session_is_listed_before_the_next_poll() {
         )
         .await
         .unwrap();
+    host.track_listed().await;
     let listed = &watch.places.snapshots()[0].sessions;
     assert!(
         listed
@@ -276,11 +355,10 @@ async fn created_session_is_listed_before_the_next_poll() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn attach_sends_snapshot_then_live_output() {
-    let dir = TempDir::new();
-    let fake = FakeSessions::default();
-    let session = spawn(&fake, "echo before-attach; exec cat");
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
-    let watch = Watch::local(&dir.socket());
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let session = host.create("echo before-attach; exec cat").await;
+    let watch = Watch::local(&host.socket());
     let attachments = Attachments::default();
     let mut first = watch.attach(&attachments, session);
     let (tag, snapshot) = first.next().await;
@@ -303,11 +381,10 @@ async fn attach_sends_snapshot_then_live_output() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ended_session_sends_ended() {
-    let dir = TempDir::new();
-    let fake = FakeSessions::default();
-    let session = spawn(&fake, "read line; exit 0");
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
-    let watch = Watch::local(&dir.socket());
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let session = host.create("read line; exit 0").await;
+    let watch = Watch::local(&host.socket());
     let attachments = Attachments::default();
     let mut frames = watch.attach(&attachments, session);
     frames.until_tag(attach::SNAPSHOT).await;
@@ -322,11 +399,13 @@ async fn ended_session_sends_ended() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn attachments_survive_a_daemon_restart() {
-    let dir = TempDir::new();
-    let fake = FakeSessions::default();
-    let sessions: Vec<SessionId> = (0..6).map(|_| spawn(&fake, "exec cat")).collect();
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
-    let watch = Watch::local(&dir.socket());
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let mut sessions = Vec::new();
+    for _ in 0..6 {
+        sessions.push(host.create("exec cat").await);
+    }
+    let watch = Watch::local(&host.socket());
     let attachments = Attachments::default();
     let mut streams: Vec<Frames> = sessions
         .iter()
@@ -339,7 +418,7 @@ async fn attachments_survive_a_daemon_restart() {
     for frames in &mut streams {
         frames.until_tag(attach::LOST).await;
     }
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
+    let daemon = Daemon::sessions(&host).await;
     for frames in &mut streams {
         frames.until_tag(attach::SNAPSHOT).await;
     }
@@ -348,10 +427,9 @@ async fn attachments_survive_a_daemon_restart() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unknown_session_sends_ended() {
-    let dir = TempDir::new();
-    let fake = FakeSessions::default();
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
-    let watch = Watch::local(&dir.socket());
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let watch = Watch::local(&host.socket());
     let attachments = Attachments::default();
     let mut frames = watch.attach(&attachments, SessionId(999));
     assert_eq!(frames.next().await.0, attach::ENDED);
@@ -360,15 +438,13 @@ async fn unknown_session_sends_ended() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rapid_input_arrives_in_order_exactly_once() {
-    let dir = TempDir::new();
-    let fake = FakeSessions::default();
-    let target = dir.0.join("typed");
-    let session = spawn(
-        &fake,
-        &format!("stty -echo; head -n 1 > '{}'", target.display()),
-    );
-    let daemon = Daemon::sessions(&dir.socket(), &fake).await;
-    let mut watch = Watch::local(&dir.socket());
+    let host = Host::new();
+    let target = host.dir.join("typed");
+    let daemon = Daemon::sessions(&host).await;
+    let session = host
+        .create(&format!("stty -echo; head -n 1 > '{}'", target.display()))
+        .await;
+    let mut watch = Watch::local(&host.socket());
     watch.until(is_connected).await;
     let expected: String = (0..300)
         .map(|index| char::from(b'a' + (index % 26) as u8))
@@ -397,5 +473,96 @@ async fn rapid_input_arrives_in_order_exactly_once() {
     })
     .await;
     assert_eq!(typed, format!("{expected}\n"));
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshot_carries_history_that_scrolled_off_the_screen() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let session = host
+        .create("for n in $(seq 1 200); do echo history-line-$n; done; exec cat")
+        .await;
+    let watch = Watch::local(&host.socket());
+    let attachments = Attachments::default();
+    let mut first = watch.attach(&attachments, session);
+    first.until_tag(attach::SNAPSHOT).await;
+    first.until_text("history-line-200").await;
+    let mut second = watch.attach(&attachments, session);
+    let snapshot = String::from_utf8_lossy(&second.until_tag(attach::SNAPSHOT).await).into_owned();
+    assert!(snapshot.contains("history-line-1\r\n"));
+    assert!(snapshot.contains("history-line-200"));
+    assert!(!snapshot.starts_with("\x1bc"));
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attachment_that_falls_behind_reattaches_without_reporting_lost() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let session = host.create("exec yes flood").await;
+    let watch = Watch::local(&host.socket());
+    let attachments = Attachments::default();
+    let (sender, frames) = mpsc::unbounded_channel();
+    let stalled = Arc::new(Mutex::new(false));
+    let sink = Box::new(move |frame: Vec<u8>| {
+        let mut stalled = stalled.lock().unwrap_or_else(PoisonError::into_inner);
+        if frame[0] == attach::OUTPUT && !*stalled {
+            *stalled = true;
+            std::thread::sleep(Duration::from_secs(4));
+        }
+        sender.send(frame).is_ok()
+    });
+    let connector = watch.places.connector(PlaceId::Local).unwrap();
+    attachments.attach(PlaceId::Local, connector, session, SIZE, sink);
+    let mut frames = Frames(frames);
+    assert_eq!(frames.next().await.0, attach::SNAPSHOT);
+    let reattached = within(async {
+        loop {
+            match frames.next().await.0 {
+                attach::SNAPSHOT => return true,
+                attach::OUTPUT => {}
+                _ => return false,
+            }
+        }
+    })
+    .await;
+    assert!(reattached);
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn input_after_a_daemon_restart_is_delivered() {
+    let host = Host::new();
+    let target = host.dir.join("typed");
+    let daemon = Daemon::sessions(&host).await;
+    let session = host
+        .create(&format!("stty -echo; head -n 1 > '{}'", target.display()))
+        .await;
+    let mut watch = Watch::local(&host.socket());
+    watch.until(is_connected).await;
+    daemon.stop().await;
+    watch
+        .until(|snapshot| matches!(snapshot.status, PlaceStatus::Lost { .. }))
+        .await;
+    let daemon = Daemon::sessions(&host).await;
+    watch.until(is_connected).await;
+    watch
+        .places
+        .input(PlaceId::Local, session, b"after\n".to_vec())
+        .await
+        .unwrap();
+    let typed = within(async {
+        loop {
+            if let Ok(typed) = std::fs::read_to_string(&target)
+                && typed.ends_with('\n')
+            {
+                return typed;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(typed, "after\n");
     daemon.stop().await;
 }

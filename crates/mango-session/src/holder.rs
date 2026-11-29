@@ -1,0 +1,402 @@
+use std::collections::VecDeque;
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::process::ExitStatus;
+use std::time::Duration;
+
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use mango_protocol::{Channel, channel};
+use mango_transport::{UnixError, UnixServer};
+use pty_process::{OwnedReadPty, OwnedWritePty, Size as PtySize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::process::Child;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tokio_util::bytes::Bytes;
+
+use crate::clock::now_ms;
+use crate::dir::SessionDir;
+use crate::screen::{Screen, Size};
+use crate::scrollback::ScrollbackWriter;
+use crate::wire::{FromHolder, HolderSpec, SpecError, ToHolder, decode, encode, read_spec};
+
+const READ_BUFFER: usize = 64 * 1024;
+const LINK_QUEUE: usize = 1024;
+const MAX_PENDING_INPUT: usize = 4 * 1024 * 1024;
+const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(200);
+const SESSION_ENV_REMOVED: [&str; 2] = ["INVOCATION_ID", "JOURNAL_STREAM"];
+
+#[derive(Debug, thiserror::Error)]
+pub enum HolderError {
+    #[error("cannot start a new session for the holder: {0}")]
+    Detach(io::Error),
+    #[error(transparent)]
+    Spec(#[from] SpecError),
+    #[error(transparent)]
+    Socket(#[from] UnixError),
+    #[error("cannot open the scrollback log: {0}")]
+    Scrollback(io::Error),
+    #[error("pty failed: {0}")]
+    Pty(pty_process::Error),
+    #[error("the session command is empty")]
+    EmptyCommand,
+    #[error("the session process ended before its pid was read")]
+    NoPid,
+    #[error("cannot report readiness: {0}")]
+    Ready(io::Error),
+    #[error("pty read failed: {0}")]
+    Read(io::Error),
+    #[error("waiting for the session process failed: {0}")]
+    Wait(io::Error),
+    #[error("cannot write the exit marker: {0}")]
+    ExitMarker(io::Error),
+}
+
+pub async fn run_holder(dir: &Path) -> Result<(), HolderError> {
+    rustix::process::setsid().map_err(|errno| HolderError::Detach(errno.into()))?;
+    let dir = SessionDir::new(dir.to_owned());
+    let spec = read_spec(&dir)?;
+    let server = UnixServer::bind(&dir.socket()).await?;
+    let scrollback = ScrollbackWriter::open(&dir.scrollback()).map_err(HolderError::Scrollback)?;
+    let (pty, child) = spawn(&spec)?;
+    let pid = child.id().ok_or(HolderError::NoPid)?;
+    announce_ready()?;
+    let (reader, writer) = pty.into_split();
+    let mut holder = Holder {
+        screen: Screen::new(Size {
+            cols: spec.cols,
+            rows: spec.rows,
+        }),
+        scrollback,
+        writer,
+        pending_input: VecDeque::new(),
+        pending_bytes: 0,
+        link: None,
+        pid,
+        last_output_ms: now_ms(),
+    };
+    let status = holder.run(&server, reader, child).await?;
+    write_exit_marker(&dir, status)?;
+    if let Some(link) = holder.link.take() {
+        link.finish().await;
+    }
+    Ok(())
+}
+
+fn spawn(spec: &HolderSpec) -> Result<(pty_process::Pty, Child), HolderError> {
+    let (program, args) = spec
+        .command
+        .split_first()
+        .ok_or(HolderError::EmptyCommand)?;
+    let (pty, pts) = pty_process::open().map_err(HolderError::Pty)?;
+    pty.resize(PtySize::new(spec.rows, spec.cols))
+        .map_err(HolderError::Pty)?;
+    let mut command = pty_process::Command::new(program)
+        .args(args)
+        .current_dir(&spec.cwd)
+        .envs(spec.env.iter().map(|(key, value)| (key, value)));
+    for key in SESSION_ENV_REMOVED {
+        command = command.env_remove(key);
+    }
+    let child = command.spawn(pts).map_err(HolderError::Pty)?;
+    Ok((pty, child))
+}
+
+fn announce_ready() -> Result<(), HolderError> {
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(b"ready\n")
+        .and_then(|()| stdout.flush())
+        .map_err(HolderError::Ready)
+}
+
+fn write_exit_marker(dir: &SessionDir, status: ExitStatus) -> Result<(), HolderError> {
+    let mut marker = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(dir.exit_marker())
+        .map_err(HolderError::ExitMarker)?;
+    marker
+        .write_all(format!("{status}\n").as_bytes())
+        .and_then(|()| marker.sync_all())
+        .map_err(HolderError::ExitMarker)
+}
+
+struct Link {
+    frames: SplitStream<Channel<UnixStream>>,
+    outbox: mpsc::Sender<Bytes>,
+    writer: JoinHandle<()>,
+}
+
+impl Link {
+    fn open(stream: UnixStream) -> Self {
+        let (sink, frames) = channel(stream).split();
+        let (outbox, queue) = mpsc::channel(LINK_QUEUE);
+        Self {
+            frames,
+            outbox,
+            writer: tokio::spawn(write_frames(sink, queue)),
+        }
+    }
+
+    async fn finish(self) {
+        let Self { writer, outbox, .. } = self;
+        drop(outbox);
+        if let Err(error) = writer.await {
+            eprintln!("daemon link writer failed: {error}");
+        }
+    }
+
+    fn abort(self) {
+        self.writer.abort();
+    }
+}
+
+async fn write_frames(
+    mut sink: SplitSink<Channel<UnixStream>, Bytes>,
+    mut queue: mpsc::Receiver<Bytes>,
+) {
+    while let Some(frame) = queue.recv().await {
+        if let Err(error) = sink.send(frame).await {
+            eprintln!("daemon link closed: {error}");
+            return;
+        }
+    }
+}
+
+struct Holder {
+    screen: Screen,
+    scrollback: ScrollbackWriter,
+    writer: OwnedWritePty,
+    pending_input: VecDeque<Vec<u8>>,
+    pending_bytes: usize,
+    link: Option<Link>,
+    pid: u32,
+    last_output_ms: u64,
+}
+
+enum Exit {
+    Running,
+    Exited {
+        status: ExitStatus,
+        quiet_until: Instant,
+    },
+}
+
+impl Holder {
+    async fn run(
+        &mut self,
+        server: &UnixServer,
+        mut reader: OwnedReadPty,
+        mut child: Child,
+    ) -> Result<ExitStatus, HolderError> {
+        let mut buffer = vec![0; READ_BUFFER];
+        let mut pty_open = true;
+        let mut exit = Exit::Running;
+        loop {
+            if let (Exit::Exited { status, .. }, false) = (&exit, pty_open) {
+                return Ok(*status);
+            }
+            let quiet_until = match exit {
+                Exit::Exited { quiet_until, .. } => Some(quiet_until),
+                Exit::Running => None,
+            };
+            let outbox = self.link.as_ref().map(|link| link.outbox.clone());
+            tokio::select! {
+                read = read_with_room(&mut reader, &mut buffer, outbox.clone()), if pty_open => match read {
+                    Ok(0) => pty_open = false,
+                    Ok(count) => {
+                        self.output(&buffer[..count]);
+                        if let Exit::Exited { quiet_until, .. } = &mut exit {
+                            *quiet_until = Instant::now() + DRAIN_AFTER_EXIT;
+                        }
+                    }
+                    Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => pty_open = false,
+                    Err(error) => return Err(HolderError::Read(error)),
+                },
+                written = write_front(&mut self.writer, &self.pending_input), if !self.pending_input.is_empty() => {
+                    self.consume_input(written);
+                }
+                status = child.wait(), if matches!(exit, Exit::Running) => {
+                    exit = Exit::Exited {
+                        status: status.map_err(HolderError::Wait)?,
+                        quiet_until: Instant::now() + DRAIN_AFTER_EXIT,
+                    };
+                }
+                () = sleep_until_some(quiet_until) => pty_open = false,
+                accepted = server.accept() => match accepted {
+                    Ok(stream) => self.connect(stream),
+                    Err(error) => eprintln!("holder accept failed: {error}"),
+                },
+                frame = next_frame(self.link.as_mut(), outbox) => match frame {
+                    Some(Ok(frame)) => self.handle_frame(&frame),
+                    Some(Err(error)) => {
+                        eprintln!("daemon link failed: {error}");
+                        self.drop_link();
+                    }
+                    None => self.drop_link(),
+                },
+            }
+        }
+    }
+
+    fn output(&mut self, bytes: &[u8]) {
+        if let Err(error) = self.scrollback.append(bytes) {
+            eprintln!("scrollback write failed: {error}");
+        }
+        let replies = self.screen.feed(bytes);
+        if !replies.is_empty() {
+            self.queue_input(replies);
+        }
+        self.last_output_ms = now_ms();
+        self.forward(&FromHolder::Output(bytes.to_vec()));
+    }
+
+    fn queue_input(&mut self, bytes: Vec<u8>) {
+        self.pending_bytes += bytes.len();
+        self.pending_input.push_back(bytes);
+    }
+
+    fn consume_input(&mut self, written: io::Result<usize>) {
+        match written {
+            Ok(count) => {
+                self.pending_bytes -= count;
+                let Some(front) = self.pending_input.front_mut() else {
+                    return;
+                };
+                if count == front.len() {
+                    self.pending_input.pop_front();
+                } else {
+                    front.drain(..count);
+                }
+            }
+            Err(error) => {
+                eprintln!("pty write failed, dropping pending input: {error}");
+                self.pending_input.clear();
+                self.pending_bytes = 0;
+            }
+        }
+    }
+
+    fn drop_link(&mut self) {
+        if let Some(link) = self.link.take() {
+            link.abort();
+        }
+    }
+
+    fn connect(&mut self, stream: UnixStream) {
+        self.drop_link();
+        self.link = Some(Link::open(stream));
+        self.forward(&FromHolder::Welcome {
+            pid: self.pid,
+            last_output_ms: self.last_output_ms,
+        });
+    }
+
+    fn forward(&mut self, message: &FromHolder) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        let frame = match encode(message) {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!("frame encoding failed: {error}");
+                return;
+            }
+        };
+        if let Err(error) = link.outbox.try_send(frame) {
+            eprintln!("dropping the daemon link: {error}");
+            self.drop_link();
+        }
+    }
+
+    fn handle_frame(&mut self, frame: &[u8]) {
+        let request = match decode::<ToHolder>(frame) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("malformed frame from the daemon: {error}");
+                self.drop_link();
+                return;
+            }
+        };
+        match request {
+            ToHolder::Snapshot { id, cols, rows } => {
+                self.resize(cols, rows);
+                let snapshot = self.screen.snapshot(self.scrollback.total());
+                self.forward(&FromHolder::Snapshot { id, snapshot });
+            }
+            ToHolder::Input(bytes) if self.pending_bytes + bytes.len() > MAX_PENDING_INPUT => {
+                eprintln!(
+                    "dropping {} input bytes: the program has not read the last {} bytes",
+                    bytes.len(),
+                    self.pending_bytes
+                );
+            }
+            ToHolder::Input(bytes) => self.queue_input(bytes),
+            ToHolder::Resize { cols, rows } => self.resize(cols, rows),
+            ToHolder::Read { id, last } => {
+                let text = self.screen.last_lines(last);
+                self.forward(&FromHolder::Text { id, text });
+            }
+        }
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) {
+        if let Err(error) = self.writer.resize(PtySize::new(rows, cols)) {
+            eprintln!("pty resize failed: {error}");
+            return;
+        }
+        self.screen.resize(Size { cols, rows });
+    }
+}
+
+async fn write_front(writer: &mut OwnedWritePty, pending: &VecDeque<Vec<u8>>) -> io::Result<usize> {
+    match pending.front() {
+        Some(front) => writer.write(front).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn sleep_until_some(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn room(outbox: Option<mpsc::Sender<Bytes>>) {
+    if let Some(outbox) = outbox
+        && let Err(error) = outbox.reserve().await
+    {
+        eprintln!("daemon link writer stopped: {error}");
+    }
+}
+
+async fn read_with_room(
+    reader: &mut OwnedReadPty,
+    buffer: &mut [u8],
+    outbox: Option<mpsc::Sender<Bytes>>,
+) -> io::Result<usize> {
+    room(outbox).await;
+    reader.read(buffer).await
+}
+
+async fn next_frame(
+    link: Option<&mut Link>,
+    outbox: Option<mpsc::Sender<Bytes>>,
+) -> Option<io::Result<tokio_util::bytes::BytesMut>> {
+    match link {
+        Some(link) => {
+            room(outbox).await;
+            link.frames.next().await
+        }
+        None => std::future::pending().await,
+    }
+}

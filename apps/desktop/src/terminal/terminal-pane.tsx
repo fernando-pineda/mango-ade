@@ -29,6 +29,14 @@ const encoder = new TextEncoder()
 
 const WEBGL = IS_MAC
 
+const HOLDER_ANSWERED_QUERIES = [
+  { final: "c" },
+  { prefix: ">", final: "c" },
+  { final: "n" },
+  { intermediates: "$", final: "p" },
+  { prefix: "?", intermediates: "$", final: "p" },
+]
+
 function binaryBytes(data: string): Uint8Array {
   return Uint8Array.from(data, (char) => char.charCodeAt(0) & 0xff)
 }
@@ -70,15 +78,20 @@ export function TerminalPane({ place, session, focused }: { place: PlaceId; sess
     }
     fit.fit()
     terminal.current = term
+    for (const query of HOLDER_ANSWERED_QUERIES) term.parser.registerCsiHandler(query, () => true)
 
     let attachment: number | null = null
     let disposed = false
+    let replays = 0
     const onFrame = (tag: number, bytes: Uint8Array) => {
       if (tag === FRAME_OUTPUT) {
         term.write(bytes)
       } else if (tag === FRAME_SNAPSHOT) {
         term.reset()
-        term.write(bytes)
+        replays += 1
+        term.write(bytes, () => {
+          replays -= 1
+        })
         setCondition("live")
       } else if (tag === FRAME_LOST) {
         setCondition("lost")
@@ -92,9 +105,11 @@ export function TerminalPane({ place, session, focused }: { place: PlaceId; sess
     }, report)
 
     const typed = term.onData((data) => {
+      if (replays > 0) return
       sendInput(place, session, encoder.encode(data)).catch(report)
     })
     const binary = term.onBinary((data) => {
+      if (replays > 0) return
       sendInput(place, session, binaryBytes(data)).catch(report)
     })
     const resized = term.onResize((size) => {

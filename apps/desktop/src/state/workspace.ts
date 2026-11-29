@@ -27,7 +27,7 @@ export type Workspace = {
   active: SessionKey | null
 }
 
-const STORAGE_KEY = "mango.current().v1"
+const STORAGE_KEY = "mango.workspace.v1"
 
 const layoutSchema: v.GenericSchema<Layout> = v.variant("kind", [
   v.object({ kind: v.literal("pane"), id: v.string(), session: v.string() }),

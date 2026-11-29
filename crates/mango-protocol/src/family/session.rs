@@ -37,12 +37,14 @@ pub struct SessionInfo {
     pub command: Vec<String>,
     pub status: Option<ReportedStatus>,
     pub last_activity_ms: u64,
+    pub pid: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub cols: u16,
     pub rows: u16,
+    pub offset: u64,
     #[serde(with = "serde_bytes")]
     pub screen: Vec<u8>,
 }
@@ -80,6 +82,15 @@ pub enum SessionRequest {
         state: AgentState,
         text: Option<String>,
     },
+    Read {
+        session: SessionId,
+        last: u32,
+    },
+    Scrollback {
+        session: SessionId,
+        start: u64,
+        len: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +100,13 @@ pub enum SessionResponse {
     Closed(Vec<SessionId>),
     Attached(Snapshot),
     Accepted,
+    Text(String),
+    Scrollback {
+        start: u64,
+        #[serde(with = "serde_bytes")]
+        bytes: Vec<u8>,
+        total: u64,
+    },
     Error(SessionError),
 }
 
@@ -102,9 +120,17 @@ pub enum SessionEvent {
     Ended {
         session: SessionId,
     },
+    Detached {
+        session: SessionId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionError {
     NotFound(SessionId),
+    EmptyCommand,
+    InvalidSize { cols: u16, rows: u16 },
+    Launch(String),
+    Storage(String),
+    Interrupted(SessionId),
 }

@@ -1,0 +1,135 @@
+use std::ffi::OsString;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use mango_client::Client;
+use mango_daemon::{DaemonConfig, Services};
+use mango_protocol::session::{Session, SessionEvent, SessionId, SessionRequest, SessionResponse};
+use mango_session::{HolderCommand, SessionConfig, SessionService, run_holder};
+use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
+
+struct NoNetwork;
+
+impl IdentitySource for NoNetwork {
+    async fn local(&self) -> Result<LocalNode, IdentityError> {
+        Err(IdentityError::NotRunning(
+            "test daemon has no network".to_owned(),
+        ))
+    }
+
+    async fn whois(&self, _peer: SocketAddr) -> Result<Option<UserId>, IdentityError> {
+        Ok(None)
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let outcome = match args.as_slice() {
+        ["holder", dir] => run_holder(Path::new(dir)).await.map_err(|error| error.to_string()),
+        ["daemon", state, socket] => daemon(Path::new(state), Path::new(socket)).await,
+        ["call", socket, request] => call(Path::new(socket), request).await,
+        ["attach", socket, session, cols, rows, millis] => {
+            attach(Path::new(socket), session, cols, rows, millis).await
+        }
+        _ => Err("usage: holder <dir> | daemon <state> <socket> | call <socket> <json> | attach <socket> <id> <cols> <rows> <ms>".to_owned()),
+    };
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn daemon(state: &Path, socket: &Path) -> Result<(), String> {
+    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    let service = SessionService::start(SessionConfig {
+        state_dir: state.to_owned(),
+        daemon_socket: socket.to_owned(),
+        holder: HolderCommand {
+            program,
+            args: vec![OsString::from("holder")],
+        },
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let services = Services::new()
+        .with(service)
+        .map_err(|error| error.to_string())?;
+    let config = DaemonConfig {
+        socket: PathBuf::from(socket),
+        quic_port: 0,
+    };
+    mango_daemon::run(config, NoNetwork, services)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn call(socket: &Path, request: &str) -> Result<(), String> {
+    let request: SessionRequest =
+        serde_json::from_str(request).map_err(|error| error.to_string())?;
+    let mut client = Client::connect_unix(socket)
+        .await
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .request::<Session>(request)
+        .await
+        .map_err(|error| error.to_string())?;
+    let json = serde_json::to_string(&response).map_err(|error| error.to_string())?;
+    println!("{json}");
+    Ok(())
+}
+
+async fn attach(
+    socket: &Path,
+    session: &str,
+    cols: &str,
+    rows: &str,
+    millis: &str,
+) -> Result<(), String> {
+    let parse_error = |error: std::num::ParseIntError| error.to_string();
+    let request = SessionRequest::Attach {
+        session: SessionId(session.parse().map_err(parse_error)?),
+        cols: cols.parse().map_err(parse_error)?,
+        rows: rows.parse().map_err(parse_error)?,
+    };
+    let duration = Duration::from_millis(millis.parse().map_err(parse_error)?);
+    let mut client = Client::connect_unix(socket)
+        .await
+        .map_err(|error| error.to_string())?;
+    let (response, mut events) = client
+        .request_stream::<Session>(request)
+        .await
+        .map_err(|error| error.to_string())?;
+    let SessionResponse::Attached(snapshot) = response else {
+        return Err(format!("attach failed: {response:?}"));
+    };
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&snapshot.screen)
+        .map_err(|error| error.to_string())?;
+    let deadline = tokio::time::sleep(duration);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            () = &mut deadline => return stdout.flush().map_err(|error| error.to_string()),
+            event = events.next() => match event {
+                Some(Ok(SessionEvent::Output { bytes, .. })) => {
+                    stdout.write_all(&bytes).map_err(|error| error.to_string())?;
+                }
+                Some(Ok(other)) => {
+                    eprintln!("{other:?}");
+                    return stdout.flush().map_err(|error| error.to_string());
+                }
+                Some(Err(error)) => return Err(error.to_string()),
+                None => return Err("daemon closed the channel".to_owned()),
+            },
+        }
+    }
+}
