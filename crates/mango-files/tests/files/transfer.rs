@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use mango_files::FilesService;
 use mango_files::family::{
     FilesError, FilesRequest, FilesResponse, MAX_CHUNK, PREVIEW_LENGTH, Preview, PreviewKind,
 };
@@ -181,4 +182,31 @@ async fn paste_refuses_names_that_are_not_one_plain_component() {
         .map(|entry| entry.unwrap().path())
         .collect();
     assert_eq!(pastes, Vec::<PathBuf>::new());
+}
+
+#[tokio::test]
+async fn pastes_of_an_ended_session_are_removed() {
+    let mut host = Host::start().await;
+    let FilesResponse::Pasted(kept) = host
+        .call(FilesRequest::Paste {
+            session: SessionId(8),
+            name: "kept.png".to_owned(),
+            bytes: b"kept".to_vec(),
+        })
+        .await
+    else {
+        panic!("paste failed");
+    };
+    let FilesResponse::Pasted(ended) = host.call(paste("shot.png", b"one")).await else {
+        panic!("paste failed");
+    };
+    let service = FilesService::open(host.state.path()).unwrap();
+
+    service.remove_pastes(SESSION).await.unwrap();
+    service.remove_pastes(SESSION).await.unwrap();
+
+    let state = fs::canonicalize(host.state.path()).unwrap();
+    assert!(!state.join("pastes").join(SESSION.0.to_string()).exists());
+    assert!(!ended.exists());
+    assert_eq!(fs::read(&kept).unwrap(), b"kept");
 }

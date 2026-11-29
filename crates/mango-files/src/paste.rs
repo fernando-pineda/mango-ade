@@ -17,7 +17,7 @@ pub(crate) fn paste(
     if !is_plain_name(name) {
         return Err(FilesError::InvalidName);
     }
-    let session_dir = pastes.join(session.0.to_string());
+    let session_dir = session_pastes(pastes, session);
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -32,6 +32,17 @@ pub(crate) fn paste(
         return Err(error.into());
     }
     Ok(path)
+}
+
+pub(crate) fn remove_pastes(pastes: &Path, session: SessionId) -> io::Result<()> {
+    match fs::remove_dir_all(session_pastes(pastes, session)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+fn session_pastes(pastes: &Path, session: SessionId) -> PathBuf {
+    pastes.join(session.0.to_string())
 }
 
 fn is_plain_name(name: &str) -> bool {

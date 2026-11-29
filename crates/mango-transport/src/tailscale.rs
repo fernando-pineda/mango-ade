@@ -6,6 +6,10 @@ use tokio::process::Command;
 
 use crate::identity::{IdentityError, IdentitySource, LocalNode, UserId};
 
+#[cfg(target_os = "macos")]
+const PROGRAM: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+#[cfg(not(target_os = "macos"))]
+const PROGRAM: &str = "tailscale";
 const RUNNING: &str = "Running";
 const PEER_NOT_FOUND: &str = "peer not found";
 
@@ -62,7 +66,7 @@ struct UserProfile {
 }
 
 async fn tailscale(args: &[&str]) -> Result<Output, IdentityError> {
-    Command::new("tailscale")
+    Command::new(PROGRAM)
         .args(args)
         .output()
         .await

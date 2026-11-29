@@ -9,10 +9,11 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use mango_daemon::{EventSink, Service};
 use mango_protocol::session::{
-    ReportedStatus, Session, SessionError, SessionId, SessionInfo, SessionRequest, SessionResponse,
+    ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionInfo, SessionRequest,
+    SessionResponse, SplitDirection,
 };
 use rustix::process::Signal;
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::clock::now_ms;
 use crate::dir::SessionDir;
@@ -26,12 +27,15 @@ const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
 const MAX_SIZE: u16 = 1000;
 const CLOSE_GRACE: Duration = Duration::from_secs(3);
+const SPLIT_QUEUE: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
     pub state_dir: PathBuf,
     pub daemon_socket: PathBuf,
     pub holder: HolderCommand,
+    pub env: Vec<(String, String)>,
+    pub ended: mpsc::UnboundedSender<SessionId>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -42,12 +46,14 @@ pub enum SessionServiceError {
     Store(String),
 }
 
+#[derive(Clone)]
 pub struct SessionService(Arc<Shared>);
 
 struct Shared {
     config: SessionConfig,
     store: Store,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
+    splits: broadcast::Sender<SessionEvent>,
 }
 
 impl SessionService {
@@ -70,11 +76,27 @@ impl SessionService {
             config,
             store,
             live: Mutex::new(HashMap::new()),
+            splits: broadcast::channel(SPLIT_QUEUE).0,
         });
         for session in stored {
             shared.restore(&session).await;
         }
         Ok(Self(shared))
+    }
+
+    pub fn contains(&self, session: SessionId) -> bool {
+        self.0
+            .sessions()
+            .get(&session)
+            .is_some_and(|live| !live.is_closing())
+    }
+
+    pub fn subtree(&self, session: SessionId) -> Result<Vec<SessionId>, SessionError> {
+        if !self.contains(session) {
+            return Ok(Vec::new());
+        }
+        let ids = subtree(&self.0.store.all()?, session);
+        Ok(ids.into_iter().filter(|id| self.contains(*id)).collect())
     }
 }
 
@@ -116,6 +138,12 @@ impl Service for SessionService {
                 start,
                 len,
             } => shared.scrollback(session, start, len).await,
+            SessionRequest::Watch => Ok(shared.watch(events)),
+            SessionRequest::Layout {
+                origin,
+                session,
+                direction,
+            } => shared.layout(origin, session, direction),
         };
         outcome.unwrap_or_else(SessionResponse::Error)
     }
@@ -169,6 +197,7 @@ impl Shared {
         if let Some(parent) = session.parent {
             env.push(("MANGO_PARENT".to_owned(), parent.0.to_string()));
         }
+        env.extend(self.config.env.iter().cloned());
         HolderSpec {
             command: session.command.clone(),
             cwd: session.cwd.clone(),
@@ -265,6 +294,7 @@ impl Shared {
         if let Err(error) = std::fs::remove_dir_all(dir.path()) {
             eprintln!("cannot remove {}: {error}", dir.path().display());
         }
+        let _ = self.config.ended.send(id);
     }
 
     async fn create(
@@ -426,6 +456,38 @@ impl Shared {
             .map_err(|_| SessionError::Interrupted(session))?;
         let text = text.await.map_err(|_| SessionError::Interrupted(session))?;
         Ok(SessionResponse::Text(text))
+    }
+
+    fn watch(&self, events: EventSink<Session>) -> SessionResponse {
+        let mut splits = self.splits.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let received = tokio::select! {
+                    () = events.closed() => return,
+                    received = splits.recv() => received,
+                };
+                let split = match received {
+                    Ok(split) => split,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                if events.send(split).await.is_err() {
+                    return;
+                }
+            }
+        });
+        SessionResponse::Accepted
+    }
+
+    fn layout(&self, origin: SessionId, session: SessionId, direction: SplitDirection) -> Outcome {
+        self.session(origin)?;
+        self.session(session)?;
+        let _ = self.splits.send(SessionEvent::Split {
+            origin,
+            session,
+            direction,
+        });
+        Ok(SessionResponse::Accepted)
     }
 
     async fn scrollback(&self, session: SessionId, start: u64, len: u32) -> Outcome {

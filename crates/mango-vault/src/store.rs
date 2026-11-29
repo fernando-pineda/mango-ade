@@ -60,6 +60,9 @@ impl Store {
     }
 
     pub async fn load(&self) -> Result<Entries, StoreError> {
+        if !self.check_dir().await? {
+            return Ok(Entries::new());
+        }
         let path = self.dir.join(VAULT_FILE);
         let mut sealed = match tokio::fs::read(&path).await {
             Ok(sealed) => sealed,
@@ -94,22 +97,31 @@ impl Store {
     }
 
     async fn ensure_dir(&self) -> Result<(), StoreError> {
-        let failed = |source| StoreError::Io {
-            path: self.dir.clone(),
-            source,
-        };
+        if self.check_dir().await? {
+            return Ok(());
+        }
+        tokio::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(DIR_MODE)
+            .create(&self.dir)
+            .await
+            .map_err(|source| StoreError::Io {
+                path: self.dir.clone(),
+                source,
+            })
+    }
+
+    async fn check_dir(&self) -> Result<bool, StoreError> {
         match tokio::fs::metadata(&self.dir).await {
             Ok(metadata) if metadata.permissions().mode() & GROUP_OR_OTHER_BITS != 0 => {
                 Err(StoreError::DirTooOpen(self.dir.clone()))
             }
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => tokio::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(DIR_MODE)
-                .create(&self.dir)
-                .await
-                .map_err(failed),
-            Err(source) => Err(failed(source)),
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(StoreError::Io {
+                path: self.dir.clone(),
+                source,
+            }),
         }
     }
 

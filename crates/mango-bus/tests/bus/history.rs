@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt;
+
 use mango_protocol::bus::BusError;
 use mango_protocol::session::SessionId;
 
@@ -49,5 +51,17 @@ async fn history_of_a_quiet_session_is_empty() {
 
     assert!(history(&mut client, 5, 5).await.unwrap().is_empty());
 
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_message_store_directory_is_private() {
+    let root = TempDir::new();
+    let state = root.path().join("bus");
+    let daemon = start_bus(&state, fixture()).await;
+
+    let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+
+    assert_eq!(mode, 0o700);
     daemon.stop().await.unwrap();
 }

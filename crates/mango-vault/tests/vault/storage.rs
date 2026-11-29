@@ -217,3 +217,28 @@ async fn a_crash_between_write_and_rename_keeps_the_previous_vault() {
     assert!(!temp.exists());
     restarted.stop().await;
 }
+
+#[tokio::test]
+async fn a_vault_never_written_lists_nothing_and_creates_no_directory() {
+    let root = TempDir::new();
+    let state = root.path().join("vault");
+    let mut daemon = Daemon::start(&state, RecordingTypist::default()).await;
+
+    let listed = daemon.request(VaultRequest::List).await;
+
+    assert_eq!(listed, VaultResponse::Entries(Vec::new()));
+    assert!(!state.exists());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn reading_from_a_state_dir_open_to_other_users_is_refused() {
+    let state = TempDir::new();
+    fs::set_permissions(state.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut daemon = Daemon::start(state.path(), RecordingTypist::default()).await;
+
+    let listed = storage_error(daemon.request(VaultRequest::List).await);
+
+    assert!(listed.contains("open to group or other users"), "{listed}");
+    daemon.stop().await;
+}

@@ -8,6 +8,6 @@ pub use identity::{IdentityError, IdentitySource, LocalNode, UserId};
 pub use quic::{
     HostCredentialPaths, QUIC_PORT, QuicConnection, QuicError, QuicListener, connect_quic,
 };
-pub use socket_path::{SocketPathError, default_socket_path};
+pub use socket_path::{SocketPathError, StateRootError, default_socket_path, default_state_root};
 pub use tailscale::TailscaleCli;
-pub use unix::{UnixError, UnixServer};
+pub use unix::{UnixError, UnixServer, prepare_private_dir};

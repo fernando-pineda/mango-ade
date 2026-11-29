@@ -33,6 +33,8 @@ pub async fn session_services(
             program: holder,
             args: vec![OsString::from("holder")],
         },
+        env: Vec::new(),
+        ended: tokio::sync::mpsc::unbounded_channel().0,
     })
     .await
     .map_err(|error| error.to_string())?;

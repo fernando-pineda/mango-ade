@@ -1,0 +1,94 @@
+---
+name: mango
+description: Drive Mango from inside a terminal session - create child sessions, send and receive messages, report status, read another terminal, arrange the view, use a browser and the computer on your own display, and use secrets without seeing them. Use whenever MANGO_SESSION is set or the task mentions mango sessions, agents, inbox or secrets.
+---
+
+# Mango
+
+Mango runs every agent in a terminal session owned by the `mango daemon`. Sessions form a tree: a top-level session is an agent, sessions it creates are its children. Drive everything with the `mango` command.
+
+Inside a session the daemon sets:
+- `MANGO_SESSION`: your session id.
+- `MANGO_PARENT`: the session that created you (absent for an agent).
+- `MANGO_SOCK`: the daemon socket. `mango` reads it on its own.
+
+Session ids are numbers. `mango session ls` shows them.
+
+## Commands
+
+```
+mango session new [--parent <s>] --name <n> [--cwd <dir>] -- <command>...
+mango session ls [--json]
+mango session close [--tree] <s>
+mango status working|waiting|done [text]
+mango send [--tree] <s> <text>
+mango inbox [--wait] [--last <n>] [--json]
+mango read <s> --last <n>
+mango layout split right|down <s>
+mango secret ls [--json]
+mango secret run --env VAR=<name> [--env VAR=<name>]... -- <command>...
+mango secret fill <name>
+mango browser open [--profile <p>] <url>
+mango computer screenshot <file.png>
+mango computer click [--right|--middle|--double|--triple] [--modifiers <m>] [<x> <y>]
+mango computer move <x> <y>
+mango computer drag <x1> <y1> <x2> <y2> [--modifiers <m>]
+mango computer cursor
+mango computer type <text>
+mango computer key <combo> [--repeat <n>]
+mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <y>]
+```
+
+- `session new` prints the new id. Inside a session the new session is your child unless `--parent` names another one. The directory defaults to your current directory.
+- `session close --tree` closes the session and every session below it. It prints the closed ids.
+- `status` tells the owner what you are doing. Report `working` when you start, `waiting` when you need input, `done` with a short result when you finish.
+- `send` delivers a stored message to a session's inbox; `--tree` delivers it to the session and all its descendants. Never type into another session's terminal to talk to it.
+- `inbox` prints your unread messages once and marks them read. `--wait` blocks until at least one arrives. `--last <n>` prints the last n messages you sent (`to <id>: <text>`) or received, read or not, without marking anything.
+- `read` prints the last n lines of another session's terminal.
+- `layout split` asks the desktop app to open session `<s>` next to your own pane (right or down). It does nothing when your pane is not on screen.
+- `secret ls` lists vault entries (name, user, note), never passwords.
+- `secret run` runs the command with each password in the named variable. The value never prints and never enters your context; do not echo or log it.
+- `secret fill` types the entry's user, Tab, and password into your display, where the focused field is. It does not press Enter.
+
+## Display (host only)
+
+Each session gets its own virtual display on its first `browser` or `computer` command. It closes when the session ends or after 15 idle minutes. You only ever act on your own display.
+
+- `browser open` opens the URL in Chrome on your display. `--profile` keeps a named Chrome profile (logins survive); without it the profile is thrown away.
+- `computer screenshot` writes a PNG of your display and prints its size `<width>x<height>`. Look at it before you click.
+- Coordinates are screen pixels from the top-left corner. `click` without coordinates clicks where the pointer is.
+- `key` takes a combo such as `Return`, `ctrl+l` or `shift+Tab`. `type` types text as-is.
+- `cursor` prints the pointer position `<x> <y>`.
+
+## Patterns
+
+Delegate and collect:
+```
+child=$(mango session new --name tests -- sh -c 'make test; mango send "$MANGO_PARENT" "tests exit $?"')
+mango inbox --wait
+mango session close "$child"
+```
+
+Answer the session that wrote to you: messages show `from <id>: <text>`; reply with `mango send <id> <text>`.
+
+Use a password:
+```
+mango secret run --env DB_PASSWORD=staging-db -- psql "host=db user=app"
+```
+
+Log in on a page:
+```
+mango browser open https://example.com/login
+mango computer screenshot /tmp/login.png
+mango computer click 640 410
+mango secret fill example-login
+mango computer key Return
+```
+
+## Exit codes
+
+- 0: done.
+- 1: the daemon refused the request (unknown session, missing secret, version mismatch). The message says why.
+- 2: wrong usage, or a command that needs a session (`status`, `inbox`, `layout`, `browser`, `computer`, `secret fill`) ran outside one.
+- 3: the daemon is not reachable or the connection dropped.
+- `secret run` exits with the command's own code (126 or 127 when it cannot start).

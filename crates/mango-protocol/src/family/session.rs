@@ -6,7 +6,7 @@ pub enum Session {}
 
 impl Family for Session {
     const ID: FamilyId = FamilyId::SESSION;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Request = SessionRequest;
     type Response = SessionResponse;
     type Event = SessionEvent;
@@ -91,6 +91,18 @@ pub enum SessionRequest {
         start: u64,
         len: u32,
     },
+    Watch,
+    Layout {
+        origin: SessionId,
+        session: SessionId,
+        direction: SplitDirection,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SplitDirection {
+    Right,
+    Down,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +134,11 @@ pub enum SessionEvent {
     },
     Detached {
         session: SessionId,
+    },
+    Split {
+        origin: SessionId,
+        session: SessionId,
+        direction: SplitDirection,
     },
 }
 

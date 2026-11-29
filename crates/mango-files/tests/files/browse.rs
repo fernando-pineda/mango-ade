@@ -177,6 +177,26 @@ async fn unreadable_directory_is_permission_denied_for_list_read_and_upload() {
 }
 
 #[tokio::test]
+async fn entries_that_cannot_be_inspected_are_left_out_of_the_listing() {
+    let mut host = Host::start().await;
+    let unsearchable = host.work.join("unsearchable");
+    fs::create_dir(&unsearchable).unwrap();
+    File::create(unsearchable.join("hidden")).unwrap();
+    fs::set_permissions(&unsearchable, Permissions::from_mode(0o400)).unwrap();
+
+    let listed = host.call(list(&unsearchable, None, 10)).await;
+    fs::set_permissions(&unsearchable, Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(
+        listed,
+        FilesResponse::Listing(Listing {
+            entries: Vec::new(),
+            next_after: None,
+        })
+    );
+}
+
+#[tokio::test]
 async fn listing_a_file_and_reading_a_directory_are_refused() {
     let mut host = Host::start().await;
     let file = host.work.join("plain");

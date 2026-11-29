@@ -1,19 +1,134 @@
-use mango_daemon::{DaemonConfig, DaemonError, Services};
-use mango_transport::{QUIC_PORT, SocketPathError, TailscaleCli, default_socket_path};
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use clap::Args;
+use mango_bus::BusService;
+use mango_daemon::{DaemonConfig, DaemonError, DuplicateFamily, Services};
+use mango_files::FilesService;
+use mango_protocol::session::SessionId;
+use mango_session::{HolderCommand, SessionConfig, SessionService, SessionServiceError};
+use mango_transport::{
+    QUIC_PORT, SocketPathError, StateRootError, TailscaleCli, UnixError, default_socket_path,
+    default_state_root, prepare_private_dir,
+};
+use mango_vault::VaultService;
+use tokio::sync::mpsc;
+
+use crate::directory::SessionTree;
+use crate::displays::{Displays, NoDisplay};
+
+#[derive(Args)]
+pub struct DaemonArgs {
+    #[arg(long)]
+    local: bool,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonCommandError {
     #[error(transparent)]
     SocketPath(#[from] SocketPathError),
     #[error(transparent)]
+    StateRoot(#[from] StateRootError),
+    #[error("cannot prepare {path}: {source}")]
+    StateDir { path: PathBuf, source: io::Error },
+    #[error("cannot locate the mango binary: {0}")]
+    Executable(io::Error),
+    #[error(transparent)]
+    PrivateDir(#[from] UnixError),
+    #[error(transparent)]
+    Sessions(#[from] SessionServiceError),
+    #[error(transparent)]
+    Bus(#[from] mango_bus::OpenError),
+    #[error(transparent)]
+    Registry(#[from] DuplicateFamily),
+    #[cfg(target_os = "linux")]
+    #[error("cannot start the display service: {0}")]
+    Display(#[from] mango_display::family::DisplayError),
+    #[error(transparent)]
     Daemon(#[from] DaemonError),
 }
 
-pub async fn run() -> Result<(), DaemonCommandError> {
-    let config = DaemonConfig {
-        socket: default_socket_path()?,
-        quic_port: QUIC_PORT,
+pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
+    let socket = default_socket_path()?;
+    let root = default_state_root()?;
+    prepare_private_dir(&root)?;
+    let program = std::env::current_exe().map_err(DaemonCommandError::Executable)?;
+    let (ended, ended_sessions) = mpsc::unbounded_channel();
+    let sessions = SessionService::start(SessionConfig {
+        state_dir: root.join("session"),
+        daemon_socket: socket.clone(),
+        env: session_path(&program)
+            .map(|path| ("PATH".to_owned(), path))
+            .into_iter()
+            .collect(),
+        holder: HolderCommand {
+            program,
+            args: vec![OsString::from("holder")],
+        },
+        ended,
+    })
+    .await?;
+    let files_dir = root.join("files");
+    let files = FilesService::open(&files_dir).map_err(|source| DaemonCommandError::StateDir {
+        path: files_dir,
+        source,
+    })?;
+    let vault_dir = root.join("vault");
+    let services = Services::new()
+        .with(BusService::open(
+            &root.join("bus"),
+            SessionTree(sessions.clone()),
+        )?)?
+        .with(sessions)?
+        .with(files.clone())?;
+    let (services, displays) = if args.local {
+        let services = services.with(VaultService::new(vault_dir, NoDisplay))?;
+        (services, Displays::none())
+    } else {
+        Displays::start(services, vault_dir, root.join("display")).await?
     };
-    mango_daemon::run(config, TailscaleCli, Services::new()).await?;
+    tokio::spawn(clean_up_ended_sessions(files, displays, ended_sessions));
+    let config = DaemonConfig {
+        socket,
+        quic_port: (!args.local).then_some(QUIC_PORT),
+    };
+    mango_daemon::run(config, TailscaleCli, services).await?;
     Ok(())
+}
+
+fn session_path(program: &Path) -> Option<String> {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = program
+        .parent()
+        .map(Path::to_owned)
+        .into_iter()
+        .chain(std::env::split_paths(&inherited));
+    let joined = match std::env::join_paths(dirs) {
+        Ok(joined) => joined,
+        Err(error) => {
+            eprintln!("sessions keep the inherited PATH: {error}");
+            return None;
+        }
+    };
+    match joined.into_string() {
+        Ok(path) => Some(path),
+        Err(_) => {
+            eprintln!("sessions keep the inherited PATH: it is not valid UTF-8");
+            None
+        }
+    }
+}
+
+async fn clean_up_ended_sessions(
+    files: FilesService,
+    displays: Displays,
+    mut ended: mpsc::UnboundedReceiver<SessionId>,
+) {
+    while let Some(session) = ended.recv().await {
+        if let Err(error) = files.remove_pastes(session).await {
+            eprintln!("cannot remove the pastes of session {}: {error}", session.0);
+        }
+        displays.close(session).await;
+    }
 }

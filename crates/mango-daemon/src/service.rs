@@ -60,6 +60,10 @@ impl<F: Family> EventSink<F> {
             .await
             .map_err(|_| SendError::ChannelClosed)
     }
+
+    pub async fn closed(&self) {
+        self.outbox.closed().await;
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
