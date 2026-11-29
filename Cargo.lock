@@ -507,6 +507,18 @@ version = "0.1.0"
 [[package]]
 name = "mango-files"
 version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "mango-client",
+ "mango-daemon",
+ "mango-protocol",
+ "mango-transport",
+ "postcard",
+ "rustix",
+ "serde",
+ "serde_bytes",
+ "tokio",
+]
 
 [[package]]
 name = "mango-protocol"
