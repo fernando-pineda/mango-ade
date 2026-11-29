@@ -1,0 +1,178 @@
+# mango specification
+
+Mango is an agentic development environment: a daemon that owns terminal sessions for agents, a CLI that agents use from inside those sessions, and client apps for macOS and iOS. This file records the decisions taken so far. It is the source of truth for every task.
+
+## Goals
+
+- Very low key-to-screen latency, low RAM, near zero idle CPU. These are measured in CI with fixed limits.
+- Agents drive mango with shell commands and one skill. Mango knows nothing about any specific agent tool.
+- Everything outside the daemon, the protocol and the session holder can be changed by the user through mods.
+
+## Out of scope
+
+- Compatibility with herdr.
+- Passkeys, 2FA, TOTP.
+- Several remote machines. There are exactly two places: Host and Local.
+- Messages between a Local agent and a Host agent.
+- Code editor, built-in model chat, mod store, several users.
+- Browser fingerprint spoofing, captcha solving, proxy rotation.
+
+## Places
+
+- Host: the VPS (Linux). Runs `mango daemon` as a systemd user service.
+- Local: the Mac that runs the desktop app. Runs its own `mango daemon`, started by the app on first use.
+- The two daemons never talk to each other. The app is a client of both and holds no session state.
+- Local has no Dashboard, no displays and no computer use.
+- The iOS app connects to Host only.
+
+## Components
+
+One binary, `mango`, with subcommands.
+
+- `mango daemon`: owns sessions, the message bus, displays, files, vault, usage data. State in SQLite.
+- Session holder: one minimal process per session that owns the PTY and keeps it alive. The daemon reconnects to holders when it starts, so a daemon update or crash does not end sessions or agents.
+- `mango <command>`: the CLI. Talks to the daemon over a Unix socket. Every command accepts `--json`.
+- MCP server exposing the same commands as tools.
+- Desktop app: Tauri 2, React, TypeScript. macOS only for now.
+- iOS app: Tauri 2, same React code base, different layout.
+
+## Protocol
+
+- One versioned protocol shared by CLI, desktop app and iOS app. A client that meets a daemon with an incompatible version says which side to update.
+- Network transport: QUIC, reachable only inside Tailscale.
+- Client identity: the daemon asks Tailscale which device and user is connecting and accepts only the owner's devices. No login step.
+- Terminal output travels as the raw byte stream. On attach or reconnect the daemon sends a snapshot of the screen state, then the live stream. Scrollback lives in the daemon; the client keeps a small window and asks for more.
+
+## Sessions and agents
+
+- A session is a terminal with a command, a working directory and a place.
+- Sessions form a tree: a session may have a parent. A top-level session is an agent; sessions it creates are its children and live in the same place.
+- The daemon injects `MANGO_SESSION`, `MANGO_PARENT` and `MANGO_SOCK` into every session.
+- Status is reported by whoever runs in the session: `mango status working|waiting|done [text]`. Without reports, the daemon falls back to terminal activity.
+- Scrollback is persisted. After a host reboot the daemon restores the tree and relaunches each session with its original command.
+- Closing a session can close its whole subtree in one step.
+
+## Messages
+
+- Structured delivery through the daemon bus, never by typing into another session's PTY. Every message is stored.
+- `mango send <session> <text>`, `mango send --tree <session> <text>`, `mango inbox [--wait]`, `mango read <session> --last <n>`.
+
+## CLI sketch
+
+```
+mango session new [--parent <s>] --name <n> [--cwd <dir>] -- <command>
+mango session ls | close [--tree] <s>
+mango status working|waiting|done [text]
+mango send [--tree] <s> <text>
+mango inbox [--wait]
+mango read <s> --last <n>
+mango layout split right|down <s>
+mango browser open [--profile <p>] <url>
+mango computer screenshot|click|type|key|scroll ...
+mango secret ls | fill <name> | run --env VAR=<name> -- <command>
+mango mod check <dir>
+mango doctor | update
+```
+
+Mango installs one skill that teaches these commands to agents.
+
+## Desktop app
+
+Main window, two zones only: a left sidebar and the terminal area.
+
+```
+┌─────────────────────────────┬────────────────────────────────────────────────────┐
+│  Dashboard                  │ terminal (tiling)                                  │
+│  Vault                      │                                                    │
+│                             │                                                    │
+│ Agents                      │                                                    │
+│ Pinned 1                    │                                                    │
+│  Spin Cycle Showdown  17h ○ │                                                    │
+│  └ hang-physics           ○ │                                                    │
+│ Done 1                      │                                                    │
+│  Lyddia          ovh  10m ● │                                                    │
+│  ├ landing-pos-section    ● │                                                    │
+│ Idle 6                      │                                                    │
+│  Personal        ovh  <1m ○ │                                                    │
+│  mango-ade       mac   2h ○ │                                                    │
+│                             │                                                    │
+│  Settings                   │                                                    │
+│  CPU 129% · RAM 49% · 64%   ├────────────────────────────────────────────────────┤
+│                             │ Claude 41% · Mistral 8% · OpenCode 12% · Fal $3.20 │
+└─────────────────────────────┴────────────────────────────────────────────────────┘
+```
+
+- Sidebar title is "Agents". Sections by state with counts: Pinned, Working, Done, Idle. An agent moves between sections on its own.
+- An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them and can be collapsed.
+- Row: name, place label (host name or `mac`), time since last activity, state dot (filled = unseen output, hollow = seen), a display mark when the agent has a live display.
+- Top of the sidebar: Dashboard, then Vault. Dashboard is hidden for Local.
+- Bottom of the sidebar: Settings, then one line with Host CPU, RAM and disk. Values change color as they rise.
+- Footer under the terminal area: usage of the owner's subscriptions only. One footer for all panes. It is a mod zone.
+- No top bar, no tab bar, no status bar.
+- Command palette (Cmd+K): jump to a session, create one, send a message.
+- New agent dialog: name, place (Host or Local), directory, command.
+
+Tiling
+
+- Split right (Cmd+D), split down (Cmd+Shift+D), move focus (Cmd+Opt+arrows), zoom a pane (Cmd+Shift+Enter), resize by dragging borders, drag a sidebar row to an edge to open it there.
+- Each agent remembers its layout.
+- Agents can arrange the view with `mango layout`.
+
+UI rules (hard)
+
+- The main UI is built only from Cult UI components (https://www.cult-ui.com), themed or modified. A custom component is allowed only when it is strictly necessary and no Cult UI component can do the job; each one is listed in the PR with the reason. The terminal view (xterm.js with the WebGL renderer) and the display video canvas are the known cases.
+- Dense, dark by default, minimal. Animations are kept away from the terminal.
+- Terminal bytes go from Rust to xterm.js through a binary channel and never through React state. Only visible panes have a mounted terminal. Lists are virtualized.
+
+Also in the app: paste an image or file into a session (uploaded to the session's place, path inserted), notifications when an agent waits or finishes with reply from the notification, a per-agent timeline (messages, state changes, computer use actions, secrets used).
+
+## Dashboard (Host only)
+
+A pure UI desktop for the host with tabs Files, Browser, Apps. A launcher plus a view, not a window manager.
+
+- Files: browse everything the owner's user can read (no sudo). Upload by dragging from Finder, download by dragging out, resumable transfers, previews, "open terminal here", "send path to an agent".
+- Browser: the host Chrome, live.
+- Apps: grid of the host's graphical applications (from `.desktop` files). An app runs on the owner's display and is viewed with the same video stream.
+
+## Displays and computer use (Host only)
+
+- A display is a virtual X display (Xvfb). No KVM or GPU is needed.
+- The owner has one display, shown in the Dashboard. It is always alive.
+- Each agent gets its own display, created on its first computer use action, so an agent never moves the owner's pointer.
+- Everything graphical that belongs to an agent runs in its own cgroup (`systemd-run --user --scope`). Closing the agent's session kills the cgroup. An agent display with no action and no viewer for 15 minutes is closed (configurable).
+- Chrome is the normal stable build, with a window, with a persistent profile. Profiles are named resources held by one Chrome at a time; without a named profile an agent gets an empty disposable one. The Chrome sandbox is never disabled silently.
+- Agents act through OS level input (XTest by default), following the Anthropic computer use tool schema, exposed by CLI and MCP.
+- Video (H.264) is encoded only while someone is watching. The owner can take control, which pauses the agent's input.
+- `mango doctor` reports what is missing. Without a display stack, Browser and Apps are hidden with the reason; everything else works.
+
+## Vault
+
+- Purpose: an agent can use a password without the value entering its context. Nothing more.
+- Entry: name, user, password, note. One vault per place, with "copy to the other place".
+- `mango secret fill <name>` types the value into the agent's display. `mango secret run` injects it as an environment variable. No command returns the value to an agent.
+- The owner sees and edits entries in the Vault screen.
+- Storage: encrypted file plus key file readable only by the owner's user. Always unlocked. This keeps secrets out of agent context; it does not stop a process running as the same user.
+
+## Mods
+
+- Config in `~/.config/mango/config.toml`: theme, fonts, key bindings, sidebar sections. Reloaded on save.
+- UI mods in `~/.config/mango/mods/<name>/` (JS or TS). No limits: a mod may replace any view, including the terminal renderer. Performance of a mod is the user's responsibility. Reloaded on save; `mango mod check` validates.
+- Daemon hooks: executables in any language run on events.
+- Built-in views use the same mod API.
+- `mango app --no-mods` starts without mods.
+- Bundled mods: host usage (CPU, RAM, disk, per agent) and subscription usage (footer).
+- Config, mods and templates are plain files that can be versioned.
+
+## Quality
+
+- Automated measurements on every change, with limits: key-to-screen latency, app RAM with four visible terminals, idle CPU.
+- One-line installer, `mango update`, `mango doctor`.
+
+## Build stages
+
+0. Repository skeleton and protocol.
+1. In parallel: sessions with holder; bus, CLI and skill; app with Agents, terminal and tiling; displays and computer use; file service; vault in the daemon.
+2. In parallel: Dashboard UI; Vault UI; mod API; usage mods and footer; notifications and timeline; installer, doctor and measurements.
+3. iOS app.
+
+Later: per-agent changes view, port preview, agent templates, global search, resource limits per agent, computer use on Local.
