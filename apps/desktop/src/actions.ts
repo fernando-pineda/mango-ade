@@ -1,0 +1,48 @@
+import type { Direction } from "@/layout/tree"
+import { findPane } from "@/layout/tree"
+import { createSession, type PlaceId } from "@/lib/ipc"
+import { placesStore, sessionKey, type SessionKey } from "@/state/places"
+import { openSession, splitPane, workspaceStore } from "@/state/workspace"
+
+export const LOGIN_SHELL = ["sh", "-c", 'exec "${SHELL:-/bin/sh}" -l']
+
+export function shellLine(line: string): string[] {
+  return line.trim() === "" ? LOGIN_SHELL : ["sh", "-c", line]
+}
+
+export async function newAgent(place: PlaceId, name: string, cwd: string | null, line: string): Promise<void> {
+  const session = await createSession({ place, parent: null, name, cwd, command: shellLine(line) })
+  const key = sessionKey(place, session.id)
+  openSession(key, key)
+}
+
+async function newShell(agentKey: SessionKey, cwdFrom: SessionKey): Promise<SessionKey | null> {
+  const { sessions } = placesStore.get()
+  const agent = sessions.get(agentKey)
+  if (!agent) return null
+  const source = sessions.get(cwdFrom)
+  const cwd = source && source.place === agent.place ? source.session.cwd : agent.session.cwd
+  const session = await createSession({
+    place: agent.place,
+    parent: agent.session.id,
+    name: "shell",
+    cwd,
+    command: LOGIN_SHELL,
+  })
+  return sessionKey(agent.place, session.id)
+}
+
+export async function splitFocused(edge: Direction): Promise<void> {
+  const { active, layouts } = workspaceStore.get()
+  const agent = active === null ? undefined : layouts[active]
+  if (active === null || !agent) return
+  const pane = findPane(agent.layout, agent.focused)
+  if (!pane) return
+  const key = await newShell(active, pane.session)
+  if (key !== null) splitPane(pane.id, edge, key)
+}
+
+export async function newSessionIn(agentKey: SessionKey): Promise<void> {
+  openSession(agentKey, agentKey)
+  await splitFocused("right")
+}

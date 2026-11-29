@@ -8,3 +8,26 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[lib]
+name = "mango_desktop"
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+mango-client.workspace = true
+mango-protocol.workspace = true
+mango-transport.workspace = true
+serde.workspace = true
+tauri = { version = "2.13.0", features = [] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+mango-daemon.workspace = true
+mango-session = { path = "../../../crates/mango-session" }
+rustix = { workspace = true, features = ["process"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

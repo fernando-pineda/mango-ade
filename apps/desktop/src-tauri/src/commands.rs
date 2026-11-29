@@ -1,0 +1,97 @@
+use mango_protocol::session::SessionId;
+use tauri::State;
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+
+use crate::attach::{Attachments, Size};
+use crate::config::PlaceId;
+use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
+
+#[tauri::command]
+pub fn places(places: State<'_, Places>) -> Vec<PlaceSnapshot> {
+    places.snapshots()
+}
+
+#[tauri::command]
+pub async fn create_session(
+    places: State<'_, Places>,
+    place: PlaceId,
+    parent: Option<u64>,
+    name: String,
+    cwd: Option<String>,
+    command: Vec<String>,
+) -> Result<SessionDto, CommandError> {
+    let session = NewSession {
+        parent: parent.map(SessionId),
+        name,
+        cwd,
+        command,
+    };
+    places.create(place, session).await
+}
+
+#[tauri::command]
+pub async fn attach(
+    places: State<'_, Places>,
+    attachments: State<'_, Attachments>,
+    place: PlaceId,
+    session: u64,
+    cols: u16,
+    rows: u16,
+    output: Channel<InvokeResponseBody>,
+) -> Result<u64, CommandError> {
+    let size = terminal_size(cols, rows)?;
+    let connector = places.connector(place)?;
+    let sink = Box::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
+    Ok(attachments.attach(place, connector, SessionId(session), size, sink))
+}
+
+#[tauri::command]
+pub fn detach(attachments: State<'_, Attachments>, attachment: u64) {
+    attachments.detach(attachment);
+}
+
+#[tauri::command]
+pub async fn resize(
+    places: State<'_, Places>,
+    attachments: State<'_, Attachments>,
+    attachment: u64,
+    cols: u16,
+    rows: u16,
+) -> Result<(), CommandError> {
+    let (place, session) = attachments.resize(attachment, terminal_size(cols, rows)?)?;
+    places.resize(place, session, cols, rows).await
+}
+
+#[tauri::command]
+pub async fn send_input(
+    places: State<'_, Places>,
+    request: Request<'_>,
+) -> Result<(), CommandError> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(CommandError::BadInput("body must be raw bytes"));
+    };
+    let place = match header(&request, "mango-place")? {
+        "host" => PlaceId::Host,
+        "local" => PlaceId::Local,
+        _ => return Err(CommandError::BadInput("unknown place")),
+    };
+    let session = header(&request, "mango-session")?
+        .parse()
+        .map_err(|_| CommandError::BadInput("session must be a number"))?;
+    places.input(place, SessionId(session), bytes.clone()).await
+}
+
+fn header<'a>(request: &'a Request<'_>, name: &'static str) -> Result<&'a str, CommandError> {
+    request
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .ok_or(CommandError::BadInput(name))
+}
+
+fn terminal_size(cols: u16, rows: u16) -> Result<Size, CommandError> {
+    if cols == 0 || rows == 0 {
+        return Err(CommandError::BadInput("terminal size must not be zero"));
+    }
+    Ok(Size { cols, rows })
+}
