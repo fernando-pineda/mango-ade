@@ -8,3 +8,18 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+mango-daemon.workspace = true
+mango-protocol.workspace = true
+postcard.workspace = true
+ring = "0.17.14"
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
+
+[dev-dependencies]
+mango-client.workspace = true
+mango-transport.workspace = true
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
