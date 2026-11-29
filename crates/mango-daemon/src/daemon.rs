@@ -1,0 +1,145 @@
+use std::fmt::Display;
+use std::future::Future;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mango_transport::{
+    HostCredentialPaths, IdentitySource, QuicConnection, QuicListener, UnixError, UnixServer,
+};
+use tokio::signal::unix::{SignalKind, signal};
+
+use crate::channel::{ChannelError, serve_channel};
+use crate::service::Services;
+
+pub(crate) const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
+const NETWORK_RETRY: Duration = Duration::from_secs(10);
+const ACCEPT_RETRY: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone)]
+pub struct DaemonConfig {
+    pub socket: PathBuf,
+    pub quic_port: u16,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DaemonError {
+    #[error(transparent)]
+    Unix(#[from] UnixError),
+    #[error("cannot listen for signals: {0}")]
+    Signal(io::Error),
+}
+
+pub async fn run<I: IdentitySource>(
+    config: DaemonConfig,
+    identity: I,
+    services: Services,
+) -> Result<(), DaemonError> {
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(DaemonError::Signal)?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(DaemonError::Signal)?;
+    let shutdown = async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    };
+    serve_until(config, identity, services, shutdown).await
+}
+
+pub async fn serve_until<I, F>(
+    config: DaemonConfig,
+    identity: I,
+    services: Services,
+    shutdown: F,
+) -> Result<(), DaemonError>
+where
+    I: IdentitySource,
+    F: Future<Output = ()>,
+{
+    let unix = UnixServer::bind(&config.socket).await?;
+    println!("listening on unix {}", unix.path().display());
+    let services = Arc::new(services);
+    let credential = HostCredentialPaths::beside(&config.socket);
+    let network = serve_network(
+        Arc::new(identity),
+        config.quic_port,
+        credential,
+        services.clone(),
+    );
+    tokio::select! {
+        () = shutdown => {}
+        () = serve_unix(&unix, services) => {}
+        () = network => {}
+    }
+    Ok(())
+}
+
+async fn serve_unix(unix: &UnixServer, services: Arc<Services>) {
+    loop {
+        match unix.accept().await {
+            Ok(stream) => {
+                tokio::spawn(log_channel(
+                    serve_channel(stream, services.clone()),
+                    "unix socket",
+                ));
+            }
+            Err(error) => {
+                eprintln!("unix socket accept failed: {error}");
+                tokio::time::sleep(ACCEPT_RETRY).await;
+            }
+        }
+    }
+}
+
+async fn serve_network<I: IdentitySource>(
+    identity: Arc<I>,
+    port: u16,
+    credential: HostCredentialPaths,
+    services: Arc<Services>,
+) {
+    let mut last_reason = String::new();
+    loop {
+        match QuicListener::bind(identity.clone(), port, credential.clone()).await {
+            Ok(mut listener) => {
+                last_reason.clear();
+                match listener.local_addr() {
+                    Ok(address) => println!("listening on quic {address}"),
+                    Err(error) => eprintln!("listening on quic, address unknown: {error}"),
+                }
+                while let Some(connection) = listener.accept().await {
+                    tokio::spawn(serve_connection(connection, services.clone()));
+                }
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                if reason != last_reason {
+                    eprintln!("network listener waiting: {reason}");
+                    last_reason = reason;
+                }
+                tokio::time::sleep(NETWORK_RETRY).await;
+            }
+        }
+    }
+}
+
+async fn serve_connection(connection: QuicConnection, services: Arc<Services>) {
+    let peer = connection.remote_address();
+    loop {
+        match connection.accept_channel().await {
+            Ok(stream) => {
+                tokio::spawn(log_channel(serve_channel(stream, services.clone()), peer));
+            }
+            Err(error) => {
+                eprintln!("connection from {peer} ended: {error}");
+                return;
+            }
+        }
+    }
+}
+
+async fn log_channel(serve: impl Future<Output = Result<(), ChannelError>>, origin: impl Display) {
+    if let Err(error) = serve.await {
+        eprintln!("channel from {origin} closed: {error}");
+    }
+}
