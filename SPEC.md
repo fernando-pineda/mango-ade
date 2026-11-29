@@ -55,7 +55,8 @@ One binary, `mango`, with subcommands.
 ## Messages
 
 - Structured delivery through the daemon bus, never by typing into another session's PTY. Every message is stored.
-- `mango send <session> <text>`, `mango send --tree <session> <text>`, `mango inbox [--wait]`, `mango read <session> --last <n>`.
+- `mango send <session> <text>`, `mango send --tree <session> <text>`, `mango inbox [--wait]`, `mango inbox --last <n>` for message history.
+- `mango read <session> --last <n>` prints the last lines of another session's terminal. It belongs to sessions, not to the bus.
 
 ## CLI sketch
 
@@ -64,7 +65,7 @@ mango session new [--parent <s>] --name <n> [--cwd <dir>] -- <command>
 mango session ls | close [--tree] <s>
 mango status working|waiting|done [text]
 mango send [--tree] <s> <text>
-mango inbox [--wait]
+mango inbox [--wait] [--last <n>]
 mango read <s> --last <n>
 mango layout split right|down <s>
 mango browser open [--profile <p>] <url>
@@ -171,9 +172,12 @@ A pure UI desktop for the host with tabs Files, Browser, Apps. A launcher plus a
 
 ## Build stages
 
-0. Repository skeleton and protocol.
-1. In parallel: sessions with holder; bus, CLI and skill; app with Agents, terminal and tiling; displays and computer use; file service; vault in the daemon.
-2. In parallel: Dashboard UI; Vault UI; mod API; usage mods and footer; notifications and timeline; installer, doctor and measurements.
+0. Repository skeleton and protocol. Done.
+1. In parallel, one crate each, none touching the `mango` binary crate: sessions with holder; bus; displays and computer use; file service; vault; desktop app with Agents, terminal and tiling.
+1b. One task: CLI commands for every service, composition of the services into `mango daemon`, the agent skill, and the app starting the Local daemon.
+2. In parallel: Dashboard UI; Vault UI; display video stream; mod API with the usage mods and footer; notifications and timeline; installer, doctor, measurements and MCP server.
 3. iOS app.
+
+Every service takes its state directory from the composer and keeps its own files there.
 
 Later: per-agent changes view, port preview, agent templates, global search, resource limits per agent, computer use on Local.
