@@ -1,0 +1,181 @@
+use mango_protocol::session::SessionId;
+use mango_protocol::{Family, FamilyId, NoEvent};
+use serde::{Deserialize, Serialize};
+
+pub enum Display {}
+
+impl Family for Display {
+    const ID: FamilyId = FamilyId::DISPLAY;
+    const VERSION: u16 = 1;
+    type Request = DisplayRequest;
+    type Response = DisplayResponse;
+    type Event = NoEvent;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Target {
+    Owner,
+    Agent(SessionId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: u16,
+    pub y: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Click {
+    pub at: Option<Point>,
+    pub modifiers: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    Screenshot,
+    LeftClick(Click),
+    RightClick(Click),
+    MiddleClick(Click),
+    DoubleClick(Click),
+    TripleClick(Click),
+    LeftClickDrag {
+        start: Point,
+        end: Point,
+        modifiers: Option<String>,
+    },
+    MouseMove(Point),
+    LeftMouseDown,
+    LeftMouseUp,
+    CursorPosition,
+    Scroll {
+        direction: ScrollDirection,
+        amount: u8,
+        at: Option<Point>,
+        modifiers: Option<String>,
+    },
+    Type(String),
+    Key {
+        combo: String,
+        repeat: u8,
+    },
+    HoldKey {
+        combo: String,
+        duration_ms: u32,
+    },
+    Wait {
+        duration_ms: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayRequest {
+    Act {
+        target: Target,
+        action: Action,
+    },
+    OpenUrl {
+        target: Target,
+        url: String,
+        profile: Option<String>,
+    },
+    Apps,
+    LaunchApp {
+        target: Target,
+        app: String,
+    },
+    Close {
+        target: Target,
+    },
+    List,
+    Doctor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayResponse {
+    Acted(ActionOutput),
+    Opened,
+    Apps(Vec<App>),
+    Launched,
+    Closed,
+    Displays(Vec<DisplayInfo>),
+    Doctor(DoctorReport),
+    Error(DisplayError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActionOutput {
+    Done,
+    Screenshot(Screenshot),
+    CursorPosition(Point),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Screenshot {
+    pub width: u16,
+    pub height: u16,
+    #[serde(with = "serde_bytes")]
+    pub png: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct App {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub exec: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayInfo {
+    pub target: Target,
+    pub number: u32,
+    pub slice: String,
+    pub profiles: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorReport {
+    pub xvfb: Check,
+    pub chrome: Check,
+    pub xtest: Check,
+    pub systemd_scope: Check,
+    pub user_namespaces: Check,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Check {
+    Ok,
+    Missing(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum DisplayError {
+    #[error("display stack unavailable: {0}")]
+    Unavailable(String),
+    #[error("no open display for {0:?}")]
+    NotOpen(Target),
+    #[error("profile {profile} is held by the display of {holder:?}")]
+    ProfileHeld { profile: String, holder: Target },
+    #[error("invalid profile name {0:?}: use 1 to 64 letters, digits, '-' or '_'")]
+    InvalidProfile(String),
+    #[error("invalid action: {0}")]
+    InvalidAction(String),
+    #[error("unknown key {0:?}")]
+    UnknownKey(String),
+    #[error("the text holds a character no keyboard mapping can produce")]
+    UnmappableText,
+    #[error("unknown app {0:?}")]
+    UnknownApp(String),
+    #[error("chrome failed to start: {0}")]
+    ChromeFailed(String),
+    #[error("{0}")]
+    Failed(String),
+}

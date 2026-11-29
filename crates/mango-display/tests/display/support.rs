@@ -1,0 +1,506 @@
+use std::collections::HashMap;
+use std::fs::DirBuilder;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use mango_client::Client;
+use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
+use mango_display::DisplayService;
+use mango_display::family::{
+    Action, ActionOutput, Check, Display, DisplayInfo, DisplayRequest, DisplayResponse,
+    DoctorReport, Point, Target,
+};
+use mango_protocol::session::SessionId;
+use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+pub const IDLE_NEVER: Duration = Duration::from_secs(3600);
+const OWNER: UserId = UserId(1001);
+const FAKE_NODE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
+const WAIT_STEP: Duration = Duration::from_millis(50);
+const EVENT_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub fn agent(id: u64) -> Target {
+    Target::Agent(SessionId(id))
+}
+
+#[derive(Clone)]
+struct FakeIdentity;
+
+impl IdentitySource for FakeIdentity {
+    async fn local(&self) -> Result<LocalNode, IdentityError> {
+        Ok(LocalNode {
+            user: OWNER,
+            ipv4: FAKE_NODE,
+        })
+    }
+
+    async fn whois(&self, _peer: SocketAddr) -> Result<Option<UserId>, IdentityError> {
+        Ok(None)
+    }
+}
+
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "mango-display-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        );
+        let path = std::env::temp_dir().join(name);
+        DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+pub struct Cleanup {
+    state_dir: PathBuf,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if !self.state_dir.join("state.json").exists() {
+            return;
+        }
+        let instance = instance(&self.state_dir);
+        let listed = match Command::new("systemctl")
+            .args([
+                "--user",
+                "list-units",
+                "--plain",
+                "--no-legend",
+                "--type=slice",
+            ])
+            .arg(format!("mango-{instance}_*"))
+            .output()
+        {
+            Ok(listed) => listed,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("cannot list mango slices: {error}"),
+        };
+        let units: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .map(str::to_owned)
+            .collect();
+        if !units.is_empty() {
+            let stopped = Command::new("systemctl")
+                .args(["--user", "stop"])
+                .args(&units)
+                .status()
+                .unwrap();
+            assert!(stopped.success());
+        }
+    }
+}
+
+pub struct Harness {
+    pub client: Client,
+    pub state: PathBuf,
+    daemon: Option<Daemon>,
+    _cleanup: Cleanup,
+    _dir: TempDir,
+}
+
+struct Daemon {
+    shutdown: oneshot::Sender<()>,
+    task: JoinHandle<Result<(), DaemonError>>,
+}
+
+impl Harness {
+    pub async fn start(idle_timeout: Duration) -> Self {
+        let dir = TempDir::new();
+        let state = dir.path().join("state");
+        let cleanup = Cleanup {
+            state_dir: state.clone(),
+        };
+        let (client, daemon) = start_daemon(dir.path(), &state, idle_timeout).await;
+        Self {
+            client,
+            state,
+            daemon: Some(daemon),
+            _cleanup: cleanup,
+            _dir: dir,
+        }
+    }
+
+    pub async fn restart(&mut self, idle_timeout: Duration) {
+        self.stop_daemon().await;
+        let socket_dir = self.state.parent().unwrap().to_owned();
+        let (client, daemon) = start_daemon(&socket_dir, &self.state, idle_timeout).await;
+        self.client = client;
+        self.daemon = Some(daemon);
+    }
+
+    pub async fn another_client(&self) -> Client {
+        Client::connect_unix(&self.state.parent().unwrap().join("mango.sock"))
+            .await
+            .unwrap()
+    }
+
+    async fn stop_daemon(&mut self) {
+        let daemon = self.daemon.take().unwrap();
+        daemon.shutdown.send(()).unwrap();
+        daemon.task.await.unwrap().unwrap();
+    }
+
+    pub async fn request(&mut self, request: DisplayRequest) -> DisplayResponse {
+        self.client.request::<Display>(request).await.unwrap()
+    }
+
+    pub async fn act(&mut self, target: Target, action: Action) -> ActionOutput {
+        match self.request(DisplayRequest::Act { target, action }).await {
+            DisplayResponse::Acted(output) => output,
+            other => panic!("action failed: {other:?}"),
+        }
+    }
+
+    pub async fn screenshot(&mut self, target: Target) -> Image {
+        match self.act(target, Action::Screenshot).await {
+            ActionOutput::Screenshot(shot) => Image::decode(&shot.png, shot.width, shot.height),
+            other => panic!("not a screenshot: {other:?}"),
+        }
+    }
+
+    pub async fn cursor(&mut self, target: Target) -> Point {
+        match self.act(target, Action::CursorPosition).await {
+            ActionOutput::CursorPosition(point) => point,
+            other => panic!("not a cursor position: {other:?}"),
+        }
+    }
+
+    pub async fn displays(&mut self) -> Vec<DisplayInfo> {
+        match self.request(DisplayRequest::List).await {
+            DisplayResponse::Displays(displays) => displays,
+            other => panic!("list failed: {other:?}"),
+        }
+    }
+
+    pub async fn display(&mut self, target: Target) -> DisplayInfo {
+        self.displays()
+            .await
+            .into_iter()
+            .find(|display| display.target == target)
+            .unwrap_or_else(|| panic!("no display for {target:?}"))
+    }
+
+    pub async fn open(
+        &mut self,
+        target: Target,
+        url: &str,
+        profile: Option<&str>,
+    ) -> DisplayResponse {
+        self.request(DisplayRequest::OpenUrl {
+            target,
+            url: url.to_owned(),
+            profile: profile.map(str::to_owned),
+        })
+        .await
+    }
+
+    pub async fn close(&mut self, target: Target) {
+        assert_eq!(
+            self.request(DisplayRequest::Close { target }).await,
+            DisplayResponse::Closed
+        );
+    }
+
+    pub async fn doctor(&mut self) -> DoctorReport {
+        match self.request(DisplayRequest::Doctor).await {
+            DisplayResponse::Doctor(report) => report,
+            other => panic!("doctor failed: {other:?}"),
+        }
+    }
+
+    pub async fn has_stack(&mut self, needs_chrome: bool) -> bool {
+        let report = self.doctor().await;
+        let mut needed = vec![&report.xvfb, &report.systemd_scope, &report.xtest];
+        if needs_chrome {
+            needed.push(&report.chrome);
+        }
+        if needed.iter().all(|check| **check == Check::Ok) {
+            return true;
+        }
+        assert!(
+            std::env::var_os("CI").is_some(),
+            "display stack missing: {report:?}"
+        );
+        eprintln!("skipping, display stack missing on CI: {report:?}");
+        false
+    }
+}
+
+async fn start_daemon(dir: &Path, state: &Path, idle_timeout: Duration) -> (Client, Daemon) {
+    let socket = dir.join("mango.sock");
+    let service = DisplayService::new(state.to_owned(), idle_timeout)
+        .await
+        .unwrap();
+    let services = Services::new().with(service).unwrap();
+    let quic_port = UdpSocket::bind((FAKE_NODE, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (shutdown, stopped) = oneshot::channel();
+    let config = DaemonConfig {
+        socket: socket.clone(),
+        quic_port,
+    };
+    let task = tokio::spawn(serve_until(config, FakeIdentity, services, async {
+        stopped.await.unwrap();
+    }));
+    wait_until(|| socket.exists()).await;
+    let client = Client::connect_unix(&socket).await.unwrap();
+    (client, Daemon { shutdown, task })
+}
+
+pub async fn wait_until(mut ready: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    while tokio::time::Instant::now() < deadline {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+    panic!("condition not reached");
+}
+
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    rgb: Vec<u8>,
+}
+
+impl Image {
+    fn decode(png_bytes: &[u8], width: u16, height: u16) -> Self {
+        let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+        let mut reader = decoder.read_info().unwrap();
+        let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut rgb).unwrap();
+        assert_eq!(frame.color_type, png::ColorType::Rgb);
+        assert_eq!(
+            (frame.width, frame.height),
+            (u32::from(width), u32::from(height))
+        );
+        rgb.truncate(frame.buffer_size());
+        Self {
+            width: frame.width,
+            height: frame.height,
+            rgb,
+        }
+    }
+
+    pub fn lit_pixels(&self) -> usize {
+        self.rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|pixel| pixel.iter().any(|value| *value > 0))
+            .count()
+    }
+}
+
+pub fn pids_in(cgroup: &Path) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(cgroup) else {
+        return Vec::new();
+    };
+    let mut pids: Vec<u32> = std::fs::read_to_string(cgroup.join("cgroup.procs"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.parse().unwrap())
+        .collect();
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            pids.extend(pids_in(&path));
+        }
+    }
+    pids
+}
+
+pub fn cgroup_of(slice: &str) -> PathBuf {
+    let output = Command::new("systemctl")
+        .args(["--user", "show", "-p", "ControlGroup", "--value", slice])
+        .output()
+        .unwrap();
+    let path = String::from_utf8(output.stdout).unwrap();
+    Path::new("/sys/fs/cgroup").join(path.trim().trim_start_matches('/'))
+}
+
+pub fn processes_naming(state: &Path) -> Vec<String> {
+    let needle = state.display().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| {
+            let cmdline = std::fs::read(entry.ok()?.path().join("cmdline")).ok()?;
+            let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+            cmdline.contains(&needle).then_some(cmdline)
+        })
+        .collect()
+}
+
+pub fn instance(state: &Path) -> String {
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state.join("state.json")).unwrap()).unwrap();
+    state["instance"].as_str().unwrap().to_owned()
+}
+
+pub fn is_running(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+pub struct TestPage {
+    pub url: String,
+    events: mpsc::UnboundedReceiver<(String, String)>,
+}
+
+const PAGE: &str = r#"<!doctype html>
+<html><head><title>mango test page</title></head>
+<body style="margin:0;height:6000px;width:3000px;background:#fff">
+<input id="field" style="position:fixed;top:0;left:0;width:100%;height:200px;font-size:40px">
+<script>
+const report = (kind, value) => fetch(`/event?kind=${kind}&value=${encodeURIComponent(value)}`);
+report('cookie', document.cookie);
+if (location.search.includes('set=1')) {
+  document.cookie = 'mango=kept; max-age=86400; path=/';
+  report('cookie-set', document.cookie);
+}
+addEventListener('click', e => report('click', `${e.screenX},${e.screenY}`));
+addEventListener('dblclick', e => report('dblclick', `${e.screenX},${e.screenY}`));
+addEventListener('mousedown', e => report('mousedown', `${e.screenX},${e.screenY}`));
+addEventListener('mouseup', e => report('mouseup', `${e.screenX},${e.screenY}`));
+addEventListener('keydown', e => report('keydown', e.key));
+addEventListener('scroll', () => report('scroll', `${scrollX},${scrollY}`));
+field.addEventListener('input', () => report('input', field.value));
+</script></body></html>"#;
+
+impl TestPage {
+    pub async fn serve() -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (sender, events) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    let mut buffer = vec![0; 8192];
+                    let read = stream.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    let (status, body) = match path.strip_prefix("/event?") {
+                        Some(query) => {
+                            let fields = parse_query(query);
+                            sender
+                                .send((fields["kind"].clone(), fields["value"].clone()))
+                                .unwrap();
+                            ("204 No Content", "")
+                        }
+                        None if path.starts_with("/?") || path == "/" => ("200 OK", PAGE),
+                        None => ("404 Not Found", ""),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: text/html\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        Self { url, events }
+    }
+
+    pub async fn arrives(&mut self, kind: &str, value: &str, timeout: Duration) -> bool {
+        self.next_matching(timeout, |got_kind, got_value| {
+            got_kind == kind && got_value == value
+        })
+        .await
+        .is_ok()
+    }
+
+    pub async fn expect(&mut self, kind: &str, value: &str) {
+        let seen = self
+            .next_matching(EVENT_TIMEOUT, |got_kind, got_value| {
+                got_kind == kind && got_value == value
+            })
+            .await;
+        if let Err(seen) = seen {
+            panic!("no {kind}={value} event, saw {seen:?}");
+        }
+    }
+
+    pub async fn next_value(&mut self, kind: &str) -> String {
+        match self
+            .next_matching(EVENT_TIMEOUT, |got_kind, _| got_kind == kind)
+            .await
+        {
+            Ok(value) => value,
+            Err(seen) => panic!("no {kind} event, saw {seen:?}"),
+        }
+    }
+
+    async fn next_matching(
+        &mut self,
+        timeout: Duration,
+        matches: impl Fn(&str, &str) -> bool,
+    ) -> Result<String, Vec<(String, String)>> {
+        let mut seen = Vec::new();
+        let wait = async {
+            loop {
+                let (kind, value) = self.events.recv().await.unwrap();
+                if matches(&kind, &value) {
+                    return value;
+                }
+                seen.push((kind, value));
+            }
+        };
+        match tokio::time::timeout(timeout, wait).await {
+            Ok(value) => Ok(value),
+            Err(_) => Err(seen),
+        }
+    }
+}
+
+fn parse_query(query: &str) -> HashMap<String, String> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.to_owned(), percent_decode(value)))
+        .collect()
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            out.push(u8::from_str_radix(&value[index + 1..index + 3], 16).unwrap());
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
