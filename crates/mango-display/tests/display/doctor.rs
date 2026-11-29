@@ -1,10 +1,10 @@
 use std::os::unix::fs::symlink;
-use std::process::Command;
 
 use mango_display::family::{Action, Check, DisplayError, DisplayRequest, DisplayResponse};
 use mango_protocol::core::{Core, CoreRequest, CoreResponse};
 
-use crate::support::{Harness, IDLE_NEVER, TempDir, agent};
+use crate::apps::FixtureApps;
+use crate::support::{Harness, IDLE_NEVER, TempDir, agent, run_child};
 
 const WITHOUT_XVFB: [&str; 4] = ["systemd-run", "systemctl", "true", "google-chrome"];
 const WITHOUT_SYSTEMD: [&str; 3] = ["Xvfb", "true", "google-chrome"];
@@ -26,10 +26,7 @@ fn missing_xvfb_is_reported() {
         return;
     }
     let bin = tool_dir(&WITHOUT_XVFB);
-    run_child(
-        "doctor::child_without_xvfb",
-        &[("PATH", bin.path().as_os_str())],
-    );
+    run_child("doctor::child_without_xvfb", &[("PATH", bin.path().into())]);
 }
 
 #[test]
@@ -40,7 +37,7 @@ fn missing_systemd_is_reported() {
     let bin = tool_dir(&WITHOUT_SYSTEMD);
     run_child(
         "doctor::child_without_systemd",
-        &[("PATH", bin.path().as_os_str())],
+        &[("PATH", bin.path().into())],
     );
 }
 
@@ -49,13 +46,11 @@ fn ambient_display_is_ignored() {
     if std::env::var_os("CI").is_some() {
         return;
     }
-    run_child(
-        "apps::child_launches_with_hostile_environment",
-        &[
-            ("DISPLAY", ":9999".as_ref()),
-            ("WAYLAND_DISPLAY", "wayland-nonexistent".as_ref()),
-        ],
-    );
+    let fixture = FixtureApps::new();
+    let mut env = fixture.env();
+    env.push(("DISPLAY", ":9999".into()));
+    env.push(("WAYLAND_DISPLAY", "wayland-nonexistent".into()));
+    run_child("apps::child_launches_with_hostile_environment", &env);
 }
 
 #[tokio::test]
@@ -136,19 +131,4 @@ fn which(tool: &str) -> std::path::PathBuf {
         .map(|dir| dir.join(tool))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| panic!("{tool} not found"))
-}
-
-fn run_child(test: &str, env: &[(&str, &std::ffi::OsStr)]) {
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", test, "--nocapture"])
-        .envs(env.iter().copied())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{test} failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }

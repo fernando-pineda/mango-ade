@@ -164,9 +164,9 @@ async fn idle_agent_display_closes_but_owner_stays() {
         return;
     }
     harness.screenshot(agent(1)).await;
-    harness.screenshot(Target::Owner).await;
     let cgroup = cgroup_of(&harness.display(agent(1)).await.slice);
     let pids = pids_in(&cgroup);
+    harness.screenshot(Target::Owner).await;
 
     tokio::time::sleep(IDLE_SHORT * 2).await;
     wait_until(|| pids.iter().all(|pid| !is_running(*pid))).await;

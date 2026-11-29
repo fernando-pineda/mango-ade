@@ -1,25 +1,67 @@
-use mango_display::family::{DisplayError, DisplayRequest, DisplayResponse};
+use std::ffi::OsString;
 
-use crate::support::{Harness, IDLE_NEVER, agent, cgroup_of, is_running, pids_in, wait_until};
+use mango_display::family::{App, DisplayError, DisplayRequest, DisplayResponse};
 
-const XTERM: &str = "debian-xterm.desktop";
+use crate::support::{
+    Harness, IDLE_NEVER, TempDir, agent, cgroup_of, is_running, pids_in, run_child, wait_until,
+};
+
+const FIXTURE_ID: &str = "mango-test-terminal.desktop";
+const FIXTURE_NAME: &str = "Mango Test Terminal";
+const FIXTURE_EXEC: &str = r#"xterm -T "Mango test" %u"#;
+
+pub struct FixtureApps {
+    dir: TempDir,
+}
+
+impl FixtureApps {
+    pub fn new() -> Self {
+        let dir = TempDir::new();
+        let applications = dir.path().join("home/applications");
+        std::fs::create_dir_all(&applications).unwrap();
+        std::fs::create_dir_all(dir.path().join("system")).unwrap();
+        std::fs::write(
+            applications.join(FIXTURE_ID),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={FIXTURE_NAME}\nExec={FIXTURE_EXEC}\n"
+            ),
+        )
+        .unwrap();
+        Self { dir }
+    }
+
+    pub fn env(&self) -> Vec<(&'static str, OsString)> {
+        vec![
+            ("XDG_DATA_HOME", self.dir.path().join("home").into()),
+            ("XDG_DATA_DIRS", self.dir.path().join("system").into()),
+        ]
+    }
+}
+
+#[test]
+fn lists_and_launches_desktop_apps() {
+    let fixture = FixtureApps::new();
+    run_child(
+        "apps::child_lists_and_launches_desktop_apps",
+        &fixture.env(),
+    );
+}
 
 #[tokio::test]
-async fn lists_and_launches_desktop_apps() {
+#[ignore = "run by apps::lists_and_launches_desktop_apps with a fixture XDG data dir"]
+async fn child_lists_and_launches_desktop_apps() {
     let mut harness = Harness::start(IDLE_NEVER).await;
     if !harness.has_stack(false).await {
         return;
     }
-    let DisplayResponse::Apps(apps) = harness.request(DisplayRequest::Apps).await else {
-        panic!("apps failed");
-    };
-    let xterm = apps
-        .iter()
-        .find(|app| app.id == XTERM)
-        .expect("xterm is installed");
     assert_eq!(
-        (xterm.name.as_str(), xterm.exec.as_str()),
-        ("XTerm", "xterm")
+        harness.request(DisplayRequest::Apps).await,
+        DisplayResponse::Apps(vec![App {
+            id: FIXTURE_ID.to_owned(),
+            name: FIXTURE_NAME.to_owned(),
+            icon: None,
+            exec: FIXTURE_EXEC.to_owned(),
+        }])
     );
 
     launch_and_see(&mut harness).await;
@@ -38,7 +80,7 @@ pub async fn launch_and_see(harness: &mut Harness) {
     let launched = harness
         .request(DisplayRequest::LaunchApp {
             target: agent(1),
-            app: XTERM.to_owned(),
+            app: FIXTURE_ID.to_owned(),
         })
         .await;
     assert_eq!(launched, DisplayResponse::Launched);
@@ -50,7 +92,7 @@ pub async fn launch_and_see(harness: &mut Harness) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert!(lit > 0, "xterm never drew on the agent display");
+    assert!(lit > 0, "the fixture app never drew on the agent display");
     let cgroup = cgroup_of(&harness.display(agent(1)).await.slice);
     let pids = pids_in(&cgroup);
     harness.close(agent(1)).await;

@@ -274,6 +274,21 @@ async fn start_daemon(dir: &Path, state: &Path, idle_timeout: Duration) -> (Clie
     (client, Daemon { shutdown, task })
 }
 
+pub fn run_child(test: &str, env: &[(&str, std::ffi::OsString)]) {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", test, "--nocapture"])
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{test} failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
 pub async fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
     while tokio::time::Instant::now() < deadline {
@@ -366,7 +381,16 @@ pub fn instance(state: &Path) -> String {
 }
 
 pub fn is_running(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            let (_, after_command) = stat.rsplit_once(')')?;
+            after_command
+                .split_whitespace()
+                .next()
+                .map(|state| state != "Z")
+        })
+        .unwrap_or(false)
 }
 
 pub struct TestPage {
