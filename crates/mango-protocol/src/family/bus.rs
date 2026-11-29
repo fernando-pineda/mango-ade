@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::session::SessionId;
-use super::{Family, FamilyId, NoEvent};
+use super::{Family, FamilyId};
 
 pub enum Bus {}
 
@@ -10,7 +10,7 @@ impl Family for Bus {
     const VERSION: u16 = 1;
     type Request = BusRequest;
     type Response = BusResponse;
-    type Event = NoEvent;
+    type Event = BusEvent;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -37,7 +37,7 @@ pub enum BusRequest {
         session: SessionId,
         wait: bool,
     },
-    Read {
+    History {
         session: SessionId,
         last: u32,
     },
@@ -51,6 +51,13 @@ pub enum BusResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BusEvent {
+    Taken(Vec<MessageId>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BusError {
     UnknownSession(SessionId),
+    TooLarge,
+    Storage,
 }
