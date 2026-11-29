@@ -624,6 +624,16 @@ dependencies = [
 [[package]]
 name = "mango-bus"
 version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "mango-client",
+ "mango-daemon",
+ "mango-protocol",
+ "mango-transport",
+ "rusqlite",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "mango-client"
@@ -663,6 +673,18 @@ version = "0.1.0"
 [[package]]
 name = "mango-files"
 version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "mango-client",
+ "mango-daemon",
+ "mango-protocol",
+ "mango-transport",
+ "postcard",
+ "rustix",
+ "serde",
+ "serde_bytes",
+ "tokio",
+]
 
 [[package]]
 name = "mango-protocol"
@@ -714,6 +736,18 @@ dependencies = [
 [[package]]
 name = "mango-vault"
 version = "0.1.0"
+dependencies = [
+ "mango-client",
+ "mango-daemon",
+ "mango-protocol",
+ "mango-transport",
+ "postcard",
+ "ring",
+ "rustix",
+ "serde",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "memchr"
