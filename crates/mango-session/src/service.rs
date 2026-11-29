@@ -1,0 +1,479 @@
+use std::collections::HashMap;
+use std::fs::DirBuilder;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use mango_daemon::{EventSink, Service};
+use mango_protocol::session::{
+    ReportedStatus, Session, SessionError, SessionId, SessionInfo, SessionRequest, SessionResponse,
+};
+use rustix::process::Signal;
+use tokio::sync::oneshot;
+
+use crate::clock::now_ms;
+use crate::dir::SessionDir;
+use crate::launch::{HolderCommand, LaunchError, launch};
+use crate::live::{Connection, Live, Pending, Supervisor, connect};
+use crate::scrollback::read_range;
+use crate::store::{NewSession, Store, StoreError, StoredSession};
+use crate::wire::{HolderSpec, ToHolder};
+
+const DEFAULT_COLS: u16 = 80;
+const DEFAULT_ROWS: u16 = 24;
+const MAX_SIZE: u16 = 1000;
+const CLOSE_GRACE: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    pub state_dir: PathBuf,
+    pub daemon_socket: PathBuf,
+    pub holder: HolderCommand,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionServiceError {
+    #[error("cannot prepare the session state directory {path}: {source}")]
+    StateDir { path: PathBuf, source: io::Error },
+    #[error("cannot open the session database: {0}")]
+    Store(String),
+}
+
+pub struct SessionService(Arc<Shared>);
+
+struct Shared {
+    config: SessionConfig,
+    store: Store,
+    live: Mutex<HashMap<SessionId, Arc<Live>>>,
+}
+
+impl SessionService {
+    pub async fn start(config: SessionConfig) -> Result<Self, SessionServiceError> {
+        let sessions = config.state_dir.join("sessions");
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&sessions)
+            .map_err(|source| SessionServiceError::StateDir {
+                path: sessions,
+                source,
+            })?;
+        let store = Store::open(&config.state_dir.join("sessions.db"))
+            .map_err(|error| SessionServiceError::Store(error.to_string()))?;
+        let stored = store
+            .all()
+            .map_err(|error| SessionServiceError::Store(error.to_string()))?;
+        let shared = Arc::new(Shared {
+            config,
+            store,
+            live: Mutex::new(HashMap::new()),
+        });
+        for session in stored {
+            shared.restore(&session).await;
+        }
+        Ok(Self(shared))
+    }
+}
+
+impl Service for SessionService {
+    type Family = Session;
+
+    async fn handle(&self, request: SessionRequest, events: EventSink<Session>) -> SessionResponse {
+        let shared = &self.0;
+        let outcome = match request {
+            SessionRequest::Create {
+                parent,
+                name,
+                cwd,
+                command,
+            } => shared.create(parent, name, cwd, command).await,
+            SessionRequest::List => shared.list(),
+            SessionRequest::Close { session, tree } => shared.close(session, tree).await,
+            SessionRequest::Attach {
+                session,
+                cols,
+                rows,
+            } => shared.attach(session, cols, rows, events).await,
+            SessionRequest::Input { session, bytes } => {
+                shared.forward(session, ToHolder::Input(bytes)).await
+            }
+            SessionRequest::Resize {
+                session,
+                cols,
+                rows,
+            } => shared.resize(session, cols, rows).await,
+            SessionRequest::Status {
+                session,
+                state,
+                text,
+            } => shared.status(session, ReportedStatus { state, text }),
+            SessionRequest::Read { session, last } => shared.read(session, last).await,
+            SessionRequest::Scrollback {
+                session,
+                start,
+                len,
+            } => shared.scrollback(session, start, len).await,
+        };
+        outcome.unwrap_or_else(SessionResponse::Error)
+    }
+}
+
+impl From<StoreError> for SessionError {
+    fn from(error: StoreError) -> Self {
+        SessionError::Storage(error.to_string())
+    }
+}
+
+impl From<LaunchError> for SessionError {
+    fn from(error: LaunchError) -> Self {
+        SessionError::Launch(error.to_string())
+    }
+}
+
+type Outcome = Result<SessionResponse, SessionError>;
+
+impl Shared {
+    fn sessions(&self) -> MutexGuard<'_, HashMap<SessionId, Arc<Live>>> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn session(&self, id: SessionId) -> Result<Arc<Live>, SessionError> {
+        self.sessions()
+            .get(&id)
+            .cloned()
+            .ok_or(SessionError::NotFound(id))
+    }
+
+    fn session_dir(&self, id: SessionId) -> SessionDir {
+        SessionDir::new(
+            self.config
+                .state_dir
+                .join("sessions")
+                .join(id.0.to_string()),
+        )
+    }
+
+    fn spec(&self, session: &StoredSession) -> HolderSpec {
+        let mut env = vec![
+            ("MANGO_SESSION".to_owned(), session.id.0.to_string()),
+            (
+                "MANGO_SOCK".to_owned(),
+                self.config.daemon_socket.display().to_string(),
+            ),
+            ("TERM".to_owned(), "xterm-256color".to_owned()),
+            ("COLORTERM".to_owned(), "truecolor".to_owned()),
+        ];
+        if let Some(parent) = session.parent {
+            env.push(("MANGO_PARENT".to_owned(), parent.0.to_string()));
+        }
+        HolderSpec {
+            command: session.command.clone(),
+            cwd: session.cwd.clone(),
+            env,
+            cols: session.cols,
+            rows: session.rows,
+        }
+    }
+
+    async fn start_holder(&self, session: &StoredSession) -> Result<Connection, LaunchError> {
+        let dir = self.session_dir(session.id);
+        launch(&self.config.holder, &dir, &self.spec(session)).await?;
+        connect(&dir).await.map_err(|error| {
+            LaunchError::NotReady(format!("cannot connect to the holder: {error}"))
+        })
+    }
+
+    fn register(self: &Arc<Self>, id: SessionId, connection: Connection) -> Arc<Live> {
+        let live = Arc::new(Live::new(id, self.session_dir(id), &connection));
+        self.sessions().insert(id, live.clone());
+        tokio::spawn(
+            self.clone()
+                .supervise(Supervisor::new(live.clone(), connection)),
+        );
+        live
+    }
+
+    async fn restore(self: &Arc<Self>, session: &StoredSession) {
+        let dir = self.session_dir(session.id);
+        if dir.exit_marker().exists() {
+            self.forget(session.id, &dir);
+            return;
+        }
+        let connection = match connect(&dir).await {
+            Ok(connection) => connection,
+            Err(_) => match self.start_holder(session).await {
+                Ok(connection) => connection,
+                Err(error) => {
+                    eprintln!("cannot relaunch session {}: {error}", session.id.0);
+                    self.forget(session.id, &dir);
+                    return;
+                }
+            },
+        };
+        self.register(session.id, connection);
+    }
+
+    async fn supervise(self: Arc<Self>, mut supervisor: Supervisor) {
+        loop {
+            supervisor.relay().await;
+            match self.recover(supervisor.live()).await {
+                Some(connection) => supervisor.resume(connection),
+                None => break,
+            }
+        }
+        let live = supervisor.end();
+        self.forget(live.id, &live.dir);
+        live.mark_ended();
+    }
+
+    async fn recover(&self, live: &Live) -> Option<Connection> {
+        if live.dir.exit_marker().exists() {
+            return None;
+        }
+        if let Ok(connection) = connect(&live.dir).await {
+            return Some(connection);
+        }
+        if live.dir.exit_marker().exists() {
+            return None;
+        }
+        live.signal_group(Signal::KILL);
+        let session = match self.store.get(live.id) {
+            Ok(Some(session)) => session,
+            Ok(None) => return None,
+            Err(error) => {
+                eprintln!("cannot read session {}: {error}", live.id.0);
+                return None;
+            }
+        };
+        match self.start_holder(&session).await {
+            Ok(connection) => Some(connection),
+            Err(error) => {
+                eprintln!("cannot relaunch session {}: {error}", live.id.0);
+                None
+            }
+        }
+    }
+
+    fn forget(&self, id: SessionId, dir: &SessionDir) {
+        self.sessions().remove(&id);
+        if let Err(error) = self.store.remove(id) {
+            eprintln!("cannot remove session {}: {error}", id.0);
+        }
+        if let Err(error) = std::fs::remove_dir_all(dir.path()) {
+            eprintln!("cannot remove {}: {error}", dir.path().display());
+        }
+    }
+
+    async fn create(
+        self: &Arc<Self>,
+        parent: Option<SessionId>,
+        name: String,
+        cwd: Option<String>,
+        command: Vec<String>,
+    ) -> Outcome {
+        if command.is_empty() {
+            return Err(SessionError::EmptyCommand);
+        }
+        let parent_cwd = match parent {
+            Some(parent) => Some(self.parent_cwd(parent)?),
+            None => None,
+        };
+        let cwd = match (cwd, parent_cwd) {
+            (Some(cwd), _) => std::path::absolute(cwd),
+            (None, Some(parent_cwd)) => Ok(parent_cwd),
+            (None, None) => std::env::current_dir(),
+        }
+        .map_err(|error| SessionError::Launch(format!("cannot resolve the directory: {error}")))?;
+        let id = self.store.insert(&NewSession {
+            parent,
+            name: &name,
+            cwd: &cwd,
+            command: &command,
+            cols: DEFAULT_COLS,
+            rows: DEFAULT_ROWS,
+        })?;
+        let stored = StoredSession {
+            id,
+            parent,
+            name,
+            cwd,
+            command,
+            cols: DEFAULT_COLS,
+            rows: DEFAULT_ROWS,
+            status: None,
+            status_at_ms: 0,
+        };
+        let dir = self.session_dir(id);
+        let started = match DirBuilder::new().mode(0o700).create(dir.path()) {
+            Ok(()) => self.start_holder(&stored).await,
+            Err(error) => Err(LaunchError::NotReady(format!(
+                "cannot create {}: {error}",
+                dir.path().display()
+            ))),
+        };
+        match started {
+            Ok(connection) => {
+                let live = self.register(id, connection);
+                Ok(SessionResponse::Created(info(&stored, &live)))
+            }
+            Err(error) => {
+                self.forget(id, &dir);
+                Err(error.into())
+            }
+        }
+    }
+
+    fn parent_cwd(&self, parent: SessionId) -> Result<PathBuf, SessionError> {
+        let live = self.session(parent)?;
+        if live.is_closing() {
+            return Err(SessionError::NotFound(parent));
+        }
+        let stored = self
+            .store
+            .get(parent)?
+            .ok_or(SessionError::NotFound(parent))?;
+        Ok(stored.cwd)
+    }
+
+    fn list(&self) -> Outcome {
+        let sessions = self.sessions();
+        let infos = self
+            .store
+            .all()?
+            .iter()
+            .filter_map(|stored| sessions.get(&stored.id).map(|live| info(stored, live)))
+            .collect();
+        Ok(SessionResponse::Sessions(infos))
+    }
+
+    async fn close(&self, session: SessionId, tree: bool) -> Outcome {
+        self.session(session)?;
+        let ids = if tree {
+            subtree(&self.store.all()?, session)
+        } else {
+            vec![session]
+        };
+        let closing: Vec<Arc<Live>> = ids
+            .iter()
+            .filter_map(|id| self.sessions().get(id).cloned())
+            .collect();
+        for live in &closing {
+            live.start_closing();
+            live.signal_group(Signal::HUP);
+        }
+        let all_ended = join_all(closing.iter().map(|live| live.wait_ended()));
+        if tokio::time::timeout(CLOSE_GRACE, all_ended).await.is_err() {
+            for live in &closing {
+                live.signal_group(Signal::KILL);
+            }
+            join_all(closing.iter().map(|live| live.wait_ended())).await;
+        }
+        Ok(SessionResponse::Closed(ids))
+    }
+
+    async fn attach(
+        &self,
+        session: SessionId,
+        cols: u16,
+        rows: u16,
+        events: EventSink<Session>,
+    ) -> Outcome {
+        let live = self.session(session)?;
+        check_size(cols, rows)?;
+        self.store.set_size(session, cols, rows)?;
+        let (reply, snapshot) = oneshot::channel();
+        live.request(
+            |id| ToHolder::Snapshot { id, cols, rows },
+            Pending::Snapshot { reply, events },
+        )
+        .await
+        .map_err(|_| SessionError::Interrupted(session))?;
+        let snapshot = snapshot
+            .await
+            .map_err(|_| SessionError::Interrupted(session))?;
+        Ok(SessionResponse::Attached(snapshot))
+    }
+
+    async fn forward(&self, session: SessionId, request: ToHolder) -> Outcome {
+        self.session(session)?
+            .send(request)
+            .await
+            .map_err(|_| SessionError::Interrupted(session))?;
+        Ok(SessionResponse::Accepted)
+    }
+
+    async fn resize(&self, session: SessionId, cols: u16, rows: u16) -> Outcome {
+        self.session(session)?;
+        check_size(cols, rows)?;
+        self.store.set_size(session, cols, rows)?;
+        self.forward(session, ToHolder::Resize { cols, rows }).await
+    }
+
+    fn status(&self, session: SessionId, status: ReportedStatus) -> Outcome {
+        self.session(session)?;
+        self.store.set_status(session, &status, now_ms())?;
+        Ok(SessionResponse::Accepted)
+    }
+
+    async fn read(&self, session: SessionId, last: u32) -> Outcome {
+        let live = self.session(session)?;
+        let (reply, text) = oneshot::channel();
+        live.request(|id| ToHolder::Read { id, last }, Pending::Text(reply))
+            .await
+            .map_err(|_| SessionError::Interrupted(session))?;
+        let text = text.await.map_err(|_| SessionError::Interrupted(session))?;
+        Ok(SessionResponse::Text(text))
+    }
+
+    async fn scrollback(&self, session: SessionId, start: u64, len: u32) -> Outcome {
+        let dir = self.session(session)?.dir.scrollback();
+        let range = tokio::task::spawn_blocking(move || read_range(&dir, start, len))
+            .await
+            .map_err(|error| SessionError::Storage(error.to_string()))?
+            .map_err(|error| SessionError::Storage(error.to_string()))?;
+        Ok(SessionResponse::Scrollback {
+            start: range.start,
+            bytes: range.bytes,
+            total: range.total,
+        })
+    }
+}
+
+fn check_size(cols: u16, rows: u16) -> Result<(), SessionError> {
+    if (1..=MAX_SIZE).contains(&cols) && (1..=MAX_SIZE).contains(&rows) {
+        Ok(())
+    } else {
+        Err(SessionError::InvalidSize { cols, rows })
+    }
+}
+
+fn subtree(sessions: &[StoredSession], root: SessionId) -> Vec<SessionId> {
+    let mut ids = vec![root];
+    let mut index = 0;
+    while let Some(&id) = ids.get(index) {
+        ids.extend(
+            sessions
+                .iter()
+                .filter(|session| session.parent == Some(id))
+                .map(|session| session.id),
+        );
+        index += 1;
+    }
+    ids
+}
+
+fn info(stored: &StoredSession, live: &Live) -> SessionInfo {
+    SessionInfo {
+        id: stored.id,
+        parent: stored.parent,
+        name: stored.name.clone(),
+        cwd: stored.cwd.display().to_string(),
+        command: stored.command.clone(),
+        status: stored.status.clone(),
+        last_activity_ms: live.last_output_ms().max(stored.status_at_ms),
+        pid: live.pid(),
+    }
+}

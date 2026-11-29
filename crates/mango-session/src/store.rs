@@ -1,0 +1,218 @@
+use std::fs::OpenOptions;
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use mango_protocol::session::{AgentState, ReportedStatus, SessionId};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+const SCHEMA: &str = "
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        parent INTEGER,
+        name TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        command TEXT NOT NULL,
+        cols INTEGER NOT NULL,
+        rows INTEGER NOT NULL,
+        status_state TEXT,
+        status_text TEXT,
+        status_at_ms INTEGER NOT NULL DEFAULT 0
+    );
+";
+const COLUMNS: &str =
+    "id, parent, name, cwd, command, cols, rows, status_state, status_text, status_at_ms";
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StoreError {
+    #[error("session database failed: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("cannot create the session database file: {0}")]
+    File(io::Error),
+    #[error("stored command is malformed: {0}")]
+    Command(#[from] serde_json::Error),
+    #[error("stored status state {0:?} is unknown")]
+    State(String),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StoredSession {
+    pub id: SessionId,
+    pub parent: Option<SessionId>,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub command: Vec<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub status: Option<ReportedStatus>,
+    pub status_at_ms: u64,
+}
+
+pub(crate) struct NewSession<'a> {
+    pub parent: Option<SessionId>,
+    pub name: &'a str,
+    pub cwd: &'a Path,
+    pub command: &'a [String],
+    pub cols: u16,
+    pub rows: u16,
+}
+
+pub(crate) struct Store(Mutex<Connection>);
+
+impl Store {
+    pub(crate) fn open(path: &Path) -> Result<Self, StoreError> {
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+            .map_err(StoreError::File)?;
+        let connection = Connection::open(path)?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self(Mutex::new(connection)))
+    }
+
+    fn connection(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn insert(&self, session: &NewSession<'_>) -> Result<SessionId, StoreError> {
+        let connection = self.connection();
+        connection.execute(
+            "INSERT INTO sessions (parent, name, cwd, command, cols, rows) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                session.parent.map(|parent| parent.0),
+                session.name,
+                session.cwd.to_string_lossy(),
+                serde_json::to_string(session.command)?,
+                session.cols,
+                session.rows,
+            ],
+        )?;
+        Ok(SessionId(connection.last_insert_rowid() as u64))
+    }
+
+    pub(crate) fn all(&self) -> Result<Vec<StoredSession>, StoreError> {
+        let connection = self.connection();
+        let mut statement =
+            connection.prepare(&format!("SELECT {COLUMNS} FROM sessions ORDER BY id"))?;
+        let rows = statement.query_map([], read_columns)?;
+        rows.map(|row| stored_session(row?)).collect()
+    }
+
+    pub(crate) fn get(&self, id: SessionId) -> Result<Option<StoredSession>, StoreError> {
+        let columns = self
+            .connection()
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM sessions WHERE id = ?1"),
+                [id.0],
+                read_columns,
+            )
+            .optional()?;
+        columns.map(stored_session).transpose()
+    }
+
+    pub(crate) fn remove(&self, id: SessionId) -> Result<(), StoreError> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "UPDATE sessions SET parent = (SELECT parent FROM sessions WHERE id = ?1) WHERE parent = ?1",
+            [id.0],
+        )?;
+        transaction.execute("DELETE FROM sessions WHERE id = ?1", [id.0])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn set_size(&self, id: SessionId, cols: u16, rows: u16) -> Result<(), StoreError> {
+        self.connection().execute(
+            "UPDATE sessions SET cols = ?2, rows = ?3 WHERE id = ?1",
+            params![id.0, cols, rows],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn set_status(
+        &self,
+        id: SessionId,
+        status: &ReportedStatus,
+        at_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.connection().execute(
+            "UPDATE sessions SET status_state = ?2, status_text = ?3, status_at_ms = ?4 WHERE id = ?1",
+            params![id.0, state_name(status.state), status.text, at_ms],
+        )?;
+        Ok(())
+    }
+}
+
+type Columns = (
+    u64,
+    Option<u64>,
+    String,
+    String,
+    String,
+    u16,
+    u16,
+    Option<String>,
+    Option<String>,
+    u64,
+);
+
+fn read_columns(row: &Row<'_>) -> rusqlite::Result<Columns> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+    ))
+}
+
+fn stored_session(columns: Columns) -> Result<StoredSession, StoreError> {
+    let (id, parent, name, cwd, command, cols, rows, state, text, status_at_ms) = columns;
+    let status = state
+        .map(|state| {
+            Ok::<_, StoreError>(ReportedStatus {
+                state: parse_state(&state)?,
+                text,
+            })
+        })
+        .transpose()?;
+    Ok(StoredSession {
+        id: SessionId(id),
+        parent: parent.map(SessionId),
+        name,
+        cwd: PathBuf::from(cwd),
+        command: serde_json::from_str(&command)?,
+        cols,
+        rows,
+        status,
+        status_at_ms,
+    })
+}
+
+fn state_name(state: AgentState) -> &'static str {
+    match state {
+        AgentState::Working => "working",
+        AgentState::Waiting => "waiting",
+        AgentState::Done => "done",
+    }
+}
+
+fn parse_state(name: &str) -> Result<AgentState, StoreError> {
+    match name {
+        "working" => Ok(AgentState::Working),
+        "waiting" => Ok(AgentState::Waiting),
+        "done" => Ok(AgentState::Done),
+        other => Err(StoreError::State(other.to_owned())),
+    }
+}

@@ -1,0 +1,328 @@
+use std::collections::HashMap;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use mango_daemon::EventSink;
+use mango_protocol::session::{Session, SessionEvent, SessionId, Snapshot};
+use mango_protocol::{Channel, channel};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group};
+use tokio::net::UnixStream;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::bytes::Bytes;
+
+use crate::clock::now_ms;
+use crate::dir::SessionDir;
+use crate::wire::{FromHolder, ToHolder, decode, encode};
+
+const HOLDER_QUEUE: usize = 64;
+const SUBSCRIBER_QUEUE: usize = 1024;
+
+type Frames = SplitStream<Channel<UnixStream>>;
+type PendingReplies = Arc<Mutex<Option<HashMap<u64, Pending>>>>;
+
+pub(crate) enum Pending {
+    Snapshot {
+        reply: oneshot::Sender<Snapshot>,
+        events: EventSink<Session>,
+    },
+    Text(oneshot::Sender<String>),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the holder connection was lost")]
+pub(crate) struct LinkLost;
+
+#[derive(Clone)]
+struct HolderLink {
+    outbox: mpsc::Sender<ToHolder>,
+    pending: PendingReplies,
+}
+
+pub(crate) struct Connection {
+    frames: Frames,
+    link: HolderLink,
+    pid: u32,
+    last_output_ms: u64,
+}
+
+pub(crate) async fn connect(dir: &SessionDir) -> io::Result<Connection> {
+    let stream = UnixStream::connect(dir.socket()).await?;
+    let (sink, mut frames) = channel(stream).split();
+    let frame = frames
+        .next()
+        .await
+        .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))??;
+    let FromHolder::Welcome {
+        pid,
+        last_output_ms,
+    } = decode(&frame).map_err(io::Error::other)?
+    else {
+        return Err(io::Error::other("the holder did not start with a welcome"));
+    };
+    let (outbox, queue) = mpsc::channel(HOLDER_QUEUE);
+    tokio::spawn(write_requests(sink, queue));
+    Ok(Connection {
+        frames,
+        link: HolderLink {
+            outbox,
+            pending: Arc::new(Mutex::new(Some(HashMap::new()))),
+        },
+        pid,
+        last_output_ms,
+    })
+}
+
+async fn write_requests(
+    mut sink: SplitSink<Channel<UnixStream>, Bytes>,
+    mut queue: mpsc::Receiver<ToHolder>,
+) {
+    while let Some(request) = queue.recv().await {
+        let frame = match encode(&request) {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!("holder request encoding failed: {error}");
+                continue;
+            }
+        };
+        if let Err(error) = sink.send(frame).await {
+            eprintln!("holder connection closed: {error}");
+            return;
+        }
+    }
+}
+
+pub(crate) struct Live {
+    pub id: SessionId,
+    pub dir: SessionDir,
+    link: Mutex<HolderLink>,
+    pid: AtomicU32,
+    last_output_ms: AtomicU64,
+    next_request: AtomicU64,
+    closing: AtomicBool,
+    ended: watch::Sender<bool>,
+}
+
+impl Live {
+    pub(crate) fn new(id: SessionId, dir: SessionDir, connection: &Connection) -> Self {
+        Self {
+            id,
+            dir,
+            link: Mutex::new(connection.link.clone()),
+            pid: AtomicU32::new(connection.pid),
+            last_output_ms: AtomicU64::new(connection.last_output_ms),
+            next_request: AtomicU64::new(0),
+            closing: AtomicBool::new(false),
+            ended: watch::Sender::new(false),
+        }
+    }
+
+    fn link(&self) -> MutexGuard<'_, HolderLink> {
+        self.link.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn install(&self, connection: &Connection) {
+        *self.link() = connection.link.clone();
+        self.pid.store(connection.pid, Ordering::SeqCst);
+        self.last_output_ms
+            .store(connection.last_output_ms, Ordering::SeqCst);
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn last_output_ms(&self) -> u64 {
+        self.last_output_ms.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn start_closing(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn signal_group(&self, signal: Signal) {
+        let Some(group) = Pid::from_raw(self.pid() as i32) else {
+            return;
+        };
+        match kill_process_group(group, signal) {
+            Ok(()) | Err(Errno::SRCH) => {}
+            Err(error) => eprintln!("cannot signal session {}: {error}", self.id.0),
+        }
+    }
+
+    pub(crate) async fn wait_ended(&self) {
+        let mut ended = self.ended.subscribe();
+        if ended.wait_for(|ended| *ended).await.is_err() {
+            eprintln!("session {} end signal dropped", self.id.0);
+        }
+    }
+
+    pub(crate) fn mark_ended(&self) {
+        self.ended.send_replace(true);
+    }
+
+    pub(crate) async fn send(&self, request: ToHolder) -> Result<(), LinkLost> {
+        let outbox = self.link().outbox.clone();
+        outbox.send(request).await.map_err(|_| LinkLost)
+    }
+
+    pub(crate) async fn request(
+        &self,
+        request: impl FnOnce(u64) -> ToHolder,
+        pending: Pending,
+    ) -> Result<(), LinkLost> {
+        let id = self.next_request.fetch_add(1, Ordering::SeqCst);
+        let outbox = {
+            let link = self.link();
+            lock(&link.pending)
+                .as_mut()
+                .ok_or(LinkLost)?
+                .insert(id, pending);
+            link.outbox.clone()
+        };
+        outbox.send(request(id)).await.map_err(|_| LinkLost)
+    }
+}
+
+fn lock(pending: &PendingReplies) -> MutexGuard<'_, Option<HashMap<u64, Pending>>> {
+    pending.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Subscriber {
+    events: mpsc::Sender<SessionEvent>,
+}
+
+impl Subscriber {
+    fn spawn(sink: EventSink<Session>) -> Self {
+        let (events, mut queue) = mpsc::channel(SUBSCRIBER_QUEUE);
+        tokio::spawn(async move {
+            while let Some(event) = queue.recv().await {
+                if sink.send(event).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Self { events }
+    }
+
+    fn output(&self, session: SessionId, bytes: &[u8]) -> bool {
+        if self.events.capacity() <= 1 {
+            self.finish(SessionEvent::Detached { session });
+            return false;
+        }
+        let event = SessionEvent::Output {
+            session,
+            bytes: bytes.to_vec(),
+        };
+        self.events.try_send(event).is_ok()
+    }
+
+    fn finish(&self, event: SessionEvent) {
+        match self.events.try_send(event) {
+            Ok(()) | Err(TrySendError::Closed(_)) => {}
+            Err(TrySendError::Full(_)) => eprintln!("subscriber queue full at its final event"),
+        }
+    }
+}
+
+pub(crate) struct Supervisor {
+    live: Arc<Live>,
+    frames: Frames,
+    pending: PendingReplies,
+    subscribers: Vec<Subscriber>,
+}
+
+impl Supervisor {
+    pub(crate) fn new(live: Arc<Live>, connection: Connection) -> Self {
+        Self {
+            live,
+            pending: connection.link.pending,
+            frames: connection.frames,
+            subscribers: Vec::new(),
+        }
+    }
+
+    pub(crate) fn live(&self) -> &Arc<Live> {
+        &self.live
+    }
+
+    pub(crate) async fn relay(&mut self) {
+        while let Some(frame) = self.frames.next().await {
+            let message = match frame
+                .and_then(|frame| decode::<FromHolder>(&frame).map_err(io::Error::other))
+            {
+                Ok(message) => message,
+                Err(error) => {
+                    eprintln!("holder of session {} failed: {error}", self.live.id.0);
+                    break;
+                }
+            };
+            self.handle(message);
+        }
+        lock(&self.pending).take();
+    }
+
+    fn take_pending(&self, id: u64) -> Option<Pending> {
+        lock(&self.pending).as_mut()?.remove(&id)
+    }
+
+    fn handle(&mut self, message: FromHolder) {
+        let session = self.live.id;
+        match message {
+            FromHolder::Output(bytes) => {
+                self.live.last_output_ms.store(now_ms(), Ordering::SeqCst);
+                self.subscribers
+                    .retain(|subscriber| subscriber.output(session, &bytes));
+            }
+            FromHolder::Snapshot { id, snapshot } => match self.take_pending(id) {
+                Some(Pending::Snapshot { reply, events }) => {
+                    if reply.send(snapshot).is_ok() {
+                        self.subscribers.push(Subscriber::spawn(events));
+                    }
+                }
+                _ => eprintln!("unexpected snapshot {id} from session {}", session.0),
+            },
+            FromHolder::Text { id, text } => match self.take_pending(id) {
+                Some(Pending::Text(reply)) => {
+                    if reply.send(text).is_err() {
+                        eprintln!("read requester of session {} left", session.0);
+                    }
+                }
+                _ => eprintln!("unexpected text {id} from session {}", session.0),
+            },
+            FromHolder::Welcome { .. } => {
+                eprintln!("unexpected welcome from session {}", session.0);
+            }
+        }
+    }
+
+    pub(crate) fn resume(&mut self, connection: Connection) {
+        self.detach_all();
+        self.live.install(&connection);
+        self.pending = connection.link.pending;
+        self.frames = connection.frames;
+    }
+
+    fn detach_all(&mut self) {
+        let session = self.live.id;
+        for subscriber in self.subscribers.drain(..) {
+            subscriber.finish(SessionEvent::Detached { session });
+        }
+    }
+
+    pub(crate) fn end(mut self) -> Arc<Live> {
+        let session = self.live.id;
+        for subscriber in self.subscribers.drain(..) {
+            subscriber.finish(SessionEvent::Ended { session });
+        }
+        self.live
+    }
+}
