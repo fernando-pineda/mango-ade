@@ -103,10 +103,12 @@ Main window, two zones only: a left sidebar and the terminal area.
 └─────────────────────────────┴────────────────────────────────────────────────────┘
 ```
 
+- Top of the sidebar, above everything else in it: the Mango logo and the word "Mango".
+- The UI font is Inter, bundled with the app. Terminals use a monospace font.
 - Sidebar title is "Agents". Sections by state with counts: Pinned, Working, Done, Idle. An agent moves between sections on its own.
 - An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them and can be collapsed.
 - Row: name, place label (host name or `mac`), time since last activity, state dot (filled = unseen output, hollow = seen), a display mark when the agent has a live display.
-- Top of the sidebar: Dashboard, then Vault. Dashboard is hidden for Local.
+- Below the brand mark: Dashboard, then Vault. Dashboard is hidden for Local.
 - Bottom of the sidebar: Settings, then one line with Host CPU, RAM and disk. Values change color as they rise.
 - Footer under the terminal area: usage of the owner's subscriptions only. One footer for all panes. It is a mod zone.
 - No top bar, no tab bar, no status bar.

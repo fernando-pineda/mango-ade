@@ -3,6 +3,7 @@ import { useMemo, useRef } from "react"
 import * as v from "valibot"
 
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
+import { MangoLogo } from "@/components/brand/mango-logo"
 import { useNow } from "@/lib/clock"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
@@ -113,6 +114,10 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
 
   return (
     <aside className="flex h-full w-72 shrink-0 flex-col border-r bg-sidebar">
+      <div className="flex h-10 shrink-0 items-center gap-2 px-3" data-brand="mango">
+        <MangoLogo className="h-5 w-auto" />
+        <span className="text-[15px] font-semibold">Mango</span>
+      </div>
       <header className="flex h-10 shrink-0 items-center justify-between px-3">
         <span className="font-medium">Agents</span>
         <button
