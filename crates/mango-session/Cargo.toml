@@ -8,3 +8,21 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+alacritty_terminal = "0.26.0"
+futures-util.workspace = true
+mango-client.workspace = true
+mango-daemon.workspace = true
+mango-protocol.workspace = true
+mango-transport.workspace = true
+postcard.workspace = true
+pty-process = { version = "0.5.4", features = ["async"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "fallible_uint"] }
+rustix = { version = "1.1.5", features = ["process"] }
+serde.workspace = true
+serde_bytes.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio-util.workspace = true
