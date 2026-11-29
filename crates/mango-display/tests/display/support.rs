@@ -264,7 +264,7 @@ async fn start_daemon(dir: &Path, state: &Path, idle_timeout: Duration) -> (Clie
     let (shutdown, stopped) = oneshot::channel();
     let config = DaemonConfig {
         socket: socket.clone(),
-        quic_port,
+        quic_port: Some(quic_port),
     };
     let task = tokio::spawn(serve_until(config, FakeIdentity, services, async {
         stopped.await.unwrap();

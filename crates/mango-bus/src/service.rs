@@ -1,7 +1,9 @@
 use std::collections::HashMap;
+use std::fs::DirBuilder;
 use std::io;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mango_daemon::{EventSink, SendError, Service};
@@ -31,22 +33,68 @@ pub struct BusService<D> {
 
 struct Shared {
     store: Store,
-    waiters: Mutex<HashMap<SessionId, Arc<Notify>>>,
+    waiters: Mutex<HashMap<SessionId, Waiters>>,
 }
 
 impl Shared {
-    fn waiter(&self, session: SessionId) -> Arc<Notify> {
-        let mut waiters = self.waiters.lock().unwrap_or_else(PoisonError::into_inner);
-        waiters.entry(session).or_default().clone()
+    fn waiters(&self) -> MutexGuard<'_, HashMap<SessionId, Waiters>> {
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wake(&self, session: SessionId) {
+        if let Some(waiters) = self.waiters().get(&session) {
+            waiters.notify.notify_one();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Waiters {
+    notify: Arc<Notify>,
+    count: usize,
+}
+
+struct Waiter<'a> {
+    shared: &'a Shared,
+    session: SessionId,
+    notify: Arc<Notify>,
+}
+
+impl<'a> Waiter<'a> {
+    fn register(shared: &'a Shared, session: SessionId) -> Self {
+        let mut waiters = shared.waiters();
+        let entry = waiters.entry(session).or_default();
+        entry.count += 1;
+        Self {
+            shared,
+            session,
+            notify: entry.notify.clone(),
+        }
+    }
+}
+
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        let mut waiters = self.shared.waiters();
+        if let Some(entry) = waiters.get_mut(&self.session) {
+            entry.count -= 1;
+            if entry.count == 0 {
+                waiters.remove(&self.session);
+            }
+        }
     }
 }
 
 impl<D: SessionDirectory> BusService<D> {
     pub fn open(state_dir: &Path, sessions: D) -> Result<Self, OpenError> {
-        std::fs::create_dir_all(state_dir).map_err(|source| OpenError::Io {
-            path: state_dir.to_owned(),
-            source,
-        })?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(state_dir)
+            .map_err(|source| OpenError::Io {
+                path: state_dir.to_owned(),
+                source,
+            })?;
         let store = Store::open(&state_dir.join(DATABASE))?;
         Ok(Self {
             shared: Arc::new(Shared {
@@ -89,7 +137,7 @@ impl<D: SessionDirectory> BusService<D> {
             .store
             .insert(from, &receivers, text, now_ms()?)?;
         for receiver in &receivers {
-            self.shared.waiter(*receiver).notify_one();
+            self.shared.wake(*receiver);
         }
         Ok(BusResponse::Sent(ids))
     }
@@ -103,17 +151,23 @@ impl<D: SessionDirectory> BusService<D> {
         if !self.sessions.contains(session).await {
             return Err(BusError::UnknownSession(session));
         }
+        let waiter = Waiter::register(&self.shared, session);
         loop {
+            let notified = waiter.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let messages = self.shared.store.take(session, MAX_BATCH_BYTES)?;
-            if messages.is_empty() {
-                if !wait {
-                    return Ok(BusResponse::Messages(messages));
-                }
-                self.shared.waiter(session).notified().await;
-                continue;
+            if !messages.is_empty() {
+                self.acknowledge(session, &messages, events);
+                return Ok(BusResponse::Messages(messages));
             }
-            self.acknowledge(session, &messages, events);
-            return Ok(BusResponse::Messages(messages));
+            if !wait {
+                return Ok(BusResponse::Messages(messages));
+            }
+            tokio::select! {
+                () = &mut notified => {}
+                () = events.closed() => return Ok(BusResponse::Messages(Vec::new())),
+            }
         }
     }
 
@@ -138,7 +192,7 @@ impl<D: SessionDirectory> BusService<D> {
                     if let Err(error) = shared.store.release(&ids) {
                         eprintln!("bus could not release taken messages: {error:?}");
                     }
-                    shared.waiter(session).notify_one();
+                    shared.wake(session);
                 }
                 Err(SendError::Encode(error)) => eprintln!("bus event encoding failed: {error}"),
             }
@@ -175,4 +229,32 @@ fn now_ms() -> Result<u64, BusError> {
         eprintln!("bus cannot express the system clock: {error}");
         BusError::Storage
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared() -> Shared {
+        Shared {
+            store: Store::open(Path::new(":memory:")).unwrap(),
+            waiters: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[test]
+    fn a_session_is_tracked_only_while_someone_waits_for_it() {
+        let shared = shared();
+        let session = SessionId(2);
+
+        shared.wake(session);
+        assert!(shared.waiters().is_empty());
+
+        let first = Waiter::register(&shared, session);
+        let second = Waiter::register(&shared, session);
+        drop(first);
+        assert_eq!(shared.waiters()[&session].count, 1);
+        drop(second);
+        assert!(shared.waiters().is_empty());
+    }
 }

@@ -47,7 +47,7 @@ One binary, `mango`, with subcommands.
 
 - A session is a terminal with a command, a working directory and a place.
 - Sessions form a tree: a session may have a parent. A top-level session is an agent; sessions it creates are its children and live in the same place.
-- The daemon injects `MANGO_SESSION`, `MANGO_PARENT` and `MANGO_SOCK` into every session.
+- The daemon injects `MANGO_SESSION`, `MANGO_PARENT` and `MANGO_SOCK` into every session, and puts the directory of its own `mango` binary first on the session's `PATH`.
 - Status is reported by whoever runs in the session: `mango status working|waiting|done [text]`. Without reports, the daemon falls back to terminal activity.
 - Scrollback is persisted. After a host reboot the daemon restores the tree and relaunches each session with its original command.
 - Closing a session can close its whole subtree in one step.
@@ -105,6 +105,7 @@ Main window, two zones only: a left sidebar and the terminal area.
 
 - Top of the sidebar, above everything else in it: the Mango logo and the word "Mango".
 - The UI font is Inter, bundled with the app. Terminals use a monospace font.
+- The app icon is the white Mango logo on a black tile.
 - Sidebar title is "Agents". Sections by state with counts: Pinned, Working, Done, Idle. An agent moves between sections on its own.
 - An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them and can be collapsed.
 - Row: name, place label (host name or `mac`), time since last activity, state dot (filled = unseen output, hollow = seen), a display mark when the agent has a live display.
@@ -146,6 +147,7 @@ A pure UI desktop for the host with tabs Files, Browser, Apps. A launcher plus a
 - Everything graphical that belongs to an agent runs in its own cgroup (`systemd-run --user --scope`). Closing the agent's session kills the cgroup. An agent display with no action and no viewer for 15 minutes is closed (configurable).
 - Chrome is the normal stable build, with a window, with a persistent profile. Profiles are named resources held by one Chrome at a time; without a named profile an agent gets an empty disposable one. The Chrome sandbox is never disabled silently.
 - Agents act through OS level input (XTest by default), following the Anthropic computer use tool schema, exposed by CLI and MCP.
+- From the CLI an agent acts only on its own display, the one of its `MANGO_SESSION`. The owner's display is reached only from the app. Requests do not carry the caller's identity yet, so this is a CLI rule, not a daemon check.
 - Video (H.264) is encoded only while someone is watching. The owner can take control, which pauses the agent's input.
 - `mango doctor` reports what is missing. Without a display stack, Browser and Apps are hidden with the reason; everything else works.
 

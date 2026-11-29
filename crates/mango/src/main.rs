@@ -1,9 +1,27 @@
+#[cfg(target_os = "linux")]
+mod browser;
+mod command;
+#[cfg(target_os = "linux")]
+mod computer;
 mod daemon;
+mod directory;
+mod displays;
+mod inbox;
+mod layout;
 mod ping;
+mod read;
+mod secret;
+mod send;
+mod session;
+mod status;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use tokio::runtime::{Builder, Runtime};
+
+use crate::command::CommandError;
 
 #[derive(Parser)]
 #[command(name = "mango", version)]
@@ -14,29 +32,97 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    Daemon,
+    Daemon(daemon::DaemonArgs),
+    #[command(hide = true)]
+    Holder {
+        dir: PathBuf,
+    },
     Ping(ping::PingArgs),
+    #[command(subcommand)]
+    Session(session::SessionCommand),
+    Status(status::StatusArgs),
+    Send(send::SendArgs),
+    Inbox(inbox::InboxArgs),
+    Read(read::ReadArgs),
+    #[command(subcommand)]
+    Layout(layout::LayoutCommand),
+    #[command(subcommand)]
+    Secret(secret::SecretCommand),
+    #[cfg(target_os = "linux")]
+    #[command(subcommand)]
+    Browser(BrowserCommand),
+    #[cfg(target_os = "linux")]
+    #[command(subcommand)]
+    Computer(computer::ComputerCommand),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Subcommand)]
+enum BrowserCommand {
+    Open(browser::OpenArgs),
 }
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
+    #[error("cannot start the async runtime: {0}")]
+    Runtime(std::io::Error),
     #[error(transparent)]
     Daemon(#[from] daemon::DaemonCommandError),
     #[error(transparent)]
+    Holder(#[from] mango_session::HolderError),
+    #[error(transparent)]
     Ping(#[from] ping::PingError),
+    #[error(transparent)]
+    Command(#[from] CommandError),
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let result = match Cli::parse().command {
-        Command::Daemon => daemon::run().await.map_err(CliError::from),
-        Command::Ping(args) => ping::run(args).await.map_err(CliError::from),
-    };
-    match result {
+impl CliError {
+    fn exit_code(&self) -> u8 {
+        match self {
+            Self::Command(error) => error.exit_code(),
+            Self::Runtime(_) | Self::Daemon(_) | Self::Holder(_) | Self::Ping(_) => 1,
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let command = Cli::parse().command;
+    match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("mango: {error}");
-            ExitCode::FAILURE
+            ExitCode::from(error.exit_code())
         }
     }
+}
+
+fn run(command: Command) -> Result<(), CliError> {
+    let runtime = runtime(&command).map_err(CliError::Runtime)?;
+    runtime.block_on(async {
+        match command {
+            Command::Daemon(args) => daemon::run(args).await?,
+            Command::Holder { dir } => mango_session::run_holder(&dir).await?,
+            Command::Ping(args) => ping::run(args).await?,
+            Command::Session(command) => session::run(command).await?,
+            Command::Status(args) => status::run(args).await?,
+            Command::Send(args) => send::run(args).await?,
+            Command::Inbox(args) => inbox::run(args).await?,
+            Command::Read(args) => read::run(args).await?,
+            Command::Layout(command) => layout::run(command).await?,
+            Command::Secret(command) => secret::run(command).await?,
+            #[cfg(target_os = "linux")]
+            Command::Browser(BrowserCommand::Open(args)) => browser::open(args).await?,
+            #[cfg(target_os = "linux")]
+            Command::Computer(command) => computer::run(command).await?,
+        }
+        Ok(())
+    })
+}
+
+fn runtime(command: &Command) -> std::io::Result<Runtime> {
+    let mut builder = match command {
+        Command::Daemon(_) => Builder::new_multi_thread(),
+        _ => Builder::new_current_thread(),
+    };
+    builder.enable_all().build()
 }

@@ -2168,10 +2168,15 @@ name = "mango"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "mango-bus",
  "mango-client",
  "mango-daemon",
+ "mango-display",
+ "mango-files",
  "mango-protocol",
+ "mango-session",
  "mango-transport",
+ "mango-vault",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

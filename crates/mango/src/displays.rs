@@ -1,0 +1,104 @@
+use std::path::PathBuf;
+
+use mango_daemon::Services;
+use mango_protocol::session::SessionId;
+use mango_vault::{TypingFailed, Typist, VaultService};
+
+use crate::daemon::DaemonCommandError;
+
+pub struct NoDisplay;
+
+impl Typist for NoDisplay {
+    async fn type_text(&self, _session: SessionId, _text: &str) -> Result<(), TypingFailed> {
+        Err(TypingFailed)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::Displays;
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::time::Duration;
+
+    use mango_display::DisplayService;
+    use mango_display::family::{Action, DisplayError, Target};
+
+    use super::*;
+
+    const DISPLAY_IDLE: Duration = Duration::from_secs(15 * 60);
+
+    pub struct Displays(Option<DisplayService>);
+
+    impl Displays {
+        pub fn none() -> Self {
+            Self(None)
+        }
+
+        pub async fn start(
+            services: Services,
+            vault_dir: PathBuf,
+            state_dir: PathBuf,
+        ) -> Result<(Services, Self), DaemonCommandError> {
+            let displays = DisplayService::new(state_dir, DISPLAY_IDLE).await?;
+            let services = services
+                .with(VaultService::new(
+                    vault_dir,
+                    DisplayTypist(displays.clone()),
+                ))?
+                .with(displays.clone())?;
+            Ok((services, Self(Some(displays))))
+        }
+
+        pub async fn close(&self, session: SessionId) {
+            let Some(displays) = &self.0 else { return };
+            match displays.close(Target::Agent(session)).await {
+                Ok(()) | Err(DisplayError::NotOpen(_)) => {}
+                Err(error) => {
+                    eprintln!("cannot close the display of session {}: {error}", session.0)
+                }
+            }
+        }
+    }
+
+    struct DisplayTypist(DisplayService);
+
+    impl Typist for DisplayTypist {
+        async fn type_text(&self, session: SessionId, text: &str) -> Result<(), TypingFailed> {
+            let action = Action::Type(text.to_owned());
+            match self.0.act(Target::Agent(session), action).await {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    eprintln!(
+                        "cannot type into the display of session {}: {error}",
+                        session.0
+                    );
+                    Err(TypingFailed)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub struct Displays;
+
+#[cfg(not(target_os = "linux"))]
+impl Displays {
+    pub fn none() -> Self {
+        Self
+    }
+
+    pub async fn start(
+        services: Services,
+        vault_dir: PathBuf,
+        _state_dir: PathBuf,
+    ) -> Result<(Services, Self), DaemonCommandError> {
+        Ok((
+            services.with(VaultService::new(vault_dir, NoDisplay))?,
+            Self,
+        ))
+    }
+
+    pub async fn close(&self, _session: SessionId) {}
+}

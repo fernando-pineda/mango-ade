@@ -1,0 +1,110 @@
+use std::os::unix::process::CommandExt;
+use std::process::Command;
+
+use clap::Subcommand;
+use mango_client::Client;
+use mango_vault::{Password, VaultRequest, VaultResponse};
+
+use crate::command::{CommandError, connect, own_session, print_json, vault_request};
+
+#[derive(Subcommand)]
+pub enum SecretCommand {
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    Fill {
+        name: String,
+    },
+    Run {
+        #[arg(long = "env", value_name = "VAR=NAME", value_parser = parse_binding, required = true)]
+        bindings: Vec<Binding>,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+}
+
+#[derive(Clone)]
+pub struct Binding {
+    variable: String,
+    entry: String,
+}
+
+fn parse_binding(value: &str) -> Result<Binding, String> {
+    match value.split_once('=') {
+        Some((variable, entry))
+            if !variable.is_empty() && !entry.is_empty() && !variable.contains('\0') =>
+        {
+            Ok(Binding {
+                variable: variable.to_owned(),
+                entry: entry.to_owned(),
+            })
+        }
+        _ => Err(format!("expected VAR=<entry name>, got {value:?}")),
+    }
+}
+
+pub async fn run(command: SecretCommand) -> Result<(), CommandError> {
+    match command {
+        SecretCommand::Ls { json } => list(json).await,
+        SecretCommand::Fill { name } => fill(name).await,
+        SecretCommand::Run { bindings, command } => run_with(bindings, command).await,
+    }
+}
+
+async fn fill(name: String) -> Result<(), CommandError> {
+    let request = VaultRequest::Fill {
+        name,
+        session: own_session()?,
+    };
+    match vault_request(&mut connect().await?, request).await? {
+        VaultResponse::Filled => Ok(()),
+        _ => Err(CommandError::UnexpectedReply),
+    }
+}
+
+async fn list(json: bool) -> Result<(), CommandError> {
+    let VaultResponse::Entries(entries) =
+        vault_request(&mut connect().await?, VaultRequest::List).await?
+    else {
+        return Err(CommandError::UnexpectedReply);
+    };
+    if json {
+        return print_json(&entries);
+    }
+    for entry in &entries {
+        println!("{}\t{}\t{}", entry.name, entry.user, entry.note);
+    }
+    Ok(())
+}
+
+async fn run_with(bindings: Vec<Binding>, command: Vec<String>) -> Result<(), CommandError> {
+    let mut client = connect().await?;
+    let mut variables = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let password = reveal(&mut client, binding.entry).await?;
+        variables.push((binding.variable, password));
+    }
+    let (program, args) = command
+        .split_first()
+        .expect("clap requires at least one command word");
+    let source = Command::new(program)
+        .args(args)
+        .envs(
+            variables
+                .iter()
+                .map(|(variable, password)| (variable, password.expose())),
+        )
+        .exec();
+    Err(CommandError::Exec {
+        program: program.clone(),
+        source,
+    })
+}
+
+async fn reveal(client: &mut Client, name: String) -> Result<Password, CommandError> {
+    match vault_request(client, VaultRequest::Reveal { name }).await? {
+        VaultResponse::Entry(entry) => Ok(entry.password),
+        _ => Err(CommandError::UnexpectedReply),
+    }
+}

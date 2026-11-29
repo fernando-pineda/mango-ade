@@ -109,7 +109,7 @@ impl Daemon {
         let (shutdown, stopped) = oneshot::channel();
         let config = DaemonConfig {
             socket: socket.clone(),
-            quic_port: free_udp_port(),
+            quic_port: Some(free_udp_port()),
         };
         let task = tokio::spawn(serve_until(config, FakeIdentity, services, async {
             stopped.await.unwrap();

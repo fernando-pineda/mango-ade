@@ -13,13 +13,13 @@ const GROUP_OR_OTHER_BITS: u32 = 0o077;
 pub enum UnixError {
     #[error("socket path {0} has no parent directory")]
     NoParent(PathBuf),
-    #[error("socket directory {0} is accessible by other users; use a directory with mode 0700")]
+    #[error("directory {0} is accessible by other users; use a directory with mode 0700")]
     DirTooOpen(PathBuf),
     #[error("{0} exists and is not a socket")]
     NotASocket(PathBuf),
     #[error("a daemon is already listening on {0}")]
     AlreadyRunning(PathBuf),
-    #[error("socket {path}: {source}")]
+    #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
 }
 
@@ -69,6 +69,10 @@ fn prepare_dir(path: &Path) -> Result<(), UnixError> {
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .ok_or_else(|| UnixError::NoParent(path.to_owned()))?;
+    prepare_private_dir(dir)
+}
+
+pub fn prepare_private_dir(dir: &Path) -> Result<(), UnixError> {
     let io_error = |source| UnixError::Io {
         path: dir.to_owned(),
         source,

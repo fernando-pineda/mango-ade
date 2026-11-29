@@ -171,7 +171,7 @@ fn serve(
         }
         let config = DaemonConfig {
             socket: args.socket.clone(),
-            quic_port: 0,
+            quic_port: None,
         };
         serve_until(config, NoNetwork, services, async {
             if !until(controls, |control| matches!(control, Control::Down)).await {

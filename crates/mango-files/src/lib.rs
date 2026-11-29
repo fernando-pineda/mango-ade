@@ -14,14 +14,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mango_daemon::{EventSink, Service};
+use mango_protocol::session::SessionId;
 
 use crate::entry::{entry_name, stat_entry};
 use crate::family::{Files, FilesError, FilesRequest, FilesResponse};
 use crate::listing::list;
-use crate::paste::paste;
+use crate::paste::{paste, remove_pastes};
 use crate::transfer::{preview, read};
 use crate::upload::Uploads;
 
+#[derive(Clone)]
 pub struct FilesService {
     state: Arc<State>,
 }
@@ -45,6 +47,13 @@ impl FilesService {
                 uploads: Uploads::open(uploads),
             }),
         })
+    }
+
+    pub async fn remove_pastes(&self, session: SessionId) -> io::Result<()> {
+        let state = self.state.clone();
+        tokio::task::spawn_blocking(move || remove_pastes(&state.pastes, session))
+            .await
+            .map_err(io::Error::other)?
     }
 }
 

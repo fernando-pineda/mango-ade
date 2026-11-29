@@ -1,8 +1,10 @@
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
+import { splitBeside } from "@/actions"
 import { App } from "@/app"
 import "@/index.css"
+import { onSplit } from "@/lib/ipc"
 import { placesStore, startPlaces, type SessionKey } from "@/state/places"
 import { pruneGone } from "@/state/workspace"
 
@@ -18,6 +20,10 @@ placesStore.subscribe(() => {
 })
 
 startPlaces().catch((error: unknown) => {
+  console.error(error)
+})
+
+onSplit(splitBeside).catch((error: unknown) => {
   console.error(error)
 })
 

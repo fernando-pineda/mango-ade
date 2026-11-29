@@ -10,14 +10,20 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+mango-bus = { path = "crates/mango-bus" }
 mango-client = { path = "crates/mango-client" }
 mango-daemon = { path = "crates/mango-daemon" }
+mango-display = { path = "crates/mango-display" }
+mango-files = { path = "crates/mango-files" }
 mango-protocol = { path = "crates/mango-protocol" }
+mango-session = { path = "crates/mango-session" }
 mango-transport = { path = "crates/mango-transport" }
+mango-vault = { path = "crates/mango-vault" }
 clap = { version = "4.6.10", features = ["derive"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 getrandom = "0.4.3"
 postcard = { version = "1.2.0", features = ["use-std"] }
+ring = "0.17.14"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "fallible_uint"] }

@@ -13,7 +13,7 @@ workspace = true
 mango-daemon.workspace = true
 mango-protocol.workspace = true
 postcard.workspace = true
-ring = "0.17.14"
+ring.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "sync"] }

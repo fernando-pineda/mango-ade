@@ -14,7 +14,7 @@ mango-daemon.workspace = true
 mango-protocol.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [dev-dependencies]
 futures-util.workspace = true

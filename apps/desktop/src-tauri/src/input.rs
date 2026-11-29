@@ -1,10 +1,8 @@
-use std::time::Duration;
-
 use mango_client::Client;
 use mango_protocol::session::{Session, SessionId, SessionRequest, SessionResponse};
 use tokio::sync::mpsc;
 
-use crate::place::{Connector, RETRY};
+use crate::place::Connector;
 
 const INPUT_QUEUE: usize = 256;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -21,91 +19,58 @@ pub fn start(connector: Connector) -> mpsc::Sender<InputChunk> {
     sender
 }
 
-enum Stop {
-    Closed,
-    Broken { progressed: bool },
+struct Broken {
+    progressed: bool,
 }
 
 async fn deliver(connector: Connector, mut chunks: mpsc::Receiver<InputChunk>) {
-    let mut unsent = Vec::new();
-    let mut retried = false;
-    let mut unreachable = false;
+    let mut client = None;
+    while let Some(first) = chunks.recv().await {
+        let mut batch = coalesce(first, &mut chunks);
+        client = deliver_batch(&connector, client, &mut batch).await;
+        if client.is_none() {
+            while chunks.try_recv().is_ok() {}
+        }
+    }
+}
+
+async fn deliver_batch(
+    connector: &Connector,
+    mut client: Option<Client>,
+    batch: &mut Vec<InputChunk>,
+) -> Option<Client> {
     loop {
-        let flowing = match connector.connect().await {
-            Ok(mut client) => {
-                if unreachable {
-                    unreachable = false;
-                    while chunks.try_recv().is_ok() {}
-                }
-                match forward(&mut client, &mut chunks, &mut unsent).await {
-                    Stop::Closed => false,
-                    Stop::Broken { progressed } if progressed || !retried => {
-                        retried = !progressed;
-                        true
-                    }
-                    Stop::Broken { .. } => {
-                        retried = false;
-                        unsent.clear();
-                        discard_for(&mut chunks, RETRY).await
-                    }
-                }
-            }
-            Err(_) => {
-                retried = false;
-                unreachable = true;
-                unsent.clear();
-                discard_for(&mut chunks, RETRY).await
-            }
+        let (mut current, fresh) = match client.take() {
+            Some(current) => (current, false),
+            None => (connector.connect().await.ok()?, true),
         };
-        if !flowing {
-            return;
+        match forward(&mut current, batch).await {
+            Ok(()) => return Some(current),
+            Err(Broken { progressed }) if fresh && !progressed => return None,
+            Err(Broken { .. }) => {}
         }
     }
 }
 
-async fn forward(
-    client: &mut Client,
-    chunks: &mut mpsc::Receiver<InputChunk>,
-    unsent: &mut Vec<InputChunk>,
-) -> Stop {
+async fn forward(client: &mut Client, batch: &mut Vec<InputChunk>) -> Result<(), Broken> {
     let mut progressed = false;
-    loop {
-        if unsent.is_empty() {
-            let Some(first) = chunks.recv().await else {
-                return Stop::Closed;
-            };
-            *unsent = coalesce(first, chunks);
-        }
-        while let Some(chunk) = unsent.first() {
-            let request = SessionRequest::Input {
-                session: chunk.session,
-                bytes: chunk.bytes.clone(),
-            };
-            match client.request::<Session>(request).await {
-                Ok(SessionResponse::Accepted | SessionResponse::Error(_)) => {}
-                Ok(_) => eprintln!("input: unexpected response"),
-                Err(error) => {
-                    eprintln!("input connection lost, resending on a new one: {error}");
-                    return Stop::Broken { progressed };
-                }
+    while let Some(chunk) = batch.first() {
+        let request = SessionRequest::Input {
+            session: chunk.session,
+            bytes: chunk.bytes.clone(),
+        };
+        match client.request::<Session>(request).await {
+            Ok(SessionResponse::Accepted | SessionResponse::Error(_)) => {}
+            Ok(_) => eprintln!("input: unexpected response"),
+            Err(error) => {
+                eprintln!("input connection lost, resending on a new one: {error}");
+                return Err(Broken { progressed });
             }
-            unsent.remove(0);
-            progressed = true;
         }
+        batch.remove(0);
+        progressed = true;
     }
-}
-
-async fn discard_for(chunks: &mut mpsc::Receiver<InputChunk>, wait: Duration) -> bool {
-    let deadline = tokio::time::sleep(wait);
-    tokio::pin!(deadline);
-    loop {
-        tokio::select! {
-            () = &mut deadline => return true,
-            chunk = chunks.recv() => if chunk.is_none() {
-                return false;
-            },
-        }
-    }
+    Ok(())
 }
 
 fn coalesce(first: InputChunk, chunks: &mut mpsc::Receiver<InputChunk>) -> Vec<InputChunk> {

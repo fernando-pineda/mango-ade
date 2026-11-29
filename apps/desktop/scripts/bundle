@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cargo build --release --locked -p mango
+mkdir -p src-tauri/binaries
+cp ../../target/release/mango "src-tauri/binaries/mango-$(rustc --print host-tuple)"
+pnpm tauri build --config src-tauri/tauri.bundle.json

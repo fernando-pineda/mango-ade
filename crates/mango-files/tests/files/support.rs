@@ -75,7 +75,7 @@ impl Daemon {
         let (shutdown, stopped) = oneshot::channel();
         let config = DaemonConfig {
             socket: socket.clone(),
-            quic_port: 0,
+            quic_port: None,
         };
         let task = tokio::spawn(serve_until(config, NoNetwork, services, async {
             stopped.await.unwrap();

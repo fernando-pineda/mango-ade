@@ -167,7 +167,10 @@ pub fn spawn(
     services: Services,
 ) -> (oneshot::Sender<()>, JoinHandle<Result<(), DaemonError>>) {
     let (shutdown, stopped) = oneshot::channel();
-    let config = DaemonConfig { socket, quic_port };
+    let config = DaemonConfig {
+        socket,
+        quic_port: Some(quic_port),
+    };
     let task = tokio::spawn(serve_until(config, identity, services, async {
         stopped.await.unwrap();
     }));

@@ -56,6 +56,8 @@ async fn daemon(state: &Path, socket: &Path) -> Result<(), String> {
             program,
             args: vec![OsString::from("holder")],
         },
+        env: Vec::new(),
+        ended: tokio::sync::mpsc::unbounded_channel().0,
     })
     .await
     .map_err(|error| error.to_string())?;
@@ -64,7 +66,7 @@ async fn daemon(state: &Path, socket: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let config = DaemonConfig {
         socket: PathBuf::from(socket),
-        quic_port: 0,
+        quic_port: None,
     };
     mango_daemon::run(config, NoNetwork, services)
         .await

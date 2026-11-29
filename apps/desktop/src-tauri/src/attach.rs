@@ -170,6 +170,7 @@ async fn follow(
             }
             SessionEvent::Ended { .. } => return Ok(Stop::Ended),
             SessionEvent::Detached { .. } => return Ok(Stop::Detached),
+            SessionEvent::Split { .. } => return Err(ClientError::UnexpectedFrame.into()),
         }
     }
     Err(ClientError::Closed.into())

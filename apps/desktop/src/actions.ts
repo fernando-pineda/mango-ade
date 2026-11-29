@@ -1,8 +1,8 @@
 import type { Direction } from "@/layout/tree"
-import { findPane } from "@/layout/tree"
-import { createSession, type PlaceId } from "@/lib/ipc"
+import { findPane, paneShowing } from "@/layout/tree"
+import { createSession, type PlaceId, type SplitRequest } from "@/lib/ipc"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
-import { openSession, splitPane, workspaceStore } from "@/state/workspace"
+import { openSession, placeSession, splitPane, workspaceStore } from "@/state/workspace"
 
 export const LOGIN_SHELL = ["sh", "-c", 'exec "${SHELL:-/bin/sh}" -l']
 
@@ -45,4 +45,11 @@ export async function splitFocused(edge: Direction): Promise<void> {
 export async function newSessionIn(agentKey: SessionKey): Promise<void> {
   openSession(agentKey, agentKey)
   await splitFocused("right")
+}
+
+export function splitBeside({ place, origin, session, edge }: SplitRequest): void {
+  const { active, layouts } = workspaceStore.get()
+  const agent = active === null ? undefined : layouts[active]
+  const pane = agent && paneShowing(agent.layout, sessionKey(place, origin))
+  if (pane) placeSession(pane.id, edge, sessionKey(place, session))
 }

@@ -20,7 +20,7 @@ const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
     pub socket: PathBuf,
-    pub quic_port: u16,
+    pub quic_port: Option<u16>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -61,12 +61,15 @@ where
     println!("listening on unix {}", unix.path().display());
     let services = Arc::new(services);
     let credential = HostCredentialPaths::beside(&config.socket);
-    let network = serve_network(
-        Arc::new(identity),
-        config.quic_port,
-        credential,
-        services.clone(),
-    );
+    let network_services = services.clone();
+    let network = async move {
+        match config.quic_port {
+            Some(port) => {
+                serve_network(Arc::new(identity), port, credential, network_services).await
+            }
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         () = shutdown => {}
         () = serve_unix(&unix, services) => {}

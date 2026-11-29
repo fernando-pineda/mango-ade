@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
-use mango_protocol::session::{Session, SessionId, SessionInfo, SessionRequest, SessionResponse};
+use mango_protocol::session::{
+    Session, SessionId, SessionInfo, SessionRequest, SessionResponse, SplitDirection,
+};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tokio::sync::{mpsc, oneshot};
 
@@ -15,6 +17,7 @@ use crate::attach::{self, Attachments, Size};
 use crate::config::{PlaceConfig, PlaceId, Target};
 use crate::place::{NewSession, PlaceSnapshot, PlaceStatus, Places, Update};
 use crate::test_daemon::{NoNetwork, serve_mismatch, session_services};
+use crate::watch::{Edge, Split};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const SIZE: Size = Size { cols: 80, rows: 24 };
@@ -129,7 +132,7 @@ impl Daemon {
         let state = host.dir.join("state");
         let config = DaemonConfig {
             socket: socket.clone(),
-            quic_port: 0,
+            quic_port: None,
         };
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -525,20 +528,38 @@ async fn snapshot_carries_history_that_scrolled_off_the_screen() {
     daemon.stop().await;
 }
 
+async fn scrollback_total(socket: &Path, session: SessionId) -> u64 {
+    let mut client = Client::connect_unix(socket).await.unwrap();
+    let request = SessionRequest::Scrollback {
+        session,
+        start: 0,
+        len: 0,
+    };
+    match client.request::<Session>(request).await.unwrap() {
+        SessionResponse::Scrollback { total, .. } => total,
+        other => panic!("unexpected scrollback response {other:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn attachment_that_falls_behind_reattaches_without_reporting_lost() {
+    const FALL_BEHIND_BYTES: u64 = 16 * 1024 * 1024;
     let host = Host::new();
     let daemon = Daemon::sessions(&host).await;
     let session = host.create("exec yes flood").await;
     let watch = Watch::local(&host.socket());
     let attachments = Attachments::default();
     let (sender, frames) = mpsc::unbounded_channel();
-    let stalled = Arc::new(Mutex::new(false));
+    let (stalled, stall_started) = oneshot::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let stall = Mutex::new(Some((stalled, released)));
     let sink = Box::new(move |frame: Vec<u8>| {
-        let mut stalled = stalled.lock().unwrap_or_else(PoisonError::into_inner);
-        if frame[0] == attach::OUTPUT && !*stalled {
-            *stalled = true;
-            std::thread::sleep(Duration::from_secs(4));
+        if frame[0] == attach::OUTPUT
+            && let Some((stalled, released)) =
+                stall.lock().unwrap_or_else(PoisonError::into_inner).take()
+        {
+            let _ = stalled.send(());
+            let _ = tokio::task::block_in_place(|| released.recv_timeout(DEADLINE));
         }
         sender.send(frame).is_ok()
     });
@@ -546,6 +567,15 @@ async fn attachment_that_falls_behind_reattaches_without_reporting_lost() {
     attachments.attach(PlaceId::Local, connector, session, SIZE, sink);
     let mut frames = Frames(frames);
     assert_eq!(frames.next().await.0, attach::SNAPSHOT);
+    within(async {
+        stall_started.await.unwrap();
+        let start = scrollback_total(&host.socket(), session).await;
+        while scrollback_total(&host.socket(), session).await < start + FALL_BEHIND_BYTES {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    release.send(()).unwrap();
     let reattached = within(async {
         loop {
             match frames.next().await.0 {
@@ -593,5 +623,107 @@ async fn input_after_a_daemon_restart_is_delivered() {
     })
     .await;
     assert_eq!(typed, "after\n");
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn input_typed_while_the_daemon_is_down_is_dropped() {
+    let host = Host::new();
+    let target = host.dir.join("typed");
+    let daemon = Daemon::sessions(&host).await;
+    let session = host
+        .create(&format!("stty -echo; head -n 1 > '{}'", target.display()))
+        .await;
+    let mut watch = Watch::local(&host.socket());
+    watch.until(is_connected).await;
+    daemon.stop().await;
+    watch
+        .until(|snapshot| matches!(snapshot.status, PlaceStatus::Lost { .. }))
+        .await;
+    watch
+        .places
+        .input(PlaceId::Local, session, b"stale\n".to_vec())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let daemon = Daemon::sessions(&host).await;
+    watch.until(is_connected).await;
+    watch
+        .places
+        .input(PlaceId::Local, session, b"fresh\n".to_vec())
+        .await
+        .unwrap();
+    let typed = within(async {
+        loop {
+            if let Ok(typed) = std::fs::read_to_string(&target)
+                && typed.ends_with('\n')
+            {
+                return typed;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(typed, "fresh\n");
+    daemon.stop().await;
+}
+
+async fn split_until_delivered(
+    socket: &Path,
+    origin: SessionId,
+    session: SessionId,
+    splits: &mut mpsc::UnboundedReceiver<Split>,
+) -> Split {
+    within(async {
+        loop {
+            let mut client = Client::connect_unix(socket).await.unwrap();
+            let request = SessionRequest::Layout {
+                origin,
+                session,
+                direction: SplitDirection::Down,
+            };
+            let response = client.request::<Session>(request).await.unwrap();
+            assert_eq!(response, SessionResponse::Accepted);
+            if let Ok(Some(split)) =
+                tokio::time::timeout(Duration::from_millis(200), splits.recv()).await
+            {
+                return split;
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn layout_splits_reach_the_app_across_a_daemon_restart() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let origin = host.create("exec cat").await;
+    let session = host.create("exec cat").await;
+    let mut watch = Watch::local(&host.socket());
+    watch.until(is_connected).await;
+    let (sender, mut splits) = mpsc::unbounded_channel();
+    crate::watch::start(
+        PlaceId::Local,
+        watch.places.connector(PlaceId::Local).unwrap(),
+        Arc::new(move |split: &Split| {
+            let _ = sender.send(split.clone());
+        }),
+    );
+    let expected = Split {
+        place: PlaceId::Local,
+        origin: origin.0,
+        session: session.0,
+        edge: Edge::Down,
+    };
+
+    let first = split_until_delivered(&host.socket(), origin, session, &mut splits).await;
+    daemon.stop().await;
+    let daemon = Daemon::sessions(&host).await;
+    host.track_listed().await;
+    let after_restart = split_until_delivered(&host.socket(), origin, session, &mut splits).await;
+
+    assert_eq!(first, expected);
+    assert_eq!(after_restart, expected);
     daemon.stop().await;
 }

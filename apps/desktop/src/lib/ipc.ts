@@ -36,9 +36,17 @@ const placeSnapshotSchema = v.object({
   sessions: v.array(sessionSchema),
 })
 
+const splitSchema = v.object({
+  place: placeIdSchema,
+  origin: v.number(),
+  session: v.number(),
+  edge: v.picklist(["right", "down"]),
+})
+
 export type PlaceId = v.InferOutput<typeof placeIdSchema>
 export type Session = v.InferOutput<typeof sessionSchema>
 export type PlaceSnapshot = v.InferOutput<typeof placeSnapshotSchema>
+export type SplitRequest = v.InferOutput<typeof splitSchema>
 
 export const FRAME_SNAPSHOT = 0
 export const FRAME_OUTPUT = 1
@@ -52,6 +60,12 @@ export async function loadPlaces(): Promise<PlaceSnapshot[]> {
 export function onPlace(handler: (snapshot: PlaceSnapshot) => void): Promise<UnlistenFn> {
   return listen("place", (event) => {
     handler(v.parse(placeSnapshotSchema, event.payload))
+  })
+}
+
+export function onSplit(handler: (split: SplitRequest) => void): Promise<UnlistenFn> {
+  return listen("split", (event) => {
+    handler(v.parse(splitSchema, event.payload))
   })
 }
 
