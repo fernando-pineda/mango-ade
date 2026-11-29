@@ -1,7 +1,8 @@
 import { createStore } from "@/lib/store"
+import type { SessionKey } from "@/layout/tree"
 import { loadPlaces, onPlace, type PlaceId, type PlaceSnapshot, type Session } from "@/lib/ipc"
 
-export type SessionKey = string
+export type { SessionKey }
 
 export type SessionEntry = {
   key: SessionKey
@@ -12,7 +13,7 @@ export type SessionEntry = {
   session: Session
 }
 
-export type PlacesState = {
+type PlacesState = {
   places: readonly PlaceSnapshot[]
   sessions: ReadonlyMap<SessionKey, SessionEntry>
 }

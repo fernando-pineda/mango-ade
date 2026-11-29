@@ -12,7 +12,6 @@ import { motion, useReducedMotion } from "motion/react"
 
 import { cn } from "@/lib/utils"
 
-/** Matches `layoutSpring` in `halo-button-polished.tsx`. */
 const layoutSpring = {
   type: "spring" as const,
   bounce: 0.12,

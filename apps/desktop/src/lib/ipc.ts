@@ -38,7 +38,6 @@ const placeSnapshotSchema = v.object({
 
 export type PlaceId = v.InferOutput<typeof placeIdSchema>
 export type Session = v.InferOutput<typeof sessionSchema>
-export type PlaceStatus = v.InferOutput<typeof statusSchema>
 export type PlaceSnapshot = v.InferOutput<typeof placeSnapshotSchema>
 
 export const FRAME_SNAPSHOT = 0
@@ -56,7 +55,7 @@ export function onPlace(handler: (snapshot: PlaceSnapshot) => void): Promise<Unl
   })
 }
 
-export type NewSession = {
+type NewSession = {
   place: PlaceId
   parent: number | null
   name: string

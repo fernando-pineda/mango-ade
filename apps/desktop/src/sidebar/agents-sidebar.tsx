@@ -1,5 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useMemo, useRef } from "react"
+import * as v from "valibot"
 
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { useNow } from "@/lib/clock"
@@ -8,10 +9,11 @@ import { cn } from "@/lib/utils"
 import { draggedSession } from "@/state/drag"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { openSession, placeSession, workspaceStore } from "@/state/workspace"
-import type { Direction } from "@/layout/tree"
 
 import { sectionOf, sidebarRows, type Section } from "./rows"
 import { SessionRow } from "./session-row"
+
+const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
 const SECTION_HEIGHT = 28
 const ROW_HEIGHT = 28
@@ -40,8 +42,8 @@ function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
     const target = document.elementFromPoint(released.clientX, released.clientY)
     const zone = target instanceof HTMLElement ? target.closest<HTMLElement>("[data-drop-edge]") : null
     const paneId = zone?.dataset.dropPane
-    const edge = zone?.dataset.dropEdge as Direction | undefined
-    if (paneId !== undefined && edge !== undefined) placeSession(paneId, edge, entry.key)
+    const edge = v.safeParse(edgeSchema, zone?.dataset.dropEdge)
+    if (paneId !== undefined && edge.success) placeSession(paneId, edge.output, entry.key)
   }
   window.addEventListener("pointermove", move)
   window.addEventListener("pointerup", up)

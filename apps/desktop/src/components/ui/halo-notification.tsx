@@ -1,12 +1,5 @@
 "use client"
 
-/**
- * Polished notification surface (`HaloPolishedToastSurface`) and
- * {@link HaloPolishedNotification} — slide + fade shell for local
- * `<AnimatePresence>` use. Self-contained {@link HaloCard}, rim variants, and
- * glyph stagger (no imports from `halo-card.tsx`). App-wide Sonner toasts:
- * `@/components/cult-pro/halo-toast`.
- */
 import {
   forwardRef,
   useEffect,
@@ -26,7 +19,6 @@ import {
 
 import { cn } from "@/lib/utils"
 
-/* ─── Rim + card chrome (self-contained; no halo-card import) ─── */
 
 const paddingClass = {
   none: "",
@@ -37,7 +29,6 @@ const paddingClass = {
 
 const BORDER_TRAIL_LOOP_MS = 5250
 
-/** Inner corner radius for content inside `rounded-2xl` + `p-px` (concentric nested radii). */
 const CARD_INNER_RADIUS_CLASS = "rounded-[calc(1rem-1px)]"
 
 export type RimVariant = "default" | "success" | "destructive"
@@ -354,8 +345,6 @@ const HaloCard = forwardRef<HTMLDivElement, NotificationHaloCardProps>(
     const trailActive = isHovered || isFocusedWithin
 
     return (
-      // biome-ignore lint/a11y/noNoninteractiveElementInteractions: hover drives animated rim; focusable controls render in children.
-      // biome-ignore lint/a11y/useSemanticElements: not a form group; fieldset would be incorrect for layout chrome.
       <div
         aria-label={ariaLabel}
         className={cn("relative w-full max-w-full", className)}
@@ -437,7 +426,6 @@ const HaloCard = forwardRef<HTMLDivElement, NotificationHaloCardProps>(
 
 HaloCard.displayName = "HaloCard"
 
-/* ─── Notification surface ─── */
 
 const GLYPH_STAGGER_SEC = 0.018
 const GLYPH_DURATION_SEC = 0.16
@@ -453,7 +441,6 @@ function StaggeredGlyphLine({
   as?: "span" | "p"
   className?: string
   delayChildrenSec?: number
-  /** Bump when the message identity changes so stagger replays. */
   messageKey: string
   reduceMotion: boolean
   text: string

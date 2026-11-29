@@ -29,22 +29,30 @@ enum Stop {
 async fn deliver(connector: Connector, mut chunks: mpsc::Receiver<InputChunk>) {
     let mut unsent = Vec::new();
     let mut retried = false;
+    let mut unreachable = false;
     loop {
         let flowing = match connector.connect().await {
-            Ok(mut client) => match forward(&mut client, &mut chunks, &mut unsent).await {
-                Stop::Closed => false,
-                Stop::Broken { progressed } if progressed || !retried => {
-                    retried = !progressed;
-                    true
+            Ok(mut client) => {
+                if unreachable {
+                    unreachable = false;
+                    while chunks.try_recv().is_ok() {}
                 }
-                Stop::Broken { .. } => {
-                    retried = false;
-                    unsent.clear();
-                    discard_for(&mut chunks, RETRY).await
+                match forward(&mut client, &mut chunks, &mut unsent).await {
+                    Stop::Closed => false,
+                    Stop::Broken { progressed } if progressed || !retried => {
+                        retried = !progressed;
+                        true
+                    }
+                    Stop::Broken { .. } => {
+                        retried = false;
+                        unsent.clear();
+                        discard_for(&mut chunks, RETRY).await
+                    }
                 }
-            },
+            }
             Err(_) => {
                 retried = false;
+                unreachable = true;
                 unsent.clear();
                 discard_for(&mut chunks, RETRY).await
             }

@@ -3,7 +3,7 @@ import type { SessionEntry, SessionKey } from "@/state/places"
 
 export type Section = "pinned" | "working" | "done" | "idle"
 
-export const SECTIONS: readonly { id: Section; title: string }[] = [
+const SECTIONS: readonly { id: Section; title: string }[] = [
   { id: "pinned", title: "Pinned" },
   { id: "working", title: "Working" },
   { id: "done", title: "Done" },
@@ -12,7 +12,7 @@ export const SECTIONS: readonly { id: Section; title: string }[] = [
 
 export const ACTIVITY_WINDOW_MS = 10_000
 
-export type SidebarRow =
+type SidebarRow =
   | { kind: "section"; section: Section; title: string; count: number }
   | { kind: "session"; entry: SessionEntry; depth: number; hasChildren: boolean; collapsed: boolean }
 

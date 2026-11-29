@@ -1,12 +1,12 @@
 export type SessionKey = string
 export type Direction = "left" | "right" | "up" | "down"
-export type Axis = "row" | "column"
+type Axis = "row" | "column"
 
-export type Pane = { kind: "pane"; id: string; session: SessionKey }
-export type Split = { kind: "split"; id: string; axis: Axis; ratio: number; first: Layout; second: Layout }
+type Pane = { kind: "pane"; id: string; session: SessionKey }
+type Split = { kind: "split"; id: string; axis: Axis; ratio: number; first: Layout; second: Layout }
 export type Layout = Pane | Split
 
-export type Rect = { x: number; y: number; width: number; height: number }
+type Rect = { x: number; y: number; width: number; height: number }
 
 const MIN_RATIO = 0.1
 const MAX_RATIO = 0.9

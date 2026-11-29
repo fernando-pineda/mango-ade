@@ -15,7 +15,7 @@ const DOT: Record<Section, string> = {
   idle: "bg-muted-foreground",
 }
 
-export type RowProps = {
+type RowProps = {
   entry: SessionEntry
   depth: number
   hasChildren: boolean

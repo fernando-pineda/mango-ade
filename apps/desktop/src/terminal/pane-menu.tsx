@@ -3,13 +3,10 @@ import type { ReactNode } from "react"
 
 import { splitFocused } from "@/actions"
 import { closePane, focusPane, toggleZoom } from "@/state/workspace"
+import { report } from "@/lib/report"
 
 const ITEM =
   "flex cursor-default items-center rounded-sm px-2 py-1 outline-none data-[highlighted]:bg-accent data-[disabled]:opacity-40"
-
-function report(error: unknown) {
-  console.error(error)
-}
 
 export function PaneMenu({
   paneId,

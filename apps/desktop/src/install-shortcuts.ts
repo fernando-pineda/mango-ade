@@ -2,10 +2,7 @@ import { splitFocused } from "@/actions"
 import { IS_MAC } from "@/lib/platform"
 import { actionFor, type Action } from "@/shortcuts"
 import { moveFocus, toggleZoom } from "@/state/workspace"
-
-function report(error: unknown) {
-  console.error(error)
-}
+import { report } from "@/lib/report"
 
 function perform(action: Action, openPalette: () => void) {
   switch (action.kind) {

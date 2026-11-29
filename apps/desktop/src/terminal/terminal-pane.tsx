@@ -15,6 +15,7 @@ import {
   type PlaceId,
 } from "@/lib/ipc"
 import { IS_MAC } from "@/lib/platform"
+import { report } from "@/lib/report"
 
 type Condition = "attaching" | "live" | "lost" | "ended"
 
@@ -39,10 +40,6 @@ const HOLDER_ANSWERED_QUERIES = [
 
 function binaryBytes(data: string): Uint8Array {
   return Uint8Array.from(data, (char) => char.charCodeAt(0) & 0xff)
-}
-
-function report(error: unknown) {
-  console.error(error)
 }
 
 export function TerminalPane({ place, session, focused }: { place: PlaceId; session: number; focused: boolean }) {

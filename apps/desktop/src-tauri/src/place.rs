@@ -120,6 +120,8 @@ pub enum CommandError {
     UnknownAttachment(u64),
     #[error("the daemon sent an unexpected response")]
     Unexpected,
+    #[error("{0}")]
+    Refused(String),
     #[error("malformed input request: {0}")]
     BadInput(&'static str),
     #[error(transparent)]
@@ -349,19 +351,21 @@ async fn supervise(
     let mut was_connected = false;
     loop {
         let error = match connector.connect().await {
-            Ok(client) => {
-                was_connected = true;
-                board.set_status(
-                    place,
-                    PlaceStatus::Connected {
-                        daemon_version: client.welcome().daemon_version.clone(),
-                    },
-                );
-                match serve(place, client, &mut commands, &board).await {
-                    Exit::Closed => return,
-                    Exit::Failed(error) => error,
+            Ok(mut client) => match list(&mut client).await {
+                Ok(sessions) => {
+                    was_connected = true;
+                    let daemon_version = client.welcome().daemon_version.clone();
+                    board.update(place, |snapshot| {
+                        snapshot.status = PlaceStatus::Connected { daemon_version };
+                        snapshot.sessions = sessions;
+                    });
+                    match serve(place, client, &mut commands, &board).await {
+                        Exit::Closed => return,
+                        Exit::Failed(error) => error,
+                    }
                 }
-            }
+                Err(error) => error,
+            },
             Err(error) => error,
         };
         board.set_status(place, status_after(&error, was_connected));
@@ -377,7 +381,8 @@ async fn serve(
     commands: &mut mpsc::Receiver<Command>,
     board: &Board,
 ) -> Exit {
-    let mut poll = tokio::time::interval(LIST_INTERVAL);
+    let mut poll =
+        tokio::time::interval_at(tokio::time::Instant::now() + LIST_INTERVAL, LIST_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let result = tokio::select! {
@@ -393,14 +398,19 @@ async fn serve(
     }
 }
 
-async fn refresh(place: PlaceId, client: &mut Client, board: &Board) -> Result<(), ClientError> {
+async fn list(client: &mut Client) -> Result<Vec<SessionDto>, ClientError> {
     match client.request::<Session>(SessionRequest::List).await? {
         SessionResponse::Sessions(sessions) => {
-            board.set_sessions(place, sessions.into_iter().map(SessionDto::from).collect());
-            Ok(())
+            Ok(sessions.into_iter().map(SessionDto::from).collect())
         }
         _ => Err(ClientError::UnexpectedFrame),
     }
+}
+
+async fn refresh(place: PlaceId, client: &mut Client, board: &Board) -> Result<(), ClientError> {
+    let sessions = list(client).await?;
+    board.set_sessions(place, sessions);
+    Ok(())
 }
 
 async fn run(
@@ -423,6 +433,9 @@ async fn run(
                         SessionResponse::Created(info) => Ok(SessionDto::from(info)),
                         SessionResponse::Error(SessionError::NotFound(id)) => {
                             Err(CommandError::NotFound(id))
+                        }
+                        SessionResponse::Error(error) => {
+                            Err(CommandError::Refused(describe(&error)))
                         }
                         _ => Err(CommandError::Unexpected),
                     };
@@ -447,7 +460,13 @@ async fn run(
                 rows,
             };
             match client.request::<Session>(request).await? {
-                SessionResponse::Accepted | SessionResponse::Error(SessionError::NotFound(_)) => {
+                SessionResponse::Accepted => Ok(()),
+                SessionResponse::Error(error) => {
+                    eprintln!(
+                        "resize of session {} refused: {}",
+                        session.0,
+                        describe(&error)
+                    );
                     Ok(())
                 }
                 _ => Err(ClientError::UnexpectedFrame),
@@ -474,6 +493,19 @@ async fn refuse_commands_for(
                 None => return false,
             },
         }
+    }
+}
+
+fn describe(error: &SessionError) -> String {
+    match error {
+        SessionError::NotFound(id) => format!("session {} not found", id.0),
+        SessionError::EmptyCommand => "the command is empty".to_owned(),
+        SessionError::InvalidSize { cols, rows } => format!("invalid terminal size {cols}x{rows}"),
+        SessionError::Launch(reason) => format!("the session could not start: {reason}"),
+        SessionError::Storage(reason) => {
+            format!("the daemon could not store the session: {reason}")
+        }
+        SessionError::Interrupted(id) => format!("session {} is restarting, try again", id.0),
     }
 }
 

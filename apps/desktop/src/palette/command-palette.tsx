@@ -10,6 +10,7 @@ import { HaloInput } from "@/components/ui/halo-input"
 import { cn } from "@/lib/utils"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { openSession, workspaceStore } from "@/state/workspace"
+import { report } from "@/lib/report"
 
 type Item =
   | { kind: "new-agent"; label: string }
@@ -17,10 +18,6 @@ type Item =
   | { kind: "session"; label: string; entry: SessionEntry }
 
 const ITEM_HEIGHT = 32
-
-function report(error: unknown) {
-  console.error(error)
-}
 
 function matches(item: Item, query: string): boolean {
   if (query === "") return true

@@ -9,12 +9,8 @@ import { focusPane, markSeen, workspaceStore, type AgentLayout } from "@/state/w
 
 import { PaneDropZone } from "./pane-drop-zone"
 import { PaneMenu } from "./pane-menu"
-import { SplitHandle } from "./split-view"
+import { percent, SplitHandle } from "./split-view"
 import { TerminalPane } from "./terminal-pane"
-
-function percent(value: number): string {
-  return `${String(value * 100)}%`
-}
 
 const FULL = { x: 0, y: 0, width: 1, height: 1 }
 
@@ -51,11 +47,11 @@ export function TerminalArea() {
   const placed = rects(agent.layout)
   const all = panes(agent.layout)
   const lastPane = all.length === 1
+  const visible = agent.zoomed === null ? all : all.filter((pane) => pane.id === agent.zoomed)
   return (
     <div className="relative size-full overflow-hidden">
-      {all.map((pane) => {
+      {visible.map((pane) => {
         const entry = sessions.get(pane.session)
-        const hidden = agent.zoomed !== null && agent.zoomed !== pane.id
         const rect = agent.zoomed === pane.id ? FULL : (placed.get(pane.id) ?? FULL)
         const focused = agent.focused === pane.id
         return (
@@ -65,7 +61,6 @@ export function TerminalArea() {
             data-focused={focused && !lastPane}
             data-pane={pane.id}
             data-pane-session={pane.session}
-            hidden={hidden}
             style={{ left: percent(rect.x), top: percent(rect.y), width: percent(rect.width), height: percent(rect.height) }}
             onPointerDown={() => {
               focusPane(pane.id)
@@ -78,7 +73,7 @@ export function TerminalArea() {
                 <div className="flex size-full items-center justify-center text-muted-foreground">Waiting for session</div>
               )}
             </PaneMenu>
-            {dragging && !hidden ? <PaneDropZone paneId={pane.id} /> : null}
+            {dragging ? <PaneDropZone paneId={pane.id} /> : null}
           </div>
         )
       })}

@@ -39,15 +39,10 @@ pub async fn attach(
     rows: u16,
     output: Channel<InvokeResponseBody>,
 ) -> Result<u64, CommandError> {
+    let size = terminal_size(cols, rows)?;
     let connector = places.connector(place)?;
     let sink = Box::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
-    Ok(attachments.attach(
-        place,
-        connector,
-        SessionId(session),
-        Size { cols, rows },
-        sink,
-    ))
+    Ok(attachments.attach(place, connector, SessionId(session), size, sink))
 }
 
 #[tauri::command]
@@ -63,7 +58,7 @@ pub async fn resize(
     cols: u16,
     rows: u16,
 ) -> Result<(), CommandError> {
-    let (place, session) = attachments.resize(attachment, Size { cols, rows })?;
+    let (place, session) = attachments.resize(attachment, terminal_size(cols, rows)?)?;
     places.resize(place, session, cols, rows).await
 }
 
@@ -92,4 +87,11 @@ fn header<'a>(request: &'a Request<'_>, name: &'static str) -> Result<&'a str, C
         .get(name)
         .and_then(|value| value.to_str().ok())
         .ok_or(CommandError::BadInput(name))
+}
+
+fn terminal_size(cols: u16, rows: u16) -> Result<Size, CommandError> {
+    if cols == 0 || rows == 0 {
+        return Err(CommandError::BadInput("terminal size must not be zero"));
+    }
+    Ok(Size { cols, rows })
 }

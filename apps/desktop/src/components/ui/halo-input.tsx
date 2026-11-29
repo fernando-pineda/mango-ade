@@ -1,19 +1,12 @@
 "use client"
 
-/**
- * Single-line and multiline text controls with the same frosted + gradient-rim polish as
- * {@link HaloSegmented} / {@link HaloSwitch} — for generic forms (not search- or
- * composer-specific shaders, staggered placeholders, or trailing send/clear chrome).
- */
 import { forwardRef, useId, type ComponentProps, type ReactNode } from "react"
 import { Input as InputPrimitive } from "@base-ui/react/input"
 import { motion, useReducedMotion } from "motion/react"
 
 import { cn } from "@/lib/utils"
 
-/** Inset 1px inside `rounded-xl` shell → inner radius 12px − 1px = 11px (concentric with `SelectGradientUnderlay`). */
 const RIM_RADIUS = "rounded-[11px]"
-/** Inner padding box inside the 1px border: 11px − 1px = 10px. */
 const CONTENT_RADIUS = "rounded-[10px]"
 
 interface ShellProps {
@@ -21,7 +14,6 @@ interface ShellProps {
   className?: string
   translucent?: boolean
   invalid?: boolean
-  /** Extra classes on the frosted inner (border + focus ring target). */
   innerClassName?: string
 }
 
@@ -42,10 +34,6 @@ function AnimatedControlShell({
       )}
       data-slot="halo-input-shell"
     >
-      {/*
-        Clip to the same 11px round as the shell (not `rounded-xl`) so the rim and gradient share one curve —
-        matches `SelectGradientUnderlay` / `HaloSwitch` underglow.
-      */}
       <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden rounded-[11px]">
         {translucent ? (
           <div
@@ -105,16 +93,11 @@ function AnimatedControlShell({
         </motion.div>
       </div>
 
-      {/*
-        Shell stack (aligned with `HaloSelectTrigger`): border + lift on the surface; inset rim on `::before`
-        so backdrop-filter does not composite the top highlight against the outer glow at corners.
-      */}
       <div
         className={cn(
           "relative z-1 border border-[color-mix(in_oklch,var(--border)_72%,oklch(0.88_0.06_300))] outline-none",
           "shadow-[0_1px_2px_rgba(0,0,0,0.03),0_6px_18px_rgba(0,0,0,0.04)]",
           "dark:border-border/80 dark:shadow-[0_1px_2px_rgba(0,0,0,0.28),0_6px_22px_rgba(0,0,0,0.32)]",
-          /* Inset rim only — concentric with 11px border − 1px (see `CONTENT_RADIUS`). */
           "before:pointer-events-none before:absolute before:inset-0 before:z-0 before:rounded-[10px] before:shadow-[inset_0_1px_0_rgba(255,255,255,0.55)] before:content-['']",
           "dark:before:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]",
           "transition-[border-color,box-shadow] duration-200 ease-out",

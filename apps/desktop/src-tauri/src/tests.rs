@@ -279,17 +279,34 @@ async fn missing_daemon_is_unreachable_until_it_starts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stopped_daemon_is_lost_then_reconnects() {
+async fn stopped_daemon_is_lost_then_reconnects_with_its_sessions() {
     let host = Host::new();
     let daemon = Daemon::sessions(&host).await;
+    let session = host.create("exec cat").await;
     let mut watch = Watch::local(&host.socket());
-    watch.until(is_connected).await;
+    let first = watch.until(is_connected).await;
+    assert_eq!(
+        first
+            .sessions
+            .iter()
+            .map(|listed| listed.id)
+            .collect::<Vec<_>>(),
+        [session.0]
+    );
     daemon.stop().await;
     watch
         .until(|snapshot| matches!(snapshot.status, PlaceStatus::Lost { .. }))
         .await;
     let daemon = Daemon::sessions(&host).await;
-    watch.until(is_connected).await;
+    let again = watch.until(is_connected).await;
+    assert_eq!(
+        again
+            .sessions
+            .iter()
+            .map(|listed| listed.id)
+            .collect::<Vec<_>>(),
+        [session.0]
+    );
     daemon.stop().await;
 }
 
@@ -321,6 +338,16 @@ async fn daemon_without_session_service_is_unsupported() {
     watch
         .until(|snapshot| snapshot.status == PlaceStatus::Unsupported)
         .await;
+    let settle = tokio::time::sleep(Duration::from_millis(2500));
+    tokio::pin!(settle);
+    loop {
+        tokio::select! {
+            () = &mut settle => break,
+            snapshot = watch.updates.recv() => {
+                assert_eq!(snapshot.unwrap().status, PlaceStatus::Unsupported);
+            }
+        }
+    }
     daemon.stop().await;
 }
 
@@ -486,8 +513,10 @@ async fn snapshot_carries_history_that_scrolled_off_the_screen() {
     let watch = Watch::local(&host.socket());
     let attachments = Attachments::default();
     let mut first = watch.attach(&attachments, session);
-    first.until_tag(attach::SNAPSHOT).await;
-    first.until_text("history-line-200").await;
+    let snapshot = first.until_tag(attach::SNAPSHOT).await;
+    if !String::from_utf8_lossy(&snapshot).contains("history-line-200") {
+        first.until_text("history-line-200").await;
+    }
     let mut second = watch.attach(&attachments, session);
     let snapshot = String::from_utf8_lossy(&second.until_tag(attach::SNAPSHOT).await).into_owned();
     assert!(snapshot.contains("history-line-1\r\n"));

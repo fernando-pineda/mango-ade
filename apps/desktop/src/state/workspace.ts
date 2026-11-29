@@ -19,7 +19,7 @@ import type { SessionKey } from "@/state/places"
 
 export type AgentLayout = { layout: Layout; focused: string; zoomed: string | null }
 
-export type Workspace = {
+type Workspace = {
   pinned: readonly SessionKey[]
   collapsed: readonly SessionKey[]
   seen: Readonly<Record<SessionKey, number>>
@@ -57,8 +57,12 @@ const EMPTY: Workspace = { pinned: [], collapsed: [], seen: {}, layouts: {}, act
 function load(): Workspace {
   const stored = localStorage.getItem(STORAGE_KEY)
   if (stored === null) return EMPTY
-  const parsed = v.safeParse(workspaceSchema, JSON.parse(stored))
-  return parsed.success ? parsed.output : EMPTY
+  try {
+    return v.parse(workspaceSchema, JSON.parse(stored))
+  } catch (error) {
+    console.warn("saved workspace ignored", error)
+    return EMPTY
+  }
 }
 
 export const workspaceStore = createStore<Workspace>(load(), (next) => {

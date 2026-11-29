@@ -4,7 +4,7 @@ import { clampRatio, type Divider } from "@/layout/tree"
 import { cn } from "@/lib/utils"
 import { resizeSplit } from "@/state/workspace"
 
-function percent(value: number): string {
+export function percent(value: number): string {
   return `${String(value * 100)}%`
 }
 

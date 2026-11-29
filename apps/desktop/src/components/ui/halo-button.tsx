@@ -17,7 +17,6 @@ const DEFAULT_LOADING_STAGGER_SEC = 0.038
 const DEFAULT_LOADING_CHAR_DURATION_SEC = 0.36
 const TRAILING_EXIT_DURATION_SEC = 0.2
 
-/** Layout spring: smooth width when label/spinner changes; bounce kept low per motion skill. */
 const layoutSpring = {
   type: "spring" as const,
   bounce: 0.12,
@@ -217,7 +216,6 @@ export function HaloButton({
 }: HaloButtonProps) {
   const [isFocused, setIsFocused] = useState(false)
   const [isHovered, setIsHovered] = useState(false)
-  /** Spinner fades in only after outer `layout` width animation finishes (avoids leading the expansion). */
   const [trailingRevealReady, setTrailingRevealReady] = useState(false)
   const reduceMotion = useReducedMotion() ?? false
   const isLoadingRef = useRef(isLoading)
@@ -233,7 +231,6 @@ export function HaloButton({
     }
   }, [isLoading, reduceMotion])
 
-  /** If layout completion never fires (e.g. zero delta), still reveal the spinner. */
   useEffect(() => {
     if (!isLoading || reduceMotion) {
       return
@@ -244,7 +241,6 @@ export function HaloButton({
     return () => window.clearTimeout(id)
   }, [isLoading, reduceMotion])
 
-  /** `disabled` + `pointer-events-none` while loading can strand `isHovered`; ignore hover then. */
   const hoverAllowed = !(disabled || isLoading)
   const rimEmphasis = isFocused || (isHovered && hoverAllowed)
 
