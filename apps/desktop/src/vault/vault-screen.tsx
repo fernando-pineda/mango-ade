@@ -3,18 +3,18 @@ import { AnimatePresence, motion } from "motion/react"
 
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SearchIcon } from "@/components/animate-ui/icons/search"
+import { PlaceSwitch } from "@/components/place-switch"
 import { HaloButton } from "@/components/ui/halo-button"
 import { HaloInput } from "@/components/ui/halo-input"
-import { HaloSegmented } from "@/components/ui/halo-segmented"
 import {
   copyPassword,
   copyVaultEntry,
   deleteVaultEntry,
   revealPassword,
   type PlaceId,
-  type PlaceSnapshot,
   type VaultEntry,
 } from "@/lib/ipc"
+import { isConnected } from "@/lib/place-status"
 import { placesStore } from "@/state/places"
 
 import { ConfirmDialog, type Confirmation } from "./confirm-dialog"
@@ -26,10 +26,6 @@ type Notice = { tone: "info" | "error"; text: string }
 type Revealed = { place: PlaceId | undefined; values: ReadonlyMap<string, string> }
 
 const NOTHING_REVEALED: Revealed = { place: undefined, values: new Map() }
-
-function isConnected(snapshot: PlaceSnapshot | undefined): boolean {
-  return snapshot?.status.kind === "connected"
-}
 
 function matching(entries: readonly VaultEntry[], query: string): readonly VaultEntry[] {
   const needle = query.trim().toLowerCase()
@@ -144,16 +140,11 @@ export function VaultScreen() {
   return (
     <VaultFrame>
       <div className="flex shrink-0 items-center gap-3 px-4 py-3">
-        <HaloSegmented
-          className="shrink-0"
-          items={places.map((snapshot) => ({
-            value: snapshot.place,
-            label: snapshot.label,
-            disabled: !isConnected(snapshot),
-          }))}
+        <PlaceSwitch
+          places={places}
           value={place}
           onValueChange={(next) => {
-            setChosen(places.find((snapshot) => snapshot.place === next)?.place)
+            setChosen(next)
             setRevealed(NOTHING_REVEALED)
             setNotice(null)
           }}

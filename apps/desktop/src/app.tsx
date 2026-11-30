@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 
-import { DashboardScreen } from "@/dashboard/dashboard-screen"
+import { FilesScreen } from "@/files/files-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
 import { CommandPalette } from "@/palette/command-palette"
 import { ConnectionBanner } from "@/shell/connection-banner"
@@ -36,7 +36,7 @@ export function App() {
         <div className={view === "terminals" ? "h-full" : "hidden"}>
           <TerminalArea />
         </div>
-        {view === "dashboard" ? <DashboardScreen /> : null}
+        {view === "files" ? <FilesScreen /> : null}
         {view === "vault" ? <VaultScreen /> : null}
         {view === "settings" ? <SettingsScreen /> : null}
       </main>

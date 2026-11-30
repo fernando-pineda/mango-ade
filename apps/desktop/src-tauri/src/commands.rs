@@ -11,7 +11,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use crate::attach::{Attachments, Size};
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings};
-use crate::dashboard_files::{self, EntryDto, PreviewDto, TransferDto, Transfers};
+use crate::file_browser::{self, EntryDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, SkillCopyDto};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
@@ -142,35 +142,39 @@ fn terminal_size(cols: u16, rows: u16) -> Result<Size, CommandError> {
 #[tauri::command]
 pub async fn list_entries(
     places: State<'_, Places>,
+    place: PlaceId,
     path: PathBuf,
 ) -> Result<Vec<EntryDto>, CommandError> {
-    dashboard_files::list(&places.connector(PlaceId::Host)?, path).await
+    file_browser::list(&places.connector(place)?, path).await
 }
 
 #[tauri::command]
 pub async fn preview_file(
     places: State<'_, Places>,
+    place: PlaceId,
     path: PathBuf,
 ) -> Result<PreviewDto, CommandError> {
-    dashboard_files::preview(&places.connector(PlaceId::Host)?, path).await
+    file_browser::preview(&places.connector(place)?, path).await
 }
 
 #[tauri::command]
 pub async fn read_image(
     places: State<'_, Places>,
+    place: PlaceId,
     path: PathBuf,
 ) -> Result<Response, CommandError> {
-    let bytes = dashboard_files::image(&places.connector(PlaceId::Host)?, path).await?;
+    let bytes = file_browser::image(&places.connector(place)?, path).await?;
     Ok(Response::new(bytes))
 }
 
 #[tauri::command]
 pub async fn send_path(
     places: State<'_, Places>,
+    place: PlaceId,
     session: u64,
     path: String,
 ) -> Result<(), CommandError> {
-    dashboard_files::send_path(&places.connector(PlaceId::Host)?, SessionId(session), path).await
+    file_browser::send_path(&places.connector(place)?, SessionId(session), path).await
 }
 
 #[tauri::command]

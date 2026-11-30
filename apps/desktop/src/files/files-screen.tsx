@@ -17,14 +17,16 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { PlaceSwitch } from "@/components/place-switch"
 import { usePlaceHome } from "@/dialogs/directory-field"
 import { childOf, parentOf } from "@/dialogs/directory-path"
-import { listEntries, startDownload, startUploads, type FileEntry } from "@/lib/ipc"
+import { listEntries, startDownload, startUploads, type FileEntry, type PlaceId } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 
 import { FileList, opensAsFolder } from "./file-list"
 import { FilePreview } from "./file-preview"
-import { openFolderStore } from "./files-state"
+import { fileActions, hasTransfers, placeNotice, shownPlace, type FileAction } from "./files-place"
+import { filesPlaceStore, openFolderStore } from "./files-state"
 import { baseName, pathCrumbs } from "./paths"
 import { SendPathDialog } from "./send-path-dialog"
 import { TransfersPanel } from "./transfers-panel"
@@ -32,6 +34,18 @@ import { useFileDrop } from "./use-file-drop"
 import { useTransfers } from "./use-transfers"
 
 type Listing = { dir: string; entries: readonly FileEntry[]; error: string | null }
+
+const ACTION_LABELS: Record<FileAction["action"], string> = {
+  download: "Download to Downloads",
+  terminal: "Open terminal here",
+  send: "Send path to an agent",
+}
+
+const ACTION_ICONS: Record<FileAction["action"], ReactNode> = {
+  download: <DownloadIcon size={15} />,
+  terminal: <TerminalIcon size={15} />,
+  send: <SendIcon size={15} />,
+}
 
 function ToolButton({
   label,
@@ -86,18 +100,26 @@ function PathBar({ dir, home, onOpen }: { dir: string; home: string; onOpen: (pa
   )
 }
 
-function Browser({ home }: { home: string }) {
-  const dir = openFolderStore.use((open) => open) ?? home
+function HostTransfers({ dir, onUploadedHere }: { dir: string; onUploadedHere: () => void }) {
+  const { transfers, remove } = useTransfers((transfer) => {
+    if (parentOf(transfer.remote) === dir) onUploadedHere()
+  })
+  return <TransfersPanel transfers={transfers} onRemove={remove} />
+}
+
+function Browser({ place, home }: { place: PlaceId; home: string }) {
+  const dir = openFolderStore.use((open) => open[place]) ?? home
   const [version, setVersion] = useState(0)
   const [listing, setListing] = useState<Listing | null>(null)
   const [selection, setSelection] = useState<{ dir: string; name: string } | null>(null)
   const [showHidden, setShowHidden] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
   const [sendTarget, setSendTarget] = useState<string | null>(null)
+  const transfersHere = hasTransfers(place)
 
   useEffect(() => {
     let current = true
-    listEntries(dir).then(
+    listEntries(place, dir).then(
       (entries) => {
         if (current) setListing({ dir, entries, error: null })
       },
@@ -108,20 +130,21 @@ function Browser({ home }: { home: string }) {
     return () => {
       current = false
     }
-  }, [dir, version])
+  }, [place, dir, version])
 
   const refresh = () => {
     setVersion((known) => known + 1)
   }
-  const { transfers, remove } = useTransfers((transfer) => {
-    if (parentOf(transfer.remote) === dir) refresh()
-  })
-  const dropDir = useFileDrop((paths, target) => {
-    setStatus(null)
-    startUploads(paths, target).catch((failure: unknown) => {
-      setStatus(String(failure))
-    })
-  })
+  const dropDir = useFileDrop(
+    transfersHere
+      ? (paths, target) => {
+          setStatus(null)
+          startUploads(paths, target).catch((failure: unknown) => {
+            setStatus(String(failure))
+          })
+        }
+      : null,
+  )
 
   const shown = listing !== null && listing.dir === dir ? listing : null
   const entries = (shown?.entries ?? []).filter((entry) => showHidden || !entry.name.startsWith("."))
@@ -129,13 +152,14 @@ function Browser({ home }: { home: string }) {
   const selected = entries.find((entry) => entry.name === selectedName) ?? null
   const selectedPath = selected === null ? null : childOf(dir, selected.name)
   const folderTarget = selected !== null && selected.kind === "directory" && selectedPath !== null ? selectedPath : dir
+  const actions = fileActions(place, selected)
   const fail = (failure: unknown) => {
     setStatus(String(failure))
   }
 
   const openPath = (path: string) => {
     setStatus(null)
-    openFolderStore.set(path)
+    openFolderStore.set({ ...openFolderStore.get(), [place]: path })
   }
   const openEntry = (entry: FileEntry) => {
     const path = childOf(dir, entry.name)
@@ -143,25 +167,30 @@ function Browser({ home }: { home: string }) {
       openPath(path)
       return
     }
-    listEntries(path).then(() => {
+    listEntries(place, path).then(() => {
       openPath(path)
     }, fail)
   }
   const goUp = () => {
     if (dir !== "/") openPath(parentOf(dir))
   }
-  const download = () => {
-    if (selectedPath === null) return
-    setStatus(null)
-    startDownload(selectedPath).catch(fail)
+  const run = (action: FileAction["action"]) => {
+    switch (action) {
+      case "download":
+        if (selectedPath === null) return
+        setStatus(null)
+        startDownload(selectedPath).catch(fail)
+        return
+      case "terminal":
+        newAgent(place, baseName(folderTarget), folderTarget, "").catch(fail)
+        return
+      case "send":
+        setSendTarget(selectedPath ?? dir)
+    }
   }
-  const openTerminal = () => {
-    newAgent("host", baseName(folderTarget), folderTarget, "").catch(fail)
-  }
-  const canDownload = selected !== null && selected.kind !== "directory" && selected.readable
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 p-4" data-slot="files-tab">
+    <div className="flex min-h-0 flex-1 flex-col gap-2 p-4" data-slot="files-browser">
       <div className="flex h-8 shrink-0 items-center gap-1">
         <ToolButton disabled={dir === "/"} label="Parent folder" onClick={goUp}>
           <ArrowUpIcon size={15} />
@@ -178,20 +207,18 @@ function Browser({ home }: { home: string }) {
         >
           {showHidden ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />}
         </ToolButton>
-        <ToolButton disabled={!canDownload} label="Download to Downloads" onClick={download}>
-          <DownloadIcon size={15} />
-        </ToolButton>
-        <ToolButton label="Open terminal here" onClick={openTerminal}>
-          <TerminalIcon size={15} />
-        </ToolButton>
-        <ToolButton
-          label="Send path to an agent"
-          onClick={() => {
-            setSendTarget(selectedPath ?? dir)
-          }}
-        >
-          <SendIcon size={15} />
-        </ToolButton>
+        {actions.map(({ action, enabled }) => (
+          <ToolButton
+            key={action}
+            disabled={!enabled}
+            label={ACTION_LABELS[action]}
+            onClick={() => {
+              run(action)
+            }}
+          >
+            {ACTION_ICONS[action]}
+          </ToolButton>
+        ))}
       </div>
       {status !== null ? (
         <p className="shrink-0 truncate text-[12px] text-destructive" role="alert">
@@ -228,24 +255,25 @@ function Browser({ home }: { home: string }) {
                 Open
               </ContextMenuItem>
             ) : null}
-            <ContextMenuItem disabled={!canDownload} onClick={download}>
-              Download to Downloads
-            </ContextMenuItem>
-            <ContextMenuItem onClick={openTerminal}>Open terminal here</ContextMenuItem>
-            <ContextMenuItem
-              onClick={() => {
-                setSendTarget(selectedPath ?? dir)
-              }}
-            >
-              Send path to an agent
-            </ContextMenuItem>
+            {actions.map(({ action, enabled }) => (
+              <ContextMenuItem
+                key={action}
+                disabled={!enabled}
+                onClick={() => {
+                  run(action)
+                }}
+              >
+                {ACTION_LABELS[action]}
+              </ContextMenuItem>
+            ))}
           </ContextMenuContent>
         </ContextMenu>
-        <FilePreview entry={selected} path={selectedPath} />
+        <FilePreview entry={selected} path={selectedPath} place={place} />
       </div>
-      <TransfersPanel transfers={transfers} onRemove={remove} />
+      {transfersHere ? <HostTransfers dir={dir} onUploadedHere={refresh} /> : null}
       <SendPathDialog
         path={sendTarget}
+        place={place}
         onClose={() => {
           setSendTarget(null)
         }}
@@ -254,12 +282,36 @@ function Browser({ home }: { home: string }) {
   )
 }
 
-export function FilesTab() {
-  const connected = placesStore.use((state) =>
-    state.places.some((snapshot) => snapshot.place === "host" && snapshot.status.kind === "connected"),
-  )
-  const home = usePlaceHome(connected ? "host" : undefined)
-  if (!connected) return <p className="p-4 text-muted-foreground">Host is not connected.</p>
+function PlaceFiles({ place }: { place: PlaceId }) {
+  const home = usePlaceHome(place)
   if (home === null) return <p className="p-4 text-muted-foreground">Loading…</p>
-  return <Browser home={home} />
+  return <Browser home={home} place={place} />
+}
+
+function FilesPlaceSwitch() {
+  const places = placesStore.use((state) => state.places)
+  const remembered = filesPlaceStore.use((place) => place)
+  return <PlaceSwitch places={places} value={shownPlace(places, remembered)?.place} onValueChange={filesPlaceStore.set} />
+}
+
+function FilesBody() {
+  const remembered = filesPlaceStore.use((place) => place)
+  const place = placesStore.use((state) => shownPlace(state.places, remembered)?.place)
+  const notice = placesStore.use((state) => placeNotice(shownPlace(state.places, remembered)))
+  if (place === undefined || notice !== null) return <p className="p-4 text-muted-foreground">{notice}</p>
+  return <PlaceFiles key={place} place={place} />
+}
+
+export function FilesScreen() {
+  return (
+    <section className="flex h-full flex-col" data-screen="files">
+      <header className="flex h-10 shrink-0 items-center border-b px-4 font-medium" data-tauri-drag-region>
+        Files
+      </header>
+      <div className="flex shrink-0 items-center px-4 pt-3">
+        <FilesPlaceSwitch />
+      </div>
+      <FilesBody />
+    </section>
+  )
 }

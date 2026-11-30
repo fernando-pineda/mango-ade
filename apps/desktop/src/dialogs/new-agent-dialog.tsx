@@ -1,11 +1,12 @@
 import { useState } from "react"
 
 import { newAgent } from "@/actions"
+import { PlaceSwitch } from "@/components/place-switch"
 import { HaloButton } from "@/components/ui/halo-button"
 import { HaloInput } from "@/components/ui/halo-input"
-import { HaloSegmented } from "@/components/ui/halo-segmented"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import type { PlaceId } from "@/lib/ipc"
+import { isConnected } from "@/lib/place-status"
 import { placesStore } from "@/state/places"
 
 import { DirectoryField, usePlaceHome } from "./directory-field"
@@ -21,8 +22,7 @@ function FieldLabel({ label, children }: { label: string; children: React.ReactN
 
 function NewAgentForm({ onDone }: { onDone: () => void }) {
   const places = placesStore.use((state) => state.places)
-  const connected = places.filter((snapshot) => snapshot.status.kind === "connected")
-  const [place, setPlace] = useState<PlaceId | undefined>(connected[0]?.place)
+  const [place, setPlace] = useState<PlaceId | undefined>(places.find(isConnected)?.place)
   const [name, setName] = useState("")
   const [cwd, setCwd] = useState("")
   const [line, setLine] = useState("")
@@ -60,15 +60,11 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
         {places.length === 0 ? (
           <span className="text-muted-foreground">No place configured.</span>
         ) : (
-          <HaloSegmented
-            items={places.map((snapshot) => ({
-              value: snapshot.place,
-              label: snapshot.label,
-              disabled: snapshot.status.kind !== "connected",
-            }))}
-            value={place ?? ""}
+          <PlaceSwitch
+            places={places}
+            value={place}
             onValueChange={(next) => {
-              setPlace(places.find((snapshot) => snapshot.place === next)?.place)
+              setPlace(next)
               setCwd("")
             }}
           />

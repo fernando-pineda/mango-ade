@@ -1,7 +1,7 @@
 mod attach;
 mod commands;
 mod config;
-mod dashboard_files;
+mod file_browser;
 mod files;
 mod host;
 mod input;
@@ -20,7 +20,7 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
 use crate::attach::Attachments;
-use crate::dashboard_files::{PublishTransfer, TransferDto, Transfers};
+use crate::file_browser::{PublishTransfer, TransferDto, Transfers};
 use crate::place::{PlaceSnapshot, Places, Publish};
 use crate::watch::{PublishSplit, Split};
 use crate::zoom::Zoom;

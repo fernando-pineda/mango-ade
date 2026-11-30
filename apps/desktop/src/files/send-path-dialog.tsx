@@ -3,10 +3,10 @@ import { useMemo, useState } from "react"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { VirtualPicker } from "@/components/virtual-picker"
-import { sendPath } from "@/lib/ipc"
+import { sendPath, type PlaceId } from "@/lib/ipc"
 import { placesStore, type SessionEntry } from "@/state/places"
 
-function SessionPicker({ path, onDone }: { path: string; onDone: () => void }) {
+function SessionPicker({ place, path, onDone }: { place: PlaceId; path: string; onDone: () => void }) {
   const sessions = placesStore.use((state) => state.sessions)
   const [query, setQuery] = useState("")
   const [error, setError] = useState<string | null>(null)
@@ -15,14 +15,14 @@ function SessionPicker({ path, onDone }: { path: string; onDone: () => void }) {
     const needle = query.trim().toLowerCase()
     return [...sessions.values()].filter(
       (entry) =>
-        entry.place === "host" && `${entry.session.name} ${entry.session.cwd}`.toLowerCase().includes(needle),
+        entry.place === place && `${entry.session.name} ${entry.session.cwd}`.toLowerCase().includes(needle),
     )
-  }, [sessions, query])
+  }, [sessions, place, query])
 
   const send = (entry: SessionEntry | null) => {
     if (!entry) return
     setError(null)
-    sendPath(entry.session.id, path).then(onDone, (failure: unknown) => {
+    sendPath(place, entry.session.id, path).then(onDone, (failure: unknown) => {
       setError(String(failure))
     })
   }
@@ -41,12 +41,12 @@ function SessionPicker({ path, onDone }: { path: string; onDone: () => void }) {
           {path}
         </p>
       }
-      empty="No Host session matches."
+      empty="No session matches."
       itemKey={(entry) => entry.key}
       itemLabel={(entry) => entry.session.name}
       items={items}
-      label="Search Host sessions"
-      placeholder="Choose a Host session"
+      label="Search sessions"
+      placeholder="Choose a session"
       query={query}
       onPick={send}
       onQueryChange={setQuery}
@@ -62,7 +62,7 @@ function SessionPicker({ path, onDone }: { path: string; onDone: () => void }) {
   )
 }
 
-export function SendPathDialog({ path, onClose }: { path: string | null; onClose: () => void }) {
+export function SendPathDialog({ place, path, onClose }: { place: PlaceId; path: string | null; onClose: () => void }) {
   return (
     <Dialog
       open={path !== null}
@@ -72,7 +72,7 @@ export function SendPathDialog({ path, onClose }: { path: string | null; onClose
     >
       <DialogContent className="w-[480px] p-4">
         <DialogTitle className="mb-3 text-[15px] font-medium">Send path to an agent</DialogTitle>
-        {path !== null ? <SessionPicker path={path} onDone={onClose} /> : null}
+        {path !== null ? <SessionPicker place={place} path={path} onDone={onClose} /> : null}
       </DialogContent>
     </Dialog>
   )

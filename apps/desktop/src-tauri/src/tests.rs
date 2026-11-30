@@ -935,7 +935,7 @@ async fn replacing_a_place_ends_its_attachments_and_follows_only_the_new_daemon(
     daemon_b.stop().await;
 }
 
-mod dashboard_files;
+mod file_browser;
 mod vault;
 
 #[test]

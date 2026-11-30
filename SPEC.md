@@ -22,7 +22,7 @@ Mango is an agentic development environment: a daemon that owns terminal session
 - Host: the VPS (Linux). Runs `mango daemon` as a systemd user service.
 - Local: the Mac that runs the desktop app. Runs its own `mango daemon`, started by the app on first use.
 - The two daemons never talk to each other. The app is a client of both and holds no session state.
-- Local has no Dashboard, no displays and no computer use.
+- Local has no displays and no computer use.
 - The iOS app connects to Host only.
 
 ## Components
@@ -84,7 +84,7 @@ Main window, two zones only: a left sidebar and the terminal area.
 
 ```
 ┌─────────────────────────────┬────────────────────────────────────────────────────┐
-│  Dashboard                  │ terminal (tiling)                                  │
+│  Files                      │ terminal (tiling)                                  │
 │  Vault                      │                                                    │
 │                             │                                                    │
 │ Agents                    + │                                                    │
@@ -111,7 +111,7 @@ Main window, two zones only: a left sidebar and the terminal area.
 - Row, left to right: program icon, name, then right-aligned: place label (host name or `mac`, agent rows only), collapse chevron (rows with children only), time since last activity, state indicator. The selected row has a rounded filled background. A display mark shows when the agent has a live display.
 - State indicator: amber spinning partial ring = working, amber dot = waiting, blue dot = unseen output, green ring = done and seen, grey ring = idle.
 - Program icon: the daemon reports, for each session, the name of the foreground program of its terminal and nothing else; it knows no agent tool names. The holder reads the terminal's foreground process group once a second and writes the leader's program name (argv[0], or the script name when argv[1] is an absolute script path whose shebang names that same interpreter) to a file in the session directory; `SessionInfo.program` carries it. The app maps names to icons in one table: known agent tools get their brand mark; shells and every other program get the terminal icon (Animate UI has a single terminal glyph).
-- Below the brand mark: Dashboard, then Vault. Dashboard is hidden for Local.
+- Below the brand mark: Files, then Vault.
 - Bottom of the sidebar: Settings, then one row per machine: machine icon with a connection dot, name, then CPU (summed over cores), RAM and disk with their icons, read from that machine's daemon every few seconds while the window is visible. Values turn amber from 60% and red from 85% (CPU relative to cores). A machine that is not connected shows its state instead of numbers. Hovering a row opens a card with hostname, OS, uptime, cores and load, RAM and disk used and total, daemon version, address and state.
 - Settings screen, opened from the sidebar, with sections on the left: Skill (per machine, whether the mango skill bundled in the daemon is installed in each target folder and whether it matches, with Install or Update; the folder list is editable, default `~/.claude/skills/mango`), Machines (name, address, state, daemon and protocol version of each machine; the Host address and name are edited here and written to `~/.config/mango/config.toml`; a new address reconnects the app at once and closes the previous Host's panes, a new name only relabels the Host), Updates (app and daemon versions, and a check against the GitHub releases of the repository).
 - Footer under the terminal area: usage of the owner's subscriptions only. One footer for all panes. It is a mod zone.
@@ -136,25 +136,25 @@ UI rules (hard)
 
 Also in the app: paste an image or file into a session (uploaded to the session's place, path inserted), notifications when an agent waits or finishes with reply from the notification, a per-agent timeline (messages, state changes, computer use actions, secrets used).
 
-## Dashboard (Host only)
+## Files
 
-A pure UI desktop for the host with tabs Files, Browser, Apps. A launcher plus a view, not a window manager.
+A screen, opened from the sidebar, that browses the files of one place at a time.
 
-- Files: browse everything the owner's user can read (no sudo). Upload by dragging from Finder, download by dragging out, resumable transfers, previews, "open terminal here", "send path to an agent".
-- Browser: the host Chrome, live.
-- Apps: grid of the host's graphical applications (from `.desktop` files). An app runs on the owner's display and is viewed with the same video stream.
+- Machine selector under the title: every place the app knows (Host, Local). The last choice is remembered. A place that is not connected is disabled and shows its state. The remembered place stays shown while it connects or reconnects; when it cannot be reached (or is not configured), the first connected place is shown instead.
+- Each place lists its own files through its own daemon: everything the owner's user can read (no sudo), previews, "open terminal here" (a session in that place), "send path to an agent" (sessions of that place).
+- Host only: upload by dragging from Finder, download to this machine, resumable transfers and their progress. Local hides them, since its files are already on this machine.
 
 ## Displays and computer use (Host only)
 
 - A display is a virtual X display (Xvfb). No KVM or GPU is needed.
-- The owner has one display, shown in the Dashboard. It is always alive.
+- The owner has one display. It is always alive.
 - Each agent gets its own display, created on its first computer use action, so an agent never moves the owner's pointer.
 - Everything graphical that belongs to an agent runs in its own cgroup (`systemd-run --user --scope`). Closing the agent's session kills the cgroup. An agent display with no action and no viewer for 15 minutes is closed (configurable).
 - Chrome is the normal stable build, with a window, with a persistent profile. Profiles are named resources held by one Chrome at a time; without a named profile an agent gets an empty disposable one. The Chrome sandbox is never disabled silently.
 - Agents act through OS level input (XTest by default), following the Anthropic computer use tool schema, exposed by CLI and MCP.
 - From the CLI an agent acts only on its own display, the one of its `MANGO_SESSION`. The owner's display is reached only from the app. Requests do not carry the caller's identity yet, so this is a CLI rule, not a daemon check.
 - Video (H.264) is encoded only while someone is watching. The owner can take control, which pauses the agent's input.
-- `mango doctor` reports what is missing. Without a display stack, Browser and Apps are hidden with the reason; everything else works.
+- `mango doctor` reports what is missing. Without a display stack, everything else works.
 
 ## Vault
 
@@ -185,7 +185,7 @@ A pure UI desktop for the host with tabs Files, Browser, Apps. A launcher plus a
 0. Repository skeleton and protocol. Done.
 1. In parallel, one crate each, none touching the `mango` binary crate: sessions with holder; bus; displays and computer use; file service; vault; desktop app with Agents, terminal and tiling.
 1b. One task: CLI commands for every service, composition of the services into `mango daemon`, the agent skill, and the app starting the Local daemon.
-2. In parallel: Dashboard UI; Vault UI; display video stream; mod API with the usage mods and footer; notifications and timeline; installer, doctor, measurements and MCP server.
+2. In parallel: Files UI; Vault UI; display video stream; mod API with the usage mods and footer; notifications and timeline; installer, doctor, measurements and MCP server.
 3. iOS app.
 
 Every service takes its state directory from the composer and keeps its own files there.

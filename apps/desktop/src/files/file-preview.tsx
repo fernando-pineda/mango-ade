@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 
 import { FileIcon } from "@/components/animate-ui/icons/file"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
-import { previewFile, readImage, type FileEntry, type FilePreview } from "@/lib/ipc"
+import { previewFile, readImage, type FileEntry, type FilePreview, type PlaceId } from "@/lib/ipc"
 
 import { formatModified, formatSize } from "./format"
 
@@ -10,7 +10,7 @@ type Shown =
   | { path: string; preview: FilePreview; image: string | null; error: null }
   | { path: string; preview: null; image: null; error: string }
 
-function useShown(path: string | null): Shown | null {
+function useShown(place: PlaceId, path: string | null): Shown | null {
   const [shown, setShown] = useState<Shown | null>(null)
 
   useEffect(() => {
@@ -18,8 +18,8 @@ function useShown(path: string | null): Shown | null {
     let current = true
     let url: string | null = null
     const load = async () => {
-      const preview = await previewFile(path)
-      const image = preview.kind === "image" ? URL.createObjectURL(new Blob([await readImage(path)])) : null
+      const preview = await previewFile(place, path)
+      const image = preview.kind === "image" ? URL.createObjectURL(new Blob([await readImage(place, path)])) : null
       if (current) {
         url = image
         setShown({ path, preview, image, error: null })
@@ -34,7 +34,7 @@ function useShown(path: string | null): Shown | null {
       current = false
       if (url !== null) URL.revokeObjectURL(url)
     }
-  }, [path])
+  }, [place, path])
 
   return shown !== null && shown.path === path ? shown : null
 }
@@ -83,9 +83,9 @@ function Body({ shown }: { shown: Shown | null }) {
   return <p className="text-muted-foreground">{preview.kind === "video" ? "Video files are not previewed." : "No preview for this file."}</p>
 }
 
-export function FilePreview({ entry, path }: { entry: FileEntry | null; path: string | null }) {
+export function FilePreview({ place, entry, path }: { place: PlaceId; entry: FileEntry | null; path: string | null }) {
   const previewed = entry !== null && entry.kind !== "directory" && entry.readable ? path : null
-  const shown = useShown(previewed)
+  const shown = useShown(place, previewed)
 
   if (entry === null) {
     return <aside className="flex w-80 shrink-0 items-center justify-center text-muted-foreground">Select a file to preview it.</aside>
