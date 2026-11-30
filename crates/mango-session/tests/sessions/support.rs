@@ -1,4 +1,6 @@
+use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -214,6 +216,36 @@ impl Host {
             assert!(!bytes.is_empty());
         }
     }
+
+    pub fn kill_session_processes(&self, pid: u32) {
+        if let Some(holder) = self.holder_of(pid) {
+            signal(holder, Signal::KILL);
+        }
+        if self.is_session_group(pid)
+            && let Some(group) = Pid::from_raw(pid as i32)
+        {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+    }
+
+    pub fn holder_of(&self, pid: u32) -> Option<u32> {
+        let parent = parent_pid(pid)?;
+        let is_holder = matches!(
+            proc_strings(parent, "cmdline").as_slice(),
+            [_, verb, dir] if verb == "holder" && Path::new(dir).starts_with(&self.state)
+        );
+        is_holder.then_some(parent)
+    }
+
+    pub fn is_session_group(&self, pid: u32) -> bool {
+        let socket_entry = format!("MANGO_SOCK={}", self.socket.display());
+        let leads_group =
+            proc_stat(pid).is_some_and(|stat| stat_fields(&stat)[2] == pid.to_string());
+        leads_group
+            && proc_strings(pid, "environ")
+                .iter()
+                .any(|entry| *entry == *socket_entry)
+    }
 }
 
 impl Drop for Host {
@@ -223,17 +255,8 @@ impl Drop for Host {
             daemon.wait().unwrap();
         }
         for &pid in &self.session_pids {
-            kill_session_processes(pid);
+            self.kill_session_processes(pid);
         }
-    }
-}
-
-pub fn kill_session_processes(pid: u32) {
-    if let Some(holder) = parent_pid(pid) {
-        signal(holder, Signal::KILL);
-    }
-    if let Some(group) = Pid::from_raw(pid as i32) {
-        let _ = kill_process_group(group, Signal::KILL);
     }
 }
 
@@ -241,6 +264,15 @@ fn signal(pid: u32, signal: Signal) {
     if let Some(pid) = Pid::from_raw(pid as i32) {
         let _ = kill_process(pid, signal);
     }
+}
+
+fn proc_strings(pid: u32, file: &str) -> Vec<OsString> {
+    std::fs::read(format!("/proc/{pid}/{file}"))
+        .unwrap_or_default()
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| OsStr::from_bytes(entry).to_owned())
+        .collect()
 }
 
 pub fn sh(script: &str) -> Vec<String> {

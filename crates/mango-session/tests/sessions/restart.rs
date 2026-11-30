@@ -1,10 +1,11 @@
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 use std::time::Duration;
 
 use mango_protocol::session::SessionInfo;
 
 use crate::support::{
-    Host, Rendered, attach, contains, is_alive, kill_session_processes, output_until, parent_pid,
-    snapshot_containing, wait_until,
+    Host, Rendered, attach, contains, is_alive, output_until, snapshot_containing, wait_until,
 };
 
 const LINES: usize = 3000;
@@ -78,8 +79,8 @@ async fn after_a_reboot_the_tree_is_restored_and_every_command_runs_again() {
 
     host.kill_daemon();
     for info in [&agent, &child] {
-        let holder = parent_pid(info.pid).unwrap();
-        kill_session_processes(info.pid);
+        let holder = host.holder_of(info.pid).unwrap();
+        host.kill_session_processes(info.pid);
         wait_until(|| !is_alive(info.pid) && !is_alive(holder)).await;
     }
     host.start_daemon().await;
@@ -147,7 +148,7 @@ async fn a_holder_killed_alone_is_replaced_and_the_old_process_ended() {
             "trap '' HUP; echo started-$MANGO_SESSION; exec cat",
         )
         .await;
-    let holder = parent_pid(agent.pid).unwrap();
+    let holder = host.holder_of(agent.pid).unwrap();
     kill_session_processes_holder_only(holder);
     wait_until(|| !is_alive(agent.pid)).await;
 
@@ -165,6 +166,33 @@ async fn a_holder_killed_alone_is_replaced_and_the_old_process_ended() {
         Rendered::new(&snapshot).row(0),
         format!("started-{}", agent.id.0)
     );
+}
+
+#[tokio::test]
+async fn teardown_spares_a_process_whose_parent_is_not_a_holder() {
+    let host = Host::start().await;
+    let mut stray = Command::new("sleep")
+        .arg("600")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+
+    host.kill_session_processes(stray.id());
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let alive = stray.try_wait().unwrap().is_none();
+    stray.kill().unwrap();
+    stray.wait().unwrap();
+    assert!(alive);
+}
+
+#[tokio::test]
+async fn teardown_proves_the_holder_and_group_of_its_own_session() {
+    let mut host = Host::start().await;
+    let agent = host.create(None, "agent", "exec cat").await;
+
+    assert!(host.holder_of(agent.pid).is_some());
+    assert!(host.is_session_group(agent.pid));
 }
 
 fn kill_session_processes_holder_only(holder: u32) {
