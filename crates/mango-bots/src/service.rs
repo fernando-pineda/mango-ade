@@ -3,7 +3,7 @@ use std::fs::DirBuilder;
 use std::future::Future;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,7 +39,19 @@ const WAIT_LINES: u32 = 80;
 const MAX_WAIT_SECONDS: u32 = 300;
 const WAIT_QUIET: Duration = Duration::from_secs(5);
 const WAIT_POLL: Duration = Duration::from_secs(1);
-const INHERITED_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR"];
+const INHERITED_ENV: [&str; 11] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+];
 
 pub trait Host: Send + Sync + 'static {
     fn agents(&self) -> impl Future<Output = Result<Vec<SessionInfo>, String>> + Send;
@@ -66,6 +78,7 @@ pub trait Host: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), String>> + Send;
     fn close_display(&self, bot: BotId) -> impl Future<Output = ()> + Send;
     fn password(&self, entry: &str) -> impl Future<Output = Result<Option<String>, String>> + Send;
+    fn login_env(&self) -> impl Future<Output = Vec<(String, String)>> + Send;
 }
 
 pub struct BotsConfig {
@@ -238,10 +251,11 @@ impl<H: Host> Shared<H> {
     }
 
     async fn providers(&self) -> Vec<Provider> {
+        let env = self.inherited_env().await;
         let mut providers = Vec::new();
         for spec in providers::load(&self.config.providers_file) {
             providers.push(Provider {
-                unusable: self.unusable(&spec).await,
+                unusable: self.unusable(&spec, &env).await,
                 id: spec.id,
                 label: spec.label,
                 restricted: spec.restricted,
@@ -250,16 +264,30 @@ impl<H: Host> Shared<H> {
         providers
     }
 
-    async fn unusable(&self, spec: &ProviderSpec) -> Option<String> {
+    async fn inherited_env(&self) -> Vec<(String, String)> {
+        let login = self.host.login_env().await;
+        INHERITED_ENV
+            .iter()
+            .filter_map(|name| {
+                let value = login
+                    .iter()
+                    .find_map(|(key, value)| (key == name).then(|| value.clone()))
+                    .or_else(|| std::env::var(name).ok())?;
+                Some(((*name).to_owned(), value))
+            })
+            .collect()
+    }
+
+    async fn unusable(&self, spec: &ProviderSpec, env: &[(String, String)]) -> Option<String> {
         if !spec.enabled {
             return Some(format!(
-                "this agent keeps its own shell and file tools; set enabled = true for {} in {} to allow it",
+                "Has its own shell and file tools. To allow it, add enabled = true under id = \"{}\" in {}",
                 spec.id,
                 self.config.providers_file.display()
             ));
         }
-        if spec.program().is_none() {
-            return Some(format!("{} is not installed on the Host", spec.command));
+        if spec.program(path_of(env)).is_none() {
+            return Some(not_installed(spec, &self.config.providers_file));
         }
         for entry in spec.vault_env.values() {
             match self.host.password(entry).await {
@@ -271,29 +299,33 @@ impl<H: Host> Shared<H> {
         None
     }
 
-    async fn usable_provider(&self, id: &str) -> Result<(ProviderSpec, PathBuf), BotsError> {
+    async fn usable_provider(&self, id: &str) -> Result<Usable, BotsError> {
         let spec = providers::load(&self.config.providers_file)
             .into_iter()
             .find(|spec| spec.id == id)
             .ok_or_else(|| BotsError::UnknownProvider(id.to_owned()))?;
-        if let Some(reason) = self.unusable(&spec).await {
+        let env = self.inherited_env().await;
+        if let Some(reason) = self.unusable(&spec, &env).await {
             return Err(BotsError::Unusable {
                 provider: id.to_owned(),
                 reason,
             });
         }
-        let program = spec.program().ok_or_else(|| BotsError::Unusable {
-            provider: id.to_owned(),
-            reason: format!("{} is not installed on the Host", spec.command),
-        })?;
-        Ok((spec, program))
+        let program = spec
+            .program(path_of(&env))
+            .ok_or_else(|| BotsError::Unusable {
+                provider: id.to_owned(),
+                reason: not_installed(&spec, &self.config.providers_file),
+            })?;
+        let env = self.agent_env(&spec, env).await?;
+        Ok(Usable { spec, program, env })
     }
 
-    async fn agent_env(&self, spec: &ProviderSpec) -> Result<Vec<(String, String)>, BotsError> {
-        let mut env: Vec<(String, String)> = INHERITED_ENV
-            .iter()
-            .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
-            .collect();
+    async fn agent_env(
+        &self,
+        spec: &ProviderSpec,
+        mut env: Vec<(String, String)>,
+    ) -> Result<Vec<(String, String)>, BotsError> {
         env.extend(spec.env.clone());
         for (variable, entry) in &spec.vault_env {
             let password = self
@@ -324,7 +356,7 @@ impl<H: Host> Shared<H> {
     }
 
     async fn probe_models(&self, provider: &str) -> Result<Vec<Model>, BotsError> {
-        let (spec, program) = self.usable_provider(provider).await?;
+        let Usable { spec, program, env } = self.usable_provider(provider).await?;
         let probe = self.config.state_dir.join("probe");
         private_dir(&probe).map_err(storage)?;
         let (agent, _updates) = Agent::spawn(
@@ -332,7 +364,7 @@ impl<H: Host> Shared<H> {
                 mango: &self.config.mango_program,
                 program: &program,
                 args: &spec.args,
-                env: self.agent_env(&spec).await?,
+                env,
                 cwd: &probe,
                 runner: Runner::Probe,
             },
@@ -679,7 +711,7 @@ impl<H: Host> Shared<H> {
     }
 
     async fn start(&self, bot: &Bot) -> Result<Running, BotsError> {
-        let (spec, program) = self.usable_provider(&bot.spec.provider).await?;
+        let Usable { spec, program, env } = self.usable_provider(&bot.spec.provider).await?;
         let workspace = self.workspace(bot.id);
         private_dir(&workspace).map_err(storage)?;
         let key = random_key()?;
@@ -688,7 +720,7 @@ impl<H: Host> Shared<H> {
                 mango: &self.config.mango_program,
                 program: &program,
                 args: &spec.args,
-                env: self.agent_env(&spec).await?,
+                env,
                 cwd: &workspace,
                 runner: Runner::Bot(bot.id),
             },
@@ -921,6 +953,25 @@ fn private_dir(path: &std::path::Path) -> io::Result<()> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Usable {
+    spec: ProviderSpec,
+    program: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+fn path_of(env: &[(String, String)]) -> Option<&str> {
+    env.iter()
+        .find_map(|(key, value)| (key == "PATH").then_some(value.as_str()))
+}
+
+fn not_installed(spec: &ProviderSpec, providers_file: &Path) -> String {
+    format!(
+        "{} is not on the login shell PATH. Install it, or set its full path as command in {}",
+        spec.command,
+        providers_file.display()
+    )
 }
 
 fn agent_error(error: AcpError) -> BotsError {

@@ -109,6 +109,10 @@ impl SessionService {
         self.0.session_path().await
     }
 
+    pub async fn login_env(&self) -> Vec<(String, String)> {
+        self.0.login_env.for_launch().await
+    }
+
     pub fn contains(&self, session: SessionId) -> bool {
         self.0
             .sessions()

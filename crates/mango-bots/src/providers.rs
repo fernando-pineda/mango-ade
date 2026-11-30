@@ -32,8 +32,8 @@ fn enabled_by_default() -> bool {
 }
 
 impl ProviderSpec {
-    pub(crate) fn program(&self) -> Option<PathBuf> {
-        find_program(&self.command)
+    pub(crate) fn program(&self, path: Option<&str>) -> Option<PathBuf> {
+        find_program(&self.command, path)
     }
 }
 
@@ -93,12 +93,12 @@ fn merge(mut providers: Vec<Table>, owner: Vec<Table>) -> Vec<Table> {
     providers
 }
 
-fn find_program(command: &str) -> Option<PathBuf> {
-    let path = Path::new(command);
-    if path.components().count() > 1 {
-        return path.is_file().then(|| path.to_owned());
+fn find_program(command: &str, path: Option<&str>) -> Option<PathBuf> {
+    let program = Path::new(command);
+    if program.components().count() > 1 {
+        return program.is_file().then(|| program.to_owned());
     }
-    env::split_paths(&env::var_os("PATH")?)
+    env::split_paths(path?)
         .map(|dir| dir.join(command))
         .find(|candidate| candidate.is_file())
 }

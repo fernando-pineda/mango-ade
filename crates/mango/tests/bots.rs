@@ -1,5 +1,5 @@
 use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -32,6 +32,10 @@ impl Host {
     }
 
     fn with_providers(providers: &str) -> Self {
+        Self::with_login(providers, "")
+    }
+
+    fn with_login(providers: &str, login_profile: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "mango-bots-test-{}-{}",
@@ -39,6 +43,8 @@ impl Host {
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
         DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        std::fs::create_dir(dir.join("home")).unwrap();
+        std::fs::write(dir.join("home/.bash_profile"), login_profile).unwrap();
         let config = dir.join("config/mango");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("providers.toml"), providers).unwrap();
@@ -167,6 +173,8 @@ fn teardown_guard() {
 fn daemon(dir: &Path, guard: &mut Guard) -> Child {
     let mut daemon = mango(dir)
         .env(CANARY, "visible")
+        .env("SHELL", "/bin/bash")
+        .env("HOME", dir.join("home"))
         .args(["daemon", "--local"])
         .stdout(Stdio::null())
         .stderr(
@@ -225,6 +233,11 @@ fn fake_agent() -> PathBuf {
         .and_then(Path::parent)
         .unwrap()
         .join("examples/fake_acp_agent")
+}
+
+fn executable(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn first_line(path: &Path) -> String {
@@ -727,7 +740,9 @@ async fn agent_failures_are_reported_and_the_next_message_starts_over() {
             .find(|provider| provider.id == id)
             .and_then(|provider| provider.unusable.clone())
     };
-    assert!(reason("missing").is_some_and(|reason| reason.contains("not installed")));
+    assert!(
+        reason("missing").is_some_and(|reason| reason.contains("is not on the login shell PATH"))
+    );
     assert!(reason("vaulted").is_some());
 
     let bot = create(&host, None).await;
@@ -767,9 +782,55 @@ async fn agent_failures_are_reported_and_the_next_message_starts_over() {
     };
     let failed = host.turn(missing.id, "echo hi").await;
     assert!(
-        matches!(failed.last(), Some(BotEvent::Failed(reason)) if reason.contains("not installed")),
+        matches!(failed.last(), Some(BotEvent::Failed(reason)) if reason.contains("is not on the login shell PATH")),
         "{failed:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_found_only_on_the_login_path_starts_with_the_login_environment() {
+    let profile = "export PATH=\"$HOME/login-bin:$PATH\"\nexport LOGIN_SECRET=from-profile\n";
+    let host = Host::with_login(
+        "[[provider]]\nid = \"login\"\nlabel = \"Login\"\ncommand = \"login-only-acp\"\nrestricted = true\n",
+        profile,
+    );
+    let bin = host.dir.join("home/login-bin");
+    std::fs::create_dir(&bin).unwrap();
+    executable(
+        &bin.join("login-only-runtime"),
+        &format!("#!/bin/sh\nexec {}\n", fake_agent().display()),
+    );
+    executable(
+        &bin.join("login-only-acp"),
+        "#!/usr/bin/env login-only-runtime\n",
+    );
+
+    let BotsResponse::Providers(listed) = host.request(BotsRequest::Providers).await else {
+        panic!("no providers");
+    };
+    let login = listed
+        .iter()
+        .find(|provider| provider.id == "login")
+        .unwrap();
+    assert_eq!(login.unusable, None);
+    let BotsResponse::Models(models) = host
+        .request(BotsRequest::Models {
+            provider: "login".to_owned(),
+        })
+        .await
+    else {
+        panic!("no models");
+    };
+    assert!(!models.is_empty());
+
+    let mut login_spec = spec(None);
+    login_spec.provider = "login".to_owned();
+    let BotsResponse::Bot(bot) = host.request(BotsRequest::Create(login_spec)).await else {
+        panic!("create failed");
+    };
+    let env = said(&host.turn(bot.id, "env").await);
+    assert!(env.contains("PATH"), "{env}");
+    assert!(!env.contains("LOGIN_SECRET"), "{env}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

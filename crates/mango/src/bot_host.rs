@@ -67,6 +67,10 @@ impl Host for BotHost {
         self.displays.close_bot(bot).await;
     }
 
+    async fn login_env(&self) -> Vec<(String, String)> {
+        self.sessions.login_env().await
+    }
+
     async fn password(&self, entry: &str) -> Result<Option<String>, String> {
         mango_vault::read_password(&self.vault_dir, entry)
             .await
