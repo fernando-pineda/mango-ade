@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 
-use crate::runners::{self, Runner, Runners};
+use crate::runners::{self, Prepared, Runner, Runners};
 use tokio::sync::{mpsc, oneshot};
 
 const PROTOCOL_VERSION: u64 = 1;
@@ -27,6 +27,7 @@ pub(crate) enum AcpError {
 }
 
 pub(crate) struct Launch<'a> {
+    pub mango: &'a Path,
     pub program: &'a Path,
     pub args: &'a [String],
     pub env: Vec<(String, String)>,
@@ -58,6 +59,7 @@ pub(crate) struct Agent {
     pending: Arc<Mutex<Pending>>,
     next_id: AtomicU64,
     group: Option<Pid>,
+    unit: Option<String>,
     _child: Child,
     _registration: Option<Registration>,
 }
@@ -67,19 +69,28 @@ impl Agent {
         launch: Launch<'_>,
         runners: &Runners,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Value>), AcpError> {
+        let spawn_error = |reason: String| AcpError::Spawn {
+            program: launch.program.display().to_string(),
+            reason,
+        };
+        let Prepared { mut command, unit } = runners::prepare(
+            launch.mango,
+            launch.program,
+            launch.args,
+            launch.env,
+            launch.runner,
+            mango_daemon::under_systemd(),
+        )
+        .map_err(|error| spawn_error(format!("cannot name its scope: {error}")))?;
         let mut running = runners.lock();
-        let mut child = runners::command(launch.program, launch.args, launch.env, launch.runner)
+        let mut child = command
             .current_dir(launch.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
             .kill_on_drop(true)
             .spawn()
-            .map_err(|error| AcpError::Spawn {
-                program: launch.program.display().to_string(),
-                reason: error.to_string(),
-            })?;
+            .map_err(|error| spawn_error(error.to_string()))?;
         let registration = child.id().map(|pid| {
             running.insert(pid, launch.runner);
             Registration {
@@ -92,10 +103,7 @@ impl Agent {
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
-            return Err(AcpError::Spawn {
-                program: launch.program.display().to_string(),
-                reason: "its standard streams are missing".to_owned(),
-            });
+            return Err(spawn_error("its standard streams are missing".to_owned()));
         };
         let (outgoing, to_agent) = mpsc::unbounded_channel();
         let (updates, received) = mpsc::unbounded_channel();
@@ -116,6 +124,7 @@ impl Agent {
                 pending,
                 next_id: AtomicU64::new(1),
                 group,
+                unit,
                 _child: child,
                 _registration: registration,
             },
@@ -187,6 +196,9 @@ impl Drop for Agent {
                 "bots cannot stop agent group {}: {error}",
                 group.as_raw_nonzero()
             );
+        }
+        if let Some(unit) = self.unit.take() {
+            runners::stop_scope(unit);
         }
     }
 }

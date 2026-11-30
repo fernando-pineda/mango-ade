@@ -1,19 +1,21 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mango_daemon::{Evidence, cgroup_of};
+use mango_daemon::{Evidence, cgroup_of, owner_of_scope, scope_args, scope_unit};
 use mango_protocol::bots::BotId;
-use rustix::process::{Pid as RawPid, getpgid};
+use rustix::process::{Pid as RawPid, getpgid, getsid};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::process::Command;
 
 const SCOPE_PREFIX: &str = "mango-bot-";
 const PROBE: &str = "probe";
-const SCOPE_SUFFIX_BYTES: usize = 4;
 const MAX_ANCESTRY: usize = 256;
 const RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
+const SCOPE_VARIABLES: [&str; 2] = ["INVOCATION_ID", RUNTIME_DIR];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Runner {
@@ -28,6 +30,13 @@ impl Runner {
             Self::Probe => Evidence::Unproven(format!("process {pid} belongs to a model probe")),
         }
     }
+
+    fn owner(self) -> String {
+        match self {
+            Self::Bot(bot) => bot.0.to_string(),
+            Self::Probe => PROBE.to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -40,77 +49,36 @@ impl Runners {
 
     pub fn examine(&self, pid: u32) -> Option<Evidence> {
         let running = self.lock().clone();
-        if let Some(runner) = cgroup_of(pid).as_deref().and_then(runner_of_scope) {
-            return Some(match runner {
-                Runner::Bot(bot) if !running.values().any(|live| *live == runner) => {
-                    Evidence::Unproven(format!(
-                        "process {pid} belongs to bot {}, whose agent stopped",
-                        bot.0
-                    ))
-                }
-                runner => runner.evidence(pid),
-            });
+        let registered = [leader(pid, getsid), leader(pid, getpgid)]
+            .into_iter()
+            .flatten()
+            .chain(ancestors(pid))
+            .find_map(|candidate| running.get(&candidate));
+        match registered {
+            Some(runner) => Some(runner.evidence(pid)),
+            None => scope_evidence(pid, cgroup_of(pid).as_deref()?, &running),
         }
-        let group = RawPid::from_raw(i32::try_from(pid).ok()?)
-            .and_then(|pid| getpgid(Some(pid)).ok())
-            .and_then(|group| u32::try_from(group.as_raw_nonzero().get()).ok());
-        group
-            .and_then(|group| running.get(&group))
-            .or_else(|| ancestors(pid).find_map(|ancestor| running.get(&ancestor)))
-            .map(|runner| runner.evidence(pid))
     }
 }
 
-pub(crate) fn command(
-    program: &Path,
-    args: &[String],
-    env: Vec<(String, String)>,
-    runner: Runner,
-) -> Command {
-    let unit = std::env::var_os("INVOCATION_ID").and_then(|_| scope_unit(runner));
-    let mut command = match &unit {
-        Some(unit) => {
-            let mut scoped = Command::new("systemd-run");
-            scoped
-                .args(["--user", "--scope", "--quiet", "--collect"])
-                .arg(unit)
-                .arg("--")
-                .arg(program);
-            scoped
-        }
-        None => Command::new(program),
-    };
-    command.args(args).env_clear().envs(env);
-    if unit.is_some()
-        && let Some(runtime) = std::env::var_os(RUNTIME_DIR)
-    {
-        command.env(RUNTIME_DIR, runtime);
+fn scope_evidence(pid: u32, cgroup: &str, running: &HashMap<u32, Runner>) -> Option<Evidence> {
+    let owner = owner_of_scope(cgroup, SCOPE_PREFIX)?;
+    if owner == PROBE {
+        return Some(Runner::Probe.evidence(pid));
     }
-    command
-}
-
-fn scope_unit(runner: Runner) -> Option<OsString> {
-    let mut bytes = [0_u8; SCOPE_SUFFIX_BYTES];
-    getrandom::fill(&mut bytes).ok()?;
-    let suffix: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    let owner = match runner {
-        Runner::Bot(bot) => bot.0.to_string(),
-        Runner::Probe => PROBE.to_owned(),
-    };
-    Some(format!("--unit={SCOPE_PREFIX}{owner}-{suffix}").into())
-}
-
-fn runner_of_scope(cgroup: &str) -> Option<Runner> {
-    cgroup.split('/').find_map(|unit| {
-        let (owner, _) = unit
-            .strip_suffix(".scope")?
-            .strip_prefix(SCOPE_PREFIX)?
-            .split_once('-')?;
-        if owner == PROBE {
-            return Some(Runner::Probe);
-        }
-        owner.parse().ok().map(|bot| Runner::Bot(BotId(bot)))
+    let bot = Runner::Bot(BotId(owner.parse().ok()?));
+    Some(if running.values().any(|live| *live == bot) {
+        bot.evidence(pid)
+    } else {
+        Evidence::Unproven(format!(
+            "process {pid} belongs to bot {owner}, whose agent stopped"
+        ))
     })
+}
+
+fn leader(pid: u32, of: impl Fn(Option<RawPid>) -> rustix::io::Result<RawPid>) -> Option<u32> {
+    let pid = RawPid::from_raw(i32::try_from(pid).ok()?)?;
+    u32::try_from(of(Some(pid)).ok()?.as_raw_nonzero().get()).ok()
 }
 
 fn ancestors(pid: u32) -> impl Iterator<Item = u32> {
@@ -130,6 +98,76 @@ fn ancestors(pid: u32) -> impl Iterator<Item = u32> {
     .take(MAX_ANCESTRY)
 }
 
+pub(crate) struct Prepared {
+    pub command: Command,
+    pub unit: Option<String>,
+}
+
+pub(crate) fn prepare(
+    mango: &Path,
+    program: &Path,
+    args: &[String],
+    env: Vec<(String, String)>,
+    runner: Runner,
+    systemd: bool,
+) -> Result<Prepared, getrandom::Error> {
+    let unit = systemd
+        .then(|| scope_unit(SCOPE_PREFIX, runner.owner()))
+        .transpose()?;
+    let mut command = match &unit {
+        Some(unit) => {
+            let mut scoped = Command::new("systemd-run");
+            scoped.args(scope_args(unit)).arg(mango);
+            scoped
+        }
+        None => Command::new(mango),
+    };
+    command
+        .arg("bot-agent")
+        .arg(program)
+        .args(args)
+        .env_clear()
+        .envs(env);
+    if unit.is_some()
+        && let Some(runtime) = std::env::var_os(RUNTIME_DIR)
+    {
+        command.env(RUNTIME_DIR, runtime);
+    }
+    Ok(Prepared { command, unit })
+}
+
+pub fn exec_agent(program: &Path, args: &[OsString]) -> io::Error {
+    if let Err(error) = rustix::process::setsid() {
+        return error.into();
+    }
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    for variable in SCOPE_VARIABLES {
+        command.env_remove(variable);
+    }
+    command.exec()
+}
+
+pub(crate) fn stop_scope(unit: String) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let stop = Command::new("systemctl")
+        .args(["--user", "stop", "--no-block"])
+        .arg(format!("{unit}.scope"))
+        .spawn();
+    match stop {
+        Ok(mut child) => {
+            runtime.spawn(async move {
+                if let Err(error) = child.wait().await {
+                    eprintln!("bots cannot wait for stopping {unit}: {error}");
+                }
+            });
+        }
+        Err(error) => eprintln!("bots cannot stop {unit}: {error}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,25 +175,22 @@ mod tests {
     const APP: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice";
 
     #[test]
-    fn bot_scopes_name_their_runner() {
-        for (cgroup, runner) in [
-            (
-                format!("{APP}/mango-bot-7-0a1b2c3d.scope"),
-                Some(Runner::Bot(BotId(7))),
-            ),
-            (
-                format!("{APP}/mango-bot-7-0a1b2c3d.scope/x"),
-                Some(Runner::Bot(BotId(7))),
-            ),
-            (
-                format!("{APP}/mango-bot-probe-0a1b2c3d.scope"),
-                Some(Runner::Probe),
-            ),
-            (format!("{APP}/mango-session-7-0a1b2c3d.scope"), None),
-            (format!("{APP}/mango.service"), None),
-        ] {
-            assert_eq!(runner_of_scope(&cgroup), runner, "{cgroup}");
-        }
+    fn a_bot_scope_is_that_bot_only_while_its_agent_runs() {
+        let running = HashMap::from([(10, Runner::Bot(BotId(7)))]);
+        let evidence = |unit: &str| scope_evidence(1, &format!("{APP}/{unit}.scope/x"), &running);
+        assert_eq!(
+            evidence("mango-bot-7-0a1b2c3d"),
+            Some(Evidence::Bot(BotId(7)))
+        );
+        assert!(matches!(
+            evidence("mango-bot-8-0a1b2c3d"),
+            Some(Evidence::Unproven(reason)) if reason.contains("whose agent stopped")
+        ));
+        assert!(matches!(
+            evidence("mango-bot-probe-0a1b2c3d"),
+            Some(Evidence::Unproven(_))
+        ));
+        assert_eq!(evidence("mango-session-7-0a1b2c3d"), None);
     }
 
     #[test]
@@ -177,5 +212,57 @@ mod tests {
             runners.examine(std::process::id()),
             Some(Evidence::Unproven(_))
         ));
+    }
+
+    #[test]
+    fn an_agent_starts_through_the_session_leader_wrapper_and_under_systemd_in_its_own_scope() {
+        let shown = |systemd| {
+            let prepared = prepare(
+                Path::new("/bin/mango"),
+                Path::new("/bin/agent"),
+                &["--acp".to_owned()],
+                Vec::new(),
+                Runner::Bot(BotId(4)),
+                systemd,
+            )
+            .unwrap();
+            let command = prepared.command.as_std();
+            let shown: Vec<String> = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect();
+            (shown, prepared.unit)
+        };
+        assert_eq!(
+            shown(false),
+            (
+                vec![
+                    "/bin/mango".to_owned(),
+                    "bot-agent".to_owned(),
+                    "/bin/agent".to_owned(),
+                    "--acp".to_owned()
+                ],
+                None
+            )
+        );
+        let (scoped, unit) = shown(true);
+        let unit = unit.unwrap();
+        assert!(unit.starts_with("mango-bot-4-"), "{unit}");
+        assert_eq!(
+            scoped,
+            [
+                "systemd-run",
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                &format!("--unit={unit}"),
+                "--",
+                "/bin/mango",
+                "bot-agent",
+                "/bin/agent",
+                "--acp",
+            ]
+        );
     }
 }

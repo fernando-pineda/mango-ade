@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use mango_daemon::{Evidence, cgroup_of};
+use mango_daemon::{Evidence, cgroup_of, owner_of_scope, random_hex};
 use mango_protocol::session::{SessionId, SessionKey};
 use rustix::process::{Pid as RawPid, getsid};
 use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -12,13 +12,6 @@ use crate::wire::HolderSpec;
 const KEY_BYTES: usize = 32;
 const MAX_ANCESTRY: usize = 256;
 const MAX_WALKS: usize = 3;
-const SCOPE_SUFFIX_BYTES: usize = 4;
-
-fn random_hex<const BYTES: usize>() -> Result<String, getrandom::Error> {
-    let mut bytes = [0u8; BYTES];
-    getrandom::fill(&mut bytes)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
 
 pub(crate) fn new_key() -> Result<SessionKey, getrandom::Error> {
     random_hex::<KEY_BYTES>().map(SessionKey)
@@ -57,21 +50,14 @@ impl Holders<'_> {
 const SCOPE_PREFIX: &str = "mango-session-";
 
 pub(crate) fn scope_unit(session: SessionId) -> Result<String, getrandom::Error> {
-    Ok(format!(
-        "{SCOPE_PREFIX}{}-{}",
-        session.0,
-        random_hex::<SCOPE_SUFFIX_BYTES>()?
-    ))
+    mango_daemon::scope_unit(SCOPE_PREFIX, session.0)
 }
 
 fn session_of_scope(cgroup: &str) -> Option<SessionId> {
-    cgroup.split('/').find_map(|unit| {
-        let (id, _) = unit
-            .strip_suffix(".scope")?
-            .strip_prefix(SCOPE_PREFIX)?
-            .split_once('-')?;
-        id.parse().ok().map(SessionId)
-    })
+    owner_of_scope(cgroup, SCOPE_PREFIX)?
+        .parse()
+        .ok()
+        .map(SessionId)
 }
 
 pub(crate) struct Known<'a> {

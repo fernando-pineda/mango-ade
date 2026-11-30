@@ -1,8 +1,10 @@
 use mango_client::ClientError;
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, Service};
 use mango_display::family::{
     Action, Display, DisplayRequest, DisplayResponse, OwnerInput, Point, Target, WatchId,
 };
 use mango_protocol::RequestError;
+use mango_protocol::bots::BotId;
 
 use crate::support::{Harness, IDLE_NEVER, SESSION, agent};
 
@@ -139,4 +141,22 @@ async fn session_may_act_only_on_its_own_display() {
     );
     drop(session);
     harness.close(Target::Agent(SESSION)).await;
+}
+
+#[tokio::test]
+async fn a_bot_may_not_use_any_display() {
+    let harness = Harness::start(IDLE_NEVER).await;
+    let bot = Caller::Bot(BotId(1));
+    for request in [
+        DisplayRequest::List,
+        DisplayRequest::Act {
+            target: Target::Bot(BotId(1)),
+            action: Action::Screenshot,
+        },
+    ] {
+        assert_eq!(
+            harness.service.authorize(bot, &request),
+            Err(BOT_TOOLS_ONLY.to_owned())
+        );
+    }
 }

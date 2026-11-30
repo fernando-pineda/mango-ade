@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service};
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
     Computer, Model, Outcome, Part, Provider, Role,
@@ -71,7 +71,7 @@ pub trait Host: Send + Sync + 'static {
 pub struct BotsConfig {
     pub state_dir: PathBuf,
     pub providers_file: PathBuf,
-    pub tools_program: PathBuf,
+    pub mango_program: PathBuf,
     pub daemon_socket: PathBuf,
 }
 
@@ -329,6 +329,7 @@ impl<H: Host> Shared<H> {
         private_dir(&probe).map_err(storage)?;
         let (agent, _updates) = Agent::spawn(
             Launch {
+                mango: &self.config.mango_program,
                 program: &program,
                 args: &spec.args,
                 env: self.agent_env(&spec).await?,
@@ -669,6 +670,7 @@ impl<H: Host> Shared<H> {
         let key = random_key()?;
         let (agent, updates) = Agent::spawn(
             Launch {
+                mango: &self.config.mango_program,
                 program: &program,
                 args: &spec.args,
                 env: self.agent_env(&spec).await?,
@@ -684,7 +686,7 @@ impl<H: Host> Shared<H> {
             "cwd": workspace,
             "mcpServers": [{
                 "name": "mango",
-                "command": self.config.tools_program,
+                "command": self.config.mango_program,
                 "args": ["bot-tools"],
                 "env": [
                     { "name": "MANGO_BOT_KEY", "value": key },
@@ -895,9 +897,7 @@ fn check_spec(spec: &BotSpec) -> Result<(), BotsError> {
 }
 
 fn random_key() -> Result<String, BotsError> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes).map_err(|error| BotsError::Agent(error.to_string()))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    random_hex::<32>().map_err(|error| BotsError::Agent(error.to_string()))
 }
 
 fn private_dir(path: &std::path::Path) -> io::Result<()> {

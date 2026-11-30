@@ -13,6 +13,10 @@ struct Tools {
 
 impl Tools {
     fn start(server: &Value) -> Self {
+        Self::start_with(server, None)
+    }
+
+    fn start_with(server: &Value, key: Option<&str>) -> Self {
         let mut command = Command::new(server["command"].as_str().unwrap());
         for arg in server["args"].as_array().unwrap() {
             command.arg(arg.as_str().unwrap());
@@ -22,6 +26,9 @@ impl Tools {
                 variable["name"].as_str().unwrap(),
                 variable["value"].as_str().unwrap(),
             );
+        }
+        if let Some(key) = key {
+            command.env("MANGO_BOT_KEY", key);
         }
         let mut child = command
             .stdin(Stdio::piped())
@@ -74,6 +81,21 @@ fn send(message: Value) {
 }
 
 impl Agent {
+    fn mango(&self) -> &str {
+        self.server["command"].as_str().unwrap()
+    }
+
+    fn socket(&self) -> &str {
+        self.server["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|variable| variable["name"] == "MANGO_SOCK")
+            .unwrap()["value"]
+            .as_str()
+            .unwrap()
+    }
+
     fn say(&self, text: &str) {
         send(json!({
             "jsonrpc": "2.0",
@@ -144,18 +166,24 @@ impl Agent {
                 self.say(&names.join(","));
             }
             "key" => self.say(&self.key),
+            "tool-as" => {
+                let mut words = rest.splitn(3, ' ');
+                let (key, name, arguments) = (
+                    words.next().unwrap(),
+                    words.next().unwrap(),
+                    words.next().unwrap_or("{}"),
+                );
+                let reply = Tools::start_with(&self.server, Some(key)).request(
+                    "tools/call",
+                    json!({ "name": name, "arguments": serde_json::from_str::<Value>(arguments).unwrap() }),
+                );
+                self.say(&format!("tool: {}", reply["result"]));
+            }
             "mango" => {
-                let socket = self.server["env"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|variable| variable["name"] == "MANGO_SOCK")
-                    .unwrap()["value"]
-                    .as_str()
-                    .unwrap();
-                let output = Command::new(self.server["command"].as_str().unwrap())
+                let output = Command::new(self.mango())
                     .args(rest.split_whitespace())
-                    .env("MANGO_SOCK", socket)
+                    .env("MANGO_SOCK", self.socket())
+                    .env("MANGO_SESSION", "1")
                     .output()
                     .unwrap();
                 self.say(&format!(
@@ -163,6 +191,17 @@ impl Agent {
                     output.status,
                     String::from_utf8_lossy(&output.stderr).trim()
                 ));
+            }
+            "mango-later" => {
+                let script = format!(
+                    "( timeout 30 sh -c 'sleep 1; exec \"$0\" {rest} 2> later.err' \"$0\" ) &"
+                );
+                let status = Command::new("sh")
+                    .args(["-c", &script, self.mango()])
+                    .env("MANGO_SOCK", self.socket())
+                    .status()
+                    .unwrap();
+                self.say(&format!("started: {status}"));
             }
             "exit" => {
                 self.say("leaving");

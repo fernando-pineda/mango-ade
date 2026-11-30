@@ -62,7 +62,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
     let root = default_state_root()?;
     prepare_private_dir(&root)?;
     let program = std::env::current_exe().map_err(DaemonCommandError::Executable)?;
-    let tools_program = program.clone();
+    let mango_program = program.clone();
     let config_file = default_config_path()?;
     let providers_file = config_file.with_file_name("providers.toml");
     let (lifecycle, lifecycle_events) = mpsc::unbounded_channel();
@@ -115,7 +115,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         BotsConfig {
             state_dir: root.join("bots"),
             providers_file,
-            tools_program,
+            mango_program,
             daemon_socket: socket.clone(),
         },
         BotHost {

@@ -138,7 +138,8 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use mango_daemon::{Caller, Service};
+    use mango_daemon::{BOT_TOOLS_ONLY, Caller, Service};
+    use mango_protocol::bots::BotId;
     use mango_protocol::session::SessionId;
 
     use super::{HostError, HostService, answer};
@@ -172,6 +173,15 @@ mod tests {
             assert_eq!(host.authorize(session, &allowed), Ok(()));
         }
         assert_eq!(host.authorize(Caller::Owner, &run), Ok(()));
+    }
+
+    #[test]
+    fn a_bot_may_not_use_the_host() {
+        let host = HostService::default();
+        assert_eq!(
+            host.authorize(Caller::Bot(BotId(1)), &HostRequest::Stats),
+            Err(BOT_TOOLS_ONLY.to_owned())
+        );
     }
 
     #[test]

@@ -273,3 +273,23 @@ async fn systemctl(args: &[String]) -> Result<String, DisplayError> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_display_slice_names_its_agent_or_bot() {
+        for target in [Target::Agent(SessionId(3)), Target::Bot(BotId(3))] {
+            let unit = format!("{}{SLICE_SUFFIX}", Slice::of("i", target).stem);
+            assert_eq!(Slice::target_of("i", &unit), Some(target), "{unit}");
+        }
+        let owner = format!("{}{SLICE_SUFFIX}", Slice::of("i", Target::Owner).stem);
+        assert_eq!(Slice::target_of("i", &owner), None);
+        let other = format!(
+            "{}{SLICE_SUFFIX}",
+            Slice::of("j", Target::Bot(BotId(3))).stem
+        );
+        assert_eq!(Slice::target_of("i", &other), None);
+    }
+}

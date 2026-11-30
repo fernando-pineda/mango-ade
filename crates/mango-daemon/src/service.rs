@@ -244,3 +244,57 @@ impl Service for CoreService {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use mango_protocol::bots::BotId;
+    use mango_protocol::session::SessionId;
+
+    use super::*;
+
+    struct KnownKey;
+
+    impl Callers for KnownKey {
+        fn examine(&self, _pid: u32) -> Evidence {
+            Evidence::None
+        }
+
+        fn session_with_key(&self, _key: &SessionKey) -> Option<SessionId> {
+            Some(SessionId(5))
+        }
+    }
+
+    #[test]
+    fn a_bot_stays_a_bot_with_a_session_key_and_only_pings_by_default() {
+        let services = Services::new().identify_with(KnownKey);
+        let key = SessionKey("stolen".to_owned());
+        assert_eq!(
+            services.identify(Evidence::Bot(BotId(2)), Some(&key)),
+            Ok(Caller::Bot(BotId(2)))
+        );
+        assert_eq!(
+            services.identify(Evidence::None, Some(&key)),
+            Ok(Caller::Session(SessionId(5)))
+        );
+        let bot = Caller::Bot(BotId(2));
+        assert_eq!(CoreService.authorize(bot, &CoreRequest::Ping), Ok(()));
+        assert_eq!(
+            Defaulted.authorize(bot, &CoreRequest::Ping),
+            Err(BOT_TOOLS_ONLY.to_owned())
+        );
+        assert_eq!(
+            Defaulted.authorize(Caller::Session(SessionId(5)), &CoreRequest::Ping),
+            Ok(())
+        );
+    }
+
+    struct Defaulted;
+
+    impl Service for Defaulted {
+        type Family = Core;
+
+        async fn handle(&self, _request: CoreRequest, _events: EventSink<Core>) -> CoreResponse {
+            CoreResponse::Pong
+        }
+    }
+}

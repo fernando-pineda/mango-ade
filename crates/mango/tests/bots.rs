@@ -14,6 +14,7 @@ use mango_protocol::bots::{
 use mango_protocol::session::SessionId;
 
 const MANGO: &str = env!("CARGO_BIN_EXE_mango");
+const BOT_TOOLS_ONLY: &str = "a bot may use only its own tools";
 const WAIT_STEP: Duration = Duration::from_millis(20);
 const WAIT_STEPS: usize = 500;
 const CANARY: &str = "MANGO_BOTS_TEST_CANARY";
@@ -365,17 +366,61 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
 async fn a_bot_agent_reaches_mango_only_through_its_own_tools() {
     let host = Host::start();
     let bot = create(&host, None).await;
-    for command in ["session ls", "session new --name escaped -- true"] {
+    let other = create(&host, None).await;
+    for command in [
+        "session ls",
+        "session new --name escaped -- true",
+        "send 1 hello",
+        "secret ls",
+    ] {
         let reply = said(&host.turn(bot, &format!("mango {command}")).await);
-        assert!(
-            reply.contains("a bot may use only its own tools"),
-            "{command}: {reply}"
-        );
+        assert!(reply.contains(BOT_TOOLS_ONLY), "{command}: {reply}");
     }
     let agents = said(&host.turn(bot, "tool agents {}").await);
     assert!(!agents.contains("isError\":true"), "{agents}");
+
+    let other_key = said(&host.turn(other, "key").await);
+    let borrowed = said(
+        &host
+            .turn(bot, &format!("tool-as {other_key} agents {{}}"))
+            .await,
+    );
+    assert!(borrowed.contains(BOT_TOOLS_ONLY), "{borrowed}");
+
+    let later = host
+        .dir
+        .join(format!("state/mango/bots/workspace/{}/later.err", bot.0));
+    host.turn(bot, "mango-later session new --name escaped-later -- true")
+        .await;
+    let mut refused = String::new();
+    for _ in 0..WAIT_STEPS {
+        refused = std::fs::read_to_string(&later).unwrap_or_default();
+        if !refused.is_empty() {
+            break;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    assert!(refused.contains(BOT_TOOLS_ONLY), "{refused}");
+
+    let script = format!(
+        "{{ printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-06-18\"}}}}' \
+         '{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"agents\",\"arguments\":{{}}}}}}'; sleep 2; }} \
+         | MANGO_BOT_KEY={other_key} {MANGO} bot-tools > tools.out 2>&1; echo tools-done; exec cat"
+    );
+    let cwd = host.dir.to_string_lossy().into_owned();
+    let session = host.session(&[
+        "--name", "borrower", "--cwd", &cwd, "--", "sh", "-c", &script,
+    ]);
+    host.wait_for_line(session, "tools-done");
+    let output = std::fs::read_to_string(host.dir.join("tools.out")).unwrap();
+    assert!(
+        output.contains("only the owner may manage or talk to bots"),
+        "{output}"
+    );
+
     let sessions = host.mango(&["session", "ls"]);
     assert!(!sessions.contains("escaped"), "{sessions}");
+    host.mango(&["session", "close", &session.0.to_string()]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
