@@ -122,141 +122,143 @@ function BotForm({
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex min-h-0 flex-1 flex-col"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
       }}
     >
-      <div className="flex items-start gap-4">
-        <BotAvatar avatar={{ shape, color }} className="rounded-xl bg-muted/40" size={88} />
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
-          <FieldLabel label="Name">
-            <HaloInput autoFocus name="name" placeholder="Pip" value={name} onChange={(event) => { setName(event.target.value) }} />
-          </FieldLabel>
-          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Color">
-            {AVATAR_COLORS.map((swatch) => (
-              <button
-                key={swatch}
-                aria-checked={swatch === color}
-                aria-label={swatch}
-                className={cn("size-5 rounded-full ring-offset-2 ring-offset-popover transition-shadow", swatch === color && "ring-2 ring-ring")}
-                role="radio"
-                style={{ backgroundColor: swatch }}
-                type="button"
-                onClick={() => {
-                  setColor(swatch)
-                }}
-              />
-            ))}
+      <div className="-mx-5 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4">
+        <div className="flex items-start gap-4">
+          <BotAvatar avatar={{ shape, color }} className="rounded-xl bg-muted/40" size={88} />
+          <div className="flex min-w-0 flex-1 flex-col gap-3">
+            <FieldLabel label="Name">
+              <HaloInput autoFocus name="name" placeholder="Pip" value={name} onChange={(event) => { setName(event.target.value) }} />
+            </FieldLabel>
+            <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Color">
+              {AVATAR_COLORS.map((swatch) => (
+                <button
+                  key={swatch}
+                  aria-checked={swatch === color}
+                  aria-label={swatch}
+                  className={cn("size-5 rounded-full ring-offset-2 ring-offset-popover transition-shadow", swatch === color && "ring-2 ring-ring")}
+                  role="radio"
+                  style={{ backgroundColor: swatch }}
+                  type="button"
+                  onClick={() => {
+                    setColor(swatch)
+                  }}
+                />
+              ))}
+            </div>
           </div>
         </div>
-      </div>
-      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Shape">
-        {AVATAR_SHAPES.map((option) => (
-          <button
-            key={option.id}
-            aria-checked={option.id === shape}
-            aria-label={option.name}
-            className={cn(
-              "rounded-lg border p-1 transition-colors hover:bg-accent",
-              option.id === shape ? "border-ring bg-accent" : "border-transparent",
-            )}
-            role="radio"
-            title={option.name}
-            type="button"
-            onClick={() => {
-              setShape(option.id)
-            }}
-          >
-            <BotAvatar avatar={{ shape: option.id, color }} size={36} still />
-          </button>
-        ))}
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <FieldLabel label="Provider">
-          <Select
-            value={provider}
-            onValueChange={(next) => {
-              if (typeof next !== "string") return
-              setProvider(next)
-              setModel(DEFAULT_MODEL)
-            }}
-          >
-            <SelectTrigger aria-label="Provider">
-              <SelectValue>{chosen?.label ?? "Choose a provider"}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {providers.map((option) => (
-                <SelectItem key={option.id} disabled={option.unusable !== null} value={option.id}>
-                  <span className="flex min-w-0 flex-col">
-                    <span>{option.label}</span>
-                    {option.unusable !== null ? (
-                      <span className="truncate text-[11px] text-muted-foreground">{option.unusable}</span>
-                    ) : option.restricted ? null : (
-                      <span className="truncate text-[11px] text-muted-foreground">Keeps its own shell and file tools</span>
-                    )}
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Shape">
+          {AVATAR_SHAPES.map((option) => (
+            <button
+              key={option.id}
+              aria-checked={option.id === shape}
+              aria-label={option.name}
+              className={cn(
+                "rounded-lg border p-1 transition-colors hover:bg-accent",
+                option.id === shape ? "border-ring bg-accent" : "border-transparent",
+              )}
+              role="radio"
+              title={option.name}
+              type="button"
+              onClick={() => {
+                setShape(option.id)
+              }}
+            >
+              <BotAvatar avatar={{ shape: option.id, color }} size={36} still />
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <FieldLabel label="Provider">
+            <Select
+              value={provider}
+              onValueChange={(next) => {
+                if (typeof next !== "string") return
+                setProvider(next)
+                setModel(DEFAULT_MODEL)
+              }}
+            >
+              <SelectTrigger aria-label="Provider">
+                <SelectValue>{chosen?.label ?? "Choose a provider"}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {providers.map((option) => (
+                  <SelectItem key={option.id} disabled={option.unusable !== null} value={option.id}>
+                    <span className="flex min-w-0 flex-col">
+                      <span>{option.label}</span>
+                      {option.unusable !== null ? (
+                        <span className="truncate text-[11px] text-muted-foreground">{option.unusable}</span>
+                      ) : option.restricted ? null : (
+                        <span className="truncate text-[11px] text-muted-foreground">Keeps its own shell and file tools</span>
+                      )}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FieldLabel>
+          <FieldLabel label="Model">
+            <Select
+              disabled={models?.models == null}
+              value={model}
+              onValueChange={(next) => {
+                if (typeof next === "string") setModel(next)
+              }}
+            >
+              <SelectTrigger aria-label="Model">
+                <SelectValue>
+                  {model === DEFAULT_MODEL ? (models === null ? "Loading…" : "Provider default") : (models?.models?.find((option) => option.id === model)?.name ?? model)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEFAULT_MODEL}>Provider default</SelectItem>
+                {(models?.models ?? []).map((option) => (
+                  <SelectItem key={option.id} value={option.id}>
+                    {option.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FieldLabel>
+        </div>
+        {models?.error == null ? null : <p className="text-[12px] break-words text-destructive">{models.error}</p>}
+        <FieldLabel label="Soul">
+          <HaloTextarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
         </FieldLabel>
-        <FieldLabel label="Model">
-          <Select
-            disabled={models?.models == null}
-            value={model}
-            onValueChange={(next) => {
-              if (typeof next === "string") setModel(next)
+        <FieldLabel label="Instructions">
+          <HaloTextarea
+            name="instructions"
+            placeholder="Watch my agents and tell me when one is waiting."
+            rows={3}
+            value={instructions}
+            onChange={(event) => {
+              setInstructions(event.target.value)
             }}
-          >
-            <SelectTrigger aria-label="Model">
-              <SelectValue>
-                {model === DEFAULT_MODEL ? (models === null ? "Loading…" : "Provider default") : (models?.models?.find((option) => option.id === model)?.name ?? model)}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={DEFAULT_MODEL}>Provider default</SelectItem>
-              {(models?.models ?? []).map((option) => (
-                <SelectItem key={option.id} value={option.id}>
-                  {option.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          />
         </FieldLabel>
+        <FieldLabel label="Memory, one fact per line">
+          <HaloTextarea
+            disabled={memory.text === null}
+            name="memory"
+            placeholder={memory.text === null && memory.error === null ? "Loading…" : "Prefers short answers."}
+            rows={3}
+            value={memory.text ?? ""}
+            onChange={(event) => {
+              const text = event.target.value
+              setMemory((previous) => (previous.saved === null ? previous : { ...previous, text }))
+            }}
+          />
+        </FieldLabel>
+        {memory.error === null ? null : <p className="text-[12px] break-words text-destructive">{memory.error}</p>}
       </div>
-      {models?.error == null ? null : <p className="text-[12px] break-words text-destructive">{models.error}</p>}
-      <FieldLabel label="Soul">
-        <HaloTextarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
-      </FieldLabel>
-      <FieldLabel label="Instructions">
-        <HaloTextarea
-          name="instructions"
-          placeholder="Watch my agents and tell me when one is waiting."
-          rows={3}
-          value={instructions}
-          onChange={(event) => {
-            setInstructions(event.target.value)
-          }}
-        />
-      </FieldLabel>
-      <FieldLabel label="Memory, one fact per line">
-        <HaloTextarea
-          disabled={memory.text === null}
-          name="memory"
-          placeholder={memory.text === null && memory.error === null ? "Loading…" : "Prefers short answers."}
-          rows={3}
-          value={memory.text ?? ""}
-          onChange={(event) => {
-            const text = event.target.value
-            setMemory((previous) => (previous.saved === null ? previous : { ...previous, text }))
-          }}
-        />
-      </FieldLabel>
-      {memory.error === null ? null : <p className="text-[12px] break-words text-destructive">{memory.error}</p>}
-      {error !== null ? <p className="break-words text-destructive" role="alert">{error}</p> : null}
-      <div className="flex justify-end gap-2">
+      {error !== null ? <p className="break-words pt-3 text-destructive" role="alert">{error}</p> : null}
+      <div className="flex justify-end gap-2 border-t pt-4">
         <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
         <HaloButton disabled={!ready} isLoading={busy} loadingText="Saving…" type="submit">
           {editing === null ? "Create bot" : "Save"}
@@ -283,7 +285,7 @@ export function BotDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100%-2rem)] w-[480px] overflow-y-auto p-5">
+      <DialogContent className="flex max-h-[calc(100%-2rem)] w-[480px] flex-col p-5">
         <DialogTitle className="mb-4 text-[15px] font-medium">{editing === null ? "New bot" : `Edit ${editing.spec.name}`}</DialogTitle>
         <BotForm key={editing?.id ?? "new"} editing={editing} place={place} providers={providers} onSaved={onSaved} />
       </DialogContent>
