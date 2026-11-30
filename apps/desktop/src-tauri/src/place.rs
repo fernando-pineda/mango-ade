@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mango_client::{Client, ClientError};
-use mango_display::family::{Display, DisplayError, DisplayRequest};
+use mango_display::family::{Display, DisplayError, DisplayRequest, DisplayResponse, DoctorReport};
 use mango_protocol::session::{
     AgentState, Session, SessionError, SessionId, SessionInfo, SessionRequest, SessionResponse,
 };
@@ -503,10 +503,10 @@ async fn supervise(
 }
 
 async fn has_display(client: &mut Client) -> bool {
-    client
-        .request::<Display>(DisplayRequest::List)
-        .await
-        .is_ok()
+    matches!(
+        client.request::<Display>(DisplayRequest::Doctor).await,
+        Ok(DisplayResponse::Doctor(DoctorReport { ready: true, .. }))
+    )
 }
 
 async fn serve(
