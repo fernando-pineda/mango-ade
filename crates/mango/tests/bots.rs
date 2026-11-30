@@ -109,8 +109,9 @@ impl Host {
     }
 
     fn reporting_agent(&self) -> SessionId {
-        let script =
-            format!("{MANGO} status working && echo ready && printf '\\033[?2004h' && exec cat -v");
+        let script = format!(
+            "until {MANGO} status working; do sleep 0.05; done; echo ready; printf '\\033[?2004h'; exec cat -v"
+        );
         let agent = self.session(&["--name", "worker", "--", "sh", "-c", &script]);
         self.wait_for_line(agent, "ready");
         agent
@@ -198,6 +199,18 @@ fn fake_agent() -> PathBuf {
         .and_then(Path::parent)
         .unwrap()
         .join("examples/fake_acp_agent")
+}
+
+fn first_line(path: &Path) -> String {
+    let mut text = String::new();
+    for _ in 0..WAIT_STEPS {
+        text = std::fs::read_to_string(path).unwrap_or_default();
+        if text.contains('\n') {
+            break;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    text
 }
 
 fn said(events: &[BotEvent]) -> String {
@@ -392,14 +405,7 @@ async fn a_bot_agent_reaches_mango_only_through_its_own_tools() {
         .join(format!("state/mango/bots/workspace/{}/later.err", bot.0));
     host.turn(bot, "mango-later session new --name escaped-later -- true")
         .await;
-    let mut refused = String::new();
-    for _ in 0..WAIT_STEPS {
-        refused = std::fs::read_to_string(&later).unwrap_or_default();
-        if !refused.is_empty() {
-            break;
-        }
-        std::thread::sleep(WAIT_STEP);
-    }
+    let refused = first_line(&later);
     assert!(refused.contains(BOT_TOOLS_ONLY), "{refused}");
 
     let script = format!(
@@ -433,14 +439,7 @@ async fn a_process_that_outlives_its_bot_agent_is_refused() {
     let later = host
         .dir
         .join(format!("state/mango/bots/workspace/{}/later.err", bot.0));
-    let mut refused = String::new();
-    for _ in 0..WAIT_STEPS {
-        refused = std::fs::read_to_string(&later).unwrap_or_default();
-        if !refused.is_empty() {
-            break;
-        }
-        std::thread::sleep(WAIT_STEP);
-    }
+    let refused = first_line(&later);
     assert!(refused.contains("outlived the agent of bot"), "{refused}");
     let sessions = host.mango(&["session", "ls"]);
     assert!(!sessions.contains("escaped"), "{sessions}");

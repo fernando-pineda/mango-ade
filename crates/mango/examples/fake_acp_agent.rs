@@ -194,7 +194,7 @@ impl Agent {
             }
             "mango-later" => {
                 let script = format!(
-                    "( timeout 30 sh -c 'sleep 2; exec \"$0\" {rest} 2> later.err' \"$0\" ) &"
+                    "( timeout 30 sh -c 'touch later.ready; sleep 2; exec \"$0\" {rest} 2> later.err' \"$0\" ) &"
                 );
                 let status = Command::new("sh")
                     .args(["-c", &script, self.mango()])
@@ -204,6 +204,9 @@ impl Agent {
                     .stderr(Stdio::null())
                     .status()
                     .unwrap();
+                while !std::path::Path::new("later.ready").exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
                 self.say(&format!("started: {status}"));
             }
             "exit" => {
