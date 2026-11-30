@@ -6,6 +6,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use mango_test_support::{Guard, Owner};
+
 const MANGO: &str = env!("CARGO_BIN_EXE_mango");
 const WAIT_STEP: Duration = Duration::from_millis(20);
 const WAIT_STEPS: usize = 500;
@@ -14,6 +16,7 @@ struct Host {
     dir: PathBuf,
     daemon: Child,
     roots: Vec<String>,
+    guard: Option<Guard>,
 }
 
 impl Host {
@@ -57,12 +60,18 @@ impl Host {
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(dir.join("daemon.err")).unwrap());
         configure(&mut daemon);
-        let daemon = daemon.spawn().unwrap();
         let socket = dir.join("mango.sock");
+        let mut guard = Guard::start(
+            "teardown_guard",
+            &Owner::new(&dir, &socket, Path::new(MANGO)),
+        );
+        let daemon = daemon.spawn().unwrap();
+        guard.adopt(daemon.id());
         let host = Self {
-            dir,
             daemon,
+            dir,
             roots: Vec::new(),
+            guard: Some(guard),
         };
         for _ in 0..WAIT_STEPS {
             if UnixStream::connect(&socket).is_ok() {
@@ -134,20 +143,27 @@ impl Drop for Host {
         }
         self.daemon.kill().unwrap();
         self.daemon.wait().unwrap();
+        drop(self.guard.take());
         std::fs::remove_dir_all(&self.dir).unwrap();
     }
+}
+
+#[test]
+#[ignore = "teardown guard, started by every Host"]
+fn teardown_guard() {
+    mango_test_support::guard();
 }
 
 const ORPHAN_AFTER_LAUNCHER_EXITS: &str = r#"#!/bin/sh
 launcher=$$
 wait='launcher=$1 out=$2
 shift 2
-while [ -e /proc/$launcher ] || [ "$(cat /proc/$(cut -d" " -f4 /proc/$$/stat)/comm)" = setsid ]; do sleep 0.02; done
+while ps -p "$launcher" > /dev/null; do sleep 0.02; done
 "$@" > "$out.tmp" 2>&1
 echo "exit=$?" >> "$out.tmp"
 mv "$out.tmp" "$out"'
 if [ -n "$ORPHAN_SETSID" ]; then
-    setsid -f sh -c "$wait" sh "$launcher" "$@"
+    perl -MPOSIX -e '$p = $$; fork and exit; POSIX::setsid(); select(undef, undef, undef, 0.02) while getppid() == $p; exec @ARGV' sh -c "$wait" sh "$launcher" "$@"
 else
     sh -c "$wait" sh "$launcher" "$@" &
 fi
@@ -1089,7 +1105,7 @@ fn an_agent_cannot_act_as_another_agent_or_the_owner() {
         ("status_other", format!("env MANGO_SESSION={other} mango status working")),
         (
             "close_exited_child",
-            "sh -c 'k=$(mango session new --name k -- sh -c \"until mango status done; do sleep 0.02; done\"); i=0; \
+            "sh -c 'k=$(mango session new --name k -- sh -c \"mango status done\"); i=0; \
              while mango read --last 1 $k >/dev/null 2>&1 && [ $i -lt 250 ]; do i=$((i+1)); sleep 0.02; done; \
              mango read --last 1 $k >/dev/null 2>&1 && echo still-live; mango session close $k'"
                 .to_owned(),

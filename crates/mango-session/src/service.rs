@@ -23,7 +23,7 @@ use crate::foreground::read_program;
 use crate::identity::{self, Holders, Known, key_of, new_key};
 use crate::launch::{HolderCommand, LaunchError, launch};
 use crate::launch_alias::{Launch, LaunchAliases};
-use crate::live::{Connection, Live, Pending, Supervisor, connect};
+use crate::live::{ConnectError, Connection, Live, Pending, Supervisor, connect};
 use crate::login_env::{Env, LoginEnv};
 use crate::scrollback::read_range;
 use crate::store::{NewSession, Store, StoreError, StoredSession};
@@ -34,6 +34,7 @@ const DEFAULT_ROWS: u16 = 24;
 const MAX_SIZE: u16 = 1000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const SPLIT_QUEUE: usize = 64;
+const CONNECT_RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -434,7 +435,11 @@ impl Shared {
         }
         let connection = match connect(&dir).await {
             Ok(connection) => connection,
-            Err(_) => match self.start_holder(session).await {
+            Err(ConnectError::SocketPath(error)) => {
+                eprintln!("cannot reach session {}: {error}", session.id.0);
+                return;
+            }
+            Err(ConnectError::Holder(_)) => match self.start_holder(session).await {
                 Ok(connection) => connection,
                 Err(error) => {
                     eprintln!("cannot relaunch session {}: {error}", session.id.0);
@@ -464,11 +469,19 @@ impl Shared {
     }
 
     async fn recover(&self, live: &Live) -> Option<Connection> {
-        if live.dir.exit_marker().exists() {
-            return None;
-        }
-        if let Ok(connection) = connect(&live.dir).await {
-            return Some(connection);
+        loop {
+            if live.dir.exit_marker().exists() {
+                return None;
+            }
+            match connect(&live.dir).await {
+                Ok(connection) => return Some(connection),
+                Err(ConnectError::SocketPath(_)) if live.is_closing() => return None,
+                Err(ConnectError::SocketPath(error)) => {
+                    eprintln!("cannot reach session {}: {error}; retrying", live.id.0);
+                    tokio::time::sleep(CONNECT_RETRY).await;
+                }
+                Err(ConnectError::Holder(_)) => break,
+            }
         }
         if live.dir.exit_marker().exists() {
             return None;

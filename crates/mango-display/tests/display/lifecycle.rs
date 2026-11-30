@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mango_display::family::{
     Action, Display, DisplayError, DisplayRequest, DisplayResponse, Point, Target,
@@ -13,7 +13,6 @@ use crate::support::{
 const IDLE_SHORT: Duration = Duration::from_secs(2);
 const LONG_TEXT: usize = 400;
 const SETTLE: Duration = Duration::from_millis(300);
-const OTHER_DISPLAY_LIMIT: Duration = Duration::from_secs(2);
 
 #[tokio::test]
 async fn close_leaves_no_process() {
@@ -47,6 +46,18 @@ async fn closing_a_busy_display_does_not_block_other_displays() {
     }
     harness.screenshot(agent(1)).await;
     harness.screenshot(agent(2)).await;
+    let slice = harness.display(agent(1)).await.slice;
+    let cgroup = cgroup_of(&slice);
+    let mut lingering_app = Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect"])
+        .arg(format!("--slice={slice}"))
+        .args(["--", "sleep", "600"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until(|| pids_in(&cgroup).contains(&lingering_app.id())).await;
     let mut typist = harness.another_client().await;
     let mut closer = harness.another_client().await;
     let long_typing = tokio::spawn(async move {
@@ -63,11 +74,11 @@ async fn closing_a_busy_display_does_not_block_other_displays() {
     });
     tokio::time::sleep(SETTLE).await;
 
-    let started = Instant::now();
     harness.screenshot(agent(2)).await;
 
-    assert!(started.elapsed() < OTHER_DISPLAY_LIMIT);
+    assert!(!closing.is_finished());
     assert_eq!(closing.await.unwrap().unwrap(), DisplayResponse::Closed);
+    wait_until(|| lingering_app.try_wait().unwrap().is_some()).await;
     long_typing.await.unwrap().unwrap();
 }
 

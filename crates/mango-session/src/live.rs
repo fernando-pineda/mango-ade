@@ -40,6 +40,14 @@ pub(crate) enum Pending {
 #[error("the holder connection was lost")]
 pub(crate) struct LinkLost;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ConnectError {
+    #[error("cannot prepare a short socket path: {0}")]
+    SocketPath(io::Error),
+    #[error(transparent)]
+    Holder(#[from] io::Error),
+}
+
 #[derive(Clone)]
 struct HolderLink {
     outbox: mpsc::Sender<ToHolder>,
@@ -53,8 +61,17 @@ pub(crate) struct Connection {
     last_output_ms: u64,
 }
 
-pub(crate) async fn connect(dir: &SessionDir) -> io::Result<Connection> {
-    let stream = UnixStream::connect(dir.socket()).await?;
+pub(crate) async fn connect(dir: &SessionDir) -> Result<Connection, ConnectError> {
+    let socket_path = dir.socket_path().map_err(ConnectError::SocketPath)?;
+    let stream = UnixStream::connect(socket_path.path()).await?;
+    drop(socket_path);
+    if stream.peer_cred()?.uid() != rustix::process::getuid().as_raw() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the holder socket belongs to another user",
+        )
+        .into());
+    }
     let (sink, mut frames) = channel(stream).split();
     let frame = frames
         .next()
@@ -65,7 +82,7 @@ pub(crate) async fn connect(dir: &SessionDir) -> io::Result<Connection> {
         last_output_ms,
     } = decode(&frame).map_err(io::Error::other)?
     else {
-        return Err(io::Error::other("the holder did not start with a welcome"));
+        return Err(io::Error::other("the holder did not start with a welcome").into());
     };
     let (outbox, queue) = mpsc::channel(HOLDER_QUEUE);
     tokio::spawn(write_requests(sink, queue));

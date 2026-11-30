@@ -1,6 +1,4 @@
-use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -17,6 +15,8 @@ use mango_protocol::session::{
     AgentState, Session, SessionEvent, SessionId, SessionInfo, SessionRequest, SessionResponse,
     Snapshot,
 };
+use mango_test_support::{Guard, Owner, group_of};
+pub use mango_test_support::{carries_socket, cmdline, is_alive, parent_pid};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 pub const TEST_BIN: &str = env!("CARGO_BIN_EXE_mango-session-test");
@@ -56,20 +56,28 @@ pub struct Host {
     pub display_for_every_caller: Option<SessionId>,
     pub ready_gate: Option<PathBuf>,
     daemon: Option<Child>,
-    session_pids: Vec<u32>,
+    owner: Owner,
+    _guard: Guard,
     dir: TempDir,
 }
 
 impl Host {
     pub async fn start() -> Self {
+        Self::start_with_state(Path::new("state")).await
+    }
+
+    pub async fn start_with_state(relative: &Path) -> Self {
         let dir = TempDir::new();
+        let socket = dir.path().join("run").join("mango.sock");
+        let owner = Owner::new(dir.path(), &socket, Path::new(TEST_BIN));
         let mut host = Self {
-            socket: dir.path().join("run").join("mango.sock"),
-            state: dir.path().join("state"),
+            socket,
+            state: dir.path().join(relative),
             display_for_every_caller: None,
             ready_gate: None,
             daemon: None,
-            session_pids: Vec::new(),
+            _guard: Guard::start("support::teardown_guard", &owner),
+            owner,
             dir,
         };
         host.start_daemon().await;
@@ -130,10 +138,6 @@ impl Host {
         Client::connect_unix(&self.socket).await.unwrap()
     }
 
-    pub fn track(&mut self, info: &SessionInfo) {
-        self.session_pids.push(info.pid);
-    }
-
     pub async fn create(
         &mut self,
         parent: Option<SessionId>,
@@ -147,11 +151,10 @@ impl Host {
             cwd: None,
             command: sh(script),
         };
-        let SessionResponse::Created(info) = client.request::<Session>(request).await.unwrap()
-        else {
-            panic!("create failed");
+        let response = client.request::<Session>(request).await.unwrap();
+        let SessionResponse::Created(info) = response else {
+            panic!("create failed: {response:?}");
         };
-        self.track(&info);
         info
     }
 
@@ -312,15 +315,22 @@ impl Host {
     pub fn holder_of(&self, pid: u32) -> Option<u32> {
         let parent = parent_pid(pid)?;
         let is_holder = matches!(
-            proc_strings(parent, "cmdline").as_slice(),
+            cmdline(parent).as_slice(),
             [_, verb, dir] if verb == "holder" && Path::new(dir).starts_with(&self.state)
         );
         is_holder.then_some(parent)
     }
 
     pub fn is_session_group(&self, pid: u32) -> bool {
-        stat_field(pid, 2).is_some_and(|group| group == pid.to_string())
-            && carries_socket(pid, &self.socket)
+        group_of(pid) == Some(pid) && carries_socket(pid, &self.socket)
+    }
+
+    pub fn owns(&self, pid: u32) -> bool {
+        self.owner.owns(pid)
+    }
+
+    pub fn end_owned(&self) {
+        self.owner.end_all();
     }
 }
 
@@ -330,10 +340,13 @@ impl Drop for Host {
             daemon.kill().unwrap();
             daemon.wait().unwrap();
         }
-        for &pid in &self.session_pids {
-            self.kill_session_processes(pid);
-        }
     }
+}
+
+#[test]
+#[ignore = "teardown guard, started by every Host"]
+fn teardown_guard() {
+    mango_test_support::guard();
 }
 
 fn signal(pid: u32, signal: Signal) {
@@ -342,45 +355,8 @@ fn signal(pid: u32, signal: Signal) {
     }
 }
 
-pub fn proc_strings(pid: u32, file: &str) -> Vec<OsString> {
-    std::fs::read(format!("/proc/{pid}/{file}"))
-        .unwrap_or_default()
-        .split(|&byte| byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| OsStr::from_bytes(entry).to_owned())
-        .collect()
-}
-
 pub fn sh(script: &str) -> Vec<String> {
     vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()]
-}
-
-fn proc_stat(pid: u32) -> Option<String> {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
-}
-
-fn stat_fields(stat: &str) -> Vec<&str> {
-    let after_name = &stat[stat.rfind(')').unwrap() + 2..];
-    after_name.split(' ').collect()
-}
-
-pub fn stat_field(pid: u32, index: usize) -> Option<String> {
-    proc_stat(pid).map(|stat| stat_fields(&stat)[index].to_owned())
-}
-
-pub fn carries_socket(pid: u32, socket: &Path) -> bool {
-    let socket_entry = format!("MANGO_SOCK={}", socket.display());
-    proc_strings(pid, "environ")
-        .iter()
-        .any(|entry| *entry == *socket_entry)
-}
-
-pub fn is_alive(pid: u32) -> bool {
-    proc_stat(pid).is_some_and(|stat| stat_fields(&stat)[0] != "Z")
-}
-
-pub fn parent_pid(pid: u32) -> Option<u32> {
-    proc_stat(pid).map(|stat| stat_fields(&stat)[1].parse().unwrap())
 }
 
 pub async fn wait_until(mut ready: impl FnMut() -> bool) {

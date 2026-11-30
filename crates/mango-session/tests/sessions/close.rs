@@ -1,22 +1,17 @@
 use std::path::{Path, PathBuf};
 
-use mango_protocol::session::SessionInfo;
-use rustix::process::{Pid, Signal, kill_process};
+use mango_test_support::{group_of, session_of, signal_if_started_at, start_time};
+use rustix::process::Signal;
 
-use crate::support::{
-    Host, TempDir, carries_socket, is_alive, proc_strings, stat_field, wait_until,
-};
-
-const START_TIME: usize = 19;
+use crate::support::{Host, TempDir, cmdline, is_alive, wait_until};
 
 struct Member {
     pid: u32,
-    start: String,
-    socket: PathBuf,
+    start: u64,
 }
 
 impl Member {
-    async fn started_by(host: &Host, session: &SessionInfo, pid_file: &Path) -> Self {
+    async fn started_by(pid_file: &Path) -> Self {
         wait_until(|| std::fs::read_to_string(pid_file).is_ok_and(|text| text.ends_with('\n')))
             .await;
         let pid = std::fs::read_to_string(pid_file)
@@ -26,41 +21,28 @@ impl Member {
             .unwrap();
         let member = Self {
             pid,
-            start: stat_field(pid, START_TIME).unwrap(),
-            socket: host.socket.clone(),
+            start: start_time(pid).unwrap(),
         };
-        wait_until(|| proc_strings(pid, "cmdline") == ["sleep", "600"]).await;
-        assert!(
-            member.is_ours(),
-            "{pid} is not a process of session {}",
-            session.id.0
-        );
+        wait_until(|| cmdline(pid) == ["sleep", "600"]).await;
         member
     }
 
-    fn is_ours(&self) -> bool {
-        is_alive(self.pid)
-            && stat_field(self.pid, START_TIME).is_some_and(|start| start == self.start)
-            && carries_socket(self.pid, &self.socket)
+    fn is_running(&self) -> bool {
+        is_alive(self.pid) && start_time(self.pid) == Some(self.start)
     }
 
     fn group(&self) -> u32 {
-        stat_field(self.pid, 2).unwrap().parse().unwrap()
+        group_of(self.pid).unwrap()
     }
 
     fn session(&self) -> u32 {
-        stat_field(self.pid, 3).unwrap().parse().unwrap()
+        session_of(self.pid).unwrap()
     }
 }
 
 impl Drop for Member {
     fn drop(&mut self) {
-        if self.is_ours()
-            && let Some(pid) = Pid::from_raw(self.pid as i32)
-            && let Err(error) = kill_process(pid, Signal::KILL)
-        {
-            eprintln!("cannot kill leftover member {}: {error}", self.pid);
-        }
+        signal_if_started_at(self.pid, self.start, Signal::KILL);
     }
 }
 
@@ -79,12 +61,12 @@ async fn close_ends_a_pipeline_member_that_ignores_the_hangup_after_its_leader_d
     let file = pid_file(&dir, "member");
     let script = format!("(trap '' HUP; exec {}) | cat", sleeper(&file));
     let session = host.create(None, "wrapper", &script).await;
-    let member = Member::started_by(&host, &session, &file).await;
+    let member = Member::started_by(&file).await;
     assert_eq!(member.session(), session.pid);
 
     assert_eq!(host.close(session.id, false).await, vec![session.id]);
 
-    assert!(!member.is_ours());
+    assert!(!member.is_running());
 }
 
 #[tokio::test]
@@ -94,13 +76,13 @@ async fn close_ends_a_job_that_left_the_session_process_group() {
     let file = pid_file(&dir, "job");
     let script = format!("set -m; {} & wait", sleeper(&file));
     let session = host.create(None, "jobs", &script).await;
-    let member = Member::started_by(&host, &session, &file).await;
+    let member = Member::started_by(&file).await;
     assert_eq!(member.session(), session.pid);
     assert_ne!(member.group(), session.pid);
 
     host.close(session.id, false).await;
 
-    assert!(!member.is_ours());
+    assert!(!member.is_running());
 }
 
 #[tokio::test]
@@ -110,11 +92,11 @@ async fn close_kills_a_session_that_ignores_hangup_and_terminate() {
     let file = pid_file(&dir, "stubborn");
     let script = format!("trap '' HUP TERM; {}", sleeper(&file));
     let session = host.create(None, "stubborn", &script).await;
-    let member = Member::started_by(&host, &session, &file).await;
+    let member = Member::started_by(&file).await;
 
     host.close(session.id, false).await;
 
-    assert!(!member.is_ours());
+    assert!(!member.is_running());
 }
 
 #[tokio::test]
@@ -123,16 +105,16 @@ async fn close_kills_a_child_that_started_its_own_session_and_ignores_signals() 
     let dir = TempDir::new();
     let file = pid_file(&dir, "detached");
     let script = format!(
-        "setsid sh -c \"trap '' HUP TERM; echo \\$\\$ > {}; exec sleep 600\" & wait",
+        "perl -MPOSIX -e 'POSIX::setsid() or die; exec @ARGV' sh -c \"trap '' HUP TERM; echo \\$\\$ > {}; exec sleep 600\" & wait",
         file.display()
     );
     let session = host.create(None, "detached", &script).await;
-    let member = Member::started_by(&host, &session, &file).await;
+    let member = Member::started_by(&file).await;
     assert_eq!(member.session(), member.pid);
 
     host.close(session.id, false).await;
 
-    assert!(!member.is_ours());
+    assert!(!member.is_running());
 }
 
 #[tokio::test]
@@ -146,13 +128,13 @@ async fn close_of_a_tree_ends_the_leftover_processes_of_every_session() {
     let child_script = format!("(trap '' HUP; exec {}) | cat", sleeper(&child_file));
     let child = host.create(Some(parent.id), "child", &child_script).await;
     let members = [
-        Member::started_by(&host, &parent, &parent_file).await,
-        Member::started_by(&host, &child, &child_file).await,
+        Member::started_by(&parent_file).await,
+        Member::started_by(&child_file).await,
     ];
 
     let mut closed = host.close(parent.id, true).await;
     closed.sort_by_key(|id| id.0);
 
     assert_eq!(closed, vec![parent.id, child.id]);
-    assert!(members.iter().all(|member| !member.is_ours()));
+    assert!(members.iter().all(|member| !member.is_running()));
 }
