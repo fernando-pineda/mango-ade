@@ -4,14 +4,16 @@ Skills, rules, turn reminders and hooks for coding agents, in one installer. It 
 CLI. Antigravity CLI (`agy`) is the only harness supported today; a harness is one folder in `adapters/`.
 
 ```
-tools/setup.sh                      # pick the tools in a list
-tools/setup.sh --tools bun-tools,memory-md
-tools/setup.sh --all
-tools/setup.sh --off [tool]         # stop the rules of every tool or one; measurements keep running
-tools/setup.sh --on [tool]
-tools/setup.sh --stats              # steps per turn by set of active tools
-tools/setup.sh --uninstall [tool] [--purge]
+npx @mango-ade/tools                       # pick the tools in a list
+npx @mango-ade/tools --tools bun-tools,memory-md
+npx @mango-ade/tools --all
+npx @mango-ade/tools --off [tool]           # stop the rules of every tool or one; measurements keep running
+npx @mango-ade/tools --on [tool]
+npx @mango-ade/tools --stats                # steps per turn by set of active tools
+npx @mango-ade/tools --uninstall [tool] [--purge]
 ```
+
+From a checkout of the repository, `tools/setup.sh` takes the same arguments.
 
 It needs `bun` and `agy`. `bun-tools` also needs `rg`, `diff` and `git`; `coding-best-practices` needs `npx`.
 

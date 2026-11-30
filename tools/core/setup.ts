@@ -8,10 +8,11 @@ import { NAMES, available, load, select, selection } from "./tools.ts";
 const SOURCE = join(import.meta.dir, "..");
 const ADAPTERS = ["antigravity"];
 const NEEDS: Record<string, string[]> = { "bun-tools": ["rg", "diff", "git"], "memory-md": ["git"], "coding-best-practices": ["npx"] };
-const USAGE = `usage: setup.sh [--tools a,b | --all]     install or change the installed tools
-       setup.sh --off [tool] | --on [tool]  stop or resume the rules of every tool or one, measurements keep running
-       setup.sh --stats                     steps per turn by set of active tools
-       setup.sh --uninstall [tool] [--purge]
+const USAGE = `usage: mango-tools [--tools a,b | --all]     install or change the installed tools
+       mango-tools --off [tool] | --on [tool]  stop or resume the rules of every tool or one, measurements keep running
+       mango-tools --stats                     steps per turn by set of active tools
+       mango-tools --uninstall [tool] [--purge]
+run it as \`npx @mango-ade/tools\` or \`tools/setup.sh\` from the repository
 tools: ${NAMES.join(", ")}`;
 
 const fail = (text: string): never => {
@@ -20,7 +21,7 @@ const fail = (text: string): never => {
 };
 const adapters = () => Promise.all(ADAPTERS.map((name) => import(join(SOURCE, "adapters", name, "install.ts"))));
 const known = (name: string) => (NAMES.includes(name) ? name : fail(`unknown tool ${name}\n${USAGE}`));
-const installed = () => (existsSync(join(CONFIG, "core")) ? selection() : fail("mango-tools is not installed; run setup.sh"));
+const installed = () => (existsSync(join(CONFIG, "core")) ? selection() : fail("mango-tools is not installed; run it with no arguments to install"));
 
 async function apply(remove = false) {
   const chosen = selection();
