@@ -23,7 +23,7 @@ export function unlink() {
 }
 
 export function check(): Check {
-  const found = Bun.which(NAME);
+  const found = (process.env.PATH ?? "").split(delimiter).filter((dir) => !dir.includes("/_npx/")).map((dir) => join(dir, NAME)).find((file) => existsSync(file));
   if (!found) return { state: "fail", label: NAME, detail: `not on PATH; add ${tilde(DIRS[0])} to PATH and install again` };
   return ours(found) ? { state: "ok", label: NAME, detail: tilde(found) } : { state: "warn", label: NAME, detail: `${tilde(found)} comes first on PATH and is not the installed launcher` };
 }
