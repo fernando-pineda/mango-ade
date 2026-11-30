@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mango_display::family::OwnerInput;
 use mango_protocol::session::SessionId;
 use mango_vault::{Entry, EntryChange, EntrySummary};
 use tauri::WebviewWindow;
@@ -11,6 +12,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use crate::attach::{Attachments, Size};
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings};
+use crate::display::{ControlOutcome, InputOutcome, ViewTarget, Viewers};
 use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, SkillCopyDto};
@@ -93,6 +95,41 @@ pub async fn attach(
 #[tauri::command]
 pub fn detach(attachments: State<'_, Attachments>, attachment: u64) {
     attachments.detach(attachment);
+}
+
+#[tauri::command]
+pub async fn display_watch(
+    places: State<'_, Places>,
+    viewers: State<'_, Viewers>,
+    target: ViewTarget,
+    browser: bool,
+    output: Channel<InvokeResponseBody>,
+) -> Result<u64, CommandError> {
+    let sink = Arc::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
+    viewers.watch(&places, target, browser, sink)
+}
+
+#[tauri::command]
+pub fn display_unwatch(viewers: State<'_, Viewers>, viewer: u64) {
+    viewers.unwatch(viewer);
+}
+
+#[tauri::command]
+pub async fn display_control(
+    viewers: State<'_, Viewers>,
+    viewer: u64,
+    take: bool,
+) -> Result<ControlOutcome, CommandError> {
+    viewers.control(viewer, take).await
+}
+
+#[tauri::command]
+pub async fn display_input(
+    viewers: State<'_, Viewers>,
+    viewer: u64,
+    input: OwnerInput,
+) -> Result<InputOutcome, CommandError> {
+    viewers.input(viewer, input).await
 }
 
 #[tauri::command]

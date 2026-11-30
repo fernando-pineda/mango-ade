@@ -26,7 +26,7 @@ type RowProps = {
   onPointerDown: (event: React.PointerEvent) => void
 }
 
-function indicatorState(entry: SessionEntry, unseen: boolean): IndicatorState {
+export function indicatorState(entry: SessionEntry, unseen: boolean): IndicatorState {
   const { state } = entry.session
   if (state === "working" || state === "waiting") return state
   if (unseen) return "unseen"

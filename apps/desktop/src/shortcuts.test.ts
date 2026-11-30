@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { ZoomChange } from "@/lib/ipc"
 
-import { actionFor } from "./shortcuts"
+import { actionFor, actionOn } from "./shortcuts"
 
 const CASES: [string, ZoomChange][] = [
   ["=", "in"],
@@ -25,5 +25,22 @@ describe("app zoom shortcuts", () => {
     expect(actionFor({ ...NONE, key: "-", ctrlKey: true }, true)).toBeNull()
     expect(actionFor({ ...NONE, key: "0", metaKey: true }, false)).toBeNull()
     expect(actionFor({ ...NONE, key: "=" }, true)).toBeNull()
+  })
+})
+
+describe("shortcuts on a display", () => {
+  const split = { ...NONE, key: "D", ctrlKey: true, shiftKey: true }
+  const zoom = { ...NONE, key: "Enter", ctrlKey: true, shiftKey: true, altKey: true }
+  const palette = { ...NONE, key: "K", ctrlKey: true, shiftKey: true }
+
+  it("keeps the palette and drops split and zoom while a display is shown", () => {
+    expect(actionOn("display", split, false)).toBeNull()
+    expect(actionOn("display", zoom, false)).toBeNull()
+    expect(actionOn("display", palette, false)).toEqual({ kind: "palette" })
+  })
+
+  it("leaves every key to the display while the owner has control", () => {
+    expect(actionOn("control", palette, false)).toBeNull()
+    expect(actionOn("control", { ...NONE, key: "=", ctrlKey: true }, false)).toBeNull()
   })
 })

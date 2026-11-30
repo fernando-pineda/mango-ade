@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 
+import { DisplayViewer } from "@/display/display-viewer"
 import { FilesScreen } from "@/files/files-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
 import { CommandPalette } from "@/palette/command-palette"
@@ -8,14 +9,19 @@ import { ZoomToast } from "@/shell/zoom-toast"
 import { installShortcuts } from "@/install-shortcuts"
 import { AgentsSidebar } from "@/sidebar/agents-sidebar"
 import { viewStore } from "@/state/view"
+import { ShownTab, useShownTab } from "@/tabs/shown-tab"
+import { AgentTabStrip } from "@/tabs/tab-strip"
 import { TerminalArea } from "@/terminal/terminal-area"
 import { VaultScreen } from "@/vault/vault-screen"
 import { SettingsScreen } from "@/settings/settings-screen"
+
+const OWNER = { kind: "owner" } as const
 
 export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [newAgentOpen, setNewAgentOpen] = useState(false)
   const view = viewStore.use((current) => current)
+  const shownTab = useShownTab()
 
   useEffect(
     () =>
@@ -33,9 +39,16 @@ export function App() {
     <div className="flex h-full">
       <AgentsSidebar onNewAgent={openNewAgent} />
       <main className="min-w-0 flex-1">
-        <div className={view === "terminals" ? "h-full" : "hidden"}>
-          <TerminalArea />
+        <div className={view === "terminals" ? "flex h-full flex-col" : "hidden"}>
+          <AgentTabStrip />
+          <div className="relative min-h-0 flex-1">
+            <div className={shownTab ? "hidden" : "size-full"}>
+              <TerminalArea />
+            </div>
+            {view === "terminals" ? <ShownTab /> : null}
+          </div>
         </div>
+        {view === "browser" ? <DisplayViewer browser target={OWNER} /> : null}
         {view === "files" ? <FilesScreen /> : null}
         {view === "vault" ? <VaultScreen /> : null}
         {view === "settings" ? <SettingsScreen /> : null}

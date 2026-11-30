@@ -1,7 +1,10 @@
 import { splitFocused } from "@/actions"
 import { IS_MAC } from "@/lib/platform"
-import { actionFor, type Action } from "@/shortcuts"
-import { moveFocus, toggleZoom } from "@/state/workspace"
+import { TERMINALS, tabsOf } from "@/layout/tabs"
+import { actionOn, type Action, type Surface } from "@/shortcuts"
+import { controlStore } from "@/state/display-control"
+import { viewStore } from "@/state/view"
+import { moveFocus, toggleZoom, workspaceStore } from "@/state/workspace"
 import { report } from "@/lib/report"
 import { changeAppZoom } from "@/shell/app-zoom"
 
@@ -25,9 +28,19 @@ function perform(action: Action, openPalette: () => void) {
   }
 }
 
+function surface(): Surface {
+  if (controlStore.get()) return "control"
+  const view = viewStore.get()
+  if (view === "browser") return "display"
+  if (view !== "terminals") return "terminals"
+  const { active, tabs } = workspaceStore.get()
+  if (active === null) return "terminals"
+  return tabsOf(tabs[active], active).active === TERMINALS ? "terminals" : "display"
+}
+
 export function installShortcuts(openPalette: () => void): () => void {
   const onKeyDown = (event: KeyboardEvent) => {
-    const action = actionFor(event, IS_MAC)
+    const action = actionOn(surface(), event, IS_MAC)
     if (!action) return
     event.preventDefault()
     event.stopPropagation()

@@ -243,7 +243,7 @@ fn with_history(history: &[u8], snapshot: &Snapshot) -> Vec<u8> {
     [history, AFTER_HISTORY, screen].concat()
 }
 
-fn frame(tag: u8, bytes: &[u8]) -> Vec<u8> {
+pub fn frame(tag: u8, bytes: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(bytes.len() + 1);
     frame.push(tag);
     frame.extend_from_slice(bytes);

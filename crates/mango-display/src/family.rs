@@ -6,7 +6,7 @@ pub enum Display {}
 
 impl Family for Display {
     const ID: FamilyId = FamilyId::DISPLAY;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     type Request = DisplayRequest;
     type Response = DisplayResponse;
     type Event = DisplayEvent;
@@ -130,6 +130,9 @@ pub enum DisplayRequest {
     Input {
         watch: WatchId,
         input: OwnerInput,
+    },
+    Browser {
+        target: Target,
     },
 }
 

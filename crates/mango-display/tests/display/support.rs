@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::ConnectionExt as _;
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, MapState};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 pub const IDLE_NEVER: Duration = Duration::from_secs(3600);
@@ -473,6 +473,33 @@ pub fn encoders_in(cgroup: &Path) -> Vec<u32> {
 }
 
 pub fn pointer_mask(state: &Path, target: Target, number: u32) -> u16 {
+    let (conn, root) = connect_display(state, target, number);
+    u16::from(conn.query_pointer(root).unwrap().reply().unwrap().mask)
+}
+
+pub fn chrome_windows(state: &Path, target: Target, number: u32) -> usize {
+    let (conn, root) = connect_display(state, target, number);
+    let windows = conn.query_tree(root).unwrap().reply().unwrap().children;
+    windows
+        .into_iter()
+        .filter(|window| {
+            let viewable = conn
+                .get_window_attributes(*window)
+                .unwrap()
+                .reply()
+                .is_ok_and(|attributes| attributes.map_state == MapState::VIEWABLE);
+            let class = conn
+                .get_property(false, *window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
+                .unwrap()
+                .reply()
+                .map(|reply| String::from_utf8_lossy(&reply.value).to_lowercase())
+                .unwrap_or_default();
+            viewable && class.contains("google-chrome")
+        })
+        .count()
+}
+
+fn connect_display(state: &Path, target: Target, number: u32) -> (RustConnection, u32) {
     let key = match target {
         Target::Owner => "owner".to_owned(),
         Target::Agent(session) => format!("s{}", session.0),
@@ -490,7 +517,7 @@ pub fn pointer_mask(state: &Path, target: Target, number: u32) -> u16 {
     )
     .unwrap();
     let root = conn.setup().roots[0].root;
-    u16::from(conn.query_pointer(root).unwrap().reply().unwrap().mask)
+    (conn, root)
 }
 
 pub fn instance(state: &Path) -> String {

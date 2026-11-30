@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 mod actions;
 mod apps;
 mod browser;

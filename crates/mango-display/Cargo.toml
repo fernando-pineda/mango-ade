@@ -10,13 +10,15 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-mango-daemon.workspace = true
 mango-protocol.workspace = true
-png = "0.18.1"
 serde.workspace = true
 serde_bytes.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mango-daemon.workspace = true
+png = "0.18.1"
+serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 x11rb = { version = "0.14.0", features = ["xtest"] }
 xkeysym = "0.2.1"
