@@ -16,11 +16,14 @@ npx @mango-ade/tools --uninstall [tool] [--purge]
 
 From a checkout of the repository, `tools/setup.sh` takes the same arguments.
 
+The installer puts a `mango-tools` command in `~/.local/bin` (or `~/.bun/bin`). After that the same arguments work as
+`mango-tools --doctor`, and agents run their scripts with `mango-tools run`.
+
 It needs `bun` and `agy`. `bun-tools` also needs `rg`, `diff` and `git`; `coding-best-practices` needs `npx`.
 
 | Tool | What it installs |
 |---|---|
-| `bun-tools` | One Bun script per step for searches, reads, edits and commands, with edit history, undo and recipes. Skill, rules, reminder, gate on the native shell and file tools. |
+| `bun-tools` | One Bun script per step for searches, reads, edits and commands, with edit history, undo and recipes. Skill, rules, reminder, a gate that allows only `mango-tools run` scripts in the shell and blocks the native file tools. |
 | `memory-md` | Per-project memory files, loaded at session start and maintained every turn. Skill, rules, reminder. |
 | `mango-ade` | The `mango` skill from `skill/mango`. Skill only. |
 | `de-slop-communication` | Writing rules for replies and messages. Skill, rules, reminder, a check of the final reply. |
@@ -32,6 +35,7 @@ Everything is stored outside your repositories:
 - `~/.config/mango-tools/`: the installed tools, `recipes/`, `memory/<project>/`, `packs/<project>/`.
 - `~/.cache/mango-tools/history/`: the edit history of `bun-tools`, kept 7 days.
 - `~/.local/state/mango-tools/`: measurements per conversation.
+- `~/.local/bin/mango-tools`: the command, a two-line launcher.
 
 One hook process runs per harness event. Each tool is a folder with a `tool.ts` that declares its parts: session rule,
 turn reminder line, gate, check after a tool call, request at the end of a turn, and skill.

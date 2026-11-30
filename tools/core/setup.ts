@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctor, requirements } from "./doctor.ts";
+import { link, unlink } from "./launcher.ts";
 import { header } from "./logo.ts";
 import { CACHE, CONFIG, STATE, readJson, tilde } from "./paths.ts";
 import { choose } from "./select.ts";
@@ -12,11 +13,12 @@ const SOURCE = join(import.meta.dir, "..");
 const ADAPTERS = ["antigravity"];
 const VERSION = readJson(join(SOURCE, "package.json"), {}).version;
 const USAGE = `usage: mango-tools [--tools a,b | --all]     install or change the installed tools
+       mango-tools run "label" <<'EOF'       run one bun-tools script; also run recipe <name>, recipes, history, undo [n]
        mango-tools --doctor                    check bun, the harness, the hooks, the skills and the mango daemon
        mango-tools --off [tool] | --on [tool]  stop or resume the rules of every tool or one, measurements keep running
        mango-tools --stats                     steps per turn by set of active tools
        mango-tools --uninstall [tool] [--purge]
-run it as \`npx @mango-ade/tools\` or \`tools/setup.sh\` from the repository
+before it is installed, run it as \`npx @mango-ade/tools\` or \`tools/setup.sh\` from the repository
 tools: ${NAMES.join(", ")}`;
 
 const fail = (text: string): never => {
@@ -70,6 +72,8 @@ async function install(args: string[]) {
   const missing = requirements(tools.filter((tool) => chosen.includes(tool.name)), await adapters()).filter((item) => item.state === "fail");
   if (missing.length) fail(missing.map((item) => `${item.label}: ${item.detail}`).join("\n"));
 
+  const blocked = link();
+  if (blocked) fail(blocked);
   for (const name of ["core", "adapters", "package.json", ...NAMES]) rmSync(join(CONFIG, name), { recursive: true, force: true });
   for (const name of ["core", "adapters", "package.json", ...chosen]) cpSync(join(SOURCE, name), join(CONFIG, name), { recursive: true });
   for (const tool of tools.filter((tool) => tool.skill && chosen.includes(tool.name))) cpSync(tool.skill!.file, join(CONFIG, tool.name, "SKILL.md"));
@@ -97,6 +101,11 @@ const [command = "install", ...rest] = Bun.argv.slice(2);
 const target = rest.find((arg) => !arg.startsWith("--"));
 
 if (command === "--help" || command === "-h") console.log(USAGE);
+else if (command === "run") {
+  const runner = join(SOURCE, "bun-tools/run.ts");
+  if (!existsSync(runner)) fail("bun-tools is not installed");
+  await (await import(runner)).run(rest);
+}
 else if (command === "--doctor" || command === "doctor") process.exit((await check()) ? 0 : 1);
 else if (command === "install" || command === "--tools" || command === "--all") await install(Bun.argv.slice(2));
 else if (command === "--off" || command === "--on") {
@@ -117,6 +126,7 @@ else if (command === "--off" || command === "--on") {
     console.log(`${target} removed. Its saved data stays in ${CONFIG}.`);
   } else {
     await apply(true);
+    unlink();
     for (const name of ["core", "adapters", "package.json", ...NAMES, "tools.json", ...ADAPTERS.map((name) => `${name}.json`)]) rmSync(join(CONFIG, name), { recursive: true, force: true });
     if (rest.includes("--purge")) for (const dir of [CONFIG, CACHE, STATE]) rmSync(dir, { recursive: true, force: true });
     console.log(rest.includes("--purge") ? "mango-tools removed with its recipes, memories, history and measurements." : `mango-tools removed. Recipes, memories and review packs stay in ${CONFIG}.`);
