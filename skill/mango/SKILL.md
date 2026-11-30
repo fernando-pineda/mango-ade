@@ -127,6 +127,6 @@ mango mcp
 
 ## Session environment and close
 
-- A session you start with a direct command (`mango session new --name worker -- bun test`) sees the environment of the owner's login shell, so tools that are on `PATH` in a terminal window are found. No `sh -lc` wrapper is needed.
-- `mango doctor` shows on its `session env` line which shell was read and how long it took, or why it failed; when it failed, sessions run with the daemon's own environment.
+- A session you start with a direct command (`mango session new --name worker -- bun test`) sees the environment of the owner's login shell, so tools that are on `PATH` in a terminal window are found. No `sh -lc` wrapper is needed. A session started right after the daemon starts waits until the daemon has read the login shell once; an edit to the shell startup files reaches sessions started about a minute later, without restarting the daemon.
+- `mango doctor` shows on its `session env` line which shell was read and how long it took, or why it failed; when it failed, sessions keep the earlier reading, or run with the daemon's own environment when there is none.
 - `mango session close <id>` (and `--tree`) ends every process started inside the session, including background jobs, pipelines and children that ignore SIGHUP; a process that ignores SIGTERM too is killed 2 seconds later. Do not clean up a closed session's processes yourself.

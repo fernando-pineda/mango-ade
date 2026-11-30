@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use clap::Args;
 use mango_client::ClientError;
 use mango_protocol::PROTOCOL_VERSION;
-use mango_session::{LaunchAliases, LoginEnvStatus, read_login_env_status};
+use mango_session::{LOGIN_ENV_REREAD, LaunchAliases, LoginEnvStatus, read_login_env_status};
 use mango_transport::{
     IdentityError, IdentitySource, TailscaleCli, default_config_path, default_state_root,
 };
@@ -226,21 +226,23 @@ fn login_env_check(name: &'static str, status: LoginEnvStatus) -> Check {
         |shell| shell.display().to_string(),
     );
     if let Some(error) = status.error {
-        return Check::missing(name, false, format!("{shell}: {error}"), None);
+        let kept = if status.kept {
+            "; sessions keep the earlier reading"
+        } else {
+            ""
+        };
+        return Check::missing(name, false, format!("{shell}: {error}{kept}"), None);
     }
-    let detail = format!(
-        "from {shell} in {} ms, {} variables",
-        status.millis, status.variables
-    );
-    if status.slow {
-        return Check::missing(
-            name,
-            false,
-            format!("{detail}; slower than a new session waits"),
-            Some("make the shell startup files faster"),
-        );
-    }
-    Check::ok(name, false, detail)
+    Check::ok(
+        name,
+        false,
+        format!(
+            "from {shell} in {} ms, {} variables, read again every {} s",
+            status.millis,
+            status.variables,
+            LOGIN_ENV_REREAD.as_secs()
+        ),
+    )
 }
 
 #[cfg(target_os = "linux")]

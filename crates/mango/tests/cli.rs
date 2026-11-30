@@ -1024,21 +1024,28 @@ fn a_failing_login_shell_leaves_sessions_working_and_shows_in_doctor() {
 }
 
 #[test]
-fn a_slow_login_shell_does_not_hold_session_creation() {
+fn a_slow_login_shell_is_waited_for_once_then_sessions_start_at_once() {
     let dir = Host::new_dir();
-    let shell = dir.join("slow-shell");
-    executable(&shell, b"#!/bin/sh\nexec sleep 5\n");
-    let mut host = Host::start_in(dir, Some(&shell), |_| {});
+    std::fs::write(
+        dir.join("home/.bash_profile"),
+        "sleep 4\nexport LOGIN_ONLY=slow-profile\n",
+    )
+    .unwrap();
+    let mut host = Host::start_in(dir, Some(Path::new("/bin/bash")), |_| {});
+
+    let first = host.new_session(
+        "first",
+        &["sh", "-c", "echo \"login=$LOGIN_ONLY\"; exec cat"],
+    );
+    host.wait_for_lines(&first, &["login=slow-profile"]);
 
     let started = std::time::Instant::now();
-    let session = host.new_session("quick", &["sh", "-c", "echo started; exec cat"]);
-
+    host.new_root("quick");
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < Duration::from_millis(500),
         "{:?}",
         started.elapsed()
     );
-    host.wait_for_lines(&session, &["started"]);
 }
 
 fn refused_with(recorded: &str, reason: &str) {
