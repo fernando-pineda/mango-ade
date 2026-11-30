@@ -26,12 +26,14 @@ pub const LIVE: u8 = 5;
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ViewTarget {
+    Desktop,
     Session { place: PlaceId, session: u64 },
 }
 
 impl ViewTarget {
     fn display(self) -> (PlaceId, Target) {
         match self {
+            Self::Desktop => (PlaceId::Host, Target::Desktop),
             Self::Session { place, session } => (place, Target::Agent(SessionId(session))),
         }
     }

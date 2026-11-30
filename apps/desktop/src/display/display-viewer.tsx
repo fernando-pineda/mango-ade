@@ -179,7 +179,7 @@ function Overlay({ phase, onStart }: { phase: Phase; onStart: () => void }) {
 export function DisplayViewer({ target, browser }: { target: DisplayTarget; browser: boolean }) {
   const [run, setRun] = useState(0)
   const visible = useDocumentVisible()
-  const targetKey = `${target.place}:${String(target.session)}`
+  const targetKey = target.kind === "session" ? `${target.place}:${String(target.session)}` : target.kind
   if (!visible) return <div className="size-full bg-background" />
   return (
     <DisplayStream
@@ -331,7 +331,7 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
     if (!control) return
     event.preventDefault()
     event.stopPropagation()
-    const keysym = keysymOf(event, IS_MAC)
+    const keysym = keysymOf(event, IS_MAC && target.kind !== "desktop")
     if (keysym !== null) sender.current?.send({ Key: { keysym, pressed } })
   }
 

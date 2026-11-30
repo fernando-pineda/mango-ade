@@ -1,7 +1,7 @@
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 
-export type View = "terminals" | "files" | "bots" | "vault" | "settings"
+export type View = "terminals" | "files" | "bots" | "vault" | "settings" | "desktop"
 
 export const viewStore = createStore<View>("terminals")
 

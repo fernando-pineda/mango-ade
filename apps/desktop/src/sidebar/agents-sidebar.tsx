@@ -3,6 +3,7 @@ import { useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
 import { BotsSection } from "@/bots/bots-section"
+import { AirplayIcon } from "@/components/animate-ui/icons/airplay"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
@@ -84,7 +85,7 @@ function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; 
 }
 
 export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
-  const { places, sessions } = placesStore.use((state) => state)
+  const { places, sessions, desktops } = placesStore.use((state) => state)
   const pinnedList = workspaceStore.use((workspace) => workspace.pinned)
   const collapsedList = workspaceStore.use((workspace) => workspace.collapsed)
   const seen = workspaceStore.use((workspace) => workspace.seen)
@@ -235,6 +236,9 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
       <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5" style={{ gap: ROW_GAP }}>
         <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
         <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
+        {desktops.has("host") ? (
+          <NavItem icon={<AirplayIcon animateOnHover size={14} />} label="Desktop" view="desktop" />
+        ) : null}
         <NavItem icon={<SettingsIcon animateOnHover size={14} />} label="Settings" view="settings" />
         <ModsMachines places={places} />
       </footer>

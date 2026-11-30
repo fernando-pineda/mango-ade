@@ -20,7 +20,12 @@ const sessionSchema = v.object({
 
 const statusSchema = v.variant("kind", [
   v.object({ kind: v.literal("connecting") }),
-  v.object({ kind: v.literal("connected"), daemonVersion: v.string(), display: v.boolean() }),
+  v.object({
+    kind: v.literal("connected"),
+    daemonVersion: v.string(),
+    display: v.boolean(),
+    desktop: v.boolean(),
+  }),
   v.object({ kind: v.literal("unreachable"), reason: v.string() }),
   v.object({ kind: v.literal("lost"), reason: v.string() }),
   v.object({
@@ -148,7 +153,7 @@ export const DISPLAY_ENDED = 3
 export const DISPLAY_FAILED = 4
 export const DISPLAY_LIVE = 5
 
-export type DisplayTarget = { kind: "session"; place: PlaceId; session: number }
+export type DisplayTarget = { kind: "desktop" } | { kind: "session"; place: PlaceId; session: number }
 
 export type OwnerInput =
   | { PointerMove: { x: number; y: number } }

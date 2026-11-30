@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mango_client::{Client, ClientError};
-use mango_display::family::{Display, DisplayError, DisplayRequest, DisplayResponse, DoctorReport};
+use mango_display::family::{
+    Display, DisplayError, DisplayRequest, DisplayResponse, DoctorReport, SCREEN_RECORDING_CHECK,
+};
 use mango_protocol::session::{
     AgentState, Session, SessionError, SessionId, SessionInfo, SessionRequest, SessionResponse,
 };
@@ -32,6 +34,7 @@ pub enum PlaceStatus {
     Connected {
         daemon_version: String,
         display: bool,
+        desktop: bool,
     },
     Unreachable {
         reason: String,
@@ -492,11 +495,12 @@ async fn supervise(
                 Ok(sessions) => {
                     was_connected = true;
                     let daemon_version = client.welcome().daemon_version.clone();
-                    let display = has_display(&mut client).await;
+                    let (display, desktop) = displays(&mut client).await;
                     board.update(place, |snapshot| {
                         snapshot.status = PlaceStatus::Connected {
                             daemon_version,
                             display,
+                            desktop,
                         };
                         snapshot.sessions = sessions;
                     });
@@ -516,11 +520,16 @@ async fn supervise(
     }
 }
 
-async fn has_display(client: &mut Client) -> bool {
-    matches!(
-        client.request::<Display>(DisplayRequest::Doctor).await,
-        Ok(DisplayResponse::Doctor(DoctorReport { ready: true, .. }))
-    )
+async fn displays(client: &mut Client) -> (bool, bool) {
+    match client.request::<Display>(DisplayRequest::Doctor).await {
+        Ok(DisplayResponse::Doctor(DoctorReport { ready, checks })) => (
+            ready,
+            checks
+                .iter()
+                .any(|check| check.name == SCREEN_RECORDING_CHECK),
+        ),
+        _ => (false, false),
+    }
 }
 
 async fn serve(

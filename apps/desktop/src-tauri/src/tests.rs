@@ -399,7 +399,7 @@ async fn a_connected_place_tells_whether_it_runs_displays() {
         let snapshot = watch.until(is_connected).await;
         assert!(matches!(
             snapshot.status,
-            PlaceStatus::Connected { display, .. } if display == report.ready
+            PlaceStatus::Connected { display, desktop: false, .. } if display == report.ready
         ));
         daemon.stop().await;
     }

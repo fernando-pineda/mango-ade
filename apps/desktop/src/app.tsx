@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react"
 
 import { BotDialogs } from "@/bots/bot-dialogs"
 import { CloseDialog } from "@/dialogs/close-dialog"
+import { DisplayViewer } from "@/display/display-viewer"
 import { FilesScreen } from "@/files/files-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
 import { ModsFooter } from "@/mods/footer"
@@ -20,6 +21,7 @@ import { VaultScreen } from "@/vault/vault-screen"
 import { SettingsScreen } from "@/settings/settings-screen"
 
 const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default: module.BotView })))
+const DESKTOP = { kind: "desktop" } as const
 
 export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -53,6 +55,7 @@ export function App() {
               {view === "terminals" ? <ShownTab /> : null}
             </div>
           </div>
+          {view === "desktop" ? <DisplayViewer browser={false} target={DESKTOP} /> : null}
           {view === "files" ? <FilesScreen /> : null}
           {view === "bots" ? (
             <Suspense fallback={null}>
