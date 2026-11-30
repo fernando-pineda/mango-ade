@@ -1,3 +1,4 @@
+import { check as launcher } from "./launcher.ts";
 import type { Check, Tool } from "./tools.ts";
 import { step } from "./ui.ts";
 
@@ -15,7 +16,7 @@ export function requirements(tools: Tool[], adapters: Adapter[]): Check[] {
 }
 
 export function doctor(tools: Tool[], adapters: Adapter[], installed: boolean) {
-  const checks = [...requirements(tools, adapters), ...(installed ? adapters.flatMap((adapter) => adapter.checks(tools)) : [{ state: "warn", label: "mango-tools", detail: "not installed yet" } as Check]), ...tools.flatMap((tool) => tool.checks?.() ?? [])];
+  const checks = [...requirements(tools, adapters), ...(installed ? [launcher(), ...adapters.flatMap((adapter) => adapter.checks(tools))] : [{ state: "warn", label: "mango-tools", detail: "not installed yet" } as Check]), ...tools.flatMap((tool) => tool.checks?.() ?? [])];
   for (const check of checks) step(check.state, check.label, check.detail);
   return checks.every((check) => check.state !== "fail");
 }
