@@ -70,6 +70,7 @@ One binary, `mango`, with subcommands.
 ```
 mango session new [--parent <s>] --name <n> [--cwd <dir>] -- <command>
 mango session ls | close [--tree] <s>
+mango session rename <s> <name>
 mango status working|waiting|done [text]
 mango send [--tree] <s> <text>
 mango inbox [--wait] [--last <n>]
@@ -115,6 +116,9 @@ Main window, two zones only: a left sidebar and the terminal area.
 - Sidebar title is "Agents". Sections by state, titled in normal case with a muted count: Pinned, Working, Done, Idle. An agent moves between sections when its state changes: working goes to Working, waiting and done go to Done, no state stays in Idle.
 - An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them, joined to it by a thin rounded tree line, and can be collapsed with the chevron. A row's context menu pins or unpins an agent and closes the session with its subtree.
 - Row, left to right: program icon, name, then right-aligned: place label (host name or `mac`, agent rows only), collapse chevron (rows with children only), time since last activity, state indicator. The selected row has a rounded filled background. A display mark shows when the agent has a live display.
+- A row's context menu also renames the session: Rename turns the name into an inline field; Enter saves, Escape or leaving the field cancels, an empty name is refused. The daemon trims every session name and refuses one without visible text (whitespace and invisible format characters do not count), longer than 128 characters, or with control, line separator or text direction characters, on create and on rename; the new name is stored and every client sees it on its next list.
+- Closing a session from the app first shows a dialog that names it and, when it has children, says how many sessions close. Buttons Cancel and Close, and a "Don't show again" checkbox that applies when Close is pressed; the choice is kept across restarts, and the Settings section Agents has a switch that turns the confirmation back on.
+- The selected row is the session shown in the focused pane of the terminal area, root or child, Host or Local. When that row is hidden under a collapsed row, the nearest shown ancestor is selected.
 - State indicator: amber spinning partial ring = working, amber dot = waiting, blue dot = unseen output, green ring = done and seen, grey ring = idle.
 - Program icon: the daemon reports, for each session, the name of the foreground program of its terminal and nothing else; it knows no agent tool names. The holder reads the terminal's foreground process group once a second and writes the leader's program name (argv[0], or the script name when argv[1] is an absolute script path whose shebang names that same interpreter) to a file in the session directory; `SessionInfo.program` carries it. The app maps names to icons in one table: known agent tools get their brand mark; shells and every other program get the terminal icon (Animate UI has a single terminal glyph).
 - Below the brand mark: Files, then Vault, then Browser. Browser is hidden for Local.

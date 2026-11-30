@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 
 import { HaloButton } from "@/components/ui/halo-button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
@@ -10,7 +10,15 @@ export type Confirmation = {
   run: () => Promise<void>
 }
 
-function ConfirmBody({ confirmation, onDone }: { confirmation: Confirmation; onDone: () => void }) {
+function ConfirmBody({
+  confirmation,
+  children,
+  onDone,
+}: {
+  confirmation: Confirmation
+  children?: ReactNode
+  onDone: () => void
+}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -29,6 +37,7 @@ function ConfirmBody({ confirmation, onDone }: { confirmation: Confirmation; onD
   return (
     <div className="flex flex-col gap-4">
       <p className="break-words text-muted-foreground">{confirmation.detail}</p>
+      {children}
       {error !== null ? <p className="break-words text-destructive" role="alert">{error}</p> : null}
       <div className="flex justify-end gap-2">
         <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
@@ -51,10 +60,12 @@ function ConfirmBody({ confirmation, onDone }: { confirmation: Confirmation; onD
 export function ConfirmDialog({
   open,
   confirmation,
+  children,
   onOpenChange,
 }: {
   open: boolean
   confirmation: Confirmation | null
+  children?: ReactNode
   onOpenChange: (open: boolean) => void
 }) {
   return (
@@ -68,7 +79,9 @@ export function ConfirmDialog({
               onDone={() => {
                 onOpenChange(false)
               }}
-            />
+            >
+              {children}
+            </ConfirmBody>
           </>
         )}
       </DialogContent>

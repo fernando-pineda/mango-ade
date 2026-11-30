@@ -223,6 +223,44 @@ fn failures_exit_with_distinct_codes() {
     assert_eq!(unreachable.status.code(), Some(3));
 }
 
+#[test]
+fn a_session_is_renamed_from_the_command_line() {
+    let mut host = Host::start();
+    let agent = host.new_root("agent");
+    let worker = host.ok(
+        Some(&agent),
+        &["session", "new", "--name", "worker", "--", "cat"],
+    );
+    let worker = worker.trim();
+
+    assert_eq!(
+        host.ok(Some(worker), &["session", "rename", worker, "reviewer"]),
+        ""
+    );
+    let lines = host.ok(None, &["session", "ls"]);
+    assert!(
+        lines.contains(&format!("{worker}\t{agent}\t-\treviewer")),
+        "{lines}"
+    );
+
+    let empty = host.run(None, &["session", "rename", &agent, "  "]);
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&empty.stderr).contains("the name needs visible text, at most 128 characters and no control or direction characters"),
+        "{empty:?}"
+    );
+    let missing = host.run(None, &["session", "rename", "999", "ghost"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("no session 999"),
+        "{missing:?}"
+    );
+    assert!(
+        host.ok(None, &["session", "ls"])
+            .contains(&format!("{agent}\t-\t-\tagent"))
+    );
+}
+
 fn json(text: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap()
 }
@@ -549,6 +587,7 @@ fn mcp_server_answers_the_protocol_and_every_tool_group() {
         "session_new",
         "session_list",
         "session_close",
+        "session_rename",
         "status",
         "send",
         "inbox",
@@ -680,6 +719,23 @@ fn mcp_server_answers_the_protocol_and_every_tool_group() {
             serde_json::json!({ "action": "wait", "duration": 301 }),
         );
     }
+
+    assert_eq!(
+        mcp.call_ok(
+            "session_rename",
+            serde_json::json!({ "session": worker_id, "name": "builder" }),
+        ),
+        "renamed"
+    );
+    assert!(
+        host.ok(None, &["session", "ls"])
+            .contains(&format!("{worker}\t{agent}\t-\tbuilder")),
+    );
+    let refused = mcp.call_error(
+        "session_rename",
+        serde_json::json!({ "session": worker_id, "name": " " }),
+    );
+    assert!(refused.contains("the name needs visible text, at most 128 characters and no control or direction characters"), "{refused}");
 
     let closed = json(&mcp.call_ok("session_close", serde_json::json!({ "session": worker_id })));
     assert_eq!(closed.to_string(), format!("[{worker}]"));

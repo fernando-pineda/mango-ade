@@ -6,6 +6,7 @@ import { SearchIcon } from "@/components/animate-ui/icons/search"
 import { PlaceSwitch } from "@/components/place-switch"
 import { HaloButton } from "@/components/ui/halo-button"
 import { HaloInput } from "@/components/ui/halo-input"
+import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import {
   copyPassword,
   copyVaultEntry,
@@ -17,7 +18,6 @@ import {
 import { isConnected } from "@/lib/place-status"
 import { placesStore } from "@/state/places"
 
-import { ConfirmDialog, type Confirmation } from "./confirm-dialog"
 import { EntryDialog } from "./entry-dialog"
 import { EntryList, type EntryActions } from "./entry-list"
 import { useVaultEntries, type LoadedEntries } from "./use-vault-entries"

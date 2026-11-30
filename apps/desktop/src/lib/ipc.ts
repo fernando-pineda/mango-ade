@@ -86,6 +86,10 @@ export async function closeSession(place: PlaceId, session: number): Promise<voi
   await invoke("close_session", { place, session })
 }
 
+export async function renameSession(place: PlaceId, session: number, name: string): Promise<void> {
+  await invoke("rename_session", { place, session, name })
+}
+
 export async function homeDir(place: PlaceId): Promise<string> {
   return v.parse(v.string(), await invoke("home_dir", { place }))
 }

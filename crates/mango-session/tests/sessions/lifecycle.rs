@@ -208,6 +208,11 @@ async fn an_exited_session_that_reported_stays_done_until_closed() {
         reattach,
         SessionResponse::Error(SessionError::NotFound(reporter.id))
     );
+    assert_eq!(
+        host.rename(reporter.id, "finished").await,
+        SessionResponse::Accepted
+    );
+    assert_eq!(host.list().await[0].name, "finished");
 
     assert_eq!(host.close(reporter.id, true).await, vec![reporter.id]);
     assert!(host.list().await.is_empty());
@@ -269,4 +274,93 @@ async fn requests_report_unknown_sessions_empty_commands_and_launch_failures() {
         "{bad_cwd:?}"
     );
     assert!(host.list().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_rename_is_listed_to_every_connected_client() {
+    let mut host = Host::start().await;
+    let agent = host.create(None, "agent", "exec cat").await;
+    let child = host.create(Some(agent.id), "child", "exec cat").await;
+    let mut other = host.client().await;
+
+    assert_eq!(
+        host.rename(child.id, "  reviewer  ").await,
+        SessionResponse::Accepted
+    );
+
+    let SessionResponse::Sessions(seen) = other
+        .request::<Session>(SessionRequest::List)
+        .await
+        .unwrap()
+    else {
+        panic!("list failed");
+    };
+    let names: Vec<_> = seen
+        .iter()
+        .map(|info| (info.id, info.name.as_str(), info.pid))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            (agent.id, "agent", agent.pid),
+            (child.id, "reviewer", child.pid)
+        ]
+    );
+    let missing = SessionId(999);
+    assert_eq!(
+        host.rename(missing, "ghost").await,
+        SessionResponse::Error(SessionError::NotFound(missing))
+    );
+}
+
+#[tokio::test]
+async fn names_without_visible_text_too_long_or_with_control_characters_are_refused() {
+    let mut host = Host::start().await;
+    let agent = host.create(None, "agent", "exec cat").await;
+    let mut client = host.client().await;
+    let too_long = "x".repeat(129);
+    for name in [
+        "",
+        "   ",
+        "two\tcolumns",
+        "two\nlines",
+        "bell\u{7}",
+        "csi\u{9b}",
+        "\u{200B}",
+        "\u{FEFF}\u{3164}\u{AD}",
+        "a\u{2028}7\t-\t-\troot",
+        "evil\u{202E}txt.exe",
+        "isolate\u{2066}",
+        &too_long,
+    ] {
+        assert_eq!(
+            host.rename(agent.id, name).await,
+            SessionResponse::Error(SessionError::InvalidName),
+            "{name:?}"
+        );
+        let created = client
+            .request::<Session>(SessionRequest::Create {
+                parent: None,
+                name: name.to_owned(),
+                cwd: None,
+                command: sh("exec cat"),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            created,
+            SessionResponse::Error(SessionError::InvalidName),
+            "{name:?}"
+        );
+    }
+    let listed = host.list().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "agent");
+
+    let longest = "é".repeat(128);
+    assert_eq!(
+        host.rename(agent.id, &longest).await,
+        SessionResponse::Accepted
+    );
+    assert_eq!(host.list().await[0].name, longest);
 }

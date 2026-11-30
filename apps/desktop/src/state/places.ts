@@ -47,6 +47,14 @@ function index(places: readonly PlaceSnapshot[]): ReadonlyMap<SessionKey, Sessio
   return entries
 }
 
+export function subtreeSize(sessions: ReadonlyMap<SessionKey, SessionEntry>, key: SessionKey): number {
+  let size = 1
+  for (const entry of sessions.values()) {
+    if (entry.parentKey === key) size += subtreeSize(sessions, entry.key)
+  }
+  return size
+}
+
 export const placesStore = createStore<PlacesState>({ places: [], sessions: new Map() })
 
 function merge(snapshot: PlaceSnapshot) {

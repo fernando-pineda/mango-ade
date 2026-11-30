@@ -519,6 +519,37 @@ async fn closed_session_is_gone_before_the_next_poll() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn renamed_session_is_listed_before_the_next_poll() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let session = host.create("exec cat").await;
+    let mut watch = Watch::local(&host.socket());
+    watch
+        .until(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .any(|listed| listed.id == session.0)
+        })
+        .await;
+    watch
+        .places
+        .rename(PlaceId::Local, session, " renamed ".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(watch.places.snapshots()[0].sessions[0].name, "renamed");
+    let refused = watch
+        .places
+        .rename(PlaceId::Local, session, String::new())
+        .await;
+    assert!(
+        matches!(refused, Err(CommandError::Refused(_))),
+        "{refused:?}"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn folders_lists_only_directories_sorted_across_pages() {
     let host = Host::new();
     let daemon = Daemon::sessions(&host).await;

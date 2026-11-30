@@ -2,7 +2,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
 
-use mango_protocol::session::SessionInfo;
+use mango_protocol::session::{SessionInfo, SessionResponse};
 
 use crate::support::{
     Host, Rendered, attach, contains, is_alive, output_until, snapshot_containing, wait_until,
@@ -199,4 +199,22 @@ async fn teardown_proves_the_holder_and_group_of_its_own_session() {
 fn kill_session_processes_holder_only(holder: u32) {
     let pid = rustix::process::Pid::from_raw(holder as i32).unwrap();
     rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+}
+
+#[tokio::test]
+async fn a_rename_survives_a_daemon_restart() {
+    let mut host = Host::start().await;
+    let agent = host.create(None, "agent", "exec cat").await;
+    assert_eq!(
+        host.rename(agent.id, "renamed").await,
+        SessionResponse::Accepted
+    );
+
+    host.kill_daemon();
+    host.start_daemon().await;
+
+    let after = host.list().await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, agent.id);
+    assert_eq!(after[0].name, "renamed");
 }

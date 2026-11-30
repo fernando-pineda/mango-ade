@@ -1,6 +1,7 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { settingsSectionStore, type SettingsSection } from "@/state/view"
 
+import { AgentsSection } from "./agents-section"
 import { MachinesSection } from "./machines-section"
 import { ModsSection } from "./mods-section"
 import { SkillSection } from "./skill-section"
@@ -10,6 +11,7 @@ import { useSettings } from "./use-settings"
 const SECTIONS = [
   { id: "skill", title: "Skill" },
   { id: "machines", title: "Machines" },
+  { id: "agents", title: "Agents" },
   { id: "updates", title: "Updates" },
   { id: "mods", title: "Mods" },
 ] as const satisfies readonly { id: SettingsSection; title: string }[]
@@ -44,6 +46,9 @@ export function SettingsScreen() {
             </TabsContent>
             <TabsContent value="machines">
               <MachinesSection settings={settings} onSaved={reload} />
+            </TabsContent>
+            <TabsContent value="agents">
+              <AgentsSection />
             </TabsContent>
             <TabsContent value="updates">
               <UpdatesSection settings={settings} />

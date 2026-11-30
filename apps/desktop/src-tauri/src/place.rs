@@ -181,6 +181,11 @@ enum Command {
         session: SessionId,
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
+    Rename {
+        session: SessionId,
+        name: String,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
     Resize {
         session: SessionId,
         cols: u16,
@@ -330,6 +335,27 @@ impl Places {
     pub async fn close(&self, place: PlaceId, session: SessionId) -> Result<(), CommandError> {
         let (reply, replied) = oneshot::channel();
         self.send(place, Command::Close { session, reply }).await?;
+        replied
+            .await
+            .map_err(|_| CommandError::NotConnected(place))?
+    }
+
+    pub async fn rename(
+        &self,
+        place: PlaceId,
+        session: SessionId,
+        name: String,
+    ) -> Result<(), CommandError> {
+        let (reply, replied) = oneshot::channel();
+        self.send(
+            place,
+            Command::Rename {
+                session,
+                name,
+                reply,
+            },
+        )
+        .await?;
         replied
             .await
             .map_err(|_| CommandError::NotConnected(place))?
@@ -520,54 +546,39 @@ async fn run(
                 cwd: session.cwd,
                 command: session.command,
             };
-            match client.request::<Session>(request).await {
-                Ok(response) => {
-                    let created = match response {
-                        SessionResponse::Created(info) => Ok(SessionDto::from(info)),
-                        SessionResponse::Error(SessionError::NotFound(id)) => {
-                            Err(CommandError::NotFound(id))
-                        }
-                        SessionResponse::Error(error) => {
-                            Err(CommandError::Refused(describe(&error)))
-                        }
-                        _ => Err(CommandError::Unexpected),
-                    };
-                    let refreshed = refresh(place, client, board).await;
-                    let _ = reply.send(created);
-                    refreshed
-                }
-                Err(error) => {
-                    let _ = reply.send(Err(CommandError::NotConnected(place)));
-                    Err(error)
-                }
-            }
+            request_then_refresh(
+                place,
+                client,
+                board,
+                request,
+                reply,
+                |response| match response {
+                    SessionResponse::Created(info) => Some(SessionDto::from(info)),
+                    _ => None,
+                },
+            )
+            .await
         }
         Command::Close { session, reply } => {
             let request = SessionRequest::Close {
                 session,
                 tree: true,
             };
-            match client.request::<Session>(request).await {
-                Ok(response) => {
-                    let closed = match response {
-                        SessionResponse::Closed(_) => Ok(()),
-                        SessionResponse::Error(SessionError::NotFound(id)) => {
-                            Err(CommandError::NotFound(id))
-                        }
-                        SessionResponse::Error(error) => {
-                            Err(CommandError::Refused(describe(&error)))
-                        }
-                        _ => Err(CommandError::Unexpected),
-                    };
-                    let refreshed = refresh(place, client, board).await;
-                    let _ = reply.send(closed);
-                    refreshed
-                }
-                Err(error) => {
-                    let _ = reply.send(Err(CommandError::NotConnected(place)));
-                    Err(error)
-                }
-            }
+            request_then_refresh(place, client, board, request, reply, |response| {
+                matches!(response, SessionResponse::Closed(_)).then_some(())
+            })
+            .await
+        }
+        Command::Rename {
+            session,
+            name,
+            reply,
+        } => {
+            let request = SessionRequest::Rename { session, name };
+            request_then_refresh(place, client, board, request, reply, |response| {
+                (response == SessionResponse::Accepted).then_some(())
+            })
+            .await
         }
         Command::Resize {
             session,
@@ -595,6 +606,34 @@ async fn run(
     }
 }
 
+async fn request_then_refresh<T>(
+    place: PlaceId,
+    client: &mut Client,
+    board: &Board,
+    request: SessionRequest,
+    reply: oneshot::Sender<Result<T, CommandError>>,
+    read: impl FnOnce(SessionResponse) -> Option<T>,
+) -> Result<(), ClientError> {
+    match client.request::<Session>(request).await {
+        Ok(response) => {
+            let answer = match response {
+                SessionResponse::Error(SessionError::NotFound(id)) => {
+                    Err(CommandError::NotFound(id))
+                }
+                SessionResponse::Error(error) => Err(CommandError::Refused(describe(&error))),
+                response => read(response).ok_or(CommandError::Unexpected),
+            };
+            let refreshed = refresh(place, client, board).await;
+            let _ = reply.send(answer);
+            refreshed
+        }
+        Err(error) => {
+            let _ = reply.send(Err(CommandError::NotConnected(place)));
+            Err(error)
+        }
+    }
+}
+
 async fn refuse_commands_for(
     place: PlaceId,
     commands: &mut mpsc::Receiver<Command>,
@@ -609,7 +648,7 @@ async fn refuse_commands_for(
                 Some(Command::Create { reply, .. }) => {
                     let _ = reply.send(Err(CommandError::NotConnected(place)));
                 }
-                Some(Command::Close { reply, .. }) => {
+                Some(Command::Close { reply, .. } | Command::Rename { reply, .. }) => {
                     let _ = reply.send(Err(CommandError::NotConnected(place)));
                 }
                 Some(Command::Resize { .. }) => {}
@@ -623,6 +662,9 @@ fn describe(error: &SessionError) -> String {
     match error {
         SessionError::NotFound(id) => format!("session {} not found", id.0),
         SessionError::EmptyCommand => "the command is empty".to_owned(),
+        SessionError::InvalidName => {
+            "the name needs visible text, at most 128 characters and no control or direction characters".to_owned()
+        }
         SessionError::InvalidSize { cols, rows } => format!("invalid terminal size {cols}x{rows}"),
         SessionError::Launch(reason) => format!("the session could not start: {reason}"),
         SessionError::Storage(reason) => {

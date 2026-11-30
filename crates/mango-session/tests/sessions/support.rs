@@ -146,6 +146,17 @@ impl Host {
         assert_eq!(response, SessionResponse::Accepted);
     }
 
+    pub async fn rename(&self, session: SessionId, name: &str) -> SessionResponse {
+        let mut client = self.client().await;
+        client
+            .request::<Session>(SessionRequest::Rename {
+                session,
+                name: name.to_owned(),
+            })
+            .await
+            .unwrap()
+    }
+
     pub async fn close(&self, session: SessionId, tree: bool) -> Vec<SessionId> {
         let mut client = self.client().await;
         match client
