@@ -46,10 +46,10 @@ export function PaneMenu({
         {hasDisplay(session) ? (
           <ContextMenuItem
             onClick={() => {
-              openTab(agentKey, { kind: "display", session })
+              openTab(agentKey, { kind: "browser", session })
             }}
           >
-            View display
+            Open browser
           </ContextMenuItem>
         ) : null}
         <ContextMenuItem

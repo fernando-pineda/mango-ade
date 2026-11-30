@@ -123,13 +123,13 @@ export function openSession(agentKey: SessionKey, key: SessionKey) {
     ...current(),
     active: agentKey,
     layouts: { ...current().layouts, [agentKey]: { layout, focused, zoomed } },
-    tabs: { ...current().tabs, [agentKey]: selectedTab(tabsOf(current().tabs[agentKey], agentKey, hasDisplay), TERMINALS) },
+    tabs: { ...current().tabs, [agentKey]: selectedTab(tabsOf(current().tabs[agentKey], hasDisplay), TERMINALS) },
   })
 }
 
 function changeTabs(agentKey: SessionKey, change: (tabs: AgentTabs) => AgentTabs) {
   const stored = current().tabs[agentKey]
-  const next = change(tabsOf(stored, agentKey, hasDisplay))
+  const next = change(tabsOf(stored, hasDisplay))
   if (sameTabs(stored, next)) return
   workspaceStore.set({ ...current(), tabs: { ...current().tabs, [agentKey]: next } })
 }
@@ -139,7 +139,7 @@ export function selectTab(agentKey: SessionKey, id: string) {
 }
 
 export function closeTab(agentKey: SessionKey, id: string) {
-  changeTabs(agentKey, (tabs) => withoutTab(tabs, id, agentKey))
+  changeTabs(agentKey, (tabs) => withoutTab(tabs, id))
 }
 
 export function openTab(agentKey: SessionKey, tab: Tab) {
@@ -148,7 +148,7 @@ export function openTab(agentKey: SessionKey, tab: Tab) {
     ...current(),
     active: agentKey,
     layouts: { ...current().layouts, [agentKey]: layoutOf(agentKey) },
-    tabs: { ...current().tabs, [agentKey]: withTab(tabsOf(current().tabs[agentKey], agentKey, hasDisplay), tab, hasDisplay) },
+    tabs: { ...current().tabs, [agentKey]: withTab(tabsOf(current().tabs[agentKey], hasDisplay), tab, hasDisplay) },
   })
 }
 

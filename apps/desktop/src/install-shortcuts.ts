@@ -1,6 +1,6 @@
 import { splitFocused } from "@/actions"
 import { IS_MAC } from "@/lib/platform"
-import { TERMINALS, tabsOf } from "@/layout/tabs"
+import { tabId, tabsOf } from "@/layout/tabs"
 import { actionOn, type Action, type Surface } from "@/shortcuts"
 import { controlStore } from "@/state/display-control"
 import { hasDisplay } from "@/state/places"
@@ -34,7 +34,9 @@ function surface(): Surface {
   if (viewStore.get() !== "terminals") return "terminals"
   const { active, tabs } = workspaceStore.get()
   if (active === null) return "terminals"
-  return tabsOf(tabs[active], active, hasDisplay).active === TERMINALS ? "terminals" : "display"
+  const shown = tabsOf(tabs[active], hasDisplay)
+  const tab = shown.open.find((entry) => tabId(entry) === shown.active)
+  return tab?.kind === "browser" ? "display" : "terminals"
 }
 
 export function installShortcuts(openPalette: () => void): () => void {

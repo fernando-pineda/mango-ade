@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from "react"
 
-import { HaloButton } from "@/components/ui/halo-button"
-import { HaloInput } from "@/components/ui/halo-input"
+import { GlobeIcon } from "@/components/animate-ui/icons/globe"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { addressUrl } from "@/display/address"
 import {
   controlDisplay,
@@ -168,9 +169,9 @@ function Overlay({ phase, onStart }: { phase: Phase; onStart: () => void }) {
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background/80 p-6 text-center text-muted-foreground">
       <p className="max-w-md">{text}</p>
       {phase.kind === "closed" || phase.kind === "failed" ? (
-        <HaloButton type="button" onClick={onStart}>
+        <Button size="sm" type="button" variant="outline" onClick={onStart}>
           Start
-        </HaloButton>
+        </Button>
       ) : null}
     </div>
   )
@@ -357,29 +358,42 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
 
   return (
     <div className="flex size-full flex-col bg-background">
-      <div className="flex shrink-0 items-center justify-end gap-2 border-b px-3 py-1.5">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-2.5">
         {pageOnly && isLive ? (
           <form
-            className="mr-auto w-full max-w-md"
+            className="min-w-0 max-w-2xl flex-1"
             onSubmit={(event) => {
               event.preventDefault()
               openAddress()
             }}
           >
-            <HaloInput
-              aria-label="Address"
-              placeholder="Open a URL"
-              value={address}
-              onChange={(event) => {
-                setAddress(event.target.value)
-              }}
-            />
+            <div className="relative flex items-center">
+              <GlobeIcon className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground" size={13} />
+              <Input
+                aria-label="Address"
+                className="h-7 rounded-full border-border/60 bg-muted/50 pr-3 pl-7 text-[13px] focus-visible:bg-background"
+                placeholder="Open a URL"
+                value={address}
+                onChange={(event) => {
+                  setAddress(event.target.value)
+                }}
+              />
+            </div>
           </form>
         ) : null}
-        {held ? <span className="text-muted-foreground text-xs">Another viewer has control</span> : null}
-        <HaloButton type="button" disabled={phase.kind !== "live"} onClick={toggleControl}>
-          {control ? "Release control" : "Take control"}
-        </HaloButton>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {held ? <span className="text-xs text-muted-foreground">Another viewer has control</span> : null}
+          <Button
+            className="h-7 px-2.5 text-xs"
+            disabled={phase.kind !== "live"}
+            size="sm"
+            type="button"
+            variant={control ? "default" : "outline"}
+            onClick={toggleControl}
+          >
+            {control ? "Release control" : "Take control"}
+          </Button>
+        </div>
       </div>
       <div ref={area} className="relative min-h-0 flex-1 overflow-hidden">
         <canvas

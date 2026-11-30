@@ -85,7 +85,7 @@ describe("focused session", () => {
   })
 
   it("is nobody while the agent shows a display or browser tab", () => {
-    const showingDisplay = { ...workspace, tabs: { "host:1": { open: [{ kind: "display" as const, session: "host:1" }], active: "display:host:1" } } }
+    const showingDisplay = { ...workspace, tabs: { "host:1": { open: [{ kind: "browser" as const, session: "host:1" }], active: "browser:host:1" } } }
     expect(focusedSession(showingDisplay, "terminals", true)).toBeNull()
   })
 
