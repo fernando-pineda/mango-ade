@@ -32,7 +32,17 @@ pub enum CommandError {
     Json(#[from] serde_json::Error),
     #[error("cannot run {program}: {source}")]
     Exec { program: String, source: io::Error },
-    #[cfg(target_os = "linux")]
+    #[error("cannot {action}: {source}")]
+    Io {
+        action: &'static str,
+        source: io::Error,
+    },
+    #[error("{program} failed: {stderr}")]
+    Failed { program: String, stderr: String },
+    #[error("{0}")]
+    Update(String),
+    #[error("{0} required check(s) missing")]
+    Unhealthy(usize),
     #[error("cannot write {}: {source}", path.display())]
     Write {
         path: std::path::PathBuf,
@@ -43,9 +53,14 @@ pub enum CommandError {
 impl CommandError {
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Refused(_) | Self::UnexpectedReply | Self::Json(_) => 1,
-            #[cfg(target_os = "linux")]
-            Self::Write { .. } => 1,
+            Self::Refused(_)
+            | Self::UnexpectedReply
+            | Self::Json(_)
+            | Self::Io { .. }
+            | Self::Failed { .. }
+            | Self::Update(_)
+            | Self::Unhealthy(_)
+            | Self::Write { .. } => 1,
             Self::SocketPath(_)
             | Self::OutsideSession
             | Self::InvalidSessionVariable(_)
@@ -169,6 +184,28 @@ pub async fn vault_request(
         VaultResponse::Error(error) => Err(error.into()),
         response => Ok(response),
     }
+}
+
+pub async fn capture(command: &mut tokio::process::Command) -> Result<String, CommandError> {
+    let program = command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
+    let output = command
+        .output()
+        .await
+        .map_err(|source| CommandError::Exec {
+            program: program.clone(),
+            source,
+        })?;
+    if !output.status.success() {
+        return Err(CommandError::Failed {
+            program,
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub fn print_json(value: &impl Serialize) -> Result<(), CommandError> {

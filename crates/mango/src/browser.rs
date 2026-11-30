@@ -11,10 +11,14 @@ pub struct OpenArgs {
 }
 
 pub async fn open(args: OpenArgs) -> Result<(), CommandError> {
+    open_url(args.url, args.profile).await
+}
+
+pub async fn open_url(url: String, profile: Option<String>) -> Result<(), CommandError> {
     let request = DisplayRequest::OpenUrl {
         target: Target::Agent(own_session()?),
-        url: args.url,
-        profile: args.profile,
+        url,
+        profile,
     };
     match display_request(&mut connect().await?, request).await? {
         DisplayResponse::Opened => Ok(()),

@@ -12,16 +12,22 @@ pub struct ReadArgs {
 }
 
 pub async fn run(args: ReadArgs) -> Result<(), CommandError> {
-    let request = SessionRequest::Read {
-        session: args.session,
-        last: args.last,
-    };
-    let SessionResponse::Text(text) = session_request(&mut connect().await?, request).await? else {
-        return Err(CommandError::UnexpectedReply);
-    };
+    let text = read(args.session, args.last).await?;
     print!("{text}");
     if !text.is_empty() && !text.ends_with('\n') {
         println!();
     }
     Ok(())
+}
+
+pub async fn read(session: SessionId, last: u32) -> Result<String, CommandError> {
+    match session_request(
+        &mut connect().await?,
+        SessionRequest::Read { session, last },
+    )
+    .await?
+    {
+        SessionResponse::Text(text) => Ok(text),
+        _ => Err(CommandError::UnexpectedReply),
+    }
 }

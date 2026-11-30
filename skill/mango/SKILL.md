@@ -97,3 +97,15 @@ mango computer key Return
 - 2: wrong usage, or a command that needs a session (`status`, `inbox`, `layout`, `browser`, `computer`, `secret fill`) ran outside one.
 - 3: the daemon is not reachable or the connection dropped.
 - `secret run` exits with the command's own code (126 or 127 when it cannot start).
+
+## Doctor, update and MCP
+
+```
+mango doctor [--json]
+mango update
+mango mcp
+```
+
+- `doctor` prints one line per check: `ok` or `missing`, the detail, and `fix:` with the command that repairs it. It checks the daemon (reachable, same version as the CLI), the state directory permissions, Tailscale, and on the host the display stack (Xvfb, Chrome, XTEST, systemd scopes, user namespaces), the `mango.service` user unit and linger. It exits 1 only when the daemon or the state directory is missing; the other checks are optional and marked so.
+- `update` replaces the `mango` binary with the latest release and restarts `mango.service` when that unit runs it. Sessions survive the restart.
+- `mango mcp` is an MCP server over stdio with the same operations as these commands (sessions, status, send, inbox, read, layout, secrets, and on the host browser and computer use with the Anthropic computer use actions). It acts as the `MANGO_SESSION` it starts in, under the same rules as the CLI, and never returns a secret value; `secret_run` output shows `[secret]` in place of every password. Register it from inside a session, for example `claude mcp add mango -- mango mcp`.
