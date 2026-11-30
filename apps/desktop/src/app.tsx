@@ -3,6 +3,7 @@ import { useEffect, useState } from "react"
 import { DisplayViewer } from "@/display/display-viewer"
 import { FilesScreen } from "@/files/files-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
+import { ModsFooter } from "@/mods/footer"
 import { CommandPalette } from "@/palette/command-palette"
 import { ConnectionBanner } from "@/shell/connection-banner"
 import { ZoomToast } from "@/shell/zoom-toast"
@@ -38,20 +39,23 @@ export function App() {
   return (
     <div className="flex h-full">
       <AgentsSidebar onNewAgent={openNewAgent} />
-      <main className="min-w-0 flex-1">
-        <div className={view === "terminals" ? "flex h-full flex-col" : "hidden"}>
-          <AgentTabStrip />
-          <div className="relative min-h-0 flex-1">
-            <div className={shownTab ? "hidden" : "size-full"}>
-              <TerminalArea />
+      <main className="flex min-w-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1">
+          <div className={view === "terminals" ? "flex h-full flex-col" : "hidden"}>
+            <AgentTabStrip />
+            <div className="relative min-h-0 flex-1">
+              <div className={shownTab ? "hidden" : "size-full"}>
+                <TerminalArea />
+              </div>
+              {view === "terminals" ? <ShownTab /> : null}
             </div>
-            {view === "terminals" ? <ShownTab /> : null}
           </div>
+          {view === "browser" ? <DisplayViewer browser target={OWNER} /> : null}
+          {view === "files" ? <FilesScreen /> : null}
+          {view === "vault" ? <VaultScreen /> : null}
+          {view === "settings" ? <SettingsScreen /> : null}
         </div>
-        {view === "browser" ? <DisplayViewer browser target={OWNER} /> : null}
-        {view === "files" ? <FilesScreen /> : null}
-        {view === "vault" ? <VaultScreen /> : null}
-        {view === "settings" ? <SettingsScreen /> : null}
+        <ModsFooter />
       </main>
       <ConnectionBanner />
       <ZoomToast />

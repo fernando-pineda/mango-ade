@@ -7,16 +7,18 @@ import { HouseIcon } from "@/components/animate-ui/icons/house"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
 import { Detail } from "@/components/detail"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
-import { hostDetails, hostStats, loadSettings, type HostDetails, type HostStats, type PlaceSnapshot } from "@/lib/ipc"
+import type { HostDetails, HostStats, PlaceSnapshot } from "@/lib/ipc"
 import { placeAddress, placeDot, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
+
+import type { ModApi } from "../../api"
 
 const POLL_MS = 3_000
 const WARM = 0.6
 const HOT = 0.85
 const GIB = 1024 ** 3
 
-function useHostStats(snapshot: PlaceSnapshot): HostStats | null {
+function useHostStats(snapshot: PlaceSnapshot, mango: ModApi): HostStats | null {
   const connected = snapshot.status.kind === "connected"
   const { place } = snapshot
   const [stats, setStats] = useState<HostStats | null>(null)
@@ -25,7 +27,7 @@ function useHostStats(snapshot: PlaceSnapshot): HostStats | null {
     let current = true
     const load = () => {
       if (document.hidden) return
-      hostStats(place).then(
+      mango.hostStats(place).then(
         (next) => {
           if (current) setStats(next)
         },
@@ -41,7 +43,7 @@ function useHostStats(snapshot: PlaceSnapshot): HostStats | null {
       current = false
       clearInterval(timer)
     }
-  }, [connected, place])
+  }, [connected, place, mango])
   return connected ? stats : null
 }
 
@@ -74,15 +76,15 @@ function uptime(seconds: number): string {
 
 type Card = { details: HostDetails | null; address: string; error: string | null }
 
-function useCard(snapshot: PlaceSnapshot, open: boolean): Card | null {
+function useCard(snapshot: PlaceSnapshot, open: boolean, mango: ModApi): Card | null {
   const [card, setCard] = useState<Card | null>(null)
   const connected = snapshot.status.kind === "connected"
   const { place } = snapshot
   useEffect(() => {
     if (!open) return
     let current = true
-    const details = connected ? hostDetails(place) : Promise.resolve(null)
-    const address = loadSettings().then((settings) => placeAddress(place, settings))
+    const details = connected ? mango.hostDetails(place) : Promise.resolve(null)
+    const address = mango.settings().then((settings) => placeAddress(place, settings))
     Promise.all([details, address]).then(
       ([loaded, where]) => {
         if (current) setCard({ details: loaded, address: where, error: null })
@@ -94,7 +96,7 @@ function useCard(snapshot: PlaceSnapshot, open: boolean): Card | null {
     return () => {
       current = false
     }
-  }, [open, connected, place])
+  }, [open, connected, place, mango])
   return open ? card : null
 }
 
@@ -131,10 +133,10 @@ function MachineCard({ snapshot, card }: { snapshot: PlaceSnapshot; card: Card |
   )
 }
 
-function MachineRow({ snapshot }: { snapshot: PlaceSnapshot }) {
-  const stats = useHostStats(snapshot)
+function MachineRow({ snapshot, mango }: { snapshot: PlaceSnapshot; mango: ModApi }) {
+  const stats = useHostStats(snapshot, mango)
   const [open, setOpen] = useState(false)
-  const card = useCard(snapshot, open)
+  const card = useCard(snapshot, open, mango)
   const MachineIcon = snapshot.place === "local" ? HouseIcon : GlobeIcon
   return (
     <HoverCard open={open} onOpenChange={setOpen}>
@@ -177,11 +179,11 @@ function MachineRow({ snapshot }: { snapshot: PlaceSnapshot }) {
   )
 }
 
-export function Machines({ places }: { places: readonly PlaceSnapshot[] }) {
+export function Machines({ places, mango }: { places: readonly PlaceSnapshot[]; mango: ModApi }) {
   return (
     <>
       {places.map((snapshot) => (
-        <MachineRow key={snapshot.place} snapshot={snapshot} />
+        <MachineRow key={snapshot.place} mango={mango} snapshot={snapshot} />
       ))}
     </>
   )

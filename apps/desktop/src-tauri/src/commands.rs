@@ -10,13 +10,15 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
+use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings};
 use crate::display::{ControlOutcome, InputOutcome, ViewTarget, Viewers};
 use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
-use crate::host::{self, HostDetailsDto, HostStatsDto, SkillCopyDto};
+use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
 use crate::links;
+use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 use crate::vault::{self, CopyOutcome};
@@ -461,4 +463,42 @@ pub async fn install_skill(
     folder: String,
 ) -> Result<Vec<SkillCopyDto>, CommandError> {
     host::install_skill(&places.connector(place)?, folder).await
+}
+
+#[tauri::command]
+pub async fn run_command(
+    places: State<'_, Places>,
+    place: PlaceId,
+    program: String,
+    args: Vec<String>,
+) -> Result<RunOutputDto, CommandError> {
+    host::run(&places.connector(place)?, program, args).await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModsDto {
+    folder: PathBuf,
+    entries: Vec<ModEntry>,
+    configs: toml::Table,
+    config_error: Option<String>,
+}
+
+#[tauri::command]
+pub fn mods() -> Result<ModsDto, CommandError> {
+    let folder = mods::dir(&mango_transport::default_config_path().map_err(ConfigError::from)?);
+    let entries = mods::entries(&folder).map_err(|source| ConfigError::Read {
+        path: folder.clone(),
+        source,
+    })?;
+    let (configs, config_error) = match settings_file::mod_configs() {
+        Ok(configs) => (configs, None),
+        Err(error) => (toml::Table::new(), Some(error.to_string())),
+    };
+    Ok(ModsDto {
+        folder,
+        entries,
+        configs,
+        config_error,
+    })
 }

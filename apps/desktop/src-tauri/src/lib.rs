@@ -8,6 +8,7 @@ mod host;
 mod input;
 mod links;
 mod local_daemon;
+mod mods;
 mod paste;
 mod place;
 #[cfg(test)]
@@ -18,7 +19,7 @@ mod vault;
 mod watch;
 mod zoom;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager};
 
@@ -32,6 +33,18 @@ use crate::zoom::Zoom;
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
+        .register_uri_scheme_protocol(mods::SCHEME, |_context, request| {
+            match mango_transport::default_config_path() {
+                Ok(config) => mods::serve(&mods::dir(&config), request.uri().path()),
+                Err(error) => {
+                    eprintln!("mods unavailable: {error}");
+                    tauri::http::Response::builder()
+                        .status(tauri::http::StatusCode::NOT_FOUND)
+                        .body(Vec::new())
+                        .unwrap_or_default()
+                }
+            }
+        })
         .setup(|app| {
             local_daemon::ensure_running(&app.path().resolve_external_bin("mango")?);
             let handle = app.handle().clone();
@@ -64,6 +77,18 @@ pub fn run() -> Result<(), tauri::Error> {
                 window.set_zoom(zoom::factor(zoom.percent()))?;
             }
             app.manage(zoom);
+            let handle = app.handle().clone();
+            let changed = move || {
+                if let Err(error) = handle.emit("mods", ()) {
+                    eprintln!("mods change not delivered: {error}");
+                }
+            };
+            match mods::watch(&mango_transport::default_config_path()?, changed) {
+                Ok(watcher) => {
+                    app.manage(Mutex::new(watcher));
+                }
+                Err(error) => eprintln!("mods are not reloaded on save: {error}"),
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -108,6 +133,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::host_details,
             commands::skill_status,
             commands::install_skill,
+            commands::run_command,
+            commands::mods,
         ])
         .run(tauri::generate_context!())
 }

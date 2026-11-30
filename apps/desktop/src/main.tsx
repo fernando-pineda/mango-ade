@@ -8,6 +8,7 @@ import "@/index.css"
 import { onSplit } from "@/lib/ipc"
 import { IS_MAC } from "@/lib/platform"
 import { report } from "@/lib/report"
+import { startMods } from "@/mods/store"
 import { startAppZoom } from "@/shell/app-zoom"
 import { watchFullscreen } from "@/shell/fullscreen"
 import { placesStore, startPlaces, type SessionKey } from "@/state/places"
@@ -35,6 +36,8 @@ onSplit(splitBeside).catch((error: unknown) => {
 })
 
 startAppZoom().catch(report)
+
+startMods().catch(report)
 
 if (IS_MAC) watchFullscreen().catch(report)
 

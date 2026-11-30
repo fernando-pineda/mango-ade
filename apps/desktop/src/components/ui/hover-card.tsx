@@ -10,10 +10,14 @@ function HoverCardTrigger(props: PreviewCardPrimitive.Trigger.Props) {
   return <PreviewCardPrimitive.Trigger data-slot="hover-card-trigger" {...props} />
 }
 
-function HoverCardContent({ className, ...props }: PreviewCardPrimitive.Popup.Props) {
+function HoverCardContent({
+  className,
+  side = "right",
+  ...props
+}: PreviewCardPrimitive.Popup.Props & Pick<PreviewCardPrimitive.Positioner.Props, "side">) {
   return (
     <PreviewCardPrimitive.Portal data-slot="hover-card-portal">
-      <PreviewCardPrimitive.Positioner align="end" side="right" sideOffset={8} className="isolate z-50">
+      <PreviewCardPrimitive.Positioner align="end" side={side} sideOffset={8} className="isolate z-50">
         <PreviewCardPrimitive.Popup
           data-slot="hover-card-content"
           className={cn(

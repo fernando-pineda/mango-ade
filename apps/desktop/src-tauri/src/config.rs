@@ -64,6 +64,7 @@ pub struct HostEntry {
 struct ConfigFile {
     host: Option<HostEntry>,
     skill: Option<SkillSection>,
+    mods: Option<Table>,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +135,10 @@ pub fn settings() -> Settings {
 
 pub fn skill_folders() -> Result<Vec<String>, ConfigError> {
     read().map(|file| folders(file.skill))
+}
+
+pub fn mod_configs() -> Result<Table, ConfigError> {
+    read().map(|file| file.mods.unwrap_or_default())
 }
 
 pub struct SavedHost {
@@ -437,5 +442,21 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[host\naddress = ");
+    }
+
+    #[test]
+    fn mod_tables_are_read_as_they_are() {
+        let dir = Dir::new("mods");
+        let path = dir.file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "[[mods.usage.providers]]\nid = \"fake\"\ncommand = [\"echo\", \"1\"]\n",
+        )
+        .unwrap();
+        let mods = read_at(&path).unwrap().mods.unwrap();
+        let provider = &mods["usage"]["providers"][0];
+        assert_eq!(provider["id"].as_str(), Some("fake"));
+        assert_eq!(provider["command"][1].as_str(), Some("1"));
     }
 }

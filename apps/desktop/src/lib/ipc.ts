@@ -399,6 +399,38 @@ export async function saveSkillFolders(folders: string[]): Promise<string[]> {
   return v.parse(v.array(v.string()), await invoke("save_skill_folders", { folders }))
 }
 
+const runOutputSchema = v.object({ code: v.nullable(v.number()), stdout: v.string(), stderr: v.string() })
+
+export type RunOutput = v.InferOutput<typeof runOutputSchema>
+
+export async function runCommand(place: PlaceId, program: string, args: readonly string[]): Promise<RunOutput> {
+  return v.parse(runOutputSchema, await invoke("run_command", { place, program, args }))
+}
+
+export type ConfigValue = string | number | boolean | ConfigValue[] | ConfigTable
+export type ConfigTable = { [key: string]: ConfigValue }
+
+const configValueSchema: v.GenericSchema<ConfigValue> = v.lazy(() =>
+  v.union([v.string(), v.number(), v.boolean(), v.array(configValueSchema), v.record(v.string(), configValueSchema)]),
+)
+
+const modsSchema = v.object({
+  folder: v.string(),
+  entries: v.array(v.object({ name: v.string(), error: v.nullable(v.string()) })),
+  configs: v.record(v.string(), configValueSchema),
+  configError: v.nullable(v.string()),
+})
+
+export type ModsListing = v.InferOutput<typeof modsSchema>
+
+export async function loadModsListing(): Promise<ModsListing> {
+  return v.parse(modsSchema, await invoke("mods"))
+}
+
+export function onModsChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen("mods", handler)
+}
+
 const RELEASES_URL = "https://api.github.com/repos/fernando-pineda/mango-ade/releases/latest"
 
 const releaseSchema = v.object({ tag_name: v.string() })
