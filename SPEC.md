@@ -42,6 +42,7 @@ One binary, `mango`, with subcommands.
 - Network transport: QUIC, reachable only inside Tailscale.
 - Client identity: the daemon asks Tailscale which device and user is connecting and accepts only the owner's devices. No login step.
 - Terminal output travels as the raw byte stream. On attach or reconnect the daemon sends a snapshot of the screen state, then the live stream. Scrollback lives in the daemon; the client keeps a small window and asks for more.
+- A client that stops reading falls behind. Once its queue of pending output is full, the daemon stops queuing output for it and ends its stream with a detached event after the output already queued; the client attaches again and gets a fresh snapshot. The desktop app reattaches without showing the session as lost.
 
 ## Sessions and agents
 

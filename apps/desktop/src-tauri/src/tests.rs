@@ -251,7 +251,7 @@ impl Daemon {
             served
         });
         within(async move {
-            while !socket.exists() {
+            while std::os::unix::net::UnixStream::connect(&socket).is_err() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -757,53 +757,82 @@ async fn scrollback_total(socket: &Path, session: SessionId) -> u64 {
     }
 }
 
+async fn wait_scrollback_total(socket: &Path, session: SessionId, at_least: u64) -> u64 {
+    let mut total = scrollback_total(socket, session).await;
+    while total < at_least {
+        total = within(async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let now = scrollback_total(socket, session).await;
+                if now > total {
+                    return now;
+                }
+            }
+        })
+        .await;
+    }
+    total
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn attachment_that_falls_behind_reattaches_without_reporting_lost() {
-    const FALL_BEHIND_BYTES: u64 = 16 * 1024 * 1024;
+    type Stall = (oneshot::Sender<()>, std::sync::mpsc::Receiver<()>);
+    const FIRST_BEHIND: u64 = 16 * 1024 * 1024;
+    const LAST_BEHIND: u64 = 256 * 1024 * 1024;
     let host = Host::new();
     let daemon = Daemon::sessions(&host).await;
     let session = host.create("exec yes flood").await;
     let watch = Watch::local(&host.socket());
     let attachments = Attachments::default();
     let (sender, frames) = mpsc::unbounded_channel();
-    let (stalled, stall_started) = oneshot::channel::<()>();
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let stall = Mutex::new(Some((stalled, released)));
-    let sink = Arc::new(move |frame: Vec<u8>| {
-        if frame[0] == attach::OUTPUT
-            && let Some((stalled, released)) =
-                stall.lock().unwrap_or_else(PoisonError::into_inner).take()
-        {
-            let _ = stalled.send(());
-            let _ = tokio::task::block_in_place(|| released.recv_timeout(DEADLINE));
-        }
-        sender.send(frame).is_ok()
-    });
+    let stall = Arc::new(Mutex::new(None::<Stall>));
+    let sink = {
+        let stall = Arc::clone(&stall);
+        Arc::new(move |frame: Vec<u8>| {
+            if frame[0] == attach::OUTPUT
+                && let Some((stalled, released)) =
+                    stall.lock().unwrap_or_else(PoisonError::into_inner).take()
+            {
+                let _ = stalled.send(());
+                let _ = tokio::task::block_in_place(|| released.recv());
+            }
+            sender.send(frame).is_ok()
+        })
+    };
+    let mut received = scrollback_total(&host.socket(), session).await;
     let connector = watch.places.connector(PlaceId::Local).unwrap();
     attachments.attach(PlaceId::Local, connector, session, SIZE, sink);
     let mut frames = Frames(frames);
     assert_eq!(frames.next().await.0, attach::SNAPSHOT);
-    within(async {
-        stall_started.await.unwrap();
-        let start = scrollback_total(&host.socket(), session).await;
-        while scrollback_total(&host.socket(), session).await < start + FALL_BEHIND_BYTES {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut behind = FIRST_BEHIND;
+    loop {
+        assert!(
+            behind <= LAST_BEHIND,
+            "not detached at {LAST_BEHIND} bytes behind"
+        );
+        let (stalled, stall_started) = oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        *stall.lock().unwrap_or_else(PoisonError::into_inner) = Some((stalled, released));
+        within(stall_started).await.unwrap();
+        let target = wait_scrollback_total(&host.socket(), session, received + behind).await;
+        release.send(()).unwrap();
+        if reattached_before(&mut frames, &mut received, target).await {
+            break;
         }
-    })
-    .await;
-    release.send(()).unwrap();
-    let reattached = within(async {
-        loop {
-            match frames.next().await.0 {
-                attach::SNAPSHOT => return true,
-                attach::OUTPUT => {}
-                _ => return false,
-            }
-        }
-    })
-    .await;
-    assert!(reattached);
+        behind *= 2;
+    }
     daemon.stop().await;
+}
+
+async fn reattached_before(frames: &mut Frames, received: &mut u64, target: u64) -> bool {
+    while *received < target {
+        match frames.next().await {
+            (attach::SNAPSHOT, _) => return true,
+            (attach::OUTPUT, bytes) => *received += bytes.len() as u64,
+            (tag, _) => panic!("unexpected frame {tag}"),
+        }
+    }
+    false
 }
 
 #[tokio::test(flavor = "multi_thread")]

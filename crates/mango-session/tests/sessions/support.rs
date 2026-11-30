@@ -204,6 +204,22 @@ impl Host {
         }
     }
 
+    pub async fn wait_scrollback_total(&self, session: SessionId, at_least: u64) -> u64 {
+        let mut total = self.scrollback_total(session).await;
+        let mut idle_steps = 0;
+        while total < at_least {
+            assert!(
+                idle_steps < WAIT_STEPS,
+                "scrollback stopped growing at {total} bytes"
+            );
+            tokio::time::sleep(WAIT_STEP).await;
+            let now = self.scrollback_total(session).await;
+            idle_steps = if now > total { 0 } else { idle_steps + 1 };
+            total = now;
+        }
+        total
+    }
+
     pub async fn wait_scrollback(
         &self,
         session: SessionId,
