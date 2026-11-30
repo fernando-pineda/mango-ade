@@ -249,6 +249,11 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
           return
         }
         viewer.current = id
+        const now = sizeOf(area.current)
+        if (now && (now.width !== size.current?.width || now.height !== size.current.height)) {
+          size.current = now
+          resizeDisplay(id, now).catch(report)
+        }
       })
       .catch((error: unknown) => {
         setPhase({ kind: "failed", message: String(error) })

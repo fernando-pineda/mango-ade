@@ -37,7 +37,7 @@ async fn top_level_sessions_report_created_and_every_session_ended_in_order() {
     let mut host = Host::start().await;
     let agent = host.create(None, "agent", "exec cat").await;
     let child = host.create(Some(agent.id), "worker", "exec cat").await;
-    let quick = host.create(None, "quick", "exit 0").await;
+    let quick = host.create(None, "quick", "sleep 0.5").await;
     let created = |info: &SessionInfo| format!("created {}", info.id.0);
     let ended = |info: &SessionInfo| format!("ended {}", info.id.0);
     wait_until(|| host.lifecycle().contains(&ended(&quick))).await;
