@@ -4,3 +4,4 @@ mod browser;
 mod doctor;
 mod lifecycle;
 mod support;
+mod video;

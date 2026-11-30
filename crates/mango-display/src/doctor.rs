@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::family::{Check, DisplayError, DoctorReport};
 use crate::files;
 use crate::systemd::Slice;
-use crate::tools::{self, CHROME, SYSTEMCTL, SYSTEMD_RUN, XVFB};
+use crate::tools::{self, CHROME, FFMPEG, SYSTEMCTL, SYSTEMD_RUN, XVFB};
 use crate::xvfb;
 
 const MAX_USER_NAMESPACES: &str = "/proc/sys/user/max_user_namespaces";
@@ -28,6 +28,7 @@ pub async fn report(instance: &str, probe_dir: &Path) -> DoctorReport {
         xtest,
         systemd_scope,
         user_namespaces,
+        ffmpeg: presence(FFMPEG),
     }
 }
 

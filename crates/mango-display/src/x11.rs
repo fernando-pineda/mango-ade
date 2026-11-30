@@ -230,6 +230,19 @@ impl Screen {
             })
     }
 
+    pub fn is_shift_sensitive(&self, keycode: u8) -> bool {
+        let keymap = self.keymap.borrow();
+        let per = usize::from(keymap.per_keycode);
+        let Some(index) = keycode.checked_sub(keymap.min_keycode) else {
+            return false;
+        };
+        let start = usize::from(index) * per;
+        match keymap.keysyms.get(start..start + per.min(2)) {
+            Some([unshifted, shifted]) => *shifted != NO_SYMBOL && shifted != unshifted,
+            _ => false,
+        }
+    }
+
     pub fn stroke_or_bind(&self, keysym: Keysym) -> Result<Option<KeyStroke>, DisplayError> {
         if let Some(stroke) = self.stroke(keysym) {
             return Ok(Some(stroke));

@@ -12,6 +12,7 @@ use crate::tools::{self, SYSTEMCTL, SYSTEMD_RUN};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const XVFB_SCOPE_SUFFIX: &str = "-xvfb";
+const VIDEO_SCOPE_INFIX: &str = "-video-";
 const EXIT_POLL: Duration = Duration::from_millis(100);
 const ZOMBIE: &str = "Z";
 const SESSION_BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
@@ -56,14 +57,30 @@ impl Slice {
         xauthority: &Path,
     ) -> Result<Command, DisplayError> {
         let mut command = self.command(program)?;
-        command
-            .env("DISPLAY", format!(":{number}"))
-            .env("XAUTHORITY", xauthority)
-            .env("XDG_SESSION_TYPE", "x11")
-            .env(SESSION_BUS, NO_SESSION_BUS_KEEPS_CHROME_IN_SLICE)
-            .env_remove("WAYLAND_DISPLAY")
-            .env_remove("WAYLAND_SOCKET");
+        on_display(&mut command, number, xauthority);
         Ok(command)
+    }
+
+    pub fn video_command(
+        &self,
+        program: &Path,
+        number: u32,
+        xauthority: &Path,
+        run: &str,
+    ) -> Result<Command, DisplayError> {
+        let unit = format!("{}{VIDEO_SCOPE_INFIX}{run}", self.stem);
+        let mut command = self.scoped(Some(&unit), program)?;
+        on_display(&mut command, number, xauthority);
+        Ok(command)
+    }
+
+    pub async fn stop_video(&self) -> Result<(), DisplayError> {
+        systemctl(&[
+            "stop".to_owned(),
+            format!("{}{VIDEO_SCOPE_INFIX}*.scope", self.stem),
+        ])
+        .await?;
+        Ok(())
     }
 
     pub fn xvfb_command(&self, program: &Path) -> Result<Command, DisplayError> {
@@ -145,6 +162,16 @@ impl Slice {
         let path = output.trim();
         Ok((!path.is_empty()).then(|| Path::new(CGROUP_ROOT).join(path.trim_start_matches('/'))))
     }
+}
+
+fn on_display(command: &mut Command, number: u32, xauthority: &Path) {
+    command
+        .env("DISPLAY", format!(":{number}"))
+        .env("XAUTHORITY", xauthority)
+        .env("XDG_SESSION_TYPE", "x11")
+        .env(SESSION_BUS, NO_SESSION_BUS_KEEPS_CHROME_IN_SLICE)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET");
 }
 
 fn procs(scope: &Path) -> Result<Vec<u32>, DisplayError> {

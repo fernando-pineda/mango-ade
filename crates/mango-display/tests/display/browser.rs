@@ -6,13 +6,13 @@ use mango_display::family::{
 
 use crate::support::{Harness, IDLE_NEVER, TestPage, agent, cgroup_of, pids_in, processes_naming};
 
-const FIELD: Point = Point { x: 640, y: 100 };
+pub const FIELD: Point = Point { x: 640, y: 100 };
 const BODY: Point = Point { x: 640, y: 600 };
 const READY: Point = Point { x: 1000, y: 700 };
 const READY_ATTEMPTS: usize = 30;
 const READY_WAIT: Duration = Duration::from_secs(1);
 
-fn click(at: Point) -> Click {
+pub fn click(at: Point) -> Click {
     Click {
         at: Some(at),
         modifiers: None,
@@ -26,7 +26,7 @@ fn key(combo: &str) -> Action {
     }
 }
 
-async fn open_page(harness: &mut Harness, page: &mut TestPage) {
+pub async fn open_page(harness: &mut Harness, page: &mut TestPage) {
     assert_eq!(
         harness.open(agent(1), &page.url, None).await,
         DisplayResponse::Opened

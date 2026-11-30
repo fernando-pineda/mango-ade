@@ -1,15 +1,15 @@
 use mango_protocol::session::SessionId;
-use mango_protocol::{Family, FamilyId, NoEvent};
+use mango_protocol::{Family, FamilyId};
 use serde::{Deserialize, Serialize};
 
 pub enum Display {}
 
 impl Family for Display {
     const ID: FamilyId = FamilyId::DISPLAY;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Request = DisplayRequest;
     type Response = DisplayResponse;
-    type Event = NoEvent;
+    type Event = DisplayEvent;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -75,6 +75,30 @@ pub enum Action {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WatchId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointerButton {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OwnerInput {
+    PointerMove(Point),
+    Button {
+        button: PointerButton,
+        pressed: bool,
+    },
+    Scroll(ScrollDirection),
+    Key {
+        keysym: u32,
+        pressed: bool,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DisplayRequest {
     Act {
@@ -96,6 +120,17 @@ pub enum DisplayRequest {
     },
     List,
     Doctor,
+    Watch {
+        target: Target,
+    },
+    Control {
+        watch: WatchId,
+        take: bool,
+    },
+    Input {
+        watch: WatchId,
+        input: OwnerInput,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +142,24 @@ pub enum DisplayResponse {
     Closed,
     Displays(Vec<DisplayInfo>),
     Doctor(DoctorReport),
+    Watching(WatchId),
+    Controlled,
+    Released,
+    Delivered,
     Error(DisplayError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayEvent {
+    Frame(VideoFrame),
+    Ended,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoFrame {
+    pub key: bool,
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +200,7 @@ pub struct DoctorReport {
     pub xtest: Check,
     pub systemd_scope: Check,
     pub user_namespaces: Check,
+    pub ffmpeg: Check,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +229,12 @@ pub enum DisplayError {
     UnknownApp(String),
     #[error("chrome failed to start: {0}")]
     ChromeFailed(String),
+    #[error("no watch {0:?}")]
+    UnknownWatch(WatchId),
+    #[error("control is held by watch {0:?}")]
+    ControlHeld(WatchId),
+    #[error("watch {0:?} does not hold control")]
+    NotInControl(WatchId),
     #[error("{0}")]
     Failed(String),
 }
