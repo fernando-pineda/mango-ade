@@ -16,6 +16,8 @@ const specSchema = v.object({
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })
 
+const listedSchema = v.object({ bot: botSchema, replying: v.boolean() })
+
 const providerSchema = v.object({
   id: v.string(),
   label: v.string(),
@@ -78,6 +80,7 @@ const chunkSchema = v.variant("type", [
 
 export type BotSpec = v.InferOutput<typeof specSchema>
 export type Bot = v.InferOutput<typeof botSchema>
+export type ListedBot = v.InferOutput<typeof listedSchema>
 export type Provider = v.InferOutput<typeof providerSchema>
 export type Model = v.InferOutput<typeof modelSchema>
 export type BotAction = v.InferOutput<typeof actionSchema>
@@ -86,8 +89,8 @@ export type StoredMessage = v.InferOutput<typeof messageSchema>
 export type StoredHistory = v.InferOutput<typeof historySchema>
 export type BotChunk = v.InferOutput<typeof chunkSchema>
 
-export async function listBots(place: PlaceId): Promise<Bot[]> {
-  return v.parse(v.array(botSchema), await invoke("bots", { place }))
+export async function listBots(place: PlaceId): Promise<ListedBot[]> {
+  return v.parse(v.array(listedSchema), await invoke("bots", { place }))
 }
 
 export async function botProviders(place: PlaceId): Promise<Provider[]> {

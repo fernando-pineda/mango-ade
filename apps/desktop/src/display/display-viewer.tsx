@@ -192,7 +192,7 @@ function Overlay({ phase, onStart }: { phase: Phase; onStart: () => void }) {
 export function DisplayViewer({ target, browser }: { target: DisplayTarget; browser: boolean }) {
   const [run, setRun] = useState(0)
   const visible = useDocumentVisible()
-  const targetKey = target.kind === "owner" ? "owner" : `${target.place}:${String(target.session)}`
+  const targetKey = `${target.place}:${String(target.session)}`
   if (!visible) return <div className="size-full bg-background" />
   return (
     <DisplayStream
@@ -224,9 +224,9 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
 
   useEffect(() => {
     const id = viewer.current
-    if (!isLive || target.kind !== "session" || id === null) return
+    if (!isLive || id === null) return
     isDisplayPageOnly(id).then(setPageOnly).catch(report)
-  }, [isLive, target.kind])
+  }, [isLive])
 
   const openAddress = () => {
     const id = viewer.current

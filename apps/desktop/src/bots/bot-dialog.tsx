@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 
 import { HaloButton } from "@/components/ui/halo-button"
 import { HaloInput, HaloTextarea } from "@/components/ui/halo-input"
@@ -273,21 +273,32 @@ export function BotDialog({
   place,
   editing,
   providers,
+  placePicker,
   onOpenChange,
   onSaved,
 }: {
   open: boolean
-  place: PlaceId
+  place: PlaceId | undefined
   editing: Bot | null
-  providers: readonly Provider[]
+  providers: readonly Provider[] | null
+  placePicker: ReactNode
   onOpenChange: (open: boolean) => void
   onSaved: (bot: Bot) => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[calc(100%-2rem)] w-[480px] flex-col p-5">
-        <DialogTitle className="mb-4 text-[15px] font-medium">{editing === null ? "New bot" : `Edit ${editing.spec.name}`}</DialogTitle>
-        <BotForm key={editing?.id ?? "new"} editing={editing} place={place} providers={providers} onSaved={onSaved} />
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <DialogTitle className="text-[15px] font-medium">{editing === null ? "New bot" : `Edit ${editing.spec.name}`}</DialogTitle>
+          {placePicker}
+        </div>
+        {place === undefined ? (
+          <p className="text-muted-foreground">No place is connected.</p>
+        ) : providers === null ? (
+          <p className="text-muted-foreground">Loading…</p>
+        ) : (
+          <BotForm key={`${place}-${String(editing?.id ?? "new")}`} editing={editing} place={place} providers={providers} onSaved={onSaved} />
+        )}
       </DialogContent>
     </Dialog>
   )

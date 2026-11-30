@@ -1,0 +1,139 @@
+import { useEffect, useState } from "react"
+
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { placeIdSchema, type PlaceId } from "@/lib/ipc"
+import { isConnected } from "@/lib/place-status"
+import { placesStore } from "@/state/places"
+import { viewStore } from "@/state/view"
+import { SectionHeader } from "@/sidebar/section-header"
+import { ROW_HEIGHT, ROW_START, rowClass } from "@/sidebar/session-row"
+import { StateIndicator } from "@/sidebar/state-indicator"
+
+import { BotAvatar } from "./bot-avatar"
+import type { ListedBot } from "./ipc"
+import {
+  BOTS_INTERVAL_MS,
+  botDeletionStore,
+  botEditorStore,
+  botsStore,
+  clearChat,
+  keepPlaces,
+  refreshBots,
+  shownBotStore,
+  showBot,
+} from "./store"
+
+const AVATAR = 18
+
+type BotEntry = { place: PlaceId; placeLabel: string; listed: ListedBot }
+
+function useBotsRefresh(places: readonly PlaceId[]) {
+  const key = places.join(",")
+  useEffect(() => {
+    const connected = placeIdSchema.options.filter((place) => key.split(",").includes(place))
+    keepPlaces(connected)
+    const refresh = () => {
+      for (const place of connected) void refreshBots(place)
+    }
+    refresh()
+    const timer = setInterval(refresh, BOTS_INTERVAL_MS)
+    return () => {
+      clearInterval(timer)
+    }
+  }, [key])
+}
+
+function BotRow({ entry, selected, onFailure }: { entry: BotEntry; selected: boolean; onFailure: (reason: string) => void }) {
+  const { place, listed } = entry
+  const { bot } = listed
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger className="block" style={{ height: ROW_HEIGHT }}>
+        <div
+          className={rowClass(selected, false)}
+          data-bot={`${place}:${String(bot.id)}`}
+          style={{ paddingLeft: ROW_START }}
+          onClick={() => {
+            showBot(place, bot.id)
+          }}
+        >
+          <BotAvatar avatar={bot.spec.avatar} size={AVATAR} still />
+          <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
+          <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span>
+          <StateIndicator state={listed.replying ? "working" : "idle"} />
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem
+          onClick={() => {
+            botEditorStore.set({ place, bot })
+          }}
+        >
+          Edit
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() => {
+            clearChat(place, bot.id).catch((failure: unknown) => {
+              onFailure(`Could not clear ${bot.spec.name}: ${String(failure)}`)
+            })
+          }}
+        >
+          Clear chat
+        </ContextMenuItem>
+        <ContextMenuItem
+          variant="destructive"
+          onClick={() => {
+            botDeletionStore.set({ place, bot })
+          }}
+        >
+          Delete
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}
+
+export function BotsSection() {
+  const places = placesStore.use((state) => state.places)
+  const connected = places.filter(isConnected)
+  useBotsRefresh(connected.map((snapshot) => snapshot.place))
+  const byPlace = botsStore.use((current) => current)
+  const shown = shownBotStore.use((current) => current)
+  const botsShown = viewStore.use((current) => current === "bots")
+  const [failure, setFailure] = useState<string | null>(null)
+  const entries: BotEntry[] = connected.flatMap((snapshot) =>
+    (byPlace.get(snapshot.place)?.bots ?? []).map((listed) => ({ place: snapshot.place, placeLabel: snapshot.label, listed })),
+  )
+  const errors = connected.flatMap((snapshot) => {
+    const error = byPlace.get(snapshot.place)?.error
+    return error == null ? [] : [`${snapshot.label}: ${error}`]
+  })
+
+  return (
+    <>
+      <SectionHeader
+        addLabel="New bot"
+        title="Bots"
+        onAdd={() => {
+          botEditorStore.set({ place: null, bot: null })
+        }}
+      />
+      <div className="min-h-0 overflow-y-auto px-1.5 pb-1" data-section="bots">
+        {entries.length === 0 && errors.length === 0 ? <p className="px-2 py-1.5 text-muted-foreground">No bots yet.</p> : null}
+        {entries.map((entry) => (
+          <BotRow
+            key={`${entry.place}:${String(entry.listed.bot.id)}`}
+            entry={entry}
+            selected={botsShown && shown?.place === entry.place && shown.bot === entry.listed.bot.id}
+            onFailure={setFailure}
+          />
+        ))}
+        {[...errors, ...(failure === null ? [] : [failure])].map((error) => (
+          <p key={error} className="px-2 py-1 text-[12px] break-words text-destructive" role="alert">
+            {error}
+          </p>
+        ))}
+      </div>
+    </>
+  )
+}

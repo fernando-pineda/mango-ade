@@ -117,11 +117,7 @@ Main window, two zones only: a left sidebar and the terminal area.
 
 ```
 ┌─────────────────────────────┬────────────────────────────────────────────────────┐
-│  Files                      │ terminal (tiling)                                  │
-│  Bots                       │                                                    │
-│  Vault                      │                                                    │
-│                             │                                                    │
-│ Agents                    + │                                                    │
+│ Agents                    + │ terminal (tiling)                                  │
 │ Pinned 1                    │                                                    │
 │ ✳ Spin Cycle Showdown 17h ○ │                                                    │
 │ ╰ ▭ hang-physics       2m ◌ │                                                    │
@@ -130,7 +126,11 @@ Main window, two zones only: a left sidebar and the terminal area.
 │ Idle 6                      │                                                    │
 │ >_ Personal     ovh   <1m ○ │                                                    │
 │ >_ mango-ade    mac    2h ○ │                                                    │
+│ Bots                      + │                                                    │
+│ ◕ Pip           mac       ◌ │                                                    │
 │                             │                                                    │
+│  Files                      │                                                    │
+│  Vault                      │                                                    │
 │  Settings                   │                                                    │
 │ ◍ ovh  ▣ 12% · ≋ 49% · ◎ 64%├────────────────────────────────────────────────────┤
 │ ⌂ mac  ▣  8% · ≋ 61% · ◎ 30%│ Claude 41% · Mistral 8% · OpenCode 12% · Fal $3.20 │
@@ -148,8 +148,8 @@ Main window, two zones only: a left sidebar and the terminal area.
 - The selected row is the session shown in the focused pane of the terminal area, root or child, Host or Local. When that row is hidden under a collapsed row, the nearest shown ancestor is selected.
 - State indicator: amber spinning partial ring = working, amber dot = waiting, blue dot = unseen output, green ring = done and seen, grey ring = idle.
 - Program icon: the daemon reports, for each session, the name of the foreground program of its terminal and nothing else; it knows no agent tool names. The holder reads the terminal's foreground process group once a second and writes the leader's program name (argv[0], or the script name when argv[1] is an absolute script path whose shebang names that same interpreter) to a file in the session directory; `SessionInfo.program` carries it. The app maps names to icons in one table: known agent tools get their brand mark; shells and every other program get the terminal icon (Animate UI has a single terminal glyph).
-- Below the brand mark: Files, then Bots, then Vault, then Browser. Browser is hidden for Local.
-- Bottom of the sidebar: Settings, then one row per machine: machine icon with a connection dot, name, then CPU (summed over cores), RAM and disk with their icons, read from that machine's daemon every few seconds while the window is visible. Values turn amber from 60% and red from 85% (CPU relative to cores). A machine that is not connected shows its state instead of numbers. Hovering a row opens a card with hostname, OS, uptime, cores and load, RAM and disk used and total, daemon version, address and state.
+- The body of the sidebar holds only the Agents section and, under it, the Bots section: same header with a + (New bot), one row per bot (avatar, name, place, a replying or idle indicator), the same row height, hover, selection and context menu (Edit, Clear chat, Delete with a confirmation). Clicking a bot opens its chat in the main area, and the selection follows what the main area shows. Each section takes the height it needs; when both do not fit, Agents shrinks first, down to 60% of the sidebar, and the Bots list scrolls in the rest.
+- Bottom of the sidebar: Files, Vault, Settings, then one row per machine: machine icon with a connection dot, name, then CPU (summed over cores), RAM and disk with their icons, read from that machine's daemon every few seconds while the window is visible. Values turn amber from 60% and red from 85% (CPU relative to cores). A machine that is not connected shows its state instead of numbers. Hovering a row opens a card with hostname, OS, uptime, cores and load, RAM and disk used and total, daemon version, address and state.
 - The CPU value of a machine row is the usage of the whole machine, 0 to 100, not summed over cores; its color thresholds apply to that value.
 - Settings screen, opened from the sidebar, with sections on the left: Skill (per machine, whether the mango skill bundled in the daemon is installed in each target folder and whether it matches, with Install or Update; the folder list is editable, default `~/.claude/skills/mango`), Machines (name, address, state, daemon and protocol version of each machine; the Host address and name are edited here and written to `~/.config/mango/config.toml`; a new address reconnects the app at once and closes the previous Host's panes, a new name only relabels the Host), Updates (app and daemon versions, and a check against the GitHub releases of the repository).
 - Every Settings section is a list of rows: a leading icon, a title, one muted detail line under it, and the control at the right end (switch, button, status badge or input). Rows sit under small group headings, split by hairlines, with no table header or grid borders. Each section in the left list has an icon.
@@ -193,9 +193,8 @@ Paste and links in the terminal
 - Clicking a session in the sidebar or the palette shows the terminal tab. An agent arranging the view with `mango layout` does not switch tabs.
 - Tabs are saved with the workspace and survive a restart. A Browser tab saved by an older app opens as the Display tab of the same session.
 - The display of a Host agent (Xvfb only) starts when the agent's session is created, so the Display tab never waits for it. Chrome starts when the Display tab first shows the display, or on the agent's first `browser` command. Measured on the Host: an idle display (its Xvfb framebuffer is always 2560x1600, the largest size) takes about 45 MB PSS and no CPU; Chrome takes about 390 MB. A display closed after 15 minutes idle starts again when its tab is opened, or with Start in the viewer.
-- The viewer is one component for every Display tab and for the Browser entry: the picture keeps its aspect ratio at any size, reconnects after a network drop and streams only while it is on screen (a hidden tab, another screen or a minimized window stops the video). States: starting, live, reconnecting, closed (with Start), failed with the reason, and a message when the system has no H.264 decoder. The display takes the size of the viewer area: the viewer sends a resize when it connects and 200 ms after its area stops changing, and again on every reconnect. The size is in CSS pixels, at least 320x200 and at most 2560x1600 (a larger area keeps its aspect ratio), rounded down to even numbers. A maximized Chrome window follows the new size. When two viewers show one display, the last resize wins and the other picture is scaled to fit and sits at the top; space it does not cover shows the app background, never black bars. Take control sits in a bar at the top of the viewer, above the picture, so it never covers the remote screen.
+- The viewer is one component for every Display tab: the picture keeps its aspect ratio at any size, reconnects after a network drop and streams only while it is on screen (a hidden tab, another screen or a minimized window stops the video). States: starting, live, reconnecting, closed (with Start), failed with the reason, and a message when the system has no H.264 decoder. The display takes the size of the viewer area: the viewer sends a resize when it connects and 200 ms after its area stops changing, and again on every reconnect. The size is in CSS pixels, at least 320x200 and at most 2560x1600 (a larger area keeps its aspect ratio), rounded down to even numbers. A maximized Chrome window follows the new size. When two viewers show one display, the last resize wins and the other picture is scaled to fit and sits at the top; space it does not cover shows the app background, never black bars. Take control sits in a bar at the top of the viewer, above the picture, so it never covers the remote screen.
 - Take control in the viewer sends the owner's pointer, wheel and keys to the display and pauses the agent's input. Cmd on macOS is sent as Control. While control is held every key goes to the display; the owner releases it with the same button, by switching tab or by leaving the window. A dropped connection releases it. While a Display tab shows, only the palette and app zoom shortcuts work.
-- The Browser entry of the sidebar shows the owner's own display and Chrome with the same viewer.
 
 Notifications and timeline
 
@@ -216,7 +215,7 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 ## Displays and computer use
 
 - On Linux a display is a virtual X display (Xvfb). No KVM or GPU is needed. On macOS a display is a headless Chrome (below).
-- The owner has one display, shown in the Browser entry of the sidebar. It is always alive.
+- The owner has one display. It is always alive; the desktop app does not show it.
 - Each Host agent (top-level session) gets its own display when its session is created; a child session gets one on its first computer use action or when its display is viewed. An agent never moves the owner's pointer.
 - A display starts at 1280x800. Only the owner resizes it (the `Resize` request of the display family); an agent's request is refused. A display keeps its size across a daemon restart.
 - Everything graphical that belongs to an agent runs in its own cgroup (`systemd-run --user --scope`). Closing the agent's session kills the cgroup. An agent display with no action and no viewer for 15 minutes is closed (configurable).
@@ -224,13 +223,13 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 - Agents act through OS level input (XTest by default), following the Anthropic computer use tool schema, exposed by CLI and MCP.
 - An agent acts only on its own display; the daemon refuses an agent's request for another display (see Caller identity). The owner's display is reached only from the app.
 - Video (H.264) is encoded only while someone is watching. The owner can take control, which pauses the agent's input.
-- `mango doctor` reports what is missing. Without a ready display stack the place shows no Display tabs and the Browser entry shows the reason instead of a picture; everything else works.
+- `mango doctor` reports what is missing. Without a ready display stack, the Display tabs show the reason instead of a picture; everything else works.
 - Showing a Display tab starts Chrome on that display when no Chrome window is there. When the last Chrome window of an agent display closes or Chrome exits, the daemon starts Chrome again; if it closes again within 5 seconds of that restart, it is left closed until the next tab or `browser` command. `mango browser open` starts Chrome when it is not running. A request that starts Chrome on a display with no Chrome window answers once that window holds the keyboard focus, so input sent right after it reaches Chrome. The owner's Chrome uses a fixed profile directory of its own, outside the named profiles; an agent's Chrome uses the profile it holds, else a disposable one. Agents run as the same user and can read that directory, so this only keeps the CLI off it.
 
 ### Displays on macOS
 
 - Each display (every agent, and the owner's) is its own headless Google Chrome, driven over the DevTools protocol on a pipe; no port is opened. Input (clicks, keys, typing, scroll) goes to the page through DevTools, not through the OS, so the Mac needs no Screen Recording or Accessibility permission and the owner's pointer and keys are never touched.
-- A display starts on first use: an agent's first `browser` or `computer` command, a Display tab or the Browser entry. It does not start when the session is created, because an idle headless Chrome takes 180-400 MB (measured on an M3 Pro). Idle close is 15 minutes, as on Linux.
+- A display starts on first use: an agent's first `browser` or `computer` command, or a Display tab. It does not start when the session is created, because an idle headless Chrome takes 180-400 MB (measured on an M3 Pro). Idle close is 15 minutes, as on Linux.
 - A popup or new tab becomes the page agents act on and the viewer shows; when it closes, the page under it is shown again. JavaScript dialogs (`alert`, `confirm`, `prompt`) are accepted at once and written to the display's log.
 - `Resize` sets the page size and restarts the video at the new size.
 - A headless page has no address bar of its own, so the Display tab of an agent display shows a URL field while the display is live. Enter opens the URL in that page, in the profile the display holds. With several held profiles it uses the first by name, which on macOS restarts Chrome when the agent runs on another one. Text without a scheme opens as https, or as http for localhost and IP addresses. The Browser entry has no URL field.
@@ -239,16 +238,16 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 
 ## Bots
 
-A bot is a chat companion the owner talks to in the Bots screen. It watches and prompts the owner's agents and can use a browser. It is not an agent: it has no terminal and no session.
+A bot is a chat companion the owner talks to from the Bots section of the sidebar. It watches and prompts the owner's agents and can use a browser. It is not an agent: it has no terminal and no session.
 
 - A bot has a name, an avatar (an open-bot-avatar shape and a color), a provider, an optional model, a soul (its character), instructions and a memory (short facts it or the owner saved). Bots live in the daemon of one place and are listed per place.
 - The model runs in an agent program spoken to over the Agent Client Protocol (ACP). Providers are data: a bundled `providers.toml` in the daemon, merged key by key with `~/.config/mango/providers.toml`. An entry names the command, its environment, vault entries passed as environment variables, and `_meta` for the session. The daemon knows no provider by name.
 - A provider is selectable when it is `enabled`, its command is on `PATH` and its vault entries exist. A `restricted` entry's data turns the agent's own tools off, so the bot can act only through Mango's bot tools; restricted entries ship enabled. Entries that are not restricted ship disabled and are listed with the reason; when the owner enables one, the picker marks it as keeping its own shell and file tools.
 - Bot tools (an MCP server the daemon passes to the agent): list agents, prompt an agent (types the text into its terminal as a paste and presses Enter; only top-level sessions that reported a status with `mango status` (a state read from terminal output does not count), never plain terminals or agents run by other agents; an agent whose terminal holder started before this feature must be restarted first), read an agent's last lines, wait until an agent's screen settles, show an artifact (markdown, code or HTML, shown in a sandboxed frame without scripts), remember and forget facts, open a web page, take a screenshot, and act on the screen (click, move, type, key, scroll). Each tool call carries a per-run key; the daemon refuses a call whose key belongs to no running bot.
-- The agent's own requests are refused: permission requests are answered cancelled and file system or terminal methods are unknown. The agent process gets a scrubbed environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR` plus its provider's), its own empty workspace and its own process group; it is killed when the bot is deleted, cleared, edited, idle for 10 minutes or the daemon stops.
+- The agent's own requests are refused: permission requests are answered cancelled and file system or terminal methods are unknown. The agent process gets a scrubbed environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR` plus its provider's), its own empty workspace and its own POSIX session; it is killed when the bot is deleted, cleared, edited, idle for 10 minutes or the daemon stops.
 - Browser (Host only): each bot gets its own display and a disposable Chrome profile. `browser_open` accepts only `http` and `https` addresses whose host resolves to public addresses; loopback, private, link-local and `.local` hosts are refused. Typing into the address bar, redirects and DNS rebinding are not blocked yet.
 - The conversation and memory are stored in SQLite. A new agent run receives the system prompt (soul, instructions) through ACP when the agent supports it, plus the memory and the last messages in a context block on its first prompt.
-- Replies stream to the app: text, reasoning and tool calls with their results, including screenshots. A reply runs at most 30 minutes. The history returns the parts of a running reply, so the app shows it and its Stop button after the Bots screen was closed. The chat shows the last 100 messages; it is the one list that is not virtualized. Stop ends the reply; Clear removes the conversation and ends the run; Delete removes the bot, its conversation, memory, workspace and display.
+- Replies stream to the app: text, reasoning and tool calls with their results, including screenshots. A reply runs at most 30 minutes. The history returns the parts of a running reply, so the app shows it and its Stop button after the chat was closed. The chat shows the last 100 messages; it is the one list that is not virtualized. Stop ends the reply; Clear removes the conversation and ends the run; Delete removes the bot, its conversation, memory, workspace and display.
 
 ## Vault
 

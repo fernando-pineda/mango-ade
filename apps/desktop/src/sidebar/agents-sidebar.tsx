@@ -2,11 +2,9 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
-import { BotIcon } from "@/components/animate-ui/icons/bot"
+import { BotsSection } from "@/bots/bots-section"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
-import { GlobeIcon } from "@/components/animate-ui/icons/globe"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
@@ -22,12 +20,14 @@ import { openSession, openTab, placeSession, togglePin, workspaceStore } from "@
 
 import { RenameField } from "./rename-field"
 import { selectedRowKey, sidebarRows, type SidebarRow } from "./rows"
-import { SessionRow } from "./session-row"
+import { SectionHeader } from "./section-header"
+import { ROW_HEIGHT, SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
 const SECTION_HEIGHT = 28
-const ROW_HEIGHT = 28
+const EMPTY_HEIGHT = 40
+const AGENTS_SHARE = "60%"
 const DRAG_THRESHOLD_PX = 4
 
 function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
@@ -99,7 +99,11 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
   const pinned = useMemo(() => new Set(pinnedList), [pinnedList])
   const collapsed = useMemo(() => new Set(collapsedList), [collapsedList])
   const rows = useMemo(() => sidebarRows(sessions.values(), pinned, collapsed), [sessions, pinned, collapsed])
-  const selected = useMemo(() => selectedRowKey(rows, sessions, focusedAgent), [rows, sessions, focusedAgent])
+  const botShown = viewStore.use((current) => current === "bots")
+  const selected = useMemo(
+    () => (botShown ? null : selectedRowKey(rows, sessions, focusedAgent)),
+    [botShown, rows, sessions, focusedAgent],
+  )
   const rowKeys = useMemo(() => new Set(rows.map(rowKey)), [rows])
   const [shownKeys, setShownKeys] = useState(rowKeys)
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set())
@@ -130,26 +134,12 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
         <MangoLogo className="pointer-events-none h-5 w-auto" />
         <span className="pointer-events-none text-[15px] font-semibold">Mango</span>
       </div>
-      <nav className="flex shrink-0 flex-col px-1.5 pb-1">
-        <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
-        <NavItem icon={<BotIcon animateOnHover size={14} />} label="Bots" view="bots" />
-        <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
-        {places.some((snapshot) => snapshot.place === "host") ? (
-          <NavItem icon={<GlobeIcon animateOnHover size={14} />} label="Browser" view="browser" />
-        ) : null}
-      </nav>
-      <header className="flex h-10 shrink-0 items-center justify-between px-3">
-        <span className="font-medium">Agents</span>
-        <button
-          aria-label="New agent"
-          className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-          type="button"
-          onClick={onNewAgent}
-        >
-          <PlusIcon animateOnHover size={14} />
-        </button>
-      </header>
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-1.5">
+      <SectionHeader addLabel="New agent" title="Agents" onAdd={onNewAgent} />
+      <div
+        ref={scroller}
+        className="min-h-0 shrink-[1000] overflow-y-auto px-1.5"
+        style={{ minHeight: `min(${AGENTS_SHARE}, ${String(rows.length === 0 ? EMPTY_HEIGHT : virtualizer.getTotalSize())}px)` }}
+      >
         {rows.length === 0 ? <p className="px-2 py-3 text-muted-foreground">No sessions yet.</p> : null}
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((item) => {
@@ -240,7 +230,10 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
           })}
         </div>
       </div>
-      <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5">
+      <BotsSection />
+      <footer className="mt-auto flex shrink-0 flex-col border-t px-1.5 py-1.5">
+        <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
+        <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
         <NavItem icon={<SettingsIcon animateOnHover size={14} />} label="Settings" view="settings" />
         <ModsMachines places={places} />
       </footer>

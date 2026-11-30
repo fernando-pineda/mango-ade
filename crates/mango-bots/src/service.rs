@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
-    Computer, Model, Outcome, Part, Provider, Role,
+    Computer, ListedBot, Model, Outcome, Part, Provider, Role,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
@@ -213,7 +213,7 @@ impl<H: Host> Service for BotsService<H> {
     async fn handle(&self, request: BotsRequest, events: EventSink<Bots>) -> BotsResponse {
         let shared = &self.shared;
         let outcome = match request {
-            BotsRequest::List => shared.store.bots().map(BotsResponse::Bots),
+            BotsRequest::List => shared.store.bots().map(|bots| shared.listed(bots)),
             BotsRequest::Providers => Ok(BotsResponse::Providers(shared.providers().await)),
             BotsRequest::Models { provider } => shared.models(&provider).await,
             BotsRequest::Create(spec) => shared.create(spec),
@@ -454,6 +454,21 @@ impl<H: Host> Shared<H> {
         }
         self.discard_idle_agent(bot);
         turn
+    }
+
+    fn listed(&self, bots: Vec<Bot>) -> BotsResponse {
+        let live = self.live();
+        BotsResponse::Bots(
+            bots.into_iter()
+                .map(|bot| ListedBot {
+                    replying: live
+                        .bots
+                        .get(&bot.id)
+                        .is_some_and(|state| state.turn.is_some()),
+                    bot,
+                })
+                .collect(),
+        )
     }
 
     fn discard_idle_agent(&self, bot: BotId) {

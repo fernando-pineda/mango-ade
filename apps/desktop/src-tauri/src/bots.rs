@@ -2,7 +2,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
     Action, ArtifactKind, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest,
-    BotsResponse, ChatMessage, Computer, Model, Outcome, Part, Provider, Role, ScrollDirection,
+    BotsResponse, ChatMessage, Computer, ListedBot, Model, Outcome, Part, Provider, Role,
+    ScrollDirection,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -212,7 +213,7 @@ impl From<ChatMessage> for MessageDto {
     }
 }
 
-pub async fn list(connector: &Connector) -> Result<Vec<Bot>, CommandError> {
+pub async fn list(connector: &Connector) -> Result<Vec<ListedBot>, CommandError> {
     match request(connector, BotsRequest::List).await? {
         BotsResponse::Bots(bots) => Ok(bots),
         _ => Err(CommandError::Unexpected),

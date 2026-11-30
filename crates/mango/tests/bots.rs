@@ -60,6 +60,14 @@ impl Host {
         self.client().await.request::<Bots>(request).await.unwrap()
     }
 
+    async fn replying(&self, bot: BotId) -> bool {
+        let BotsResponse::Bots(bots) = self.request(BotsRequest::List).await else {
+            panic!("no bots");
+        };
+        bots.iter()
+            .any(|listed| listed.bot.id == bot && listed.replying)
+    }
+
     async fn turn(&self, bot: BotId, text: &str) -> Vec<BotEvent> {
         self.turn_with(bot, text, |_| async {}).await
     }
@@ -459,7 +467,10 @@ async fn a_bot_and_its_memory_survive_a_daemon_restart() {
     let BotsResponse::Bots(bots) = host.request(BotsRequest::List).await else {
         panic!("no bots");
     };
-    assert_eq!(bots.iter().map(|bot| bot.id).collect::<Vec<_>>(), [bot]);
+    assert_eq!(
+        bots.iter().map(|listed| listed.bot.id).collect::<Vec<_>>(),
+        [bot]
+    );
     assert_eq!(
         host.request(BotsRequest::Memory(bot)).await,
         BotsResponse::Memory(vec!["likes tea".to_owned()])
@@ -481,12 +492,22 @@ async fn stop_ends_a_reply_and_delete_removes_the_bot() {
             let host = &host;
             async move {
                 if stop {
+                    assert!(host.replying(bot).await);
                     host.request(BotsRequest::Stop(bot)).await;
                 }
             }
         })
         .await;
     assert_eq!(stopped.last(), Some(&BotEvent::Finished));
+    let mut replying = true;
+    for _ in 0..WAIT_STEPS {
+        replying = host.replying(bot).await;
+        if !replying {
+            break;
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+    assert!(!replying);
     assert_eq!(said(&host.turn(bot, "echo again").await), "echo: again");
 
     let workspace = host

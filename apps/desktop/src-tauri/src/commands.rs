@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mango_display::family::OwnerInput;
-use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, Model, Provider};
+use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot, Model, Provider};
 use mango_protocol::session::SessionId;
 use mango_vault::{Entry, EntryChange, EntrySummary};
 use tauri::WebviewWindow;
@@ -571,7 +571,10 @@ pub fn mods() -> Result<ModsDto, CommandError> {
 }
 
 #[tauri::command]
-pub async fn bots(places: State<'_, Places>, place: PlaceId) -> Result<Vec<Bot>, CommandError> {
+pub async fn bots(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<ListedBot>, CommandError> {
     bots::list(&places.connector(place)?).await
 }
 

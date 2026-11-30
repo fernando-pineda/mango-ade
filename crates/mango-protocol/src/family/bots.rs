@@ -39,6 +39,12 @@ pub struct Bot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedBot {
+    pub bot: Bot,
+    pub replying: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub label: String,
@@ -162,7 +168,7 @@ pub enum BotsRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BotsResponse {
-    Bots(Vec<Bot>),
+    Bots(Vec<ListedBot>),
     Providers(Vec<Provider>),
     Models(Vec<Model>),
     Bot(Bot),
