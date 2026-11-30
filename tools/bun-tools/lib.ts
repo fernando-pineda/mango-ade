@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { CACHE as CACHE_ROOT, CONFIG, STATE, projectRoot, readJson, slug, tilde, writeJson } from "../core/paths.ts";
+import { CACHE as CACHE_ROOT, CONFIG, STATE, bucketOfFile, markMemorySaved, projectRoot, readJson, slug, tilde, writeJson } from "../core/paths.ts";
 
 const CACHE = join(CACHE_ROOT, "history");
 export const RECIPES = join(CONFIG, "recipes");
@@ -155,6 +155,8 @@ function store(verb: string, path: string, before: string | null, after: string,
   record(full, before, after);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, after);
+  const bucket = bucketOfFile(full);
+  if (bucket) markMemorySaved(bucket);
   if (before === null) emit(`${verb} ${shown(path)} (created, ${after.replace(/\n$/, "").split("\n").length} lines)`, "", opts);
   else emit(`${verb} ${shown(path)}`, unified(shown(path), before, after) || "no change", opts);
 }
@@ -210,8 +212,11 @@ export async function undo(...rest: any[]) {
       if ((now === null ? null : sha(now)) !== entry.after) throw new Error(`undo refused: ${shown(path)} changed after that edit. Reverted so far: ${reverted.join(", ") || "nothing"}`);
     }
     for (const entry of [...target.entries].reverse()) {
-      if (entry.before === null) rmSync(entry.path!);
-      else writeFileSync(entry.path!, readFileSync(join(entry.dir, "blobs", entry.before!), "utf8"));
+      if (entry.before === null) rmSync(entry.path!, { force: true });
+      else {
+        mkdirSync(dirname(entry.path!), { recursive: true });
+        writeFileSync(entry.path!, readFileSync(join(entry.dir, "blobs", entry.before!), "utf8"));
+      }
     }
     mkdirSync(journalDir(), { recursive: true });
     appendFileSync(join(journalDir(), "journal.jsonl"), `${JSON.stringify({ undone: target.id, ts: Date.now() })}\n`);
@@ -283,4 +288,75 @@ export async function saveRecipe(name: string, description: string, code: string
   emit(`recipe ${name} saved (${opts.project ? "this project" : "all projects"})`, `run it with: await recipe(${JSON.stringify(name)}, {${names}})`, opts);
 }
 
-export const helpers = { read, search, files, run, edit, edits, write, diff, history, undo, recipe, recipes, saveRecipe, print };
+type MemModule = typeof import("../mango-mem/lib.ts");
+let memModulePromise: Promise<MemModule> | null = null;
+function loadMem(): Promise<MemModule> {
+  if (!memModulePromise) {
+    const file = join(import.meta.dir, "../mango-mem/lib.ts");
+    if (!existsSync(file)) throw new Error("mango-mem is not installed");
+    memModulePromise = import("../mango-mem/lib.ts");
+  }
+  return memModulePromise;
+}
+
+export const mem = {
+  async ls(opts: Opts = {}) {
+    const mod = await loadMem();
+    const list = mod.listMemories(opts);
+    emit(`mem.ls (${list.length})`, list.length ? list.map(mod.formatSummaryLine).join("\n") : "(no memories)", opts);
+    return list;
+  },
+  async get(id: string, opts: Opts = {}) {
+    const mod = await loadMem();
+    const rec = mod.getMemory(id, opts);
+    if (!rec) {
+      emit(`mem.get ${id}`, "ERROR memory not found", opts);
+      return null;
+    }
+    emit(`mem.get ${rec.id}`, mod.formatRecord(rec), opts);
+    return rec;
+  },
+  async for(paths: string | string[], opts: Opts = {}) {
+    const mod = await loadMem();
+    const list = Array.isArray(paths) ? paths : [paths];
+    const { results } = mod.memoriesFor(list, opts);
+    const pathCount = results.filter((r) => r.match === "path").length;
+    const wideCount = results.length - pathCount;
+    emit(`mem.for ${list.join(", ")} (${pathCount} path, ${wideCount} wide)`, mod.formatForOutput(results, opts), opts);
+    return results;
+  },
+  async search(query: string, opts: Opts = {}) {
+    const mod = await loadMem();
+    const hits = mod.searchMemories(query, opts);
+    emit(`mem.search ${JSON.stringify(query)} (${hits.length})`, mod.formatSearchHits(hits), opts);
+    return hits;
+  },
+  async set(id: string, bodyOrOpts?: string | Opts, maybeOpts: Opts = {}) {
+    const mod = await loadMem();
+    const opts = typeof bodyOrOpts === "string" ? maybeOpts : (bodyOrOpts ?? {});
+    const body = typeof bodyOrOpts === "string" ? bodyOrOpts : opts.body;
+    const rec = mod.setMemory({ ...opts, id, body, onWrite: record });
+    emit(`mem.set ${rec.id}`, `saved ${rec.id} (${tilde(rec.file)})`, opts);
+    return rec;
+  },
+  async rm(id: string, opts: Opts = {}) {
+    const mod = await loadMem();
+    const removed = mod.removeMemory(id, { ...opts, onWrite: record });
+    emit(`mem.rm ${removed.id}`, `removed ${removed.id}`, opts);
+    return removed;
+  },
+  async reindex(opts: Opts = {}) {
+    const mod = await loadMem();
+    const list = mod.reindexMemories({ ...opts, onWrite: record });
+    emit(`mem.reindex (${list.length})`, `indexed ${list.length} memories`, opts);
+    return list;
+  },
+  async dir(opts: Opts = {}) {
+    const mod = await loadMem();
+    const info = mod.bucketInfo(opts);
+    emit("mem.dir", info.dir, opts);
+    return info.dir;
+  },
+};
+
+export const helpers = { read, search, files, run, edit, edits, write, diff, history, undo, recipe, recipes, saveRecipe, mem, print };
