@@ -249,9 +249,14 @@ async fn follow(
     lost: &mut bool,
 ) -> Result<Stop, ClientError> {
     let mut client = connector.connect().await?;
-    let (response, mut events) = client
+    let (response, mut events) = match client
         .request_stream::<Display>(DisplayRequest::Watch { target })
-        .await?;
+        .await
+    {
+        Ok(watching) => watching,
+        Err(error @ ClientError::Failure(_)) => return Ok(Stop::Failed(error.to_string())),
+        Err(error) => return Err(error),
+    };
     let watch = match response {
         DisplayResponse::Watching(watch) => watch,
         DisplayResponse::Error(error) => return Ok(Stop::Failed(error.to_string())),
@@ -301,10 +306,12 @@ async fn open_browser(
     let mut client = connector.connect().await?;
     match client
         .request::<Display>(DisplayRequest::Browser { target })
-        .await?
+        .await
     {
-        DisplayResponse::Opened => Ok(None),
-        DisplayResponse::Error(error) => Ok(Some(error.to_string())),
-        _ => Err(ClientError::UnexpectedFrame),
+        Ok(DisplayResponse::Opened) => Ok(None),
+        Ok(DisplayResponse::Error(error)) => Ok(Some(error.to_string())),
+        Ok(_) => Err(ClientError::UnexpectedFrame),
+        Err(error @ ClientError::Failure(_)) => Ok(Some(error.to_string())),
+        Err(error) => Err(error),
     }
 }

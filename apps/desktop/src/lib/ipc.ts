@@ -167,7 +167,7 @@ export async function unwatchDisplay(viewer: number): Promise<void> {
 
 const controlOutcomeSchema = v.picklist(["controlled", "released", "held"])
 
-export type ControlOutcome = v.InferOutput<typeof controlOutcomeSchema>
+type ControlOutcome = v.InferOutput<typeof controlOutcomeSchema>
 
 export async function controlDisplay(viewer: number, take: boolean): Promise<ControlOutcome> {
   return v.parse(controlOutcomeSchema, await invoke("display_control", { viewer, take }))

@@ -33,6 +33,8 @@ type Phase =
 const MAX_DECODE_QUEUE = 2
 const FRAME_US = 1_000_000 / 30
 const BUTTONS = ["Left", "Middle", "Right"] as const
+const NOTCH_PX = 100
+const WHEEL_UNIT_PX = [1, NOTCH_PX / 3, NOTCH_PX * 8] as const
 
 function useDocumentVisible(): boolean {
   const [visible, setVisible] = useState(() => document.visibilityState === "visible")
@@ -123,22 +125,29 @@ function inputSender(viewer: () => number | null, onReleased: () => void) {
   let sending = false
   const pump = async () => {
     sending = true
-    for (let next = queue.shift(); next; next = queue.shift()) {
-      const id = viewer()
-      if (id === null) break
-      if ((await sendDisplayInput(id, next)) === "released") {
-        queue = []
-        onReleased()
+    try {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const id = viewer()
+        if (id === null) break
+        if ((await sendDisplayInput(id, next)) === "released") {
+          queue = []
+          onReleased()
+        }
       }
+    } catch (error) {
+      queue = []
+      onReleased()
+      report(error)
+    } finally {
+      sending = false
     }
-    sending = false
   }
   return {
     send(input: OwnerInput) {
       const last = queue.at(-1)
       if ("PointerMove" in input && last && "PointerMove" in last) queue[queue.length - 1] = input
       else queue.push(input)
-      if (!sending) pump().catch(report)
+      if (!sending) void pump()
     },
     clear() {
       queue = []
@@ -188,6 +197,7 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
   const canvas = useRef<HTMLCanvasElement>(null)
   const viewer = useRef<number | null>(null)
   const sender = useRef<ReturnType<typeof inputSender> | null>(null)
+  const wheel = useRef({ x: 0, y: 0 })
   const [phase, setPhase] = useState<Phase>(() =>
     typeof VideoDecoder === "undefined" ? { kind: "unsupported" } : { kind: "connecting" },
   )
@@ -202,6 +212,7 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
     const release = () => {
       setControl(false)
       sender.current?.clear()
+      wheel.current = { x: 0, y: 0 }
     }
     sender.current = inputSender(() => viewer.current, release)
     let closed = false
@@ -238,7 +249,10 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
 
   useEffect(() => {
     controlStore.set(control)
-    if (!control) return
+    if (!control) {
+      wheel.current = { x: 0, y: 0 }
+      return
+    }
     const onBlur = () => {
       const id = viewer.current
       setControl(false)
@@ -275,9 +289,20 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
     const name = BUTTONS[event.button]
     if (!control || !name) return
     event.preventDefault()
+    if (pressed) event.currentTarget.setPointerCapture(event.pointerId)
     const point = displayPoint(event)
     if (point) sender.current?.send({ PointerMove: point })
     sender.current?.send({ Button: { button: name, pressed } })
+  }
+
+  const onWheel = (event: React.WheelEvent) => {
+    if (!control) return
+    const unit = WHEEL_UNIT_PX[event.deltaMode] ?? 1
+    const total = { x: wheel.current.x + event.deltaX * unit, y: wheel.current.y + event.deltaY * unit }
+    const notches = { x: Math.trunc(total.x / NOTCH_PX), y: Math.trunc(total.y / NOTCH_PX) }
+    wheel.current = { x: total.x - notches.x * NOTCH_PX, y: total.y - notches.y * NOTCH_PX }
+    for (let step = 0; step < Math.abs(notches.y); step++) sender.current?.send({ Scroll: notches.y > 0 ? "Down" : "Up" })
+    for (let step = 0; step < Math.abs(notches.x); step++) sender.current?.send({ Scroll: notches.x > 0 ? "Right" : "Left" })
   }
 
   return (
@@ -302,14 +327,13 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
           const point = control ? displayPoint(event) : null
           if (point) sender.current?.send({ PointerMove: point })
         }}
+        onPointerCancel={(event) => {
+          onButton(event, false)
+        }}
         onPointerUp={(event) => {
           onButton(event, false)
         }}
-        onWheel={(event) => {
-          if (!control) return
-          if (event.deltaY !== 0) sender.current?.send({ Scroll: event.deltaY > 0 ? "Down" : "Up" })
-          else if (event.deltaX !== 0) sender.current?.send({ Scroll: event.deltaX > 0 ? "Right" : "Left" })
-        }}
+        onWheel={onWheel}
       />
       <Overlay phase={phase} onStart={onStart} />
       {phase.kind === "live" ? (

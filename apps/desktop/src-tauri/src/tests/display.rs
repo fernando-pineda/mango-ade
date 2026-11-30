@@ -204,6 +204,21 @@ async fn display_viewer_reconnects_after_the_daemon_restarts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_without_displays_fails_with_the_reason() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+
+    let (_viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
+
+    let (tag, reason) = frames.next().await;
+    assert_eq!(tag, display::FAILED);
+    assert!(String::from_utf8_lossy(&reason).contains("family"));
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_local_session_has_no_display() {
     let host = Host::new();
     let daemon = Daemon::start(&host, Served::Display).await;

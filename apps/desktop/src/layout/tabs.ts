@@ -2,13 +2,13 @@ import * as v from "valibot"
 
 import type { SessionKey } from "@/layout/tree"
 
-export type TabKind = "display" | "browser"
+type TabKind = "display" | "browser"
 export type Tab = { kind: TabKind; session: SessionKey }
 export type AgentTabs = { open: readonly Tab[]; active: string }
 
 export const TERMINALS = "terminals"
 
-export const agentTabsSchema = v.object({
+const agentTabsSchema = v.object({
   open: v.array(v.object({ kind: v.picklist(["display", "browser"]), session: v.string() })),
   active: v.string(),
 })
