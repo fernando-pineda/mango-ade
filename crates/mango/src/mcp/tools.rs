@@ -138,7 +138,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "session_list",
-            description: "List every session with its id, parent, name, directory, command and reported status.",
+            description: "List every session with its id, parent, name, directory, command and state.",
             input_schema: || object(json!({}), &[]),
             annotations: READS,
             call: |arguments| Box::pin(respond(arguments, session_list)),

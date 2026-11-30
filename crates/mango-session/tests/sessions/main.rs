@@ -1,4 +1,5 @@
 mod close;
+mod detection;
 mod foreground;
 mod layout;
 mod lifecycle;
