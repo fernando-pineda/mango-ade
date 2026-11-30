@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { LOGIN_SHELL, shellLine } from "./actions"
+import { LOGIN_SHELL, shellLine } from "./command-line"
 
 describe("new agent command line", () => {
   it("sends plain words as the program and its arguments", () => {

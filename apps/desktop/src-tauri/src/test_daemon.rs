@@ -59,6 +59,7 @@ pub async fn session_services(
             args: vec![OsString::from("holder")],
         },
         env: Vec::new(),
+        config_file: state.join("config.toml"),
         ended: tokio::sync::mpsc::unbounded_channel().0,
     })
     .await

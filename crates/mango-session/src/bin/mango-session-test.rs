@@ -57,6 +57,7 @@ async fn daemon(state: &Path, socket: &Path) -> Result<(), String> {
             args: vec![OsString::from("holder")],
         },
         env: Vec::new(),
+        config_file: state.join("config.toml"),
         ended: tokio::sync::mpsc::unbounded_channel().0,
     })
     .await

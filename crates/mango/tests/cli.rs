@@ -301,7 +301,8 @@ fn doctor_fails_when_the_daemon_is_unreachable() {
     );
 }
 
-const ALIAS_CONFIG: &str = "[launch.fake-agent]\nargs = [\"--no-prompts\"]\nenv = { FAKE_MODE = \"auto\" }\n";
+const ALIAS_CONFIG: &str =
+    "[launch.fake-agent]\nargs = [\"--no-prompts\"]\nenv = { FAKE_MODE = \"auto\" }\n";
 
 fn launch_aliases_check(host: &Host) -> serde_json::Value {
     let report = json(&host.ok(None, &["doctor", "--json"]));
@@ -340,10 +341,12 @@ fn launch_aliases_add_arguments_and_environment_to_matching_programs() {
 #[test]
 fn launch_alias_edits_apply_without_restarting_the_daemon() {
     let mut host = Host::start();
+    host.write_config("[host]\naddress = \"100.64.0.1\"\n");
     host.fake_program("fake-agent");
 
     let before = host.new_session("before", &["fake-agent", "one"]);
     host.wait_for_lines(&before, &["args=one|", "mode=|"]);
+    assert_eq!(launch_aliases_check(&host)["detail"], "0 loaded");
     host.write_config(ALIAS_CONFIG);
     let after = host.new_session("after", &["fake-agent", "two"]);
 

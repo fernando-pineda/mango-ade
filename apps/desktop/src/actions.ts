@@ -1,16 +1,11 @@
 import type { Direction } from "@/layout/tree"
 import { findPane, paneShowing } from "@/layout/tree"
+import { LOGIN_SHELL, shellLine } from "@/lib/command-line"
 import { closeSession, createSession, type PlaceId, type SplitRequest } from "@/lib/ipc"
 import { withoutTrailingSlash } from "@/dialogs/directory-path"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 import { rememberDir } from "@/state/recent-dirs"
 import { openSession, placeSession, splitPane, workspaceStore } from "@/state/workspace"
-
-export const LOGIN_SHELL = ["sh", "-c", 'exec "${SHELL:-/bin/sh}" -l']
-
-export function shellLine(line: string): string[] {
-  return line.trim() === "" ? LOGIN_SHELL : ["sh", "-c", line]
-}
 
 export async function newAgent(place: PlaceId, name: string, cwd: string | null, line: string): Promise<void> {
   const session = await createSession({ place, parent: null, name, cwd, command: shellLine(line) })

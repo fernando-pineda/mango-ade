@@ -118,6 +118,7 @@ Main window, two zones only: a left sidebar and the terminal area.
 - No top bar, no tab bar, no status bar. On macOS the window has no title bar: the window buttons sit on the brand row of the sidebar, left of the logo, and that row drags the window.
 - Command palette (Cmd+K): jump to a session, create one, send a message.
 - New agent dialog: name, place (Host or Local), directory, command. The directory field is a folder picker: a button that opens a search box over a list of folder names. It opens at the place's home (`~`) with the place's recent directories first. Picking a folder chooses it; the arrow on a row, Tab or Right opens it; Backspace on an empty search goes up one folder; "Use this folder" chooses the open folder. Hidden folders show only when the search starts with a dot. A typed path also works.
+- The New agent command line is sent as the program and its arguments when it is plain words, so launch aliases apply; a line with shell syntax (quotes, `$`, `~`, pipes, redirections, globs, a leading `VAR=value`) runs through `sh -c` and gets no alias. A plain-word line must name a program; a shell builtin (`cd`, `exec`) or a script without a shebang line needs shell syntax or a shell session. An empty line opens a login shell.
 
 Tiling
 
@@ -172,6 +173,7 @@ A pure UI desktop for the host with tabs Files, Browser, Apps. A launcher plus a
 - `mango app --no-mods` starts without mods.
 - Bundled mods: host usage (CPU, RAM, disk, per agent) and subscription usage (footer).
 - Config, mods and templates are plain files that can be versioned.
+- Launch aliases: the `[launch]` table of `config.toml` has one entry per program file name, `[launch.<program>]` with `args` (added right after the program; an argument already in the command is not added twice) and `env` (set for the session; mango's own session variables and PATH take precedence). The daemon of each place reads its own file at every session launch (create and relaunch), so an edit applies to the next launch without a restart; the stored and listed command stays what the caller sent. Only the program matches (`/usr/bin/x` matches `x`); a command run through a shell wrapper (`sh -c "..."`) is left alone. A missing file or table changes nothing; a malformed table starts sessions unchanged, is logged by the daemon and is shown by `mango doctor`. No entry ships with mango. `env` is for mode switches, not secrets (secrets go to the vault).
 
 ## Quality
 
