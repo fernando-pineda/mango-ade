@@ -228,6 +228,7 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 - A display starts on first use: an agent's first `browser` or `computer` command, a Display tab or the Browser entry. It does not start when the session is created, because an idle headless Chrome takes 180-400 MB (measured on an M3 Pro). Idle close is 15 minutes, as on Linux.
 - A popup or new tab becomes the page agents act on and the viewer shows; when it closes, the page under it is shown again. JavaScript dialogs (`alert`, `confirm`, `prompt`) are accepted at once and written to the display's log.
 - `Resize` sets the page size and restarts the video at the new size.
+- A headless page has no address bar of its own, so the Display tab of an agent display shows a URL field while the display is live. Enter opens the URL in that page, in the profile the display holds. With several held profiles it uses the first by name, which on macOS restarts Chrome when the agent runs on another one. Text without a scheme opens as https, or as http for localhost and IP addresses. The Browser entry has no URL field.
 - When the Chrome of a display exits, the display ends; it starts again on next use. Displays do not survive a daemon restart.
 - Needs Google Chrome in /Applications or ~/Applications and ffmpeg with libx264 (`brew install ffmpeg`). ffmpeg is looked up on the login PATH first, so a Mango.app started from Finder finds Homebrew's. `mango doctor` names both.
 

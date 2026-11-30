@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mango_client::{Client, ClientError};
 use mango_display::family::{
-    Display, DisplayError, DisplayEvent, DisplayRequest, DisplayResponse, OwnerInput, Target,
-    WatchId,
+    Display, DisplayError, DisplayEvent, DisplayInfo, DisplayRequest, DisplayResponse, OwnerInput,
+    Surface, Target, WatchId,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -132,6 +132,37 @@ impl Viewers {
         }
     }
 
+    pub async fn is_page_only(&self, id: u64) -> Result<bool, CommandError> {
+        let (connector, target) = self.target(id)?;
+        let mut client = connector.connect().await?;
+        let shown = listed(&mut client, target).await?;
+        Ok(shown.is_some_and(|info| matches!(info.surface, Surface::Chrome { .. })))
+    }
+
+    pub async fn open_url(&self, id: u64, url: String) -> Result<(), CommandError> {
+        let (connector, target) = self.target(id)?;
+        let mut client = connector.connect().await?;
+        let profile = listed(&mut client, target)
+            .await?
+            .and_then(|info| info.profiles.into_iter().next());
+        let open = DisplayRequest::OpenUrl {
+            target,
+            url,
+            profile,
+        };
+        match client.request::<Display>(open).await? {
+            DisplayResponse::Opened => Ok(()),
+            DisplayResponse::Error(error) => Err(CommandError::Display(error)),
+            _ => Err(CommandError::Unexpected),
+        }
+    }
+
+    fn target(&self, id: u64) -> Result<(Connector, Target), CommandError> {
+        let live = self.lock();
+        let viewer = live.get(&id).ok_or(CommandError::UnknownViewer(id))?;
+        Ok((viewer.connector.clone(), viewer.target))
+    }
+
     pub fn unwatch(&self, id: u64) {
         if let Some(viewer) = self.lock().remove(&id) {
             viewer.task.abort();
@@ -190,6 +221,16 @@ impl Drop for Viewers {
         for viewer in self.lock().values() {
             viewer.task.abort();
         }
+    }
+}
+
+async fn listed(client: &mut Client, target: Target) -> Result<Option<DisplayInfo>, CommandError> {
+    match client.request::<Display>(DisplayRequest::List).await? {
+        DisplayResponse::Displays(displays) => Ok(displays
+            .into_iter()
+            .find(|display| display.target == target)),
+        DisplayResponse::Error(error) => Err(CommandError::Display(error)),
+        _ => Err(CommandError::Unexpected),
     }
 }
 

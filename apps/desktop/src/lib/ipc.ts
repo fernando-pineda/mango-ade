@@ -193,6 +193,14 @@ export async function sendDisplayInput(viewer: number, input: OwnerInput): Promi
   return v.parse(inputOutcomeSchema, await invoke("display_input", { viewer, input }))
 }
 
+export async function isDisplayPageOnly(viewer: number): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("display_is_page_only", { viewer }))
+}
+
+export async function openDisplayUrl(viewer: number, url: string): Promise<void> {
+  await invoke("display_open_url", { viewer, url })
+}
+
 const fileEntrySchema = v.object({
   name: v.string(),
   kind: v.picklist(["file", "directory", "symlink", "special"]),
