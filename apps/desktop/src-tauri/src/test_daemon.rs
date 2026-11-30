@@ -2,16 +2,20 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use mango_bus::{BusService, SessionDirectory};
 use mango_daemon::{EventSink, Service, Services};
 use mango_files::FilesService;
 use mango_host::HostService;
 use mango_protocol::PROTOCOL_VERSION;
-use mango_protocol::session::{Session, SessionId, SessionRequest, SessionResponse};
+use mango_protocol::session::{Session, SessionId, SessionRequest, SessionResponse, TimelineEvent};
 use mango_session::{HolderCommand, SessionConfig, SessionService};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use mango_vault::{TypingFailed, Typist, VaultService};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
+use tokio::sync::mpsc;
+
+pub type TimelineSender = mpsc::UnboundedSender<(SessionId, TimelineEvent)>;
 
 pub struct NoNetwork;
 
@@ -33,6 +37,22 @@ impl Typist for NoDisplay {
     }
 }
 
+struct SessionTree(SessionService);
+
+impl SessionDirectory for SessionTree {
+    async fn contains(&self, session: SessionId) -> bool {
+        self.0.contains(session)
+    }
+
+    async fn is_listed(&self, session: SessionId) -> bool {
+        self.0.is_listed(session)
+    }
+
+    async fn subtree(&self, session: SessionId) -> Vec<SessionId> {
+        self.0.subtree(session).unwrap_or_default()
+    }
+}
+
 struct AttachLog(SessionService);
 
 impl Service for AttachLog {
@@ -50,6 +70,8 @@ pub async fn session_services(
     state: &Path,
     socket: &Path,
     holder: PathBuf,
+    timeline: TimelineSender,
+    mut timeline_events: mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
 ) -> Result<Services, String> {
     let service = SessionService::start(SessionConfig {
         state_dir: state.to_owned(),
@@ -66,9 +88,18 @@ pub async fn session_services(
     .await
     .map_err(|error| error.to_string())?;
     let files = FilesService::open(&state.join("files")).map_err(|error| error.to_string())?;
-    let vault = VaultService::new(state.join("vault"), NoDisplay);
+    let recorder = service.clone();
+    tokio::spawn(async move {
+        while let Some((session, event)) = timeline_events.recv().await {
+            recorder.record(session, event);
+        }
+    });
+    let vault = VaultService::new(state.join("vault"), NoDisplay, timeline);
+    let bus = BusService::open(&state.join("bus"), SessionTree(service.clone()))
+        .map_err(|error| error.to_string())?;
     Services::new()
         .with(AttachLog(service))
+        .and_then(|services| services.with(bus))
         .and_then(|services| services.with(files))
         .and_then(|services| services.with(vault))
         .and_then(|services| services.with(HostService::default()))

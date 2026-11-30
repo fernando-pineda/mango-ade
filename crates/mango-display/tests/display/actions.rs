@@ -1,4 +1,7 @@
-use mango_display::family::{Action, DisplayRequest, DisplayResponse, Point, Target};
+use mango_display::family::{
+    Action, Click, DisplayRequest, DisplayResponse, Point, ScrollDirection, Target,
+};
+use mango_protocol::session::{SessionId, TimelineEvent};
 
 use crate::support::{Harness, IDLE_NEVER, TestPage, agent};
 
@@ -82,5 +85,65 @@ async fn invalid_actions_are_refused() {
         DisplayResponse::Error(mango_display::family::DisplayError::UnknownKey(
             "nokey".to_owned()
         ))
+    );
+}
+
+#[tokio::test]
+async fn agent_actions_are_recorded_on_the_session_timeline_without_typed_text() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(false).await {
+        return;
+    }
+    harness
+        .act(
+            agent(3),
+            Action::LeftClick(Click {
+                at: Some(Point { x: 40, y: 50 }),
+                modifiers: None,
+            }),
+        )
+        .await;
+    harness
+        .act(agent(3), Action::Type("hunter2 secret".to_owned()))
+        .await;
+    harness
+        .act(
+            agent(3),
+            Action::Key {
+                combo: "ctrl+a".to_owned(),
+                repeat: 2,
+            },
+        )
+        .await;
+    harness
+        .act(
+            agent(3),
+            Action::Scroll {
+                direction: ScrollDirection::Down,
+                amount: 3,
+                at: None,
+                modifiers: None,
+            },
+        )
+        .await;
+    harness
+        .act(Target::Owner, Action::MouseMove(Point { x: 1, y: 1 }))
+        .await;
+    harness
+        .request(DisplayRequest::Act {
+            target: agent(3),
+            action: Action::MouseMove(Point { x: 1280, y: 0 }),
+        })
+        .await;
+
+    let computer = |text: &str| (SessionId(3), TimelineEvent::Computer(text.to_owned()));
+    assert_eq!(
+        harness.recorded(),
+        vec![
+            computer("left click at 40,50"),
+            computer("type 14 characters"),
+            computer("press ctrl+a 2 times"),
+            computer("scroll down 3"),
+        ]
     );
 }

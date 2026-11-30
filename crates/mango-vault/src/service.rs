@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use mango_daemon::{EventSink, Service};
-use mango_protocol::session::SessionId;
-use tokio::sync::Mutex;
+use mango_protocol::session::{SessionId, TimelineEvent};
+use tokio::sync::{Mutex, mpsc};
 
 use crate::family::{
     Entry, EntryChange, EntrySummary, Vault, VaultError, VaultRequest, VaultResponse,
@@ -13,20 +13,32 @@ use crate::typing::{TypingFailed, Typist};
 pub struct VaultService<T> {
     store: Mutex<Store>,
     typist: T,
+    timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
 }
 
 impl<T: Typist> VaultService<T> {
-    pub fn new(state_dir: PathBuf, typist: T) -> Self {
+    pub fn new(
+        state_dir: PathBuf,
+        typist: T,
+        timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
+    ) -> Self {
         Self {
             store: Mutex::new(Store::new(state_dir)),
             typist,
+            timeline,
         }
+    }
+
+    fn record_use(&self, session: SessionId, name: &str) {
+        let _ = self
+            .timeline
+            .send((session, TimelineEvent::Secret(name.to_owned())));
     }
 
     async fn respond(&self, request: VaultRequest) -> Result<VaultResponse, VaultError> {
         match request {
             VaultRequest::List => self.list().await,
-            VaultRequest::Reveal { name } => Ok(VaultResponse::Entry(self.entry(&name).await?)),
+            VaultRequest::Reveal { name, session } => self.reveal(&name, session).await,
             VaultRequest::Add(entry) => self.add(entry).await,
             VaultRequest::Update { name, change } => self.update(&name, change).await,
             VaultRequest::Delete { name } => self.delete(&name).await,
@@ -49,6 +61,18 @@ impl<T: Typist> VaultService<T> {
             .await?
             .remove(name)
             .ok_or_else(|| VaultError::UnknownEntry(name.to_owned()))
+    }
+
+    async fn reveal(
+        &self,
+        name: &str,
+        session: Option<SessionId>,
+    ) -> Result<VaultResponse, VaultError> {
+        let entry = self.entry(name).await?;
+        if let Some(session) = session {
+            self.record_use(session, name);
+        }
+        Ok(VaultResponse::Entry(entry))
     }
 
     async fn add(&self, entry: Entry) -> Result<VaultResponse, VaultError> {
@@ -105,6 +129,7 @@ impl<T: Typist> VaultService<T> {
             .type_text(session, &text)
             .await
             .map_err(|TypingFailed| VaultError::Typing(session))?;
+        self.record_use(session, name);
         Ok(VaultResponse::Filled)
     }
 }

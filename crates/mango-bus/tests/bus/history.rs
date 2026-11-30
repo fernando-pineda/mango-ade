@@ -1,9 +1,11 @@
 use std::os::unix::fs::PermissionsExt;
 
-use mango_protocol::bus::BusError;
+use mango_protocol::bus::{BusError, BusResponse};
 use mango_protocol::session::SessionId;
 
-use crate::support::{TempDir, connect, fixture, history, inbox, sent, start_bus, texts};
+use crate::support::{
+    MemoryTree, TempDir, connect, fixture, history, inbox, send, sent, start_bus, texts,
+};
 
 #[tokio::test]
 async fn history_returns_the_last_n_messages_regardless_of_taken_state() {
@@ -38,6 +40,31 @@ async fn history_of_an_unknown_session_returns_the_family_error() {
     assert_eq!(
         history(&mut client, 99, 5).await,
         Err(BusError::UnknownSession(SessionId(99)))
+    );
+
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn history_of_an_exited_session_that_is_still_listed_keeps_its_messages() {
+    let state = TempDir::new();
+    let daemon = start_bus(state.path(), fixture()).await;
+    let mut client = connect(&daemon).await;
+    sent(&mut client, Some(1), 5, false, "review this").await;
+    sent(&mut client, Some(5), 1, false, "approved").await;
+    daemon.stop().await.unwrap();
+
+    let exited = MemoryTree::new(&[(1, None)]).with_exited(&[5]);
+    let daemon = start_bus(state.path(), exited).await;
+    let mut client = connect(&daemon).await;
+
+    assert_eq!(
+        texts(&history(&mut client, 5, 10).await.unwrap()),
+        ["review this", "approved"]
+    );
+    assert_eq!(
+        send(&mut client, Some(1), 5, false, "late").await,
+        BusResponse::Error(BusError::UnknownSession(SessionId(5)))
     );
 
     daemon.stop().await.unwrap();

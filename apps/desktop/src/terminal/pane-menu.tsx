@@ -4,6 +4,7 @@ import { splitFocused } from "@/actions"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { report } from "@/lib/report"
 import { hasDisplay } from "@/layout/tabs"
+import { timelineStore } from "@/notifications/targets"
 import type { SessionKey } from "@/state/places"
 import { closePane, focusPane, openTab, toggleZoom } from "@/state/workspace"
 
@@ -61,6 +62,13 @@ export function PaneMenu({
             </ContextMenuItem>
           </>
         ) : null}
+        <ContextMenuItem
+          onClick={() => {
+            timelineStore.set(session)
+          }}
+        >
+          Timeline
+        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   )

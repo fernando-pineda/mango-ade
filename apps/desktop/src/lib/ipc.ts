@@ -4,15 +4,18 @@ import * as v from "valibot"
 
 export const placeIdSchema = v.picklist(["host", "local"])
 
+const stateSchema = v.picklist(["working", "waiting", "done"])
+
 const sessionSchema = v.object({
   id: v.number(),
   parent: v.nullable(v.number()),
   name: v.string(),
   cwd: v.string(),
-  state: v.nullable(v.picklist(["working", "waiting", "done"])),
+  state: v.nullable(stateSchema),
   statusText: v.nullable(v.string()),
   lastActivityMs: v.number(),
   program: v.nullable(v.string()),
+  running: v.boolean(),
 })
 
 const statusSchema = v.variant("kind", [
@@ -335,6 +338,19 @@ export async function deleteVaultEntry(place: PlaceId, name: string): Promise<vo
 
 export async function copyVaultEntry(place: PlaceId, name: string, replace: boolean): Promise<CopyOutcome> {
   return v.parse(copyOutcomeSchema, await invoke("vault_copy", { place, name, replace }))
+}
+
+const timelineEntrySchema = v.variant("kind", [
+  v.object({ kind: v.literal("message"), atMs: v.number(), from: v.nullable(v.number()), to: v.number(), text: v.string() }),
+  v.object({ kind: v.literal("status"), atMs: v.number(), state: stateSchema, text: v.nullable(v.string()) }),
+  v.object({ kind: v.literal("computer"), atMs: v.number(), action: v.string() }),
+  v.object({ kind: v.literal("secret"), atMs: v.number(), name: v.string() }),
+])
+
+export type TimelineEntry = v.InferOutput<typeof timelineEntrySchema>
+
+export async function sessionTimeline(place: PlaceId, session: number): Promise<TimelineEntry[]> {
+  return v.parse(v.array(timelineEntrySchema), await invoke("session_timeline", { place, session }))
 }
 
 export type ZoomChange = "in" | "out" | "reset"

@@ -39,22 +39,39 @@ pub fn now_ms() -> u64 {
 }
 
 #[derive(Clone)]
-pub struct MemoryTree(Arc<HashMap<SessionId, Option<SessionId>>>);
+pub struct MemoryTree(
+    Arc<HashMap<SessionId, Option<SessionId>>>,
+    Arc<Vec<SessionId>>,
+);
 
 impl MemoryTree {
     pub fn new(sessions: &[(u64, Option<u64>)]) -> Self {
-        Self(Arc::new(
-            sessions
-                .iter()
-                .map(|(id, parent)| (SessionId(*id), parent.map(SessionId)))
-                .collect(),
-        ))
+        Self(
+            Arc::new(
+                sessions
+                    .iter()
+                    .map(|(id, parent)| (SessionId(*id), parent.map(SessionId)))
+                    .collect(),
+            ),
+            Arc::default(),
+        )
+    }
+
+    pub fn with_exited(self, exited: &[u64]) -> Self {
+        Self(
+            self.0,
+            Arc::new(exited.iter().copied().map(SessionId).collect()),
+        )
     }
 }
 
 impl SessionDirectory for MemoryTree {
     async fn contains(&self, session: SessionId) -> bool {
         self.0.contains_key(&session)
+    }
+
+    async fn is_listed(&self, session: SessionId) -> bool {
+        self.0.contains_key(&session) || self.1.contains(&session)
     }
 
     async fn subtree(&self, session: SessionId) -> Vec<SessionId> {

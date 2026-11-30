@@ -4,7 +4,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use mango_protocol::session::{AgentState, ReportedStatus, SessionId};
+use mango_protocol::session::{
+    AgentState, ReportedStatus, SessionId, TimelineEntry, TimelineEvent,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const SCHEMA: &str = "
@@ -21,6 +23,15 @@ const SCHEMA: &str = "
         status_text TEXT,
         status_at_ms INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS timeline (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session INTEGER NOT NULL,
+        at_ms INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        state TEXT,
+        text TEXT
+    );
+    CREATE INDEX IF NOT EXISTS timeline_by_session ON timeline (session, id);
 ";
 const COLUMNS: &str =
     "id, parent, name, cwd, command, cols, rows, status_state, status_text, status_at_ms";
@@ -35,6 +46,8 @@ pub(crate) enum StoreError {
     Command(#[from] serde_json::Error),
     #[error("stored status state {0:?} is unknown")]
     State(String),
+    #[error("stored timeline entry of kind {0:?} is malformed")]
+    Timeline(String),
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +136,7 @@ impl Store {
             [id.0],
         )?;
         transaction.execute("DELETE FROM sessions WHERE id = ?1", [id.0])?;
+        transaction.execute("DELETE FROM timeline WHERE session = ?1", [id.0])?;
         transaction.commit()?;
         Ok(())
     }
@@ -148,12 +162,101 @@ impl Store {
         id: SessionId,
         status: &ReportedStatus,
         at_ms: u64,
+        record: bool,
     ) -> Result<(), StoreError> {
-        self.connection().execute(
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        transaction.execute(
             "UPDATE sessions SET status_state = ?2, status_text = ?3, status_at_ms = ?4 WHERE id = ?1",
             params![id.0, state_name(status.state), status.text, at_ms],
         )?;
+        if record {
+            insert_timeline(
+                &transaction,
+                id,
+                at_ms,
+                &TimelineEvent::Status(status.clone()),
+            )?;
+        }
+        transaction.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn append_timeline(
+        &self,
+        id: SessionId,
+        at_ms: u64,
+        event: &TimelineEvent,
+    ) -> Result<(), StoreError> {
+        insert_timeline(&self.connection(), id, at_ms, event)
+    }
+
+    pub(crate) fn timeline(
+        &self,
+        id: SessionId,
+        last: u32,
+    ) -> Result<Vec<TimelineEntry>, StoreError> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT at_ms, kind, state, text FROM (
+                SELECT id, at_ms, kind, state, text FROM timeline
+                WHERE session = ?1 ORDER BY id DESC LIMIT ?2
+            ) ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![id.0, last], |row| {
+            Ok((
+                row.get::<_, u64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (at_ms, kind, state, text) = row?;
+            Ok(TimelineEntry {
+                at_ms,
+                event: timeline_event(kind, state, text)?,
+            })
+        })
+        .collect()
+    }
+}
+
+fn insert_timeline(
+    connection: &Connection,
+    id: SessionId,
+    at_ms: u64,
+    event: &TimelineEvent,
+) -> Result<(), StoreError> {
+    let (kind, state, text) = match event {
+        TimelineEvent::Status(status) => (
+            "status",
+            Some(state_name(status.state)),
+            status.text.as_deref(),
+        ),
+        TimelineEvent::Computer(action) => ("computer", None, Some(action.as_str())),
+        TimelineEvent::Secret(name) => ("secret", None, Some(name.as_str())),
+    };
+    connection.execute(
+        "INSERT INTO timeline (session, at_ms, kind, state, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id.0, at_ms, kind, state, text],
+    )?;
+    Ok(())
+}
+
+fn timeline_event(
+    kind: String,
+    state: Option<String>,
+    text: Option<String>,
+) -> Result<TimelineEvent, StoreError> {
+    match (kind.as_str(), state, text) {
+        ("status", Some(state), text) => Ok(TimelineEvent::Status(ReportedStatus {
+            state: parse_state(&state)?,
+            text,
+        })),
+        ("computer", None, Some(action)) => Ok(TimelineEvent::Computer(action)),
+        ("secret", None, Some(name)) => Ok(TimelineEvent::Secret(name)),
+        _ => Err(StoreError::Timeline(kind)),
     }
 }
 

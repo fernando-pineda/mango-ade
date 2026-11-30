@@ -8,7 +8,7 @@ use mango_bus::BusService;
 use mango_daemon::{DaemonConfig, DaemonError, DuplicateFamily, Services};
 use mango_files::FilesService;
 use mango_host::{HostService, RunPath};
-use mango_protocol::session::SessionId;
+use mango_protocol::session::{SessionId, TimelineEvent};
 use mango_session::{HolderCommand, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
     ConfigPathError, QUIC_PORT, SocketPathError, StateRootError, TailscaleCli, UnixError,
@@ -81,6 +81,8 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
     })?;
     let vault_dir = root.join("vault");
     let sessions_for_run = sessions.clone();
+    let (timeline, timeline_events) = mpsc::unbounded_channel();
+    tokio::spawn(record_timeline(sessions.clone(), timeline_events));
     let services = Services::new()
         .with(BusService::open(
             &root.join("bus"),
@@ -90,10 +92,10 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         .with(files.clone())?
         .with(HostService::with_run_path(run_path(sessions_for_run)))?;
     let (services, displays) = if args.local {
-        let services = services.with(VaultService::new(vault_dir, NoDisplay))?;
+        let services = services.with(VaultService::new(vault_dir, NoDisplay, timeline))?;
         (services, Displays::none())
     } else {
-        Displays::start(services, vault_dir, root.join("display")).await?
+        Displays::start(services, vault_dir, root.join("display"), timeline).await?
     };
     tokio::spawn(clean_up_ended_sessions(files, displays, ended_sessions));
     let config = DaemonConfig {
@@ -109,6 +111,15 @@ fn run_path(sessions: SessionService) -> RunPath {
         let sessions = sessions.clone();
         Box::pin(async move { sessions.session_path().await })
     })
+}
+
+async fn record_timeline(
+    sessions: SessionService,
+    mut events: mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
+) {
+    while let Some((session, event)) = events.recv().await {
+        sessions.record(session, event);
+    }
 }
 
 async fn clean_up_ended_sessions(

@@ -75,22 +75,27 @@ pub struct SessionDto {
     pub status_text: Option<String>,
     pub last_activity_ms: u64,
     pub program: Option<String>,
+    pub running: bool,
+}
+
+impl From<AgentState> for SessionState {
+    fn from(state: AgentState) -> Self {
+        match state {
+            AgentState::Working => Self::Working,
+            AgentState::Waiting => Self::Waiting,
+            AgentState::Done => Self::Done,
+        }
+    }
 }
 
 impl From<SessionInfo> for SessionDto {
     fn from(info: SessionInfo) -> Self {
         let (state, status_text) = match info.status {
-            Some(status) => (
-                Some(match status.state {
-                    AgentState::Working => SessionState::Working,
-                    AgentState::Waiting => SessionState::Waiting,
-                    AgentState::Done => SessionState::Done,
-                }),
-                status.text,
-            ),
+            Some(status) => (Some(SessionState::from(status.state)), status.text),
             None => (None, None),
         };
         Self {
+            running: info.pid != 0,
             id: info.id.0,
             parent: info.parent.map(|parent| parent.0),
             name: info.name,
@@ -658,7 +663,7 @@ async fn refuse_commands_for(
     }
 }
 
-fn describe(error: &SessionError) -> String {
+pub(crate) fn describe(error: &SessionError) -> String {
     match error {
         SessionError::NotFound(id) => format!("session {} not found", id.0),
         SessionError::EmptyCommand => "the command is empty".to_owned(),

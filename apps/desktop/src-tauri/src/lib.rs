@@ -15,6 +15,7 @@ mod place;
 mod test_daemon;
 #[cfg(test)]
 mod tests;
+mod timeline;
 mod vault;
 mod watch;
 mod zoom;
@@ -45,6 +46,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             }
         })
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             local_daemon::ensure_running(&app.path().resolve_external_bin("mango")?);
             let handle = app.handle().clone();
@@ -136,6 +138,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::install_skill,
             commands::run_command,
             commands::mods,
+            commands::session_timeline,
         ])
         .run(tauri::generate_context!())
 }

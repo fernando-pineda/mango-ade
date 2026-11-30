@@ -6,7 +6,7 @@ pub enum Session {}
 
 impl Family for Session {
     const ID: FamilyId = FamilyId::SESSION;
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5;
     type Request = SessionRequest;
     type Response = SessionResponse;
     type Event = SessionEvent;
@@ -26,6 +26,19 @@ pub enum AgentState {
 pub struct ReportedStatus {
     pub state: AgentState,
     pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimelineEvent {
+    Status(ReportedStatus),
+    Computer(String),
+    Secret(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineEntry {
+    pub at_ms: u64,
+    pub event: TimelineEvent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +115,10 @@ pub enum SessionRequest {
         session: SessionId,
         direction: SplitDirection,
     },
+    Timeline {
+        session: SessionId,
+        last: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +141,7 @@ pub enum SessionResponse {
         bytes: Vec<u8>,
         total: u64,
     },
+    Timeline(Vec<TimelineEntry>),
     Error(SessionError),
 }
 

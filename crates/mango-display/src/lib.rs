@@ -22,6 +22,8 @@ mod state;
 #[cfg(target_os = "linux")]
 mod systemd;
 #[cfg(target_os = "linux")]
+mod timeline;
+#[cfg(target_os = "linux")]
 mod tools;
 #[cfg(target_os = "linux")]
 mod video;

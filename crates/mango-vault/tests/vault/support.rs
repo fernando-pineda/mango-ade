@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
-use mango_protocol::session::SessionId;
+use mango_protocol::session::{SessionId, TimelineEvent};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use mango_vault::{
     Entry, EntryChange, Password, TypingFailed, Typist, Vault, VaultError, VaultRequest,
     VaultResponse, VaultService,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 const OWNER: UserId = UserId(1001);
@@ -94,6 +94,7 @@ impl Drop for TempDir {
 
 pub struct Daemon {
     pub client: Client,
+    timeline: mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
     shutdown: oneshot::Sender<()>,
     task: JoinHandle<Result<(), DaemonError>>,
     _dir: TempDir,
@@ -103,8 +104,9 @@ impl Daemon {
     pub async fn start(state_dir: &Path, typist: RecordingTypist) -> Self {
         let dir = TempDir::new();
         let socket = dir.path().join("mango.sock");
+        let (recorder, timeline) = mpsc::unbounded_channel();
         let services = Services::new()
-            .with(VaultService::new(state_dir.to_owned(), typist))
+            .with(VaultService::new(state_dir.to_owned(), typist, recorder))
             .unwrap();
         let (shutdown, stopped) = oneshot::channel();
         let config = DaemonConfig {
@@ -118,6 +120,7 @@ impl Daemon {
         let client = Client::connect_unix(&socket).await.unwrap();
         Self {
             client,
+            timeline,
             shutdown,
             task,
             _dir: dir,
@@ -126,6 +129,10 @@ impl Daemon {
 
     pub async fn request(&mut self, request: VaultRequest) -> VaultResponse {
         self.client.request::<Vault>(request).await.unwrap()
+    }
+
+    pub fn recorded(&mut self) -> Vec<(SessionId, TimelineEvent)> {
+        std::iter::from_fn(|| self.timeline.try_recv().ok()).collect()
     }
 
     pub async fn stop(self) {

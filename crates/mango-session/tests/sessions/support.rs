@@ -14,7 +14,8 @@ use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::Processor;
 use mango_client::{Client, Events};
 use mango_protocol::session::{
-    Session, SessionEvent, SessionId, SessionInfo, SessionRequest, SessionResponse, Snapshot,
+    AgentState, Session, SessionEvent, SessionId, SessionInfo, SessionRequest, SessionResponse,
+    Snapshot,
 };
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
@@ -153,6 +154,27 @@ impl Host {
                 session,
                 name: name.to_owned(),
             })
+            .await
+            .unwrap()
+    }
+
+    pub async fn report(&self, session: SessionId, state: AgentState, text: Option<&str>) {
+        let mut client = self.client().await;
+        let response = client
+            .request::<Session>(SessionRequest::Status {
+                session,
+                state,
+                text: text.map(str::to_owned),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response, SessionResponse::Accepted);
+    }
+
+    pub async fn timeline(&self, session: SessionId, last: u32) -> SessionResponse {
+        let mut client = self.client().await;
+        client
+            .request::<Session>(SessionRequest::Timeline { session, last })
             .await
             .unwrap()
     }

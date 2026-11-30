@@ -21,6 +21,7 @@ use crate::links;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
+use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
 use crate::zoom::{self, Zoom, ZoomChange, ZoomError};
 
@@ -64,6 +65,15 @@ pub async fn rename_session(
     name: String,
 ) -> Result<(), CommandError> {
     places.rename(place, SessionId(session), name).await
+}
+
+#[tauri::command]
+pub async fn session_timeline(
+    places: State<'_, Places>,
+    place: PlaceId,
+    session: u64,
+) -> Result<Vec<TimelineEntryDto>, CommandError> {
+    timeline::timeline(&places.connector(place)?, SessionId(session)).await
 }
 
 #[tauri::command]

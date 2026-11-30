@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 use mango_daemon::Services;
-use mango_protocol::session::SessionId;
+use mango_protocol::session::{SessionId, TimelineEvent};
 use mango_vault::{TypingFailed, Typist, VaultService};
+use tokio::sync::mpsc;
 
 use crate::daemon::DaemonCommandError;
 
@@ -39,12 +40,14 @@ mod linux {
             services: Services,
             vault_dir: PathBuf,
             state_dir: PathBuf,
+            timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
         ) -> Result<(Services, Self), DaemonCommandError> {
-            let displays = DisplayService::new(state_dir, DISPLAY_IDLE).await?;
+            let displays = DisplayService::new(state_dir, DISPLAY_IDLE, timeline.clone()).await?;
             let services = services
                 .with(VaultService::new(
                     vault_dir,
                     DisplayTypist(displays.clone()),
+                    timeline,
                 ))?
                 .with(displays.clone())?;
             Ok((services, Self(Some(displays))))
@@ -93,9 +96,10 @@ impl Displays {
         services: Services,
         vault_dir: PathBuf,
         _state_dir: PathBuf,
+        timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
     ) -> Result<(Services, Self), DaemonCommandError> {
         Ok((
-            services.with(VaultService::new(vault_dir, NoDisplay))?,
+            services.with(VaultService::new(vault_dir, NoDisplay, timeline))?,
             Self,
         ))
     }
