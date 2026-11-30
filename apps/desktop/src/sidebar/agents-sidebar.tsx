@@ -8,6 +8,7 @@ import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { useNow } from "@/lib/clock"
 import type { PlaceSnapshot } from "@/lib/ipc"
+import { IS_MAC } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import { draggedSession } from "@/state/drag"
@@ -125,9 +126,13 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
 
   return (
     <aside className="flex h-full w-72 shrink-0 flex-col border-r bg-sidebar">
-      <div className="flex h-10 shrink-0 items-center gap-2 px-3" data-brand="mango">
-        <MangoLogo className="h-5 w-auto" />
-        <span className="text-[15px] font-semibold">Mango</span>
+      <div
+        className={cn("flex h-10 shrink-0 items-center gap-2 pr-3", IS_MAC ? "pl-[84px]" : "pl-3")}
+        data-brand="mango"
+        data-tauri-drag-region
+      >
+        <MangoLogo className="pointer-events-none h-5 w-auto" />
+        <span className="pointer-events-none text-[15px] font-semibold">Mango</span>
       </div>
       <header className="flex h-10 shrink-0 items-center justify-between px-3">
         <span className="font-medium">Agents</span>

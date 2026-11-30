@@ -12,6 +12,29 @@ function ComboboxInput({
   return <ComboboxPrimitive.Input data-slot="combobox-input" render={<HaloInput leadingSlot={leadingSlot} />} {...props} />
 }
 
+function ComboboxTrigger({ className, ...props }: ComboboxPrimitive.Trigger.Props) {
+  return (
+    <ComboboxPrimitive.Trigger
+      data-slot="combobox-trigger"
+      className={cn(
+        "flex min-h-11 w-full items-center gap-2 rounded-xl border bg-input/30 px-3 text-left outline-hidden transition-colors duration-150 hover:bg-accent/60 focus-visible:border-ring data-popup-open:border-ring",
+        className,
+      )}
+      {...props}
+    />
+  )
+}
+
+function ComboboxSearch({ className, ...props }: ComboboxPrimitive.Input.Props) {
+  return (
+    <ComboboxPrimitive.Input
+      data-slot="combobox-search"
+      className={cn("h-9 w-full min-w-0 bg-transparent outline-hidden placeholder:text-muted-foreground", className)}
+      {...props}
+    />
+  )
+}
+
 function ComboboxContent({
   className,
   anchor,
@@ -66,4 +89,4 @@ function ComboboxEmpty({ className, ...props }: ComboboxPrimitive.Empty.Props) {
   )
 }
 
-export { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList }
+export { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxSearch, ComboboxTrigger }

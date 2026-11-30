@@ -9,7 +9,6 @@ import type { PlaceId } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 
 import { DirectoryField, usePlaceHome } from "./directory-field"
-import { expandHome } from "./directory-path"
 
 function FieldLabel({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -34,16 +33,10 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
 
   const submit = async () => {
     if (place === undefined || !ready) return
-    const typed = cwd.trim()
-    if (home === null && (typed === "~" || typed.startsWith("~/"))) {
-      setError("The home directory of this place is not known yet. Enter a full path.")
-      return
-    }
     setBusy(true)
     setError(null)
-    const dir = expandHome(typed, home)
     try {
-      await newAgent(place, name.trim(), dir === "" ? null : dir, line)
+      await newAgent(place, name.trim(), cwd === "" ? null : cwd, line)
       onDone()
     } catch (failure) {
       setError(String(failure))
@@ -81,13 +74,14 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
           />
         )}
       </div>
-      <FieldLabel label="Directory">
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[12px] text-muted-foreground">Directory</span>
         {place === undefined ? (
-          <HaloInput disabled name="cwd" placeholder="Home directory" />
+          <HaloInput disabled placeholder="Home directory" />
         ) : (
           <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
         )}
-      </FieldLabel>
+      </div>
       <FieldLabel label="Command">
         <HaloInput name="command" placeholder="Login shell" value={line} onChange={(event) => { setLine(event.target.value) }} />
       </FieldLabel>
