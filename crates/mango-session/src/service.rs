@@ -352,7 +352,7 @@ impl Shared {
         let aliased = self.apply_launch_aliases(&session.command);
         let (login_path, mut env): (Env, Env) = self
             .login_env
-            .current()
+            .for_launch()
             .await
             .into_iter()
             .partition(|(key, _)| key == "PATH");

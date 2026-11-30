@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use pty_process::Size as PtySize;
@@ -13,7 +13,7 @@ use tokio::sync::watch;
 
 use crate::holder::SESSION_ENV_REMOVED;
 
-pub const LOGIN_ENV_REREAD: Duration = Duration::from_secs(60);
+const STALE: Duration = Duration::from_secs(60);
 const SHELL_LIMIT: Duration = Duration::from_secs(20);
 const NOISE_DRAIN: Duration = Duration::from_millis(500);
 const START_LINE: &[u8] = b"MANGO-LOGIN-ENV-START\n";
@@ -64,107 +64,124 @@ enum LoginEnvError {
 }
 
 #[derive(Clone)]
-pub(crate) struct LoginEnv(watch::Receiver<Option<Env>>);
+pub(crate) struct LoginEnv(Arc<Reader>);
+
+struct Reader {
+    shell: Option<PathBuf>,
+    status_file: PathBuf,
+    stale_after: Duration,
+    env: watch::Sender<Option<Env>>,
+    schedule: Mutex<Schedule>,
+}
+
+#[derive(Default)]
+struct Schedule {
+    reading: bool,
+    finished_at: Option<Instant>,
+    failing: bool,
+}
 
 impl LoginEnv {
     pub(crate) fn start(shell: Option<PathBuf>, state_dir: &Path) -> Self {
-        let (readings, env) = watch::channel(None);
-        tokio::spawn(keep_reading(
+        Self::reading_again_after(shell, state_dir.join(STATUS_FILE), STALE)
+    }
+
+    fn reading_again_after(
+        shell: Option<PathBuf>,
+        status_file: PathBuf,
+        stale_after: Duration,
+    ) -> Self {
+        let login_env = Self(Arc::new(Reader {
             shell,
-            state_dir.join(STATUS_FILE),
-            readings,
-            LOGIN_ENV_REREAD,
-        ));
-        Self(env)
+            status_file,
+            stale_after,
+            env: watch::Sender::new(None),
+            schedule: Mutex::new(Schedule::default()),
+        }));
+        login_env.reread_if_stale();
+        login_env
+    }
+
+    pub(crate) async fn for_launch(&self) -> Env {
+        self.reread_if_stale();
+        self.current().await
     }
 
     pub(crate) async fn current(&self) -> Env {
-        let mut env = self.0.clone();
+        let mut env = self.0.env.subscribe();
         env.wait_for(Option::is_some)
             .await
-            .map(|env| env.clone().unwrap_or_default())
-            .unwrap_or_default()
+            .map_or_else(|_| Env::new(), |env| env.clone().unwrap_or_default())
     }
-}
 
-async fn keep_reading(
-    shell: Option<PathBuf>,
-    status_file: PathBuf,
-    readings: watch::Sender<Option<Env>>,
-    every: Duration,
-) {
-    let Some(shell) = shell else {
-        publish(
-            &readings,
-            &status_file,
-            None,
-            Err(LoginEnvError::NoShell),
-            Duration::ZERO,
-            false,
-        );
-        return;
-    };
-    let mut failing = false;
-    loop {
+    fn schedule(&self) -> MutexGuard<'_, Schedule> {
+        self.0
+            .schedule
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn reread_if_stale(&self) {
+        let mut schedule = self.schedule();
+        let fresh = schedule
+            .finished_at
+            .is_some_and(|finished| finished.elapsed() < self.0.stale_after);
+        if schedule.reading || fresh {
+            return;
+        }
+        schedule.reading = true;
+        tokio::spawn(self.clone().read());
+    }
+
+    async fn read(self) {
         let started = Instant::now();
-        let read = run_login_shell(&shell).await;
-        failing = publish(
-            &readings,
-            &status_file,
-            Some(&shell),
-            read,
-            started.elapsed(),
-            failing,
-        );
-        tokio::select! {
-            () = tokio::time::sleep(every) => {}
-            () = readings.closed() => return,
-        }
+        let read = match &self.0.shell {
+            Some(shell) => run_login_shell(shell).await,
+            None => Err(LoginEnvError::NoShell),
+        };
+        let was_failing = std::mem::replace(&mut self.schedule().failing, read.is_err());
+        self.publish(read, started.elapsed(), was_failing);
+        let mut schedule = self.schedule();
+        schedule.reading = false;
+        schedule.finished_at = Some(Instant::now());
     }
-}
 
-fn publish(
-    readings: &watch::Sender<Option<Env>>,
-    status_file: &Path,
-    shell: Option<&Path>,
-    read: Result<Env, LoginEnvError>,
-    elapsed: Duration,
-    was_failing: bool,
-) -> bool {
-    let has_login_env = readings
-        .borrow()
-        .as_ref()
-        .is_some_and(|env| !env.is_empty());
-    let status = LoginEnvStatus {
-        shell: shell.map(Path::to_owned),
-        error: read.as_ref().err().map(ToString::to_string),
-        variables: read.as_ref().map_or(0, Vec::len),
-        millis: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-        kept: read.is_err() && has_login_env,
-    };
-    if let Err(error) = write_status(status_file, &status) {
-        eprintln!("cannot write {}: {error}", status_file.display());
-    }
-    match read {
-        Ok(env) => {
-            readings.send_replace(Some(env));
-            false
+    fn publish(&self, read: Result<Env, LoginEnvError>, elapsed: Duration, was_failing: bool) {
+        let has_login_env = self
+            .0
+            .env
+            .borrow()
+            .as_ref()
+            .is_some_and(|env| !env.is_empty());
+        let status = LoginEnvStatus {
+            shell: self.0.shell.clone(),
+            error: read.as_ref().err().map(ToString::to_string),
+            variables: read.as_ref().map_or(0, Vec::len),
+            millis: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            kept: read.is_err() && has_login_env,
+        };
+        if let Err(error) = write_status(&self.0.status_file, &status) {
+            eprintln!("cannot write {}: {error}", self.0.status_file.display());
         }
-        Err(error) => {
-            if !was_failing {
-                let source = if status.kept {
-                    "the earlier login"
-                } else {
-                    "the daemon"
-                };
-                eprintln!("sessions keep {source} environment: {error}");
+        match read {
+            Ok(env) => {
+                self.0.env.send_replace(Some(env));
             }
-            readings.send_if_modified(|env| {
-                let first = env.is_none();
-                env.get_or_insert_with(Vec::new);
-                first
-            });
-            true
+            Err(error) => {
+                if !was_failing {
+                    let source = if status.kept {
+                        "the earlier login"
+                    } else {
+                        "the daemon"
+                    };
+                    eprintln!("sessions keep {source} environment: {error}");
+                }
+                self.0.env.send_if_modified(|env| {
+                    let first = env.is_none();
+                    env.get_or_insert_with(Vec::new);
+                    first
+                });
+            }
         }
     }
 }
@@ -322,7 +339,8 @@ mod tests {
             std::fs::write(
                 &shell,
                 format!(
-                    "#!/bin/sh\n. {}\nexec /bin/sh -c \"$4\"\n",
+                    "#!/bin/sh\necho run >> {}\n. {}\nexec /bin/sh -c \"$4\"\n",
+                    dir.join("runs").display(),
                     profile_path.display()
                 ),
             )
@@ -341,15 +359,19 @@ mod tests {
             std::fs::rename(&staged, &self.profile).unwrap();
         }
 
-        fn read_every(&self, every: Duration) -> LoginEnv {
-            let (readings, env) = watch::channel(None);
-            tokio::spawn(keep_reading(
+        fn login_env(&self, stale_after: Duration) -> LoginEnv {
+            LoginEnv::reading_again_after(
                 Some(self.shell.clone()),
                 self.dir.join(STATUS_FILE),
-                readings,
-                every,
-            ));
-            LoginEnv(env)
+                stale_after,
+            )
+        }
+
+        fn runs(&self) -> usize {
+            std::fs::read_to_string(self.dir.join("runs"))
+                .unwrap()
+                .lines()
+                .count()
         }
     }
 
@@ -367,13 +389,13 @@ mod tests {
     #[tokio::test]
     async fn an_edited_startup_file_reaches_new_sessions_without_a_restart() {
         let fake = FakeShell::new("edited", "export MARK=first\n");
-        let env = fake.read_every(Duration::from_millis(100));
-        assert_eq!(mark(&env.current().await), Some("first"));
+        let env = fake.login_env(Duration::from_millis(100));
+        assert_eq!(mark(&env.for_launch().await), Some("first"));
 
         fake.edit_profile("export MARK=second\n");
 
         let deadline = Instant::now() + Duration::from_secs(10);
-        while mark(&env.current().await) != Some("second") {
+        while mark(&env.for_launch().await) != Some("second") {
             assert!(
                 Instant::now() < deadline,
                 "the edit never reached a reading"
@@ -384,13 +406,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_does_not_wait_for_a_reading_after_the_first() {
-        let fake = FakeShell::new("busy", "sleep 1\nexport MARK=read\n");
-        let env = fake.read_every(Duration::ZERO);
-        assert_eq!(mark(&env.current().await), Some("read"));
+        let fake = FakeShell::new("busy", "sleep 2\nexport MARK=read\n");
+        let env = fake.login_env(Duration::ZERO);
+        assert_eq!(mark(&env.for_launch().await), Some("read"));
 
         for _ in 0..5 {
             let started = Instant::now();
-            assert_eq!(mark(&env.current().await), Some("read"));
+            assert_eq!(mark(&env.for_launch().await), Some("read"));
             assert!(
                 started.elapsed() < Duration::from_millis(100),
                 "{:?}",
@@ -398,13 +420,14 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        assert_eq!(fake.runs(), 2);
     }
 
     #[tokio::test]
     async fn a_failed_reading_keeps_the_earlier_login_environment() {
         let fake = FakeShell::new("failed", "export MARK=good\n");
-        let env = fake.read_every(Duration::from_millis(100));
-        assert_eq!(mark(&env.current().await), Some("good"));
+        let env = fake.login_env(Duration::from_millis(100));
+        assert_eq!(mark(&env.for_launch().await), Some("good"));
 
         fake.edit_profile("exit 1\n");
 
@@ -413,9 +436,32 @@ mod tests {
             .unwrap()
             .is_some_and(|status| status.kept)
         {
+            assert_eq!(mark(&env.for_launch().await), Some("good"));
             assert!(Instant::now() < deadline, "no failed reading was recorded");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(mark(&env.current().await), Some("good"));
+        assert_eq!(mark(&env.for_launch().await), Some("good"));
+    }
+
+    #[tokio::test]
+    async fn an_idle_daemon_starts_no_login_shell_after_the_first_reading() {
+        let fake = FakeShell::new("idle", "export MARK=read\n");
+        let env = fake.login_env(Duration::from_millis(50));
+        assert_eq!(mark(&env.for_launch().await), Some("read"));
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(mark(&env.current().await), Some("read"));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(fake.runs(), 1);
+
+        env.for_launch().await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fake.runs() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "a stale launch started no reading"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 }

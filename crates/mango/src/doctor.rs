@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use clap::Args;
 use mango_client::ClientError;
 use mango_protocol::PROTOCOL_VERSION;
-use mango_session::{LOGIN_ENV_REREAD, LaunchAliases, LoginEnvStatus, read_login_env_status};
+use mango_session::{LaunchAliases, LoginEnvStatus, read_login_env_status};
 use mango_transport::{
     IdentityError, IdentitySource, TailscaleCli, default_config_path, default_state_root,
 };
@@ -237,10 +237,8 @@ fn login_env_check(name: &'static str, status: LoginEnvStatus) -> Check {
         name,
         false,
         format!(
-            "from {shell} in {} ms, {} variables, read again every {} s",
-            status.millis,
-            status.variables,
-            LOGIN_ENV_REREAD.as_secs()
+            "from {shell} in {} ms, {} variables",
+            status.millis, status.variables
         ),
     )
 }

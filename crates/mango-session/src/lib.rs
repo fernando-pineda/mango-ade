@@ -22,6 +22,6 @@ mod wire;
 pub use holder::{HolderError, run_holder};
 pub use launch::HolderCommand;
 pub use launch_alias::{LaunchAliasError, LaunchAliases};
-pub use login_env::{LOGIN_ENV_REREAD, LoginEnvStatus, read_login_env_status};
+pub use login_env::{LoginEnvStatus, read_login_env_status};
 pub use service::{SessionConfig, SessionService, SessionServiceError};
 pub use wire::SpecError;
