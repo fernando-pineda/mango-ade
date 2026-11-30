@@ -14,6 +14,7 @@ describe("addressUrl", () => {
     ["about:blank", "about:blank"],
     ["data:text/html,hi", "data:text/html,hi"],
     ["localhost.example.com", "https://localhost.example.com"],
+    ["example.com/login?next=https://x", "https://example.com/login?next=https://x"],
   ])("opens %s as %s", (typed, url) => {
     expect(addressUrl(typed)).toBe(url)
   })

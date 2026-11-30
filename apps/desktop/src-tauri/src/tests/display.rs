@@ -26,7 +26,6 @@ const HOST_SESSION: ViewTarget = ViewTarget::Session {
     session: SESSION,
 };
 const POLL: Duration = Duration::from_millis(50);
-const CHROME_START: Duration = Duration::from_secs(5);
 const POINTER: OwnerInput = OwnerInput::PointerMove(Point { x: 10, y: 10 });
 
 pub(super) async fn service(state: &Path) -> DisplayService {
@@ -260,7 +259,6 @@ async fn an_x11_display_has_no_address_field_and_opens_urls_in_the_held_profile(
         .await
         .unwrap();
     assert_eq!(displays(&mut client).await[0].profiles, ["work"]);
-    tokio::time::sleep(CHROME_START).await;
     assert!(
         !host
             .state()
