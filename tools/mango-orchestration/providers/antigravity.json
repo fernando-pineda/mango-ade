@@ -1,0 +1,19 @@
+{
+  "launch": "MANGO_ROLE={role} agy -p '<brief>' --model {model} --output-format json",
+  "default": "gemini-4-neon-high",
+  "levels": {
+    "Low": {
+      "builder": "gemini-4-hydrogen-high",
+      "reviewer": "gemini-4-neon-high"
+    },
+    "Medium": {
+      "builder": "gemini-4-hydrogen-high",
+      "reviewer": "gemini-4-neon-high"
+    },
+    "Large": {
+      "builder": "gemini-4-neon-high",
+      "reviewer": "claude-opus-5-5-medium"
+    }
+  },
+  "advisor": "claude-opus-5-5-medium"
+}

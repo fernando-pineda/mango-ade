@@ -1,0 +1,86 @@
+import { extname, join } from "node:path";
+import { STATE, readJson, slug, tilde, writeJson } from "../core/paths.ts";
+import type { Context, Tool, Verdict } from "../core/tools.ts";
+import { recipeList } from "./lib.ts";
+
+const RECIPES_SHOWN = 30;
+const REPEAT_MIN_CALLS = 3;
+const BINARY = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".ico", ".bmp"]);
+const HELPER = { read: "read(path, from, to)", edit: "edit(path, old, new)", write: "write(path, content)", search: "search(pattern, path) or files(glob)" };
+const signatures = join(STATE, "script-signatures.json");
+const runner = `bun ${tilde(join(import.meta.dir, "run.ts"))}`;
+
+function session({ cwd }: Context) {
+  const list = recipeList(cwd).slice(0, RECIPES_SHOWN);
+  return [
+    "bun-tools is active. Shell commands must start with `bun`. The native read, edit, write and search tools are blocked for project files.",
+    "Do a whole step in ONE call: put every search, read, edit and command it needs in one script.",
+    `${runner} <<'EOF'`,
+    'const hits = await search("createOrder", "src")',
+    'await read("src/order.ts", 1, 80)',
+    'await edit("src/order.ts", "old text", "new text")',
+    'await run("bun test order")',
+    "EOF",
+    "Helpers print their own result, capped: read(path, from?, to?) search(pattern, path?, {glob, context, fixed}) files(glob, path?) run(cmd) edit(path, old, new) edits(path, [[old, new], ...]) write(path, content) diff(path?) history() undo(scripts?) recipes() recipe(name, args) saveRecipe(name, description, code, {args, project}) print(value).",
+    "Pass {quiet: true} as the last argument to get the value without printing it, then print only what matters. Use Promise.all for independent calls.",
+    "Text with backticks, quotes or ${}: before the code write a line `<<<OLD`, the raw text, and a line `>>>`; then OLD is a variable.",
+    "RECIPES: an individual process that you repeat MUST be saved with saveRecipe before you finish, so the next session runs it in one call. Use an existing recipe when one fits.",
+    `Recipes: ${list.map((r) => `${r.name}(${r.args})`).join(", ") || "none yet"}. Details: recipes(). Full guide: skill bun-tools.`,
+  ].join("\n");
+}
+
+function reminder({ cwd }: Context) {
+  const names = recipeList(cwd).slice(0, RECIPES_SHOWN).map((r) => r.name).join(", ");
+  return `bun-tools: one \`${runner} <<'EOF'\` script per step, with all its searches, reads, edits and commands. A process you repeat MUST become a recipe with saveRecipe before you finish. Recipes: ${names || "none yet"}.`;
+}
+
+const scriptOf = (command: string) => command.match(/<<-?\s*['"]?(\w+)['"]?\n([\s\S]*?)\n\1\s*$/)?.[2] ?? "";
+
+function signature(script: string) {
+  const code = script.replace(/^<<<\w+\n[\s\S]*?\n>>>$/gm, "").replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, "S").replace(/\d+/g, "N").replace(/\s+/g, " ").trim();
+  const calls = code.match(/\b(read|search|files|run|edits?|write|diff)\(/g)?.length ?? 0;
+  return calls >= REPEAT_MIN_CALLS ? Bun.hash(code).toString(36) : null;
+}
+
+function gate({ call, cwd, model, mine }: Context): Verdict {
+  const { kind, name, command, path } = call!;
+  if (kind === "shell") {
+    if (!/^bun(\s|$)/.test(command)) return { deny: `bun-tools: shell commands must start with \`bun\`. Put this command and the other steps you need in one script:\n${runner} <<'EOF'\nawait run(${JSON.stringify(command.slice(0, 200))})\nEOF` };
+    writeJson(join(STATE, "sessions", `${slug(cwd)}.json`), { model });
+    const script = scriptOf(command);
+    mine.scripts = (mine.scripts ?? 0) + 1;
+    if (/\bsaveRecipe\(/.test(script)) mine.recipesSaved = (mine.recipesSaved ?? 0) + 1;
+    if (/\brecipe\(/.test(script) || /run\.ts\s+recipe\s/.test(command)) mine.recipesRun = (mine.recipesRun ?? 0) + 1;
+    const sig = signature(script);
+    if (sig) {
+      const seen = readJson(signatures, {});
+      seen[sig] = { count: (seen[sig]?.count ?? 0) + 1, asked: seen[sig]?.asked ?? false };
+      writeJson(signatures, seen);
+      if (seen[sig].count >= 2 && !seen[sig].asked) mine.repeated = sig;
+    }
+    return "allow";
+  }
+  if (kind === "other") return undefined;
+  if (call!.harnessPath || (kind === "read" && BINARY.has(extname(path).toLowerCase()))) return "ask";
+  return { deny: `bun-tools: ${name} is blocked. Use ${HELPER[kind]} inside one script with the other steps you need:\n${runner} <<'EOF'\n...\nEOF` };
+}
+
+function stop({ mine }: Context) {
+  if (!mine.repeated || mine.recipesSaved) return null;
+  const seen = readJson(signatures, {});
+  seen[mine.repeated].asked = true;
+  writeJson(signatures, seen);
+  mine.repeated = null;
+  return "bun-tools: you ran the same kind of script before. Save it now with saveRecipe(name, description, code, {args}) so it is one call next time, then finish. If a listed recipe already does it or it cannot be reused, finish without saving.";
+}
+
+export default {
+  name: "bun-tools",
+  description: "One Bun script per step for searches, reads, edits and commands, with edit history, undo and recipes.",
+  skill: { name: "bun-tools", file: join(import.meta.dir, "SKILL.md") },
+  session,
+  reminder,
+  gates: ["shell", "read", "edit", "write", "search"],
+  gate,
+  stop,
+} satisfies Tool;

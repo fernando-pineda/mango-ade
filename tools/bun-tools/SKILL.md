@@ -11,7 +11,7 @@ description: >-
 One tool call per step. Put every search, read, edit and command the step needs in one script:
 
 ```
-bun ~/.config/bun-tools/run.ts <<'EOF'
+bun ~/.config/mango-tools/bun-tools/run.ts <<'EOF'
 const [hits] = await Promise.all([search("createOrder", "src"), files("*.test.ts")])
 await read("src/order.ts", 1, 80)
 await edit("src/order.ts", "old text", "new text")
@@ -53,7 +53,7 @@ Every helper is a global, is awaited, prints its own result under a `## title` l
 Do not escape it. Put it in a raw block before the code, then use the name as a variable:
 
 ```
-bun ~/.config/bun-tools/run.ts <<'EOF'
+bun ~/.config/mango-tools/bun-tools/run.ts <<'EOF'
 <<<OLD
   const label = `order-${id}`;
 >>>
@@ -68,22 +68,22 @@ EOF
 
 Every `edit`, `edits`, `write` and `saveRecipe` stores the previous content first. One script is one history entry.
 `await undo()` reverts the last script that changed files, `await undo(3)` the last three. Entries are kept 7 days.
-From the shell: `bun ~/.config/bun-tools/run.ts history` and `bun ~/.config/bun-tools/run.ts undo 2`.
+From the shell: `bun ~/.config/mango-tools/bun-tools/run.ts history` and `bun ~/.config/mango-tools/bun-tools/run.ts undo 2`.
 
 ## Recipes
 
-A recipe is a saved script with arguments. Recipes live outside the project, in `~/.config/bun-tools/recipes/`.
+A recipe is a saved script with arguments. Recipes live outside the project, in `~/.config/mango-tools/recipes/`.
 
 - List them: `await recipes()`.
 - Run one inside a script: `await recipe("test-failures", {cmd: "bun test"})`.
-- Run one alone: `bun ~/.config/bun-tools/run.ts recipe test-failures cmd="bun test"`.
+- Run one alone: `bun ~/.config/mango-tools/bun-tools/run.ts recipe test-failures cmd="bun test"`.
 
 An individual process that you repeat MUST be saved as a recipe before you finish: the same sequence of steps for a
 second time, in this session or a previous one. Use an existing recipe when one fits, and improve it by saving again
 under the same name.
 
 ```
-bun ~/.config/bun-tools/run.ts <<'EOF'
+bun ~/.config/mango-tools/bun-tools/run.ts <<'EOF'
 <<<CODE
 const result = await run(`bun test ${args.file}`, {quiet: true})
 print(result.out.split("\n").filter((line) => /fail|error/i.test(line)).join("\n") || "all passed")

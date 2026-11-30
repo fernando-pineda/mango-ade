@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { CACHE as CACHE_ROOT, CONFIG, STATE, projectRoot, readJson, slug, tilde, writeJson } from "../core/paths.ts";
 
-const home = homedir();
-export const CONFIG = join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "bun-tools");
-export const CACHE = join(process.env.XDG_CACHE_HOME ?? join(home, ".cache"), "bun-tools");
-export const STATE = join(process.env.XDG_STATE_HOME ?? join(home, ".local/state"), "bun-tools");
+const CACHE = join(CACHE_ROOT, "history");
+export const RECIPES = join(CONFIG, "recipes");
 export const KEEP_DAYS = 7;
 const SECTION_LINES = 200;
 const SECTION_CHARS = 12000;
@@ -15,24 +14,12 @@ const TOTAL_CHARS = 40000;
 type Opts = Record<string, any>;
 type Entry = { run?: string; undone?: string; ts: number; path?: string; before?: string | null; after?: string | null; dir: string };
 
-export const slug = (p: string) => p.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
-export const readJson = (path: string, fallback: any) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : fallback);
-export const writeJson = (path: string, value: any) => {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(value, null, 1));
-};
-
-export function projectRoot(cwd = process.cwd()) {
-  const git = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"], { cwd, stderr: "ignore" });
-  return git.exitCode === 0 ? git.stdout.toString().trim() : cwd;
-}
-
 const runId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 const day = (ts = Date.now()) => new Date(ts).toISOString().slice(0, 10);
 const shown = (path: string) => {
   const rel = relative(process.cwd(), resolve(path)) || ".";
-  return rel.startsWith("..") ? resolve(path).replace(home, "~") : rel;
+  return rel.startsWith("..") ? tilde(resolve(path)) : rel;
 };
 const current = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : null);
 
@@ -235,13 +222,13 @@ export async function undo(...rest: any[]) {
 }
 
 const RECIPE_NAME = /^[a-z0-9][a-z0-9-]*$/;
-const usageFile = join(STATE, "usage.json");
+const usageFile = join(STATE, "recipe-usage.json");
 
 export function recipeDirs(cwd = process.cwd()) {
   return [
-    { scope: "project", dir: join(CONFIG, "recipes", slug(projectRoot(cwd))) },
-    { scope: "global", dir: join(CONFIG, "recipes") },
-    { scope: "factory", dir: join(CONFIG, "factory") },
+    { scope: "project", dir: join(RECIPES, slug(projectRoot(cwd))) },
+    { scope: "global", dir: RECIPES },
+    { scope: "factory", dir: join(import.meta.dir, "factory") },
   ];
 }
 
@@ -291,7 +278,7 @@ export async function saveRecipe(name: string, description: string, code: string
   } finally {
     rmSync(trial);
   }
-  const target = join(CONFIG, "recipes", ...(opts.project ? [slug(projectRoot())] : []), `${name}.ts`);
+  const target = join(RECIPES, ...(opts.project ? [slug(projectRoot())] : []), `${name}.ts`);
   store("recipe", target, current(target), module, { quiet: true });
   emit(`recipe ${name} saved (${opts.project ? "this project" : "all projects"})`, `run it with: await recipe(${JSON.stringify(name)}, {${names}})`, opts);
 }
