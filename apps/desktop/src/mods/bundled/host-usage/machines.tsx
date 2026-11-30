@@ -2,10 +2,9 @@ import { useEffect, useState } from "react"
 
 import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
 import { Disc3Icon } from "@/components/animate-ui/icons/disc-3"
-import { GlobeIcon } from "@/components/animate-ui/icons/globe"
-import { HouseIcon } from "@/components/animate-ui/icons/house"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
 import { Detail } from "@/components/detail"
+import { PlaceIcon } from "@/components/place-icon"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import type { HostDetails, HostStats, PlaceSnapshot } from "@/lib/ipc"
 import { placeAddress, placeDot, placeText } from "@/lib/place-status"
@@ -137,7 +136,6 @@ function MachineRow({ snapshot, mango }: { snapshot: PlaceSnapshot; mango: ModAp
   const stats = useHostStats(snapshot, mango)
   const [open, setOpen] = useState(false)
   const card = useCard(snapshot, open, mango)
-  const MachineIcon = snapshot.place === "local" ? HouseIcon : GlobeIcon
   return (
     <HoverCard open={open} onOpenChange={setOpen}>
       <HoverCardTrigger
@@ -147,7 +145,7 @@ function MachineRow({ snapshot, mango }: { snapshot: PlaceSnapshot; mango: ModAp
         data-status={snapshot.status.kind}
       >
         <span className="relative flex shrink-0 text-muted-foreground">
-          <MachineIcon size={14} />
+          <PlaceIcon place={snapshot.place} size={14} />
           <span
             className={cn("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-sidebar", placeDot(snapshot))}
           />

@@ -6,11 +6,3 @@ export function SectionTitle({ title, detail }: { title: string; detail: string 
     </div>
   )
 }
-
-export function Panel({ children, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div className="mb-3 flex flex-col gap-2 rounded-lg border bg-card/40 p-3" {...props}>
-      {children}
-    </div>
-  )
-}
