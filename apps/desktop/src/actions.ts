@@ -5,7 +5,7 @@ import { createSession, renameSession, type PlaceId, type SplitRequest } from "@
 import { withoutTrailingSlash } from "@/dialogs/directory-path"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 import { rememberDir } from "@/state/recent-dirs"
-import { openSession, placeSession, splitPane, workspaceStore } from "@/state/workspace"
+import { openSession, openTab, placeSession, splitPane, workspaceStore } from "@/state/workspace"
 
 export async function newAgent(place: PlaceId, name: string, cwd: string | null, line: string): Promise<void> {
   const session = await createSession({ place, parent: null, name, cwd, command: shellLine(line) })
@@ -38,6 +38,14 @@ export async function splitFocused(edge: Direction): Promise<void> {
   if (!pane) return
   const key = await newShell(active, pane.session)
   if (key !== null) splitPane(pane.id, edge, key)
+}
+
+export async function newTerminalTab(agentKey: SessionKey): Promise<void> {
+  const { layouts } = workspaceStore.get()
+  const agent = layouts[agentKey]
+  const pane = agent ? findPane(agent.layout, agent.focused) : undefined
+  const key = await newShell(agentKey, pane?.session ?? agentKey)
+  if (key !== null) openTab(agentKey, { kind: "terminal", session: key })
 }
 
 export async function newSessionIn(agentKey: SessionKey): Promise<void> {

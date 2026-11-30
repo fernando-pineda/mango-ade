@@ -208,10 +208,10 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
                         {hasDisplay(row.entry.key) ? (
                           <ContextMenuItem
                             onClick={() => {
-                              openTab(row.entry.agentKey, { kind: "display", session: row.entry.key })
+                              openTab(row.entry.agentKey, { kind: "browser", session: row.entry.key })
                             }}
                           >
-                            View display
+                            Open browser
                           </ContextMenuItem>
                         ) : null}
                         <ContextMenuItem

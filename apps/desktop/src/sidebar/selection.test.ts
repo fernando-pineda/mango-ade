@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { TERMINALS } from "@/layout/tabs"
 import { panes } from "@/layout/tree"
 import type { PlaceId } from "@/lib/ipc"
 import type { SessionEntry, SessionKey } from "@/state/places"
@@ -114,5 +115,26 @@ describe("selected sidebar row", () => {
     const { workspace, selected } = await startApp()
     workspace.openSession("local:1", "local:3")
     expect(selected(new Map())).toBeNull()
+  })
+
+  it("focuses an existing terminal tab instead of overwriting the terminal layout", async () => {
+    const { workspace } = await startApp()
+    workspace.openSession("host:1", "host:1")
+    workspace.openTab("host:1", { kind: "terminal", session: "host:2" })
+    workspace.selectTab("host:1", TERMINALS)
+    workspace.openSession("local:1", "local:1")
+
+    const before = workspace.workspaceStore.get().layouts["host:1"]
+    workspace.openSession("host:1", "host:2")
+
+    const state = workspace.workspaceStore.get()
+    expect(state.active).toBe("host:1")
+    expect(state.tabs["host:1"]?.active).toBe("terminal:host:2")
+    expect(state.layouts["host:1"]).toBe(before)
+
+    workspace.closeTab("host:1", "terminal:host:2")
+    workspace.openSession("host:1", "host:2")
+    expect(workspace.workspaceStore.get().tabs["host:1"]?.active).toBe(TERMINALS)
+    expect(workspace.workspaceStore.get().layouts["host:1"]?.layout).toMatchObject({ kind: "pane", session: "host:2" })
   })
 })
