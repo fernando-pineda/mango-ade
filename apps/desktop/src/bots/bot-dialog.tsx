@@ -213,7 +213,7 @@ function BotForm({
             >
               <SelectTrigger aria-label="Model">
                 <SelectValue>
-                  {model === DEFAULT_MODEL ? (models === null ? "Loading…" : "Provider default") : (models?.models?.find((option) => option.id === model)?.name ?? model)}
+                  {model === DEFAULT_MODEL ? (provider === "" ? "Choose a provider first" : models === null ? "Loading…" : "Provider default") : (models?.models?.find((option) => option.id === model)?.name ?? model)}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
