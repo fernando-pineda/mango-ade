@@ -407,7 +407,7 @@ export async function runCommand(place: PlaceId, program: string, args: readonly
   return v.parse(runOutputSchema, await invoke("run_command", { place, program, args }))
 }
 
-export type ConfigValue = string | number | boolean | ConfigValue[] | ConfigTable
+type ConfigValue = string | number | boolean | ConfigValue[] | ConfigTable
 export type ConfigTable = { [key: string]: ConfigValue }
 
 const configValueSchema: v.GenericSchema<ConfigValue> = v.lazy(() =>

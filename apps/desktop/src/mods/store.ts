@@ -6,7 +6,7 @@ import { createStore } from "@/lib/store"
 
 import { modApi, type Contributions, type Icon, type UsageProvider } from "./api"
 import { BUNDLED } from "./bundled"
-import { loadMods, type LoadedMod, type ModSource } from "./loader"
+import { loadMods, withUserMods, type LoadedMod, type ModSource } from "./loader"
 
 const RELOAD_DELAY_MS = 150
 
@@ -14,9 +14,10 @@ export type Filler<P> = { name: string; component: ComponentType<P> }
 
 type ZoneProps<K extends "footer" | "machines"> = NonNullable<Contributions[K]> extends ComponentType<infer P> ? P : never
 
-export type ModsState = {
+type Listed = Pick<ModsListing, "folder" | "configError">
+
+type ModsState = Listed & {
   mods: readonly LoadedMod[]
-  configError: string | null
   failed: number
   footer: readonly Filler<ZoneProps<"footer">>[]
   machines: readonly Filler<ZoneProps<"machines">>[]
@@ -31,7 +32,7 @@ function fillers<P>(mods: readonly LoadedMod[], zone: (contributions: Contributi
   })
 }
 
-export function derive(mods: readonly LoadedMod[], configError: string | null = null): ModsState {
+export function derive(mods: readonly LoadedMod[], { folder, configError }: Listed = { folder: "", configError: null }): ModsState {
   const usage = new Map<string, UsageProvider>()
   const programIcons = new Map<string, Icon>()
   for (const { contributions } of mods) {
@@ -40,6 +41,7 @@ export function derive(mods: readonly LoadedMod[], configError: string | null = 
   }
   return {
     mods,
+    folder,
     configError,
     failed: mods.filter((mod) => mod.error !== null).length,
     footer: fillers(mods, (contributions) => contributions.footer),
@@ -52,8 +54,8 @@ export function derive(mods: readonly LoadedMod[], configError: string | null = 
 export const modsStore = createStore<ModsState>(derive([]))
 
 export function markFailed(name: string, error: string) {
-  const { mods, configError } = modsStore.get()
-  modsStore.set(derive(mods.map((mod) => (mod.name === name ? { ...mod, error, contributions: {} } : mod)), configError))
+  const state = modsStore.get()
+  modsStore.set(derive(state.mods.map((mod) => (mod.name === name && mod.error === null ? { ...mod, error, contributions: {} } : mod)), state))
 }
 
 function configFor(configs: ModsListing["configs"], name: string): ConfigTable {
@@ -75,13 +77,28 @@ function userSource(folder: string, entry: ModsListing["entries"][number], gener
 
 let generation = 0
 
+async function listingOrProblem(): Promise<ModsListing> {
+  try {
+    return await loadModsListing()
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return { folder: "", entries: [], configs: {}, configError: `cannot list the mods: ${reason}` }
+  }
+}
+
 async function reload() {
   generation += 1
   const current = generation
-  const listing = await loadModsListing()
-  const sources = [...BUNDLED, ...listing.entries.map((entry) => userSource(listing.folder, entry, current))]
-  const mods = await loadMods(sources, (name) => modApi(configFor(listing.configs, name)))
-  if (current === generation) modsStore.set(derive(mods, listing.configError))
+  const listing = await listingOrProblem()
+  const apiFor = (name: string) => modApi(configFor(listing.configs, name))
+  const bundled = await loadMods(BUNDLED, apiFor)
+  if (current !== generation) return
+  modsStore.set(derive(bundled, listing))
+  const users = await loadMods(
+    listing.entries.map((entry) => userSource(listing.folder, entry, current)),
+    apiFor,
+  )
+  if (current === generation) modsStore.set(derive(withUserMods(bundled, users), listing))
 }
 
 export async function startMods(): Promise<void> {

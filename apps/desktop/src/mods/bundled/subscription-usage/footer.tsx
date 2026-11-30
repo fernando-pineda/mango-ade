@@ -14,7 +14,7 @@ const HOT = 90
 
 export type Reading = { items: UsageItem[]; error: null; at: number } | { items: null; error: string; at: number }
 
-export function useReadings(providers: readonly UsageProvider[]): ReadonlyMap<string, Reading> {
+function useReadings(providers: readonly UsageProvider[]): ReadonlyMap<string, Reading> {
   const [readings, setReadings] = useState<ReadonlyMap<string, Reading>>(new Map())
   useEffect(() => {
     let live = true
@@ -72,7 +72,7 @@ function ProviderCard({ provider, reading }: { provider: UsageProvider; reading:
       <span className="font-medium">{provider.name}</span>
       {reading?.error ? <p className="text-destructive">{reading.error}</p> : null}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-        {reading?.items?.map((item) => <Detail key={item.label} label={item.detail ?? item.label} value={item.text} />)}
+        {reading?.items?.map((item, index) => <Detail key={index} label={item.detail ?? item.label} value={item.text} />)}
         {reading ? <Detail label="Updated" value={new Date(reading.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} /> : null}
       </dl>
       {reading ? null : <p className="text-muted-foreground">Reading…</p>}
@@ -96,7 +96,7 @@ function ProviderUsage({ provider, reading }: { provider: UsageProvider; reading
         </span>
         {reading === undefined ? <span className="text-muted-foreground">…</span> : null}
         {reading?.error ? <span className="text-destructive">!</span> : null}
-        {reading?.items?.map((item) => <Value key={item.label} item={item} />)}
+        {reading?.items?.map((item, index) => <Value key={index} item={item} />)}
       </HoverCardTrigger>
       <HoverCardContent side="top">
         <ProviderCard provider={provider} reading={reading} />

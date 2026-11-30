@@ -31,9 +31,10 @@ export function ModsList({ mods, configError }: { mods: readonly LoadedMod[]; co
 export function ModsSection() {
   const mods = modsStore.use((state) => state.mods)
   const configError = modsStore.use((state) => state.configError)
+  const folder = modsStore.use((state) => state.folder)
   return (
     <div className="max-w-2xl">
-      <SectionTitle detail="Built-in mods and the mods in ~/.config/mango/mods, reloaded when a file is saved." title="Mods" />
+      <SectionTitle detail={`Built-in mods and the mods in ${folder || "the mods folder"}, reloaded when a file is saved.`} title="Mods" />
       <ModsList configError={configError} mods={mods} />
     </div>
   )

@@ -7,7 +7,7 @@ import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 import { ClaudeMark, GeminiMark } from "../program-icons/marks"
 import { FalMark, MistralMark } from "./marks"
 
-export type Kind = {
+type Kind = {
   name: string
   icon: Icon
   command?: readonly string[]
@@ -33,9 +33,9 @@ grep -m1 '"control_response"' "$dir/out" || { echo "no reply from the claude CLI
 
 const ANTIGRAVITY_SCRIPT = `mkdir -p "$HOME/.cache/mango-usage/agy" && cd "$HOME/.cache/mango-usage/agy" && exec agy -p /usage --output-format json`
 
-const FAL_SCRIPT = `exec curl -sS -m 15 -H "Authorization: Key $FAL_KEY" "https://api.fal.ai/v1/account/billing?expand=credits"`
+const FAL_SCRIPT = `printf 'header = "Authorization: Key %s"\\n' "$FAL_KEY" | curl -sS -m 15 -K - "https://api.fal.ai/v1/account/billing?expand=credits"`
 
-const DAYTONA_SCRIPT = `printf 'sandboxes '; curl -sS -m 15 -H "Authorization: Bearer $DAYTONA_KEY" "https://app.daytona.io/api/sandbox?states=started"; echo; printf 'wallet '; daytona billing wallet -o json 2>&1 | tr -d '\\n'; echo`
+const DAYTONA_SCRIPT = `printf 'sandboxes '; printf 'header = "Authorization: Bearer %s"\\n' "$DAYTONA_KEY" | curl -sS -m 15 -K - "https://app.daytona.io/api/sandbox?states=started"; echo; printf 'wallet '; daytona billing wallet -o json 2>&1 | tr -d '\\n'; echo`
 
 const resetSchema = v.nullish(v.union([v.number(), v.string()]))
 

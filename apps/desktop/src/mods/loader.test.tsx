@@ -10,7 +10,7 @@ import { ModsList } from "@/settings/mods-section"
 
 import { modApi } from "./api"
 import { BUNDLED } from "./bundled"
-import { loadMods, type ModSource } from "./loader"
+import { loadMods, withUserMods, type ModSource } from "./loader"
 import { derive } from "./store"
 
 let folder = ""
@@ -54,11 +54,20 @@ describe("mods loader", () => {
     expect(derive(mods).failed).toBe(5)
   })
 
-  it("lets a user mod replace the bundled mod of the same name", async () => {
-    const replacement = await userMod("program-icons", "export default () => ({ programIcons: { only: () => null } })")
-    const mods = await loadMods([...BUNDLED, replacement], api)
-    expect(mods.filter((mod) => mod.name === "program-icons").map((mod) => mod.origin)).toEqual(["user"])
-    expect([...derive(mods).programIcons.keys()]).toEqual(["only"])
+  it("lets a user mod replace the bundled mod of the same name unless it fails", async () => {
+    const bundled = await loadMods(BUNDLED, api)
+    const replacement = await loadMods([await userMod("program-icons", "export default () => ({ programIcons: { only: () => null } })")], api)
+    const replaced = withUserMods(bundled, replacement)
+    expect(replaced.filter((mod) => mod.name === "program-icons").map((mod) => mod.origin)).toEqual(["user"])
+    expect([...derive(replaced).programIcons.keys()]).toEqual(["only"])
+
+    const broken = await loadMods([await userMod("host-usage", "export default () => ({")], api)
+    const kept = derive(withUserMods(bundled, broken))
+    expect(kept.machines.map((filler) => filler.name)).toEqual(["host-usage"])
+    expect(kept.mods.filter((mod) => mod.name === "host-usage").map((mod) => [mod.origin, mod.error === null])).toEqual([
+      ["bundled", true],
+      ["user", false],
+    ])
   })
 
   it("shows each failed mod and the config error in Settings", async () => {

@@ -25,8 +25,9 @@ export function SettingsScreen() {
       <Tabs
         className="min-h-0 flex-1 overflow-y-auto p-4"
         value={section}
-        onValueChange={(value: SettingsSection) => {
-          settingsSectionStore.set(value)
+        onValueChange={(value: string) => {
+          const picked = SECTIONS.find((candidate) => candidate.id === value)
+          if (picked) settingsSectionStore.set(picked.id)
         }}
       >
         <TabsList>
