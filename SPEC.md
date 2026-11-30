@@ -22,7 +22,7 @@ Mango is an agentic development environment: a daemon that owns terminal session
 - Host: the VPS (Linux). Runs `mango daemon` as a systemd user service.
 - Local: the Mac that runs the desktop app. Runs its own `mango daemon`, started by the app on first use.
 - The two daemons never talk to each other. The app is a client of both and holds no session state.
-- Local has no displays and no computer use.
+- Local has displays and computer use only on macOS (headless Chrome, see Displays and computer use); Local on Linux has none.
 - The iOS app connects to Host only.
 
 ## Components
@@ -70,6 +70,7 @@ One binary, `mango`, with subcommands.
   3. its holder scope (Linux with systemd): every holder runs in its own scope named `mango-session-<id>-<random>`, which processes keep even after `setsid`; a process in the scope of a session that is no longer listed is refused;
   4. its agent display: processes in the cgroup slice of an agent's display are that agent;
   5. its session key: `MANGO_SESSION_KEY`, a random per-session value the CLI sends at connect. A key that matches no listed session is refused.
+  A macOS daemon has only steps 1, 2 and 5: it has no holder scopes, and its displays are headless Chrome processes outside any session, so step 4 never applies.
   Without any of these the caller is the owner. A process that ended before it was identified, or sits deeper than 256 processes, is refused, never the owner. The evidence is collected when the connection is accepted, before the handshake.
 - The owner may do anything. A session:
   - creates, closes, renames, types into, resizes, attaches to and arranges only itself and its descendants (including descendants that exited and are listed as done);
@@ -79,7 +80,7 @@ One binary, `mango`, with subcommands.
   - never runs programs or installs skills through the daemon (host stats and skill status stay readable);
   - lists and reads every session and its timeline, lists displays and apps, and runs `mango doctor`.
 - A refused request fails with the reason; the CLI exits with code 1.
-- Limits: this stops a confused or prompt-injected agent that uses mango commands and ordinary shell tricks (a forged `MANGO_SESSION`, a dropped key, `&`, `nohup`, `setsid` under systemd). It is not a sandbox between processes of one Unix user: such a process can read another session's key from its environment or spec file, and a process that leaves its process tree, POSIX session, holder scope and display slice together (`systemd-run --user`, or `setsid` on macOS and without systemd) and drops its key is taken for the owner. So is, without systemd, a background process of a session that ended before the daemon restarted, and a process left behind by a session whose holder an older daemon started. Separate Unix users per agent would be needed for that.
+- Limits: this stops a confused or prompt-injected agent that uses mango commands and ordinary shell tricks (a forged `MANGO_SESSION`, a dropped key, `&`, `nohup`, `setsid` under systemd). It is not a sandbox between processes of one Unix user: such a process can read another session's key from its environment or spec file, and a process that leaves its process tree, POSIX session, holder scope and display slice together (`systemd-run --user`, or `setsid` on macOS and without systemd) and drops its key is taken for the owner. So is, without systemd, a background process of a session that ended before the daemon restarted, and a process left behind by a session whose holder an older daemon started. Taken for the owner, such a process may also watch, control and act on every display, including the owner's browser. Separate Unix users per agent would be needed for that.
 
 ## Messages
 
@@ -182,7 +183,7 @@ Paste and links in the terminal
 ## Tabs
 
 - A tab strip sits above the terminal area and belongs to the selected agent. Its first tab is the agent's terminal layout (program icon, name, state indicator); it cannot be closed, and splits, zoom and `mango layout` work inside it as before.
-- An agent on a place that runs displays has one Display tab: its virtual display, with its own Chrome on it. The tab is always there and cannot be closed. The app asks each place whether it runs displays; today only the Host does, and a Local agent shows no Display tab and no text about it.
+- An agent on a place that runs displays has one Display tab: its virtual display, with its own Chrome on it. The tab is always there and cannot be closed. The app asks each place whether it runs displays and whether its display stack is ready (`mango doctor`'s display checks). The Host runs displays, and so does Local on macOS. A place without displays, or whose stack is not ready, shows no Display tab and no text about it.
 - "View display" in the row menu and the pane menu opens the display of a child session as an extra tab in its agent's strip, labelled with the child's name. That tab has a close button while it is active.
 - Clicking a session in the sidebar or the palette shows the terminal tab. An agent arranging the view with `mango layout` does not switch tabs.
 - Tabs are saved with the workspace and survive a restart. A Browser tab saved by an older app opens as the Display tab of the same session.
@@ -207,9 +208,9 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 - Each place lists its own files through its own daemon: everything the owner's user can read (no sudo), previews, "open terminal here" (a session in that place), "send path to an agent" (sessions of that place).
 - Host only: upload by dragging from Finder, download to this machine, resumable transfers and their progress. Local hides them, since its files are already on this machine.
 
-## Displays and computer use (Host only)
+## Displays and computer use
 
-- A display is a virtual X display (Xvfb). No KVM or GPU is needed.
+- On Linux a display is a virtual X display (Xvfb). No KVM or GPU is needed. On macOS a display is a headless Chrome (below).
 - The owner has one display, shown in the Browser entry of the sidebar. It is always alive.
 - Each Host agent (top-level session) gets its own display when its session is created; a child session gets one on its first computer use action or when its display is viewed. An agent never moves the owner's pointer.
 - A display starts at 1280x800. Only the owner resizes it (the `Resize` request of the display family); an agent's request is refused. A display keeps its size across a daemon restart.
@@ -218,8 +219,17 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 - Agents act through OS level input (XTest by default), following the Anthropic computer use tool schema, exposed by CLI and MCP.
 - An agent acts only on its own display; the daemon refuses an agent's request for another display (see Caller identity). The owner's display is reached only from the app.
 - Video (H.264) is encoded only while someone is watching. The owner can take control, which pauses the agent's input.
-- `mango doctor` reports what is missing. Without a display stack, the Browser entry and the Display tabs show the reason instead of a picture; everything else works.
+- `mango doctor` reports what is missing. Without a ready display stack the place shows no Display tabs and the Browser entry shows the reason instead of a picture; everything else works.
 - Showing a Display tab starts Chrome on that display when no Chrome window is there. When the last Chrome window of an agent display closes or Chrome exits, the daemon starts Chrome again; if it closes again within 5 seconds of that restart, it is left closed until the next tab or `browser` command. `mango browser open` starts Chrome when it is not running. A request that starts Chrome on a display with no Chrome window answers once that window holds the keyboard focus, so input sent right after it reaches Chrome. The owner's Chrome uses a fixed profile directory of its own, outside the named profiles; an agent's Chrome uses the profile it holds, else a disposable one. Agents run as the same user and can read that directory, so this only keeps the CLI off it.
+
+### Displays on macOS
+
+- Each display (every agent, and the owner's) is its own headless Google Chrome, driven over the DevTools protocol on a pipe; no port is opened. Input (clicks, keys, typing, scroll) goes to the page through DevTools, not through the OS, so the Mac needs no Screen Recording or Accessibility permission and the owner's pointer and keys are never touched.
+- A display starts on first use: an agent's first `browser` or `computer` command, a Display tab or the Browser entry. It does not start when the session is created, because an idle headless Chrome takes 180-400 MB (measured on an M3 Pro). Idle close is 15 minutes, as on Linux.
+- A popup or new tab becomes the page agents act on and the viewer shows; when it closes, the page under it is shown again. JavaScript dialogs (`alert`, `confirm`, `prompt`) are accepted at once and written to the display's log.
+- `Resize` sets the page size and restarts the video at the new size.
+- When the Chrome of a display exits, the display ends; it starts again on next use. Displays do not survive a daemon restart.
+- Needs Google Chrome in /Applications or ~/Applications and ffmpeg with libx264 (`brew install ffmpeg`). ffmpeg is looked up on the login PATH first, so a Mango.app started from Finder finds Homebrew's. `mango doctor` names both.
 
 ## Vault
 
