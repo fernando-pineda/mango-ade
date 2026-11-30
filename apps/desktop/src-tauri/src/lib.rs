@@ -45,8 +45,9 @@ pub fn mobile_run() {
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
-        .register_uri_scheme_protocol(mods::SCHEME, |_context, request| {
-            match config::config_path() {
+        .register_uri_scheme_protocol(
+            mods::SCHEME,
+            |_context, request| match config::config_path() {
                 Ok(config) => mods::serve(&mods::dir(&config), request.uri().path()),
                 Err(error) => {
                     eprintln!("mods unavailable: {error}");
@@ -55,8 +56,8 @@ pub fn run() -> Result<(), tauri::Error> {
                         .body(Vec::new())
                         .unwrap_or_default()
                 }
-            }
-        })
+            },
+        )
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             #[cfg(target_os = "ios")]

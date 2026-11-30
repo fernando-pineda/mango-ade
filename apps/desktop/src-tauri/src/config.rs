@@ -9,11 +9,11 @@ use std::net::Ipv4Addr;
 #[cfg(target_os = "ios")]
 use std::sync::OnceLock;
 
+use mango_transport::{HostCredentialPaths, QUIC_PORT};
 #[cfg(target_os = "ios")]
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 #[cfg(not(target_os = "ios"))]
 use mango_transport::{TailscaleCli, default_config_path, default_socket_path};
-use mango_transport::{HostCredentialPaths, QUIC_PORT};
 use serde::{Deserialize, Serialize};
 use toml::Table;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike};
@@ -562,9 +562,15 @@ mod tests {
     #[test]
     fn tailscale_ip_matches_cgnat_and_ula_ranges_only() {
         assert!(is_tailscale_ip("100.64.0.1".parse::<IpAddr>().unwrap()));
-        assert!(is_tailscale_ip("100.127.255.254".parse::<IpAddr>().unwrap()));
-        assert!(is_tailscale_ip("fd7a:115c:a1e0::1".parse::<IpAddr>().unwrap()));
-        assert!(!is_tailscale_ip("100.63.255.255".parse::<IpAddr>().unwrap()));
+        assert!(is_tailscale_ip(
+            "100.127.255.254".parse::<IpAddr>().unwrap()
+        ));
+        assert!(is_tailscale_ip(
+            "fd7a:115c:a1e0::1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_tailscale_ip(
+            "100.63.255.255".parse::<IpAddr>().unwrap()
+        ));
         assert!(!is_tailscale_ip("100.128.0.1".parse::<IpAddr>().unwrap()));
         assert!(!is_tailscale_ip("192.168.1.10".parse::<IpAddr>().unwrap()));
         assert!(!is_tailscale_ip("2001:db8::1".parse::<IpAddr>().unwrap()));
