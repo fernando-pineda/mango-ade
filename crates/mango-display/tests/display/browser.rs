@@ -377,7 +377,11 @@ async fn multiple_browser_tabs_open_separate_windows_and_report_titles() {
     if !harness.has_stack(true).await {
         return;
     }
-    let mut watcher = harness.watch_tab(agent(1), Some(TabId(1))).await;
+    let mut watcher = if harness.has_video_stack().await {
+        Some(harness.watch_tab(agent(1), Some(TabId(1))).await)
+    } else {
+        None
+    };
     assert_eq!(
         harness
             .request(DisplayRequest::Browser {
@@ -400,17 +404,19 @@ async fn multiple_browser_tabs_open_separate_windows_and_report_titles() {
             .await,
         DisplayResponse::Opened
     );
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            if let DisplayEvent::Page(page) = watcher.next().await
-                && page.title == "VPS Alpha"
-            {
-                return;
+    if let Some(watcher) = &mut watcher {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let DisplayEvent::Page(page) = watcher.next().await
+                    && page.title == "VPS Alpha"
+                {
+                    return;
+                }
             }
-        }
-    })
-    .await
-    .expect("did not receive VPS Alpha page title");
+        })
+        .await
+        .expect("did not receive VPS Alpha page title");
+    }
 
     assert_eq!(
         harness
