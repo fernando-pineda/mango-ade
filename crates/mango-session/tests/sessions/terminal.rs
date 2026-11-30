@@ -3,8 +3,8 @@ use std::time::Duration;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
-use mango_protocol::session::{Session, SessionEvent, SessionRequest, SessionResponse};
-use tokio::time::Instant;
+use mango_client::Events;
+use mango_protocol::session::{Session, SessionEvent, SessionId, SessionRequest, SessionResponse};
 
 use crate::support::{
     Host, Rendered, attach, contains, next_event, output_until, snapshot_containing,
@@ -183,39 +183,48 @@ async fn a_large_paste_goes_through_without_stalling() {
 
 #[tokio::test]
 async fn a_client_that_falls_behind_is_detached_and_can_attach_again() {
-    const BEHIND: u64 = 16 * 1024 * 1024;
-    const MAX_EVENTS: usize = 100_000;
+    const FIRST_BEHIND: u64 = 16 * 1024 * 1024;
+    const LAST_BEHIND: u64 = 256 * 1024 * 1024;
     let mut host = Host::start().await;
     let info = host.create(None, "flood", "exec yes flood").await;
     let mut slow = host.client().await;
     {
-        let start = host.scrollback_total(info.id).await;
-        let (_, mut events) = attach(&mut slow, info.id, 80, 24).await;
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let mut produced = start;
-        while produced - start <= BEHIND && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            produced = host.scrollback_total(info.id).await;
-        }
-        assert!(
-            produced - start > BEHIND,
-            "the session produced only {} bytes",
-            produced - start
-        );
-        let detached = async {
-            for _ in 0..MAX_EVENTS {
-                match next_event(&mut events).await {
-                    SessionEvent::Output { .. } => {}
-                    SessionEvent::Detached { session } => return session,
-                    other => panic!("unexpected event {other:?}"),
-                }
+        let (snapshot, mut events) = attach(&mut slow, info.id, 80, 24).await;
+        let mut received = snapshot.offset;
+        let mut behind = FIRST_BEHIND;
+        loop {
+            assert!(
+                behind <= LAST_BEHIND,
+                "not detached at {LAST_BEHIND} bytes behind"
+            );
+            let target = host.wait_scrollback_total(info.id, received + behind).await;
+            if detached_before(&mut events, info.id, &mut received, target).await {
+                break;
             }
-            panic!("no Detached within {MAX_EVENTS} events");
-        };
-        assert_eq!(detached.await, info.id);
+            behind *= 2;
+        }
     }
     let (snapshot, _) = attach(&mut slow, info.id, 80, 24).await;
     assert_eq!(Rendered::new(&snapshot).row(0), "flood");
+}
+
+async fn detached_before(
+    events: &mut Events<'_, Session>,
+    session: SessionId,
+    received: &mut u64,
+    target: u64,
+) -> bool {
+    while *received < target {
+        match next_event(events).await {
+            SessionEvent::Output { bytes, .. } => *received += bytes.len() as u64,
+            SessionEvent::Detached { session: detached } => {
+                assert_eq!(detached, session);
+                return true;
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    false
 }
 
 #[tokio::test]
