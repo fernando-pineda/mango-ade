@@ -703,14 +703,18 @@ impl Shared {
     }
 
     fn status(&self, session: SessionId, status: ReportedStatus) -> Outcome {
-        let live = self.session(session)?;
-        let shown = self.store.get(session)?.and_then(|stored| {
-            combined(
-                stored.status.as_ref(),
-                stored.status_at_ms,
-                read_detected(&live.dir),
-            )
-        });
+        if self.is_exited(session) {
+            return Err(SessionError::NotFound(session));
+        }
+        let stored = self
+            .store
+            .get(session)?
+            .ok_or(SessionError::NotFound(session))?;
+        let shown = combined(
+            stored.status.as_ref(),
+            stored.status_at_ms,
+            read_detected(&self.session_dir(session)),
+        );
         let changed = shown.as_ref() != Some(&status);
         self.store.set_status(session, &status, now_ms(), changed)?;
         Ok(SessionResponse::Accepted)

@@ -61,8 +61,9 @@ describe("sidebar rows", () => {
     ])
   })
 
-  it("puts waiting agents in Done", () => {
-    expect(sectionOf(entry(1, null, "waiting").session, false)).toBe("done")
+  it("lists waiting agents in their own section above Working", () => {
+    const rows = sidebarRows([entry(1, null, "working"), entry(2, null, "waiting"), entry(3, null, "done")], new Set(), new Set())
+    expect(labels(rows)).toEqual(["Waiting 1", "s2", "Working 1", "s1", "Done 1", "s3"])
   })
 
   it("keeps an agent that never reported in Idle even right after output", () => {

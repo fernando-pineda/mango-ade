@@ -113,9 +113,8 @@ function displayPoint(event: React.PointerEvent<HTMLCanvasElement>): { x: number
   const rect = canvas.getBoundingClientRect()
   const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height)
   const left = rect.left + (rect.width - canvas.width * scale) / 2
-  const top = rect.top + (rect.height - canvas.height * scale) / 2
   const x = Math.floor((event.clientX - left) / scale)
-  const y = Math.floor((event.clientY - top) / scale)
+  const y = Math.floor((event.clientY - rect.top) / scale)
   if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) return null
   return { x, y }
 }
@@ -182,7 +181,7 @@ export function DisplayViewer({ target, browser }: { target: DisplayTarget; brow
   const [run, setRun] = useState(0)
   const visible = useDocumentVisible()
   const targetKey = target.kind === "owner" ? "owner" : `${target.place}:${String(target.session)}`
-  if (!visible) return <div className="size-full bg-black" />
+  if (!visible) return <div className="size-full bg-background" />
   return (
     <DisplayStream
       key={`${targetKey}:${String(browser)}:${String(run)}`}
@@ -213,6 +212,7 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
     })
     const release = () => {
       setControl(false)
+      setHeld(false)
       sender.current?.clear()
       wheel.current = { x: 0, y: 0 }
     }
@@ -308,44 +308,44 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
   }
 
   return (
-    <div className="relative flex size-full items-center justify-center overflow-hidden bg-black">
-      <canvas
-        ref={canvas}
-        className="size-full object-contain outline-none"
-        tabIndex={0}
-        onContextMenu={(event) => {
-          if (control) event.preventDefault()
-        }}
-        onKeyDown={(event) => {
-          onKey(event, true)
-        }}
-        onKeyUp={(event) => {
-          onKey(event, false)
-        }}
-        onPointerDown={(event) => {
-          onButton(event, true)
-        }}
-        onPointerMove={(event) => {
-          const point = control ? displayPoint(event) : null
-          if (point) sender.current?.send({ PointerMove: point })
-        }}
-        onPointerCancel={(event) => {
-          onButton(event, false)
-        }}
-        onPointerUp={(event) => {
-          onButton(event, false)
-        }}
-        onWheel={onWheel}
-      />
-      <Overlay phase={phase} onStart={onStart} />
-      {phase.kind === "live" ? (
-        <div className="absolute top-3 right-3 flex items-center gap-2">
-          {held ? <span className="text-muted-foreground text-xs">Another viewer has control</span> : null}
-          <HaloButton type="button" onClick={toggleControl}>
-            {control ? "Release control" : "Take control"}
-          </HaloButton>
-        </div>
-      ) : null}
+    <div className="flex size-full flex-col bg-background">
+      <div className="flex shrink-0 items-center justify-end gap-2 border-b px-3 py-1.5">
+        {held ? <span className="text-muted-foreground text-xs">Another viewer has control</span> : null}
+        <HaloButton type="button" disabled={phase.kind !== "live"} onClick={toggleControl}>
+          {control ? "Release control" : "Take control"}
+        </HaloButton>
+      </div>
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <canvas
+          ref={canvas}
+          className="size-full object-contain object-top outline-none"
+          tabIndex={0}
+          onContextMenu={(event) => {
+            if (control) event.preventDefault()
+          }}
+          onKeyDown={(event) => {
+            onKey(event, true)
+          }}
+          onKeyUp={(event) => {
+            onKey(event, false)
+          }}
+          onPointerDown={(event) => {
+            onButton(event, true)
+          }}
+          onPointerMove={(event) => {
+            const point = control ? displayPoint(event) : null
+            if (point) sender.current?.send({ PointerMove: point })
+          }}
+          onPointerCancel={(event) => {
+            onButton(event, false)
+          }}
+          onPointerUp={(event) => {
+            onButton(event, false)
+          }}
+          onWheel={onWheel}
+        />
+        <Overlay phase={phase} onStart={onStart} />
+      </div>
     </div>
   )
 }

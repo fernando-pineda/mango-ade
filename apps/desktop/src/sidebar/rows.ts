@@ -3,10 +3,11 @@ import type { Session } from "@/lib/ipc"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import type { AgentLayout } from "@/state/workspace"
 
-export type Section = "pinned" | "working" | "done" | "idle"
+export type Section = "pinned" | "waiting" | "working" | "done" | "idle"
 
 const SECTIONS: readonly { id: Section; title: string }[] = [
   { id: "pinned", title: "Pinned" },
+  { id: "waiting", title: "Waiting" },
   { id: "working", title: "Working" },
   { id: "done", title: "Done" },
   { id: "idle", title: "Idle" },
@@ -25,9 +26,7 @@ export type SidebarRow =
 
 export function sectionOf(session: Session, pinned: boolean): Section {
   if (pinned) return "pinned"
-  if (session.state === "done" || session.state === "waiting") return "done"
-  if (session.state === "working") return "working"
-  return "idle"
+  return session.state ?? "idle"
 }
 
 export function sidebarRows(
