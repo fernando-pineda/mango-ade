@@ -58,6 +58,13 @@ mod linux {
             self.0.as_ref()?.agent_running(pid)
         }
 
+        pub async fn start_agent(&self, session: SessionId) {
+            let Some(displays) = &self.0 else { return };
+            if let Err(error) = displays.start(Target::Agent(session)).await {
+                eprintln!("cannot start the display of session {}: {error}", session.0);
+            }
+        }
+
         pub async fn close(&self, session: SessionId) {
             let Some(displays) = &self.0 else { return };
             match displays.close(Target::Agent(session)).await {
@@ -113,6 +120,8 @@ impl Displays {
     pub fn agent_running(&self, _pid: u32) -> Option<SessionId> {
         None
     }
+
+    pub async fn start_agent(&self, _session: SessionId) {}
 
     pub async fn close(&self, _session: SessionId) {}
 }

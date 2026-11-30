@@ -10,11 +10,12 @@ use mango_daemon::{Callers, DaemonConfig, Evidence, Services};
 use mango_protocol::session::{
     Session, SessionEvent, SessionId, SessionKey, SessionRequest, SessionResponse,
 };
-use mango_session::{HolderCommand, SessionConfig, SessionService, run_holder};
+use mango_session::{HolderCommand, Lifecycle, SessionConfig, SessionService, run_holder};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const GATE_POLL: Duration = Duration::from_millis(20);
+const LIFECYCLE_LOG: &str = "lifecycle.log";
 
 struct NoNetwork;
 
@@ -59,6 +60,23 @@ async fn main() -> ExitCode {
     }
 }
 
+async fn log_lifecycle(path: PathBuf, mut events: tokio::sync::mpsc::UnboundedReceiver<Lifecycle>) {
+    while let Some(event) = events.recv().await {
+        let line = match event {
+            Lifecycle::AgentCreated(session) => format!("created {}\n", session.0),
+            Lifecycle::Ended(session) => format!("ended {}\n", session.0),
+        };
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut log| log.write_all(line.as_bytes()));
+        if let Err(error) = written {
+            eprintln!("cannot write {}: {error}", path.display());
+        }
+    }
+}
+
 struct Identities {
     sessions: SessionService,
     display: Option<SessionId>,
@@ -83,6 +101,7 @@ async fn daemon(state: &Path, socket: &Path, display: Option<SessionId>) -> Resu
         Some(gate) => vec![OsString::from("gated-holder"), gate],
         None => vec![OsString::from("holder")],
     };
+    let (lifecycle, events) = tokio::sync::mpsc::unbounded_channel();
     let service = SessionService::start(SessionConfig {
         state_dir: state.to_owned(),
         daemon_socket: socket.to_owned(),
@@ -90,10 +109,11 @@ async fn daemon(state: &Path, socket: &Path, display: Option<SessionId>) -> Resu
         bin_dir: None,
         login_shell: None,
         config_file: state.join("config.toml"),
-        ended: tokio::sync::mpsc::unbounded_channel().0,
+        lifecycle,
     })
     .await
     .map_err(|error| error.to_string())?;
+    tokio::spawn(log_lifecycle(state.join(LIFECYCLE_LOG), events));
     let services = Services::new()
         .with(service.clone())
         .map_err(|error| error.to_string())?
