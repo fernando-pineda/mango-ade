@@ -8,9 +8,11 @@ use std::time::Duration;
 use mango_transport::{
     HostCredentialPaths, IdentitySource, QuicConnection, QuicListener, UnixError, UnixServer,
 };
+use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::channel::{ChannelError, serve_channel};
+use crate::caller::Evidence;
+use crate::channel::{ChannelError, Peer, serve_channel};
 use crate::service::Services;
 
 pub(crate) const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -81,18 +83,40 @@ where
 async fn serve_unix(unix: &UnixServer, services: Arc<Services>) {
     loop {
         match unix.accept().await {
-            Ok(stream) => {
-                tokio::spawn(log_channel(
-                    serve_channel(stream, services.clone()),
-                    "unix socket",
-                ));
-            }
+            Ok(stream) => match peer_process(&stream) {
+                Ok(pid) => {
+                    tokio::spawn(serve_local(stream, pid, services.clone()));
+                }
+                Err(error) => eprintln!("unix socket peer refused: {error}"),
+            },
             Err(error) => {
                 eprintln!("unix socket accept failed: {error}");
                 tokio::time::sleep(ACCEPT_RETRY).await;
             }
         }
     }
+}
+
+async fn serve_local(stream: UnixStream, pid: u32, services: Arc<Services>) {
+    let examined = services.clone();
+    let evidence = tokio::task::spawn_blocking(move || examined.examine(pid))
+        .await
+        .unwrap_or_else(|error| {
+            Evidence::Unproven(format!("examining the caller failed: {error}"))
+        });
+    log_channel(
+        serve_channel(stream, Peer::LocalProcess(evidence), services),
+        "unix socket",
+    )
+    .await;
+}
+
+fn peer_process(stream: &UnixStream) -> io::Result<u32> {
+    let pid = stream
+        .peer_cred()?
+        .pid()
+        .ok_or_else(|| io::Error::other("the platform does not report the peer process"))?;
+    u32::try_from(pid).map_err(io::Error::other)
 }
 
 async fn serve_network<I: IdentitySource>(
@@ -131,7 +155,10 @@ async fn serve_connection(connection: QuicConnection, services: Arc<Services>) {
     loop {
         match connection.accept_channel().await {
             Ok(stream) => {
-                tokio::spawn(log_channel(serve_channel(stream, services.clone()), peer));
+                tokio::spawn(log_channel(
+                    serve_channel(stream, Peer::OwnerDevice, services.clone()),
+                    peer,
+                ));
             }
             Err(error) => {
                 eprintln!("connection from {peer} ended: {error}");

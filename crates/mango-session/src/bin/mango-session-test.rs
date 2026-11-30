@@ -6,8 +6,10 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use mango_client::Client;
-use mango_daemon::{DaemonConfig, Services};
-use mango_protocol::session::{Session, SessionEvent, SessionId, SessionRequest, SessionResponse};
+use mango_daemon::{Callers, DaemonConfig, Evidence, Services};
+use mango_protocol::session::{
+    Session, SessionEvent, SessionId, SessionKey, SessionRequest, SessionResponse,
+};
 use mango_session::{HolderCommand, SessionConfig, SessionService, run_holder};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 
@@ -31,12 +33,18 @@ async fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let outcome = match args.as_slice() {
         ["holder", dir] => run_holder(Path::new(dir)).await.map_err(|error| error.to_string()),
-        ["daemon", state, socket] => daemon(Path::new(state), Path::new(socket)).await,
+        ["daemon", state, socket] => daemon(Path::new(state), Path::new(socket), None).await,
+        ["daemon", state, socket, display] => match display.parse() {
+            Ok(display) => {
+                daemon(Path::new(state), Path::new(socket), Some(SessionId(display))).await
+            }
+            Err(error) => Err(format!("display session: {error}")),
+        },
         ["call", socket, request] => call(Path::new(socket), request).await,
         ["attach", socket, session, cols, rows, millis] => {
             attach(Path::new(socket), session, cols, rows, millis).await
         }
-        _ => Err("usage: holder <dir> | daemon <state> <socket> | call <socket> <json> | attach <socket> <id> <cols> <rows> <ms>".to_owned()),
+        _ => Err("usage: holder <dir> | daemon <state> <socket> [<display session>] | call <socket> <json> | attach <socket> <id> <cols> <rows> <ms>".to_owned()),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -47,7 +55,25 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn daemon(state: &Path, socket: &Path) -> Result<(), String> {
+struct Identities {
+    sessions: SessionService,
+    display: Option<SessionId>,
+}
+
+impl Callers for Identities {
+    fn examine(&self, pid: u32) -> Evidence {
+        match (self.sessions.examine(pid), self.display) {
+            (Evidence::Session(session), _) | (_, Some(session)) => Evidence::Session(session),
+            (unproven, None) => unproven,
+        }
+    }
+
+    fn session_with_key(&self, key: &SessionKey) -> Option<SessionId> {
+        self.sessions.session_with_key(key)
+    }
+}
+
+async fn daemon(state: &Path, socket: &Path, display: Option<SessionId>) -> Result<(), String> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     let service = SessionService::start(SessionConfig {
         state_dir: state.to_owned(),
@@ -64,8 +90,12 @@ async fn daemon(state: &Path, socket: &Path) -> Result<(), String> {
     .await
     .map_err(|error| error.to_string())?;
     let services = Services::new()
-        .with(service)
-        .map_err(|error| error.to_string())?;
+        .with(service.clone())
+        .map_err(|error| error.to_string())?
+        .identify_with(Identities {
+            sessions: service,
+            display,
+        });
     let config = DaemonConfig {
         socket: PathBuf::from(socket),
         quic_port: None,
@@ -78,7 +108,8 @@ async fn daemon(state: &Path, socket: &Path) -> Result<(), String> {
 async fn call(socket: &Path, request: &str) -> Result<(), String> {
     let request: SessionRequest =
         serde_json::from_str(request).map_err(|error| error.to_string())?;
-    let mut client = Client::connect_unix(socket)
+    let key = std::env::var(SessionKey::VARIABLE).ok().map(SessionKey);
+    let mut client = Client::connect_unix_as(socket, key)
         .await
         .map_err(|error| error.to_string())?;
     let response = client

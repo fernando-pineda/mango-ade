@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use mango_daemon::{EventSink, Service};
+use mango_daemon::{Caller, EventSink, Evidence, Service};
 use mango_protocol::session::{
     AgentState, ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionInfo,
-    SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
+    SessionKey, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
 };
 use rustix::process::Signal;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -20,13 +20,14 @@ use crate::clock::now_ms;
 use crate::detection::{combined, read_detected};
 use crate::dir::SessionDir;
 use crate::foreground::read_program;
+use crate::identity::{self, Holders, Known, key_of, new_key};
 use crate::launch::{HolderCommand, LaunchError, launch};
 use crate::launch_alias::{Launch, LaunchAliases};
 use crate::live::{Connection, Live, Pending, Supervisor, connect};
 use crate::login_env::{Env, LoginEnv};
 use crate::scrollback::read_range;
 use crate::store::{NewSession, Store, StoreError, StoredSession};
-use crate::wire::{HolderSpec, ToHolder};
+use crate::wire::{HolderSpec, ToHolder, read_spec};
 
 const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
@@ -61,6 +62,7 @@ struct Shared {
     login_env: LoginEnv,
     store: Store,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
+    ended_roots: Mutex<HashMap<u32, SessionId>>,
     splits: broadcast::Sender<SessionEvent>,
 }
 
@@ -87,6 +89,7 @@ impl SessionService {
             login_env,
             store,
             live: Mutex::new(HashMap::new()),
+            ended_roots: Mutex::new(HashMap::new()),
             splits: broadcast::channel(SPLIT_QUEUE).0,
         });
         for session in stored {
@@ -120,6 +123,14 @@ impl SessionService {
                 session.0
             );
         }
+    }
+
+    pub fn examine(&self, pid: u32) -> Evidence {
+        self.0.examine(pid)
+    }
+
+    pub fn session_with_key(&self, key: &SessionKey) -> Option<SessionId> {
+        self.0.session_with_key(key)
     }
 
     pub fn subtree(&self, session: SessionId) -> Result<Vec<SessionId>, SessionError> {
@@ -180,6 +191,13 @@ impl Service for SessionService {
         };
         outcome.unwrap_or_else(SessionResponse::Error)
     }
+
+    fn authorize(&self, caller: Caller, request: &SessionRequest) -> Result<(), String> {
+        match caller {
+            Caller::Owner => Ok(()),
+            Caller::Session(session) => self.0.session_may(session, request),
+        }
+    }
 }
 
 impl From<StoreError> for SessionError {
@@ -201,11 +219,108 @@ impl Shared {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn ended_roots(&self) -> MutexGuard<'_, HashMap<u32, SessionId>> {
+        self.ended_roots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unregister(&self, id: SessionId) {
+        let removed = self.sessions().remove(&id);
+        if let Some(live) = removed {
+            self.ended_roots().insert(live.pid(), id);
+        }
+    }
+
     fn session(&self, id: SessionId) -> Result<Arc<Live>, SessionError> {
         self.sessions()
             .get(&id)
             .cloned()
             .ok_or(SessionError::NotFound(id))
+    }
+
+    fn session_may(&self, caller: SessionId, request: &SessionRequest) -> Result<(), String> {
+        match request {
+            SessionRequest::Create {
+                parent: Some(parent),
+                ..
+            } => self.require_tree(caller, *parent),
+            SessionRequest::Create { parent: None, .. } => Err(format!(
+                "session {} may create sessions only under itself or its descendants",
+                caller.0
+            )),
+            SessionRequest::Close { session, .. }
+            | SessionRequest::Rename { session, .. }
+            | SessionRequest::Attach { session, .. }
+            | SessionRequest::Input { session, .. }
+            | SessionRequest::Resize { session, .. } => self.require_tree(caller, *session),
+            SessionRequest::Status { session, .. } if *session != caller => Err(format!(
+                "session {} may report status only for itself",
+                caller.0
+            )),
+            SessionRequest::Layout { origin, .. } if *origin != caller => Err(format!(
+                "session {} may arrange the view only from itself",
+                caller.0
+            )),
+            SessionRequest::Layout { session, .. } => self.require_tree(caller, *session),
+            SessionRequest::Status { .. }
+            | SessionRequest::List
+            | SessionRequest::Read { .. }
+            | SessionRequest::Scrollback { .. }
+            | SessionRequest::Timeline { .. }
+            | SessionRequest::Watch => Ok(()),
+        }
+    }
+
+    pub(crate) fn examine(&self, pid: u32) -> Evidence {
+        let listed = match self.store.all() {
+            Ok(stored) => stored.into_iter().map(|session| session.id).collect(),
+            Err(error) => {
+                return Evidence::Unproven(format!("cannot read the sessions: {error}"));
+            }
+        };
+        let known = Known {
+            roots: self
+                .sessions()
+                .values()
+                .map(|live| (live.pid(), live.id))
+                .collect(),
+            ended_roots: self.ended_roots().clone(),
+            listed,
+            holders: Holders {
+                command: &self.config.holder,
+                sessions_dir: self.config.state_dir.join("sessions"),
+            },
+        };
+        identity::examine(pid, &known)
+    }
+
+    pub(crate) fn session_with_key(&self, key: &SessionKey) -> Option<SessionId> {
+        let stored = match self.store.all() {
+            Ok(stored) => stored,
+            Err(error) => {
+                eprintln!("cannot read the sessions to match a session key: {error}");
+                return None;
+            }
+        };
+        stored.into_iter().map(|session| session.id).find(|id| {
+            read_spec(&self.session_dir(*id)).is_ok_and(|spec| key_of(&spec).as_ref() == Some(key))
+        })
+    }
+
+    fn require_tree(&self, caller: SessionId, target: SessionId) -> Result<(), String> {
+        let stored = self
+            .store
+            .all()
+            .map_err(|error| format!("cannot read the session tree: {error}"))?;
+        if subtree(&stored, caller).contains(&target) {
+            Ok(())
+        } else {
+            Err(format!(
+                "session {} may act only on itself and its descendants; session {} is not one of them",
+                caller.0, target.0
+            ))
+        }
     }
 
     fn session_dir(&self, id: SessionId) -> SessionDir {
@@ -234,7 +349,7 @@ impl Shared {
         session_path(self.config.bin_dir.as_deref(), base)
     }
 
-    async fn spec(&self, session: &StoredSession) -> HolderSpec {
+    async fn spec(&self, session: &StoredSession) -> Result<HolderSpec, LaunchError> {
         let aliased = self.apply_launch_aliases(&session.command);
         let (login_path, mut env): (Env, Env) = self
             .login_env
@@ -245,6 +360,10 @@ impl Shared {
         env.extend(aliased.env);
         env.extend([
             ("MANGO_SESSION".to_owned(), session.id.0.to_string()),
+            (
+                SessionKey::VARIABLE.to_owned(),
+                new_key().map_err(LaunchError::Random)?.0,
+            ),
             (
                 "MANGO_SOCK".to_owned(),
                 self.config.daemon_socket.display().to_string(),
@@ -259,13 +378,13 @@ impl Shared {
             self.path_over(login_path.into_iter().map(|(_, path)| path).next())
                 .map(|path| ("PATH".to_owned(), path)),
         );
-        HolderSpec {
+        Ok(HolderSpec {
             command: aliased.command,
             cwd: session.cwd.clone(),
             env,
             cols: session.cols,
             rows: session.rows,
-        }
+        })
     }
 
     fn apply_launch_aliases(&self, command: &[String]) -> Launch {
@@ -280,7 +399,13 @@ impl Shared {
 
     async fn start_holder(&self, session: &StoredSession) -> Result<Connection, LaunchError> {
         let dir = self.session_dir(session.id);
-        launch(&self.config.holder, &dir, &self.spec(session).await).await?;
+        launch(
+            &self.config.holder,
+            session.id,
+            &dir,
+            &self.spec(session).await?,
+        )
+        .await?;
         connect(&dir).await.map_err(|error| {
             LaunchError::NotReady(format!("cannot connect to the holder: {error}"))
         })
@@ -374,7 +499,7 @@ impl Shared {
                 return self.forget(id, dir);
             }
         };
-        self.sessions().remove(&id);
+        self.unregister(id);
         let shown_done = combined(Some(&status), status_at_ms, read_detected(dir))
             .is_some_and(|shown| shown.state == AgentState::Done);
         let marked = if status.state == AgentState::Done {
@@ -409,7 +534,7 @@ impl Shared {
     }
 
     fn forget(&self, id: SessionId, dir: &SessionDir) {
-        self.sessions().remove(&id);
+        self.unregister(id);
         if let Err(error) = self.store.remove(id) {
             eprintln!("cannot remove session {}: {error}", id.0);
         }

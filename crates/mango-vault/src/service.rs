@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mango_daemon::{EventSink, Service};
+use mango_daemon::{Caller, EventSink, Service};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::{Mutex, mpsc};
 
@@ -141,5 +141,29 @@ impl<T: Typist> Service for VaultService<T> {
         self.respond(request)
             .await
             .unwrap_or_else(VaultResponse::Error)
+    }
+
+    fn authorize(&self, caller: Caller, request: &VaultRequest) -> Result<(), String> {
+        match caller {
+            Caller::Owner => Ok(()),
+            Caller::Session(session) => session_may(session, request),
+        }
+    }
+}
+
+fn session_may(caller: SessionId, request: &VaultRequest) -> Result<(), String> {
+    match request {
+        VaultRequest::Fill { session, .. } if *session != caller => Err(format!(
+            "session {} may fill secrets only into its own display",
+            caller.0
+        )),
+        VaultRequest::Reveal { session, .. } if *session != Some(caller) => Err(format!(
+            "session {} may reveal secrets only as itself",
+            caller.0
+        )),
+        VaultRequest::Add(_) | VaultRequest::Update { .. } | VaultRequest::Delete { .. } => {
+            Err("only the owner may edit the vault".to_owned())
+        }
+        VaultRequest::List | VaultRequest::Reveal { .. } | VaultRequest::Fill { .. } => Ok(()),
     }
 }

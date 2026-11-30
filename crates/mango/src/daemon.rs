@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use clap::Args;
 use mango_bus::BusService;
-use mango_daemon::{DaemonConfig, DaemonError, DuplicateFamily, Services};
+use mango_daemon::{Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence, Services};
 use mango_files::FilesService;
 use mango_host::{HostService, RunPath};
-use mango_protocol::session::{SessionId, TimelineEvent};
+use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
 use mango_session::{HolderCommand, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
     ConfigPathError, QUIC_PORT, SocketPathError, StateRootError, TailscaleCli, UnixError,
@@ -88,7 +88,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             &root.join("bus"),
             SessionTree(sessions.clone()),
         )?)?
-        .with(sessions)?
+        .with(sessions.clone())?
         .with(files.clone())?
         .with(HostService::with_run_path(run_path(sessions_for_run)))?;
     let (services, displays) = if args.local {
@@ -97,6 +97,10 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
     } else {
         Displays::start(services, vault_dir, root.join("display"), timeline).await?
     };
+    let services = services.identify_with(Identities {
+        displays: displays.clone(),
+        sessions,
+    });
     tokio::spawn(clean_up_ended_sessions(files, displays, ended_sessions));
     let config = DaemonConfig {
         socket,
@@ -119,6 +123,27 @@ async fn record_timeline(
 ) {
     while let Some((session, event)) = events.recv().await {
         sessions.record(session, event);
+    }
+}
+
+struct Identities {
+    displays: Displays,
+    sessions: SessionService,
+}
+
+impl Callers for Identities {
+    fn examine(&self, pid: u32) -> Evidence {
+        match self.sessions.examine(pid) {
+            Evidence::Session(session) => Evidence::Session(session),
+            unproven => self
+                .displays
+                .agent_running(pid)
+                .map_or(unproven, Evidence::Session),
+        }
+    }
+
+    fn session_with_key(&self, key: &SessionKey) -> Option<SessionId> {
+        self.sessions.session_with_key(key)
     }
 }
 

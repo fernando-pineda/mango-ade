@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
-use mango_daemon::{EventSink, SendError, Service};
+use mango_daemon::{Caller, EventSink, SendError, Service};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{Mutex, Notify, mpsc};
@@ -283,6 +283,13 @@ impl DisplayService {
         doctor::report(&self.inner.instance, &self.inner.state_dir.join("doctor")).await
     }
 
+    pub fn agent_running(&self, pid: u32) -> Option<SessionId> {
+        let cgroup = mango_daemon::cgroup_of(pid)?;
+        cgroup
+            .split('/')
+            .find_map(|unit| Slice::agent_of(&self.inner.instance, unit))
+    }
+
     async fn respond(
         &self,
         request: DisplayRequest,
@@ -338,6 +345,38 @@ impl Service for DisplayService {
         self.respond(request, events)
             .await
             .unwrap_or_else(DisplayResponse::Error)
+    }
+
+    fn authorize(&self, caller: Caller, request: &DisplayRequest) -> Result<(), String> {
+        match caller {
+            Caller::Owner => Ok(()),
+            Caller::Session(session) => session_may(session, request),
+        }
+    }
+}
+
+fn session_may(caller: SessionId, request: &DisplayRequest) -> Result<(), String> {
+    match request {
+        DisplayRequest::Act { target, .. }
+        | DisplayRequest::OpenUrl { target, .. }
+        | DisplayRequest::Browser { target }
+            if *target != Target::Agent(caller) =>
+        {
+            Err(format!("session {} may use only its own display", caller.0))
+        }
+        DisplayRequest::LaunchApp { .. }
+        | DisplayRequest::Close { .. }
+        | DisplayRequest::Watch { .. }
+        | DisplayRequest::Control { .. }
+        | DisplayRequest::Input { .. } => {
+            Err("only the owner may launch apps on, close, watch or control a display".to_owned())
+        }
+        DisplayRequest::Act { .. }
+        | DisplayRequest::OpenUrl { .. }
+        | DisplayRequest::Browser { .. }
+        | DisplayRequest::Apps
+        | DisplayRequest::List
+        | DisplayRequest::Doctor => Ok(()),
     }
 }
 

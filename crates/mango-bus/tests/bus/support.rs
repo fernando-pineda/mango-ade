@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mango_bus::{BusService, SessionDirectory};
 use mango_client::Client;
-use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
+use mango_daemon::{Callers, DaemonConfig, DaemonError, Evidence, Services, serve_until};
 use mango_protocol::bus::{Bus, BusError, BusEvent, BusRequest, BusResponse, Message, MessageId};
-use mango_protocol::session::SessionId;
+use mango_protocol::session::{SessionId, SessionKey};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -90,6 +90,18 @@ impl SessionDirectory for MemoryTree {
             next += 1;
         }
         found
+    }
+}
+
+struct KeyNamesSession;
+
+impl Callers for KeyNamesSession {
+    fn examine(&self, _pid: u32) -> Evidence {
+        Evidence::None
+    }
+
+    fn session_with_key(&self, key: &SessionKey) -> Option<SessionId> {
+        key.0.parse().ok().map(SessionId)
     }
 }
 
@@ -172,12 +184,19 @@ impl Daemon {
 pub async fn start_bus(state: &Path, tree: MemoryTree) -> Daemon {
     let services = Services::new()
         .with(BusService::open(state, tree).unwrap())
-        .unwrap();
+        .unwrap()
+        .identify_with(KeyNamesSession);
     Daemon::start(services).await
 }
 
 pub async fn connect(daemon: &Daemon) -> Client {
     Client::connect_unix(&daemon.socket).await.unwrap()
+}
+
+pub async fn connect_as(daemon: &Daemon, session: u64) -> Client {
+    Client::connect_unix_as(&daemon.socket, Some(SessionKey(session.to_string())))
+        .await
+        .unwrap()
 }
 
 pub async fn send(

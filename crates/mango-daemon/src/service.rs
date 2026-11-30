@@ -5,11 +5,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use mango_protocol::core::{Core, CoreRequest, CoreResponse};
+use mango_protocol::session::SessionKey;
 use mango_protocol::{
     Family, FamilyId, FamilyVersionMismatch, ReplyHeader, RequestError, RequestId, encode,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::bytes::Bytes;
+
+use crate::caller::{Caller, Callers, Evidence};
 
 pub trait Service: Send + Sync + 'static {
     type Family: Family;
@@ -19,6 +22,16 @@ pub trait Service: Send + Sync + 'static {
         request: <Self::Family as Family>::Request,
         events: EventSink<Self::Family>,
     ) -> impl Future<Output = <Self::Family as Family>::Response> + Send;
+
+    fn authorize(
+        &self,
+        caller: Caller,
+        _request: &<Self::Family as Family>::Request,
+    ) -> Result<(), String> {
+        match caller {
+            Caller::Owner | Caller::Session(_) => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -74,7 +87,13 @@ type Call = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub(crate) trait ErasedService: Send + Sync {
     fn version(&self) -> u16;
-    fn call(self: Arc<Self>, id: RequestId, body: Bytes, outbox: mpsc::Sender<Bytes>) -> Call;
+    fn call(
+        self: Arc<Self>,
+        id: RequestId,
+        caller: Caller,
+        body: Bytes,
+        outbox: mpsc::Sender<Bytes>,
+    ) -> Call;
 }
 
 impl<S: Service> ErasedService for S {
@@ -82,11 +101,20 @@ impl<S: Service> ErasedService for S {
         S::Family::VERSION
     }
 
-    fn call(self: Arc<Self>, id: RequestId, body: Bytes, outbox: mpsc::Sender<Bytes>) -> Call {
+    fn call(
+        self: Arc<Self>,
+        id: RequestId,
+        caller: Caller,
+        body: Bytes,
+        outbox: mpsc::Sender<Bytes>,
+    ) -> Call {
         Box::pin(async move {
             let Ok(request) = postcard::from_bytes(&body) else {
                 return reply_failure(&outbox, id, RequestError::Malformed).await;
             };
+            if let Err(reason) = self.authorize(caller, &request) {
+                return reply_failure(&outbox, id, RequestError::Refused(reason)).await;
+            }
             let (queued, response_queued) = watch::channel(false);
             let events = EventSink {
                 id,
@@ -124,6 +152,7 @@ pub(crate) async fn reply_failure(
 
 pub struct Services {
     by_family: HashMap<FamilyId, Arc<dyn ErasedService>>,
+    callers: Option<Arc<dyn Callers>>,
 }
 
 impl Services {
@@ -131,6 +160,34 @@ impl Services {
         let core: Arc<dyn ErasedService> = Arc::new(CoreService);
         Self {
             by_family: HashMap::from([(Core::ID, core)]),
+            callers: None,
+        }
+    }
+
+    pub fn identify_with<C: Callers>(mut self, callers: C) -> Self {
+        self.callers = Some(Arc::new(callers));
+        self
+    }
+
+    pub(crate) fn examine(&self, pid: u32) -> Evidence {
+        self.callers
+            .as_ref()
+            .map_or(Evidence::None, |callers| callers.examine(pid))
+    }
+
+    pub(crate) fn identify(
+        &self,
+        evidence: Evidence,
+        key: Option<&SessionKey>,
+    ) -> Result<Caller, String> {
+        match (evidence, key, &self.callers) {
+            (Evidence::Session(session), _, _) => Ok(Caller::Session(session)),
+            (_, Some(key), Some(callers)) => callers
+                .session_with_key(key)
+                .map(Caller::Session)
+                .ok_or_else(|| "the session key matches no listed session".to_owned()),
+            (Evidence::Unproven(reason), _, _) => Err(reason),
+            (Evidence::None, _, _) => Ok(Caller::Owner),
         }
     }
 

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mango_daemon::{EventSink, Service};
+use mango_daemon::{Caller, EventSink, Service};
 
 use crate::family::{Host, HostRequest, HostResponse};
 use crate::machine::Machine;
@@ -73,6 +73,19 @@ impl Service for HostService {
             Err(error) => HostResponse::Error(error.to_string()),
         }
     }
+
+    fn authorize(&self, caller: Caller, request: &HostRequest) -> Result<(), String> {
+        match (caller, request) {
+            (Caller::Owner, _)
+            | (
+                Caller::Session(_),
+                HostRequest::Stats | HostRequest::Details | HostRequest::SkillStatus { .. },
+            ) => Ok(()),
+            (Caller::Session(_), HostRequest::Run { .. } | HostRequest::InstallSkill { .. }) => {
+                Err("only the owner may run programs or install skills through mango".to_owned())
+            }
+        }
+    }
 }
 
 fn answer(
@@ -124,11 +137,40 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::{HostError, answer};
+    use mango_daemon::{Caller, Service};
+    use mango_protocol::session::SessionId;
+
+    use super::{HostError, HostService, answer};
     use crate::family::{HostRequest, HostResponse};
 
     fn ask(request: HostRequest) -> HostResponse {
         answer(&Mutex::new(None), None, request).unwrap()
+    }
+
+    #[test]
+    fn a_session_may_read_the_machine_but_not_run_programs_or_install_skills() {
+        let host = HostService::default();
+        let session = Caller::Session(SessionId(7));
+        let refused = "only the owner may run programs or install skills through mango";
+        let run = HostRequest::Run {
+            program: "true".to_owned(),
+            args: Vec::new(),
+        };
+        let install = HostRequest::InstallSkill {
+            folder: "~/.claude/skills".to_owned(),
+        };
+        assert_eq!(host.authorize(session, &run), Err(refused.to_owned()));
+        assert_eq!(host.authorize(session, &install), Err(refused.to_owned()));
+        for allowed in [
+            HostRequest::Stats,
+            HostRequest::Details,
+            HostRequest::SkillStatus {
+                folders: Vec::new(),
+            },
+        ] {
+            assert_eq!(host.authorize(session, &allowed), Ok(()));
+        }
+        assert_eq!(host.authorize(Caller::Owner, &run), Ok(()));
     }
 
     #[test]

@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mango_client::Client;
-use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
+use mango_daemon::{Callers, DaemonConfig, DaemonError, Evidence, Services, serve_until};
 use mango_display::DisplayService;
 use mango_display::family::{
     Action, ActionOutput, Check, Display, DisplayEvent, DisplayInfo, DisplayRequest,
     DisplayResponse, DoctorReport, Point, Target, VideoFrame, WatchId,
 };
-use mango_protocol::session::{SessionId, TimelineEvent};
+use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -50,6 +50,20 @@ impl IdentitySource for FakeIdentity {
 
     async fn whois(&self, _peer: SocketAddr) -> Result<Option<UserId>, IdentityError> {
         Ok(None)
+    }
+}
+
+struct KeyedCallers;
+
+pub const SESSION: SessionId = SessionId(7);
+
+impl Callers for KeyedCallers {
+    fn examine(&self, _pid: u32) -> Evidence {
+        Evidence::None
+    }
+
+    fn session_with_key(&self, _key: &SessionKey) -> Option<SessionId> {
+        Some(SESSION)
     }
 }
 
@@ -124,6 +138,7 @@ pub struct Harness {
     pub client: Client,
     pub state: PathBuf,
     timeline: mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
+    pub service: DisplayService,
     daemon: Option<Daemon>,
     _cleanup: Cleanup,
     _dir: TempDir,
@@ -141,11 +156,13 @@ impl Harness {
         let cleanup = Cleanup {
             state_dir: state.clone(),
         };
-        let (client, daemon, timeline) = start_daemon(dir.path(), &state, idle_timeout).await;
+        let (client, service, daemon, timeline) =
+            start_daemon(dir.path(), &state, idle_timeout).await;
         Self {
             client,
             state,
             timeline,
+            service,
             daemon: Some(daemon),
             _cleanup: cleanup,
             _dir: dir,
@@ -155,9 +172,11 @@ impl Harness {
     pub async fn restart(&mut self, idle_timeout: Duration) {
         self.stop_daemon().await;
         let socket_dir = self.state.parent().unwrap().to_owned();
-        let (client, daemon, timeline) = start_daemon(&socket_dir, &self.state, idle_timeout).await;
+        let (client, service, daemon, timeline) =
+            start_daemon(&socket_dir, &self.state, idle_timeout).await;
         self.client = client;
         self.timeline = timeline;
+        self.service = service;
         self.daemon = Some(daemon);
     }
 
@@ -169,6 +188,15 @@ impl Harness {
         Client::connect_unix(&self.state.parent().unwrap().join("mango.sock"))
             .await
             .unwrap()
+    }
+
+    pub async fn session_client(&self) -> Client {
+        Client::connect_unix_as(
+            &self.state.parent().unwrap().join("mango.sock"),
+            Some(SessionKey("session".to_owned())),
+        )
+        .await
+        .unwrap()
     }
 
     async fn stop_daemon(&mut self) {
@@ -350,6 +378,7 @@ async fn start_daemon(
     idle_timeout: Duration,
 ) -> (
     Client,
+    DisplayService,
     Daemon,
     mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
 ) {
@@ -358,7 +387,10 @@ async fn start_daemon(
     let service = DisplayService::new(state.to_owned(), idle_timeout, recorder)
         .await
         .unwrap();
-    let services = Services::new().with(service).unwrap();
+    let services = Services::new()
+        .with(service.clone())
+        .unwrap()
+        .identify_with(KeyedCallers);
     let quic_port = UdpSocket::bind((FAKE_NODE, 0))
         .unwrap()
         .local_addr()
@@ -374,7 +406,7 @@ async fn start_daemon(
     }));
     wait_until(|| socket.exists()).await;
     let client = Client::connect_unix(&socket).await.unwrap();
-    (client, Daemon { shutdown, task }, timeline)
+    (client, service, Daemon { shutdown, task }, timeline)
 }
 
 pub fn run_child(test: &str, env: &[(&str, std::ffi::OsString)]) {

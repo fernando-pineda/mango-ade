@@ -29,6 +29,7 @@ mod linux {
 
     const DISPLAY_IDLE: Duration = Duration::from_secs(15 * 60);
 
+    #[derive(Clone)]
     pub struct Displays(Option<DisplayService>);
 
     impl Displays {
@@ -51,6 +52,10 @@ mod linux {
                 ))?
                 .with(displays.clone())?;
             Ok((services, Self(Some(displays))))
+        }
+
+        pub fn agent_running(&self, pid: u32) -> Option<SessionId> {
+            self.0.as_ref()?.agent_running(pid)
         }
 
         pub async fn close(&self, session: SessionId) {
@@ -84,6 +89,7 @@ mod linux {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[derive(Clone)]
 pub struct Displays;
 
 #[cfg(not(target_os = "linux"))]
@@ -102,6 +108,10 @@ impl Displays {
             services.with(VaultService::new(vault_dir, NoDisplay, timeline))?,
             Self,
         ))
+    }
+
+    pub fn agent_running(&self, _pid: u32) -> Option<SessionId> {
+        None
     }
 
     pub async fn close(&self, _session: SessionId) {}

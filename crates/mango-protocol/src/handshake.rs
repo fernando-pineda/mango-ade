@@ -3,12 +3,14 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::bytes::{Bytes, BytesMut};
 
+use crate::family::session::SessionKey;
 use crate::framing::Channel;
 use crate::version::{PROTOCOL_VERSION, Side};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub client_version: String,
+    pub session_key: Option<SessionKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,12 +51,14 @@ pub enum HandshakeError {
 pub async fn client_handshake<S>(
     channel: &mut Channel<S>,
     client_version: &str,
+    session_key: Option<SessionKey>,
 ) -> Result<Welcome, HandshakeError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let hello = Hello {
         client_version: client_version.to_owned(),
+        session_key,
     };
     channel.send(versioned(&hello)?).await?;
     let frame = next_frame(channel).await?;
@@ -87,12 +91,25 @@ where
         }
         .into());
     }
-    let hello = postcard::from_bytes(body).map_err(|_| HandshakeError::Malformed)?;
+    let hello = decode_hello(body)?;
     let welcome = Welcome {
         daemon_version: daemon_version.to_owned(),
     };
     channel.send(versioned(&welcome)?).await?;
     Ok(hello)
+}
+
+fn decode_hello(body: &[u8]) -> Result<Hello, HandshakeError> {
+    let (client_version, key) =
+        postcard::take_from_bytes(body).map_err(|_| HandshakeError::Malformed)?;
+    let session_key = match key {
+        [] => None,
+        key => postcard::from_bytes(key).map_err(|_| HandshakeError::Malformed)?,
+    };
+    Ok(Hello {
+        client_version,
+        session_key,
+    })
 }
 
 fn versioned<T: Serialize>(body: &T) -> Result<Bytes, HandshakeError> {

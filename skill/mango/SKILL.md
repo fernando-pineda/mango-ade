@@ -11,6 +11,9 @@ Inside a session the daemon sets:
 - `MANGO_SESSION`: your session id.
 - `MANGO_PARENT`: the session that created you (absent for an agent).
 - `MANGO_SOCK`: the daemon socket. `mango` reads it on its own.
+- `MANGO_SESSION_KEY`: proves to the daemon which session you are. `mango` sends it on its own; never print, copy or change it.
+
+The daemon knows which session you are and acts only for you: you create, close, type into and arrange only yourself and sessions below you, and you report status, send and read your inbox only as yourself. Changing `MANGO_SESSION` does not make you another session; the daemon refuses with exit code 1.
 
 Session ids are numbers. `mango session ls` shows them.
 
@@ -40,9 +43,9 @@ mango computer key <combo> [--repeat <n>]
 mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <y>]
 ```
 
-- `session new` prints the new id. Inside a session the new session is your child unless `--parent` names another one. The directory defaults to your current directory.
-- `session close --tree` closes the session and every session below it. It prints the closed ids.
-- `session rename` changes the name shown in the sidebar and prints nothing. The name is trimmed and needs visible text, at most 128 characters and no control or text direction characters; the same rule applies to `session new --name`. The MCP tool is `session_rename`.
+- `session new` prints the new id. Inside a session the new session is your child; `--parent` may name only yourself or a session below you. The directory defaults to your current directory.
+- `session close --tree` closes the session and every session below it. It prints the closed ids. You can close only yourself and sessions below you.
+- `session rename` changes the name shown in the sidebar and prints nothing. You can rename only yourself and sessions below you. The name is trimmed and needs visible text, at most 128 characters and no control or text direction characters; the same rule applies to `session new --name`. The MCP tool is `session_rename`.
 - Mango reads your state from your terminal: your program's OSC 7501 reports, otherwise output activity (working while you print, idle when quiet). `status` wins until your terminal shows you moved on, and it is the only way to attach a text or, for a program without OSC 7501, to say `waiting` or `done`. Report `waiting` when you need the owner's input and `done` with a short result when you finish. When a session that reported exits, it shows as done until it is closed.
 - `send` delivers a stored message to a session's inbox; `--tree` delivers it to the session and all its descendants. Never type into another session's terminal to talk to it.
 - `inbox` prints your unread messages once and marks them read. `--wait` blocks until at least one arrives. `--last <n>` prints the last n messages you sent (`to <id>: <text>`) or received, read or not, without marking anything.
@@ -95,7 +98,7 @@ mango computer key Return
 ## Exit codes
 
 - 0: done.
-- 1: the daemon refused the request (unknown session, missing secret, version mismatch). The message says why.
+- 1: the daemon refused the request (unknown session, missing secret, version mismatch, a session outside yours). The message says why.
 - 2: wrong usage, or a command that needs a session (`status`, `inbox`, `layout`, `browser`, `computer`, `secret fill`) ran outside one.
 - 3: the daemon is not reachable or the connection dropped.
 - `secret run` exits with the command's own code (126 or 127 when it cannot start).

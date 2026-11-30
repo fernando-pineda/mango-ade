@@ -4,6 +4,7 @@ mod detection;
 mod dir;
 mod foreground;
 mod holder;
+mod identity;
 mod launch;
 mod launch_alias;
 mod live;

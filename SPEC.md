@@ -48,7 +48,7 @@ One binary, `mango`, with subcommands.
 
 - A session is a terminal with a command, a working directory and a place.
 - Sessions form a tree: a session may have a parent. A top-level session is an agent; sessions it creates are its children and live in the same place.
-- The daemon injects `MANGO_SESSION`, `MANGO_PARENT` and `MANGO_SOCK` into every session, and puts the directory of its own `mango` binary first on the session's `PATH`.
+- The daemon injects `MANGO_SESSION`, `MANGO_PARENT`, `MANGO_SOCK` and `MANGO_SESSION_KEY` into every session, and puts the directory of its own `mango` binary first on the session's `PATH`.
 - A session's state (working, waiting, done or none) comes from three sources, first one that applies wins:
   1. A report by whoever runs in the session: `mango status working|waiting|done [text]`. It holds until the terminal shows the agent moved on: a working report ends when the terminal goes quiet after it, a waiting or done report ends when the terminal starts working after it. A new holder process (relaunch) ends every earlier report. Only a report carries a text.
   2. The program's own report through OSC 7501 (the terminal agent status protocol). The holder answers the query `OSC 7501;?` with the states it understands and keeps the root record only (reports with an `id` are ignored): working = working, blocked and error = waiting, done = done, idle or clear = none. OSC 133;A drops a working or blocked record. The record belongs to the foreground process group that sent it and is dropped within a second when another group takes the foreground. While that group keeps the foreground, its record alone decides the state.
@@ -59,6 +59,26 @@ One binary, `mango`, with subcommands.
 - Closing a session can close its whole subtree in one step.
 - A session starts with the environment of the owner's login shell, as a new terminal window would have it: the daemon runs `$SHELL -l -i` on a pty in `$HOME` and takes its exported variables, so tools added to `PATH` in the shell startup files are found. Launch alias `env` comes next, then mango's own variables and `PATH` win as before. The daemon reads the login shell when it starts and again in the background at a session launch when its last reading is older than 10 seconds, so an edit to the startup files reaches the second session started after it. A launch never waits for the login shell, except up to 2 seconds (once per reading) while the daemon has no good reading yet. When the shell fails, prints no environment, or takes longer than 20 seconds (it is then stopped), sessions start with the daemon's own environment (or the last good reading), the daemon logs why, and `mango doctor` shows it on its `session env` line, which also flags a shell slower than 2 seconds.
 - Closing a session ends every process started inside it, not only its main program: processes in other process groups of its terminal session (jobs, pipelines, programs that call `setpgid`), children that started a new session while their parent was still running, and on Linux every process in the session's systemd scope. They get SIGHUP, SIGTERM and SIGCONT, then SIGKILL after 2 seconds; `mango session close` (single or `--tree`) returns when they are gone. Only processes proven to belong to the session are signalled. On macOS a process that started its own session after its parent already exited cannot be found.
+
+## Caller identity
+
+- The daemon knows which session a local request comes from; it does not trust the session named in the request. Over QUIC the caller is always the owner (an owner device).
+- A local caller is identified once per connection, from evidence in this order:
+  1. its process tree: the connecting process or one of its ancestors is the root process of a live session, or a holder of this daemon (its own executable, started for that session's directory), which also covers a session whose holder the daemon has not connected to yet;
+  2. its POSIX session: the root process of every session leads a POSIX session, which background and double-forked processes keep, also after the root process exits (the daemon remembers the root processes of ended sessions while it runs);
+  3. its holder scope (Linux with systemd): every holder runs in its own scope named `mango-session-<id>-<random>`, which processes keep even after `setsid`; a process in the scope of a session that is no longer listed is refused;
+  4. its agent display: processes in the cgroup slice of an agent's display are that agent;
+  5. its session key: `MANGO_SESSION_KEY`, a random per-session value the CLI sends at connect. A key that matches no listed session is refused.
+  Without any of these the caller is the owner. A process that ended before it was identified, or sits deeper than 256 processes, is refused, never the owner. The evidence is collected when the connection is accepted, before the handshake.
+- The owner may do anything. A session:
+  - creates, closes, renames, types into, resizes, attaches to and arranges only itself and its descendants (including descendants that exited and are listed as done);
+  - reports status, sends messages and reads its inbox only as itself;
+  - acts, opens URLs and opens the browser only on its own display; launching apps, closing, watching and controlling displays is for the owner;
+  - fills secrets only into its own display, reveals them only as itself and never edits the vault;
+  - never runs programs or installs skills through the daemon (host stats and skill status stay readable);
+  - lists and reads every session and its timeline, lists displays and apps, and runs `mango doctor`.
+- A refused request fails with the reason; the CLI exits with code 1.
+- Limits: this stops a confused or prompt-injected agent that uses mango commands and ordinary shell tricks (a forged `MANGO_SESSION`, a dropped key, `&`, `nohup`, `setsid` under systemd). It is not a sandbox between processes of one Unix user: such a process can read another session's key from its environment or spec file, and a process that leaves its process tree, POSIX session, holder scope and display slice together (`systemd-run --user`, or `setsid` on macOS and without systemd) and drops its key is taken for the owner. So is, without systemd, a background process of a session that ended before the daemon restarted, and a process left behind by a session whose holder an older daemon started. Separate Unix users per agent would be needed for that.
 
 ## Messages
 
@@ -193,7 +213,7 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 - Everything graphical that belongs to an agent runs in its own cgroup (`systemd-run --user --scope`). Closing the agent's session kills the cgroup. An agent display with no action and no viewer for 15 minutes is closed (configurable).
 - Chrome is the normal stable build, with a window, with a persistent profile. Profiles are named resources held by one Chrome at a time; without a named profile an agent gets an empty disposable one. The Chrome sandbox is never disabled silently.
 - Agents act through OS level input (XTest by default), following the Anthropic computer use tool schema, exposed by CLI and MCP.
-- From the CLI an agent acts only on its own display, the one of its `MANGO_SESSION`. The owner's display is reached only from the app. Requests do not carry the caller's identity yet, so this is a CLI rule, not a daemon check.
+- An agent acts only on its own display; the daemon refuses an agent's request for another display (see Caller identity). The owner's display is reached only from the app.
 - Video (H.264) is encoded only while someone is watching. The owner can take control, which pauses the agent's input.
 - `mango doctor` reports what is missing. Without a display stack, the Browser entry and the Display and Browser tabs show the reason instead of a picture; everything else works.
 - Opening a Browser tab starts Chrome on that display when no Chrome window is there. The owner's Chrome uses a fixed profile directory of its own, outside the named profiles; an agent's Chrome uses the profile it holds, else a disposable one. Agents run as the same user and can read that directory, so this only keeps the CLI off it.
@@ -202,7 +222,7 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 
 - Purpose: an agent can use a password without the value entering its context. Nothing more.
 - Entry: name, user, password, note. One vault per place, with "copy to the other place".
-- `mango secret fill <name>` types the value into the agent's display. `mango secret run` injects it as an environment variable. No command returns the value to an agent.
+- `mango secret fill <name>` types the value into the agent's display. `mango secret run` injects it as an environment variable. No command returns the value to an agent. The daemon still answers a session's hand-built reveal request, because `mango secret run` reads the value from inside the session.
 - The owner sees and edits entries in the Vault screen.
 - Storage: encrypted file plus key file readable only by the owner's user. Always unlocked. This keeps secrets out of agent context; it does not stop a process running as the same user.
 

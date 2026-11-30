@@ -8,7 +8,10 @@ use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
+use mango_protocol::session::SessionId;
+
 use crate::dir::SessionDir;
+use crate::identity::scope_unit;
 use crate::wire::{HolderSpec, SpecError, write_spec};
 
 const READY_LINE: &str = "ready\n";
@@ -30,10 +33,13 @@ pub(crate) enum LaunchError {
     Spawn(io::Error),
     #[error("the holder did not start: {0}")]
     NotReady(String),
+    #[error("cannot read random bytes: {0}")]
+    Random(getrandom::Error),
 }
 
 pub(crate) async fn launch(
     holder: &HolderCommand,
+    session: SessionId,
     dir: &SessionDir,
     spec: &HolderSpec,
 ) -> Result<(), LaunchError> {
@@ -44,7 +50,7 @@ pub(crate) async fn launch(
         .mode(0o600)
         .open(dir.holder_log())
         .map_err(LaunchError::Log)?;
-    let mut child = holder_command(holder)
+    let mut child = holder_command(holder, session)?
         .arg(dir.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -63,18 +69,21 @@ pub(crate) async fn launch(
     }
 }
 
-fn holder_command(holder: &HolderCommand) -> Command {
+fn holder_command(holder: &HolderCommand, session: SessionId) -> Result<Command, LaunchError> {
     let mut command = if std::env::var_os("INVOCATION_ID").is_some() {
+        let unit = scope_unit(session).map_err(LaunchError::Random)?;
         let mut scoped = Command::new("systemd-run");
         scoped
-            .args(["--user", "--scope", "--quiet", "--collect", "--"])
+            .args(["--user", "--scope", "--quiet", "--collect"])
+            .arg(format!("--unit={unit}"))
+            .arg("--")
             .arg(&holder.program);
         scoped
     } else {
         Command::new(&holder.program)
     };
     command.args(&holder.args);
-    command
+    Ok(command)
 }
 
 async fn read_ready_line(child: &mut Child) -> io::Result<String> {

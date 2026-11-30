@@ -1,0 +1,117 @@
+use mango_client::ClientError;
+use mango_display::family::{
+    Action, Display, DisplayRequest, DisplayResponse, OwnerInput, Point, Target, WatchId,
+};
+use mango_protocol::RequestError;
+
+use crate::support::{Harness, IDLE_NEVER, SESSION, agent};
+
+const OWN_DISPLAY_ONLY: &str = "session 7 may use only its own display";
+const OWNER_ONLY: &str = "only the owner may launch apps on, close, watch or control a display";
+
+fn refusal(result: Result<DisplayResponse, ClientError>) -> String {
+    match result {
+        Err(ClientError::Failure(RequestError::Refused(reason))) => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn session_may_act_only_on_its_own_display() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    let mut session = harness.session_client().await;
+    let refused = [
+        (
+            DisplayRequest::Act {
+                target: agent(8),
+                action: Action::Screenshot,
+            },
+            OWN_DISPLAY_ONLY,
+        ),
+        (
+            DisplayRequest::Act {
+                target: Target::Owner,
+                action: Action::Screenshot,
+            },
+            OWN_DISPLAY_ONLY,
+        ),
+        (
+            DisplayRequest::OpenUrl {
+                target: agent(8),
+                url: "about:blank".to_owned(),
+                profile: None,
+            },
+            OWN_DISPLAY_ONLY,
+        ),
+        (
+            DisplayRequest::Browser {
+                target: Target::Owner,
+            },
+            OWN_DISPLAY_ONLY,
+        ),
+        (
+            DisplayRequest::LaunchApp {
+                target: Target::Agent(SESSION),
+                app: "xterm.desktop".to_owned(),
+            },
+            OWNER_ONLY,
+        ),
+        (
+            DisplayRequest::Close {
+                target: Target::Agent(SESSION),
+            },
+            OWNER_ONLY,
+        ),
+        (
+            DisplayRequest::Watch {
+                target: Target::Agent(SESSION),
+            },
+            OWNER_ONLY,
+        ),
+        (
+            DisplayRequest::Control {
+                watch: WatchId(1),
+                take: true,
+            },
+            OWNER_ONLY,
+        ),
+        (
+            DisplayRequest::Input {
+                watch: WatchId(1),
+                input: OwnerInput::PointerMove(Point { x: 1, y: 1 }),
+            },
+            OWNER_ONLY,
+        ),
+    ];
+    for (request, reason) in refused {
+        assert_eq!(refusal(session.request::<Display>(request).await), reason);
+    }
+    assert!(matches!(
+        session
+            .request::<Display>(DisplayRequest::List)
+            .await
+            .unwrap(),
+        DisplayResponse::Displays(_)
+    ));
+
+    if !harness.has_stack(false).await {
+        return;
+    }
+    let acted = session
+        .request::<Display>(DisplayRequest::Act {
+            target: Target::Agent(SESSION),
+            action: Action::Screenshot,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(acted, DisplayResponse::Acted(_)));
+    assert!(
+        harness
+            .displays()
+            .await
+            .iter()
+            .all(|display| display.target == Target::Agent(SESSION))
+    );
+    drop(session);
+    harness.close(Target::Agent(SESSION)).await;
+}
