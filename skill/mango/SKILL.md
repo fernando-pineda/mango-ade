@@ -86,7 +86,7 @@ git worktree remove ../wt-a && git worktree remove ../wt-b && git worktree prune
 git branch -d feat/a feat/b && rm -rf /abs/path/scratch-or-caches
 ```
 
-Put the reporting rule (`mango status working|waiting|done`, `mango send "$MANGO_PARENT" ...`) and PR/evidence expectations inside each brief file. Each worker owns recon, skills, planning, coding, review, checks, and PR end-to-end inside that single session and may delegate only with native subagents, never nested `mango session new` or external CLI agents.
+Put the reporting rule (`mango status working|waiting|done`, `mango send "$MANGO_PARENT" ...`) and PR/evidence expectations inside each brief file. Each worker owns recon, skills, planning, coding, review, checks, and PR end-to-end inside that single session and may delegate only with native subagents, never nested `mango session new` or external CLI agents. Never merge PRs by default unless explicitly asked.
 
 Answer the session that wrote to you: messages show `from <id>: <text>`; reply with `mango send <id> <text>`.
 
