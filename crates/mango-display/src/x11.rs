@@ -556,35 +556,29 @@ impl Screen {
             }
         }
         loop {
-            match self.conn.wait_for_event().map_err(x11)? {
-                Event::MapNotify(event) if event.event == self.root => {
-                    if self.is_visible_chrome(event.window)? {
-                        self.watch_window_properties(event.window)?;
-                        if !on_change(event.window, self.window_title(event.window)?) {
-                            return Ok(());
-                        }
-                    }
+            let update = match self.conn.wait_for_event().map_err(x11)? {
+                Event::MapNotify(event)
+                    if event.event == self.root && self.is_visible_chrome(event.window)? =>
+                {
+                    self.watch_window_properties(event.window)?;
+                    Some((event.window, self.window_title(event.window)?))
                 }
                 Event::PropertyNotify(event)
-                    if event.atom == net_wm_name || event.atom == wm_name =>
+                    if (event.atom == net_wm_name || event.atom == wm_name)
+                        && self.is_visible_chrome(event.window)? =>
                 {
-                    if self.is_visible_chrome(event.window)?
-                        && !on_change(event.window, self.window_title(event.window)?)
-                    {
-                        return Ok(());
-                    }
+                    Some((event.window, self.window_title(event.window)?))
                 }
                 Event::DestroyNotify(event) if event.event == self.root => {
-                    if !on_change(event.window, None) {
-                        return Ok(());
-                    }
+                    Some((event.window, None))
                 }
-                Event::UnmapNotify(event) if event.event == self.root => {
-                    if !on_change(event.window, None) {
-                        return Ok(());
-                    }
-                }
-                _ => {}
+                Event::UnmapNotify(event) if event.event == self.root => Some((event.window, None)),
+                _ => None,
+            };
+            if let Some((window, title)) = update
+                && !on_change(window, title)
+            {
+                return Ok(());
             }
         }
     }
