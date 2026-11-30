@@ -4,7 +4,10 @@ use std::os::unix::fs::PermissionsExt;
 use clap::Args;
 use mango_client::ClientError;
 use mango_protocol::PROTOCOL_VERSION;
-use mango_transport::{IdentityError, IdentitySource, TailscaleCli, default_state_root};
+use mango_session::LaunchAliases;
+use mango_transport::{
+    IdentityError, IdentitySource, TailscaleCli, default_config_path, default_state_root,
+};
 use serde::Serialize;
 
 use crate::command::{CommandError, connect, print_json};
@@ -78,7 +81,7 @@ impl Check {
 }
 
 pub async fn run(args: DoctorArgs) -> Result<(), CommandError> {
-    let mut checks = vec![daemon().await, state(), tailscale().await];
+    let mut checks = vec![daemon().await, state(), tailscale().await, launch_aliases()];
     #[cfg(target_os = "linux")]
     checks.extend(linux::checks().await);
     if args.json {
@@ -178,6 +181,17 @@ async fn tailscale() -> Check {
             Some(START_TAILSCALE),
         ),
         Err(error) => Check::missing(NAME, false, error.to_string(), None),
+    }
+}
+
+fn launch_aliases() -> Check {
+    const NAME: &str = "launch aliases";
+    let loaded = default_config_path()
+        .map_err(|error| error.to_string())
+        .and_then(|path| LaunchAliases::load(&path).map_err(|error| error.to_string()));
+    match loaded {
+        Ok(aliases) => Check::ok(NAME, false, format!("{} loaded", aliases.count())),
+        Err(error) => Check::missing(NAME, false, error, None),
     }
 }
 

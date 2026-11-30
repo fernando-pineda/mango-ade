@@ -10,8 +10,8 @@ use mango_host::HostService;
 use mango_protocol::session::SessionId;
 use mango_session::{HolderCommand, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
-    QUIC_PORT, SocketPathError, StateRootError, TailscaleCli, UnixError, default_socket_path,
-    default_state_root, prepare_private_dir,
+    ConfigPathError, QUIC_PORT, SocketPathError, StateRootError, TailscaleCli, UnixError,
+    default_config_path, default_socket_path, default_state_root, prepare_private_dir,
 };
 use mango_vault::VaultService;
 use tokio::sync::mpsc;
@@ -31,6 +31,8 @@ pub enum DaemonCommandError {
     SocketPath(#[from] SocketPathError),
     #[error(transparent)]
     StateRoot(#[from] StateRootError),
+    #[error(transparent)]
+    ConfigPath(#[from] ConfigPathError),
     #[error("cannot prepare {path}: {source}")]
     StateDir { path: PathBuf, source: io::Error },
     #[error("cannot locate the mango binary: {0}")]
@@ -67,6 +69,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             program,
             args: vec![OsString::from("holder")],
         },
+        config_file: default_config_path()?,
         ended,
     })
     .await?;

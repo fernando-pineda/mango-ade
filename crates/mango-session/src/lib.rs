@@ -3,6 +3,7 @@ mod dir;
 mod foreground;
 mod holder;
 mod launch;
+mod launch_alias;
 mod live;
 mod screen;
 mod scrollback;
@@ -14,5 +15,6 @@ mod wire;
 
 pub use holder::{HolderError, run_holder};
 pub use launch::HolderCommand;
+pub use launch_alias::{LaunchAliasError, LaunchAliases};
 pub use service::{SessionConfig, SessionService, SessionServiceError};
 pub use wire::SpecError;

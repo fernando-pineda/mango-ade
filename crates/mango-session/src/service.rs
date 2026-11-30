@@ -19,6 +19,7 @@ use crate::clock::now_ms;
 use crate::dir::SessionDir;
 use crate::foreground::read_program;
 use crate::launch::{HolderCommand, LaunchError, launch};
+use crate::launch_alias::{Launch, LaunchAliases};
 use crate::live::{Connection, Live, Pending, Supervisor, connect};
 use crate::scrollback::read_range;
 use crate::store::{NewSession, Store, StoreError, StoredSession};
@@ -36,6 +37,7 @@ pub struct SessionConfig {
     pub daemon_socket: PathBuf,
     pub holder: HolderCommand,
     pub env: Vec<(String, String)>,
+    pub config_file: PathBuf,
     pub ended: mpsc::UnboundedSender<SessionId>,
 }
 
@@ -186,7 +188,9 @@ impl Shared {
     }
 
     fn spec(&self, session: &StoredSession) -> HolderSpec {
-        let mut env = vec![
+        let aliased = self.apply_launch_aliases(&session.command);
+        let mut env = aliased.env;
+        env.extend([
             ("MANGO_SESSION".to_owned(), session.id.0.to_string()),
             (
                 "MANGO_SOCK".to_owned(),
@@ -194,17 +198,27 @@ impl Shared {
             ),
             ("TERM".to_owned(), "xterm-256color".to_owned()),
             ("COLORTERM".to_owned(), "truecolor".to_owned()),
-        ];
+        ]);
         if let Some(parent) = session.parent {
             env.push(("MANGO_PARENT".to_owned(), parent.0.to_string()));
         }
         env.extend(self.config.env.iter().cloned());
         HolderSpec {
-            command: session.command.clone(),
+            command: aliased.command,
             cwd: session.cwd.clone(),
             env,
             cols: session.cols,
             rows: session.rows,
+        }
+    }
+
+    fn apply_launch_aliases(&self, command: &[String]) -> Launch {
+        match LaunchAliases::load(&self.config.config_file) {
+            Ok(aliases) => aliases.apply(command),
+            Err(error) => {
+                eprintln!("launch aliases ignored: {error}");
+                LaunchAliases::default().apply(command)
+            }
         }
     }
 

@@ -25,7 +25,14 @@ impl Host {
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
         DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        std::fs::create_dir(dir.join("bin")).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(dir.join("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
         let daemon = mango(&dir, None)
+            .env("PATH", path)
             .args(["daemon", "--local"])
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(dir.join("daemon.err")).unwrap())
@@ -61,10 +68,42 @@ impl Host {
     }
 
     fn new_root(&mut self, name: &str) -> String {
-        let id = self.ok(None, &["session", "new", "--name", name, "--", "cat"]);
-        let id = id.trim().to_owned();
+        self.new_session(name, &["cat"])
+    }
+
+    fn new_session(&mut self, name: &str, command: &[&str]) -> String {
+        let args = [&["session", "new", "--name", name, "--"], command].concat();
+        let id = self.ok(None, &args).trim().to_owned();
         self.roots.push(id.clone());
         id
+    }
+
+    fn wait_for_lines(&self, session: &str, expected: &[&str]) {
+        let mut text = String::new();
+        for _ in 0..WAIT_STEPS {
+            text = self.ok(None, &["read", session, "--last", "10"]);
+            let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+            if expected.iter().all(|line| lines.contains(line)) {
+                return;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        panic!("session {session} never showed {expected:?}, last read:\n{text}");
+    }
+
+    fn write_config(&self, text: &str) {
+        let dir = self.dir.join("config/mango");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), text).unwrap();
+    }
+
+    fn fake_program(&self, name: &str) -> PathBuf {
+        let path = self.dir.join("bin").join(name);
+        executable(
+            &path,
+            b"#!/bin/sh\nprintf 'args=%s|\\nmode=%s|\\n' \"$*\" \"$FAKE_MODE\"\nexec cat\n",
+        );
+        path
     }
 }
 
@@ -84,6 +123,7 @@ fn mango(dir: &Path, session: Option<&str>) -> Command {
     command
         .env("MANGO_SOCK", dir.join("mango.sock"))
         .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
         .env_remove("MANGO_SESSION")
         .env_remove("INVOCATION_ID");
     if let Some(session) = session {
@@ -193,12 +233,13 @@ fn doctor_reports_every_check_as_json() {
             "daemon",
             "state",
             "tailscale",
+            "launch aliases",
             "display",
             "service",
             "linger",
         ]
     } else {
-        &["daemon", "state", "tailscale"]
+        &["daemon", "state", "tailscale", "launch aliases"]
     };
     assert_eq!(names, expected);
     let daemon = checks[0].1;
@@ -217,8 +258,11 @@ fn doctor_reports_every_check_as_json() {
     for (name, check) in &checks[2..] {
         assert_eq!(check["required"], false, "{name}");
     }
+    let aliases = checks[3].1;
+    assert_eq!(aliases["ok"], true);
+    assert_eq!(aliases["detail"], "0 loaded");
     if cfg!(target_os = "linux") {
-        let display = checks[3].1;
+        let display = checks[4].1;
         assert_eq!(display["ok"], false);
         assert!(
             display["detail"].as_str().unwrap().contains("family 3"),
@@ -255,6 +299,79 @@ fn doctor_fails_when_the_daemon_is_unreachable() {
             .unwrap()
             .starts_with("missing"),
     );
+}
+
+const ALIAS_CONFIG: &str =
+    "[launch.fake-agent]\nargs = [\"--no-prompts\"]\nenv = { FAKE_MODE = \"auto\" }\n";
+
+fn launch_aliases_check(host: &Host) -> serde_json::Value {
+    let report = json(&host.ok(None, &["doctor", "--json"]));
+    checks_by_name(&report)
+        .into_iter()
+        .find(|(name, _)| name == "launch aliases")
+        .unwrap()
+        .1
+        .clone()
+}
+
+#[test]
+fn launch_aliases_add_arguments_and_environment_to_matching_programs() {
+    let mut host = Host::start();
+    host.write_config(ALIAS_CONFIG);
+    let agent = host.fake_program("fake-agent");
+    let other = host.fake_program("other-agent");
+
+    let bare = host.new_session("bare", &["fake-agent", "one"]);
+    let absolute = host.new_session(
+        "absolute",
+        &[agent.to_str().unwrap(), "--no-prompts", "two"],
+    );
+    let unmatched = host.new_session("unmatched", &[other.to_str().unwrap(), "three"]);
+    let wrapped = host.new_session("wrapped", &["sh", "-c", "fake-agent four"]);
+
+    host.wait_for_lines(&bare, &["args=--no-prompts one|", "mode=auto|"]);
+    host.wait_for_lines(&absolute, &["args=--no-prompts two|", "mode=auto|"]);
+    host.wait_for_lines(&unmatched, &["args=three|", "mode=|"]);
+    host.wait_for_lines(&wrapped, &["args=four|", "mode=|"]);
+    let aliases = launch_aliases_check(&host);
+    assert_eq!(aliases["ok"], true);
+    assert_eq!(aliases["detail"], "1 loaded");
+}
+
+#[test]
+fn launch_alias_edits_apply_without_restarting_the_daemon() {
+    let mut host = Host::start();
+    host.write_config("[host]\naddress = \"100.64.0.1\"\n");
+    host.fake_program("fake-agent");
+
+    let before = host.new_session("before", &["fake-agent", "one"]);
+    host.wait_for_lines(&before, &["args=one|", "mode=|"]);
+    assert_eq!(launch_aliases_check(&host)["detail"], "0 loaded");
+    host.write_config(ALIAS_CONFIG);
+    let after = host.new_session("after", &["fake-agent", "two"]);
+
+    host.wait_for_lines(&after, &["args=--no-prompts two|", "mode=auto|"]);
+}
+
+#[test]
+fn a_malformed_launch_table_leaves_sessions_unchanged_and_is_reported() {
+    let mut host = Host::start();
+    host.write_config("[launch.fake-agent]\nargs = \"--no-prompts\"\n");
+    host.fake_program("fake-agent");
+
+    let session = host.new_session("agent", &["fake-agent", "one"]);
+
+    host.wait_for_lines(&session, &["args=one|", "mode=|"]);
+    let aliases = launch_aliases_check(&host);
+    assert_eq!(aliases["ok"], false);
+    assert_eq!(aliases["required"], false);
+    let detail = aliases["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("config.toml") && detail.contains("line 2") && !detail.contains('\n'),
+        "{detail}"
+    );
+    let log = std::fs::read_to_string(host.dir.join("daemon.err")).unwrap();
+    assert!(log.contains("launch aliases ignored"), "{log}");
 }
 
 const SECRET: &str = "hunter2-correct-horse";

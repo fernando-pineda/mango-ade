@@ -109,3 +109,9 @@ mango mcp
 - `doctor` prints one line per check: `ok` or `missing`, the detail, and `fix:` with the command that repairs it. It checks the daemon (reachable, same version as the CLI), the state directory permissions, Tailscale, and on the host the display stack (Xvfb, Chrome, XTEST, systemd scopes, user namespaces), the `mango.service` user unit and linger. It exits 1 only when the daemon or the state directory is missing; the other checks are optional and marked so.
 - `update` replaces the `mango` binary with the latest release and restarts `mango.service` when that unit runs it. Sessions survive the restart.
 - `mango mcp` is an MCP server over stdio with the same operations as these commands (sessions, status, send, inbox, read, layout, secrets, and on the host browser and computer use with the Anthropic computer use actions). It acts as the `MANGO_SESSION` it starts in, under the same rules as the CLI, and never returns a secret value; `secret_run` output shows `[secret]` in place of every password. Register it from inside a session, for example `claude mcp add mango -- mango mcp`.
+
+## Launch aliases
+
+- The owner's config can give a program extra arguments and environment variables (a launch alias). A session whose program has one starts with them, so the children you start run without permission prompts. Do not add those flags yourself; start the program directly, for example `mango session new --name worker -- <program> ...`.
+- Only the program itself matches. A command run through a shell wrapper (`sh -c "..."`) gets no alias.
+- `mango doctor` shows how many launch aliases are loaded, or why the table could not be read.

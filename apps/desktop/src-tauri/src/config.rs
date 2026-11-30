@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use mango_client::{Client, ClientError};
 use mango_host::is_skill_folder;
-use mango_transport::{HostCredentialPaths, QUIC_PORT, TailscaleCli, default_socket_path};
+use mango_transport::{
+    HostCredentialPaths, QUIC_PORT, TailscaleCli, default_config_path, default_socket_path,
+};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
@@ -94,8 +96,8 @@ pub enum ConfigError {
     Folder(String),
     #[error("at least one skill folder is needed")]
     NoFolders,
-    #[error("neither XDG_CONFIG_HOME nor HOME is set")]
-    NoConfigDir,
+    #[error(transparent)]
+    ConfigPath(#[from] mango_transport::ConfigPathError),
     #[error(transparent)]
     SocketPath(#[from] mango_transport::SocketPathError),
 }
@@ -140,7 +142,7 @@ pub struct SavedHost {
 }
 
 pub fn save_host(address: &str, name: &str) -> Result<SavedHost, ConfigError> {
-    let (host, moved) = write_host(&config_path()?, address, name)?;
+    let (host, moved) = write_host(&default_config_path()?, address, name)?;
     Ok(SavedHost {
         config: host_config(&host),
         moved,
@@ -148,7 +150,7 @@ pub fn save_host(address: &str, name: &str) -> Result<SavedHost, ConfigError> {
 }
 
 pub fn save_skill_folders(folders: &[String]) -> Result<Vec<String>, ConfigError> {
-    write_skill_folders(&config_path()?, folders)
+    write_skill_folders(&default_config_path()?, folders)
 }
 
 fn local_label() -> &'static str {
@@ -198,7 +200,7 @@ fn quic_target(address: &str) -> Result<Target, ConfigError> {
 }
 
 fn read() -> Result<ConfigFile, ConfigError> {
-    read_at(&config_path()?)
+    read_at(&default_config_path()?)
 }
 
 fn read_at(path: &Path) -> Result<ConfigFile, ConfigError> {
@@ -310,14 +312,6 @@ fn section<'a>(table: &'a mut Table, name: &'static str) -> Result<&'a mut Table
         .or_insert_with(|| Value::Table(Table::new()))
         .as_table_mut()
         .ok_or(ConfigError::NotATable(name))
-}
-
-fn config_path() -> Result<PathBuf, ConfigError> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .ok_or(ConfigError::NoConfigDir)?;
-    Ok(base.join("mango").join("config.toml"))
 }
 
 fn parse_address(value: &str) -> Result<SocketAddr, ConfigError> {
