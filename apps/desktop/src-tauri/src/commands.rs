@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use mango_protocol::session::SessionId;
 use mango_vault::{Entry, EntryChange, EntrySummary};
@@ -9,9 +10,10 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
 use crate::config::PlaceId;
+use crate::config::{self as settings_file, Settings};
 use crate::dashboard_files::{self, EntryDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
-use crate::host::{self, HostStatsDto};
+use crate::host::{self, HostDetailsDto, HostStatsDto, SkillCopyDto};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 use crate::vault::{self, CopyOutcome};
 use crate::zoom::{self, Zoom, ZoomChange, ZoomError};
@@ -54,8 +56,11 @@ pub async fn home_dir(places: State<'_, Places>, place: PlaceId) -> Result<Strin
 }
 
 #[tauri::command]
-pub async fn host_stats(places: State<'_, Places>) -> Result<HostStatsDto, CommandError> {
-    host::stats(&places.connector(PlaceId::Host)?).await
+pub async fn host_stats(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<HostStatsDto, CommandError> {
+    host::stats(&places.connector(place)?).await
 }
 
 #[tauri::command]
@@ -79,7 +84,7 @@ pub async fn attach(
 ) -> Result<u64, CommandError> {
     let size = terminal_size(cols, rows)?;
     let connector = places.connector(place)?;
-    let sink = Box::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
+    let sink = Arc::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
     Ok(attachments.attach(place, connector, SessionId(session), size, sink))
 }
 
@@ -291,4 +296,65 @@ pub fn zoom(
 #[tauri::command]
 pub fn zoom_level(zoom: State<'_, Zoom>) -> u16 {
     zoom.percent()
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsDto {
+    #[serde(flatten)]
+    file: Settings,
+    app_version: &'static str,
+    protocol_version: u16,
+}
+
+#[tauri::command]
+pub fn settings() -> SettingsDto {
+    SettingsDto {
+        file: settings_file::settings(),
+        app_version: env!("CARGO_PKG_VERSION"),
+        protocol_version: mango_protocol::PROTOCOL_VERSION,
+    }
+}
+
+#[tauri::command]
+pub async fn save_host(
+    places: State<'_, Places>,
+    attachments: State<'_, Attachments>,
+    address: String,
+    name: String,
+) -> Result<bool, CommandError> {
+    places.save_host(&attachments, &address, &name).await
+}
+
+#[tauri::command]
+pub async fn save_skill_folders(
+    places: State<'_, Places>,
+    folders: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    places.save_skill_folders(&folders).await
+}
+
+#[tauri::command]
+pub async fn host_details(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<HostDetailsDto, CommandError> {
+    host::details(&places.connector(place)?).await
+}
+
+#[tauri::command]
+pub async fn skill_status(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<SkillCopyDto>, CommandError> {
+    host::skill_status(&places.connector(place)?, settings_file::skill_folders()?).await
+}
+
+#[tauri::command]
+pub async fn install_skill(
+    places: State<'_, Places>,
+    place: PlaceId,
+    folder: String,
+) -> Result<Vec<SkillCopyDto>, CommandError> {
+    host::install_skill(&places.connector(place)?, folder).await
 }

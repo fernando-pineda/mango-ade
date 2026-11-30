@@ -12,6 +12,7 @@ const sessionSchema = v.object({
   state: v.nullable(v.picklist(["working", "waiting", "done"])),
   statusText: v.nullable(v.string()),
   lastActivityMs: v.number(),
+  program: v.nullable(v.string()),
 })
 
 const statusSchema = v.variant("kind", [
@@ -98,8 +99,8 @@ const hostStatsSchema = v.object({
 
 export type HostStats = v.InferOutput<typeof hostStatsSchema>
 
-export async function hostStats(): Promise<HostStats> {
-  return v.parse(hostStatsSchema, await invoke("host_stats"))
+export async function hostStats(place: PlaceId): Promise<HostStats> {
+  return v.parse(hostStatsSchema, await invoke("host_stats", { place }))
 }
 
 export async function listFolders(place: PlaceId, path: string): Promise<string[]> {
@@ -257,4 +258,71 @@ export async function zoomApp(change: ZoomChange): Promise<number> {
 
 export async function zoomLevel(): Promise<number> {
   return v.parse(v.number(), await invoke("zoom_level"))
+}
+
+const hostDetailsSchema = v.object({
+  hostname: v.string(),
+  os: v.string(),
+  uptimeSecs: v.number(),
+  cores: v.number(),
+  load: v.tuple([v.number(), v.number(), v.number()]),
+  ramUsed: v.number(),
+  ramTotal: v.number(),
+  diskUsed: v.number(),
+  diskTotal: v.number(),
+})
+
+export type HostDetails = v.InferOutput<typeof hostDetailsSchema>
+
+export async function hostDetails(place: PlaceId): Promise<HostDetails> {
+  return v.parse(hostDetailsSchema, await invoke("host_details", { place }))
+}
+
+const skillCopySchema = v.object({
+  folder: v.string(),
+  path: v.string(),
+  state: v.picklist(["missing", "current", "different"]),
+})
+
+export type SkillCopy = v.InferOutput<typeof skillCopySchema>
+
+export async function skillStatus(place: PlaceId): Promise<SkillCopy[]> {
+  return v.parse(v.array(skillCopySchema), await invoke("skill_status", { place }))
+}
+
+export async function installSkill(place: PlaceId, folder: string): Promise<SkillCopy[]> {
+  return v.parse(v.array(skillCopySchema), await invoke("install_skill", { place, folder }))
+}
+
+const settingsSchema = v.object({
+  host: v.nullable(v.object({ address: v.string(), name: v.nullable(v.string()) })),
+  hostError: v.nullable(v.string()),
+  skillFolders: v.array(v.string()),
+  appVersion: v.string(),
+  protocolVersion: v.number(),
+})
+
+export type Settings = v.InferOutput<typeof settingsSchema>
+
+export async function loadSettings(): Promise<Settings> {
+  return v.parse(settingsSchema, await invoke("settings"))
+}
+
+export async function saveHost(address: string, name: string): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("save_host", { address, name }))
+}
+
+export async function saveSkillFolders(folders: string[]): Promise<string[]> {
+  return v.parse(v.array(v.string()), await invoke("save_skill_folders", { folders }))
+}
+
+const RELEASES_URL = "https://api.github.com/repos/fernando-pineda/mango-ade/releases/latest"
+
+const releaseSchema = v.object({ tag_name: v.string() })
+
+export async function latestRelease(): Promise<string | null> {
+  const response = await fetch(RELEASES_URL, { headers: { Accept: "application/vnd.github+json" } })
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error(`GitHub answered ${String(response.status)}`)
+  return v.parse(releaseSchema, await response.json()).tag_name
 }

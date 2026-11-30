@@ -1,5 +1,6 @@
 mod clock;
 mod dir;
+mod foreground;
 mod holder;
 mod launch;
 mod live;

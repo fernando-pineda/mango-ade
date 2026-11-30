@@ -14,7 +14,7 @@ function entry(id: number, parent: number | null, state: Session["state"] = null
     placeLabel: "local",
     parentKey: parent === null ? null : `local:${String(parent)}`,
     agentKey: `local:${String(parent ?? id)}`,
-    session: { id, parent, name: `s${String(id)}`, cwd: "/", state, statusText: null, lastActivityMs },
+    session: { id, parent, name: `s${String(id)}`, cwd: "/", state, statusText: null, lastActivityMs, program: null },
   }
 }
 
@@ -43,6 +43,22 @@ describe("sidebar rows", () => {
     )
     expect(labels(rows)).toEqual(["Done 2", "s1", "s4"])
     expect(rows[1]).toMatchObject({ hasChildren: true, collapsed: true })
+  })
+
+  it("tells each nested row which ancestor lines continue past it", () => {
+    const rows = sidebarRows(
+      [entry(1, null, "working"), entry(2, 1), entry(4, 2), entry(3, 1)],
+      new Set(),
+      new Set(),
+    )
+    expect(labels(rows)).toEqual(["Working 1", "s1", "-s2", "--s4", "-s3"])
+    expect(rows.map((row) => (row.kind === "session" ? row.guides : null))).toEqual([
+      null,
+      [],
+      [true],
+      [true, false],
+      [false],
+    ])
   })
 
   it("puts waiting agents in Done", () => {

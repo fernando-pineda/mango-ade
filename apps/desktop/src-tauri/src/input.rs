@@ -1,6 +1,7 @@
 use mango_client::Client;
 use mango_protocol::session::{Session, SessionId, SessionRequest, SessionResponse};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use crate::place::Connector;
 
@@ -13,10 +14,9 @@ pub struct InputChunk {
     pub bytes: Vec<u8>,
 }
 
-pub fn start(connector: Connector) -> mpsc::Sender<InputChunk> {
+pub fn start(connector: Connector) -> (mpsc::Sender<InputChunk>, JoinHandle<()>) {
     let (sender, chunks) = mpsc::channel(INPUT_QUEUE);
-    tokio::spawn(deliver(connector, chunks));
-    sender
+    (sender, tokio::spawn(deliver(connector, chunks)))
 }
 
 struct Broken {

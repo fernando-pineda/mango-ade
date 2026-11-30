@@ -12,7 +12,14 @@ const SECTIONS: readonly { id: Section; title: string }[] = [
 
 export type SidebarRow =
   | { kind: "section"; section: Section; title: string; count: number }
-  | { kind: "session"; entry: SessionEntry; depth: number; hasChildren: boolean; collapsed: boolean }
+  | {
+      kind: "session"
+      entry: SessionEntry
+      depth: number
+      guides: readonly boolean[]
+      hasChildren: boolean
+      collapsed: boolean
+    }
 
 export function sectionOf(session: Session, pinned: boolean): Section {
   if (pinned) return "pinned"
@@ -42,18 +49,27 @@ export function sidebarRows(
     bySection.get(sectionOf(agent.session, pinned.has(agent.key)))?.push(agent)
   }
   const rows: SidebarRow[] = []
-  const addTree = (entry: SessionEntry, depth: number) => {
+  const addTree = (entry: SessionEntry, guides: readonly boolean[]) => {
     const nested = children.get(entry.key) ?? []
     const isCollapsed = collapsed.has(entry.key)
-    rows.push({ kind: "session", entry, depth, hasChildren: nested.length > 0, collapsed: isCollapsed })
+    rows.push({
+      kind: "session",
+      entry,
+      depth: guides.length,
+      guides,
+      hasChildren: nested.length > 0,
+      collapsed: isCollapsed,
+    })
     if (isCollapsed) return
-    for (const child of nested) addTree(child, depth + 1)
+    nested.forEach((child, index) => {
+      addTree(child, [...guides, index < nested.length - 1])
+    })
   }
   for (const section of SECTIONS) {
     const members = bySection.get(section.id) ?? []
     if (members.length === 0) continue
     rows.push({ kind: "section", section: section.id, title: section.title, count: members.length })
-    for (const agent of members) addTree(agent, 0)
+    for (const agent of members) addTree(agent, [])
   }
   return rows
 }

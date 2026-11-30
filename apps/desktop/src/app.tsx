@@ -10,6 +10,7 @@ import { AgentsSidebar } from "@/sidebar/agents-sidebar"
 import { viewStore } from "@/state/view"
 import { TerminalArea } from "@/terminal/terminal-area"
 import { VaultScreen } from "@/vault/vault-screen"
+import { SettingsScreen } from "@/settings/settings-screen"
 
 export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -37,6 +38,7 @@ export function App() {
         </div>
         {view === "dashboard" ? <DashboardScreen /> : null}
         {view === "vault" ? <VaultScreen /> : null}
+        {view === "settings" ? <SettingsScreen /> : null}
       </main>
       <ConnectionBanner />
       <ZoomToast />

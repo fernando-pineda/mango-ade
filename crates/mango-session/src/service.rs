@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::clock::now_ms;
 use crate::dir::SessionDir;
+use crate::foreground::read_program;
 use crate::launch::{HolderCommand, LaunchError, launch};
 use crate::live::{Connection, Live, Pending, Supervisor, connect};
 use crate::scrollback::read_range;
@@ -414,7 +415,7 @@ impl Shared {
                 Some(live) => Some(live_info(stored, live)),
                 None => self
                     .exit_recorded(stored.id)
-                    .then(|| info(stored, 0, stored.status_at_ms)),
+                    .then(|| info(stored, 0, stored.status_at_ms, None)),
             })
             .collect();
         Ok(SessionResponse::Sessions(infos))
@@ -578,10 +579,16 @@ fn live_info(stored: &StoredSession, live: &Live) -> SessionInfo {
         stored,
         live.pid(),
         live.last_output_ms().max(stored.status_at_ms),
+        read_program(&live.dir),
     )
 }
 
-fn info(stored: &StoredSession, pid: u32, last_activity_ms: u64) -> SessionInfo {
+fn info(
+    stored: &StoredSession,
+    pid: u32,
+    last_activity_ms: u64,
+    program: Option<String>,
+) -> SessionInfo {
     SessionInfo {
         id: stored.id,
         parent: stored.parent,
@@ -591,5 +598,6 @@ fn info(stored: &StoredSession, pid: u32, last_activity_ms: u64) -> SessionInfo 
         status: stored.status.clone(),
         last_activity_ms,
         pid,
+        program,
     }
 }

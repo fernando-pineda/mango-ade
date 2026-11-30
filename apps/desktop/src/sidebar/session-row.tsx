@@ -1,27 +1,24 @@
+import { Fragment } from "react"
+
 import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
-import { PinIcon } from "@/components/animate-ui/icons/pin"
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { age } from "@/lib/age"
 import { cn } from "@/lib/utils"
 import type { SessionEntry } from "@/state/places"
-import { toggleCollapsed, togglePin } from "@/state/workspace"
+import { toggleCollapsed } from "@/state/workspace"
 
-import type { Section } from "./rows"
+import { ProgramIcon } from "./programs"
+import { StateIndicator, type IndicatorState } from "./state-indicator"
 
-const DOT: Record<Section, string> = {
-  pinned: "bg-primary",
-  working: "bg-primary",
-  done: "bg-emerald-400",
-  idle: "bg-muted-foreground",
-}
+const INDENT = 14
+const ICON = 14
+const START = 6
 
 type RowProps = {
   entry: SessionEntry
-  depth: number
+  guides: readonly boolean[]
   hasChildren: boolean
   collapsed: boolean
-  section: Section
-  pinned: boolean
   unseen: boolean
   selected: boolean
   entering: boolean
@@ -29,13 +26,55 @@ type RowProps = {
   onPointerDown: (event: React.PointerEvent) => void
 }
 
+function indicatorState(entry: SessionEntry, unseen: boolean): IndicatorState {
+  const { state } = entry.session
+  if (state === "working" || state === "waiting") return state
+  if (unseen) return "unseen"
+  return state === "done" ? "done" : "idle"
+}
+
+function lineX(level: number): number {
+  return START + level * INDENT + ICON / 2
+}
+
+function TreeLines({ guides, open }: { guides: readonly boolean[]; open: boolean }) {
+  const depth = guides.length
+  return (
+    <>
+      {guides.map((continues, level) => {
+        const own = level === depth - 1
+        return (
+          <Fragment key={level}>
+            {own ? (
+              <span
+                className="absolute top-0 h-1/2 rounded-bl-md border-b border-l border-border"
+                style={{ left: lineX(level), width: START + depth * INDENT - lineX(level) - 2 }}
+              />
+            ) : null}
+            {continues ? (
+              <span
+                className={cn("absolute bottom-0 border-l border-border", own ? "top-1/2" : "top-0")}
+                style={{ left: lineX(level) }}
+              />
+            ) : null}
+          </Fragment>
+        )
+      })}
+      {open ? (
+        <span
+          className="absolute bottom-0 border-l border-border"
+          style={{ left: lineX(depth), top: `calc(50% + ${String(ICON / 2 + 1)}px)` }}
+        />
+      ) : null}
+    </>
+  )
+}
+
 export function SessionRow({
   entry,
-  depth,
+  guides,
   hasChildren,
   collapsed,
-  section,
-  pinned,
   unseen,
   selected,
   entering,
@@ -43,65 +82,41 @@ export function SessionRow({
   onPointerDown,
 }: RowProps) {
   const { session } = entry
+  const depth = guides.length
   const rowProps = {
     className: cn(
-      "group flex h-full cursor-default items-center gap-1 rounded-md pr-1.5 transition-colors duration-100 hover:bg-accent/60 active:bg-accent/80",
-      selected && "bg-accent",
+      "relative flex h-full cursor-default items-center gap-2 rounded-md pr-1.5 transition-colors duration-100 hover:bg-accent/60 active:bg-accent/80",
+      selected && "bg-accent hover:bg-accent",
       entering && "animate-in fade-in-0 slide-in-from-top-1 duration-150",
     ),
     "data-session": entry.key,
-    style: { paddingLeft: 2 + depth * 14 },
+    style: { paddingLeft: START + depth * INDENT },
     title: session.statusText ?? session.cwd,
     onPointerDown,
   }
   const content = (
     <>
+      <TreeLines guides={guides} open={hasChildren && !collapsed} />
+      <span className="flex shrink-0 items-center justify-center text-muted-foreground" data-program={session.program ?? ""}>
+        <ProgramIcon program={session.program} size={ICON} />
+      </span>
+      <span className="min-w-0 flex-1 truncate">{session.name}</span>
+      {depth === 0 ? <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span> : null}
       {hasChildren ? (
         <CollapsibleTrigger
           aria-label={collapsed ? "Expand" : "Collapse"}
-          className="flex h-full w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors duration-100 hover:bg-accent hover:text-foreground data-panel-open:[&_svg]:rotate-90 [&_svg]:transition-transform [&_svg]:duration-150 motion-reduce:[&_svg]:transition-none"
+          className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors duration-100 hover:bg-accent hover:text-foreground data-panel-open:[&_svg]:rotate-90 [&_svg]:transition-transform [&_svg]:duration-150 motion-reduce:[&_svg]:transition-none"
           onPointerDown={(event) => {
             event.stopPropagation()
           }}
         >
           <ChevronRightIcon size={12} />
         </CollapsibleTrigger>
-      ) : (
-        <span className="w-5 shrink-0" />
-      )}
-      <span
-        className={cn(
-          "size-2 shrink-0 rounded-full border",
-          unseen ? cn("border-transparent", DOT[section]) : "border-muted-foreground/60",
-        )}
-        data-unseen={unseen}
-      />
-      <span className="min-w-0 flex-1 truncate">{session.name}</span>
-      <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span>
-      <span className="w-7 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
+      ) : null}
+      <span className="w-6 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
         {age(session.lastActivityMs, now)}
       </span>
-      {depth === 0 ? (
-        <button
-          aria-label={pinned ? "Unpin" : "Pin"}
-          aria-pressed={pinned}
-          className={cn(
-            "flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground",
-            pinned ? "text-primary" : "invisible group-hover:visible",
-          )}
-          type="button"
-          onPointerDown={(event) => {
-            event.stopPropagation()
-          }}
-          onClick={() => {
-            togglePin(entry.key)
-          }}
-        >
-          <PinIcon animateOnHover size={12} />
-        </button>
-      ) : (
-        <span className="size-5 shrink-0" />
-      )}
+      <StateIndicator state={indicatorState(entry, unseen)} />
     </>
   )
   return hasChildren ? (

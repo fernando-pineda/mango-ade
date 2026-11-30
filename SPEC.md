@@ -87,31 +87,33 @@ Main window, two zones only: a left sidebar and the terminal area.
 │  Dashboard                  │ terminal (tiling)                                  │
 │  Vault                      │                                                    │
 │                             │                                                    │
-│ Agents                      │                                                    │
+│ Agents                    + │                                                    │
 │ Pinned 1                    │                                                    │
-│  Spin Cycle Showdown  17h ○ │                                                    │
-│  └ hang-physics           ○ │                                                    │
+│ ✳ Spin Cycle Showdown 17h ○ │                                                    │
+│ ╰ ▭ hang-physics       2m ◌ │                                                    │
 │ Done 1                      │                                                    │
-│  Lyddia          ovh  10m ● │                                                    │
-│  ├ landing-pos-section    ● │                                                    │
+│ ✳ Lyddia        ovh › 10m ● │                                                    │
 │ Idle 6                      │                                                    │
-│  Personal        ovh  <1m ○ │                                                    │
-│  mango-ade       mac   2h ○ │                                                    │
+│ >_ Personal     ovh   <1m ○ │                                                    │
+│ >_ mango-ade    mac    2h ○ │                                                    │
 │                             │                                                    │
 │  Settings                   │                                                    │
-│  CPU 129% · RAM 49% · 64%   ├────────────────────────────────────────────────────┤
-│                             │ Claude 41% · Mistral 8% · OpenCode 12% · Fal $3.20 │
+│ ◍ ovh  ▣ 12% · ≋ 49% · ◎ 64%├────────────────────────────────────────────────────┤
+│ ⌂ mac  ▣  8% · ≋ 61% · ◎ 30%│ Claude 41% · Mistral 8% · OpenCode 12% · Fal $3.20 │
 └─────────────────────────────┴────────────────────────────────────────────────────┘
 ```
 
 - Top of the sidebar, above everything else in it: the Mango logo and the word "Mango".
 - The UI font is Inter, bundled with the app. Terminals use a monospace font.
 - The app icon is the white Mango logo on a black tile.
-- Sidebar title is "Agents". Sections by state with counts: Pinned, Working, Done, Idle. An agent moves between sections only when it reports a state: working goes to Working, waiting and done go to Done, no report stays in Idle.
-- An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them and can be collapsed with the chevron. A row's context menu closes the session with its subtree.
-- Row: name, place label (host name or `mac`), time since last activity, state dot (filled = unseen output, hollow = seen), a display mark when the agent has a live display.
+- Sidebar title is "Agents". Sections by state, titled in normal case with a muted count: Pinned, Working, Done, Idle. An agent moves between sections only when it reports a state: working goes to Working, waiting and done go to Done, no report stays in Idle.
+- An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them, joined to it by a thin rounded tree line, and can be collapsed with the chevron. A row's context menu pins or unpins an agent and closes the session with its subtree.
+- Row, left to right: program icon, name, then right-aligned: place label (host name or `mac`, agent rows only), collapse chevron (rows with children only), time since last activity, state indicator. The selected row has a rounded filled background. A display mark shows when the agent has a live display.
+- State indicator: amber spinning partial ring = working, amber dot = waiting, blue dot = unseen output, green ring = done and seen, grey ring = idle.
+- Program icon: the daemon reports, for each session, the name of the foreground program of its terminal and nothing else; it knows no agent tool names. The holder reads the terminal's foreground process group once a second and writes the leader's program name (argv[0], or the script name when argv[1] is an absolute script path whose shebang names that same interpreter) to a file in the session directory; `SessionInfo.program` carries it. The app maps names to icons in one table: known agent tools get their brand mark; shells and every other program get the terminal icon (Animate UI has a single terminal glyph).
 - Below the brand mark: Dashboard, then Vault. Dashboard is hidden for Local.
-- Bottom of the sidebar: the state of each place, Settings, then one line with Host CPU (summed over cores), RAM and disk, read from the Host daemon every few seconds while the window is visible. Values change color as they rise.
+- Bottom of the sidebar: Settings, then one row per machine: machine icon with a connection dot, name, then CPU (summed over cores), RAM and disk with their icons, read from that machine's daemon every few seconds while the window is visible. Values turn amber from 60% and red from 85% (CPU relative to cores). A machine that is not connected shows its state instead of numbers. Hovering a row opens a card with hostname, OS, uptime, cores and load, RAM and disk used and total, daemon version, address and state.
+- Settings screen, opened from the sidebar, with sections on the left: Skill (per machine, whether the mango skill bundled in the daemon is installed in each target folder and whether it matches, with Install or Update; the folder list is editable, default `~/.claude/skills/mango`), Machines (name, address, state, daemon and protocol version of each machine; the Host address and name are edited here and written to `~/.config/mango/config.toml`; a new address reconnects the app at once and closes the previous Host's panes, a new name only relabels the Host), Updates (app and daemon versions, and a check against the GitHub releases of the repository).
 - Footer under the terminal area: usage of the owner's subscriptions only. One footer for all panes. It is a mod zone.
 - No top bar, no tab bar, no status bar. On macOS the window has no title bar: the window buttons sit on the brand row of the sidebar, left of the logo, and that row drags the window.
 - Command palette (Cmd+K): jump to a session, create one, send a message.
@@ -127,7 +129,7 @@ Tiling
 UI rules (hard)
 
 - The main UI is built from Cult UI components (https://www.cult-ui.com), themed or modified. Where Cult UI has no component, shadcn/ui base-nova components (Base UI) themed like Cult UI are used. A custom component is allowed only when neither can do the job; each one is listed in the PR with the reason. The terminal view (xterm.js with the WebGL renderer) and the display video canvas are the known cases.
-- Icons come only from Animate UI's Lucide icons (https://animate-ui.com/docs/icons/lucide-icons).
+- Icons come only from Animate UI's Lucide icons (https://animate-ui.com/docs/icons/lucide-icons). The one exception is the brand marks of agent tools in the program icon table: small monochrome SVGs from Simple Icons (CC0).
 - Dense, dark by default, minimal. Short animations (dialogs, menus, sidebar rows, pane moves) are welcome around the terminal; nothing animates or scales the terminal content. Reduced motion is respected.
 - Terminal bytes go from Rust to xterm.js through a binary channel and never through React state. Every terminal the owner opened stays alive in the app (xterm instance and attachment) until the session is closed or the app quits; only visible panes are in the DOM, and switching moves a terminal into view with no reconnect and no snapshot replay. Lists are virtualized.
 

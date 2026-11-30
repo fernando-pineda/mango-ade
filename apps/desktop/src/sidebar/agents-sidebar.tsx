@@ -6,20 +6,20 @@ import { closeTree } from "@/actions"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { LayoutDashboardIcon } from "@/components/animate-ui/icons/layout-dashboard"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
+import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { useNow } from "@/lib/clock"
-import type { PlaceSnapshot } from "@/lib/ipc"
 import { IS_MAC } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import { draggedSession } from "@/state/drag"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
-import { openSession, placeSession, workspaceStore } from "@/state/workspace"
+import { openSession, placeSession, togglePin, workspaceStore } from "@/state/workspace"
 
-import { sectionOf, sidebarRows, type Section, type SidebarRow } from "./rows"
-import { HostStatsLine } from "./host-stats"
+import { Machines } from "./machines"
+import { sidebarRows, type SidebarRow } from "./rows"
 import { SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
@@ -61,41 +61,6 @@ function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
 
 function rowKey(row: SidebarRow): string {
   return row.kind === "section" ? row.section : row.entry.key
-}
-
-function placeDot(snapshot: PlaceSnapshot): string {
-  switch (snapshot.status.kind) {
-    case "connected":
-      return "bg-emerald-400"
-    case "connecting":
-    case "lost":
-      return "bg-primary"
-    case "unreachable":
-      return "bg-muted-foreground"
-    case "mismatch":
-    case "unsupported":
-    case "invalid":
-      return "bg-destructive"
-  }
-}
-
-function placeText(snapshot: PlaceSnapshot): string {
-  switch (snapshot.status.kind) {
-    case "connected":
-      return "connected"
-    case "connecting":
-      return "connecting"
-    case "lost":
-      return "reconnecting"
-    case "unreachable":
-      return snapshot.place === "local" ? "not running" : "unreachable"
-    case "mismatch":
-      return "needs update"
-    case "unsupported":
-      return "no sessions"
-    case "invalid":
-      return "config error"
-  }
 }
 
 function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; view: View }) {
@@ -142,11 +107,6 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
     estimateSize: (index) => (rows[index]?.kind === "section" ? SECTION_HEIGHT : ROW_HEIGHT),
     overscan: 8,
   })
-
-  const sectionFor = (entry: SessionEntry): Section => {
-    const agent = sessions.get(entry.agentKey) ?? entry
-    return sectionOf(agent.session, pinned.has(agent.key))
-  }
 
   return (
     <aside className="flex h-full w-72 shrink-0 flex-col border-r bg-sidebar">
@@ -195,24 +155,22 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
               >
                 {row.kind === "section" ? (
                   <div
-                    className="flex h-full items-end justify-between px-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
+                    className="flex h-full items-end gap-1.5 px-2 pb-1 text-[12px] text-muted-foreground"
                     data-section={row.section}
                   >
                     <span>{row.title}</span>
-                    <span className="tabular-nums">{row.count}</span>
+                    <span className="text-muted-foreground/70 tabular-nums">{row.count}</span>
                   </div>
                 ) : (
                   <ContextMenu>
                     <ContextMenuTrigger className="h-full">
                       <SessionRow
                         collapsed={row.collapsed}
-                        depth={row.depth}
                         entering={entering.has(key)}
                         entry={row.entry}
+                        guides={row.guides}
                         hasChildren={row.hasChildren}
                         now={now}
-                        pinned={pinned.has(row.entry.key)}
-                        section={sectionFor(row.entry)}
                         selected={active === row.entry.key}
                         unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
                         onPointerDown={(event) => {
@@ -221,6 +179,15 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
                       />
                     </ContextMenuTrigger>
                     <ContextMenuContent>
+                      {row.depth === 0 ? (
+                        <ContextMenuItem
+                          onClick={() => {
+                            togglePin(row.entry.key)
+                          }}
+                        >
+                          {pinned.has(row.entry.key) ? "Unpin" : "Pin"}
+                        </ContextMenuItem>
+                      ) : null}
                       <ContextMenuItem
                         variant="destructive"
                         onClick={() => void closeTree(row.entry.key).catch(report)}
@@ -235,15 +202,9 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
           })}
         </div>
       </div>
-      <footer className="flex shrink-0 flex-col gap-1 border-t px-3 py-2 text-[11px] text-muted-foreground">
-        {places.map((snapshot) => (
-          <div key={snapshot.place} className="flex items-center gap-2" data-place={snapshot.place} data-status={snapshot.status.kind}>
-            <span className={cn("size-1.5 rounded-full", placeDot(snapshot))} />
-            <span className="text-foreground">{snapshot.label}</span>
-            <span>{placeText(snapshot)}</span>
-          </div>
-        ))}
-        <HostStatsLine connected={places.some((snapshot) => snapshot.place === "host" && snapshot.status.kind === "connected")} />
+      <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5">
+        <NavItem icon={<SettingsIcon animateOnHover size={14} />} label="Settings" view="settings" />
+        <Machines places={places} />
       </footer>
     </aside>
   )

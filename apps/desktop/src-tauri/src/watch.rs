@@ -3,6 +3,7 @@ use std::sync::Arc;
 use mango_client::ClientError;
 use mango_protocol::session::{Session, SessionEvent, SessionRequest, SplitDirection};
 use serde::Serialize;
+use tokio::task::JoinHandle;
 
 use crate::config::PlaceId;
 use crate::place::{Connector, RETRY};
@@ -24,7 +25,7 @@ pub enum Edge {
     Down,
 }
 
-pub fn start(place: PlaceId, connector: Connector, publish: PublishSplit) {
+pub fn start(place: PlaceId, connector: Connector, publish: PublishSplit) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_reason = String::new();
         loop {
@@ -35,7 +36,7 @@ pub fn start(place: PlaceId, connector: Connector, publish: PublishSplit) {
             }
             tokio::time::sleep(RETRY).await;
         }
-    });
+    })
 }
 
 async fn follow(place: PlaceId, connector: &Connector, publish: &PublishSplit) -> ClientError {

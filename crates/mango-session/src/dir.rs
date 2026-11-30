@@ -28,6 +28,10 @@ impl SessionDir {
         self.0.join("scrollback")
     }
 
+    pub(crate) fn program(&self) -> PathBuf {
+        self.0.join("program")
+    }
+
     pub(crate) fn holder_log(&self) -> PathBuf {
         self.0.join("holder.log")
     }

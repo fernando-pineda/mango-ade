@@ -1,3 +1,4 @@
+mod foreground;
 mod layout;
 mod lifecycle;
 mod restart;
