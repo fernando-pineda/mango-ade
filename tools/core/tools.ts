@@ -14,9 +14,12 @@ export type Context = {
   mine: Record<string, any>;
   turn: Record<string, any>;
 };
+export type Check = { state: "ok" | "warn" | "fail"; label: string; detail?: string };
 export type Tool = {
   name: string;
   description: string;
+  needs?: string[];
+  checks?: () => Check[];
   skill?: { name: string; file: string };
   session?: (ctx: Context) => string;
   reminder?: (ctx: Context) => string;

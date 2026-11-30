@@ -1,14 +1,18 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CACHE, CONFIG, STATE } from "./paths.ts";
+import { doctor, requirements } from "./doctor.ts";
+import { header } from "./logo.ts";
+import { CACHE, CONFIG, STATE, readJson, tilde } from "./paths.ts";
 import { choose } from "./select.ts";
 import { NAMES, available, load, select, selection } from "./tools.ts";
+import { bold, dim, step } from "./ui.ts";
 
 const SOURCE = join(import.meta.dir, "..");
 const ADAPTERS = ["antigravity"];
-const NEEDS: Record<string, string[]> = { "bun-tools": ["rg", "diff", "git"], "memory-md": ["git"], "coding-best-practices": ["npx"] };
+const VERSION = readJson(join(SOURCE, "package.json"), {}).version;
 const USAGE = `usage: mango-tools [--tools a,b | --all]     install or change the installed tools
+       mango-tools --doctor                    check bun, the harness, the hooks, the skills and the mango daemon
        mango-tools --off [tool] | --on [tool]  stop or resume the rules of every tool or one, measurements keep running
        mango-tools --stats                     steps per turn by set of active tools
        mango-tools --uninstall [tool] [--purge]
@@ -21,12 +25,18 @@ const fail = (text: string): never => {
 };
 const adapters = () => Promise.all(ADAPTERS.map((name) => import(join(SOURCE, "adapters", name, "install.ts"))));
 const known = (name: string) => (NAMES.includes(name) ? name : fail(`unknown tool ${name}\n${USAGE}`));
-const installed = () => (existsSync(join(CONFIG, "core")) ? selection() : fail("mango-tools is not installed; run it with no arguments to install"));
+const isInstalled = () => existsSync(join(CONFIG, "core"));
+const installed = () => (isInstalled() ? selection() : fail("mango-tools is not installed; run it with no arguments to install"));
+const active = () => load(NAMES.filter((name) => selection()[name] === "on"), CONFIG);
 
 async function apply(remove = false) {
-  const chosen = selection();
-  const on = remove ? [] : await load(NAMES.filter((name) => chosen[name] === "on"), CONFIG);
-  for (const adapter of await adapters()) console.log(adapter.install(on, !remove));
+  const on = remove ? [] : await active();
+  for (const adapter of await adapters()) adapter.install(on, !remove);
+}
+
+async function check() {
+  console.log(`\n ${bold("Doctor")}`);
+  return doctor(isInstalled() ? await active() : await load(NAMES, SOURCE), await adapters(), isInstalled());
 }
 
 function selfTest() {
@@ -40,11 +50,10 @@ function selfTest() {
 }
 
 async function install(args: string[]) {
-  const { splash } = await import("./splash.ts");
-  await splash();
+  await header(VERSION);
   const tools = await load(NAMES, SOURCE);
   const usable = tools.filter(available).map((tool) => tool.name);
-  const before = existsSync(join(CONFIG, "core")) ? selection() : {};
+  const before = isInstalled() ? selection() : {};
   const flag = args.indexOf("--tools");
   const chosen = args.includes("--all")
     ? usable
@@ -55,20 +64,26 @@ async function install(args: string[]) {
         : Object.keys(before).length
           ? Object.keys(before)
           : fail(`no terminal to ask in: pass --tools or --all\n${USAGE}`);
-  if (chosen === null) return fail("cancelled, nothing changed");
-  const missing = chosen.filter((name) => !usable.includes(name));
-  if (missing.length) fail(`not available in this checkout: ${missing.join(", ")}`);
-  const commands = [...new Set([...(await adapters()).map((adapter) => adapter.command), ...chosen.flatMap((name) => NEEDS[name] ?? [])])].filter((command) => !Bun.which(command));
-  if (commands.length) fail(`mango-tools needs these commands on PATH: ${commands.join(", ")}`);
+  if (chosen === null) return fail(" cancelled, nothing changed");
+  const unusable = chosen.filter((name) => !usable.includes(name));
+  if (unusable.length) fail(`not available in this checkout: ${unusable.join(", ")}`);
+  const missing = requirements(tools.filter((tool) => chosen.includes(tool.name)), await adapters()).filter((item) => item.state === "fail");
+  if (missing.length) fail(missing.map((item) => `${item.label}: ${item.detail}`).join("\n"));
 
-  for (const name of ["core", "adapters", ...NAMES]) rmSync(join(CONFIG, name), { recursive: true, force: true });
-  for (const name of ["core", "adapters", ...chosen]) cpSync(join(SOURCE, name), join(CONFIG, name), { recursive: true });
+  for (const name of ["core", "adapters", "package.json", ...NAMES]) rmSync(join(CONFIG, name), { recursive: true, force: true });
+  for (const name of ["core", "adapters", "package.json", ...chosen]) cpSync(join(SOURCE, name), join(CONFIG, name), { recursive: true });
   for (const tool of tools.filter((tool) => tool.skill && chosen.includes(tool.name))) cpSync(tool.skill!.file, join(CONFIG, tool.name, "SKILL.md"));
   if (chosen.includes("bun-tools")) mkdirSync(join(CONFIG, "recipes"), { recursive: true });
   select(Object.fromEntries(chosen.map((name) => [name, before[name] ?? "on"])));
   await apply();
-  if (chosen.includes("bun-tools")) selfTest();
-  console.log(`mango-tools installed in ${CONFIG}: ${chosen.join(", ") || "no tools"}. New sessions use them.\n${USAGE}`);
+  console.log(`\n ${bold("Install")}`);
+  step("ok", `${chosen.length} tools`, tilde(CONFIG));
+  if (chosen.includes("bun-tools")) {
+    selfTest();
+    step("ok", "bun-tools self-test", "edit, read, undo");
+  }
+  const healthy = await check();
+  console.log(`\n ${healthy ? "Ready. New agent sessions use the tools." : "Installed, with problems to fix above."}\n ${dim("mango-tools --help lists every command")}\n`);
 }
 
 function toggle(state: "on" | "off", tool?: string) {
@@ -82,6 +97,7 @@ const [command = "install", ...rest] = Bun.argv.slice(2);
 const target = rest.find((arg) => !arg.startsWith("--"));
 
 if (command === "--help" || command === "-h") console.log(USAGE);
+else if (command === "--doctor" || command === "doctor") process.exit((await check()) ? 0 : 1);
 else if (command === "install" || command === "--tools" || command === "--all") await install(Bun.argv.slice(2));
 else if (command === "--off" || command === "--on") {
   const names = toggle(command === "--on" ? "on" : "off", target);
@@ -101,7 +117,7 @@ else if (command === "--off" || command === "--on") {
     console.log(`${target} removed. Its saved data stays in ${CONFIG}.`);
   } else {
     await apply(true);
-    for (const name of ["core", "adapters", ...NAMES, "tools.json", ...ADAPTERS.map((name) => `${name}.json`)]) rmSync(join(CONFIG, name), { recursive: true, force: true });
+    for (const name of ["core", "adapters", "package.json", ...NAMES, "tools.json", ...ADAPTERS.map((name) => `${name}.json`)]) rmSync(join(CONFIG, name), { recursive: true, force: true });
     if (rest.includes("--purge")) for (const dir of [CONFIG, CACHE, STATE]) rmSync(dir, { recursive: true, force: true });
     console.log(rest.includes("--purge") ? "mango-tools removed with its recipes, memories, history and measurements." : `mango-tools removed. Recipes, memories and review packs stay in ${CONFIG}.`);
   }

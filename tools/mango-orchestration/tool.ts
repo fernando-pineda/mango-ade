@@ -29,7 +29,7 @@ const reminder = ({ role }: Context) => (role ? `mango-orchestration: you are th
 
 export default {
   name: "mango-orchestration",
-  description: "Task triage with a builder, reviewer and advisor model per level, from a model table per provider.",
+  description: "Triage with builder, reviewer and advisor models per level.",
   session,
   reminder,
 } satisfies Tool;
