@@ -132,3 +132,77 @@ export async function sendInput(place: PlaceId, session: number, bytes: Uint8Arr
     headers: { "mango-place": place, "mango-session": String(session) },
   })
 }
+
+const fileEntrySchema = v.object({
+  name: v.string(),
+  kind: v.picklist(["file", "directory", "symlink", "special"]),
+  size: v.number(),
+  modifiedMs: v.number(),
+  readable: v.boolean(),
+})
+
+const filePreviewSchema = v.variant("kind", [
+  v.object({ kind: v.literal("text"), text: v.string(), size: v.number(), truncated: v.boolean() }),
+  v.object({ kind: v.literal("image"), size: v.number() }),
+  v.object({ kind: v.literal("video"), size: v.number() }),
+  v.object({ kind: v.literal("other"), size: v.number() }),
+])
+
+const transferSchema = v.object({
+  id: v.number(),
+  direction: v.picklist(["upload", "download"]),
+  name: v.string(),
+  local: v.string(),
+  remote: v.string(),
+  transferred: v.number(),
+  size: v.number(),
+  state: v.variant("kind", [
+    v.object({ kind: v.literal("queued") }),
+    v.object({ kind: v.literal("running") }),
+    v.object({ kind: v.literal("interrupted"), reason: v.string() }),
+    v.object({ kind: v.literal("done") }),
+    v.object({ kind: v.literal("failed"), reason: v.string() }),
+  ]),
+})
+
+export type FileEntry = v.InferOutput<typeof fileEntrySchema>
+export type FilePreview = v.InferOutput<typeof filePreviewSchema>
+export type Transfer = v.InferOutput<typeof transferSchema>
+
+export async function listEntries(path: string): Promise<FileEntry[]> {
+  return v.parse(v.array(fileEntrySchema), await invoke("list_entries", { path }))
+}
+
+export async function previewFile(path: string): Promise<FilePreview> {
+  return v.parse(filePreviewSchema, await invoke("preview_file", { path }))
+}
+
+export async function readImage(path: string): Promise<ArrayBuffer> {
+  return v.parse(v.instance(ArrayBuffer), await invoke("read_image", { path }))
+}
+
+export async function sendPath(session: number, path: string): Promise<void> {
+  await invoke("send_path", { session, path })
+}
+
+export async function startUploads(paths: string[], dir: string): Promise<void> {
+  await invoke("start_uploads", { paths, dir })
+}
+
+export async function startDownload(path: string): Promise<void> {
+  await invoke("start_download", { path })
+}
+
+export async function loadTransfers(): Promise<Transfer[]> {
+  return v.parse(v.array(transferSchema), await invoke("transfers"))
+}
+
+export async function removeTransfer(id: number): Promise<void> {
+  await invoke("remove_transfer", { id })
+}
+
+export function onTransfer(handler: (transfer: Transfer) => void): Promise<UnlistenFn> {
+  return listen("transfer", (event) => {
+    handler(v.parse(transferSchema, event.payload))
+  })
+}

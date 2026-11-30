@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use mango_files::family::{EntryKind, Files, FilesError, FilesRequest, FilesResponse, MAX_PAGE};
+use mango_files::family::{
+    Entry, EntryKind, Files, FilesError, FilesRequest, FilesResponse, MAX_PAGE,
+};
 
 use crate::place::{CommandError, Connector};
 
@@ -17,8 +19,19 @@ pub async fn home(connector: &Connector) -> Result<String, CommandError> {
 }
 
 pub async fn folders(connector: &Connector, path: PathBuf) -> Result<Vec<String>, CommandError> {
+    let mut names: Vec<String> = entries(connector, path)
+        .await?
+        .into_iter()
+        .filter(|entry| entry.kind == EntryKind::Directory)
+        .filter_map(|entry| entry.name.into_string().ok())
+        .collect();
+    names.sort_by_cached_key(|name| name.to_lowercase());
+    Ok(names)
+}
+
+pub async fn entries(connector: &Connector, path: PathBuf) -> Result<Vec<Entry>, CommandError> {
     let mut client = connector.connect().await?;
-    let mut names = Vec::new();
+    let mut entries = Vec::new();
     let mut after = None;
     loop {
         let request = FilesRequest::List {
@@ -31,29 +44,25 @@ pub async fn folders(connector: &Connector, path: PathBuf) -> Result<Vec<String>
             FilesResponse::Error(error) => return Err(refused(&error)),
             _ => return Err(CommandError::Unexpected),
         };
-        names.extend(
-            listing
-                .entries
-                .into_iter()
-                .filter(|entry| entry.kind == EntryKind::Directory)
-                .filter_map(|entry| entry.name.into_string().ok()),
-        );
+        entries.extend(listing.entries);
         match listing.next_after {
             Some(next) => after = Some(next),
-            None => break,
+            None => return Ok(entries),
         }
     }
-    names.sort_by_cached_key(|name| name.to_lowercase());
-    Ok(names)
 }
 
-fn refused(error: &FilesError) -> CommandError {
+pub fn refused(error: &FilesError) -> CommandError {
     let reason = match error {
         FilesError::NotAbsolute => "the path is not absolute".to_owned(),
         FilesError::NoHome => "the place has no home folder".to_owned(),
-        FilesError::NotFound => "the folder does not exist".to_owned(),
+        FilesError::NotFound => "the path does not exist".to_owned(),
         FilesError::PermissionDenied => "permission denied".to_owned(),
         FilesError::NotADirectory => "not a folder".to_owned(),
+        FilesError::IsADirectory => "is a folder".to_owned(),
+        FilesError::SpecialFile => "not a regular file".to_owned(),
+        FilesError::StorageFull => "the disk is full".to_owned(),
+        FilesError::ReadOnly => "the file system is read-only".to_owned(),
         FilesError::Io(reason) => reason.clone(),
         other => format!("{other:?}"),
     };

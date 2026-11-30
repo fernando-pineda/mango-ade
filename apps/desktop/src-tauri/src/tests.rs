@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use mango_bus::{BusService, SessionDirectory};
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
 use mango_files::family::MAX_PAGE;
@@ -161,13 +162,44 @@ fn holder_program() -> PathBuf {
     profile.join("examples").join("test_daemon")
 }
 
+const KNOWN_SESSION: SessionId = SessionId(7);
+
+struct KnownSession;
+
+impl SessionDirectory for KnownSession {
+    async fn contains(&self, session: SessionId) -> bool {
+        session == KNOWN_SESSION
+    }
+
+    async fn subtree(&self, session: SessionId) -> Vec<SessionId> {
+        if session == KNOWN_SESSION {
+            vec![session]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn bus_services(state: &Path) -> Result<Services, String> {
+    let bus =
+        BusService::open(&state.join("bus"), KnownSession).map_err(|error| error.to_string())?;
+    Services::new().with(bus).map_err(|error| error.to_string())
+}
+
 struct Daemon {
     shutdown: oneshot::Sender<()>,
     thread: std::thread::JoinHandle<Result<(), DaemonError>>,
 }
 
+#[derive(Clone, Copy)]
+enum Served {
+    Nothing,
+    Sessions,
+    Bus,
+}
+
 impl Daemon {
-    async fn start(host: &Host, with_sessions: bool) -> Self {
+    async fn start(host: &Host, served: Served) -> Self {
         let (shutdown, stopped) = oneshot::channel::<()>();
         let socket = host.socket();
         let state = host.state();
@@ -182,12 +214,12 @@ impl Daemon {
                 .build()
                 .unwrap();
             let served = runtime.block_on(async {
-                let services = if with_sessions {
-                    session_services(&state, &config.socket, holder_program())
+                let services = match served {
+                    Served::Nothing => Services::new(),
+                    Served::Sessions => session_services(&state, &config.socket, holder_program())
                         .await
-                        .unwrap()
-                } else {
-                    Services::new()
+                        .unwrap(),
+                    Served::Bus => bus_services(&state).unwrap(),
                 };
                 serve_until(config, NoNetwork, services, async {
                     let _ = stopped.await;
@@ -207,7 +239,7 @@ impl Daemon {
     }
 
     async fn sessions(host: &Host) -> Self {
-        Self::start(host, true).await
+        Self::start(host, Served::Sessions).await
     }
 
     async fn stop(self) {
@@ -407,7 +439,7 @@ async fn newer_daemon_protocol_asks_to_update_the_app() {
 #[tokio::test(flavor = "multi_thread")]
 async fn daemon_without_session_service_is_unsupported() {
     let host = Host::new();
-    let daemon = Daemon::start(&host, false).await;
+    let daemon = Daemon::start(&host, Served::Nothing).await;
     let mut watch = Watch::local(&host.socket());
     watch
         .until(|snapshot| snapshot.status == PlaceStatus::Unsupported)
@@ -846,3 +878,5 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
     assert_eq!(after_restart, expected);
     daemon.stop().await;
 }
+
+mod dashboard_files;

@@ -24,10 +24,11 @@ mango-transport.workspace = true
 serde.workspace = true
 tauri = { version = "2.13.0", features = [] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
+mango-bus.workspace = true
 mango-daemon.workspace = true
 mango-session = { path = "../../../crates/mango-session" }
 rustix = { workspace = true, features = ["process"] }

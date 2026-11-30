@@ -1,6 +1,7 @@
 mod attach;
 mod commands;
 mod config;
+mod dashboard_files;
 mod files;
 mod host;
 mod input;
@@ -18,6 +19,7 @@ use tauri::{Emitter, Manager};
 
 use crate::attach::Attachments;
 use crate::config::PlaceId;
+use crate::dashboard_files::{PublishTransfer, TransferDto, Transfers};
 use crate::place::{PlaceSnapshot, Places, Publish};
 use crate::watch::{PublishSplit, Split};
 
@@ -46,8 +48,15 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
                 places
             });
+            let handle = app.handle().clone();
+            let publish_transfer: PublishTransfer = Arc::new(move |transfer: &TransferDto| {
+                if let Err(error) = handle.emit("transfer", transfer) {
+                    eprintln!("transfer update not delivered: {error}");
+                }
+            });
             app.manage(places);
             app.manage(Attachments::default());
+            app.manage(Transfers::new(publish_transfer));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -61,6 +70,14 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::detach,
             commands::resize,
             commands::send_input,
+            commands::list_entries,
+            commands::preview_file,
+            commands::read_image,
+            commands::send_path,
+            commands::start_uploads,
+            commands::start_download,
+            commands::transfers,
+            commands::remove_transfer,
         ])
         .run(tauri::generate_context!())
 }
