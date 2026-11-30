@@ -84,6 +84,20 @@ impl TabState {
         self.updates.send_modify(|version| *version += 1);
     }
 
+    fn window_of(&self, tab: TabId) -> Option<Window> {
+        self.lock().windows.get(&tab).copied()
+    }
+
+    fn set_active(&self, tab: TabId) {
+        self.lock().active = Some(tab);
+    }
+
+    fn set_window(&self, tab: TabId, window: Window) {
+        let mut tabs = self.lock();
+        tabs.windows.insert(tab, window);
+        tabs.active = Some(tab);
+    }
+
     fn record_title(&self, window: Window, raw_title: Option<String>) {
         let mut tabs = self.lock();
         let changed = match raw_title {
@@ -250,7 +264,7 @@ impl Stack {
             return Ok(());
         };
         on_screen(&self.screen, move |screen| screen.focus_window(window)).await?;
-        self.tabs.lock().active = Some(tab_id);
+        self.tabs.set_active(tab_id);
         self.refresh_window_title(window).await;
         Ok(())
     }
@@ -284,17 +298,14 @@ impl Stack {
         let tab_id = tab.unwrap_or(PRIMARY_TAB);
         if let Some(window) = self.live_window(tab_id).await? {
             on_screen(&self.screen, move |screen| screen.focus_window(window)).await?;
-            self.tabs.lock().active = Some(tab_id);
+            self.tabs.set_active(tab_id);
             self.refresh_window_title(window).await;
             return Ok(());
         }
         if tab.is_none()
             && let Some(existing) = on_screen(&self.screen, Screen::focused_chrome_window).await?
         {
-            let mut tabs = self.tabs.lock();
-            tabs.windows.insert(PRIMARY_TAB, existing);
-            tabs.active = Some(PRIMARY_TAB);
-            drop(tabs);
+            self.tabs.set_window(PRIMARY_TAB, existing);
             self.refresh_window_title(existing).await;
             return Ok(());
         }
@@ -319,10 +330,7 @@ impl Stack {
         };
         let window = chrome::open(launch, profile_dir, url, new_window).await?;
         if let Some(window) = window {
-            let mut tabs = self.tabs.lock();
-            tabs.windows.insert(tab_id, window);
-            tabs.active = Some(tab_id);
-            drop(tabs);
+            self.tabs.set_window(tab_id, window);
             self.refresh_window_title(window).await;
         }
         Ok(())
@@ -416,8 +424,7 @@ impl Stack {
     }
 
     async fn live_window(&self, tab: TabId) -> Result<Option<Window>, DisplayError> {
-        let mapped = self.tabs.lock().windows.get(&tab).copied();
-        let Some(window) = mapped else {
+        let Some(window) = self.tabs.window_of(tab) else {
             return Ok(None);
         };
         if on_screen(&self.screen, move |screen| screen.is_chrome_window(window)).await? {
