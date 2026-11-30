@@ -81,6 +81,35 @@
   }
 }
 
+.mobile-surface {
+  background-color: #000000;
+  color: #ffffff;
+  --background: #000000;
+  --card: #0c0c0e;
+  --popover: #111114;
+  --sidebar: #08080a;
+  --border: rgba(255, 255, 255, 0.09);
+  --input: rgba(255, 255, 255, 0.12);
+}
+
+.mobile-surface .xterm,
+.mobile-surface .xterm-viewport,
+.mobile-surface .xterm-screen {
+  background-color: #000000 !important;
+}
+
+.mobile-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.mobile-safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 10px);
+}
+
+.mobile-scroll {
+  -webkit-overflow-scrolling: touch;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

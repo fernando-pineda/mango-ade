@@ -1,0 +1,183 @@
+import { useMemo } from "react"
+
+import { PlusIcon } from "@/components/animate-ui/icons/plus"
+import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
+import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
+import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
+import { HaloButton } from "@/components/ui/halo-button"
+import { sendInput, type PlaceSnapshot } from "@/lib/ipc"
+import { isConnected, placeText } from "@/lib/place-status"
+import { report } from "@/lib/report"
+import { cn } from "@/lib/utils"
+import { timelineStore } from "@/notifications/targets"
+import { indicatorState } from "@/sidebar/session-row"
+import { StateIndicator } from "@/sidebar/state-indicator"
+import { requestClose } from "@/state/close-confirmation"
+import type { SessionEntry, SessionKey } from "@/state/places"
+import { workspaceStore } from "@/state/workspace"
+
+import { MobileComposer, type ComposerAction } from "./mobile-composer"
+import { MobileHeader } from "./mobile-header"
+import { agentFamily, encodeTerminalPrompt, encodeTouchKey } from "./mobile-places"
+import { MobileTerminal } from "./mobile-terminal"
+
+export function MobileAgentView({
+  host,
+  sessions,
+  active,
+  onOpenDrawer,
+  onSelectSession,
+  onNewAgent,
+  onOpenSettings,
+}: {
+  host: PlaceSnapshot | undefined
+  sessions: ReadonlyMap<SessionKey, SessionEntry>
+  active: SessionEntry | null
+  onOpenDrawer: () => void
+  onSelectSession: (entry: SessionEntry) => void
+  onNewAgent: () => void
+  onOpenSettings: () => void
+}) {
+  const seen = workspaceStore.use((state) => state.seen)
+  const family = useMemo(() => (active === null ? [] : agentFamily(sessions, active)), [sessions, active])
+  const hostConnected = isConnected(host)
+
+  if (active === null) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-agent-empty">
+        <MobileHeader
+          subtitle={host ? `${host.label} · ${placeText(host)}` : "No Host configured"}
+          title="Mango"
+          trailing={
+            hostConnected ? (
+              <button
+                aria-label="New agent"
+                className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
+                type="button"
+                onClick={onNewAgent}
+              >
+                <PlusIcon size={18} />
+              </button>
+            ) : null
+          }
+          onOpenDrawer={onOpenDrawer}
+        />
+
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+          <div className="flex size-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-[#111114] text-white/70">
+            <TerminalIcon size={24} />
+          </div>
+          <div className="max-w-xs space-y-1">
+            <p className="text-[16px] font-medium text-white">
+              {hostConnected ? "No active agents" : host ? `Connecting to ${host.label}` : "No Host configured"}
+            </p>
+            <p className="text-[13px] text-white/50">
+              {hostConnected
+                ? "Start an agent on your Host or open the drawer to switch views."
+                : host
+                  ? `Host status: ${placeText(host)}.`
+                  : "Add your Tailscale Host address in Settings to connect."}
+            </p>
+          </div>
+          {hostConnected ? (
+            <HaloButton onClick={onNewAgent}>Start agent</HaloButton>
+          ) : (
+            <HaloButton onClick={onOpenSettings}>Host settings</HaloButton>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const actions: ComposerAction[] = [
+    {
+      id: "timeline",
+      label: "Timeline",
+      icon: <SparklesIcon size={14} />,
+      onSelect: () => {
+        timelineStore.set(active.key)
+      },
+    },
+    {
+      id: "new-agent",
+      label: "New agent",
+      icon: <PlusIcon size={14} />,
+      onSelect: onNewAgent,
+    },
+    {
+      id: "close-session",
+      label: "Close session",
+      icon: <Trash2Icon size={14} />,
+      destructive: true,
+      onSelect: () => {
+        requestClose(active.key)
+      },
+    },
+  ]
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-agent">
+      <MobileHeader
+        leadingExtra={<StateIndicator state={indicatorState(active, active.session.lastActivityMs > (seen[active.key] ?? 0))} />}
+        subtitle={active.session.statusText ?? `${active.placeLabel} · ${active.session.cwd}`}
+        title={active.session.name}
+        trailing={
+          <button
+            aria-label="New agent"
+            className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
+            type="button"
+            onClick={onNewAgent}
+          >
+            <PlusIcon size={18} />
+          </button>
+        }
+        onOpenDrawer={onOpenDrawer}
+      />
+
+      {family.length > 1 ? (
+        <div
+          className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/[0.08] bg-[#070709] px-3 py-2"
+          data-slot="mobile-family-strip"
+        >
+          {family.map((member) => {
+            const current = member.key === active.key
+            return (
+              <button
+                key={member.key}
+                className={cn(
+                  "flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors",
+                  current
+                    ? "border-white/[0.2] bg-white/[0.12] text-white"
+                    : "border-white/[0.07] bg-white/[0.03] text-white/55 active:bg-white/[0.08]",
+                )}
+                data-mobile-tab={member.key}
+                type="button"
+                onClick={() => {
+                  onSelectSession(member)
+                }}
+              >
+                <StateIndicator state={indicatorState(member, member.session.lastActivityMs > (seen[member.key] ?? 0))} />
+                <span className="max-w-36 truncate">{member.session.name}</span>
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+
+      <MobileTerminal place={active.place} session={active.session.id} />
+
+      <MobileComposer
+        actions={actions}
+        disabled={!active.session.running}
+        placeholder={active.session.running ? `Message ${active.session.name}` : "Session ended"}
+        showTouchKeys
+        onSubmit={(text) => {
+          sendInput(active.place, active.session.id, encodeTerminalPrompt(text)).catch(report)
+        }}
+        onTouchKey={(key) => {
+          sendInput(active.place, active.session.id, encodeTouchKey(key.sequence)).catch(report)
+        }}
+      />
+    </div>
+  )
+}

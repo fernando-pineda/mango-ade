@@ -1,0 +1,302 @@
+import { useChat } from "@ai-sdk/react"
+import type { UIMessage } from "ai"
+import { useEffect, useMemo, useState } from "react"
+
+import { BotAvatar } from "@/bots/bot-avatar"
+import { avatarState } from "@/bots/chat"
+import { historyToUi, type UiHistory } from "@/bots/chunks"
+import { botHistory, stopBot, type Bot, type Provider } from "@/bots/ipc"
+import { PartView } from "@/bots/parts"
+import { ScreenDialog } from "@/bots/screen-dialog"
+import {
+  botDeletionStore,
+  botEditorStore,
+  botsStore,
+  chatRevisionStore,
+  clearChat,
+  loadProviders,
+  shownBotStore,
+} from "@/bots/store"
+import { botTransport } from "@/bots/transport"
+import { Conversation, ConversationContent, ConversationEmptyState, ConversationScrollButton } from "@/components/ai-elements/conversation"
+import { Message, MessageContent } from "@/components/ai-elements/message"
+import { BotIcon } from "@/components/animate-ui/icons/bot"
+import { BrushIcon } from "@/components/animate-ui/icons/brush"
+import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
+import { PencilIcon } from "@/components/animate-ui/icons/pencil"
+import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
+import type { PlaceId } from "@/lib/ipc"
+
+import { MobileComposer, type ComposerAction } from "./mobile-composer"
+import { MobileHeader } from "./mobile-header"
+
+const WATCH_INTERVAL_MS = 1500
+
+type LoadedHistory = { key: string; loaded: UiHistory | null; revision: number; error: string | null }
+
+function useBotHistory(place: PlaceId, bot: number, version: number): LoadedHistory | null {
+  const key = `${place}-${String(bot)}-${String(version)}`
+  const [history, setHistory] = useState<LoadedHistory | null>(null)
+  const [tick, setTick] = useState(0)
+  const replying = history?.key === key && history.loaded?.replying != null
+
+  useEffect(() => {
+    let active = true
+    botHistory(place, bot).then(
+      (stored) => {
+        if (active) {
+          setHistory({
+            key,
+            loaded: historyToUi(stored),
+            revision: stored.messages.at(-1)?.sentAtMs ?? 0,
+            error: null,
+          })
+        }
+      },
+      (failure: unknown) => {
+        if (!active) return
+        setHistory((previous) =>
+          previous?.key === key && previous.loaded !== null
+            ? { ...previous, error: String(failure) }
+            : { key, loaded: null, revision: 0, error: String(failure) },
+        )
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [place, bot, key, tick])
+
+  useEffect(() => {
+    if (!replying) return
+    const timer = setTimeout(() => {
+      setTick((count) => count + 1)
+    }, WATCH_INTERVAL_MS)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [replying, history])
+
+  return history?.key === key ? history : null
+}
+
+function MobileBotChat({
+  place,
+  bot,
+  history,
+  replying,
+  subtitle,
+  onOpenDrawer,
+}: {
+  place: PlaceId
+  bot: Bot
+  history: UIMessage[]
+  replying: UIMessage | null
+  subtitle: string
+  onOpenDrawer: () => void
+}) {
+  const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
+  const { messages, sendMessage, status, error, stop } = useChat({
+    id: `mobile-${place}-${String(bot.id)}`,
+    messages: history,
+    transport,
+  })
+  const [screenOpen, setScreenOpen] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const running = status === "submitted" || status === "streaming"
+  const watching = replying !== null && !running && status !== "error"
+  const state = avatarState(status, messages, watching)
+  const busy = running || watching
+
+  const actions: ComposerAction[] = [
+    {
+      id: "screen",
+      label: "View screen",
+      icon: <MaximizeIcon size={14} />,
+      onSelect: () => {
+        setScreenOpen(true)
+      },
+    },
+    {
+      id: "clear",
+      label: "Clear chat",
+      icon: <BrushIcon size={14} />,
+      onSelect: () => {
+        setActionError(null)
+        clearChat(place, bot.id).catch((failure: unknown) => {
+          setActionError(`Could not clear: ${String(failure)}`)
+        })
+      },
+    },
+    {
+      id: "edit",
+      label: "Edit bot",
+      icon: <PencilIcon size={14} />,
+      onSelect: () => {
+        botEditorStore.set({ place, bot })
+      },
+    },
+    {
+      id: "delete",
+      label: "Delete bot",
+      icon: <Trash2Icon size={14} />,
+      destructive: true,
+      onSelect: () => {
+        botDeletionStore.set({ place, bot })
+      },
+    },
+  ]
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">
+      <MobileHeader
+        leadingExtra={<BotAvatar avatar={bot.spec.avatar} size={28} state={state} />}
+        subtitle={subtitle}
+        title={bot.spec.name}
+        onOpenDrawer={onOpenDrawer}
+      />
+
+      <Conversation className="bg-black">
+        <ConversationContent className="px-3.5 py-4">
+          {messages.length === 0 ? (
+            <ConversationEmptyState
+              description={`Ask ${bot.spec.name} to check on your agents or prompt one.`}
+              icon={<BotIcon animate loop size={28} />}
+              title="No messages yet"
+            />
+          ) : (
+            messages.map((message) => (
+              <Message key={message.id} from={message.role}>
+                <MessageContent
+                  className={
+                    message.role === "user"
+                      ? "rounded-2xl bg-[#1c1c1f] px-3.5 py-2.5 text-[14px] text-white"
+                      : "text-[14px] text-white/95"
+                  }
+                >
+                  {message.parts.map((part, index) => (
+                    <PartView key={`${message.id}-${String(index)}`} part={part} role={message.role} />
+                  ))}
+                </MessageContent>
+              </Message>
+            ))
+          )}
+          {watching ? (
+            <Message from="assistant">
+              <MessageContent className="text-[14px] text-white/95">
+                {replying.parts.map((part, index) => (
+                  <PartView key={`replying-${String(index)}`} part={part} role="assistant" />
+                ))}
+              </MessageContent>
+            </Message>
+          ) : null}
+          {actionError ? (
+            <p className="text-[13px] break-words text-red-400" role="alert">
+              {actionError}
+            </p>
+          ) : null}
+          {error ? (
+            <p className="text-[13px] break-words text-red-400" role="alert">
+              {error.message}
+            </p>
+          ) : null}
+        </ConversationContent>
+        <ConversationScrollButton />
+      </Conversation>
+
+      <MobileComposer
+        actions={actions}
+        busy={busy}
+        placeholder={`Message ${bot.spec.name}`}
+        onStop={() => {
+          setActionError(null)
+          void stop()
+          stopBot(place, bot.id).catch((failure: unknown) => {
+            setActionError(`Could not stop: ${String(failure)}`)
+          })
+        }}
+        onSubmit={async (text) => {
+          setActionError(null)
+          await sendMessage({ text })
+        }}
+      />
+
+      <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
+    </div>
+  )
+}
+
+function LoadedBotPane({
+  place,
+  bot,
+  providers,
+  onOpenDrawer,
+}: {
+  place: PlaceId
+  bot: Bot
+  providers: readonly Provider[] | null
+  onOpenDrawer: () => void
+}) {
+  const version = chatRevisionStore.use((current) => current)
+  const history = useBotHistory(place, bot.id, version)
+  const provider = providers?.find((candidate) => candidate.id === bot.spec.provider)?.label ?? bot.spec.provider
+  const subtitle = bot.spec.model === null ? provider : `${provider} · ${bot.spec.model}`
+
+  if (history === null) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-black">
+        <MobileHeader subtitle={subtitle} title={bot.spec.name} onOpenDrawer={onOpenDrawer} />
+        <p className="px-4 py-4 text-white/50">Loading…</p>
+      </div>
+    )
+  }
+
+  if (history.loaded === null) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-black">
+        <MobileHeader subtitle={subtitle} title={bot.spec.name} onOpenDrawer={onOpenDrawer} />
+        <p className="px-4 py-4 break-words text-red-400" role="alert">
+          {history.error}
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <MobileBotChat
+      key={`${place}-${String(bot.id)}-${String(version)}-${String(history.revision)}`}
+      bot={bot}
+      history={history.loaded.messages}
+      place={place}
+      replying={history.loaded.replying}
+      subtitle={subtitle}
+      onOpenDrawer={onOpenDrawer}
+    />
+  )
+}
+
+export function MobileBotView({ onOpenDrawer }: { onOpenDrawer: () => void }) {
+  const shown = shownBotStore.use((current) => current)
+  const byPlace = botsStore.use((current) => current)
+  const hostBots = byPlace.get("host")
+  const activeBot = shown?.place === "host" ? hostBots?.bots.find((listed) => listed.bot.id === shown.bot)?.bot ?? null : null
+  const providers = hostBots?.providers ?? null
+
+  useEffect(() => {
+    if (activeBot !== null && providers === null) void loadProviders("host")
+  }, [activeBot, providers])
+
+  if (activeBot === null) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-bot-empty">
+        <MobileHeader title="Bots" onOpenDrawer={onOpenDrawer} />
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-white/50">
+          <BotIcon size={28} />
+          <p className="text-[14px]">Select a bot from the drawer to start chatting.</p>
+        </div>
+      </div>
+    )
+  }
+
+  return <LoadedBotPane bot={activeBot} place="host" providers={providers} onOpenDrawer={onOpenDrawer} />
+}
