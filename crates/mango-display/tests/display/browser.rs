@@ -307,6 +307,35 @@ async fn chrome_that_exits_is_started_again() {
 }
 
 #[tokio::test]
+async fn chrome_closed_again_right_after_its_restart_comes_back_on_request() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let browser = DisplayRequest::Browser { target: agent(1) };
+    assert_eq!(
+        harness.request(browser.clone()).await,
+        DisplayResponse::Opened
+    );
+    let number = harness.display(agent(1)).await.number;
+    harness.act(agent(1), key("ctrl+shift+w")).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 1).await;
+
+    harness.act(agent(1), key("ctrl+shift+w")).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(chrome_windows(&harness.state, agent(1), number), 0);
+
+    assert_eq!(harness.request(browser).await, DisplayResponse::Opened);
+    assert_eq!(chrome_windows(&harness.state, agent(1), number), 1);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    harness.act(agent(1), key("ctrl+shift+w")).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 1).await;
+}
+
+#[tokio::test]
 async fn open_url_right_after_chrome_exited_shows_the_page() {
     let mut harness = Harness::start(IDLE_NEVER).await;
     if !harness.has_stack(true).await {
