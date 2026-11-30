@@ -425,7 +425,8 @@ impl Shared {
     }
 
     async fn spec(&self, session: &StoredSession) -> Result<HolderSpec, LaunchError> {
-        let aliased = self.apply_launch_aliases(&session.command);
+        let cwd = session.cwd.to_string_lossy();
+        let aliased = self.apply_launch_aliases(&session.command, &cwd);
         let (login_path, mut env): (Env, Env) = self
             .login_env
             .for_launch()
@@ -462,12 +463,12 @@ impl Shared {
         })
     }
 
-    fn apply_launch_aliases(&self, command: &[String]) -> Launch {
+    fn apply_launch_aliases(&self, command: &[String], cwd: &str) -> Launch {
         match LaunchAliases::load(&self.config.config_file) {
-            Ok(aliases) => aliases.apply(command),
+            Ok(aliases) => aliases.apply(command, cwd),
             Err(error) => {
                 eprintln!("launch aliases ignored: {error}");
-                LaunchAliases::default().apply(command)
+                LaunchAliases::default().apply(command, cwd)
             }
         }
     }
