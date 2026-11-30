@@ -76,7 +76,8 @@ function stop({ mine }: Context) {
 
 export default {
   name: "bun-tools",
-  description: "One Bun script per step for searches, reads, edits and commands, with edit history, undo and recipes.",
+  description: "One Bun script per step, with edit history, undo and recipes.",
+  needs: ["rg", "diff", "git"],
   skill: { name: "bun-tools", file: join(import.meta.dir, "SKILL.md") },
   session,
   reminder,

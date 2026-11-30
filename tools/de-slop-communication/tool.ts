@@ -32,7 +32,7 @@ function stop({ response }: Context) {
 
 export default {
   name: "de-slop-communication",
-  description: "Writing rules for replies and messages: user's language, brief, plain, verified, no filler.",
+  description: "Writing rules: brief, plain, verified, no filler.",
   skill: { name: "de-slop-communication", file: join(import.meta.dir, "SKILL.md") },
   session,
   reminder,

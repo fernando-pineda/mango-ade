@@ -35,7 +35,8 @@ const stop = ({ turn }: Context) => (turn.changed && !turn.checked ? "coding-bes
 
 export default {
   name: "coding-best-practices",
-  description: "Code rules (DRY, SOLID, local patterns), best-practice skill search per stack, current docs and checks before finishing.",
+  description: "Code rules, best-practice skills per stack, checks.",
+  needs: ["npx"],
   skill: { name: "coding-best-practices", file: join(import.meta.dir, "SKILL.md") },
   session,
   reminder,

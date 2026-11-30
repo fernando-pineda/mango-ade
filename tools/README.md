@@ -7,6 +7,7 @@ CLI. Antigravity CLI (`agy`) is the only harness supported today; a harness is o
 npx @mango-ade/tools                       # pick the tools in a list
 npx @mango-ade/tools --tools bun-tools,memory-md
 npx @mango-ade/tools --all
+npx @mango-ade/tools --doctor              # check bun, agy, the hooks, the skills and the mango daemon
 npx @mango-ade/tools --off [tool]           # stop the rules of every tool or one; measurements keep running
 npx @mango-ade/tools --on [tool]
 npx @mango-ade/tools --stats                # steps per turn by set of active tools
@@ -34,5 +35,3 @@ Everything is stored outside your repositories:
 
 One hook process runs per harness event. Each tool is a folder with a `tool.ts` that declares its parts: session rule,
 turn reminder line, gate, check after a tool call, request at the end of a turn, and skill.
-
-The installer banner is drawn with [ascii.rest](https://github.com/bas3line/ascii) (MIT).

@@ -34,7 +34,8 @@ const stop = ({ cwd, turn }: Context) => (turn.changed && !turn.saved ? `memory-
 
 export default {
   name: "memory-md",
-  description: "Per-project memory files kept outside the repository, loaded at session start and maintained every turn.",
+  description: "Per-project memory outside the repo, kept up every turn.",
+  needs: ["git"],
   skill: { name: "memory-md", file: join(import.meta.dir, "SKILL.md") },
   session,
   reminder,
