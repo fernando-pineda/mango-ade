@@ -396,7 +396,7 @@ async fn video_cost() {
     );
 }
 
-async fn frames_while_moving(
+pub async fn frames_while_moving(
     harness: &mut Harness,
     target: Target,
     watcher: &mut Watcher,

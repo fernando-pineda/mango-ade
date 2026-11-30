@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt::Display;
 use std::os::linux::net::SocketAddrExt;
@@ -8,17 +8,19 @@ use std::time::Duration;
 
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::errors::ReplyError;
-use x11rb::protocol::ErrorKind;
+use x11rb::protocol::randr::{ConnectionExt as _, Mode, ModeInfo, Rotation};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, ImageFormat, ImageOrder,
-    MapState, PropMode, Window,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, CloseDown, ConfigureWindowAux,
+    ConnectionExt as _, EventMask, ImageFormat, ImageOrder, MapState, PropMode, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 use x11rb::wrapper::ConnectionExt as _;
 use xkeysym::Keysym;
 
 use crate::family::{DisplayError, Point};
+use crate::xvfb::MAX_SIZE;
 
 const AUTH_PROTOCOL: &[u8] = b"MIT-MAGIC-COOKIE-1";
 const XTEST: &str = "XTEST";
@@ -29,12 +31,14 @@ const MAX_PROTOCOLS: u32 = 32;
 const BOUND_KEYCODES: &str = "_MANGO_BOUND_KEYCODES";
 const MAX_KEYCODES: u32 = 256;
 const CLIENTS_RELOAD_KEYMAP: Duration = Duration::from_millis(250);
+const MM_PER_INCH: f64 = 25.4;
+const DOTS_PER_INCH: f64 = 96.0;
 
 pub struct Screen {
     conn: RustConnection,
     root: Window,
-    width: u16,
-    height: u16,
+    width: Cell<u16>,
+    height: Cell<u16>,
     bound_atom: Atom,
     keymap: RefCell<Keymap>,
 }
@@ -93,8 +97,8 @@ impl Screen {
         Ok(Self {
             conn,
             root,
-            width,
-            height,
+            width: Cell::new(width),
+            height: Cell::new(height),
             bound_atom,
             keymap: RefCell::new(Keymap {
                 min_keycode,
@@ -106,11 +110,156 @@ impl Screen {
     }
 
     pub fn width(&self) -> u16 {
-        self.width
+        self.width.get()
     }
 
     pub fn height(&self) -> u16 {
-        self.height
+        self.height.get()
+    }
+
+    pub fn resize(&self, width: u16, height: u16) -> Result<(), DisplayError> {
+        let old = (self.width(), self.height());
+        if old == (width, height) {
+            return Ok(());
+        }
+        self.conn
+            .set_close_down_mode(CloseDown::RETAIN_PERMANENT)
+            .map_err(x11)?;
+        let resources = self
+            .conn
+            .randr_get_screen_resources(self.root)
+            .map_err(x11)?
+            .reply()
+            .map_err(x11)?;
+        let (Some(&crtc), Some(&output)) = (resources.crtcs.first(), resources.outputs.first())
+        else {
+            return Err(x11("the display has no RandR output"));
+        };
+        let previous = self
+            .conn
+            .randr_get_crtc_info(crtc, resources.config_timestamp)
+            .map_err(x11)?
+            .reply()
+            .map_err(x11)?
+            .mode;
+        let mode = match resources
+            .modes
+            .iter()
+            .find(|mode| (mode.width, mode.height) == (width, height))
+        {
+            Some(mode) => mode.id,
+            None => self.create_mode(output, width, height)?,
+        };
+        self.set_screen_size(old.0.max(width), old.1.max(height))?;
+        self.conn
+            .randr_set_crtc_config(
+                crtc,
+                x11rb::CURRENT_TIME,
+                resources.config_timestamp,
+                0,
+                0,
+                mode,
+                Rotation::ROTATE0,
+                &[output],
+            )
+            .map_err(x11)?
+            .reply()
+            .map_err(x11)?;
+        self.set_screen_size(width, height)?;
+        let is_kept = resources
+            .modes
+            .iter()
+            .any(|known| known.id == previous && (known.width, known.height) == MAX_SIZE);
+        if previous != mode && !is_kept {
+            self.conn
+                .randr_delete_output_mode(output, previous)
+                .map_err(x11)?;
+            self.conn.randr_destroy_mode(previous).map_err(x11)?;
+        }
+        self.width.set(width);
+        self.height.set(height);
+        self.fit_full_screen_windows(old, (width, height))?;
+        self.sync()
+    }
+
+    fn create_mode(&self, output: u32, width: u16, height: u16) -> Result<Mode, DisplayError> {
+        let name = format!("{width}x{height}");
+        let info = ModeInfo {
+            width,
+            height,
+            hsync_start: width,
+            hsync_end: width,
+            htotal: width,
+            vsync_start: height,
+            vsync_end: height,
+            vtotal: height,
+            name_len: u16::try_from(name.len()).map_err(x11)?,
+            ..ModeInfo::default()
+        };
+        let mode = self
+            .conn
+            .randr_create_mode(self.root, info, name.as_bytes())
+            .map_err(x11)?
+            .reply()
+            .map_err(x11)?
+            .mode;
+        self.conn.randr_add_output_mode(output, mode).map_err(x11)?;
+        Ok(mode)
+    }
+
+    fn set_screen_size(&self, width: u16, height: u16) -> Result<(), DisplayError> {
+        let millimetres = |pixels: u16| (f64::from(pixels) * MM_PER_INCH / DOTS_PER_INCH) as u32;
+        self.conn
+            .randr_set_screen_size(
+                self.root,
+                width,
+                height,
+                millimetres(width),
+                millimetres(height),
+            )
+            .map_err(x11)?
+            .check()
+            .map_err(x11)
+    }
+
+    fn fit_full_screen_windows(
+        &self,
+        old: (u16, u16),
+        new: (u16, u16),
+    ) -> Result<(), DisplayError> {
+        let fills = |size: u16, root: u16| size == root || size + 1 == root;
+        for window in self.top_level_windows()? {
+            let Some(attributes) = unless_gone(
+                self.conn
+                    .get_window_attributes(window)
+                    .map_err(x11)?
+                    .reply(),
+            )?
+            else {
+                continue;
+            };
+            if attributes.map_state != MapState::VIEWABLE || attributes.override_redirect {
+                continue;
+            }
+            let Some(geometry) = unless_gone(self.conn.get_geometry(window).map_err(x11)?.reply())?
+            else {
+                continue;
+            };
+            let is_full_screen = (geometry.x, geometry.y) == (0, 0)
+                && fills(geometry.width, old.0)
+                && fills(geometry.height, old.1);
+            if is_full_screen {
+                self.conn
+                    .configure_window(
+                        window,
+                        &ConfigureWindowAux::new()
+                            .width(u32::from(new.0))
+                            .height(u32::from(new.1)),
+                    )
+                    .map_err(x11)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn has_xtest(&self) -> Result<bool, DisplayError> {
@@ -129,8 +278,8 @@ impl Screen {
                 self.root,
                 0,
                 0,
-                self.width,
-                self.height,
+                self.width(),
+                self.height(),
                 u32::MAX,
             )
             .map_err(x11)?
@@ -155,7 +304,7 @@ impl Screen {
             .iter()
             .flat_map(|[blue, green, red, _]| [*red, *green, *blue])
             .collect();
-        encode_png(&rgb, self.width, self.height)
+        encode_png(&rgb, self.width(), self.height())
     }
 
     pub fn pointer(&self) -> Result<Point, DisplayError> {
@@ -296,6 +445,29 @@ impl Screen {
             }
         }
         Ok(count)
+    }
+
+    pub fn watch_top_level_windows(&self) -> Result<(), DisplayError> {
+        self.conn
+            .change_window_attributes(
+                self.root,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
+            )
+            .map_err(x11)?;
+        self.sync()
+    }
+
+    pub fn wait_for_last_chrome_window_to_close(&self) -> Result<(), DisplayError> {
+        loop {
+            let is_top_level_gone = match self.conn.wait_for_event().map_err(x11)? {
+                Event::UnmapNotify(event) => event.event == self.root,
+                Event::DestroyNotify(event) => event.event == self.root,
+                _ => false,
+            };
+            if is_top_level_gone && self.chrome_windows()? == 0 {
+                return Ok(());
+            }
+        }
     }
 
     pub fn ask_windows_to_close(&self) -> Result<(), DisplayError> {

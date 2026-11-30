@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -35,6 +35,7 @@ const NEW_TAB: &str = "chrome://newtab/";
 const APPS_LOG: &str = "apps.log";
 const MAX_PROFILE_NAME: usize = 64;
 const APP_EXIT_GRACE: Duration = Duration::from_secs(10);
+const CHROME_REOPEN_GUARD: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct DisplayService {
@@ -69,6 +70,8 @@ struct Live {
     video: Video,
     control: Control,
     chrome_start: Mutex<()>,
+    chrome_reopened_at: StdMutex<Option<Instant>>,
+    is_chrome_watched: AtomicBool,
 }
 
 impl DisplayService {
@@ -119,6 +122,11 @@ impl DisplayService {
         inner.persist(&registry)?;
         for live in registry.displays.values() {
             inner.watch_idle(live);
+            match on_screen(&live.screen, Screen::chrome_windows).await {
+                Ok(0) => {}
+                Ok(_) => inner.watch_chrome(live),
+                Err(error) => eprintln!("Chrome windows of {:?} not counted: {error}", live.target),
+            }
         }
         drop(registry);
         Ok(Self { inner })
@@ -163,7 +171,9 @@ impl DisplayService {
             Some(name) => self.inner.hold_profile(name, target).await?,
             None => live.dir.join(DISPOSABLE_PROFILE),
         };
-        live.open_chrome(&profile_dir, url).await
+        live.open_chrome(&profile_dir, url).await?;
+        self.inner.watch_chrome(&live);
+        Ok(())
     }
 
     async fn browser(&self, target: Target) -> Result<(), DisplayError> {
@@ -173,15 +183,35 @@ impl DisplayService {
         if on_screen(&live.screen, Screen::chrome_windows).await? > 0 {
             return Ok(());
         }
-        let profile_dir = match target {
-            Target::Owner => self.inner.state_dir.join(OWNER_PROFILE),
-            Target::Agent(_) => self
-                .inner
-                .held_profile_dir(target)
-                .await
-                .unwrap_or_else(|| live.dir.join(DISPOSABLE_PROFILE)),
-        };
-        live.open_chrome(&profile_dir, NEW_TAB).await
+        let profile_dir = self.inner.chrome_profile(&live).await;
+        live.open_chrome(&profile_dir, NEW_TAB).await?;
+        self.inner.watch_chrome(&live);
+        Ok(())
+    }
+
+    pub async fn start(&self, target: Target) -> Result<(), DisplayError> {
+        self.inner.display(target).await.map(drop)
+    }
+
+    async fn resize(
+        &self,
+        target: Target,
+        width: u16,
+        height: u16,
+    ) -> Result<DisplayResponse, DisplayError> {
+        let (width, height) = xvfb::fit(width, height);
+        let live = self.inner.display(target).await?;
+        let _busy = live.busy();
+        let _starting = live.chrome_start.lock().await;
+        let current =
+            on_screen(&live.screen, |screen| Ok((screen.width(), screen.height()))).await?;
+        if current != (width, height) {
+            live.video.pause();
+            let resized = on_screen(&live.screen, move |screen| screen.resize(width, height)).await;
+            live.video.resume(&live.capture())?;
+            resized?;
+        }
+        Ok(DisplayResponse::Resized { width, height })
     }
 
     async fn launch_app(&self, target: Target, id: &str) -> Result<(), DisplayError> {
@@ -233,14 +263,9 @@ impl DisplayService {
         events: EventSink<Display>,
     ) -> Result<WatchId, DisplayError> {
         let live = self.inner.display(target).await?;
-        let capture = Capture {
-            slice: &live.slice,
-            number: live.number,
-            dir: &live.dir,
-        };
         let subscription = live
             .video
-            .subscribe(&capture)?
+            .subscribe(&live.capture())?
             .ok_or(DisplayError::NotOpen(target))?;
         let watch = WatchId(self.inner.next_watch.fetch_add(1, Ordering::Relaxed));
         live.control.join(watch);
@@ -334,6 +359,11 @@ impl DisplayService {
             DisplayRequest::Browser { target } => {
                 self.browser(target).await.map(|()| DisplayResponse::Opened)
             }
+            DisplayRequest::Resize {
+                target,
+                width,
+                height,
+            } => self.resize(target, width, height).await,
         }
     }
 }
@@ -368,9 +398,11 @@ fn session_may(caller: SessionId, request: &DisplayRequest) -> Result<(), String
         | DisplayRequest::Close { .. }
         | DisplayRequest::Watch { .. }
         | DisplayRequest::Control { .. }
-        | DisplayRequest::Input { .. } => {
-            Err("only the owner may launch apps on, close, watch or control a display".to_owned())
-        }
+        | DisplayRequest::Input { .. }
+        | DisplayRequest::Resize { .. } => Err(
+            "only the owner may launch apps on, close, watch, control or resize a display"
+                .to_owned(),
+        ),
         DisplayRequest::Act { .. }
         | DisplayRequest::OpenUrl { .. }
         | DisplayRequest::Browser { .. }
@@ -458,6 +490,73 @@ impl Inner {
             }
         }
         Ok(self.state_dir.join("profiles").join(name))
+    }
+
+    async fn chrome_profile(&self, live: &Live) -> PathBuf {
+        match live.target {
+            Target::Owner => self.state_dir.join(OWNER_PROFILE),
+            Target::Agent(_) => self
+                .held_profile_dir(live.target)
+                .await
+                .unwrap_or_else(|| live.dir.join(DISPOSABLE_PROFILE)),
+        }
+    }
+
+    fn watch_chrome(self: &Arc<Self>, live: &Arc<Live>) {
+        if live.target == Target::Owner || live.is_chrome_watched.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (all_closed, closes) = mpsc::unbounded_channel();
+        if let Err(error) =
+            chrome::watch_windows(live.number, xvfb::xauthority(&live.dir), all_closed)
+        {
+            live.is_chrome_watched.store(false, Ordering::SeqCst);
+            eprintln!(
+                "Chrome of {:?} is not reopened when closed: {error}",
+                live.target
+            );
+            return;
+        }
+        tokio::spawn(reopen_closed_chrome(
+            Arc::downgrade(self),
+            Arc::downgrade(live),
+            closes,
+        ));
+    }
+
+    async fn reopen_chrome(&self, live: &Arc<Live>) -> Result<(), DisplayError> {
+        let _starting = live.chrome_start.lock().await;
+        if !self.is_registered(live).await {
+            return Ok(());
+        }
+        if on_screen(&live.screen, Screen::chrome_windows).await? > 0 {
+            return Ok(());
+        }
+        let mut reopened_at = live
+            .chrome_reopened_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(Instant::now());
+        if reopened_at
+            .take()
+            .is_some_and(|at| at.elapsed() < CHROME_REOPEN_GUARD)
+        {
+            return Err(DisplayError::Failed(format!(
+                "Chrome closed again within {}s of its restart",
+                CHROME_REOPEN_GUARD.as_secs()
+            )));
+        }
+        let profile_dir = self.chrome_profile(live).await;
+        live.open_chrome(&profile_dir, NEW_TAB).await
+    }
+
+    async fn is_registered(&self, live: &Arc<Live>) -> bool {
+        self.registry
+            .lock()
+            .await
+            .displays
+            .get(&live.target)
+            .is_some_and(|current| Arc::ptr_eq(current, live))
     }
 
     async fn held_profile_dir(&self, target: Target) -> Option<PathBuf> {
@@ -615,6 +714,21 @@ async fn send_frame(events: &EventSink<Display>, frame: &SharedFrame) -> Result<
         .await
 }
 
+async fn reopen_closed_chrome(
+    inner: Weak<Inner>,
+    live: Weak<Live>,
+    mut closes: mpsc::UnboundedReceiver<()>,
+) {
+    while closes.recv().await.is_some() {
+        let (Some(inner), Some(live)) = (inner.upgrade(), live.upgrade()) else {
+            return;
+        };
+        if let Err(error) = inner.reopen_chrome(&live).await {
+            eprintln!("Chrome of {:?} not reopened: {error}", live.target);
+        }
+    }
+}
+
 async fn close_when_idle(inner: Weak<Inner>, live: Weak<Live>) {
     loop {
         let Some(deadline) = inner
@@ -654,6 +768,8 @@ impl Live {
             video: Video::new(),
             control: Control::new(),
             chrome_start: Mutex::new(()),
+            chrome_reopened_at: StdMutex::new(None),
+            is_chrome_watched: AtomicBool::new(false),
         }
     }
 
@@ -667,6 +783,14 @@ impl Live {
             screen: self.screen.clone(),
         };
         chrome::open(launch, profile_dir, url).await
+    }
+
+    fn capture(&self) -> Capture<'_> {
+        Capture {
+            slice: &self.slice,
+            number: self.number,
+            dir: &self.dir,
+        }
     }
 
     fn busy(&self) -> Busy<'_> {

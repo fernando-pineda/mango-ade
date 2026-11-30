@@ -1,7 +1,8 @@
 use std::fs::OpenOptions;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::family::DisplayError;
@@ -9,11 +10,13 @@ use crate::files::{self, failed};
 use crate::systemd::Slice;
 use crate::tools::{self, CHROME};
 use crate::x11::{Screen, SharedScreen, on_screen};
-use crate::xvfb::{HEIGHT, WIDTH};
+use crate::xauth;
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
+const PREVIOUS_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 const LOG: &str = "chrome.log";
+const SINGLETON_LOCK: &str = "SingletonLock";
 
 pub struct Launch<'a> {
     pub slice: &'a Slice,
@@ -33,6 +36,13 @@ pub async fn open(launch: Launch<'_>, profile: &Path, url: &str) -> Result<(), D
         .map_err(|error| failed(&log_path, error))?;
     let log_err = log.try_clone().map_err(|error| failed(&log_path, error))?;
     let windows_before = on_screen(&launch.screen, Screen::chrome_windows).await?;
+    if windows_before == 0 {
+        wait_for_previous_exit(profile).await;
+    }
+    let (width, height) = on_screen(&launch.screen, |screen| {
+        Ok((screen.width(), screen.height()))
+    })
+    .await?;
     let mut child = launch
         .slice
         .app_command(&program, launch.number, launch.xauthority)?
@@ -44,7 +54,7 @@ pub async fn open(launch: Launch<'_>, profile: &Path, url: &str) -> Result<(), D
             "--password-store=basic",
             "--window-position=0,0",
         ])
-        .arg(format!("--window-size={WIDTH},{HEIGHT}"))
+        .arg(format!("--window-size={width},{height}"))
         .arg("--")
         .arg(url)
         .stdout(log)
@@ -76,4 +86,48 @@ pub async fn open(launch: Launch<'_>, profile: &Path, url: &str) -> Result<(), D
         START_TIMEOUT.as_secs(),
         files::log_tail(&log_path)
     )))
+}
+
+async fn wait_for_previous_exit(profile: &Path) {
+    let Ok(lock) = std::fs::read_link(profile.join(SINGLETON_LOCK)) else {
+        return;
+    };
+    let Some(pid) = lock
+        .to_str()
+        .and_then(|lock| lock.rsplit_once('-'))
+        .and_then(|(_, pid)| pid.parse::<u32>().ok())
+    else {
+        return;
+    };
+    let deadline = Instant::now() + PREVIOUS_EXIT_TIMEOUT;
+    while is_running(pid) && Instant::now() < deadline {
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+fn is_running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, fields)| !fields.starts_with('Z'))
+    })
+}
+
+pub fn watch_windows(
+    number: u32,
+    xauthority: PathBuf,
+    all_closed: mpsc::UnboundedSender<()>,
+) -> Result<(), DisplayError> {
+    let screen = Screen::connect(number, &xauth::read_cookie(&xauthority)?)?;
+    screen.watch_top_level_windows()?;
+    std::thread::Builder::new()
+        .name(format!("chrome-windows-{number}"))
+        .spawn(move || {
+            while screen.wait_for_last_chrome_window_to_close().is_ok() {
+                if all_closed.send(()).is_err() {
+                    return;
+                }
+            }
+        })
+        .map(drop)
+        .map_err(|error| DisplayError::Failed(format!("cannot watch Chrome windows: {error}")))
 }

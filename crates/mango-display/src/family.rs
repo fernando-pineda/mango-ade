@@ -6,7 +6,7 @@ pub enum Display {}
 
 impl Family for Display {
     const ID: FamilyId = FamilyId::DISPLAY;
-    const VERSION: u16 = 3;
+    const VERSION: u16 = 4;
     type Request = DisplayRequest;
     type Response = DisplayResponse;
     type Event = DisplayEvent;
@@ -134,6 +134,11 @@ pub enum DisplayRequest {
     Browser {
         target: Target,
     },
+    Resize {
+        target: Target,
+        width: u16,
+        height: u16,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +154,7 @@ pub enum DisplayResponse {
     Controlled,
     Released,
     Delivered,
+    Resized { width: u16, height: u16 },
     Error(DisplayError),
 }
 
