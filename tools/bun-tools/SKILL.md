@@ -41,6 +41,7 @@ Every helper is a global, is awaited, prints its own result under a `## title` l
 | `history()` | the edit runs of this project, newest first |
 | `undo(n?)` | reverts the last `n` scripts that changed files (default 1), refuses when a file changed since |
 | `recipes()`, `recipe(name, args)`, `saveRecipe(...)` | see Recipes |
+| `mem.{ls,get,for,search,set,rm,reindex,dir}(...)` | per-project and global markdown memories (`mango-mem`) |
 | `print(value)` | prints any value |
 
 - Output is capped: 200 lines per result, 40000 characters per script. A long `run` keeps its start and its end.

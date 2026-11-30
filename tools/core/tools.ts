@@ -9,6 +9,7 @@ export type Context = {
   cwd: string;
   model: string;
   role: string | undefined;
+  turnStarted: number;
   call?: Call;
   response: () => string;
   mine: Record<string, any>;
@@ -29,10 +30,21 @@ export type Tool = {
   stop?: (ctx: Context) => string | null;
 };
 
-export const NAMES = ["bun-tools", "memory-md", "mango-ade", "de-slop-communication", "coding-best-practices", "mango-orchestration"];
+export const NAMES = ["bun-tools", "mango-mem", "mango-ade", "de-slop-communication", "coding-best-practices", "mango-orchestration"];
+export const LEGACY: Record<string, string> = { "memory-md": "mango-mem" };
 const selectionFile = join(CONFIG, "tools.json");
 
-export const selection = (): Record<string, "on" | "off"> => readJson(selectionFile, {});
+export const canonicalTool = (name: string) => LEGACY[name] ?? name;
+
+export const selection = (): Record<string, "on" | "off"> => {
+  const raw: Record<string, "on" | "off"> = readJson(selectionFile, {});
+  const out: Record<string, "on" | "off"> = {};
+  for (const [name, state] of Object.entries(raw)) {
+    const key = canonicalTool(name);
+    if (!(key in out) || name === key) out[key] = state;
+  }
+  return out;
+};
 export const select = (value: Record<string, "on" | "off">) => writeJson(selectionFile, value);
 
 export async function load(names: string[], root = join(import.meta.dir, "..")): Promise<Tool[]> {

@@ -31,14 +31,16 @@ export async function handle(event: Event): Promise<Result> {
     conv.invocations += 1;
     if (event.turnStart) {
       conv.turns += 1;
-      conv.turn = {};
+      conv.turn = { _started: Date.now() };
     }
   }
+  const turnStarted = typeof conv.turn._started === "number" ? conv.turn._started : conv.started;
   const context = (name: string): Context => ({
     harness: event.harness,
     cwd: event.cwd,
     model: event.model,
     role: process.env.MANGO_ROLE,
+    turnStarted,
     call: event.call,
     response: event.response,
     mine: (conv.state[name] ??= {}),

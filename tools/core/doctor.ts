@@ -1,8 +1,8 @@
-import { check as launcher } from "./launcher.ts";
+import { checks as launcherChecks } from "./launcher.ts";
 import type { Check, Tool } from "./tools.ts";
 import { step } from "./ui.ts";
 
-const MIN_BUN = "1.1.0";
+const MIN_BUN = "1.3.0";
 const REGISTRY_MS = 2000;
 type Package = { name: string; version: string };
 type Adapter = { command: string; label: string; checks: (tools: Tool[]) => Check[] };
@@ -22,9 +22,15 @@ export async function newer({ name, version }: Package) {
   return latest?.version && Bun.semver.order(latest.version, version) > 0 ? `${latest.version} is out; update with \`npx ${name}@latest\`` : null;
 }
 
-export async function doctor(tools: Tool[], adapters: Adapter[], installed: boolean, pack: Package) {
-  const update = await newer(pack);
-  const checks = [{ state: update ? "warn" : "ok", label: "version", detail: update ? `${pack.version}; ${update}` : pack.version } as Check, ...requirements(tools, adapters), ...(installed ? [launcher(), ...adapters.flatMap((adapter) => adapter.checks(tools))] : [{ state: "warn", label: "mango-tools", detail: "not installed yet" } as Check]), ...tools.flatMap((tool) => tool.checks?.() ?? [])];
+export async function doctor(tools: Tool[], adapters: Adapter[], installed: boolean, pkg: Package) {
+  const update = await newer(pkg);
+  const withMem = tools.some((tool) => tool.name === "mango-mem");
+  const checks = [
+    ...requirements(tools, adapters),
+    ...(update ? [{ state: "warn", label: pkg.name, detail: update } as Check] : []),
+    ...(installed ? [...launcherChecks(withMem), ...adapters.flatMap((adapter) => adapter.checks(tools))] : [{ state: "warn", label: "mango-tools", detail: "not installed yet" } as Check]),
+    ...tools.flatMap((tool) => tool.checks?.() ?? []),
+  ];
   for (const check of checks) step(check.state, check.label, check.detail);
   return checks.every((check) => check.state !== "fail");
 }

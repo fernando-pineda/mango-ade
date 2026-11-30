@@ -1,6 +1,7 @@
+import { existsSync } from "node:fs";
 import { extname, join } from "node:path";
 import { STATE, readJson, slug, writeJson } from "../core/paths.ts";
-import type { Context, Tool, Verdict } from "../core/tools.ts";
+import { selection, type Context, type Tool, type Verdict } from "../core/tools.ts";
 import { recipeList } from "./lib.ts";
 
 const RECIPES_SHOWN = 30;
@@ -22,7 +23,7 @@ function session({ cwd }: Context) {
     'await edit("src/order.ts", "old text", "new text")',
     'await run("bun test order")',
     "EOF",
-    "Helpers print their own result, capped: read(path, from?, to?) search(pattern, path?, {glob, context, fixed}) files(glob, path?) run(cmd) edit(path, old, new) edits(path, [[old, new], ...]) write(path, content) diff(path?) history() undo(scripts?) recipes() recipe(name, args) saveRecipe(name, description, code, {args, project}) print(value).",
+    `Helpers print their own result, capped: read(path, from?, to?) search(pattern, path?, {glob, context, fixed}) files(glob, path?) run(cmd) edit(path, old, new) edits(path, [[old, new], ...]) write(path, content) diff(path?) history() undo(scripts?) recipes() recipe(name, args) saveRecipe(name, description, code, {args, project})${hasMem() ? " mem.{ls,get,for,search,set,rm,reindex,dir}" : ""} print(value).`,
     "Pass {quiet: true} as the last argument to get the value without printing it, then print only what matters. Use Promise.all for independent calls.",
     "Text with backticks, quotes or ${}: before the code write a line `<<<OLD`, the raw text, and a line `>>>`; then OLD is a variable.",
     "RECIPES: an individual process that you repeat MUST be saved with saveRecipe before you finish, so the next session runs it in one call. Use an existing recipe when one fits.",
@@ -35,18 +36,24 @@ function reminder({ cwd }: Context) {
   return `bun-tools: one \`${RUNNER} "label" <<'EOF'\` script per step, with all its searches, reads, edits and commands. A process you repeat MUST become a recipe with saveRecipe before you finish. Recipes: ${names || "none yet"}.`;
 }
 
+const hasMem = () => selection()["mango-mem"] === "on" && existsSync(join(import.meta.dir, "../mango-mem/lib.ts"));
 const scriptOf = (command: string) => command.match(/<<-?\s*['"]?(\w+)['"]?\n([\s\S]*?)\n\1\s*$/)?.[2] ?? "";
 
 function signature(script: string) {
   const code = script.replace(/^<<<\w+\n[\s\S]*?\n>>>$/gm, "").replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, "S").replace(/\d+/g, "N").replace(/\s+/g, " ").trim();
-  const calls = code.match(/\b(read|search|files|run|edits?|write|diff)\(/g)?.length ?? 0;
+  const calls = code.match(/\b(read|search|files|run|edits?|write|diff|mem\.\w+)\(/g)?.length ?? 0;
   return calls >= REPEAT_MIN_CALLS ? Bun.hash(code).toString(36) : null;
 }
 
 function gate({ call, cwd, model, mine }: Context): Verdict {
   const { kind, name, command, path } = call!;
   if (kind === "shell") {
-    if (!SCRIPT.test(command)) return { deny: `bun-tools: the only shell command allowed is one \`${RUNNER}\` script, with nothing after its EOF line. Put this command and the other steps you need in it:\n${RUNNER} "label" <<'EOF'\nawait run(${JSON.stringify(command.slice(0, 200))})\nEOF` };
+    if (!SCRIPT.test(command)) {
+      if (hasMem() && /^mango(-mem|-tools\s+mem)\b/.test(command.trim())) {
+        return { deny: `bun-tools: use \`mem.*\` helpers inside one \`${RUNNER}\` script instead of calling \`mango-mem\` directly:\n${RUNNER} "Query memories" <<'EOF'\nawait mem.for("path/to/file")\nEOF` };
+      }
+      return { deny: `bun-tools: the only shell command allowed is one \`${RUNNER}\` script, with nothing after its EOF line. Put this command and the other steps you need in it:\n${RUNNER} "label" <<'EOF'\nawait run(${JSON.stringify(command.slice(0, 200))})\nEOF` };
+    }
     writeJson(join(STATE, "sessions", `${slug(cwd)}.json`), { model });
     const script = scriptOf(command);
     mine.scripts = (mine.scripts ?? 0) + 1;
