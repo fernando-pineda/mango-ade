@@ -11,7 +11,7 @@ const TEST_BOT: Bot = {
     name: "Helper",
     avatar: { shape: "circle", color: "amber" },
     provider: "demo",
-    model: "sonnet",
+    model: "model-a",
     effort: "medium",
     soul: "",
     instructions: "",
@@ -34,7 +34,7 @@ describe("BotChat", () => {
         history={[]}
         replying={null}
         savingEffort={false}
-        subtitle="Claude · sonnet · Medium"
+        subtitle="Demo · model-a · Medium"
         place="local"
         onEffortChange={() => {}}
       />,
@@ -93,7 +93,7 @@ describe("BotChat", () => {
         history={history}
         replying={null}
         savingEffort={false}
-        subtitle="Claude · sonnet · Medium"
+        subtitle="Demo · model-a · Medium"
         place="local"
         onEffortChange={() => {}}
       />,
@@ -131,7 +131,7 @@ describe("BotChat", () => {
         history={[]}
         replying={replying}
         savingEffort={false}
-        subtitle="Claude · sonnet · Medium"
+        subtitle="Demo · model-a · Medium"
         place="local"
         onEffortChange={() => {}}
       />,
