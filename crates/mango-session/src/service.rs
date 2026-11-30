@@ -17,6 +17,7 @@ use rustix::process::Signal;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::clock::now_ms;
+use crate::detection::{combined, read_detected};
 use crate::dir::SessionDir;
 use crate::foreground::read_program;
 use crate::launch::{HolderCommand, LaunchError, launch};
@@ -613,12 +614,19 @@ fn subtree(sessions: &[StoredSession], root: SessionId) -> Vec<SessionId> {
 }
 
 fn live_info(stored: &StoredSession, live: &Live) -> SessionInfo {
-    info(
-        stored,
-        live.pid(),
-        live.last_output_ms().max(stored.status_at_ms),
-        read_program(&live.dir),
-    )
+    SessionInfo {
+        status: combined(
+            stored.status.as_ref(),
+            stored.status_at_ms,
+            read_detected(&live.dir),
+        ),
+        ..info(
+            stored,
+            live.pid(),
+            live.last_output_ms().max(stored.status_at_ms),
+            read_program(&live.dir),
+        )
+    }
 }
 
 fn info(

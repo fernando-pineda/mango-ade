@@ -33,6 +33,7 @@ impl EventListener for Replies {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Size {
     pub cols: u16,
     pub rows: u16,
@@ -76,13 +77,17 @@ impl Screen {
         }
     }
 
-    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+    pub(crate) fn feed(&mut self, bytes: &[u8], on_osc: impl FnMut(&[u8])) -> Vec<u8> {
         self.parser.advance(&mut self.term, bytes);
         if self.parser.sync_timeout().sync_timeout().is_some() {
             self.parser.stop_sync(&mut self.term);
         }
-        self.unfinished.track(bytes);
+        self.unfinished.track(bytes, on_osc);
         self.replies.take()
+    }
+
+    pub(crate) fn size(&self) -> Size {
+        self.size
     }
 
     pub(crate) fn resize(&mut self, size: Size) {

@@ -17,6 +17,7 @@ fn tree(sessions: &[SessionInfo]) -> Vec<SessionInfo> {
             pid: 0,
             last_activity_ms: 0,
             program: None,
+            status: None,
             ..info.clone()
         })
         .collect()

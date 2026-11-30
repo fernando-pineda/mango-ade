@@ -1,15 +1,14 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
 use rustix::fs::{Mode, OFlags};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::dir::SessionDir;
+use crate::dir::{SessionDir, replace_file};
 
 const POLL: Duration = Duration::from_secs(1);
 const SHEBANG_LIMIT: u64 = 128;
@@ -82,16 +81,7 @@ fn write_program(dir: &SessionDir, program: Option<&str>) -> io::Result<()> {
             _ => Ok(()),
         };
     };
-    let staged = dir.path().join("program.new");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&staged)?;
-    file.write_all(program.as_bytes())?;
-    file.sync_all()?;
-    fs::rename(&staged, &path)
+    replace_file(&path, program.as_bytes())
 }
 
 fn program_name(args: &[OsString], name: &OsStr) -> Option<String> {

@@ -1,4 +1,6 @@
+mod activity;
 mod clock;
+mod detection;
 mod dir;
 mod foreground;
 mod holder;
@@ -6,6 +8,7 @@ mod launch;
 mod launch_alias;
 mod live;
 mod login_env;
+mod program_status;
 mod screen;
 mod scrollback;
 mod sequence;

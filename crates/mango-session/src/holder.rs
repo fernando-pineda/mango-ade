@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitStatus;
@@ -24,8 +24,10 @@ use tokio::time::Instant;
 use tokio_util::bytes::Bytes;
 
 use crate::clock::now_ms;
+use crate::detection::{Detector, write_detected};
 use crate::dir::SessionDir;
 use crate::foreground;
+use crate::program_status::{self, QUERY_REPLY, Signal};
 use crate::screen::{Screen, Size};
 use crate::scrollback::ScrollbackWriter;
 use crate::sweep::{self, SessionProcesses};
@@ -81,11 +83,17 @@ pub async fn run_holder(dir: &Path) -> Result<(), HolderError> {
     let (pty, mut child) = spawn(&spec)?;
     let pid = child.id().ok_or(HolderError::NoPid)?;
     let exited = watch_exit(pid)?;
-    let master = pty
-        .as_fd()
-        .try_clone_to_owned()
-        .map_err(HolderError::Master)?;
-    foreground::watch(master, dir.clone()).map_err(HolderError::Processes)?;
+    let clone_master = || {
+        pty.as_fd()
+            .try_clone_to_owned()
+            .map_err(HolderError::Master)
+    };
+    foreground::watch(clone_master()?, dir.clone()).map_err(HolderError::Processes)?;
+    let master = clone_master()?;
+    let detector = Detector::start(Instant::now(), now_ms());
+    if let Err(error) = write_detected(&dir, detector.detected()) {
+        eprintln!("cannot record the session state: {error}");
+    }
     announce_ready()?;
     let (reader, writer) = pty.into_split();
     let mut holder = Holder {
@@ -102,6 +110,9 @@ pub async fn run_holder(dir: &Path) -> Result<(), HolderError> {
         last_output_ms: now_ms(),
         processes: Arc::new(SessionProcesses::new(pid, scope)),
         closing: None,
+        master,
+        detector,
+        dir: dir.clone(),
     };
     holder.run(&server, reader, exited).await?;
     if let Some(closing) = holder.closing.take() {
@@ -246,6 +257,9 @@ struct Holder {
     last_output_ms: u64,
     processes: Arc<SessionProcesses>,
     closing: Option<JoinHandle<Result<(), sysinfo::Error>>>,
+    master: OwnedFd,
+    detector: Detector,
+    dir: SessionDir,
 }
 
 enum Exit {
@@ -297,6 +311,11 @@ impl Holder {
                     };
                 }
                 () = sleep_until_some(quiet_until) => pty_open = false,
+                () = sleep_until_some(self.detector.deadline()) => {
+                    let master = &self.master;
+                    self.detector.tick(Instant::now(), || foreground_group(master));
+                    self.publish_state();
+                }
                 accepted = server.accept() => match accepted {
                     Ok(stream) => self.connect(stream),
                     Err(error) => eprintln!("holder accept failed: {error}"),
@@ -317,12 +336,36 @@ impl Holder {
         if let Err(error) = self.scrollback.append(bytes) {
             eprintln!("scrollback write failed: {error}");
         }
-        let replies = self.screen.feed(bytes);
+        let mut signals = Vec::new();
+        let replies = self
+            .screen
+            .feed(bytes, |osc| signals.extend(program_status::signal(osc)));
         if !replies.is_empty() {
             self.queue_input(replies);
         }
+        let now = Instant::now();
+        self.detector.output(now);
+        for signal in signals {
+            match signal {
+                Signal::Query => self.queue_input(QUERY_REPLY.to_vec()),
+                Signal::Report(record) => {
+                    self.detector
+                        .report(record, now, foreground_group(&self.master));
+                }
+                Signal::Prompt => self.detector.prompt(),
+            }
+        }
+        self.publish_state();
         self.last_output_ms = now_ms();
         self.forward(&FromHolder::Output(bytes.to_vec()));
+    }
+
+    fn publish_state(&mut self) {
+        if let Some(detected) = self.detector.refresh(now_ms())
+            && let Err(error) = write_detected(&self.dir, detected)
+        {
+            eprintln!("cannot record the session state: {error}");
+        }
     }
 
     fn queue_input(&mut self, bytes: Vec<u8>) {
@@ -405,7 +448,10 @@ impl Holder {
                     self.pending_bytes
                 );
             }
-            ToHolder::Input(bytes) => self.queue_input(bytes),
+            ToHolder::Input(bytes) => {
+                self.detector.client(Instant::now());
+                self.queue_input(bytes);
+            }
             ToHolder::Resize { cols, rows } => self.resize(cols, rows),
             ToHolder::Read { id, last } => {
                 let text = self.screen.last_lines(last);
@@ -432,7 +478,11 @@ impl Holder {
             eprintln!("pty resize failed: {error}");
             return;
         }
-        self.screen.resize(Size { cols, rows });
+        let size = Size { cols, rows };
+        if size != self.screen.size() {
+            self.detector.client(Instant::now());
+        }
+        self.screen.resize(size);
     }
 }
 
@@ -441,6 +491,10 @@ async fn write_front(writer: &mut OwnedWritePty, pending: &VecDeque<Vec<u8>>) ->
         Some(front) => writer.write(front).await,
         None => std::future::pending().await,
     }
+}
+
+fn foreground_group(master: &OwnedFd) -> Option<rustix::process::Pid> {
+    rustix::termios::tcgetpgrp(master).ok()
 }
 
 async fn sleep_until_some(deadline: Option<Instant>) {

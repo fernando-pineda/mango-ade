@@ -48,7 +48,11 @@ One binary, `mango`, with subcommands.
 - A session is a terminal with a command, a working directory and a place.
 - Sessions form a tree: a session may have a parent. A top-level session is an agent; sessions it creates are its children and live in the same place.
 - The daemon injects `MANGO_SESSION`, `MANGO_PARENT` and `MANGO_SOCK` into every session, and puts the directory of its own `mango` binary first on the session's `PATH`.
-- Status is reported by whoever runs in the session: `mango status working|waiting|done [text]`. State comes only from these reports; Mango never guesses it from terminal activity. A session that never reported has no state.
+- A session's state (working, waiting, done or none) comes from three sources, first one that applies wins:
+  1. A report by whoever runs in the session: `mango status working|waiting|done [text]`. It holds until the terminal shows the agent moved on: a working report ends when the terminal goes quiet after it, a waiting or done report ends when the terminal starts working after it. A new holder process (relaunch) ends every earlier report. Only a report carries a text.
+  2. The program's own report through OSC 7501 (the terminal agent status protocol). The holder answers the query `OSC 7501;?` with the states it understands and keeps the root record only (reports with an `id` are ignored): working = working, blocked and error = waiting, done = done, idle or clear = none. OSC 133;A drops a working or blocked record. The record belongs to the foreground process group that sent it and is dropped within a second when another group takes the foreground. While that group keeps the foreground, its record alone decides the state.
+  3. Output activity: working after 5 output chunks each less than 700 ms after the previous one within 2 s; none again 5 s after the last such chunk. Output within 200 ms after input or a size change is an echo or a repaint and does not count. Activity never yields waiting or done.
+- Limits: a program that neither reports nor redraws while working reads as none; a question asked without a report reads as none (the unseen dot still shows new output); a reporting program behind another foreground program (ssh, tmux, a wrapper) keeps its record until that program leaves the foreground.
 - When the process of a session that reported a status exits, the session stays listed as done (no process) until it is closed. A session that never reported disappears when its process exits.
 - Scrollback is persisted. After a host reboot the daemon restores the tree and relaunches each session with its original command.
 - Closing a session can close its whole subtree in one step.
@@ -108,7 +112,7 @@ Main window, two zones only: a left sidebar and the terminal area.
 - Top of the sidebar, above everything else in it: the Mango logo and the word "Mango".
 - The UI font is Inter, bundled with the app. Terminals use a monospace font.
 - The app icon is the white Mango logo on a black tile.
-- Sidebar title is "Agents". Sections by state, titled in normal case with a muted count: Pinned, Working, Done, Idle. An agent moves between sections only when it reports a state: working goes to Working, waiting and done go to Done, no report stays in Idle.
+- Sidebar title is "Agents". Sections by state, titled in normal case with a muted count: Pinned, Working, Done, Idle. An agent moves between sections when its state changes: working goes to Working, waiting and done go to Done, no state stays in Idle.
 - An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them, joined to it by a thin rounded tree line, and can be collapsed with the chevron. A row's context menu pins or unpins an agent and closes the session with its subtree.
 - Row, left to right: program icon, name, then right-aligned: place label (host name or `mac`, agent rows only), collapse chevron (rows with children only), time since last activity, state indicator. The selected row has a rounded filled background. A display mark shows when the agent has a live display.
 - State indicator: amber spinning partial ring = working, amber dot = waiting, blue dot = unseen output, green ring = done and seen, grey ring = idle.
