@@ -6,6 +6,7 @@ use clap::Args;
 use mango_bus::BusService;
 use mango_daemon::{DaemonConfig, DaemonError, DuplicateFamily, Services};
 use mango_files::FilesService;
+use mango_host::HostService;
 use mango_protocol::session::SessionId;
 use mango_session::{HolderCommand, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
@@ -86,6 +87,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         let services = services.with(VaultService::new(vault_dir, NoDisplay))?;
         (services, Displays::none())
     } else {
+        let services = services.with(HostService::default())?;
         Displays::start(services, vault_dir, root.join("display")).await?
     };
     tokio::spawn(clean_up_ended_sessions(files, displays, ended_sessions));

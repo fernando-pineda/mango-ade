@@ -111,7 +111,7 @@ Main window, two zones only: a left sidebar and the terminal area.
 - An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them and can be collapsed with the chevron. A row's context menu closes the session with its subtree.
 - Row: name, place label (host name or `mac`), time since last activity, state dot (filled = unseen output, hollow = seen), a display mark when the agent has a live display.
 - Below the brand mark: Dashboard, then Vault. Dashboard is hidden for Local.
-- Bottom of the sidebar: Settings, then one line with Host CPU, RAM and disk. Values change color as they rise.
+- Bottom of the sidebar: the state of each place, Settings, then one line with Host CPU (summed over cores), RAM and disk, read from the Host daemon every few seconds while the window is visible. Values change color as they rise.
 - Footer under the terminal area: usage of the owner's subscriptions only. One footer for all panes. It is a mod zone.
 - No top bar, no tab bar, no status bar. On macOS the window has no title bar: the window buttons sit on the brand row of the sidebar, left of the logo, and that row drags the window.
 - Command palette (Cmd+K): jump to a session, create one, send a message.

@@ -18,6 +18,7 @@ tauri-build = { version = "2.8.0", features = [] }
 [dependencies]
 mango-client.workspace = true
 mango-files.workspace = true
+mango-host.workspace = true
 mango-protocol.workspace = true
 mango-transport.workspace = true
 serde.workspace = true

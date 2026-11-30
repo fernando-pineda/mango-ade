@@ -2,6 +2,7 @@ mod attach;
 mod commands;
 mod config;
 mod files;
+mod host;
 mod input;
 mod local_daemon;
 mod place;
@@ -55,6 +56,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::close_session,
             commands::home_dir,
             commands::list_folders,
+            commands::host_stats,
             commands::attach,
             commands::detach,
             commands::resize,

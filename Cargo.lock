@@ -2173,6 +2173,7 @@ dependencies = [
  "mango-daemon",
  "mango-display",
  "mango-files",
+ "mango-host",
  "mango-protocol",
  "mango-session",
  "mango-transport",
@@ -2231,6 +2232,7 @@ dependencies = [
  "mango-client",
  "mango-daemon",
  "mango-files",
+ "mango-host",
  "mango-protocol",
  "mango-session",
  "mango-transport",
@@ -2275,6 +2277,17 @@ dependencies = [
  "rustix",
  "serde",
  "serde_bytes",
+ "tokio",
+]
+
+[[package]]
+name = "mango-host"
+version = "0.1.0"
+dependencies = [
+ "mango-daemon",
+ "mango-protocol",
+ "rustix",
+ "serde",
  "tokio",
 ]
 

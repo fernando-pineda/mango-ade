@@ -17,6 +17,7 @@ impl FamilyId {
     pub const DISPLAY: Self = Self(3);
     pub const FILES: Self = Self(4);
     pub const VAULT: Self = Self(5);
+    pub const HOST: Self = Self(6);
 }
 
 impl fmt::Display for FamilyId {

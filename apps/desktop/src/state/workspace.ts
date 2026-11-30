@@ -1,3 +1,4 @@
+import { viewStore } from "@/state/view"
 import * as v from "valibot"
 
 import {
@@ -101,6 +102,7 @@ export function markSeen(key: SessionKey, lastActivityMs: number) {
 }
 
 export function openSession(agentKey: SessionKey, key: SessionKey) {
+  viewStore.set("terminals")
   const existing = current().layouts[agentKey]
   const agent: AgentLayout = existing ?? (() => {
     const pane = single(agentKey)

@@ -3,6 +3,8 @@ import { useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
 import { closeTree } from "@/actions"
+import { KeyIcon } from "@/components/animate-ui/icons/key"
+import { LayoutDashboardIcon } from "@/components/animate-ui/icons/layout-dashboard"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
@@ -13,9 +15,11 @@ import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import { draggedSession } from "@/state/drag"
 import { placesStore, type SessionEntry } from "@/state/places"
+import { viewStore, type View } from "@/state/view"
 import { openSession, placeSession, workspaceStore } from "@/state/workspace"
 
 import { sectionOf, sidebarRows, type Section, type SidebarRow } from "./rows"
+import { HostStatsLine } from "./host-stats"
 import { SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
@@ -94,6 +98,26 @@ function placeText(snapshot: PlaceSnapshot): string {
   }
 }
 
+function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; view: View }) {
+  const active = viewStore.use((current) => current === view)
+  return (
+    <button
+      className={cn(
+        "flex h-8 items-center gap-2 rounded-md px-2 text-left transition-colors duration-150 hover:bg-accent hover:text-foreground",
+        active ? "bg-accent text-foreground" : "text-muted-foreground",
+      )}
+      data-nav={view}
+      type="button"
+      onClick={() => {
+        viewStore.set(active ? "terminals" : view)
+      }}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
+  )
+}
+
 export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
   const { places, sessions } = placesStore.use((state) => state)
   const pinnedList = workspaceStore.use((workspace) => workspace.pinned)
@@ -134,6 +158,12 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
         <MangoLogo className="pointer-events-none h-5 w-auto" />
         <span className="pointer-events-none text-[15px] font-semibold">Mango</span>
       </div>
+      <nav className="flex shrink-0 flex-col px-1.5 pb-1">
+        {places.some((snapshot) => snapshot.place === "host") ? (
+          <NavItem icon={<LayoutDashboardIcon animateOnHover size={14} />} label="Dashboard" view="dashboard" />
+        ) : null}
+        <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
+      </nav>
       <header className="flex h-10 shrink-0 items-center justify-between px-3">
         <span className="font-medium">Agents</span>
         <button
@@ -208,6 +238,7 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
             <span>{placeText(snapshot)}</span>
           </div>
         ))}
+        <HostStatsLine connected={places.some((snapshot) => snapshot.place === "host" && snapshot.status.kind === "connected")} />
       </footer>
     </aside>
   )
