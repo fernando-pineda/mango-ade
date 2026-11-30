@@ -364,8 +364,12 @@ async fn teardown_proves_the_holder_and_group_of_its_own_session() {
     host.create("exec cat").await;
     let pid = host.session_pids.lock().unwrap()[0];
 
-    assert!(host.holder_of(pid).is_some());
-    assert!(host.is_session_group(pid));
+    within(async {
+        while !(host.holder_of(pid).is_some() && host.is_session_group(pid)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     daemon.stop().await;
 }
 
