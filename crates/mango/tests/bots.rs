@@ -1,0 +1,677 @@
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use mango_client::Client;
+use mango_protocol::bots::{
+    Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Outcome,
+    Part, Role,
+};
+use mango_protocol::session::SessionId;
+
+const MANGO: &str = env!("CARGO_BIN_EXE_mango");
+const WAIT_STEP: Duration = Duration::from_millis(20);
+const WAIT_STEPS: usize = 500;
+const CANARY: &str = "MANGO_BOTS_TEST_CANARY";
+
+struct Host {
+    dir: PathBuf,
+    daemon: Child,
+}
+
+impl Host {
+    fn start() -> Self {
+        Self::with_providers(&fake_provider())
+    }
+
+    fn with_providers(providers: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "mango-bots-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let config = dir.join("config/mango");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("providers.toml"), providers).unwrap();
+        let daemon = daemon(&dir);
+        Self { dir, daemon }
+    }
+
+    fn restart(&mut self) {
+        self.daemon.kill().unwrap();
+        self.daemon.wait().unwrap();
+        self.daemon = daemon(&self.dir);
+    }
+
+    async fn client(&self) -> Client {
+        Client::connect_unix(&self.dir.join("mango.sock"))
+            .await
+            .unwrap()
+    }
+
+    async fn request(&self, request: BotsRequest) -> BotsResponse {
+        self.client().await.request::<Bots>(request).await.unwrap()
+    }
+
+    async fn turn(&self, bot: BotId, text: &str) -> Vec<BotEvent> {
+        self.turn_with(bot, text, |_| async {}).await
+    }
+
+    async fn turn_with<F: Future<Output = ()>>(
+        &self,
+        bot: BotId,
+        text: &str,
+        mut on_event: impl FnMut(&BotEvent) -> F,
+    ) -> Vec<BotEvent> {
+        let mut client = self.client().await;
+        let (response, mut events) = client
+            .request_stream::<Bots>(BotsRequest::Send {
+                bot,
+                text: text.to_owned(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response, BotsResponse::Accepted);
+        let mut seen = Vec::new();
+        while let Some(event) = events.next().await {
+            let event = event.unwrap();
+            on_event(&event).await;
+            let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+            seen.push(event);
+            if last {
+                return seen;
+            }
+        }
+        panic!("the reply stream ended early: {seen:?}");
+    }
+
+    fn mango(&self, args: &[&str]) -> String {
+        let output = mango(&self.dir).args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn session(&self, args: &[&str]) -> SessionId {
+        let mut command = vec!["session", "new"];
+        command.extend_from_slice(args);
+        SessionId(self.mango(&command).trim().parse().unwrap())
+    }
+
+    fn reporting_agent(&self) -> SessionId {
+        let script =
+            format!("{MANGO} status working && echo ready && printf '\\033[?2004h' && exec cat -v");
+        let agent = self.session(&["--name", "worker", "--", "sh", "-c", &script]);
+        self.wait_for_line(agent, "ready");
+        agent
+    }
+
+    fn wait_for_line(&self, session: SessionId, expected: &str) {
+        let session = session.0.to_string();
+        let mut text = String::new();
+        for _ in 0..WAIT_STEPS {
+            text = self.mango(&["read", &session, "--last", "20"]);
+            if text.lines().any(|line| line.trim_end() == expected) {
+                return;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        panic!("session {session} never showed {expected:?}:\n{text}");
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.daemon.kill().unwrap();
+        self.daemon.wait().unwrap();
+        std::fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+fn daemon(dir: &Path) -> Child {
+    let mut daemon = mango(dir)
+        .env(CANARY, "visible")
+        .args(["daemon", "--local"])
+        .stdout(Stdio::null())
+        .stderr(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("daemon.err"))
+                .unwrap(),
+        )
+        .spawn()
+        .unwrap();
+    let socket = dir.join("mango.sock");
+    for _ in 0..WAIT_STEPS {
+        if UnixStream::connect(&socket).is_ok() {
+            return daemon;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    panic!("the daemon never listened on {}", socket.display());
+}
+
+fn mango(dir: &Path) -> Command {
+    let mut command = Command::new(MANGO);
+    command
+        .env("MANGO_SOCK", dir.join("mango.sock"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env_remove("MANGO_SESSION")
+        .env_remove("INVOCATION_ID");
+    command
+}
+
+fn fake_provider() -> String {
+    format!(
+        "[[provider]]\nid = \"fake\"\nlabel = \"Fake\"\ncommand = \"{}\"\nrestricted = true\n",
+        fake_agent().display()
+    )
+}
+
+fn failed_tool(events: &[BotEvent]) -> Option<&str> {
+    events.iter().find_map(|event| match event {
+        BotEvent::ToolEnded {
+            outcome: Outcome::Failed(reason),
+            ..
+        } => Some(reason.as_str()),
+        _ => None,
+    })
+}
+
+fn fake_agent() -> PathBuf {
+    let deps = std::env::current_exe().unwrap();
+    deps.parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("examples/fake_acp_agent")
+}
+
+fn said(events: &[BotEvent]) -> String {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            BotEvent::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn spec(model: Option<&str>) -> BotSpec {
+    BotSpec {
+        name: "Pip".to_owned(),
+        avatar: Avatar {
+            shape: "mug".to_owned(),
+            color: "#ff6a1a".to_owned(),
+        },
+        provider: "fake".to_owned(),
+        model: model.map(str::to_owned),
+        soul: "cheerful".to_owned(),
+        instructions: "be brief".to_owned(),
+    }
+}
+
+async fn create(host: &Host, model: Option<&str>) -> BotId {
+    match host.request(BotsRequest::Create(spec(model))).await {
+        BotsResponse::Bot(bot) => bot.id,
+        other => panic!("create answered {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
+    let host = Host::start();
+
+    let BotsResponse::Providers(providers) = host.request(BotsRequest::Providers).await else {
+        panic!("no providers");
+    };
+    let fake = providers
+        .iter()
+        .find(|provider| provider.id == "fake")
+        .unwrap();
+    assert_eq!(fake.unusable, None);
+    assert!(
+        providers
+            .iter()
+            .filter(|provider| !provider.restricted)
+            .all(|provider| provider.unusable.is_some())
+    );
+    let models = host
+        .request(BotsRequest::Models {
+            provider: "fake".to_owned(),
+        })
+        .await;
+    let BotsResponse::Models(models) = models else {
+        panic!("models answered {models:?}");
+    };
+    let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["fake-small", "fake-large"]);
+
+    let bot = create(&host, Some("fake-large")).await;
+    let first = host.turn(bot, "context").await;
+    assert_eq!(
+        said(&first),
+        "model=\"fake-large\" system=\"override\" first=false"
+    );
+    assert_eq!(first.last(), Some(&BotEvent::Finished));
+    let echoed = host.turn(bot, "echo hello there").await;
+    assert_eq!(said(&echoed), "echo: hello there");
+
+    let BotsResponse::History {
+        messages: history,
+        replying: None,
+    } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[2].role, Role::User);
+    assert_eq!(
+        history[3].parts,
+        vec![Part::Text("echo: hello there".to_owned())]
+    );
+
+    let agent = host.reporting_agent();
+    let prompted = host
+        .turn(
+            bot,
+            &format!(
+                "tool prompt_agent {{\"agent\":{},\"text\":\"hello agent\"}}",
+                agent.0
+            ),
+        )
+        .await;
+    assert!(matches!(
+        &prompted[0],
+        BotEvent::ToolStarted { action: Action::Prompt { agent: prompted, text }, .. }
+            if *prompted == agent && text == "hello agent"
+    ));
+    assert!(matches!(
+        &prompted[1],
+        BotEvent::ToolEnded {
+            outcome: Outcome::Text(_),
+            ..
+        }
+    ));
+    host.wait_for_line(agent, "^[[200~hello agent^[[201~");
+
+    let remembered = host
+        .turn(bot, "tool remember {\"text\":\"likes tea\"}")
+        .await;
+    assert!(said(&remembered).contains("remembered as 1"));
+    assert_eq!(
+        host.request(BotsRequest::Memory(bot)).await,
+        BotsResponse::Memory(vec!["likes tea".to_owned()])
+    );
+
+    let local = host
+        .turn(
+            bot,
+            "tool browser_open {\"url\":\"http://127.0.0.1:6080/\"}",
+        )
+        .await;
+    assert!(matches!(
+        &local[1],
+        BotEvent::ToolEnded { outcome: Outcome::Failed(reason), .. }
+            if reason.contains("cannot be opened")
+    ));
+
+    assert_eq!(
+        said(&host.turn(bot, "permission").await),
+        "permission: \"cancelled\""
+    );
+    assert_eq!(said(&host.turn(bot, "fs").await), "fs: -32601");
+    let env = said(&host.turn(bot, "env").await);
+    assert!(!env.contains(CANARY), "{env}");
+    assert!(!env.contains("MANGO_BOT_KEY"), "{env}");
+    assert!(!env.contains("MANGO_SOCK"), "{env}");
+
+    let forged = host
+        .request(BotsRequest::Act {
+            key: "0".repeat(64),
+            action: Action::Agents,
+        })
+        .await;
+    assert!(matches!(forged, BotsResponse::Error(BotsError::Refused(_))));
+
+    let updated = host
+        .request(BotsRequest::Update {
+            bot,
+            spec: spec(Some("fake-small")),
+        })
+        .await;
+    assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
+    assert_eq!(
+        said(&host.turn(bot, "context").await),
+        "model=\"fake-small\" system=\"override\" first=true"
+    );
+
+    host.mango(&["session", "close", &agent.0.to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_agent_reaches_mango_only_through_its_own_tools() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    for command in ["session ls", "session new --name escaped -- true"] {
+        let reply = said(&host.turn(bot, &format!("mango {command}")).await);
+        assert!(
+            reply.contains("a bot may use only its own tools"),
+            "{command}: {reply}"
+        );
+    }
+    let agents = said(&host.turn(bot, "tool agents {}").await);
+    assert!(!agents.contains("isError\":true"), "{agents}");
+    let sessions = host.mango(&["session", "ls"]);
+    assert!(!sessions.contains("escaped"), "{sessions}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_and_its_memory_survive_a_daemon_restart() {
+    let mut host = Host::start();
+    let bot = create(&host, None).await;
+    let remembered = host
+        .turn(bot, "tool remember {\"text\":\"likes tea\"}")
+        .await;
+    assert!(said(&remembered).contains("remembered as 1"));
+
+    host.restart();
+
+    let BotsResponse::Bots(bots) = host.request(BotsRequest::List).await else {
+        panic!("no bots");
+    };
+    assert_eq!(bots.iter().map(|bot| bot.id).collect::<Vec<_>>(), [bot]);
+    assert_eq!(
+        host.request(BotsRequest::Memory(bot)).await,
+        BotsResponse::Memory(vec!["likes tea".to_owned()])
+    );
+    assert_eq!(
+        said(&host.turn(bot, "context").await),
+        "model=\"fake-small\" system=\"override\" first=true"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_a_reply_and_delete_removes_the_bot() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+
+    let stopped = host
+        .turn_with(bot, "hang", |event| {
+            let stop = matches!(event, BotEvent::Text(text) if text == "hanging");
+            let host = &host;
+            async move {
+                if stop {
+                    host.request(BotsRequest::Stop(bot)).await;
+                }
+            }
+        })
+        .await;
+    assert_eq!(stopped.last(), Some(&BotEvent::Finished));
+    assert_eq!(said(&host.turn(bot, "echo again").await), "echo: again");
+
+    let workspace = host
+        .dir
+        .join(format!("state/mango/bots/workspace/{}", bot.0));
+    assert!(workspace.is_dir());
+    assert_eq!(
+        host.request(BotsRequest::Delete(bot)).await,
+        BotsResponse::Accepted
+    );
+    assert!(!workspace.exists());
+    assert_eq!(
+        host.request(BotsRequest::History(bot)).await,
+        BotsResponse::Error(BotsError::NotFound(bot))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    assert_eq!(
+        said(&host.turn(bot, "list-tools").await),
+        "agents,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,computer"
+    );
+
+    let agent = host.reporting_agent();
+    let parent = agent.0.to_string();
+    let child = host.session(&["--parent", &parent, "--name", "child", "--", "cat"]);
+    let plain = host.session(&["--name", "plain", "--", "cat"]);
+    let claims = host.session(&[
+        "--name",
+        "claims",
+        "--",
+        "sh",
+        "-c",
+        "printf '\\033]7501;state=working\\033\\\\'; exec cat",
+    ]);
+    for (target, reason) in [
+        (child, "run by another agent"),
+        (plain, "has not reported a status"),
+        (claims, "has not reported a status"),
+        (SessionId(999_999), "there is no agent"),
+    ] {
+        let refused = host
+            .turn(
+                bot,
+                &format!(
+                    "tool prompt_agent {{\"agent\":{},\"text\":\"echo owned\"}}",
+                    target.0
+                ),
+            )
+            .await;
+        assert!(
+            failed_tool(&refused).is_some_and(|failure| failure.contains(reason)),
+            "{refused:?}"
+        );
+    }
+
+    let demo = host.turn(bot, &format!("demo {}", agent.0)).await;
+    assert!(
+        demo.iter()
+            .any(|event| matches!(event, BotEvent::Reasoning(_)))
+    );
+    assert!(demo.iter().any(|event| matches!(
+        event,
+        BotEvent::ToolStarted { action: Action::Show(artifact), .. } if artifact.title == "Test plan"
+    )));
+    assert_eq!(failed_tool(&demo), None, "{demo:?}");
+    host.wait_for_line(
+        agent,
+        "^[[200~Run the test suite and report what fails.^[[201~",
+    );
+
+    let read = said(
+        &host
+            .turn(
+                bot,
+                &format!("tool read_agent {{\"agent\":{},\"lines\":5}}", agent.0),
+            )
+            .await,
+    );
+    assert!(read.contains("Run the test suite"), "{read}");
+    let waited = said(
+        &host
+            .turn(
+                bot,
+                &format!("tool wait_agent {{\"agent\":{},\"seconds\":30}}", agent.0),
+            )
+            .await,
+    );
+    assert!(waited.contains("quiet"), "{waited}");
+
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.parts.iter().any(|part| matches!(
+                part,
+                Part::Tool {
+                    action: Action::Show(_),
+                    outcome: Some(Outcome::Text(_)),
+                    ..
+                }
+            )))
+    );
+
+    host.mango(&["session", "close", &plain.0.to_string()]);
+    host.mango(&["session", "close", &claims.0.to_string()]);
+    host.mango(&["session", "close", "--tree", &parent]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_reply_is_exclusive_visible_and_its_key_ends_with_it() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let key = said(&host.turn(bot, "key").await);
+    assert_eq!(key.len(), 64);
+    let late = host
+        .request(BotsRequest::Act {
+            key,
+            action: Action::Agents,
+        })
+        .await;
+    assert!(
+        matches!(&late, BotsResponse::Error(BotsError::Refused(reason)) if reason.contains("no reply")),
+        "{late:?}"
+    );
+
+    let stopped = host
+        .turn_with(bot, "hang", |event| {
+            let hanging = matches!(event, BotEvent::Text(text) if text == "hanging");
+            let host = &host;
+            async move {
+                if !hanging {
+                    return;
+                }
+                let again = BotsRequest::Send {
+                    bot,
+                    text: "again".to_owned(),
+                };
+                assert_eq!(
+                    host.request(again).await,
+                    BotsResponse::Error(BotsError::Busy(bot))
+                );
+                assert_eq!(
+                    host.request(BotsRequest::Clear(bot)).await,
+                    BotsResponse::Error(BotsError::Busy(bot))
+                );
+                let BotsResponse::History { replying, .. } =
+                    host.request(BotsRequest::History(bot)).await
+                else {
+                    panic!("no history");
+                };
+                assert_eq!(replying, Some(vec![Part::Text("hanging".to_owned())]));
+                host.request(BotsRequest::Stop(bot)).await;
+            }
+        })
+        .await;
+    assert_eq!(stopped.last(), Some(&BotEvent::Finished));
+
+    let plain = host.session(&["--name", "plain", "--", "cat"]);
+    let waited = host
+        .turn_with(
+            bot,
+            &format!("tool wait_agent {{\"agent\":{},\"seconds\":300}}", plain.0),
+            |event| {
+                let started = matches!(event, BotEvent::ToolStarted { .. });
+                let host = &host;
+                async move {
+                    if started {
+                        host.request(BotsRequest::Stop(bot)).await;
+                    }
+                }
+            },
+        )
+        .await;
+    assert_eq!(failed_tool(&waited), Some("stopped by the owner"));
+    host.mango(&["session", "close", &plain.0.to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_failures_are_reported_and_the_next_message_starts_over() {
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"missing\"\nlabel = \"Missing\"\ncommand = \"/nonexistent/agent\"\nrestricted = true\n\n[[provider]]\nid = \"vaulted\"\nlabel = \"Vaulted\"\ncommand = \"{}\"\nrestricted = true\n\n[provider.vault_env]\nFAKE_TOKEN = \"no-such-entry\"\n",
+        fake_provider(),
+        fake_agent().display()
+    );
+    let host = Host::with_providers(&providers);
+    let BotsResponse::Providers(listed) = host.request(BotsRequest::Providers).await else {
+        panic!("no providers");
+    };
+    let reason = |id: &str| {
+        listed
+            .iter()
+            .find(|provider| provider.id == id)
+            .and_then(|provider| provider.unusable.clone())
+    };
+    assert!(reason("missing").is_some_and(|reason| reason.contains("not installed")));
+    assert!(reason("vaulted").is_some());
+
+    let bot = create(&host, None).await;
+    let exited = host.turn(bot, "exit").await;
+    assert!(
+        matches!(exited.last(), Some(BotEvent::Failed(reason)) if reason.contains("stopped")),
+        "{exited:?}"
+    );
+    assert_eq!(said(&host.turn(bot, "echo back").await), "echo: back");
+    let garbled = host.turn(bot, "garbage").await;
+    assert_eq!(said(&garbled), "still here");
+    assert_eq!(garbled.last(), Some(&BotEvent::Finished));
+    let refused = host.turn(bot, "refuse").await;
+    assert!(
+        matches!(refused.last(), Some(BotEvent::Failed(reason)) if reason.contains("overloaded")),
+        "{refused:?}"
+    );
+    assert_eq!(said(&host.turn(bot, "echo again").await), "echo: again");
+
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    assert!(
+        matches!(
+            &messages[1].parts[..],
+            [Part::Text(said), Part::Text(failure)] if said == "leaving" && failure.contains("[the agent stopped")
+        ),
+        "{:?}",
+        messages[1]
+    );
+
+    let mut missing = spec(None);
+    missing.provider = "missing".to_owned();
+    let BotsResponse::Bot(missing) = host.request(BotsRequest::Create(missing)).await else {
+        panic!("create failed");
+    };
+    let failed = host.turn(missing.id, "echo hi").await;
+    assert!(
+        matches!(failed.last(), Some(BotEvent::Failed(reason)) if reason.contains("not installed")),
+        "{failed:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_owner_provider_file_keeps_the_bundled_providers() {
+    let host = Host::with_providers("this is [not toml");
+    let BotsResponse::Providers(providers) = host.request(BotsRequest::Providers).await else {
+        panic!("no providers");
+    };
+    assert!(!providers.is_empty());
+    assert!(providers.iter().all(|provider| provider.id != "fake"));
+}

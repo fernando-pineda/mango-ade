@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mango_daemon::{Caller, EventSink, Service};
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Service};
 
 use crate::family::{Host, HostRequest, HostResponse};
 use crate::machine::Machine;
@@ -84,6 +84,7 @@ impl Service for HostService {
             (Caller::Session(_), HostRequest::Run { .. } | HostRequest::InstallSkill { .. }) => {
                 Err("only the owner may run programs or install skills through mango".to_owned())
             }
+            (Caller::Bot(_), _) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }

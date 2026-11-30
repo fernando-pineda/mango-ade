@@ -2,6 +2,8 @@
 @import "tw-animate-css";
 @import "@xterm/xterm/css/xterm.css";
 
+@source "../node_modules/streamdown/dist/*.js";
+
 @font-face {
   font-family: "Inter Variable";
   font-style: normal;

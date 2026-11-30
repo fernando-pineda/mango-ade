@@ -1,0 +1,198 @@
+use serde::{Deserialize, Serialize};
+
+use super::session::SessionId;
+use super::{Family, FamilyId};
+
+pub enum Bots {}
+
+impl Family for Bots {
+    const ID: FamilyId = FamilyId::BOTS;
+    const VERSION: u16 = 1;
+    type Request = BotsRequest;
+    type Response = BotsResponse;
+    type Event = BotEvent;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BotId(pub u64);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Avatar {
+    pub shape: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotSpec {
+    pub name: String,
+    pub avatar: Avatar,
+    pub provider: String,
+    pub model: Option<String>,
+    pub soul: String,
+    pub instructions: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bot {
+    pub id: BotId,
+    pub spec: BotSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provider {
+    pub id: String,
+    pub label: String,
+    pub restricted: bool,
+    pub unusable: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Role {
+    User,
+    Bot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: Role,
+    pub parts: Vec<Part>,
+    pub sent_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Part {
+    Text(String),
+    Reasoning(String),
+    Tool {
+        call: u64,
+        action: Action,
+        outcome: Option<Outcome>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArtifactKind {
+    Markdown,
+    Html,
+    Code,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Artifact {
+    pub title: String,
+    pub kind: ArtifactKind,
+    pub language: Option<String>,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Computer {
+    Click {
+        x: u16,
+        y: u16,
+    },
+    Move {
+        x: u16,
+        y: u16,
+    },
+    Type(String),
+    Key(String),
+    Scroll {
+        direction: ScrollDirection,
+        x: u16,
+        y: u16,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    Agents,
+    Prompt { agent: SessionId, text: String },
+    Read { agent: SessionId, lines: u32 },
+    Wait { agent: SessionId, seconds: u32 },
+    Show(Artifact),
+    Remember(String),
+    Forget(u32),
+    Browse(String),
+    Screenshot,
+    Computer(Computer),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    Text(String),
+    Image {
+        #[serde(with = "serde_bytes")]
+        png: Vec<u8>,
+    },
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BotsRequest {
+    List,
+    Providers,
+    Models { provider: String },
+    Create(BotSpec),
+    Update { bot: BotId, spec: BotSpec },
+    Delete(BotId),
+    History(BotId),
+    Send { bot: BotId, text: String },
+    Stop(BotId),
+    Clear(BotId),
+    Memory(BotId),
+    SetMemory { bot: BotId, memory: Vec<String> },
+    Screen(BotId),
+    Act { key: String, action: Action },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BotsResponse {
+    Bots(Vec<Bot>),
+    Providers(Vec<Provider>),
+    Models(Vec<Model>),
+    Bot(Bot),
+    Accepted,
+    History {
+        messages: Vec<ChatMessage>,
+        replying: Option<Vec<Part>>,
+    },
+    Memory(Vec<String>),
+    Acted(Outcome),
+    Error(BotsError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BotEvent {
+    Text(String),
+    Reasoning(String),
+    ToolStarted { call: u64, action: Action },
+    ToolEnded { call: u64, outcome: Outcome },
+    Finished,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BotsError {
+    NotFound(BotId),
+    UnknownProvider(String),
+    Unusable { provider: String, reason: String },
+    Busy(BotId),
+    Agent(String),
+    Refused(String),
+    Storage(String),
+}

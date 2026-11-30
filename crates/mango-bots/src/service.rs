@@ -1,0 +1,937 @@
+use std::collections::HashMap;
+use std::fs::DirBuilder;
+use std::future::Future;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service};
+use mango_protocol::bots::{
+    Action, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
+    Computer, Model, Outcome, Part, Provider, Role,
+};
+use mango_protocol::session::{SessionId, SessionInfo};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use crate::acp::{AcpError, Agent, Launch};
+use crate::address::public_web_address;
+use crate::context;
+use crate::providers::{self, ProviderSpec};
+use crate::runners::{Runner, Runners};
+use crate::store::Store;
+
+const DATABASE: &str = "bots.sqlite3";
+const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
+const MAX_TURN: Duration = Duration::from_secs(30 * 60);
+const MODEL_PROBE: Duration = Duration::from_secs(60);
+const STOP_GRACE: Duration = Duration::from_secs(10);
+const HISTORY: u32 = 100;
+const MAX_TEXT_BYTES: usize = 256 * 1024;
+const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
+const MAX_READ_LINES: u32 = 500;
+const WAIT_LINES: u32 = 80;
+const MAX_WAIT_SECONDS: u32 = 300;
+const WAIT_QUIET: Duration = Duration::from_secs(5);
+const WAIT_POLL: Duration = Duration::from_secs(1);
+const INHERITED_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR"];
+
+pub trait Host: Send + Sync + 'static {
+    fn agents(&self) -> impl Future<Output = Result<Vec<SessionInfo>, String>> + Send;
+    fn prompt(
+        &self,
+        agent: SessionId,
+        text: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+    fn read(
+        &self,
+        agent: SessionId,
+        lines: u32,
+    ) -> impl Future<Output = Result<String, String>> + Send;
+    fn browse(&self, bot: BotId, url: &str) -> impl Future<Output = Result<(), String>> + Send;
+    fn screenshot(&self, bot: BotId) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
+    fn open_screen(
+        &self,
+        bot: BotId,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, String>> + Send;
+    fn computer(
+        &self,
+        bot: BotId,
+        action: Computer,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+    fn close_display(&self, bot: BotId) -> impl Future<Output = ()> + Send;
+    fn password(&self, entry: &str) -> impl Future<Output = Result<Option<String>, String>> + Send;
+}
+
+pub struct BotsConfig {
+    pub state_dir: PathBuf,
+    pub providers_file: PathBuf,
+    pub tools_program: PathBuf,
+    pub daemon_socket: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    #[error("cannot create the bots state directory {path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+    #[error("cannot open the bots database: {0}")]
+    Storage(#[from] rusqlite::Error),
+}
+
+pub struct BotsService<H> {
+    shared: Arc<Shared<H>>,
+}
+
+struct Shared<H> {
+    config: BotsConfig,
+    host: H,
+    store: Store,
+    live: Mutex<Live>,
+    models: Mutex<HashMap<String, Vec<Model>>>,
+    runners: Runners,
+}
+
+#[derive(Default)]
+struct Live {
+    bots: HashMap<BotId, BotState>,
+    keys: HashMap<String, BotId>,
+}
+
+#[derive(Default)]
+struct BotState {
+    agent: Option<Running>,
+    turn: Option<Arc<Turn>>,
+    idle: u64,
+}
+
+struct Running {
+    agent: Agent,
+    updates: mpsc::UnboundedReceiver<Value>,
+    session: String,
+    key: String,
+    primed: bool,
+    system_sent: bool,
+}
+
+struct Turn {
+    events: EventSink<Bots>,
+    parts: Mutex<Vec<Part>>,
+    stop: CancellationToken,
+    discard: AtomicBool,
+    timed_out: AtomicBool,
+    next_call: AtomicU64,
+    ended: CancellationToken,
+}
+
+impl Turn {
+    fn push_text(&self, reasoning: bool, delta: &str) {
+        let mut parts = lock(&self.parts);
+        match (parts.last_mut(), reasoning) {
+            (Some(Part::Text(text)), false) | (Some(Part::Reasoning(text)), true) => {
+                text.push_str(delta)
+            }
+            (_, false) => parts.push(Part::Text(delta.to_owned())),
+            (_, true) => parts.push(Part::Reasoning(delta.to_owned())),
+        }
+    }
+
+    fn end_tool(&self, call: u64, outcome: &Outcome) {
+        let stored = match outcome {
+            Outcome::Image { .. } => Outcome::Text("screenshot taken".to_owned()),
+            outcome => outcome.clone(),
+        };
+        for part in lock(&self.parts).iter_mut() {
+            if let Part::Tool {
+                call: id,
+                outcome: slot,
+                ..
+            } = part
+                && *id == call
+            {
+                *slot = Some(stored.clone());
+            }
+        }
+    }
+
+    async fn emit(&self, event: BotEvent) {
+        if let Err(SendError::Encode(error)) = self.events.send(event).await {
+            eprintln!("bots event encoding failed: {error}");
+        }
+    }
+}
+
+impl<H: Host> BotsService<H> {
+    pub fn open(config: BotsConfig, host: H) -> Result<Self, OpenError> {
+        private_dir(&config.state_dir).map_err(|source| OpenError::Io {
+            path: config.state_dir.clone(),
+            source,
+        })?;
+        let store = Store::open(&config.state_dir.join(DATABASE))?;
+        Ok(Self {
+            shared: Arc::new(Shared {
+                config,
+                host,
+                store,
+                live: Mutex::new(Live::default()),
+                models: Mutex::new(HashMap::new()),
+                runners: Runners::default(),
+            }),
+        })
+    }
+
+    pub fn runners(&self) -> Runners {
+        self.shared.runners.clone()
+    }
+}
+
+impl<H: Host> Service for BotsService<H> {
+    type Family = Bots;
+
+    fn authorize(&self, caller: Caller, request: &BotsRequest) -> Result<(), String> {
+        match (caller, request) {
+            (Caller::Owner, _) => Ok(()),
+            (Caller::Bot(bot), BotsRequest::Act { key, .. })
+                if self
+                    .shared
+                    .live()
+                    .keys
+                    .get(key)
+                    .is_none_or(|owner| *owner == bot) =>
+            {
+                Ok(())
+            }
+            (Caller::Bot(_), _) => Err(BOT_TOOLS_ONLY.to_owned()),
+            (Caller::Session(_), _) => Err("only the owner may manage or talk to bots".to_owned()),
+        }
+    }
+
+    async fn handle(&self, request: BotsRequest, events: EventSink<Bots>) -> BotsResponse {
+        let shared = &self.shared;
+        let outcome = match request {
+            BotsRequest::List => shared.store.bots().map(BotsResponse::Bots),
+            BotsRequest::Providers => Ok(BotsResponse::Providers(shared.providers().await)),
+            BotsRequest::Models { provider } => shared.models(&provider).await,
+            BotsRequest::Create(spec) => shared.create(spec),
+            BotsRequest::Update { bot, spec } => shared.update(bot, spec),
+            BotsRequest::Delete(bot) => shared.delete(bot).await,
+            BotsRequest::History(bot) => shared.history(bot),
+            BotsRequest::Send { bot, text } => shared.clone().send(bot, text, events),
+            BotsRequest::Stop(bot) => Ok(shared.stop(bot)),
+            BotsRequest::Clear(bot) => shared.clear(bot),
+            BotsRequest::Memory(bot) => shared.memory(bot),
+            BotsRequest::SetMemory { bot, memory } => shared.set_memory(bot, &memory),
+            BotsRequest::Screen(bot) => shared.screen(bot).await,
+            BotsRequest::Act { key, action } => shared.act(&key, action).await,
+        };
+        outcome.unwrap_or_else(BotsResponse::Error)
+    }
+}
+
+impl<H: Host> Shared<H> {
+    fn live(&self) -> MutexGuard<'_, Live> {
+        lock(&self.live)
+    }
+
+    async fn providers(&self) -> Vec<Provider> {
+        let mut providers = Vec::new();
+        for spec in providers::load(&self.config.providers_file) {
+            providers.push(Provider {
+                unusable: self.unusable(&spec).await,
+                id: spec.id,
+                label: spec.label,
+                restricted: spec.restricted,
+            });
+        }
+        providers
+    }
+
+    async fn unusable(&self, spec: &ProviderSpec) -> Option<String> {
+        if !spec.enabled {
+            return Some(format!(
+                "this agent keeps its own shell and file tools; set enabled = true for {} in {} to allow it",
+                spec.id,
+                self.config.providers_file.display()
+            ));
+        }
+        if spec.program().is_none() {
+            return Some(format!("{} is not installed on the Host", spec.command));
+        }
+        for entry in spec.vault_env.values() {
+            match self.host.password(entry).await {
+                Ok(Some(_)) => {}
+                Ok(None) => return Some(format!("add the vault entry {entry}")),
+                Err(error) => return Some(error),
+            }
+        }
+        None
+    }
+
+    async fn usable_provider(&self, id: &str) -> Result<(ProviderSpec, PathBuf), BotsError> {
+        let spec = providers::load(&self.config.providers_file)
+            .into_iter()
+            .find(|spec| spec.id == id)
+            .ok_or_else(|| BotsError::UnknownProvider(id.to_owned()))?;
+        if let Some(reason) = self.unusable(&spec).await {
+            return Err(BotsError::Unusable {
+                provider: id.to_owned(),
+                reason,
+            });
+        }
+        let program = spec.program().ok_or_else(|| BotsError::Unusable {
+            provider: id.to_owned(),
+            reason: format!("{} is not installed on the Host", spec.command),
+        })?;
+        Ok((spec, program))
+    }
+
+    async fn agent_env(&self, spec: &ProviderSpec) -> Result<Vec<(String, String)>, BotsError> {
+        let mut env: Vec<(String, String)> = INHERITED_ENV
+            .iter()
+            .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
+            .collect();
+        env.extend(spec.env.clone());
+        for (variable, entry) in &spec.vault_env {
+            let password = self
+                .host
+                .password(entry)
+                .await
+                .map_err(BotsError::Agent)?
+                .ok_or_else(|| BotsError::Unusable {
+                    provider: spec.id.clone(),
+                    reason: format!("add the vault entry {entry}"),
+                })?;
+            env.push((variable.clone(), password));
+        }
+        Ok(env)
+    }
+
+    async fn models(&self, provider: &str) -> Result<BotsResponse, BotsError> {
+        if let Some(models) = lock(&self.models).get(provider) {
+            return Ok(BotsResponse::Models(models.clone()));
+        }
+        let models = tokio::time::timeout(MODEL_PROBE, self.probe_models(provider))
+            .await
+            .map_err(|_| {
+                BotsError::Agent(format!("{provider} did not list its models in time"))
+            })??;
+        lock(&self.models).insert(provider.to_owned(), models.clone());
+        Ok(BotsResponse::Models(models))
+    }
+
+    async fn probe_models(&self, provider: &str) -> Result<Vec<Model>, BotsError> {
+        let (spec, program) = self.usable_provider(provider).await?;
+        let probe = self.config.state_dir.join("probe");
+        private_dir(&probe).map_err(storage)?;
+        let (agent, _updates) = Agent::spawn(
+            Launch {
+                program: &program,
+                args: &spec.args,
+                env: self.agent_env(&spec).await?,
+                cwd: &probe,
+                runner: Runner::Probe,
+            },
+            &self.runners,
+        )
+        .map_err(agent_error)?;
+        agent.initialize().await.map_err(agent_error)?;
+        let mut params = json!({ "cwd": probe, "mcpServers": [] });
+        if let Some(meta) = &spec.meta {
+            params["_meta"] = meta.clone();
+        }
+        let session = agent
+            .request("session/new", params)
+            .await
+            .map_err(agent_error)?;
+        Ok(context::models(&session))
+    }
+
+    fn create(&self, spec: BotSpec) -> Result<BotsResponse, BotsError> {
+        check_spec(&spec)?;
+        Ok(BotsResponse::Bot(self.store.create(spec)?))
+    }
+
+    fn update(&self, bot: BotId, spec: BotSpec) -> Result<BotsResponse, BotsError> {
+        check_spec(&spec)?;
+        let updated = self.store.update(bot, spec)?;
+        self.discard_agent(bot);
+        Ok(BotsResponse::Bot(updated))
+    }
+
+    async fn delete(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.delete(bot)?;
+        let turn = self.discard_agent(bot);
+        if let Some(turn) = turn {
+            turn.ended.cancelled().await;
+        }
+        self.live().bots.remove(&bot);
+        self.host.close_display(bot).await;
+        let workspace = self.workspace(bot);
+        match std::fs::remove_dir_all(&workspace) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("bots cannot remove {}: {error}", workspace.display()),
+        }
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn history(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let messages = self.store.history(bot, HISTORY)?;
+        let replying = self
+            .live()
+            .bots
+            .get(&bot)
+            .and_then(|state| state.turn.as_ref())
+            .map(|turn| lock(&turn.parts).clone());
+        Ok(BotsResponse::History { messages, replying })
+    }
+
+    fn memory(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        Ok(BotsResponse::Memory(self.store.memory(bot)?))
+    }
+
+    fn set_memory(&self, bot: BotId, memory: &[String]) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        self.store.set_memory(bot, memory)?;
+        self.discard_idle_agent(bot);
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn clear(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        if self
+            .live()
+            .bots
+            .get(&bot)
+            .is_some_and(|state| state.turn.is_some())
+        {
+            return Err(BotsError::Busy(bot));
+        }
+        self.store.clear(bot)?;
+        self.discard_idle_agent(bot);
+        Ok(BotsResponse::Accepted)
+    }
+
+    async fn screen(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let png = self
+            .host
+            .open_screen(bot)
+            .await
+            .map_err(BotsError::Agent)?
+            .ok_or_else(|| BotsError::Refused("this bot has no screen open".to_owned()))?;
+        Ok(BotsResponse::Acted(Outcome::Image { png }))
+    }
+
+    fn stop(&self, bot: BotId) -> BotsResponse {
+        if let Some(turn) = self
+            .live()
+            .bots
+            .get(&bot)
+            .and_then(|state| state.turn.clone())
+        {
+            turn.stop.cancel();
+        }
+        BotsResponse::Accepted
+    }
+
+    fn discard_agent(&self, bot: BotId) -> Option<Arc<Turn>> {
+        let turn = self
+            .live()
+            .bots
+            .get(&bot)
+            .and_then(|state| state.turn.clone());
+        if let Some(turn) = &turn {
+            turn.discard.store(true, Ordering::Relaxed);
+            turn.stop.cancel();
+        }
+        self.discard_idle_agent(bot);
+        turn
+    }
+
+    fn discard_idle_agent(&self, bot: BotId) {
+        let mut live = self.live();
+        let running = live.bots.get_mut(&bot).and_then(|state| state.agent.take());
+        if let Some(running) = running {
+            live.keys.remove(&running.key);
+        }
+    }
+
+    fn send(
+        self: Arc<Self>,
+        bot: BotId,
+        text: String,
+        events: EventSink<Bots>,
+    ) -> Result<BotsResponse, BotsError> {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(BotsError::Refused("the message is too long".to_owned()));
+        }
+        let bot = self.store.bot(bot)?;
+        let turn = Arc::new(Turn {
+            events,
+            parts: Mutex::new(Vec::new()),
+            stop: CancellationToken::new(),
+            discard: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+            next_call: AtomicU64::new(1),
+            ended: CancellationToken::new(),
+        });
+        {
+            let mut live = self.live();
+            let state = live.bots.entry(bot.id).or_default();
+            if state.turn.is_some() {
+                return Err(BotsError::Busy(bot.id));
+            }
+            state.turn = Some(turn.clone());
+        }
+        tokio::spawn(self.turn(bot, text, turn));
+        Ok(BotsResponse::Accepted)
+    }
+
+    async fn turn(self: Arc<Self>, bot: Bot, text: String, turn: Arc<Turn>) {
+        let recent = self.store.history(bot.id, context::RECENT_MESSAGES);
+        let user = ChatMessage {
+            role: Role::User,
+            parts: vec![Part::Text(text.clone())],
+            sent_at_ms: now_ms(),
+        };
+        if let Err(error) = self.store.add_message(bot.id, &user) {
+            eprintln!("bots cannot store a message of bot {}: {error:?}", bot.id.0);
+        }
+        let limit = tokio::spawn({
+            let turn = turn.clone();
+            async move {
+                tokio::time::sleep(MAX_TURN).await;
+                turn.timed_out.store(true, Ordering::Relaxed);
+                turn.stop.cancel();
+            }
+        });
+        let mut outcome = match recent {
+            Ok(recent) => self.reply(&bot, &text, &recent, &turn).await,
+            Err(error) => Err(describe(&error)),
+        };
+        limit.abort();
+        if turn.timed_out.load(Ordering::Relaxed) {
+            outcome = Err(format!(
+                "stopped after {} minutes; a reply may run at most that long",
+                MAX_TURN.as_secs() / 60
+            ));
+        }
+        let mut parts = std::mem::take(&mut *lock(&turn.parts));
+        if let Err(error) = &outcome {
+            parts.push(Part::Text(format!("\n\n[{error}]")));
+        }
+        if !parts.is_empty() {
+            let reply = ChatMessage {
+                role: Role::Bot,
+                parts,
+                sent_at_ms: now_ms(),
+            };
+            if let Err(error) = self.store.add_message(bot.id, &reply) {
+                eprintln!("bots cannot store a reply of bot {}: {error:?}", bot.id.0);
+            }
+        }
+        turn.emit(match outcome {
+            Ok(()) => BotEvent::Finished,
+            Err(error) => BotEvent::Failed(error),
+        })
+        .await;
+        let idle = self.live().bots.get_mut(&bot.id).map(|state| {
+            state.turn = None;
+            state.idle += 1;
+            state.idle
+        });
+        turn.ended.cancel();
+        if let Some(idle) = idle {
+            tokio::spawn(self.stop_when_idle(bot.id, idle));
+        }
+    }
+
+    async fn stop_when_idle(self: Arc<Self>, bot: BotId, idle: u64) {
+        tokio::time::sleep(IDLE_STOP).await;
+        let still_idle = self
+            .live()
+            .bots
+            .get(&bot)
+            .is_some_and(|state| state.idle == idle && state.turn.is_none());
+        if still_idle {
+            self.discard_idle_agent(bot);
+        }
+    }
+
+    async fn reply(
+        &self,
+        bot: &Bot,
+        text: &str,
+        recent: &[ChatMessage],
+        turn: &Turn,
+    ) -> Result<(), String> {
+        let idle = {
+            let mut live = self.live();
+            let idle = live
+                .bots
+                .get_mut(&bot.id)
+                .and_then(|state| state.agent.take());
+            match idle {
+                Some(running) if running.agent.is_stopped() => {
+                    live.keys.remove(&running.key);
+                    None
+                }
+                idle => idle,
+            }
+        };
+        let mut running = match idle {
+            Some(running) => running,
+            None => tokio::select! {
+                started = self.start(bot) => started.map_err(|error| describe(&error))?,
+                () = turn.stop.cancelled() => return Ok(()),
+            },
+        };
+        let prompt = if running.primed {
+            text.to_owned()
+        } else {
+            let memory = self
+                .store
+                .memory(bot.id)
+                .map_err(|error| describe(&error))?;
+            let system = (!running.system_sent).then(|| context::system_prompt(&bot.spec));
+            context::first_prompt(system.as_deref(), &memory, recent, text)
+        };
+        running.primed = true;
+        let result = self.prompt(&mut running, prompt, turn).await;
+        match result {
+            Ok(()) if !turn.discard.load(Ordering::Relaxed) => {
+                let mut live = self.live();
+                if live.keys.contains_key(&running.key) {
+                    live.bots.entry(bot.id).or_default().agent = Some(running);
+                }
+                Ok(())
+            }
+            Ok(()) => {
+                self.live().keys.remove(&running.key);
+                Ok(())
+            }
+            Err(error) => {
+                self.live().keys.remove(&running.key);
+                Err(error.to_string())
+            }
+        }
+    }
+
+    async fn prompt(
+        &self,
+        running: &mut Running,
+        prompt: String,
+        turn: &Turn,
+    ) -> Result<(), AcpError> {
+        let request = running.agent.request(
+            "session/prompt",
+            json!({
+                "sessionId": running.session,
+                "prompt": [{ "type": "text", "text": prompt }],
+            }),
+        );
+        tokio::pin!(request);
+        let mut cancelled_at: Option<Instant> = None;
+        let result = loop {
+            let grace = async {
+                match cancelled_at {
+                    Some(at) => tokio::time::sleep_until(at + STOP_GRACE).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                Some(update) = running.updates.recv() => self.apply(turn, &update).await,
+                result = &mut request => break result.map(|_| ()),
+                () = turn.stop.cancelled(), if cancelled_at.is_none() => {
+                    running.agent.notify("session/cancel", json!({ "sessionId": running.session }));
+                    cancelled_at = Some(Instant::now());
+                }
+                () = grace => break Err(AcpError::Stopped(" after it did not answer the stop".to_owned())),
+            }
+        };
+        while let Ok(update) = running.updates.try_recv() {
+            self.apply(turn, &update).await;
+        }
+        result
+    }
+
+    async fn start(&self, bot: &Bot) -> Result<Running, BotsError> {
+        let (spec, program) = self.usable_provider(&bot.spec.provider).await?;
+        let workspace = self.workspace(bot.id);
+        private_dir(&workspace).map_err(storage)?;
+        let key = random_key()?;
+        let (agent, updates) = Agent::spawn(
+            Launch {
+                program: &program,
+                args: &spec.args,
+                env: self.agent_env(&spec).await?,
+                cwd: &workspace,
+                runner: Runner::Bot(bot.id),
+            },
+            &self.runners,
+        )
+        .map_err(agent_error)?;
+        let initialized = agent.initialize().await.map_err(agent_error)?;
+        let mode = context::system_prompt_mode(&initialized);
+        let mut params = json!({
+            "cwd": workspace,
+            "mcpServers": [{
+                "name": "mango",
+                "command": self.config.tools_program,
+                "args": ["bot-tools"],
+                "env": [
+                    { "name": "MANGO_BOT_KEY", "value": key },
+                    { "name": "MANGO_SOCK", "value": self.config.daemon_socket },
+                ],
+            }],
+        });
+        if let Some(mode) = mode {
+            params["systemPrompt"] = json!({
+                "mode": mode,
+                "content": [{ "type": "text", "text": context::system_prompt(&bot.spec) }],
+            });
+        }
+        if let Some(meta) = &spec.meta {
+            params["_meta"] = meta.clone();
+        }
+        let session = agent
+            .request("session/new", params)
+            .await
+            .map_err(agent_error)?;
+        let session_id = session
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BotsError::Agent("the agent returned no session".to_owned()))?
+            .to_owned();
+        if let Some(model) = &bot.spec.model
+            && let Some((method, params)) = context::model_choice(&session, &session_id, model)
+        {
+            agent.request(method, params).await.map_err(agent_error)?;
+        }
+        self.live().keys.insert(key.clone(), bot.id);
+        Ok(Running {
+            agent,
+            updates,
+            session: session_id,
+            key,
+            primed: false,
+            system_sent: mode.is_some(),
+        })
+    }
+
+    async fn apply(&self, turn: &Turn, update: &Value) {
+        let update = &update["update"];
+        let reasoning = match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => false,
+            Some("agent_thought_chunk") => true,
+            _ => return,
+        };
+        let Some(delta) = update["content"]["text"].as_str() else {
+            return;
+        };
+        turn.push_text(reasoning, delta);
+        turn.emit(if reasoning {
+            BotEvent::Reasoning(delta.to_owned())
+        } else {
+            BotEvent::Text(delta.to_owned())
+        })
+        .await;
+    }
+
+    async fn act(&self, key: &str, action: Action) -> Result<BotsResponse, BotsError> {
+        let (bot, turn) = {
+            let live = self.live();
+            let bot = *live
+                .keys
+                .get(key)
+                .ok_or_else(|| BotsError::Refused("unknown bot key".to_owned()))?;
+            let turn = live
+                .bots
+                .get(&bot)
+                .and_then(|state| state.turn.clone())
+                .ok_or_else(|| BotsError::Refused("no reply is running".to_owned()))?;
+            (bot, turn)
+        };
+        let call = turn.next_call.fetch_add(1, Ordering::Relaxed);
+        lock(&turn.parts).push(Part::Tool {
+            call,
+            action: action.clone(),
+            outcome: None,
+        });
+        turn.emit(BotEvent::ToolStarted {
+            call,
+            action: action.clone(),
+        })
+        .await;
+        let outcome = tokio::select! {
+            outcome = self.perform(bot, action) => outcome.unwrap_or_else(Outcome::Failed),
+            () = turn.stop.cancelled() => Outcome::Failed("stopped by the owner".to_owned()),
+        };
+        turn.end_tool(call, &outcome);
+        turn.emit(BotEvent::ToolEnded {
+            call,
+            outcome: outcome.clone(),
+        })
+        .await;
+        Ok(BotsResponse::Acted(outcome))
+    }
+
+    async fn perform(&self, bot: BotId, action: Action) -> Result<Outcome, String> {
+        let done = |text: &str| Ok(Outcome::Text(text.to_owned()));
+        match action {
+            Action::Agents => {
+                let agents = self.host.agents().await?;
+                Ok(Outcome::Text(context::agents(&agents)))
+            }
+            Action::Prompt { agent, text } => {
+                let agents = self.host.agents().await?;
+                match agents.iter().find(|info| info.id == agent) {
+                    None => return Err(format!("there is no agent {}", agent.0)),
+                    Some(info) if info.parent.is_some() => {
+                        return Err(format!(
+                            "agent {} is run by another agent; prompt a top-level agent",
+                            agent.0
+                        ));
+                    }
+                    Some(_) => {}
+                }
+                self.host.prompt(agent, &text).await?;
+                done("typed into the agent and pressed Enter")
+            }
+            Action::Read { agent, lines } => Ok(Outcome::Text(
+                self.host
+                    .read(agent, lines.clamp(1, MAX_READ_LINES))
+                    .await?,
+            )),
+            Action::Wait { agent, seconds } => self.wait(agent, seconds).await.map(Outcome::Text),
+            Action::Show(artifact) => {
+                if artifact.content.len() > MAX_ARTIFACT_BYTES {
+                    return Err("the artifact is larger than 1 MiB".to_owned());
+                }
+                done("shown to the owner")
+            }
+            Action::Remember(text) => {
+                let mut memory = self.store.memory(bot).map_err(|error| describe(&error))?;
+                memory.push(text);
+                self.store
+                    .set_memory(bot, &memory)
+                    .map_err(|error| describe(&error))?;
+                Ok(Outcome::Text(format!("remembered as {}", memory.len())))
+            }
+            Action::Forget(number) => {
+                let mut memory = self.store.memory(bot).map_err(|error| describe(&error))?;
+                let index = usize::try_from(number)
+                    .ok()
+                    .and_then(|number| number.checked_sub(1))
+                    .filter(|index| *index < memory.len())
+                    .ok_or_else(|| format!("there is no memory {number}"))?;
+                memory.remove(index);
+                self.store
+                    .set_memory(bot, &memory)
+                    .map_err(|error| describe(&error))?;
+                done("forgotten")
+            }
+            Action::Browse(url) => {
+                let url = public_web_address(&url).await?;
+                self.host.browse(bot, url.as_str()).await?;
+                done("opened")
+            }
+            Action::Screenshot => Ok(Outcome::Image {
+                png: self.host.screenshot(bot).await?,
+            }),
+            Action::Computer(action) => {
+                self.host.computer(bot, action).await?;
+                done("done")
+            }
+        }
+    }
+
+    async fn wait(&self, agent: SessionId, seconds: u32) -> Result<String, String> {
+        let deadline = Instant::now() + Duration::from_secs(seconds.min(MAX_WAIT_SECONDS).into());
+        let mut screen = self.host.read(agent, WAIT_LINES).await?;
+        let mut changed = Instant::now();
+        loop {
+            if changed.elapsed() >= WAIT_QUIET {
+                return Ok(format!("The agent's terminal is quiet:\n{screen}"));
+            }
+            if Instant::now() >= deadline {
+                return Ok(format!("The agent's terminal is still changing:\n{screen}"));
+            }
+            tokio::time::sleep(WAIT_POLL).await;
+            let next = self.host.read(agent, WAIT_LINES).await?;
+            if next != screen {
+                screen = next;
+                changed = Instant::now();
+            }
+        }
+    }
+
+    fn workspace(&self, bot: BotId) -> PathBuf {
+        self.config
+            .state_dir
+            .join("workspace")
+            .join(bot.0.to_string())
+    }
+}
+
+fn check_spec(spec: &BotSpec) -> Result<(), BotsError> {
+    if spec.name.trim().is_empty() {
+        return Err(BotsError::Refused("a bot needs a name".to_owned()));
+    }
+    let long = [&spec.name, &spec.soul, &spec.instructions]
+        .iter()
+        .any(|text| text.len() > MAX_TEXT_BYTES);
+    if long {
+        return Err(BotsError::Refused("a bot field is too long".to_owned()));
+    }
+    Ok(())
+}
+
+fn random_key() -> Result<String, BotsError> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| BotsError::Agent(error.to_string()))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn private_dir(path: &std::path::Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn agent_error(error: AcpError) -> BotsError {
+    BotsError::Agent(error.to_string())
+}
+
+fn storage(error: io::Error) -> BotsError {
+    BotsError::Storage(error.to_string())
+}
+
+fn describe(error: &BotsError) -> String {
+    match error {
+        BotsError::NotFound(bot) => format!("there is no bot {}", bot.0),
+        BotsError::UnknownProvider(provider) => format!("there is no provider {provider}"),
+        BotsError::Unusable { provider, reason } => format!("{provider} cannot run: {reason}"),
+        BotsError::Busy(_) => "the bot is already replying".to_owned(),
+        BotsError::Agent(reason) | BotsError::Refused(reason) | BotsError::Storage(reason) => {
+            reason.clone()
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or_default()
+}

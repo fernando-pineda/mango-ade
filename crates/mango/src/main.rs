@@ -1,3 +1,4 @@
+mod bot_host;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod browser;
 mod command;
@@ -60,6 +61,8 @@ enum Command {
     Doctor(doctor::DoctorArgs),
     Update(update::UpdateArgs),
     Mcp,
+    #[command(hide = true)]
+    BotTools,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -123,6 +126,7 @@ fn run(command: Command) -> Result<(), CliError> {
             Command::Doctor(args) => doctor::run(args).await?,
             Command::Update(args) => update::run(args).await?,
             Command::Mcp => mcp::run().await?,
+            Command::BotTools => mcp::run_bot_tools().await?,
         }
         Ok(())
     })

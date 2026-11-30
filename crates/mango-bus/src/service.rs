@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mango_daemon::{Caller, EventSink, SendError, Service};
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service};
 use mango_protocol::bus::{Bus, BusError, BusEvent, BusRequest, BusResponse, Message, MessageId};
 use mango_protocol::session::SessionId;
 use tokio::sync::Notify;
@@ -221,6 +221,7 @@ impl<D: SessionDirectory> Service for BusService<D> {
         match caller {
             Caller::Owner => Ok(()),
             Caller::Session(session) => session_may(session, request),
+            Caller::Bot(_) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }

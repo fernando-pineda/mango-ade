@@ -1,7 +1,6 @@
 use std::ffi::OsString;
 
 use mango_display::family::{App, DisplayError, DisplayRequest, DisplayResponse};
-use mango_protocol::session::SessionId;
 
 use crate::support::{
     Harness, IDLE_NEVER, TempDir, agent, cgroup_of, is_running, pids_in, run_child, wait_until,
@@ -99,20 +98,20 @@ pub async fn launch_and_see(harness: &mut Harness) {
     assert!(!pids.is_empty());
     let attributed: Vec<_> = pids
         .iter()
-        .map(|pid| (*pid, harness.service.agent_running(*pid)))
+        .map(|pid| (*pid, harness.service.running(*pid)))
         .collect();
     assert!(
         attributed
             .iter()
-            .any(|(_, session)| *session == Some(SessionId(1)))
+            .any(|(_, target)| *target == Some(agent(1)))
     );
-    for (pid, session) in attributed {
+    for (pid, target) in attributed {
         assert!(
-            session == Some(SessionId(1)) || !is_running(pid),
-            "pid {pid} is {session:?}"
+            target == Some(agent(1)) || !is_running(pid),
+            "pid {pid} is {target:?}"
         );
     }
-    assert_eq!(harness.service.agent_running(std::process::id()), None);
+    assert_eq!(harness.service.running(std::process::id()), None);
     harness.close(agent(1)).await;
     wait_until(|| pids.iter().all(|pid| !is_running(*pid))).await;
 }

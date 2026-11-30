@@ -17,6 +17,7 @@ tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 arboard = "3.7.0"
+base64.workspace = true
 mango-client.workspace = true
 mango-display.workspace = true
 mango-files.workspace = true

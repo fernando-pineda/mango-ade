@@ -31,7 +31,9 @@ use crate::program_status::{self, QUERY_REPLY, Signal};
 use crate::screen::{Screen, Size};
 use crate::scrollback::ScrollbackWriter;
 use crate::sweep::{self, SessionProcesses};
-use crate::wire::{FromHolder, HolderSpec, SpecError, ToHolder, decode, encode, read_spec};
+use crate::wire::{
+    FromHolder, HOLDER_WIRE, HolderSpec, SpecError, ToHolder, decode, encode, read_spec,
+};
 
 const READ_BUFFER: usize = 64 * 1024;
 const LINK_QUEUE: usize = 1024;
@@ -407,9 +409,10 @@ impl Holder {
     fn connect(&mut self, stream: UnixStream) {
         self.drop_link();
         self.link = Some(Link::open(stream));
-        self.forward(&FromHolder::Welcome {
+        self.forward(&FromHolder::Ready {
             pid: self.pid,
             last_output_ms: self.last_output_ms,
+            wire: HOLDER_WIRE,
         });
     }
 
@@ -455,6 +458,15 @@ impl Holder {
             ToHolder::Input(bytes) => {
                 self.detector.client(Instant::now());
                 self.queue_input(bytes);
+            }
+            ToHolder::Paste { id, text } => {
+                self.detector.client(Instant::now());
+                let bytes = self.screen.paste_bytes(&text);
+                let queued = self.pending_bytes + bytes.len() <= MAX_PENDING_INPUT;
+                if queued {
+                    self.queue_input(bytes);
+                }
+                self.forward(&FromHolder::Pasted { id, queued });
             }
             ToHolder::Resize { cols, rows } => self.resize(cols, rows),
             ToHolder::Read { id, last } => {

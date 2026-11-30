@@ -1,0 +1,156 @@
+use std::collections::BTreeMap;
+use std::env;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::Value;
+use toml::Table;
+
+const BUNDLED: &str = include_str!("../providers.toml");
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProviderSpec {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub vault_env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub meta: Option<Value>,
+    pub restricted: bool,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+impl ProviderSpec {
+    pub(crate) fn program(&self) -> Option<PathBuf> {
+        find_program(&self.command)
+    }
+}
+
+#[derive(Deserialize)]
+struct Entries {
+    #[serde(default)]
+    provider: Vec<Table>,
+}
+
+pub(crate) fn load(owner_file: &Path) -> Vec<ProviderSpec> {
+    let bundled = parse(BUNDLED).unwrap_or_else(|error| {
+        panic!("the bundled providers.toml is malformed: {error}");
+    });
+    let owner = match std::fs::read_to_string(owner_file) {
+        Ok(text) => parse(&text).unwrap_or_else(|error| {
+            eprintln!("bots ignore {}: {error}", owner_file.display());
+            Vec::new()
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            eprintln!("bots cannot read {}: {error}", owner_file.display());
+            Vec::new()
+        }
+    };
+    merge(bundled, owner)
+        .into_iter()
+        .filter_map(|table| {
+            let id = table
+                .get("id")
+                .and_then(|id| id.as_str())
+                .map(str::to_owned);
+            table
+                .try_into()
+                .map_err(|error| {
+                    eprintln!("bots skip provider {id:?}: {error}");
+                })
+                .ok()
+        })
+        .collect()
+}
+
+fn parse(text: &str) -> Result<Vec<Table>, toml::de::Error> {
+    Ok(toml::from_str::<Entries>(text)?.provider)
+}
+
+fn merge(mut providers: Vec<Table>, owner: Vec<Table>) -> Vec<Table> {
+    for entry in owner {
+        let id = entry.get("id").cloned();
+        match providers
+            .iter_mut()
+            .find(|table| table.get("id") == id.as_ref())
+        {
+            Some(table) => table.extend(entry),
+            None => providers.push(entry),
+        }
+    }
+    providers
+}
+
+fn find_program(command: &str) -> Option<PathBuf> {
+    let path = Path::new(command);
+    if path.components().count() > 1 {
+        return path.is_file().then(|| path.to_owned());
+    }
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|dir| dir.join(command))
+        .find(|candidate| candidate.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_owner_entry_changes_single_keys_and_adds_new_providers() {
+        let bundled = parse(
+            r#"
+            [[provider]]
+            id = "a"
+            label = "A"
+            command = "a-acp"
+            restricted = false
+            enabled = false
+            "#,
+        )
+        .unwrap();
+        let owner = parse(
+            r#"
+            [[provider]]
+            id = "a"
+            enabled = true
+
+            [[provider]]
+            id = "b"
+            label = "B"
+            command = "/opt/b"
+            restricted = true
+            "#,
+        )
+        .unwrap();
+        let merged: Vec<ProviderSpec> = merge(bundled, owner)
+            .into_iter()
+            .map(|table| table.try_into().unwrap())
+            .collect();
+        assert_eq!(merged.len(), 2);
+        assert!(merged[0].enabled);
+        assert_eq!(merged[0].command, "a-acp");
+        assert_eq!(merged[1].id, "b");
+        assert!(merged[1].enabled);
+    }
+
+    #[test]
+    fn the_bundled_providers_parse_and_only_restricted_ones_are_enabled() {
+        let providers = load(Path::new("/nonexistent/providers.toml"));
+        assert!(!providers.is_empty());
+        for provider in providers {
+            assert!(provider.restricted || !provider.enabled, "{}", provider.id);
+        }
+    }
+}

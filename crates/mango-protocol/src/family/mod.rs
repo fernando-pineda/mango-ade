@@ -1,3 +1,4 @@
+pub mod bots;
 pub mod bus;
 pub mod core;
 pub mod session;
@@ -18,6 +19,7 @@ impl FamilyId {
     pub const FILES: Self = Self(4);
     pub const VAULT: Self = Self(5);
     pub const HOST: Self = Self(6);
+    pub const BOTS: Self = Self(7);
 }
 
 impl fmt::Display for FamilyId {

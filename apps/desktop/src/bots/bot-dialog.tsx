@@ -1,0 +1,292 @@
+import { useEffect, useState } from "react"
+
+import { HaloButton } from "@/components/ui/halo-button"
+import { HaloInput, HaloTextarea } from "@/components/ui/halo-input"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import type { PlaceId } from "@/lib/ipc"
+import { cn } from "@/lib/utils"
+
+import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
+import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type Provider } from "./ipc"
+
+const DEFAULT_MODEL = "default"
+
+function FieldLabel({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-[12px] text-muted-foreground">{label}</span>
+      {children}
+    </label>
+  )
+}
+
+function firstUsable(providers: readonly Provider[]): string {
+  return providers.find((provider) => provider.unusable === null)?.id ?? ""
+}
+
+type LoadedModels = { provider: string; models: readonly Model[] | null; error: string | null }
+
+function useModels(place: PlaceId, provider: string): LoadedModels | null {
+  const [loaded, setLoaded] = useState<LoadedModels | null>(null)
+  useEffect(() => {
+    if (provider === "") return
+    let current = true
+    botModels(place, provider).then(
+      (models) => {
+        if (current) setLoaded({ provider, models, error: null })
+      },
+      (failure: unknown) => {
+        if (current) setLoaded({ provider, models: null, error: String(failure) })
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [place, provider])
+  return loaded?.provider === provider ? loaded : null
+}
+
+type LoadedMemory = { saved: string; text: string; error: null } | { saved: null; text: null; error: string | null }
+
+function useMemory(place: PlaceId, bot: number | null) {
+  const [memory, setMemory] = useState<LoadedMemory>(bot === null ? { saved: "", text: "", error: null } : { saved: null, text: null, error: null })
+  useEffect(() => {
+    if (bot === null) return
+    let current = true
+    botMemory(place, bot).then(
+      (lines) => {
+        const text = lines.join("\n")
+        if (current) setMemory({ saved: text, text, error: null })
+      },
+      (failure: unknown) => {
+        if (current) setMemory({ saved: null, text: null, error: `Could not load the memory: ${String(failure)}` })
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [place, bot])
+  return [memory, setMemory] as const
+}
+
+function BotForm({
+  place,
+  editing,
+  providers,
+  onSaved,
+}: {
+  place: PlaceId
+  editing: Bot | null
+  providers: readonly Provider[]
+  onSaved: (bot: Bot) => void
+}) {
+  const [name, setName] = useState(editing?.spec.name ?? "")
+  const [shape, setShape] = useState(editing?.spec.avatar.shape ?? AVATAR_SHAPES[0]?.id ?? "")
+  const [color, setColor] = useState(editing?.spec.avatar.color ?? AVATAR_COLORS[0] ?? "")
+  const [provider, setProvider] = useState(editing?.spec.provider ?? firstUsable(providers))
+  const [model, setModel] = useState(editing?.spec.model ?? DEFAULT_MODEL)
+  const [soul, setSoul] = useState(editing?.spec.soul ?? "")
+  const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
+  const [memory, setMemory] = useMemory(place, editing?.id ?? null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const models = useModels(place, provider)
+  const chosen = providers.find((candidate) => candidate.id === provider)
+  const ready = name.trim() !== "" && chosen !== undefined && chosen.unusable === null && !busy
+
+  const submit = async () => {
+    if (!ready) return
+    setBusy(true)
+    setError(null)
+    try {
+      const spec = {
+        name: name.trim(),
+        avatar: { shape, color },
+        provider,
+        model: model === DEFAULT_MODEL ? null : model,
+        soul,
+        instructions,
+      }
+      const bot = await saveBot(place, editing?.id ?? null, spec)
+      if (memory.text !== null && memory.text !== memory.saved) {
+        const facts = memory.text.split("\n").map((line) => line.trim()).filter((line) => line !== "")
+        await setBotMemory(place, bot.id, facts)
+      }
+      onSaved(bot)
+    } catch (failure) {
+      setError(String(failure))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void submit()
+      }}
+    >
+      <div className="flex items-start gap-4">
+        <BotAvatar avatar={{ shape, color }} className="rounded-xl bg-muted/40" size={88} />
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          <FieldLabel label="Name">
+            <HaloInput autoFocus name="name" placeholder="Pip" value={name} onChange={(event) => { setName(event.target.value) }} />
+          </FieldLabel>
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Color">
+            {AVATAR_COLORS.map((swatch) => (
+              <button
+                key={swatch}
+                aria-checked={swatch === color}
+                aria-label={swatch}
+                className={cn("size-5 rounded-full ring-offset-2 ring-offset-popover transition-shadow", swatch === color && "ring-2 ring-ring")}
+                role="radio"
+                style={{ backgroundColor: swatch }}
+                type="button"
+                onClick={() => {
+                  setColor(swatch)
+                }}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Shape">
+        {AVATAR_SHAPES.map((option) => (
+          <button
+            key={option.id}
+            aria-checked={option.id === shape}
+            aria-label={option.name}
+            className={cn(
+              "rounded-lg border p-1 transition-colors hover:bg-accent",
+              option.id === shape ? "border-ring bg-accent" : "border-transparent",
+            )}
+            role="radio"
+            title={option.name}
+            type="button"
+            onClick={() => {
+              setShape(option.id)
+            }}
+          >
+            <BotAvatar avatar={{ shape: option.id, color }} size={36} still />
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <FieldLabel label="Provider">
+          <Select
+            value={provider}
+            onValueChange={(next) => {
+              if (typeof next !== "string") return
+              setProvider(next)
+              setModel(DEFAULT_MODEL)
+            }}
+          >
+            <SelectTrigger aria-label="Provider">
+              <SelectValue>{chosen?.label ?? "Choose a provider"}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {providers.map((option) => (
+                <SelectItem key={option.id} disabled={option.unusable !== null} value={option.id}>
+                  <span className="flex min-w-0 flex-col">
+                    <span>{option.label}</span>
+                    {option.unusable !== null ? (
+                      <span className="truncate text-[11px] text-muted-foreground">{option.unusable}</span>
+                    ) : option.restricted ? null : (
+                      <span className="truncate text-[11px] text-muted-foreground">Keeps its own shell and file tools</span>
+                    )}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FieldLabel>
+        <FieldLabel label="Model">
+          <Select
+            disabled={models?.models == null}
+            value={model}
+            onValueChange={(next) => {
+              if (typeof next === "string") setModel(next)
+            }}
+          >
+            <SelectTrigger aria-label="Model">
+              <SelectValue>
+                {model === DEFAULT_MODEL ? (models === null ? "Loading…" : "Provider default") : (models?.models?.find((option) => option.id === model)?.name ?? model)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT_MODEL}>Provider default</SelectItem>
+              {(models?.models ?? []).map((option) => (
+                <SelectItem key={option.id} value={option.id}>
+                  {option.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </FieldLabel>
+      </div>
+      {models?.error == null ? null : <p className="text-[12px] break-words text-destructive">{models.error}</p>}
+      <FieldLabel label="Soul">
+        <HaloTextarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
+      </FieldLabel>
+      <FieldLabel label="Instructions">
+        <HaloTextarea
+          name="instructions"
+          placeholder="Watch my agents and tell me when one is waiting."
+          rows={3}
+          value={instructions}
+          onChange={(event) => {
+            setInstructions(event.target.value)
+          }}
+        />
+      </FieldLabel>
+      <FieldLabel label="Memory, one fact per line">
+        <HaloTextarea
+          disabled={memory.text === null}
+          name="memory"
+          placeholder={memory.text === null && memory.error === null ? "Loading…" : "Prefers short answers."}
+          rows={3}
+          value={memory.text ?? ""}
+          onChange={(event) => {
+            const text = event.target.value
+            setMemory((previous) => (previous.saved === null ? previous : { ...previous, text }))
+          }}
+        />
+      </FieldLabel>
+      {memory.error === null ? null : <p className="text-[12px] break-words text-destructive">{memory.error}</p>}
+      {error !== null ? <p className="break-words text-destructive" role="alert">{error}</p> : null}
+      <div className="flex justify-end gap-2">
+        <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
+        <HaloButton disabled={!ready} isLoading={busy} loadingText="Saving…" type="submit">
+          {editing === null ? "Create bot" : "Save"}
+        </HaloButton>
+      </div>
+    </form>
+  )
+}
+
+export function BotDialog({
+  open,
+  place,
+  editing,
+  providers,
+  onOpenChange,
+  onSaved,
+}: {
+  open: boolean
+  place: PlaceId
+  editing: Bot | null
+  providers: readonly Provider[]
+  onOpenChange: (open: boolean) => void
+  onSaved: (bot: Bot) => void
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[calc(100%-2rem)] w-[480px] overflow-y-auto p-5">
+        <DialogTitle className="mb-4 text-[15px] font-medium">{editing === null ? "New bot" : `Edit ${editing.spec.name}`}</DialogTitle>
+        <BotForm key={editing?.id ?? "new"} editing={editing} place={place} providers={providers} onSaved={onSaved} />
+      </DialogContent>
+    </Dialog>
+  )
+}

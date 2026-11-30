@@ -2,7 +2,6 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mango_protocol::session::SessionId;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
@@ -86,11 +85,11 @@ impl Backend {
         systemd::sweep(&self.instance, &keep).await
     }
 
-    pub fn agent_running(&self, pid: u32) -> Option<SessionId> {
+    pub fn running(&self, pid: u32) -> Option<Target> {
         let cgroup = mango_daemon::cgroup_of(pid)?;
         cgroup
             .split('/')
-            .find_map(|unit| Slice::agent_of(&self.instance, unit))
+            .find_map(|unit| Slice::target_of(&self.instance, unit))
     }
 
     pub fn apps(&self) -> Result<Vec<App>, DisplayError> {

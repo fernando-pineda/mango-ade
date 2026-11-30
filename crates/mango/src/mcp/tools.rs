@@ -51,7 +51,6 @@ pub enum Content {
     Text {
         text: String,
     },
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Image {
         data: String,
         #[serde(rename = "mimeType")]
@@ -66,8 +65,8 @@ pub struct CallResult {
     is_error: bool,
 }
 
-pub fn list() -> Vec<Value> {
-    tools()
+pub fn list(table: fn() -> Vec<Tool>) -> Vec<Value> {
+    table()
         .iter()
         .map(|tool| {
             json!({
@@ -80,8 +79,8 @@ pub fn list() -> Vec<Value> {
         .collect()
 }
 
-pub fn find(name: &str) -> Option<Tool> {
-    tools().into_iter().find(|tool| tool.name == name)
+pub fn find(table: fn() -> Vec<Tool>, name: &str) -> Option<Tool> {
+    table().into_iter().find(|tool| tool.name == name)
 }
 
 pub async fn respond<A, F>(arguments: Map<String, Value>, run: impl FnOnce(A) -> F) -> CallResult
@@ -117,7 +116,7 @@ fn json_text(value: &impl Serialize) -> Result<Vec<Content>, CommandError> {
     Ok(text(serde_json::to_string(value)?))
 }
 
-fn tools() -> Vec<Tool> {
+pub fn tools() -> Vec<Tool> {
     let mut tools = vec![
         Tool {
             name: "session_new",

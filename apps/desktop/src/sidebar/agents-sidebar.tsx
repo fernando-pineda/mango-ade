@@ -2,6 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
+import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
 import { GlobeIcon } from "@/components/animate-ui/icons/globe"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
@@ -131,6 +132,7 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
       </div>
       <nav className="flex shrink-0 flex-col px-1.5 pb-1">
         <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
+        <NavItem icon={<BotIcon animateOnHover size={14} />} label="Bots" view="bots" />
         <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
         {places.some((snapshot) => snapshot.place === "host") ? (
           <NavItem icon={<GlobeIcon animateOnHover size={14} />} label="Browser" view="browser" />

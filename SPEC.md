@@ -14,7 +14,7 @@ Mango is an agentic development environment: a daemon that owns terminal session
 - Passkeys, 2FA, TOTP.
 - Several remote machines. There are exactly two places: Host and Local.
 - Messages between a Local agent and a Host agent.
-- Code editor, built-in model chat, mod store, several users.
+- Code editor, mod store, several users.
 - Browser fingerprint spoofing, captcha solving, proxy rotation.
 
 ## Places
@@ -29,7 +29,7 @@ Mango is an agentic development environment: a daemon that owns terminal session
 
 One binary, `mango`, with subcommands.
 
-- `mango daemon`: owns sessions, the message bus, displays, files, vault, usage data. State in SQLite.
+- `mango daemon`: owns sessions, the message bus, displays, files, vault, bots, usage data. State in SQLite.
 - Session holder: one minimal process per session that owns the PTY and keeps it alive. The daemon reconnects to holders when it starts, so a daemon update or crash does not end sessions or agents.
 - `mango <command>`: the CLI. Talks to the daemon over a Unix socket. Every command accepts `--json`.
 - MCP server exposing the same commands as tools.
@@ -68,23 +68,26 @@ One binary, `mango`, with subcommands.
   1. its process tree: the connecting process or one of its ancestors is the root process of a live session, or a holder of this daemon (its own executable, started for that session's directory), which also covers a session whose holder the daemon has not connected to yet;
   2. its POSIX session: the root process of every session leads a POSIX session, which background and double-forked processes keep, also after the root process exits (the daemon remembers the root processes of ended sessions while it runs);
   3. its holder scope (Linux with systemd): every holder runs in its own scope named `mango-session-<id>-<random>`, which processes keep even after `setsid`; a process in the scope of a session that is no longer listed is refused;
-  4. its agent display: processes in the cgroup slice of an agent's display are that agent;
-  5. its session key: `MANGO_SESSION_KEY`, a random per-session value the CLI sends at connect. A key that matches no listed session is refused.
-  A macOS daemon has only steps 1, 2 and 5: it has no holder scopes, and its displays are headless Chrome processes outside any session, so step 4 never applies.
-  Without any of these the caller is the owner. A process that ended before it was identified, or sits deeper than 256 processes, is refused, never the owner. The evidence is collected when the connection is accepted, before the handshake.
+  4. its display: processes in the cgroup slice of an agent's display are that agent, and processes in a bot's display slice are that bot;
+  5. its bot agent: a process started by a bot's agent (its tools included) is that bot. The daemon registers each agent process when it starts it, before the agent can connect, and recognises it and its descendants by process tree and process group. Under systemd each agent also runs in its own scope `mango-bot-<id>-<random>`. A process in the scope of a bot whose agent stopped is refused, and so is a model probe's agent;
+  6. its session key: `MANGO_SESSION_KEY`, a random per-session value the CLI sends at connect. A key that matches no listed session is refused.
+  A macOS daemon has only steps 1, 2, 5 and 6: it has no holder scopes, and its displays are headless Chrome processes outside any session, so step 4 never applies.
+  Evidence from a session wins over a bot's: a session's process tree, POSIX session and scope are checked first. Without any of these the caller is the owner. A process that ended before it was identified, or sits deeper than 256 processes, is refused, never the owner. The evidence is collected when the connection is accepted, before the handshake.
 - The owner may do anything. A session:
   - creates, closes, renames, types into, resizes, attaches to and arranges only itself and its descendants (including descendants that exited and are listed as done);
   - reports status, sends messages and reads its inbox only as itself;
   - acts, opens URLs and opens the browser only on its own display; launching apps, closing, watching, controlling and resizing displays is for the owner;
   - fills secrets only into its own display, reveals them only as itself and never edits the vault;
   - never runs programs or installs skills through the daemon (host stats and skill status stay readable);
-  - lists and reads every session and its timeline, lists displays and apps, and runs `mango doctor`.
+  - lists and reads every session and its timeline, lists displays and apps, and runs `mango doctor`;
+  - never manages or talks to bots.
+- A bot uses only its own tools: tool requests carrying its key. Every other request from a bot is refused, in every family, including reading sessions; the bot reads and prompts agents through its tools, under the rules in Bots.
 - A refused request fails with the reason; the CLI exits with code 1.
 - Limits: this stops a confused or prompt-injected agent that uses mango commands and ordinary shell tricks (a forged `MANGO_SESSION`, a dropped key, `&`, `nohup`, `setsid` under systemd). It is not a sandbox between processes of one Unix user: such a process can read another session's key from its environment or spec file, and a process that leaves its process tree, POSIX session, holder scope and display slice together (`systemd-run --user`, or `setsid` on macOS and without systemd) and drops its key is taken for the owner. So is, without systemd, a background process of a session that ended before the daemon restarted, and a process left behind by a session whose holder an older daemon started. Taken for the owner, such a process may also watch, control and act on every display, including the owner's browser. Separate Unix users per agent would be needed for that.
 
 ## Messages
 
-- Structured delivery through the daemon bus, never by typing into another session's PTY. Every message is stored.
+- Structured delivery through the daemon bus, never by typing into another session's PTY. Every message is stored. The one exception is a bot (see Bots), which prompts an agent by typing into its terminal the way the owner would.
 - `mango send <session> <text>`, `mango send --tree <session> <text>`, `mango inbox [--wait]`, `mango inbox --last <n>` for message history.
 - `mango read <session> --last <n>` prints the last lines of another session's terminal. It belongs to sessions, not to the bus.
 
@@ -115,6 +118,7 @@ Main window, two zones only: a left sidebar and the terminal area.
 ```
 ┌─────────────────────────────┬────────────────────────────────────────────────────┐
 │  Files                      │ terminal (tiling)                                  │
+│  Bots                       │                                                    │
 │  Vault                      │                                                    │
 │                             │                                                    │
 │ Agents                    + │                                                    │
@@ -144,7 +148,7 @@ Main window, two zones only: a left sidebar and the terminal area.
 - The selected row is the session shown in the focused pane of the terminal area, root or child, Host or Local. When that row is hidden under a collapsed row, the nearest shown ancestor is selected.
 - State indicator: amber spinning partial ring = working, amber dot = waiting, blue dot = unseen output, green ring = done and seen, grey ring = idle.
 - Program icon: the daemon reports, for each session, the name of the foreground program of its terminal and nothing else; it knows no agent tool names. The holder reads the terminal's foreground process group once a second and writes the leader's program name (argv[0], or the script name when argv[1] is an absolute script path whose shebang names that same interpreter) to a file in the session directory; `SessionInfo.program` carries it. The app maps names to icons in one table: known agent tools get their brand mark; shells and every other program get the terminal icon (Animate UI has a single terminal glyph).
-- Below the brand mark: Files, then Vault, then Browser. Browser is hidden for Local.
+- Below the brand mark: Files, then Bots, then Vault, then Browser. Browser is hidden for Local.
 - Bottom of the sidebar: Settings, then one row per machine: machine icon with a connection dot, name, then CPU (summed over cores), RAM and disk with their icons, read from that machine's daemon every few seconds while the window is visible. Values turn amber from 60% and red from 85% (CPU relative to cores). A machine that is not connected shows its state instead of numbers. Hovering a row opens a card with hostname, OS, uptime, cores and load, RAM and disk used and total, daemon version, address and state.
 - The CPU value of a machine row is the usage of the whole machine, 0 to 100, not summed over cores; its color thresholds apply to that value.
 - Settings screen, opened from the sidebar, with sections on the left: Skill (per machine, whether the mango skill bundled in the daemon is installed in each target folder and whether it matches, with Install or Update; the folder list is editable, default `~/.claude/skills/mango`), Machines (name, address, state, daemon and protocol version of each machine; the Host address and name are edited here and written to `~/.config/mango/config.toml`; a new address reconnects the app at once and closes the previous Host's panes, a new name only relabels the Host), Updates (app and daemon versions, and a check against the GitHub releases of the repository).
@@ -164,7 +168,7 @@ Tiling
 
 UI rules (hard)
 
-- The main UI is built from Cult UI components (https://www.cult-ui.com), themed or modified. Where Cult UI has no component, shadcn/ui base-nova components (Base UI) themed like Cult UI are used. A custom component is allowed only when neither can do the job; each one is listed in the PR with the reason. The terminal view (xterm.js with the WebGL renderer) and the display video canvas are the known cases.
+- The main UI is built from Cult UI components (https://www.cult-ui.com), themed or modified. Where Cult UI has no component, shadcn/ui base-nova components (Base UI) themed like Cult UI are used. A custom component is allowed only when neither can do the job; each one is listed in the PR with the reason. The terminal view (xterm.js with the WebGL renderer) and the display video canvas are the known cases. The Bots chat uses AI Elements (https://ai-sdk.dev/elements) vendored into `components/ai-elements`, ported to Base UI with Animate UI icons and no Radix dependency, and open-bot-avatar for bot avatars.
 - Icons come only from Animate UI's Lucide icons (https://animate-ui.com/docs/icons/lucide-icons). The one exception is the brand marks of agent tools in the program icon table: small monochrome SVGs from Simple Icons (CC0).
 - Dense, dark by default, minimal. Short animations (dialogs, menus, sidebar rows, pane moves) are welcome around the terminal; nothing animates or scales the terminal content. Reduced motion is respected.
 - Terminal bytes go from Rust to xterm.js through a binary channel and never through React state. Every terminal the owner opened stays alive in the app (xterm instance and attachment) until the session is closed or the app quits; only visible panes are in the DOM, and switching moves a terminal into view with no reconnect and no snapshot replay. Lists are virtualized.
@@ -232,6 +236,19 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 - A headless page has no address bar of its own, so the Display tab of an agent display shows a URL field while the display is live. Enter opens the URL in that page, in the profile the display holds. With several held profiles it uses the first by name, which on macOS restarts Chrome when the agent runs on another one. Text without a scheme opens as https, or as http for localhost and IP addresses. The Browser entry has no URL field.
 - When the Chrome of a display exits, the display ends; it starts again on next use. Displays do not survive a daemon restart.
 - Needs Google Chrome in /Applications or ~/Applications and ffmpeg with libx264 (`brew install ffmpeg`). ffmpeg is looked up on the login PATH first, so a Mango.app started from Finder finds Homebrew's. `mango doctor` names both.
+
+## Bots
+
+A bot is a chat companion the owner talks to in the Bots screen. It watches and prompts the owner's agents and can use a browser. It is not an agent: it has no terminal and no session.
+
+- A bot has a name, an avatar (an open-bot-avatar shape and a color), a provider, an optional model, a soul (its character), instructions and a memory (short facts it or the owner saved). Bots live in the daemon of one place and are listed per place.
+- The model runs in an agent program spoken to over the Agent Client Protocol (ACP). Providers are data: a bundled `providers.toml` in the daemon, merged key by key with `~/.config/mango/providers.toml`. An entry names the command, its environment, vault entries passed as environment variables, and `_meta` for the session. The daemon knows no provider by name.
+- A provider is selectable when it is `enabled`, its command is on `PATH` and its vault entries exist. A `restricted` entry's data turns the agent's own tools off, so the bot can act only through Mango's bot tools; restricted entries ship enabled. Entries that are not restricted ship disabled and are listed with the reason; when the owner enables one, the picker marks it as keeping its own shell and file tools.
+- Bot tools (an MCP server the daemon passes to the agent): list agents, prompt an agent (types the text into its terminal as a paste and presses Enter; only top-level sessions that reported a status with `mango status` (a state read from terminal output does not count), never plain terminals or agents run by other agents; an agent whose terminal holder started before this feature must be restarted first), read an agent's last lines, wait until an agent's screen settles, show an artifact (markdown, code or HTML, shown in a sandboxed frame without scripts), remember and forget facts, open a web page, take a screenshot, and act on the screen (click, move, type, key, scroll). Each tool call carries a per-run key; the daemon refuses a call whose key belongs to no running bot.
+- The agent's own requests are refused: permission requests are answered cancelled and file system or terminal methods are unknown. The agent process gets a scrubbed environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR` plus its provider's), its own empty workspace and its own process group; it is killed when the bot is deleted, cleared, edited, idle for 10 minutes or the daemon stops.
+- Browser (Host only): each bot gets its own display and a disposable Chrome profile. `browser_open` accepts only `http` and `https` addresses whose host resolves to public addresses; loopback, private, link-local and `.local` hosts are refused. Typing into the address bar, redirects and DNS rebinding are not blocked yet.
+- The conversation and memory are stored in SQLite. A new agent run receives the system prompt (soul, instructions) through ACP when the agent supports it, plus the memory and the last messages in a context block on its first prompt.
+- Replies stream to the app: text, reasoning and tool calls with their results, including screenshots. A reply runs at most 30 minutes. The history returns the parts of a running reply, so the app shows it and its Stop button after the Bots screen was closed. The chat shows the last 100 messages; it is the one list that is not virtualized. Stop ends the reply; Clear removes the conversation and ends the run; Delete removes the bot, its conversation, memory, workspace and display.
 
 ## Vault
 

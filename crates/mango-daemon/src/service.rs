@@ -12,7 +12,7 @@ use mango_protocol::{
 use tokio::sync::{mpsc, watch};
 use tokio_util::bytes::Bytes;
 
-use crate::caller::{Caller, Callers, Evidence};
+use crate::caller::{BOT_TOOLS_ONLY, Caller, Callers, Evidence};
 
 pub trait Service: Send + Sync + 'static {
     type Family: Family;
@@ -30,6 +30,7 @@ pub trait Service: Send + Sync + 'static {
     ) -> Result<(), String> {
         match caller {
             Caller::Owner | Caller::Session(_) => Ok(()),
+            Caller::Bot(_) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }
@@ -182,6 +183,7 @@ impl Services {
     ) -> Result<Caller, String> {
         match (evidence, key, &self.callers) {
             (Evidence::Session(session), _, _) => Ok(Caller::Session(session)),
+            (Evidence::Bot(bot), _, _) => Ok(Caller::Bot(bot)),
             (_, Some(key), Some(callers)) => callers
                 .session_with_key(key)
                 .map(Caller::Session)
@@ -231,6 +233,10 @@ struct CoreService;
 
 impl Service for CoreService {
     type Family = Core;
+
+    fn authorize(&self, _caller: Caller, _request: &CoreRequest) -> Result<(), String> {
+        Ok(())
+    }
 
     async fn handle(&self, request: CoreRequest, _events: EventSink<Core>) -> CoreResponse {
         match request {

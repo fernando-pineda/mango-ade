@@ -14,7 +14,9 @@ name = "mango"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 clap.workspace = true
+mango-bots.workspace = true
 mango-bus.workspace = true
 mango-client.workspace = true
 mango-daemon.workspace = true
@@ -31,7 +33,7 @@ tokio = { workspace = true, features = ["io-std", "io-util", "process", "rt-mult
 
 [dev-dependencies]
 mango-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-base64.workspace = true
 mango-display.workspace = true

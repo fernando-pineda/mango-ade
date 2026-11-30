@@ -1,0 +1,80 @@
+use std::path::PathBuf;
+
+use mango_bots::Host;
+use mango_protocol::bots::{BotId, Computer};
+use mango_protocol::session::SessionError;
+use mango_protocol::session::{SessionId, SessionInfo};
+use mango_session::{PasteError, SessionService};
+
+use crate::command::CommandError;
+use crate::displays::Displays;
+
+pub struct BotHost {
+    pub sessions: SessionService,
+    pub displays: Displays,
+    pub vault_dir: PathBuf,
+}
+
+impl Host for BotHost {
+    async fn agents(&self) -> Result<Vec<SessionInfo>, String> {
+        self.sessions.infos().map_err(describe)
+    }
+
+    async fn prompt(&self, agent: SessionId, text: &str) -> Result<(), String> {
+        self.sessions
+            .paste_and_enter(agent, text.to_owned())
+            .await
+            .map_err(|error| match error {
+                PasteError::Session(error) => describe(error),
+                PasteError::NotReporting => format!(
+                    "session {} has not reported a status with `mango status`; bots prompt only agents that report",
+                    agent.0
+                ),
+                PasteError::Outdated => {
+                    "this agent started before bots could prompt it; restart the agent first"
+                        .to_owned()
+                }
+                PasteError::NotReading => {
+                    "the agent is not reading its input; nothing was typed".to_owned()
+                }
+            })
+    }
+
+    async fn read(&self, agent: SessionId, lines: u32) -> Result<String, String> {
+        self.sessions
+            .last_lines(agent, lines)
+            .await
+            .map_err(describe)
+    }
+
+    async fn browse(&self, bot: BotId, url: &str) -> Result<(), String> {
+        self.displays.browse(bot, url).await
+    }
+
+    async fn screenshot(&self, bot: BotId) -> Result<Vec<u8>, String> {
+        self.displays.screenshot(bot).await
+    }
+
+    async fn open_screen(&self, bot: BotId) -> Result<Option<Vec<u8>>, String> {
+        self.displays.open_screen(bot).await
+    }
+
+    async fn computer(&self, bot: BotId, action: Computer) -> Result<(), String> {
+        self.displays.computer(bot, action).await
+    }
+
+    async fn close_display(&self, bot: BotId) {
+        self.displays.close_bot(bot).await;
+    }
+
+    async fn password(&self, entry: &str) -> Result<Option<String>, String> {
+        mango_vault::read_password(&self.vault_dir, entry)
+            .await
+            .map(|password| password.map(|password| password.expose().to_owned()))
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn describe(error: SessionError) -> String {
+    CommandError::from(error).to_string()
+}

@@ -2501,6 +2501,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "mango-bots",
  "mango-bus",
  "mango-client",
  "mango-daemon",
@@ -2516,6 +2517,25 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "mango-bots"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "mango-daemon",
+ "mango-protocol",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "url",
 ]
 
 [[package]]
@@ -2564,6 +2584,7 @@ name = "mango-desktop"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "base64 0.22.1",
  "mango-bus",
  "mango-client",
  "mango-daemon",

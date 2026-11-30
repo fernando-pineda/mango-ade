@@ -10,6 +10,9 @@ use tokio_util::bytes::Bytes;
 
 use crate::dir::SessionDir;
 
+pub(crate) const HOLDER_WIRE: u32 = 1;
+pub(crate) const PASTE_WIRE: u32 = 1;
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct HolderSpec {
     pub command: Vec<String>,
@@ -26,15 +29,36 @@ pub(crate) enum ToHolder {
     Resize { cols: u16, rows: u16 },
     Read { id: u64, last: u32 },
     Close { id: u64 },
+    Paste { id: u64, text: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum FromHolder {
-    Welcome { pid: u32, last_output_ms: u64 },
+    Welcome {
+        pid: u32,
+        last_output_ms: u64,
+    },
     Output(#[serde(with = "serde_bytes")] Vec<u8>),
-    Snapshot { id: u64, snapshot: Snapshot },
-    Text { id: u64, text: String },
-    Closing { id: u64 },
+    Snapshot {
+        id: u64,
+        snapshot: Snapshot,
+    },
+    Text {
+        id: u64,
+        text: String,
+    },
+    Closing {
+        id: u64,
+    },
+    Ready {
+        pid: u32,
+        last_output_ms: u64,
+        wire: u32,
+    },
+    Pasted {
+        id: u64,
+        queued: bool,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]

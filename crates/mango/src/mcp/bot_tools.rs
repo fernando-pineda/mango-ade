@@ -1,0 +1,365 @@
+use std::env;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use mango_protocol::bots::{
+    Action, Artifact, ArtifactKind, Bots, BotsError, BotsRequest, BotsResponse, Computer, Outcome,
+    ScrollDirection,
+};
+use mango_protocol::session::SessionId;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use super::tools::{Annotations, CallFuture, Content, READS, Tool, WRITES, object, respond, text};
+use crate::command::{CommandError, connect};
+
+const KEY_VARIABLE: &str = "MANGO_BOT_KEY";
+const DEFAULT_WAIT_SECONDS: u32 = 120;
+const DEFAULT_READ_LINES: u32 = 60;
+
+pub fn tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "agents",
+            description: "List the owner's agents: terminal sessions with id, name, parent, program, directory and reported status.",
+            input_schema: || object(json!({}), &[]),
+            annotations: READS,
+            call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::Agents)),
+        },
+        Tool {
+            name: "prompt_agent",
+            description: "Type a prompt into a top-level agent's terminal and press Enter, as the owner would.",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0 },
+                        "text": { "type": "string", "minLength": 1 },
+                    }),
+                    &["agent", "text"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |prompt: PromptAgent| {
+                    Ok(Action::Prompt {
+                        agent: prompt.agent,
+                        text: prompt.text,
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "read_agent",
+            description: "Return the last lines of an agent's terminal.",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0 },
+                        "lines": { "type": "integer", "minimum": 1, "maximum": 500, "default": DEFAULT_READ_LINES },
+                    }),
+                    &["agent"],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |read: ReadAgent| {
+                    Ok(Action::Read {
+                        agent: read.agent,
+                        lines: read.lines.unwrap_or(DEFAULT_READ_LINES),
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "wait_agent",
+            description: "Wait until an agent's terminal has been quiet for 5 seconds, at most seconds, then return its last lines.",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0 },
+                        "seconds": { "type": "integer", "minimum": 1, "maximum": 300, "default": DEFAULT_WAIT_SECONDS },
+                    }),
+                    &["agent"],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |wait: WaitAgent| {
+                    Ok(Action::Wait {
+                        agent: wait.agent,
+                        seconds: wait.seconds.unwrap_or(DEFAULT_WAIT_SECONDS),
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "show_artifact",
+            description: "Show the owner an artifact in the chat: a markdown document, a self-contained HTML page (shown sandboxed, without network) or code.",
+            input_schema: || {
+                object(
+                    json!({
+                        "title": { "type": "string" },
+                        "kind": { "type": "string", "enum": ["markdown", "html", "code"] },
+                        "language": { "type": "string", "description": "Language of code artifacts." },
+                        "content": { "type": "string" },
+                    }),
+                    &["title", "kind", "content"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |artifact: ShowArtifact| {
+                    Ok(Action::Show(Artifact {
+                        title: artifact.title,
+                        kind: artifact.kind.into(),
+                        language: artifact.language,
+                        content: artifact.content,
+                    }))
+                })
+            },
+        },
+        Tool {
+            name: "remember",
+            description: "Keep a short fact in your memory; it is given back to you in later conversations.",
+            input_schema: || {
+                object(
+                    json!({ "text": { "type": "string", "minLength": 1 } }),
+                    &["text"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |memory: Remember| {
+                    Ok(Action::Remember(memory.text))
+                })
+            },
+        },
+        Tool {
+            name: "forget",
+            description: "Drop an item from your memory by its number.",
+            input_schema: || {
+                object(
+                    json!({ "number": { "type": "integer", "minimum": 1 } }),
+                    &["number"],
+                )
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                ..WRITES
+            },
+            call: |arguments| {
+                act_with(arguments, |forget: Forget| {
+                    Ok(Action::Forget(forget.number))
+                })
+            },
+        },
+        Tool {
+            name: "browser_open",
+            description: "Open a public http or https address in Chrome on your own display.",
+            input_schema: || object(json!({ "url": { "type": "string" } }), &["url"]),
+            annotations: Annotations {
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| act_with(arguments, |open: BrowserOpen| Ok(Action::Browse(open.url))),
+        },
+        Tool {
+            name: "screenshot",
+            description: "Return a PNG of your own display.",
+            input_schema: || object(json!({}), &[]),
+            annotations: READS,
+            call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::Screenshot)),
+        },
+        Tool {
+            name: "computer",
+            description: "Act on your own display: click or move at x,y (pixels from the top-left of the screenshot), type text, press a key combination such as ctrl+l or Return, or scroll at x,y.",
+            input_schema: || {
+                object(
+                    json!({
+                        "action": { "type": "string", "enum": ["click", "move", "type", "key", "scroll"] },
+                        "x": { "type": "integer", "minimum": 0 },
+                        "y": { "type": "integer", "minimum": 0 },
+                        "text": { "type": "string", "description": "Text for type, combination for key." },
+                        "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+                    }),
+                    &["action"],
+                )
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| act_with(arguments, computer),
+        },
+    ]
+}
+
+fn act_with<A>(
+    arguments: Map<String, Value>,
+    action: fn(A) -> Result<Action, CommandError>,
+) -> CallFuture
+where
+    A: for<'de> Deserialize<'de> + Send + 'static,
+{
+    Box::pin(respond(arguments, move |arguments: A| async move {
+        act(action(arguments)?).await
+    }))
+}
+
+async fn act(action: Action) -> Result<Vec<Content>, CommandError> {
+    let key = env::var(KEY_VARIABLE)
+        .map_err(|_| CommandError::Refused(format!("{KEY_VARIABLE} is not set")))?;
+    let mut client = connect().await?;
+    match client
+        .request::<Bots>(BotsRequest::Act { key, action })
+        .await?
+    {
+        BotsResponse::Acted(Outcome::Text(said)) => Ok(text(said)),
+        BotsResponse::Acted(Outcome::Image { png }) => Ok(vec![Content::Image {
+            data: STANDARD.encode(png),
+            mime_type: "image/png",
+        }]),
+        BotsResponse::Acted(Outcome::Failed(reason)) => Err(CommandError::Refused(reason)),
+        BotsResponse::Error(BotsError::Refused(reason)) => Err(CommandError::Refused(reason)),
+        other => Err(CommandError::Refused(format!(
+            "unexpected answer {other:?}"
+        ))),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoArguments {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptAgent {
+    agent: SessionId,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadAgent {
+    agent: SessionId,
+    lines: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitAgent {
+    agent: SessionId,
+    seconds: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Markdown,
+    Html,
+    Code,
+}
+
+impl From<Kind> for ArtifactKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Markdown => Self::Markdown,
+            Kind::Html => Self::Html,
+            Kind::Code => Self::Code,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShowArtifact {
+    title: String,
+    kind: Kind,
+    language: Option<String>,
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Remember {
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Forget {
+    number: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserOpen {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ComputerAction {
+    Click,
+    Move,
+    Type,
+    Key,
+    Scroll,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComputerArguments {
+    action: ComputerAction,
+    x: Option<u16>,
+    y: Option<u16>,
+    text: Option<String>,
+    direction: Option<Direction>,
+}
+
+fn computer(arguments: ComputerArguments) -> Result<Action, CommandError> {
+    let point = || match (arguments.x, arguments.y) {
+        (Some(x), Some(y)) => Ok((x, y)),
+        _ => Err(CommandError::Refused("x and y are required".to_owned())),
+    };
+    let typed = || {
+        arguments
+            .text
+            .clone()
+            .ok_or_else(|| CommandError::Refused("text is required".to_owned()))
+    };
+    let computer = match arguments.action {
+        ComputerAction::Click => {
+            let (x, y) = point()?;
+            Computer::Click { x, y }
+        }
+        ComputerAction::Move => {
+            let (x, y) = point()?;
+            Computer::Move { x, y }
+        }
+        ComputerAction::Type => Computer::Type(typed()?),
+        ComputerAction::Key => Computer::Key(typed()?),
+        ComputerAction::Scroll => {
+            let (x, y) = point()?;
+            let direction = match arguments.direction {
+                Some(Direction::Up) => ScrollDirection::Up,
+                Some(Direction::Down) => ScrollDirection::Down,
+                Some(Direction::Left) => ScrollDirection::Left,
+                Some(Direction::Right) => ScrollDirection::Right,
+                None => return Err(CommandError::Refused("direction is required".to_owned())),
+            };
+            Computer::Scroll { direction, x, y }
+        }
+    };
+    Ok(Action::Computer(computer))
+}

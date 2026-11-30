@@ -589,6 +589,7 @@ fn connect_display(state: &Path, target: Target, number: u32) -> (RustConnection
     let key = match target {
         Target::Owner => "owner".to_owned(),
         Target::Agent(session) => format!("s{}", session.0),
+        Target::Bot(bot) => format!("b{}", bot.0),
     };
     let entry = std::fs::read(state.join("displays").join(key).join("xauthority")).unwrap();
     let cookie = entry[entry.len() - XAUTH_COOKIE_LENGTH..].to_vec();

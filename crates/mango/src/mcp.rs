@@ -1,3 +1,4 @@
+mod bot_tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod computer;
 mod tools;
@@ -55,15 +56,25 @@ struct CallParams {
 }
 
 struct Server {
+    table: fn() -> Vec<tools::Tool>,
     replies: UnboundedSender<Value>,
     calls: JoinSet<Id>,
     running: HashMap<Id, AbortHandle>,
 }
 
 pub async fn run() -> Result<(), CommandError> {
+    serve(tools::tools).await
+}
+
+pub async fn run_bot_tools() -> Result<(), CommandError> {
+    serve(bot_tools::tools).await
+}
+
+async fn serve(table: fn() -> Vec<tools::Tool>) -> Result<(), CommandError> {
     let (replies, outgoing) = mpsc::unbounded_channel();
     let writer = tokio::spawn(write_replies(outgoing));
     let mut server = Server {
+        table,
         replies,
         calls: JoinSet::new(),
         running: HashMap::new(),
@@ -134,7 +145,7 @@ impl Server {
         match message.method.as_str() {
             "initialize" => self.initialize(id, message.params),
             "ping" => self.reply(id, json!({})),
-            "tools/list" => self.reply(id, json!({ "tools": tools::list() })),
+            "tools/list" => self.reply(id, json!({ "tools": tools::list(self.table) })),
             "tools/call" => self.call(id, message.params),
             method => self.fail(
                 Some(id),
@@ -168,7 +179,7 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.fail(Some(id), INVALID_PARAMS, error.to_string()),
         };
-        let Some(tool) = tools::find(&params.name) else {
+        let Some(tool) = tools::find(self.table, &params.name) else {
             return self.fail(
                 Some(id),
                 INVALID_PARAMS,

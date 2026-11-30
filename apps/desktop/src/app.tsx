@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useState } from "react"
 
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { DisplayViewer } from "@/display/display-viewer"
@@ -20,6 +20,8 @@ import { VaultScreen } from "@/vault/vault-screen"
 import { SettingsScreen } from "@/settings/settings-screen"
 
 const OWNER = { kind: "owner" } as const
+
+const BotsScreen = lazy(() => import("@/bots/bots-screen").then((module) => ({ default: module.BotsScreen })))
 
 export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -55,6 +57,11 @@ export function App() {
           </div>
           {view === "browser" ? <DisplayViewer browser target={OWNER} /> : null}
           {view === "files" ? <FilesScreen /> : null}
+          {view === "bots" ? (
+            <Suspense fallback={null}>
+              <BotsScreen />
+            </Suspense>
+          ) : null}
           {view === "vault" ? <VaultScreen /> : null}
           {view === "settings" ? <SettingsScreen /> : null}
         </div>
