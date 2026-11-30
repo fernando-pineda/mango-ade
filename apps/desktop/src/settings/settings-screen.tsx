@@ -3,6 +3,7 @@ import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
 import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
+import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { Icon } from "@/mods/api"
@@ -14,6 +15,7 @@ import { ModsSection } from "./mods-section"
 import { NotificationsSection } from "./notifications-section"
 import { SkillSection } from "./skill-section"
 import { UpdatesSection } from "./updates-section"
+import { UsageSection } from "./usage-section"
 import { useSettings } from "./use-settings"
 
 const SECTIONS = [
@@ -22,6 +24,7 @@ const SECTIONS = [
   { id: "agents", title: "Agents", icon: BotIcon },
   { id: "notifications", title: "Notifications", icon: BellIcon },
   { id: "updates", title: "Updates", icon: CloudDownloadIcon },
+  { id: "usage", title: "Usage", icon: GaugeIcon },
   { id: "mods", title: "Mods", icon: BlocksIcon },
 ] as const satisfies readonly { id: SettingsSection; title: string; icon: Icon }[]
 
@@ -65,6 +68,9 @@ export function SettingsScreen() {
             </TabsContent>
             <TabsContent value="updates">
               <UpdatesSection settings={settings} />
+            </TabsContent>
+            <TabsContent value="usage">
+              <UsageSection />
             </TabsContent>
             <TabsContent value="mods">
               <ModsSection />
