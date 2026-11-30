@@ -2,8 +2,15 @@ import { zoomApp, zoomLevel, type ZoomChange } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { showZoom } from "@/shell/zoom-toast"
 
+let factor = 1
+
 function applyZoom(percent: number) {
-  document.documentElement.style.setProperty("--app-zoom", String(percent / 100))
+  factor = percent / 100
+  document.documentElement.style.setProperty("--app-zoom", String(factor))
+}
+
+export function appZoomFactor(): number {
+  return factor
 }
 
 export async function startAppZoom(): Promise<void> {

@@ -115,3 +115,7 @@ mango mcp
 - The owner's config can give a program extra arguments and environment variables (a launch alias). A session whose program has one starts with them, so the children you start run without permission prompts. Do not add those flags yourself; start the program directly, for example `mango session new --name worker -- <program> ...`.
 - Only the program itself matches. A command run through a shell wrapper (`sh -c "..."`) gets no alias.
 - `mango doctor` shows how many launch aliases are loaded, or why the table could not be read.
+
+## Pasted files
+
+- When the owner pastes or drops an image or file into your terminal, its path is typed at your prompt. On a remote place the file was uploaded into the daemon's pastes folder for your session, which is deleted when your session ends; copy the file elsewhere if it must outlive the session.

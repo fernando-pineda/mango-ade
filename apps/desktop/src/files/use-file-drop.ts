@@ -1,14 +1,21 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { useEffect, useEffectEvent, useState } from "react"
 
-function dropDirAt(position: { x: number; y: number }): string | null {
-  return document.elementFromPoint(position.x, position.y)?.closest("[data-drop-dir]")?.getAttribute("data-drop-dir") ?? null
+import { appZoomFactor } from "@/shell/app-zoom"
+
+function targetAt(attribute: string, position: { x: number; y: number }): string | null {
+  const zoom = appZoomFactor()
+  const element = document.elementFromPoint(position.x / zoom, position.y / zoom)
+  return element?.closest(`[${attribute}]`)?.getAttribute(attribute) ?? null
 }
 
-export function useFileDrop(onDrop: ((paths: string[], dir: string) => void) | null): string | null {
+export function useFileDrop(
+  attribute: string,
+  onDrop: ((paths: string[], target: string) => void) | null,
+): string | null {
   const [hovered, setHovered] = useState<string | null>(null)
-  const drop = useEffectEvent((paths: string[], dir: string) => {
-    onDrop?.(paths, dir)
+  const drop = useEffectEvent((paths: string[], target: string) => {
+    onDrop?.(paths, target)
   })
   const listening = onDrop !== null
 
@@ -21,13 +28,13 @@ export function useFileDrop(onDrop: ((paths: string[], dir: string) => void) | n
         setHovered(null)
         return
       }
-      const dir = dropDirAt(payload.position)
+      const target = targetAt(attribute, payload.position)
       if (payload.type === "drop") {
         setHovered(null)
-        if (dir !== null) drop(payload.paths, dir)
+        if (target !== null) drop(payload.paths, target)
         return
       }
-      setHovered(dir)
+      setHovered(target)
     })
     return () => {
       current = false
@@ -35,7 +42,7 @@ export function useFileDrop(onDrop: ((paths: string[], dir: string) => void) | n
         stop()
       })
     }
-  }, [listening])
+  }, [attribute, listening])
 
   return hovered
 }

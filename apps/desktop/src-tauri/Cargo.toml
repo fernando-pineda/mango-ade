@@ -16,12 +16,14 @@ name = "mango_desktop"
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
+arboard = "3.7.0"
 mango-client.workspace = true
 mango-files.workspace = true
 mango-host.workspace = true
 mango-protocol.workspace = true
 mango-transport.workspace = true
 mango-vault.workspace = true
+png = "0.18.1"
 serde.workspace = true
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-clipboard-manager = "2.5.0"

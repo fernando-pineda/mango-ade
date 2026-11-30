@@ -936,6 +936,7 @@ async fn replacing_a_place_ends_its_attachments_and_follows_only_the_new_daemon(
 }
 
 mod file_browser;
+mod paste;
 mod vault;
 
 #[test]

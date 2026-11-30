@@ -136,6 +136,15 @@ UI rules (hard)
 
 Also in the app: paste an image or file into a session (uploaded to the session's place, path inserted), notifications when an agent waits or finishes with reply from the notification, a per-agent timeline (messages, state changes, computer use actions, secrets used).
 
+Paste and links in the terminal
+
+- Cmd+V (Ctrl+Shift+V on Linux) in a terminal reads the system clipboard in this order: copied files, then text, then image data. Text is pasted unchanged. Dropping files from Finder or a file manager onto a pane pastes them into that pane.
+- Host session: each file, and image data saved as `paste-<unix ms>.png`, is uploaded in 1 MiB chunks to the daemon's pastes folder for that session (a new folder per paste, deleted when the session ends), then the uploaded paths are typed into the terminal. Local session: copied or dropped files insert their own paths; only image data is uploaded.
+- Inserted paths are shell quoted (bare when every byte is in `A-Z a-z 0-9 @%+=:,./_-`, else single quotes), joined by one space, with no trailing space, as one terminal paste (bracketed when the program asked for it). A path with a control character is refused.
+- All or nothing: if any file cannot be read or uploaded, nothing is typed, the started upload is aborted and the pane shows "Paste failed" with the reason for 6 seconds. A progress card shows during uploads. A paste during a snapshot replay is typed when the replay ends.
+- Links: http(s) URLs, absolute paths, `~/`, `./`, `../`, paths with a `/` or a file extension (a `:line` or `:line:col` suffix is dropped), and OSC 8 hyperlinks (`file://` with any host name, which is ignored). Paths resolve against the session's launch directory and are checked on the session's place only when the line is hovered (at most 32 per line); only existing paths are links. Cmd+click (Ctrl+click on Linux) opens a URL in the system browser and opens a path in Files on the session's place with the file selected (hidden files are shown when the name is hidden).
+- Known limits: the middle-click and menu paste stay text only; relative paths use the launch directory, not the shell's current one.
+
 ## Files
 
 A screen, opened from the sidebar, that browses the files of one place at a time.

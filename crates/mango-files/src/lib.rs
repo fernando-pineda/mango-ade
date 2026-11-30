@@ -19,7 +19,7 @@ use mango_protocol::session::SessionId;
 use crate::entry::{entry_name, stat_entry};
 use crate::family::{Files, FilesError, FilesRequest, FilesResponse};
 use crate::listing::list;
-use crate::paste::{paste, remove_pastes};
+use crate::paste::{paste_path, remove_pastes};
 use crate::transfer::{preview, read};
 use crate::upload::Uploads;
 
@@ -109,11 +109,14 @@ impl State {
                 self.uploads.abort(upload)?;
                 FilesResponse::Aborted
             }
-            FilesRequest::Paste {
+            FilesRequest::PasteBegin {
                 session,
                 name,
-                bytes,
-            } => FilesResponse::Pasted(paste(&self.pastes, session, &name, &bytes)?),
+                size,
+            } => FilesResponse::Upload(
+                self.uploads
+                    .begin(&paste_path(&self.pastes, session, &name)?, size)?,
+            ),
         })
     }
 }

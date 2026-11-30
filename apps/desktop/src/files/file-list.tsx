@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useRef, type KeyboardEvent } from "react"
+import { useEffect, useRef, type KeyboardEvent } from "react"
 
 import { FileIcon } from "@/components/animate-ui/icons/file"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
@@ -85,6 +85,10 @@ export function FileList({
   })
   const selectedIndex = entries.findIndex((entry) => entry.name === selected)
 
+  useEffect(() => {
+    if (selectedIndex >= 0) virtualizer.scrollToIndex(selectedIndex)
+  }, [selectedIndex, virtualizer])
+
   const onKeyDown = (event: KeyboardEvent) => {
     const current = entries[selectedIndex]
     if ((event.key === "Enter" || event.key === "ArrowRight") && current && opensAsFolder(current)) {
@@ -102,7 +106,6 @@ export function FileList({
     if (next === null || !target) return
     event.preventDefault()
     onSelect(target.name)
-    virtualizer.scrollToIndex(next)
   }
 
   const activeId = selectedIndex >= 0 ? `file-row-${String(selectedIndex)}` : undefined

@@ -26,7 +26,7 @@ import { placesStore } from "@/state/places"
 import { FileList, opensAsFolder } from "./file-list"
 import { FilePreview } from "./file-preview"
 import { fileActions, hasTransfers, placeNotice, shownPlace, type FileAction } from "./files-place"
-import { filesPlaceStore, openFolderStore } from "./files-state"
+import { filesPlaceStore, openFolderStore, selectedFileStore, showHiddenStore } from "./files-state"
 import { baseName, pathCrumbs } from "./paths"
 import { SendPathDialog } from "./send-path-dialog"
 import { TransfersPanel } from "./transfers-panel"
@@ -111,8 +111,8 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
   const dir = openFolderStore.use((open) => open[place]) ?? home
   const [version, setVersion] = useState(0)
   const [listing, setListing] = useState<Listing | null>(null)
-  const [selection, setSelection] = useState<{ dir: string; name: string } | null>(null)
-  const [showHidden, setShowHidden] = useState(false)
+  const selection = selectedFileStore.use((selected) => selected[place])
+  const showHidden = showHiddenStore.use((shown) => shown)
   const [status, setStatus] = useState<string | null>(null)
   const [sendTarget, setSendTarget] = useState<string | null>(null)
   const transfersHere = hasTransfers(place)
@@ -136,6 +136,7 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
     setVersion((known) => known + 1)
   }
   const dropDir = useFileDrop(
+    "data-drop-dir",
     transfersHere
       ? (paths, target) => {
           setStatus(null)
@@ -148,7 +149,7 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
 
   const shown = listing !== null && listing.dir === dir ? listing : null
   const entries = (shown?.entries ?? []).filter((entry) => showHidden || !entry.name.startsWith("."))
-  const selectedName = selection !== null && selection.dir === dir ? selection.name : null
+  const selectedName = selection !== undefined && selection.dir === dir ? selection.name : null
   const selected = entries.find((entry) => entry.name === selectedName) ?? null
   const selectedPath = selected === null ? null : childOf(dir, selected.name)
   const folderTarget = selected !== null && selected.kind === "directory" && selectedPath !== null ? selectedPath : dir
@@ -202,7 +203,7 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
         <ToolButton
           label={showHidden ? "Hide hidden files" : "Show hidden files"}
           onClick={() => {
-            setShowHidden((known) => !known)
+            showHiddenStore.set(!showHidden)
           }}
         >
           {showHidden ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />}
@@ -240,7 +241,7 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
               selected={selectedName}
               onOpen={openEntry}
               onSelect={(name) => {
-                setSelection({ dir, name })
+                selectedFileStore.set({ ...selectedFileStore.get(), [place]: { dir, name } })
               }}
               onUp={goUp}
             />
