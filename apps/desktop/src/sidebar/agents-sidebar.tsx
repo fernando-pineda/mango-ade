@@ -14,13 +14,13 @@ import { useNow } from "@/lib/clock"
 import { IS_MAC } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
+import { ModsMachines } from "@/mods/machines"
 import { draggedSession } from "@/state/drag"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
 import { hasDisplay } from "@/layout/tabs"
 import { openSession, openTab, placeSession, togglePin, workspaceStore } from "@/state/workspace"
 
-import { Machines } from "./machines"
 import { sidebarRows, type SidebarRow } from "./rows"
 import { SessionRow } from "./session-row"
 
@@ -216,7 +216,7 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
       </div>
       <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5">
         <NavItem icon={<SettingsIcon animateOnHover size={14} />} label="Settings" view="settings" />
-        <Machines places={places} />
+        <ModsMachines places={places} />
       </footer>
     </aside>
   )

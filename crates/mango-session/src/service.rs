@@ -95,6 +95,10 @@ impl SessionService {
         Ok(Self(shared))
     }
 
+    pub async fn session_path(&self) -> Option<String> {
+        self.0.session_path().await
+    }
+
     pub fn contains(&self, session: SessionId) -> bool {
         self.0
             .sessions()
@@ -195,6 +199,23 @@ impl Shared {
         )
     }
 
+    async fn session_path(&self) -> Option<String> {
+        let login_path = self
+            .login_env
+            .current()
+            .await
+            .into_iter()
+            .find_map(|(key, path)| (key == "PATH").then_some(path));
+        self.path_over(login_path)
+    }
+
+    fn path_over(&self, login_path: Option<String>) -> Option<String> {
+        let base = login_path
+            .map(OsString::from)
+            .or_else(|| std::env::var_os("PATH"));
+        session_path(self.config.bin_dir.as_deref(), base)
+    }
+
     async fn spec(&self, session: &StoredSession) -> HolderSpec {
         let aliased = self.apply_launch_aliases(&session.command);
         let (login_path, mut env): (Env, Env) = self
@@ -216,13 +237,8 @@ impl Shared {
         if let Some(parent) = session.parent {
             env.push(("MANGO_PARENT".to_owned(), parent.0.to_string()));
         }
-        let base_path = login_path
-            .into_iter()
-            .map(|(_, path)| OsString::from(path))
-            .next()
-            .or_else(|| std::env::var_os("PATH"));
         env.extend(
-            session_path(self.config.bin_dir.as_deref(), base_path)
+            self.path_over(login_path.into_iter().map(|(_, path)| path).next())
                 .map(|path| ("PATH".to_owned(), path)),
         );
         HolderSpec {

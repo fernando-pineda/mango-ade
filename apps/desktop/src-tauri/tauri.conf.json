@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost https://api.github.com/repos/fernando-pineda/mango-ade/releases/latest"
+      "csp": "default-src 'self'; script-src 'self' mod:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost https://api.github.com/repos/fernando-pineda/mango-ade/releases/latest"
     }
   },
   "bundle": {

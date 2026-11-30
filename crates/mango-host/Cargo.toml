@@ -12,8 +12,11 @@ workspace = true
 [dependencies]
 mango-daemon.workspace = true
 mango-protocol.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 sysinfo.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["io-util", "process", "rt", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

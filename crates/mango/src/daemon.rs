@@ -1,12 +1,13 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Args;
 use mango_bus::BusService;
 use mango_daemon::{DaemonConfig, DaemonError, DuplicateFamily, Services};
 use mango_files::FilesService;
-use mango_host::HostService;
+use mango_host::{HostService, RunPath};
 use mango_protocol::session::SessionId;
 use mango_session::{HolderCommand, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
@@ -79,6 +80,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         source,
     })?;
     let vault_dir = root.join("vault");
+    let sessions_for_run = sessions.clone();
     let services = Services::new()
         .with(BusService::open(
             &root.join("bus"),
@@ -86,7 +88,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         )?)?
         .with(sessions)?
         .with(files.clone())?
-        .with(HostService::default())?;
+        .with(HostService::with_run_path(run_path(sessions_for_run)))?;
     let (services, displays) = if args.local {
         let services = services.with(VaultService::new(vault_dir, NoDisplay))?;
         (services, Displays::none())
@@ -100,6 +102,13 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
     };
     mango_daemon::run(config, TailscaleCli, services).await?;
     Ok(())
+}
+
+fn run_path(sessions: SessionService) -> RunPath {
+    Arc::new(move || {
+        let sessions = sessions.clone();
+        Box::pin(async move { sessions.session_path().await })
+    })
 }
 
 async fn clean_up_ended_sessions(

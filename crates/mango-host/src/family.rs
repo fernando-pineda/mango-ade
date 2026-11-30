@@ -5,7 +5,7 @@ pub enum Host {}
 
 impl Family for Host {
     const ID: FamilyId = FamilyId::HOST;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     type Request = HostRequest;
     type Response = HostResponse;
     type Event = NoEvent;
@@ -17,6 +17,7 @@ pub enum HostRequest {
     Details,
     SkillStatus { folders: Vec<String> },
     InstallSkill { folder: String },
+    Run { program: String, args: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +25,7 @@ pub enum HostResponse {
     Stats(HostStats),
     Details(HostDetails),
     Skill(Vec<SkillCopy>),
+    Ran(RunOutput),
     Error(String),
 }
 
@@ -46,6 +48,13 @@ pub struct HostDetails {
     pub ram_total: u64,
     pub disk_used: u64,
     pub disk_total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOutput {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

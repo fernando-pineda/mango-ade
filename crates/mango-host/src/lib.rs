@@ -1,11 +1,14 @@
 pub mod family;
 mod machine;
+mod run;
 mod skill;
 
 pub use skill::is_skill_folder;
 
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mango_daemon::{EventSink, Service};
@@ -27,11 +30,33 @@ enum HostError {
     NotAFile(PathBuf),
     #[error("cannot read {0}")]
     Unreadable(&'static str),
+    #[error(transparent)]
+    Run(#[from] run::RunError),
 }
+
+pub type RunPath =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct HostService {
     machine: Arc<Mutex<Option<Machine>>>,
+    run_path: Option<RunPath>,
+}
+
+impl HostService {
+    pub fn with_run_path(run_path: RunPath) -> Self {
+        Self {
+            machine: Arc::default(),
+            run_path: Some(run_path),
+        }
+    }
+
+    async fn path_for(&self, request: &HostRequest) -> Option<String> {
+        match (request, &self.run_path) {
+            (HostRequest::Run { .. }, Some(run_path)) => run_path().await,
+            _ => None,
+        }
+    }
 }
 
 impl Service for HostService {
@@ -39,7 +64,10 @@ impl Service for HostService {
 
     async fn handle(&self, request: HostRequest, _events: EventSink<Host>) -> HostResponse {
         let machine = self.machine.clone();
-        match tokio::task::spawn_blocking(move || answer(&machine, request)).await {
+        let run_path = self.path_for(&request).await;
+        match tokio::task::spawn_blocking(move || answer(&machine, run_path.as_deref(), request))
+            .await
+        {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => HostResponse::Error(error.to_string()),
             Err(error) => HostResponse::Error(error.to_string()),
@@ -49,6 +77,7 @@ impl Service for HostService {
 
 fn answer(
     machine: &Mutex<Option<Machine>>,
+    run_path: Option<&str>,
     request: HostRequest,
 ) -> Result<HostResponse, HostError> {
     match request {
@@ -65,6 +94,10 @@ fn answer(
         HostRequest::InstallSkill { folder } => {
             skill::install(&home()?, &folder).map(|copy| HostResponse::Skill(vec![copy]))
         }
+        HostRequest::Run { program, args } => tokio::runtime::Handle::current()
+            .block_on(run::run(program, args, run_path, run::RUN_LIMITS))
+            .map(HostResponse::Ran)
+            .map_err(HostError::from),
     }
 }
 
@@ -95,7 +128,7 @@ mod tests {
     use crate::family::{HostRequest, HostResponse};
 
     fn ask(request: HostRequest) -> HostResponse {
-        answer(&Mutex::new(None), request).unwrap()
+        answer(&Mutex::new(None), None, request).unwrap()
     }
 
     #[test]
@@ -160,7 +193,7 @@ mod tests {
             ],
         };
         assert!(matches!(
-            answer(&Mutex::new(None), request),
+            answer(&Mutex::new(None), None, request),
             Err(HostError::Folder(folder)) if folder == "relative"
         ));
     }

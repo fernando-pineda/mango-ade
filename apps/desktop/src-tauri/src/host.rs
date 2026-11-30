@@ -1,5 +1,5 @@
 use mango_host::family::{
-    Host, HostDetails, HostRequest, HostResponse, HostStats, SkillCopy, SkillState,
+    Host, HostDetails, HostRequest, HostResponse, HostStats, RunOutput, SkillCopy, SkillState,
 };
 use serde::Serialize;
 
@@ -103,6 +103,32 @@ pub async fn stats(connector: &Connector) -> Result<HostStatsDto, CommandError> 
 pub async fn details(connector: &Connector) -> Result<HostDetailsDto, CommandError> {
     match ask(connector, HostRequest::Details).await? {
         HostResponse::Details(details) => Ok(details.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+#[derive(Serialize)]
+pub struct RunOutputDto {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+pub async fn run(
+    connector: &Connector,
+    program: String,
+    args: Vec<String>,
+) -> Result<RunOutputDto, CommandError> {
+    match ask(connector, HostRequest::Run { program, args }).await? {
+        HostResponse::Ran(RunOutput {
+            code,
+            stdout,
+            stderr,
+        }) => Ok(RunOutputDto {
+            code,
+            stdout,
+            stderr,
+        }),
         _ => Err(CommandError::Unexpected),
     }
 }
