@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitStatus;
@@ -21,6 +22,7 @@ use tokio_util::bytes::Bytes;
 
 use crate::clock::now_ms;
 use crate::dir::SessionDir;
+use crate::foreground;
 use crate::screen::{Screen, Size};
 use crate::scrollback::ScrollbackWriter;
 use crate::wire::{FromHolder, HolderSpec, SpecError, ToHolder, decode, encode, read_spec};
@@ -43,6 +45,10 @@ pub enum HolderError {
     Scrollback(io::Error),
     #[error("pty failed: {0}")]
     Pty(pty_process::Error),
+    #[error("cannot keep the pty master: {0}")]
+    Master(io::Error),
+    #[error("cannot read the process table: {0}")]
+    Processes(sysinfo::Error),
     #[error("the session command is empty")]
     EmptyCommand,
     #[error("the session process ended before its pid was read")]
@@ -65,6 +71,11 @@ pub async fn run_holder(dir: &Path) -> Result<(), HolderError> {
     let scrollback = ScrollbackWriter::open(&dir.scrollback()).map_err(HolderError::Scrollback)?;
     let (pty, child) = spawn(&spec)?;
     let pid = child.id().ok_or(HolderError::NoPid)?;
+    let master = pty
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(HolderError::Master)?;
+    foreground::watch(master, dir.clone()).map_err(HolderError::Processes)?;
     announce_ready()?;
     let (reader, writer) = pty.into_split();
     let mut holder = Holder {

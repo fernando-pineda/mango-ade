@@ -272,6 +272,7 @@ impl Watch {
             Arc::new(move |snapshot: &PlaceSnapshot| {
                 let _ = sender.send(snapshot.clone());
             }),
+            Arc::new(|_: &Split| {}),
         );
         Self { places, updates }
     }
@@ -291,7 +292,7 @@ impl Watch {
     fn attach(&self, attachments: &Attachments, session: SessionId) -> Frames {
         let (sender, frames) = mpsc::unbounded_channel();
         let connector = self.places.connector(PlaceId::Local).unwrap();
-        let sink = Box::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
+        let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
         attachments.attach(PlaceId::Local, connector, session, SIZE, sink);
         Frames(frames)
     }
@@ -709,7 +710,7 @@ async fn attachment_that_falls_behind_reattaches_without_reporting_lost() {
     let (stalled, stall_started) = oneshot::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let stall = Mutex::new(Some((stalled, released)));
-    let sink = Box::new(move |frame: Vec<u8>| {
+    let sink = Arc::new(move |frame: Vec<u8>| {
         if frame[0] == attach::OUTPUT
             && let Some((stalled, released)) =
                 stall.lock().unwrap_or_else(PoisonError::into_inner).take()
@@ -882,6 +883,56 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
     assert_eq!(first, expected);
     assert_eq!(after_restart, expected);
     daemon.stop().await;
+}
+
+fn listed(snapshot: &PlaceSnapshot) -> Vec<u64> {
+    snapshot.sessions.iter().map(|listed| listed.id).collect()
+}
+
+#[tokio::test]
+async fn replacing_a_place_ends_its_attachments_and_follows_only_the_new_daemon() {
+    let first = Host::new();
+    let second = Host::new();
+    let daemon_a = Daemon::sessions(&first).await;
+    let daemon_b = Daemon::sessions(&second).await;
+    let on_a = first.create("exec cat").await;
+    let same_id_on_b = second.create("exec cat").await;
+    let other_on_b = second.create("exec cat").await;
+    assert_eq!(on_a, same_id_on_b);
+    let mut watch = Watch::local(&first.socket());
+    watch.until(is_connected).await;
+    let attachments = Attachments::default();
+    let mut old_pane = watch.attach(&attachments, on_a);
+    old_pane.until_tag(attach::SNAPSHOT).await;
+
+    let config = PlaceConfig {
+        id: PlaceId::Local,
+        label: "local".to_owned(),
+        target: Ok(Target::Unix(second.socket())),
+    };
+    watch.places.replace(config, &attachments).await;
+
+    old_pane.until_tag(attach::ENDED).await;
+    assert!(old_pane.0.recv().await.is_none());
+    watch
+        .until(|snapshot| {
+            is_connected(snapshot) && listed(snapshot) == [same_id_on_b.0, other_on_b.0]
+        })
+        .await;
+    daemon_a.stop().await;
+    tokio::time::sleep(crate::place::RETRY * 2).await;
+    let snapshot = watch.places.snapshots().remove(0);
+    assert!(is_connected(&snapshot), "{snapshot:?}");
+
+    let mut new_pane = watch.attach(&attachments, same_id_on_b);
+    new_pane.until_tag(attach::SNAPSHOT).await;
+    watch
+        .places
+        .input(PlaceId::Local, same_id_on_b, b"reached b\n".to_vec())
+        .await
+        .unwrap();
+    new_pane.until_text("reached b").await;
+    daemon_b.stop().await;
 }
 
 mod dashboard_files;

@@ -14,4 +14,6 @@ mango-daemon.workspace = true
 mango-protocol.workspace = true
 rustix.workspace = true
 serde.workspace = true
+sysinfo.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }

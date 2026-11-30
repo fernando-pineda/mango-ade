@@ -20,7 +20,6 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
 use crate::attach::Attachments;
-use crate::config::PlaceId;
 use crate::dashboard_files::{PublishTransfer, TransferDto, Transfers};
 use crate::place::{PlaceSnapshot, Places, Publish};
 use crate::watch::{PublishSplit, Split};
@@ -44,13 +43,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             });
             let places = tauri::async_runtime::block_on(async {
-                let places = Places::start(config::load(), publish);
-                for place in [PlaceId::Host, PlaceId::Local] {
-                    if let Ok(connector) = places.connector(place) {
-                        watch::start(place, connector, publish_split.clone());
-                    }
-                }
-                places
+                Places::start(config::load(), publish, publish_split)
             });
             let handle = app.handle().clone();
             let publish_transfer: PublishTransfer = Arc::new(move |transfer: &TransferDto| {
@@ -96,6 +89,12 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::vault_copy,
             commands::zoom,
             commands::zoom_level,
+            commands::settings,
+            commands::save_host,
+            commands::save_skill_folders,
+            commands::host_details,
+            commands::skill_status,
+            commands::install_skill,
         ])
         .run(tauri::generate_context!())
 }

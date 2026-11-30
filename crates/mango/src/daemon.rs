@@ -82,12 +82,12 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             SessionTree(sessions.clone()),
         )?)?
         .with(sessions)?
-        .with(files.clone())?;
+        .with(files.clone())?
+        .with(HostService::default())?;
     let (services, displays) = if args.local {
         let services = services.with(VaultService::new(vault_dir, NoDisplay))?;
         (services, Displays::none())
     } else {
-        let services = services.with(HostService::default())?;
         Displays::start(services, vault_dir, root.join("display")).await?
     };
     tokio::spawn(clean_up_ended_sessions(files, displays, ended_sessions));

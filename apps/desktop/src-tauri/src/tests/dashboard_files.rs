@@ -22,7 +22,7 @@ fn host_places(host: &Host) -> Places {
         label: "host".to_owned(),
         target: Ok(Target::Unix(host.socket())),
     };
-    Places::start(vec![config], Arc::new(|_: &_| {}))
+    Places::start(vec![config], Arc::new(|_: &_| {}), Arc::new(|_: &_| {}))
 }
 
 fn folder(host: &Host, name: &str) -> PathBuf {

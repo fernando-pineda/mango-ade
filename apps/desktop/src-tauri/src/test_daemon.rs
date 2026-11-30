@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use mango_daemon::{EventSink, Service, Services};
 use mango_files::FilesService;
+use mango_host::HostService;
 use mango_protocol::PROTOCOL_VERSION;
 use mango_protocol::session::{Session, SessionId, SessionRequest, SessionResponse};
 use mango_session::{HolderCommand, SessionConfig, SessionService};
@@ -68,6 +69,7 @@ pub async fn session_services(
         .with(AttachLog(service))
         .and_then(|services| services.with(files))
         .and_then(|services| services.with(vault))
+        .and_then(|services| services.with(HostService::default()))
         .map_err(|error| error.to_string())
 }
 

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mango_client::ClientError;
 use mango_protocol::session::{
@@ -21,7 +21,7 @@ const HISTORY_BYTES: u32 = 256 * 1024;
 const FULL_RESET: &[u8] = b"\x1bc";
 const AFTER_HISTORY: &[u8] = b"\x18\x1b[?1049l\x1b[!p\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1004l\x1b>\x1b[0 q\x1b[2J\x1b[H";
 
-pub type FrameSink = Box<dyn Fn(Vec<u8>) -> bool + Send + Sync>;
+pub type FrameSink = Arc<dyn Fn(Vec<u8>) -> bool + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Size {
@@ -33,6 +33,7 @@ struct Attachment {
     place: PlaceId,
     session: SessionId,
     size: watch::Sender<Size>,
+    sink: FrameSink,
     task: JoinHandle<()>,
 }
 
@@ -53,13 +54,14 @@ impl Attachments {
     ) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (size, watched) = watch::channel(size);
-        let task = tokio::spawn(stream(connector, session, watched, sink));
+        let task = tokio::spawn(stream(connector, session, watched, sink.clone()));
         self.lock().insert(
             id,
             Attachment {
                 place,
                 session,
                 size,
+                sink,
                 task,
             },
         );
@@ -69,6 +71,23 @@ impl Attachments {
     pub fn detach(&self, id: u64) {
         if let Some(attachment) = self.lock().remove(&id) {
             attachment.task.abort();
+        }
+    }
+
+    pub async fn end_place(&self, place: PlaceId) {
+        let ended: Vec<Attachment> = {
+            let mut live = self.lock();
+            let ids: Vec<u64> = live
+                .iter()
+                .filter(|(_, attachment)| attachment.place == place)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.iter().filter_map(|id| live.remove(id)).collect()
+        };
+        for attachment in ended {
+            attachment.task.abort();
+            let _ = attachment.task.await;
+            (attachment.sink)(frame(ENDED, &[]));
         }
     }
 

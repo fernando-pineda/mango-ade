@@ -9,9 +9,12 @@ use mango_protocol::session::{
 use mango_protocol::{FamilyId, HandshakeError, RequestError, Side};
 use serde::Serialize;
 use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::task::JoinHandle;
 
-use crate::config::{PlaceConfig, PlaceId, Target};
+use crate::attach::Attachments;
+use crate::config::{self, ConfigError, PlaceConfig, PlaceId, Target};
 use crate::input::{self, InputChunk};
+use crate::watch::{self, PublishSplit};
 
 pub const RETRY: Duration = Duration::from_secs(1);
 const LIST_INTERVAL: Duration = Duration::from_secs(1);
@@ -70,6 +73,7 @@ pub struct SessionDto {
     pub state: Option<SessionState>,
     pub status_text: Option<String>,
     pub last_activity_ms: u64,
+    pub program: Option<String>,
 }
 
 impl From<SessionInfo> for SessionDto {
@@ -93,6 +97,7 @@ impl From<SessionInfo> for SessionDto {
             state,
             status_text,
             last_activity_ms: info.last_activity_ms,
+            program: info.program,
         }
     }
 }
@@ -126,6 +131,8 @@ pub enum CommandError {
     BadInput(&'static str),
     #[error(transparent)]
     Client(#[from] ClientError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
 }
 
 impl Serialize for CommandError {
@@ -180,49 +187,115 @@ struct Place {
     input: mpsc::Sender<InputChunk>,
 }
 
+struct Running {
+    place: Arc<Place>,
+    tasks: [JoinHandle<()>; 3],
+}
+
 pub struct Places {
-    live: HashMap<PlaceId, Place>,
+    live: Mutex<HashMap<PlaceId, Running>>,
     board: Board,
+    publish_split: PublishSplit,
+    config_writes: tokio::sync::Mutex<()>,
 }
 
 impl Places {
-    pub fn start(configs: Vec<PlaceConfig>, publish: Publish) -> Self {
-        let board = Board {
-            snapshots: Arc::default(),
-            publish,
+    pub fn start(configs: Vec<PlaceConfig>, publish: Publish, publish_split: PublishSplit) -> Self {
+        let places = Self {
+            live: Mutex::default(),
+            board: Board {
+                snapshots: Arc::default(),
+                publish,
+            },
+            publish_split,
+            config_writes: tokio::sync::Mutex::new(()),
         };
-        let mut live = HashMap::new();
         for config in configs {
-            let target = match config.target {
-                Ok(target) => target,
-                Err(reason) => {
-                    board.insert(config.id, config.label, PlaceStatus::Invalid { reason });
-                    continue;
-                }
-            };
-            board.insert(config.id, config.label, PlaceStatus::Connecting);
-            let connector = Connector {
-                target,
-                gate: Arc::new(Semaphore::new(1)),
-            };
-            let (commands, queued) = mpsc::channel(COMMAND_QUEUE);
-            let input = input::start(connector.clone());
-            tokio::spawn(supervise(
-                config.id,
-                connector.clone(),
-                queued,
-                board.clone(),
-            ));
-            live.insert(
-                config.id,
-                Place {
-                    connector,
-                    commands,
-                    input,
-                },
-            );
+            places.install(config);
         }
-        Self { live, board }
+        places
+    }
+
+    pub async fn save_host(
+        &self,
+        attachments: &Attachments,
+        address: &str,
+        name: &str,
+    ) -> Result<bool, CommandError> {
+        let _turn = self.config_writes.lock().await;
+        let saved = config::save_host(address, name)?;
+        if saved.moved {
+            self.replace(saved.config, attachments).await;
+        } else {
+            let label = saved.config.label;
+            self.board
+                .update(saved.config.id, |snapshot| snapshot.label = label);
+        }
+        Ok(saved.moved)
+    }
+
+    pub(crate) async fn replace(&self, config: PlaceConfig, attachments: &Attachments) {
+        let replaced = self.lock().remove(&config.id);
+        if let Some(replaced) = replaced {
+            for task in &replaced.tasks {
+                task.abort();
+            }
+            for task in replaced.tasks {
+                let _ = task.await;
+            }
+        }
+        attachments.end_place(config.id).await;
+        self.install(config);
+    }
+
+    pub async fn save_skill_folders(
+        &self,
+        folders: &[String],
+    ) -> Result<Vec<String>, CommandError> {
+        let _turn = self.config_writes.lock().await;
+        Ok(config::save_skill_folders(folders)?)
+    }
+
+    fn install(&self, config: PlaceConfig) {
+        let target = match config.target {
+            Ok(target) => target,
+            Err(reason) => {
+                self.board
+                    .insert(config.id, config.label, PlaceStatus::Invalid { reason });
+                return;
+            }
+        };
+        self.board
+            .insert(config.id, config.label, PlaceStatus::Connecting);
+        let connector = Connector {
+            target,
+            gate: Arc::new(Semaphore::new(1)),
+        };
+        let (commands, queued) = mpsc::channel(COMMAND_QUEUE);
+        let (input, delivering) = input::start(connector.clone());
+        let supervising = tokio::spawn(supervise(
+            config.id,
+            connector.clone(),
+            queued,
+            self.board.clone(),
+        ));
+        let watching = watch::start(config.id, connector.clone(), self.publish_split.clone());
+        let place = Arc::new(Place {
+            connector,
+            commands,
+            input,
+        });
+        self.lock().insert(
+            config.id,
+            Running {
+                place,
+                tasks: [supervising, delivering, watching],
+            },
+        );
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PlaceId, Running>> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn snapshots(&self) -> Vec<PlaceSnapshot> {
@@ -294,9 +367,10 @@ impl Places {
             .map_err(|_| CommandError::NotConnected(place))
     }
 
-    fn place(&self, place: PlaceId) -> Result<&Place, CommandError> {
-        self.live
+    fn place(&self, place: PlaceId) -> Result<Arc<Place>, CommandError> {
+        self.lock()
             .get(&place)
+            .map(|running| running.place.clone())
             .ok_or(CommandError::UnknownPlace(place))
     }
 }

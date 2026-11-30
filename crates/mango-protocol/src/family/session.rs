@@ -6,7 +6,7 @@ pub enum Session {}
 
 impl Family for Session {
     const ID: FamilyId = FamilyId::SESSION;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     type Request = SessionRequest;
     type Response = SessionResponse;
     type Event = SessionEvent;
@@ -38,6 +38,7 @@ pub struct SessionInfo {
     pub status: Option<ReportedStatus>,
     pub last_activity_ms: u64,
     pub pid: u32,
+    pub program: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
