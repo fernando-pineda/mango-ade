@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 futures-util.workspace = true
+getrandom.workspace = true
 mango-protocol.workspace = true
 mango-transport.workspace = true
 postcard.workspace = true

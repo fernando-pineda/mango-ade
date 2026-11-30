@@ -1,14 +1,19 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use mango_daemon::{Caller, EventSink, Service};
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Service};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::{Mutex, mpsc};
 
 use crate::family::{
-    Entry, EntryChange, EntrySummary, Vault, VaultError, VaultRequest, VaultResponse,
+    Entry, EntryChange, EntrySummary, Password, Vault, VaultError, VaultRequest, VaultResponse,
 };
 use crate::store::Store;
 use crate::typing::{TypingFailed, Typist};
+
+pub async fn read_password(state_dir: &Path, name: &str) -> Result<Option<Password>, VaultError> {
+    let mut entries = Store::new(state_dir.to_owned()).load().await?;
+    Ok(entries.remove(name).map(|entry| entry.password))
+}
 
 pub struct VaultService<T> {
     store: Mutex<Store>,
@@ -147,6 +152,7 @@ impl<T: Typist> Service for VaultService<T> {
         match caller {
             Caller::Owner => Ok(()),
             Caller::Session(session) => session_may(session, request),
+            Caller::Bot(_) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }

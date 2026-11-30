@@ -1,0 +1,149 @@
+import { useEffect, useState } from "react"
+
+import { BotIcon } from "@/components/animate-ui/icons/bot"
+import { BrushIcon } from "@/components/animate-ui/icons/brush"
+import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
+import { PencilIcon } from "@/components/animate-ui/icons/pencil"
+import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
+import { Button } from "@/components/ui/button"
+import type { PlaceId } from "@/lib/ipc"
+
+import { BotChat } from "./chat"
+import { historyToUi, type UiHistory } from "./chunks"
+import { botHistory, type Bot, type Provider } from "./ipc"
+import { ScreenDialog } from "./screen-dialog"
+import { botDeletionStore, botEditorStore, botsStore, chatRevisionStore, clearChat, loadProviders, shownBotStore } from "./store"
+
+const WATCH_INTERVAL_MS = 1500
+
+type History = { key: string; loaded: UiHistory | null; revision: number; error: string | null }
+
+function useHistory(place: PlaceId, bot: number, version: number): History | null {
+  const key = `${place}-${String(bot)}-${String(version)}`
+  const [history, setHistory] = useState<History | null>(null)
+  const [tick, setTick] = useState(0)
+  const replying = history?.key === key && history.loaded?.replying != null
+  useEffect(() => {
+    let current = true
+    botHistory(place, bot).then(
+      (stored) => {
+        if (current) setHistory({ key, loaded: historyToUi(stored), revision: stored.messages.at(-1)?.sentAtMs ?? 0, error: null })
+      },
+      (failure: unknown) => {
+        if (!current) return
+        setHistory((previous) =>
+          previous?.key === key && previous.loaded !== null
+            ? { ...previous, error: String(failure) }
+            : { key, loaded: null, revision: 0, error: String(failure) },
+        )
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [place, bot, key, tick])
+  useEffect(() => {
+    if (!replying) return
+    const timer = setTimeout(() => {
+      setTick((count) => count + 1)
+    }, WATCH_INTERVAL_MS)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [replying, history])
+  return history?.key === key ? history : null
+}
+
+function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; providers: readonly Provider[] | null }) {
+  const version = chatRevisionStore.use((current) => current)
+  const [screenOpen, setScreenOpen] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const [clearFailure, setClearFailure] = useState<string | null>(null)
+  const history = useHistory(place, bot.id, version)
+  const provider = providers?.find((candidate) => candidate.id === bot.spec.provider)?.label ?? bot.spec.provider
+  const subtitle = bot.spec.model === null ? provider : `${provider} · ${bot.spec.model}`
+
+  if (history === null) return <p className="px-4 py-3 text-muted-foreground">Loading…</p>
+  if (history.loaded === null) {
+    return (
+      <p className="px-4 py-3 break-words text-destructive" role="alert">
+        {history.error}
+      </p>
+    )
+  }
+
+  const actions = (
+    <div className="flex shrink-0 items-center gap-1">
+      <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={() => { setScreenOpen(true) }}>
+        <MaximizeIcon animateOnHover size={14} />
+      </Button>
+      <Button
+        aria-label="Clear conversation"
+        disabled={clearing}
+        size="icon-sm"
+        title="Clear conversation"
+        type="button"
+        variant="ghost"
+        onClick={() => {
+          setClearing(true)
+          setClearFailure(null)
+          clearChat(place, bot.id).then(
+            () => {
+              setClearing(false)
+            },
+            (failure: unknown) => {
+              setClearing(false)
+              setClearFailure(`Could not clear: ${String(failure)}`)
+            },
+          )
+        }}
+      >
+        <BrushIcon animateOnHover size={14} />
+      </Button>
+      <Button aria-label="Edit bot" size="icon-sm" title="Edit bot" type="button" variant="ghost" onClick={() => { botEditorStore.set({ place, bot }) }}>
+        <PencilIcon animateOnHover size={14} />
+      </Button>
+      <Button aria-label="Delete bot" size="icon-sm" title="Delete bot" type="button" variant="ghost" onClick={() => { botDeletionStore.set({ place, bot }) }}>
+        <Trash2Icon animateOnHover size={14} />
+      </Button>
+    </div>
+  )
+
+  return (
+    <>
+      <BotChat
+        key={`${history.key}-${String(history.revision)}`}
+        actions={actions}
+        bot={bot}
+        history={history.loaded.messages}
+        place={place}
+        replying={history.loaded.replying}
+        subtitle={clearFailure ?? (history.error === null ? subtitle : `Could not refresh: ${history.error}`)}
+      />
+      <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
+    </>
+  )
+}
+
+export function BotView() {
+  const shown = shownBotStore.use((current) => current)
+  const placeBots = botsStore.use((current) => (shown === null ? undefined : current.get(shown.place)))
+  const bot = placeBots?.bots.find((listed) => listed.bot.id === shown?.bot)?.bot
+  const needsProviders = shown !== null && placeBots !== undefined && placeBots.providers === null
+  useEffect(() => {
+    if (needsProviders) void loadProviders(shown.place)
+  }, [needsProviders, shown])
+
+  return (
+    <section className="flex h-full flex-col" data-screen="bots">
+      {shown === null || bot === undefined ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-muted-foreground">
+          <BotIcon animate loop size={32} />
+          <p>Choose a bot in the sidebar, or add one with +.</p>
+        </div>
+      ) : (
+        <ChatPane key={`${shown.place}-${String(bot.id)}`} bot={bot} place={shown.place} providers={placeBots?.providers ?? null} />
+      )}
+    </section>
+  )
+}

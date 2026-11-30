@@ -1,0 +1,421 @@
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
+
+use mango_protocol::bots::{Bots, BotsRequest};
+use serde_json::{Value, json};
+
+const SIGNED_IN_FILE: &str = "FAKE_ACP_SIGNED_IN";
+
+fn signed_out() -> bool {
+    std::env::var_os(SIGNED_IN_FILE).is_some_and(|file| !Path::new(&file).exists())
+}
+
+struct Tools {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl Tools {
+    fn start(server: &Value) -> Self {
+        Self::start_with(server, None)
+    }
+
+    fn start_with(server: &Value, key: Option<&str>) -> Self {
+        let mut command = Command::new(server["command"].as_str().unwrap());
+        for arg in server["args"].as_array().unwrap() {
+            command.arg(arg.as_str().unwrap());
+        }
+        for variable in server["env"].as_array().unwrap() {
+            command.env(
+                variable["name"].as_str().unwrap(),
+                variable["value"].as_str().unwrap(),
+            );
+        }
+        if let Some(key) = key {
+            command.env("MANGO_BOT_KEY", key);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut tools = Self {
+            stdin: child.stdin.take().unwrap(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child,
+            next_id: 0,
+        };
+        tools.request("initialize", json!({ "protocolVersion": "2025-06-18" }));
+        tools
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let message =
+            json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params });
+        writeln!(self.stdin, "{message}").unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+}
+
+impl Drop for Tools {
+    fn drop(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+}
+
+struct Agent {
+    incoming: mpsc::Receiver<Value>,
+    next_id: u64,
+    session: String,
+    tools: Option<Tools>,
+    server: Value,
+    model: Value,
+    system: Value,
+    key: String,
+}
+
+fn send(message: Value) {
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{message}").unwrap();
+    stdout.flush().unwrap();
+}
+
+impl Agent {
+    fn mango(&self) -> &str {
+        self.server["command"].as_str().unwrap()
+    }
+
+    fn socket(&self) -> &str {
+        self.server["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|variable| variable["name"] == "MANGO_SOCK")
+            .unwrap()["value"]
+            .as_str()
+            .unwrap()
+    }
+
+    fn say(&self, text: &str) {
+        send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": self.session,
+                "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } },
+            },
+        }));
+    }
+
+    fn think(&self, text: &str) {
+        send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": self.session,
+                "update": { "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": text } },
+            },
+        }));
+    }
+
+    fn call(&mut self, name: &str, arguments: Value) -> Value {
+        self.tools.as_mut().unwrap().request(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        )
+    }
+
+    fn ask_client(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let message = self.incoming.recv().unwrap();
+            if message["id"] == id && message.get("method").is_none() {
+                return message;
+            }
+        }
+    }
+
+    fn prompt(&mut self, text: &str) -> Result<&'static str, &'static str> {
+        let command = text.lines().last().unwrap_or_default();
+        let (verb, rest) = command.split_once(' ').unwrap_or((command, ""));
+        match verb {
+            "echo" => {
+                self.say("echo: ");
+                self.say(rest);
+            }
+            "context" => self.say(&format!(
+                "model={} system={} first={}",
+                self.model,
+                self.system,
+                text.contains("<mango-context>")
+            )),
+            "list-tools" => {
+                let reply = self
+                    .tools
+                    .as_mut()
+                    .unwrap()
+                    .request("tools/list", json!({}));
+                let names: Vec<&str> = reply["result"]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|tool| tool["name"].as_str().unwrap())
+                    .collect();
+                self.say(&names.join(","));
+            }
+            "key" => self.say(&self.key),
+            "tool-as" => {
+                let mut words = rest.splitn(3, ' ');
+                let (key, name, arguments) = (
+                    words.next().unwrap(),
+                    words.next().unwrap(),
+                    words.next().unwrap_or("{}"),
+                );
+                let reply = Tools::start_with(&self.server, Some(key)).request(
+                    "tools/call",
+                    json!({ "name": name, "arguments": serde_json::from_str::<Value>(arguments).unwrap() }),
+                );
+                self.say(&format!("tool: {}", reply["result"]));
+            }
+            "mango" => {
+                let output = Command::new(self.mango())
+                    .args(rest.split_whitespace())
+                    .env("MANGO_SOCK", self.socket())
+                    .env("MANGO_SESSION", "1")
+                    .output()
+                    .unwrap();
+                self.say(&format!(
+                    "mango: {} {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            "mango-later" => {
+                let script = format!(
+                    "( timeout 30 sh -c 'touch later.ready; sleep 2; exec \"$0\" {rest} 2> later.err' \"$0\" ) &"
+                );
+                let status = Command::new("sh")
+                    .args(["-c", &script, self.mango()])
+                    .env("MANGO_SOCK", self.socket())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                while !std::path::Path::new("later.ready").exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                self.say(&format!("started: {status}"));
+            }
+            "exit" => {
+                self.say("leaving");
+                std::process::exit(3);
+            }
+            "garbage" => {
+                send(json!("not a message"));
+                let mut stdout = std::io::stdout().lock();
+                writeln!(stdout, "{{ not json").unwrap();
+                stdout.flush().unwrap();
+                drop(stdout);
+                self.say("still here");
+            }
+            "refuse" => return Err("the model is overloaded"),
+            "tool" => {
+                let (name, arguments) = rest.split_once(' ').unwrap_or((rest, "{}"));
+                let arguments: Value = serde_json::from_str(arguments).unwrap();
+                let reply = self.call(name, arguments);
+                self.say(&format!("tool: {}", reply["result"]));
+            }
+            "demo" => {
+                let agent: u64 = rest.parse().unwrap();
+                self.think(
+                    "The owner wants the tests run. I will prompt the agent, then show the plan.",
+                );
+                self.call(
+                    "prompt_agent",
+                    json!({ "agent": agent, "text": "Run the test suite and report what fails." }),
+                );
+                self.say(&format!("I asked agent {agent} to run the test suite.\n\n"));
+                self.call(
+                    "show_artifact",
+                    json!({
+                        "title": "Test plan",
+                        "kind": "markdown",
+                        "content": "## Test plan\n\n1. Run `scripts/check`.\n2. Read the failures.\n3. Report back with the failing test names.",
+                    }),
+                );
+                self.say("Here is the plan I gave it. I will tell you when it reports back.");
+            }
+            "permission" => {
+                let reply = self.ask_client(
+                    "session/request_permission",
+                    json!({
+                        "sessionId": self.session,
+                        "toolCall": { "toolCallId": "t1", "title": "run a command" },
+                        "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }],
+                    }),
+                );
+                self.say(&format!(
+                    "permission: {}",
+                    reply["result"]["outcome"]["outcome"]
+                ));
+            }
+            "fs" => {
+                let reply = self.ask_client(
+                    "fs/read_text_file",
+                    json!({ "sessionId": self.session, "path": "/etc/hostname" }),
+                );
+                self.say(&format!("fs: {}", reply["error"]["code"]));
+            }
+            "set-provider" => {
+                let (socket, provider) = rest.split_once(' ').unwrap();
+                let outcome = tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    let mut client = mango_client::Client::connect_unix(Path::new(socket))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    client
+                        .request::<Bots>(BotsRequest::SetProviderEnabled {
+                            provider: provider.to_owned(),
+                            enabled: true,
+                        })
+                        .await
+                        .map_err(|error| error.to_string())
+                });
+                self.say(&format!("set-provider: {outcome:?}"));
+            }
+            "env" => {
+                let visible: Vec<String> = std::env::vars().map(|(name, _)| name).collect();
+                self.say(&format!("env: {}", visible.join(",")));
+            }
+            "hang" => {
+                self.say("hanging");
+                loop {
+                    let message = self.incoming.recv().unwrap();
+                    if message["method"] == "session/cancel" {
+                        return Ok("cancelled");
+                    }
+                }
+            }
+            _ => self.say("unknown command"),
+        }
+        Ok("end_turn")
+    }
+}
+
+fn main() {
+    let (forward, incoming) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { return };
+            if forward
+                .send(serde_json::from_str::<Value>(&line).unwrap())
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    let mut agent = Agent {
+        incoming,
+        next_id: 1000,
+        session: "fake-session".to_owned(),
+        tools: None,
+        server: Value::Null,
+        model: json!("fake-small"),
+        system: Value::Null,
+        key: String::new(),
+    };
+    while let Ok(message) = agent.incoming.recv() {
+        let id = message["id"].clone();
+        let params = &message["params"];
+        let result = match message["method"].as_str().unwrap_or_default() {
+            "initialize" => {
+                let mut initialized = json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "systemPrompt": { "mode": { "override": {} } } } },
+                });
+                if std::env::var_os(SIGNED_IN_FILE).is_some() {
+                    initialized["agentCapabilities"]["auth"] = json!({ "status": {} });
+                    if params["clientCapabilities"]["auth"]["terminal"] == true {
+                        initialized["authMethods"] = json!([
+                            { "id": "fake-login", "type": "terminal", "name": "Fake login", "description": "Signs in with a code ", "args": ["--login"] },
+                            { "id": "fake-gateway", "name": "Gateway" },
+                        ]);
+                    }
+                }
+                initialized
+            }
+            "auth/status" => {
+                json!({ "state": if signed_out() { "unauthenticated" } else { "authenticated" } })
+            }
+            "session/new" | "session/prompt" if signed_out() => {
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": "Authentication required" },
+                }));
+                continue;
+            }
+            "session/new" => {
+                agent.system = params["systemPrompt"]["mode"].clone();
+                if let Some(server) = params["mcpServers"].as_array().unwrap().first() {
+                    agent.key = server["env"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|variable| variable["name"] == "MANGO_BOT_KEY")
+                        .map(|variable| variable["value"].as_str().unwrap().to_owned())
+                        .unwrap_or_default();
+                    agent.tools = Some(Tools::start(server));
+                    agent.server = server.clone();
+                }
+                json!({
+                    "sessionId": agent.session,
+                    "configOptions": [{
+                        "id": "model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": "fake-small",
+                        "options": [
+                            { "value": "fake-small", "name": "Fake small" },
+                            { "value": "fake-large", "name": "Fake large" },
+                        ],
+                    }],
+                })
+            }
+            "session/set_config_option" => {
+                agent.model = params["value"].clone();
+                json!({ "configOptions": [] })
+            }
+            "session/prompt" => {
+                let text = params["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                match agent.prompt(&text) {
+                    Ok(reason) => json!({ "stopReason": reason }),
+                    Err(message) => {
+                        send(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32603, "message": message },
+                        }));
+                        continue;
+                    }
+                }
+            }
+            _ => continue,
+        };
+        send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+}

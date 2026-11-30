@@ -1,0 +1,304 @@
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use mango_protocol::bots::{Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage, Role};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+const SCHEMA: &str = "
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS bots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    shape TEXT NOT NULL,
+    color TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT,
+    soul TEXT NOT NULL,
+    instructions TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    role INTEGER NOT NULL,
+    parts TEXT NOT NULL,
+    sent_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_by_bot ON messages (bot, id);
+CREATE TABLE IF NOT EXISTS memory (
+    id INTEGER PRIMARY KEY,
+    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    text TEXT NOT NULL
+);
+";
+
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, soul, instructions";
+
+pub(crate) struct Store(Mutex<Connection>);
+
+impl Store {
+    pub(crate) fn open(path: &Path) -> rusqlite::Result<Self> {
+        let connection = Connection::open(path)?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self(Mutex::new(connection)))
+    }
+
+    pub(crate) fn bots(&self) -> Result<Vec<Bot>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(&format!("SELECT {BOT_COLUMNS} FROM bots ORDER BY id"))
+            .map_err(storage)?;
+        let rows = statement.query_map([], bot).map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn bot(&self, id: BotId) -> Result<Bot, BotsError> {
+        self.connection()
+            .query_row(
+                &format!("SELECT {BOT_COLUMNS} FROM bots WHERE id = ?1"),
+                [id.0],
+                bot,
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or(BotsError::NotFound(id))
+    }
+
+    pub(crate) fn create(&self, spec: BotSpec) -> Result<Bot, BotsError> {
+        let connection = self.connection();
+        connection
+            .execute(
+                "INSERT INTO bots (name, shape, color, provider, model, soul, instructions)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    spec.name,
+                    spec.avatar.shape,
+                    spec.avatar.color,
+                    spec.provider,
+                    spec.model,
+                    spec.soul,
+                    spec.instructions
+                ],
+            )
+            .map_err(storage)?;
+        let id = BotId(u64::try_from(connection.last_insert_rowid()).map_err(storage)?);
+        Ok(Bot { id, spec })
+    }
+
+    pub(crate) fn update(&self, id: BotId, spec: BotSpec) -> Result<Bot, BotsError> {
+        let changed = self
+            .connection()
+            .execute(
+                "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
+                 soul = ?7, instructions = ?8 WHERE id = ?1",
+                params![
+                    id.0,
+                    spec.name,
+                    spec.avatar.shape,
+                    spec.avatar.color,
+                    spec.provider,
+                    spec.model,
+                    spec.soul,
+                    spec.instructions
+                ],
+            )
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::NotFound(id));
+        }
+        Ok(Bot { id, spec })
+    }
+
+    pub(crate) fn delete(&self, id: BotId) -> Result<(), BotsError> {
+        let changed = self
+            .connection()
+            .execute("DELETE FROM bots WHERE id = ?1", [id.0])
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::NotFound(id));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn history(&self, id: BotId, last: u32) -> Result<Vec<ChatMessage>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT role, parts, sent_at_ms FROM messages WHERE bot = ?1
+                 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(params![id.0, last], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u64>(2)?,
+                ))
+            })
+            .map_err(storage)?;
+        let mut messages = Vec::new();
+        for row in rows {
+            let (role, parts, sent_at_ms) = row.map_err(storage)?;
+            messages.push(ChatMessage {
+                role: if role == 0 { Role::User } else { Role::Bot },
+                parts: serde_json::from_str(&parts).map_err(storage)?,
+                sent_at_ms,
+            });
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+
+    pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<(), BotsError> {
+        let role = match message.role {
+            Role::User => 0,
+            Role::Bot => 1,
+        };
+        let parts = serde_json::to_string(&message.parts).map_err(storage)?;
+        self.connection()
+            .execute(
+                "INSERT INTO messages (bot, role, parts, sent_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![id.0, role, parts, message.sent_at_ms],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn clear(&self, id: BotId) -> Result<(), BotsError> {
+        self.connection()
+            .execute("DELETE FROM messages WHERE bot = ?1", [id.0])
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn memory(&self, id: BotId) -> Result<Vec<String>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT text FROM memory WHERE bot = ?1 ORDER BY id")
+            .map_err(storage)?;
+        let rows = statement
+            .query_map([id.0], |row| row.get(0))
+            .map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn set_memory(&self, id: BotId, memory: &[String]) -> Result<(), BotsError> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(storage)?;
+        transaction
+            .execute("DELETE FROM memory WHERE bot = ?1", [id.0])
+            .map_err(storage)?;
+        for text in memory {
+            transaction
+                .execute(
+                    "INSERT INTO memory (bot, text) VALUES (?1, ?2)",
+                    params![id.0, text],
+                )
+                .map_err(storage)?;
+        }
+        transaction.commit().map_err(storage)
+    }
+
+    fn connection(&self) -> MutexGuard<'_, Connection> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
+    Ok(Bot {
+        id: BotId(row.get(0)?),
+        spec: BotSpec {
+            name: row.get(1)?,
+            avatar: Avatar {
+                shape: row.get(2)?,
+                color: row.get(3)?,
+            },
+            provider: row.get(4)?,
+            model: row.get(5)?,
+            soul: row.get(6)?,
+            instructions: row.get(7)?,
+        },
+    })
+}
+
+fn storage(error: impl std::fmt::Display) -> BotsError {
+    eprintln!("bots storage failed: {error}");
+    BotsError::Storage(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use mango_protocol::bots::Part;
+
+    use super::*;
+
+    fn spec(name: &str) -> BotSpec {
+        BotSpec {
+            name: name.to_owned(),
+            avatar: Avatar {
+                shape: "mug".to_owned(),
+                color: "#ff6a1a".to_owned(),
+            },
+            provider: "p".to_owned(),
+            model: None,
+            soul: String::new(),
+            instructions: String::new(),
+        }
+    }
+
+    #[test]
+    fn deleting_a_bot_removes_its_messages_and_memory() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let kept = store.create(spec("kept")).unwrap();
+        let gone = store.create(spec("gone")).unwrap();
+        let message = ChatMessage {
+            role: Role::User,
+            parts: vec![Part::Text("hi".to_owned())],
+            sent_at_ms: 1,
+        };
+        for bot in [kept.id, gone.id] {
+            store.add_message(bot, &message).unwrap();
+            store.set_memory(bot, &["likes tea".to_owned()]).unwrap();
+        }
+
+        store.delete(gone.id).unwrap();
+
+        assert_eq!(store.bots().unwrap(), vec![kept.clone()]);
+        assert_eq!(store.history(kept.id, 10).unwrap(), vec![message]);
+        let connection = store.connection();
+        let orphans: i64 = connection
+            .query_row(
+                "SELECT (SELECT count(*) FROM messages WHERE bot = ?1)
+                      + (SELECT count(*) FROM memory WHERE bot = ?1)",
+                [gone.id.0],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphans, 0);
+    }
+
+    #[test]
+    fn history_returns_the_last_messages_oldest_first() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("b")).unwrap();
+        for sent_at_ms in 1..=3 {
+            store
+                .add_message(
+                    bot.id,
+                    &ChatMessage {
+                        role: Role::Bot,
+                        parts: Vec::new(),
+                        sent_at_ms,
+                    },
+                )
+                .unwrap();
+        }
+        let times: Vec<u64> = store
+            .history(bot.id, 2)
+            .unwrap()
+            .iter()
+            .map(|message| message.sent_at_ms)
+            .collect();
+        assert_eq!(times, vec![2, 3]);
+    }
+}

@@ -1,0 +1,57 @@
+[[provider]]
+id = "claude"
+label = "Claude"
+command = "claude-agent-acp"
+install = "npm install -g @agentclientprotocol/claude-agent-acp"
+restricted = true
+
+[provider.env]
+ENABLE_CLAUDEAI_MCP_SERVERS = "false"
+
+[provider.meta.claudeCode.options]
+tools = []
+settingSources = []
+strictMcpConfig = true
+allowDangerouslySkipPermissions = false
+allowedTools = ["mcp__mango"]
+
+[[provider]]
+id = "zai"
+label = "Z.ai GLM"
+command = "claude-agent-acp"
+install = "npm install -g @agentclientprotocol/claude-agent-acp"
+restricted = true
+
+[provider.env]
+ENABLE_CLAUDEAI_MCP_SERVERS = "false"
+ANTHROPIC_BASE_URL = "https://api.z.ai/api/anthropic"
+
+[provider.vault_env]
+ANTHROPIC_AUTH_TOKEN = "zai-api-key"
+
+[provider.meta.claudeCode.options]
+tools = []
+settingSources = []
+strictMcpConfig = true
+allowDangerouslySkipPermissions = false
+allowedTools = ["mcp__mango"]
+
+[[provider]]
+id = "antigravity"
+label = "Antigravity"
+command = "agy"
+args = ["acp"]
+install = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+restricted = false
+enabled = false
+
+[[provider]]
+id = "vibe"
+label = "Mistral Vibe"
+command = "vibe-acp"
+install = "curl -LsSf https://mistral.ai/vibe/install.sh | bash"
+restricted = false
+enabled = false
+
+[provider.vault_env]
+MISTRAL_API_KEY = "mistral-api-key"

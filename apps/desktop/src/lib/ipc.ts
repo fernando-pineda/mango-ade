@@ -148,7 +148,7 @@ export const DISPLAY_ENDED = 3
 export const DISPLAY_FAILED = 4
 export const DISPLAY_LIVE = 5
 
-export type DisplayTarget = { kind: "owner" } | { kind: "session"; place: PlaceId; session: number }
+export type DisplayTarget = { kind: "session"; place: PlaceId; session: number }
 
 export type OwnerInput =
   | { PointerMove: { x: number; y: number } }

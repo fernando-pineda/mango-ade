@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use mango_protocol::session::SessionId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -160,7 +159,7 @@ impl Backend {
         Ok(())
     }
 
-    pub fn agent_running(&self, _pid: u32) -> Option<SessionId> {
+    pub fn running(&self, _pid: u32) -> Option<Target> {
         None
     }
 

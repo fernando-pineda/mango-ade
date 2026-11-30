@@ -8,4 +8,8 @@ function CollapsibleTrigger(props: CollapsiblePrimitive.Trigger.Props) {
   return <CollapsiblePrimitive.Trigger data-slot="collapsible-trigger" {...props} />
 }
 
-export { Collapsible, CollapsibleTrigger }
+function CollapsibleContent(props: CollapsiblePrimitive.Panel.Props) {
+  return <CollapsiblePrimitive.Panel data-slot="collapsible-content" {...props} />
+}
+
+export { Collapsible, CollapsibleContent, CollapsibleTrigger }

@@ -1,0 +1,164 @@
+import { Channel, invoke } from "@tauri-apps/api/core"
+import * as v from "valibot"
+
+import type { PlaceId } from "@/lib/ipc"
+
+const avatarSchema = v.object({ shape: v.string(), color: v.string() })
+
+const specSchema = v.object({
+  name: v.string(),
+  avatar: avatarSchema,
+  provider: v.string(),
+  model: v.nullable(v.string()),
+  soul: v.string(),
+  instructions: v.string(),
+})
+
+const botSchema = v.object({ id: v.number(), spec: specSchema })
+
+const listedSchema = v.object({ bot: botSchema, replying: v.boolean() })
+
+const providerStatusSchema = v.variant("state", [
+  v.object({ state: v.literal("ready") }),
+  v.object({ state: v.literal("turned-off") }),
+  v.object({ state: v.literal("not-found"), command: v.string(), install: v.nullable(v.string()) }),
+  v.object({ state: v.literal("needs-vault-entry"), entry: v.string() }),
+  v.object({ state: v.literal("vault-unreadable"), error: v.string() }),
+  v.object({
+    state: v.literal("needs-login"),
+    logins: v.array(v.object({ name: v.string(), description: v.string(), command: v.array(v.string()) })),
+  }),
+  v.object({ state: v.literal("cannot-start"), error: v.string() }),
+])
+
+const providerSchema = v.object({
+  id: v.string(),
+  label: v.string(),
+  restricted: v.boolean(),
+  status: providerStatusSchema,
+})
+
+const modelSchema = v.object({ id: v.string(), name: v.string() })
+
+export const actionSchema = v.variant("name", [
+  v.object({ name: v.literal("agents") }),
+  v.object({ name: v.literal("prompt_agent"), agent: v.number(), text: v.string() }),
+  v.object({ name: v.literal("read_agent"), agent: v.number(), lines: v.number() }),
+  v.object({ name: v.literal("wait_agent"), agent: v.number(), seconds: v.number() }),
+  v.object({
+    name: v.literal("show_artifact"),
+    title: v.string(),
+    kind: v.picklist(["markdown", "html", "code"]),
+    language: v.nullable(v.string()),
+    content: v.string(),
+  }),
+  v.object({ name: v.literal("remember"), text: v.string() }),
+  v.object({ name: v.literal("forget"), number: v.number() }),
+  v.object({ name: v.literal("browser_open"), url: v.string() }),
+  v.object({ name: v.literal("screenshot") }),
+  v.object({ name: v.literal("computer"), summary: v.string() }),
+])
+
+export const outcomeSchema = v.variant("type", [
+  v.object({ type: v.literal("text"), text: v.string() }),
+  v.object({ type: v.literal("image"), data: v.string() }),
+  v.object({ type: v.literal("failed"), reason: v.string() }),
+])
+
+const partSchema = v.variant("type", [
+  v.object({ type: v.literal("text"), text: v.string() }),
+  v.object({ type: v.literal("reasoning"), text: v.string() }),
+  v.object({ type: v.literal("tool"), call: v.number(), action: actionSchema, outcome: v.nullable(outcomeSchema) }),
+])
+
+const messageSchema = v.object({
+  role: v.picklist(["user", "assistant"]),
+  parts: v.array(partSchema),
+  sentAtMs: v.number(),
+})
+
+const historySchema = v.object({
+  messages: v.array(messageSchema),
+  replying: v.nullable(v.array(partSchema)),
+})
+
+const chunkSchema = v.variant("type", [
+  v.object({ type: v.literal("text"), delta: v.string() }),
+  v.object({ type: v.literal("reasoning"), delta: v.string() }),
+  v.object({ type: v.literal("tool-started"), call: v.number(), action: actionSchema }),
+  v.object({ type: v.literal("tool-ended"), call: v.number(), outcome: outcomeSchema }),
+  v.object({ type: v.literal("finished") }),
+  v.object({ type: v.literal("failed"), message: v.string() }),
+])
+
+export type BotSpec = v.InferOutput<typeof specSchema>
+export type Bot = v.InferOutput<typeof botSchema>
+export type ListedBot = v.InferOutput<typeof listedSchema>
+export type Provider = v.InferOutput<typeof providerSchema>
+export type ProviderStatus = v.InferOutput<typeof providerStatusSchema>
+export type Model = v.InferOutput<typeof modelSchema>
+export type BotAction = v.InferOutput<typeof actionSchema>
+export type BotOutcome = v.InferOutput<typeof outcomeSchema>
+export type StoredMessage = v.InferOutput<typeof messageSchema>
+export type StoredHistory = v.InferOutput<typeof historySchema>
+export type BotChunk = v.InferOutput<typeof chunkSchema>
+
+export async function listBots(place: PlaceId): Promise<ListedBot[]> {
+  return v.parse(v.array(listedSchema), await invoke("bots", { place }))
+}
+
+export async function botProviders(place: PlaceId): Promise<Provider[]> {
+  return v.parse(v.array(providerSchema), await invoke("bot_providers", { place }))
+}
+
+export async function checkBotProviders(place: PlaceId): Promise<Provider[]> {
+  return v.parse(v.array(providerSchema), await invoke("check_bot_providers", { place }))
+}
+
+export async function setBotProviderEnabled(place: PlaceId, provider: string, enabled: boolean): Promise<Provider[]> {
+  return v.parse(v.array(providerSchema), await invoke("set_bot_provider_enabled", { place, provider, enabled }))
+}
+
+export async function botModels(place: PlaceId, provider: string): Promise<Model[]> {
+  return v.parse(v.array(modelSchema), await invoke("bot_models", { place, provider }))
+}
+
+export async function saveBot(place: PlaceId, bot: number | null, spec: BotSpec): Promise<Bot> {
+  return v.parse(botSchema, await invoke("save_bot", { place, bot, spec }))
+}
+
+export async function deleteBot(place: PlaceId, bot: number): Promise<void> {
+  await invoke("delete_bot", { place, bot })
+}
+
+export async function botHistory(place: PlaceId, bot: number): Promise<StoredHistory> {
+  return v.parse(historySchema, await invoke("bot_history", { place, bot }))
+}
+
+export async function sendToBot(place: PlaceId, bot: number, text: string, onChunk: (chunk: BotChunk) => void): Promise<void> {
+  const chunks = new Channel<unknown>()
+  chunks.onmessage = (chunk) => {
+    onChunk(v.parse(chunkSchema, chunk))
+  }
+  await invoke("send_to_bot", { place, bot, text, chunks })
+}
+
+export async function stopBot(place: PlaceId, bot: number): Promise<void> {
+  await invoke("stop_bot", { place, bot })
+}
+
+export async function clearBot(place: PlaceId, bot: number): Promise<void> {
+  await invoke("clear_bot", { place, bot })
+}
+
+export async function botMemory(place: PlaceId, bot: number): Promise<string[]> {
+  return v.parse(v.array(v.string()), await invoke("bot_memory", { place, bot }))
+}
+
+export async function setBotMemory(place: PlaceId, bot: number, memory: string[]): Promise<void> {
+  await invoke("set_bot_memory", { place, bot, memory })
+}
+
+export async function botScreen(place: PlaceId, bot: number): Promise<string> {
+  return v.parse(v.string(), await invoke("bot_screen", { place, bot }))
+}

@@ -1,3 +1,4 @@
+use mango_protocol::bots::BotId;
 use mango_protocol::session::SessionId;
 use mango_protocol::{Family, FamilyId};
 use serde::{Deserialize, Serialize};
@@ -6,7 +7,7 @@ pub enum Display {}
 
 impl Family for Display {
     const ID: FamilyId = FamilyId::DISPLAY;
-    const VERSION: u16 = 5;
+    const VERSION: u16 = 6;
     type Request = DisplayRequest;
     type Response = DisplayResponse;
     type Event = DisplayEvent;
@@ -16,6 +17,7 @@ impl Family for Display {
 pub enum Target {
     Owner,
     Agent(SessionId),
+    Bot(BotId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -22,6 +22,7 @@ import {
   type OwnerInput,
 } from "@/lib/ipc"
 import { IS_MAC } from "@/lib/platform"
+import { useDocumentVisible } from "@/lib/visibility"
 import { report } from "@/lib/report"
 import { controlStore } from "@/state/display-control"
 
@@ -42,20 +43,6 @@ const FRAME_US = 1_000_000 / 30
 const BUTTONS = ["Left", "Middle", "Right"] as const
 const NOTCH_PX = 100
 const WHEEL_UNIT_PX = [1, NOTCH_PX / 3, NOTCH_PX * 8] as const
-
-function useDocumentVisible(): boolean {
-  const [visible, setVisible] = useState(() => document.visibilityState === "visible")
-  useEffect(() => {
-    const update = () => {
-      setVisible(document.visibilityState === "visible")
-    }
-    document.addEventListener("visibilitychange", update)
-    return () => {
-      document.removeEventListener("visibilitychange", update)
-    }
-  }, [])
-  return visible
-}
 
 function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase: (phase: Phase) => void) {
   let decoder: VideoDecoder | null = null
@@ -192,7 +179,7 @@ function Overlay({ phase, onStart }: { phase: Phase; onStart: () => void }) {
 export function DisplayViewer({ target, browser }: { target: DisplayTarget; browser: boolean }) {
   const [run, setRun] = useState(0)
   const visible = useDocumentVisible()
-  const targetKey = target.kind === "owner" ? "owner" : `${target.place}:${String(target.session)}`
+  const targetKey = `${target.place}:${String(target.session)}`
   if (!visible) return <div className="size-full bg-background" />
   return (
     <DisplayStream
@@ -224,9 +211,9 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
 
   useEffect(() => {
     const id = viewer.current
-    if (!isLive || target.kind !== "session" || id === null) return
+    if (!isLive || id === null) return
     isDisplayPageOnly(id).then(setPageOnly).catch(report)
-  }, [isLive, target.kind])
+  }, [isLive])
 
   const openAddress = () => {
     const id = viewer.current

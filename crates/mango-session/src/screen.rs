@@ -4,7 +4,7 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use mango_protocol::session::Snapshot;
 
@@ -90,6 +90,23 @@ impl Screen {
         self.size
     }
 
+    pub(crate) fn paste_bytes(&self, text: &str) -> Vec<u8> {
+        let text: String = text
+            .chars()
+            .filter_map(|character| match character {
+                '\n' => Some('\r'),
+                '\t' => Some('\t'),
+                character if character.is_control() => None,
+                character => Some(character),
+            })
+            .collect();
+        if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
+            format!("\x1b[200~{text}\x1b[201~").into_bytes()
+        } else {
+            text.into_bytes()
+        }
+    }
+
     pub(crate) fn resize(&mut self, size: Size) {
         self.term.resize(Size {
             cols: size.cols,
@@ -143,5 +160,18 @@ impl Screen {
             Point::new(start, Column(0)),
             Point::new(end, grid.last_column()),
         )
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+
+    #[test]
+    fn a_paste_is_bracketed_only_when_the_program_asked_for_it() {
+        let mut screen = Screen::new(Size { cols: 80, rows: 24 });
+        assert_eq!(screen.paste_bytes("a\nb\x1b[201~c"), b"a\rb[201~c");
+        screen.feed(b"\x1b[?2004h", |_| {});
+        assert_eq!(screen.paste_bytes("a\nb"), b"\x1b[200~a\rb\x1b[201~");
     }
 }

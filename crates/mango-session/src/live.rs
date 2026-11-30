@@ -34,6 +34,7 @@ pub(crate) enum Pending {
     },
     Text(oneshot::Sender<String>),
     Closing(oneshot::Sender<()>),
+    Pasted(oneshot::Sender<bool>),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +60,7 @@ pub(crate) struct Connection {
     link: HolderLink,
     pid: u32,
     last_output_ms: u64,
+    wire: u32,
 }
 
 pub(crate) async fn connect(dir: &SessionDir) -> Result<Connection, ConnectError> {
@@ -77,12 +79,17 @@ pub(crate) async fn connect(dir: &SessionDir) -> Result<Connection, ConnectError
         .next()
         .await
         .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))??;
-    let FromHolder::Welcome {
-        pid,
-        last_output_ms,
-    } = decode(&frame).map_err(io::Error::other)?
-    else {
-        return Err(io::Error::other("the holder did not start with a welcome").into());
+    let (pid, last_output_ms, wire) = match decode(&frame).map_err(io::Error::other)? {
+        FromHolder::Ready {
+            pid,
+            last_output_ms,
+            wire,
+        } => (pid, last_output_ms, wire),
+        FromHolder::Welcome {
+            pid,
+            last_output_ms,
+        } => (pid, last_output_ms, 0),
+        _ => return Err(io::Error::other("the holder did not start with a welcome").into()),
     };
     let (outbox, queue) = mpsc::channel(HOLDER_QUEUE);
     tokio::spawn(write_requests(sink, queue));
@@ -94,6 +101,7 @@ pub(crate) async fn connect(dir: &SessionDir) -> Result<Connection, ConnectError
         },
         pid,
         last_output_ms,
+        wire,
     })
 }
 
@@ -122,6 +130,7 @@ pub(crate) struct Live {
     link: Mutex<HolderLink>,
     pid: AtomicU32,
     last_output_ms: AtomicU64,
+    wire: AtomicU32,
     next_request: AtomicU64,
     closing: AtomicBool,
     ended: watch::Sender<bool>,
@@ -135,6 +144,7 @@ impl Live {
             link: Mutex::new(connection.link.clone()),
             pid: AtomicU32::new(connection.pid),
             last_output_ms: AtomicU64::new(connection.last_output_ms),
+            wire: AtomicU32::new(connection.wire),
             next_request: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             ended: watch::Sender::new(false),
@@ -150,6 +160,11 @@ impl Live {
         self.pid.store(connection.pid, Ordering::SeqCst);
         self.last_output_ms
             .store(connection.last_output_ms, Ordering::SeqCst);
+        self.wire.store(connection.wire, Ordering::SeqCst);
+    }
+
+    pub(crate) fn wire(&self) -> u32 {
+        self.wire.load(Ordering::SeqCst)
     }
 
     pub(crate) fn pid(&self) -> u32 {
@@ -341,7 +356,15 @@ impl Supervisor {
                 }
                 _ => eprintln!("unexpected close reply {id} from session {}", session.0),
             },
-            FromHolder::Welcome { .. } => {
+            FromHolder::Pasted { id, queued } => match self.take_pending(id) {
+                Some(Pending::Pasted(reply)) => {
+                    if reply.send(queued).is_err() {
+                        eprintln!("paste requester of session {} left", session.0);
+                    }
+                }
+                _ => eprintln!("unexpected paste reply {id} from session {}", session.0),
+            },
+            FromHolder::Welcome { .. } | FromHolder::Ready { .. } => {
                 eprintln!("unexpected welcome from session {}", session.0);
             }
         }

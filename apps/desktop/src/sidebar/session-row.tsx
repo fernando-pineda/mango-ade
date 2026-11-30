@@ -12,7 +12,9 @@ import { StateIndicator, type IndicatorState } from "./state-indicator"
 
 const INDENT = 14
 const ICON = 14
-const START = 6
+export const ROW_START = 6
+export const ROW_HEIGHT = 28
+export const ROW_GAP = 2
 
 type RowProps = {
   entry: SessionEntry
@@ -27,6 +29,14 @@ type RowProps = {
   onPointerDown: (event: React.PointerEvent) => void
 }
 
+export function rowClass(selected: boolean, entering: boolean): string {
+  return cn(
+    "relative flex h-full cursor-default items-center gap-2 rounded-md pr-1.5 transition-colors duration-100 hover:bg-accent/60 active:bg-accent/80",
+    selected && "bg-accent hover:bg-accent",
+    entering && "animate-in fade-in-0 slide-in-from-top-1 duration-150",
+  )
+}
+
 export function indicatorState(entry: SessionEntry, unseen: boolean): IndicatorState {
   const { state } = entry.session
   if (state === "working" || state === "waiting") return state
@@ -35,7 +45,7 @@ export function indicatorState(entry: SessionEntry, unseen: boolean): IndicatorS
 }
 
 function lineX(level: number): number {
-  return START + level * INDENT + ICON / 2
+  return ROW_START + level * INDENT + ICON / 2
 }
 
 function TreeLines({ guides, open }: { guides: readonly boolean[]; open: boolean }) {
@@ -49,7 +59,7 @@ function TreeLines({ guides, open }: { guides: readonly boolean[]; open: boolean
             {own ? (
               <span
                 className="absolute top-0 h-1/2 rounded-bl-md border-b border-l border-border"
-                style={{ left: lineX(level), width: START + depth * INDENT - lineX(level) - 2 }}
+                style={{ left: lineX(level), width: ROW_START + depth * INDENT - lineX(level) - 2 }}
               />
             ) : null}
             {continues ? (
@@ -86,13 +96,9 @@ export function SessionRow({
   const { session } = entry
   const depth = guides.length
   const rowProps = {
-    className: cn(
-      "relative flex h-full cursor-default items-center gap-2 rounded-md pr-1.5 transition-colors duration-100 hover:bg-accent/60 active:bg-accent/80",
-      selected && "bg-accent hover:bg-accent",
-      entering && "animate-in fade-in-0 slide-in-from-top-1 duration-150",
-    ),
+    className: rowClass(selected, entering),
     "data-session": entry.key,
-    style: { paddingLeft: START + depth * INDENT },
+    style: { paddingLeft: ROW_START + depth * INDENT },
     title: session.statusText ?? session.cwd,
     onPointerDown,
   }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
+use mango_bots::{BotsConfig, BotsService, Runners};
 use mango_bus::BusService;
 use mango_daemon::{Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence, Services};
 use mango_files::FilesService;
@@ -17,6 +18,7 @@ use mango_transport::{
 use mango_vault::VaultService;
 use tokio::sync::mpsc;
 
+use crate::bot_host::BotHost;
 use crate::directory::SessionTree;
 use crate::displays::{Displays, NoDisplay};
 
@@ -45,6 +47,8 @@ pub enum DaemonCommandError {
     #[error(transparent)]
     Bus(#[from] mango_bus::OpenError),
     #[error(transparent)]
+    Bots(#[from] mango_bots::OpenError),
+    #[error(transparent)]
     Registry(#[from] DuplicateFamily),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[error("cannot start the display service: {0}")]
@@ -58,6 +62,9 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
     let root = default_state_root()?;
     prepare_private_dir(&root)?;
     let program = std::env::current_exe().map_err(DaemonCommandError::Executable)?;
+    let mango_program = program.clone();
+    let config_file = default_config_path()?;
+    let providers_file = config_file.with_file_name("providers.toml");
     let (lifecycle, lifecycle_events) = mpsc::unbounded_channel();
     let sessions = SessionService::start(SessionConfig {
         state_dir: root.join("session"),
@@ -70,7 +77,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             program,
             args: vec![OsString::from("holder")],
         },
-        config_file: default_config_path()?,
+        config_file,
         lifecycle,
     })
     .await?;
@@ -92,22 +99,37 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         .with(files.clone())?
         .with(HostService::with_run_path(run_path(sessions_for_run)))?;
     let (services, displays) = if args.local && !cfg!(target_os = "macos") {
-        let services = services.with(VaultService::new(vault_dir, NoDisplay, timeline))?;
+        let services = services.with(VaultService::new(vault_dir.clone(), NoDisplay, timeline))?;
         (services, Displays::none())
     } else {
         Displays::start(
             services,
-            vault_dir,
+            vault_dir.clone(),
             root.join("display"),
             run_path(sessions.clone()),
             timeline,
         )
         .await?
     };
-    let services = services.identify_with(Identities {
+    let bots = BotsService::open(
+        BotsConfig {
+            state_dir: root.join("bots"),
+            providers_file,
+            mango_program,
+            daemon_socket: socket.clone(),
+        },
+        BotHost {
+            sessions: sessions.clone(),
+            displays: displays.clone(),
+            vault_dir,
+        },
+    )?;
+    let identities = Identities {
         displays: displays.clone(),
         sessions,
-    });
+        bots: bots.runners(),
+    };
+    let services = services.with(bots)?.identify_with(identities);
     tokio::spawn(follow_sessions(files, displays, lifecycle_events));
     let config = DaemonConfig {
         socket,
@@ -136,6 +158,7 @@ async fn record_timeline(
 struct Identities {
     displays: Displays,
     sessions: SessionService,
+    bots: Runners,
 }
 
 impl Callers for Identities {
@@ -143,9 +166,10 @@ impl Callers for Identities {
         match self.sessions.examine(pid) {
             Evidence::Session(session) => Evidence::Session(session),
             unproven => self
-                .displays
-                .agent_running(pid)
-                .map_or(unproven, Evidence::Session),
+                .bots
+                .examine(pid)
+                .or_else(|| self.displays.running(pid))
+                .unwrap_or(unproven),
         }
     }
 

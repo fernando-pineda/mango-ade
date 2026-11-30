@@ -1,4 +1,5 @@
 mod attach;
+mod bots;
 mod commands;
 mod config;
 mod display;
@@ -144,6 +145,20 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::run_command,
             commands::mods,
             commands::session_timeline,
+            commands::bots,
+            commands::bot_providers,
+            commands::check_bot_providers,
+            commands::set_bot_provider_enabled,
+            commands::bot_models,
+            commands::save_bot,
+            commands::delete_bot,
+            commands::bot_history,
+            commands::send_to_bot,
+            commands::stop_bot,
+            commands::clear_bot,
+            commands::bot_memory,
+            commands::set_bot_memory,
+            commands::bot_screen,
         ])
         .run(tauri::generate_context!())
 }

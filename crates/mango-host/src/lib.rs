@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mango_daemon::{Caller, EventSink, Service};
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Service};
 
 use crate::family::{Host, HostRequest, HostResponse};
 use crate::machine::Machine;
@@ -84,6 +84,7 @@ impl Service for HostService {
             (Caller::Session(_), HostRequest::Run { .. } | HostRequest::InstallSkill { .. }) => {
                 Err("only the owner may run programs or install skills through mango".to_owned())
             }
+            (Caller::Bot(_), _) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }
@@ -137,7 +138,8 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use mango_daemon::{Caller, Service};
+    use mango_daemon::{BOT_TOOLS_ONLY, Caller, Service};
+    use mango_protocol::bots::BotId;
     use mango_protocol::session::SessionId;
 
     use super::{HostError, HostService, answer};
@@ -171,6 +173,15 @@ mod tests {
             assert_eq!(host.authorize(session, &allowed), Ok(()));
         }
         assert_eq!(host.authorize(Caller::Owner, &run), Ok(()));
+    }
+
+    #[test]
+    fn a_bot_may_not_use_the_host() {
+        let host = HostService::default();
+        assert_eq!(
+            host.authorize(Caller::Bot(BotId(1)), &HostRequest::Stats),
+            Err(BOT_TOOLS_ONLY.to_owned())
+        );
     }
 
     #[test]

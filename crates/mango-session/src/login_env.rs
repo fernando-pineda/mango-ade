@@ -71,6 +71,7 @@ struct Reader {
     status_file: PathBuf,
     stale_after: Duration,
     env: watch::Sender<Option<Env>>,
+    reads: watch::Sender<u64>,
     schedule: Mutex<Schedule>,
 }
 
@@ -96,6 +97,7 @@ impl LoginEnv {
             status_file,
             stale_after,
             env: watch::Sender::new(None),
+            reads: watch::Sender::new(0),
             schedule: Mutex::new(Schedule::default()),
         }));
         login_env.reread_if_stale();
@@ -104,6 +106,20 @@ impl LoginEnv {
 
     pub(crate) async fn for_launch(&self) -> Env {
         self.reread_if_stale();
+        self.current().await
+    }
+
+    pub(crate) async fn read_again(&self) -> Env {
+        let mut reads = self.0.reads.subscribe();
+        let seen = *reads.borrow_and_update();
+        {
+            let mut schedule = self.schedule();
+            if !schedule.reading {
+                schedule.reading = true;
+                tokio::spawn(self.clone().read());
+            }
+        }
+        let _ = reads.wait_for(|read| *read > seen).await;
         self.current().await
     }
 
@@ -141,9 +157,12 @@ impl LoginEnv {
         };
         let was_failing = std::mem::replace(&mut self.schedule().failing, read.is_err());
         self.publish(read, started.elapsed(), was_failing);
-        let mut schedule = self.schedule();
-        schedule.reading = false;
-        schedule.finished_at = Some(Instant::now());
+        {
+            let mut schedule = self.schedule();
+            schedule.reading = false;
+            schedule.finished_at = Some(Instant::now());
+        }
+        self.0.reads.send_modify(|read| *read += 1);
     }
 
     fn publish(&self, read: Result<Env, LoginEnvError>, elapsed: Duration, was_failing: bool) {

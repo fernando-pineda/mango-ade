@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
-use mango_daemon::{Caller, EventSink, SendError, Service};
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{Mutex, Notify, mpsc};
@@ -140,6 +140,15 @@ impl DisplayService {
         live.stack.perform(action).await
     }
 
+    pub async fn is_open(&self, target: Target) -> bool {
+        self.inner
+            .registry
+            .lock()
+            .await
+            .displays
+            .contains_key(&target)
+    }
+
     pub async fn close(&self, target: Target) -> Result<(), DisplayError> {
         let mut registry = self.inner.registry.lock().await;
         let live = registry
@@ -152,7 +161,7 @@ impl DisplayService {
         self.inner.finish_close(&live).await
     }
 
-    async fn open_url(
+    pub async fn open_url(
         &self,
         target: Target,
         url: &str,
@@ -295,8 +304,8 @@ impl DisplayService {
             .await
     }
 
-    pub fn agent_running(&self, pid: u32) -> Option<SessionId> {
-        self.inner.backend.agent_running(pid)
+    pub fn running(&self, pid: u32) -> Option<Target> {
+        self.inner.backend.running(pid)
     }
 
     async fn respond(
@@ -365,6 +374,7 @@ impl Service for DisplayService {
         match caller {
             Caller::Owner => Ok(()),
             Caller::Session(session) => session_may(session, request),
+            Caller::Bot(_) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }
@@ -405,6 +415,7 @@ impl Inner {
         let key = match target {
             Target::Owner => "owner".to_owned(),
             Target::Agent(session) => format!("s{}", session.0),
+            Target::Bot(bot) => format!("b{}", bot.0),
         };
         self.state_dir.join("displays").join(key)
     }
@@ -527,10 +538,12 @@ impl Inner {
     fn default_profile(&self, registry: &Registry, target: Target, dir: &Path) -> PathBuf {
         match target {
             Target::Owner => self.state_dir.join(OWNER_PROFILE),
-            Target::Agent(_) => match registry.profiles_of(target).into_iter().next() {
-                Some(name) => self.state_dir.join("profiles").join(name),
-                None => dir.join(DISPOSABLE_PROFILE),
-            },
+            Target::Agent(_) | Target::Bot(_) => {
+                match registry.profiles_of(target).into_iter().next() {
+                    Some(name) => self.state_dir.join("profiles").join(name),
+                    None => dir.join(DISPOSABLE_PROFILE),
+                }
+            }
         }
     }
 

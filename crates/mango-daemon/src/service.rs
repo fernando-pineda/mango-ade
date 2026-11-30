@@ -12,7 +12,7 @@ use mango_protocol::{
 use tokio::sync::{mpsc, watch};
 use tokio_util::bytes::Bytes;
 
-use crate::caller::{Caller, Callers, Evidence};
+use crate::caller::{BOT_TOOLS_ONLY, Caller, Callers, Evidence};
 
 pub trait Service: Send + Sync + 'static {
     type Family: Family;
@@ -30,6 +30,7 @@ pub trait Service: Send + Sync + 'static {
     ) -> Result<(), String> {
         match caller {
             Caller::Owner | Caller::Session(_) => Ok(()),
+            Caller::Bot(_) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }
@@ -182,6 +183,7 @@ impl Services {
     ) -> Result<Caller, String> {
         match (evidence, key, &self.callers) {
             (Evidence::Session(session), _, _) => Ok(Caller::Session(session)),
+            (Evidence::Bot(bot), _, _) => Ok(Caller::Bot(bot)),
             (_, Some(key), Some(callers)) => callers
                 .session_with_key(key)
                 .map(Caller::Session)
@@ -232,9 +234,67 @@ struct CoreService;
 impl Service for CoreService {
     type Family = Core;
 
+    fn authorize(&self, _caller: Caller, _request: &CoreRequest) -> Result<(), String> {
+        Ok(())
+    }
+
     async fn handle(&self, request: CoreRequest, _events: EventSink<Core>) -> CoreResponse {
         match request {
             CoreRequest::Ping => CoreResponse::Pong,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mango_protocol::bots::BotId;
+    use mango_protocol::session::SessionId;
+
+    use super::*;
+
+    struct KnownKey;
+
+    impl Callers for KnownKey {
+        fn examine(&self, _pid: u32) -> Evidence {
+            Evidence::None
+        }
+
+        fn session_with_key(&self, _key: &SessionKey) -> Option<SessionId> {
+            Some(SessionId(5))
+        }
+    }
+
+    #[test]
+    fn a_bot_stays_a_bot_with_a_session_key_and_only_pings_by_default() {
+        let services = Services::new().identify_with(KnownKey);
+        let key = SessionKey("stolen".to_owned());
+        assert_eq!(
+            services.identify(Evidence::Bot(BotId(2)), Some(&key)),
+            Ok(Caller::Bot(BotId(2)))
+        );
+        assert_eq!(
+            services.identify(Evidence::None, Some(&key)),
+            Ok(Caller::Session(SessionId(5)))
+        );
+        let bot = Caller::Bot(BotId(2));
+        assert_eq!(CoreService.authorize(bot, &CoreRequest::Ping), Ok(()));
+        assert_eq!(
+            Defaulted.authorize(bot, &CoreRequest::Ping),
+            Err(BOT_TOOLS_ONLY.to_owned())
+        );
+        assert_eq!(
+            Defaulted.authorize(Caller::Session(SessionId(5)), &CoreRequest::Ping),
+            Ok(())
+        );
+    }
+
+    struct Defaulted;
+
+    impl Service for Defaulted {
+        type Family = Core;
+
+        async fn handle(&self, _request: CoreRequest, _events: EventSink<Core>) -> CoreResponse {
+            CoreResponse::Pong
         }
     }
 }

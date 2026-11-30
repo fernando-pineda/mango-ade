@@ -70,13 +70,11 @@ pub(crate) async fn launch(
 }
 
 fn holder_command(holder: &HolderCommand, session: SessionId) -> Result<Command, LaunchError> {
-    let mut command = if std::env::var_os("INVOCATION_ID").is_some() {
+    let mut command = if mango_daemon::under_systemd() {
         let unit = scope_unit(session).map_err(LaunchError::Random)?;
         let mut scoped = Command::new("systemd-run");
         scoped
-            .args(["--user", "--scope", "--quiet", "--collect"])
-            .arg(format!("--unit={unit}"))
-            .arg("--")
+            .args(mango_daemon::scope_args(&unit))
             .arg(&holder.program);
         scoped
     } else {

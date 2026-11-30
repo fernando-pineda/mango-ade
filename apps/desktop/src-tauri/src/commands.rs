@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mango_display::family::OwnerInput;
+use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot, Model};
 use mango_protocol::session::SessionId;
 use mango_vault::{Entry, EntryChange, EntrySummary};
 use tauri::WebviewWindow;
@@ -10,6 +11,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
+use crate::bots::{self, ChunkDto, HistoryDto, ProviderDto};
 use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings, UsageCommand};
@@ -566,4 +568,136 @@ pub fn mods() -> Result<ModsDto, CommandError> {
         configs,
         config_error,
     })
+}
+
+#[tauri::command]
+pub async fn bots(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<ListedBot>, CommandError> {
+    bots::list(&places.connector(place)?).await
+}
+
+#[tauri::command]
+pub async fn bot_providers(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<ProviderDto>, CommandError> {
+    bots::providers(&places.connector(place)?).await
+}
+
+#[tauri::command]
+pub async fn check_bot_providers(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<ProviderDto>, CommandError> {
+    bots::check_providers(&places.connector(place)?).await
+}
+
+#[tauri::command]
+pub async fn set_bot_provider_enabled(
+    places: State<'_, Places>,
+    place: PlaceId,
+    provider: String,
+    enabled: bool,
+) -> Result<Vec<ProviderDto>, CommandError> {
+    bots::set_provider_enabled(&places.connector(place)?, provider, enabled).await
+}
+
+#[tauri::command]
+pub async fn bot_models(
+    places: State<'_, Places>,
+    place: PlaceId,
+    provider: String,
+) -> Result<Vec<Model>, CommandError> {
+    bots::models(&places.connector(place)?, provider).await
+}
+
+#[tauri::command]
+pub async fn save_bot(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: Option<u64>,
+    spec: BotSpec,
+) -> Result<Bot, CommandError> {
+    bots::save(&places.connector(place)?, bot, spec).await
+}
+
+#[tauri::command]
+pub async fn delete_bot(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(&places.connector(place)?, BotsRequest::Delete(BotId(bot))).await
+}
+
+#[tauri::command]
+pub async fn bot_history(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<HistoryDto, CommandError> {
+    bots::history(&places.connector(place)?, bot).await
+}
+
+#[tauri::command]
+pub async fn send_to_bot(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    text: String,
+    chunks: Channel<ChunkDto>,
+) -> Result<(), CommandError> {
+    bots::send(&places.connector(place)?, bot, text, chunks).await
+}
+
+#[tauri::command]
+pub async fn stop_bot(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(&places.connector(place)?, BotsRequest::Stop(BotId(bot))).await
+}
+
+#[tauri::command]
+pub async fn clear_bot(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(&places.connector(place)?, BotsRequest::Clear(BotId(bot))).await
+}
+
+#[tauri::command]
+pub async fn bot_memory(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<Vec<String>, CommandError> {
+    bots::memory(&places.connector(place)?, bot).await
+}
+
+#[tauri::command]
+pub async fn set_bot_memory(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    memory: Vec<String>,
+) -> Result<(), CommandError> {
+    let request = BotsRequest::SetMemory {
+        bot: BotId(bot),
+        memory,
+    };
+    bots::accepted(&places.connector(place)?, request).await
+}
+
+#[tauri::command]
+pub async fn bot_screen(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<String, CommandError> {
+    bots::screen(&places.connector(place)?, bot).await
 }

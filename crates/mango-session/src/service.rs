@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use mango_daemon::{Caller, EventSink, Evidence, Service};
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Evidence, Service};
 use mango_protocol::session::{
     AgentState, ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionInfo,
     SessionKey, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
@@ -27,7 +27,7 @@ use crate::live::{ConnectError, Connection, Live, Pending, Supervisor, connect};
 use crate::login_env::{Env, LoginEnv};
 use crate::scrollback::read_range;
 use crate::store::{NewSession, Store, StoreError, StoredSession};
-use crate::wire::{HolderSpec, ToHolder, read_spec};
+use crate::wire::{HolderSpec, PASTE_WIRE, ToHolder, read_spec};
 
 const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
@@ -35,6 +35,7 @@ const MAX_SIZE: u16 = 1000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const SPLIT_QUEUE: usize = 64;
 const CONNECT_RETRY: Duration = Duration::from_secs(1);
+const PASTE_SETTLE: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -108,6 +109,14 @@ impl SessionService {
         self.0.session_path().await
     }
 
+    pub async fn login_env(&self) -> Vec<(String, String)> {
+        self.0.login_env.for_launch().await
+    }
+
+    pub async fn read_login_env_again(&self) -> Vec<(String, String)> {
+        self.0.login_env.read_again().await
+    }
+
     pub fn contains(&self, session: SessionId) -> bool {
         self.0
             .sessions()
@@ -139,6 +148,49 @@ impl SessionService {
         self.0.session_with_key(key)
     }
 
+    pub fn infos(&self) -> Result<Vec<SessionInfo>, SessionError> {
+        self.0.list()
+    }
+
+    pub async fn last_lines(&self, session: SessionId, last: u32) -> Result<String, SessionError> {
+        self.0.read(session, last).await
+    }
+
+    pub async fn paste_and_enter(
+        &self,
+        session: SessionId,
+        text: String,
+    ) -> Result<(), PasteError> {
+        let live = self.0.session(session)?;
+        let reported = self
+            .0
+            .store
+            .get(session)
+            .map_err(SessionError::from)?
+            .is_some_and(|stored| stored.status.is_some());
+        if !reported {
+            return Err(PasteError::NotReporting);
+        }
+        if live.wire() < PASTE_WIRE {
+            return Err(PasteError::Outdated);
+        }
+        let (reply, queued) = oneshot::channel();
+        live.request(|id| ToHolder::Paste { id, text }, Pending::Pasted(reply))
+            .await
+            .map_err(|_| SessionError::Interrupted(session))?;
+        if !queued
+            .await
+            .map_err(|_| SessionError::Interrupted(session))?
+        {
+            return Err(PasteError::NotReading);
+        }
+        tokio::time::sleep(PASTE_SETTLE).await;
+        self.0
+            .forward(session, ToHolder::Input(b"\r".to_vec()))
+            .await?;
+        Ok(())
+    }
+
     pub fn subtree(&self, session: SessionId) -> Result<Vec<SessionId>, SessionError> {
         if !self.contains(session) {
             return Ok(Vec::new());
@@ -160,7 +212,7 @@ impl Service for SessionService {
                 cwd,
                 command,
             } => shared.create(parent, name, cwd, command).await,
-            SessionRequest::List => shared.list(),
+            SessionRequest::List => shared.list().map(SessionResponse::Sessions),
             SessionRequest::Close { session, tree } => shared.close(session, tree).await,
             SessionRequest::Rename { session, name } => shared.rename(session, &name),
             SessionRequest::Attach {
@@ -181,7 +233,9 @@ impl Service for SessionService {
                 state,
                 text,
             } => shared.status(session, ReportedStatus { state, text }),
-            SessionRequest::Read { session, last } => shared.read(session, last).await,
+            SessionRequest::Read { session, last } => {
+                shared.read(session, last).await.map(SessionResponse::Text)
+            }
             SessionRequest::Scrollback {
                 session,
                 start,
@@ -202,6 +256,7 @@ impl Service for SessionService {
         match caller {
             Caller::Owner => Ok(()),
             Caller::Session(session) => self.0.session_may(session, request),
+            Caller::Bot(_) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }
@@ -219,6 +274,20 @@ impl From<LaunchError> for SessionError {
 }
 
 type Outcome = Result<SessionResponse, SessionError>;
+
+#[derive(Debug)]
+pub enum PasteError {
+    Session(SessionError),
+    NotReporting,
+    Outdated,
+    NotReading,
+}
+
+impl From<SessionError> for PasteError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
+    }
+}
 
 impl Shared {
     fn sessions(&self) -> MutexGuard<'_, HashMap<SessionId, Arc<Live>>> {
@@ -637,7 +706,7 @@ impl Shared {
         Ok(stored.cwd)
     }
 
-    fn list(&self) -> Outcome {
+    fn list(&self) -> Result<Vec<SessionInfo>, SessionError> {
         let stored = self.store.all()?;
         let sessions = self.sessions();
         let infos = stored
@@ -649,7 +718,7 @@ impl Shared {
                     .then(|| info(stored, 0, stored.status_at_ms, None)),
             })
             .collect();
-        Ok(SessionResponse::Sessions(infos))
+        Ok(infos)
     }
 
     async fn close(&self, session: SessionId, tree: bool) -> Outcome {
@@ -758,14 +827,13 @@ impl Shared {
         ))
     }
 
-    async fn read(&self, session: SessionId, last: u32) -> Outcome {
+    async fn read(&self, session: SessionId, last: u32) -> Result<String, SessionError> {
         let live = self.session(session)?;
         let (reply, text) = oneshot::channel();
         live.request(|id| ToHolder::Read { id, last }, Pending::Text(reply))
             .await
             .map_err(|_| SessionError::Interrupted(session))?;
-        let text = text.await.map_err(|_| SessionError::Interrupted(session))?;
-        Ok(SessionResponse::Text(text))
+        text.await.map_err(|_| SessionError::Interrupted(session))
     }
 
     fn watch(&self, events: EventSink<Session>) -> SessionResponse {

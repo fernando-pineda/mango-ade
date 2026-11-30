@@ -23,5 +23,5 @@ pub use holder::{HolderError, run_holder};
 pub use launch::HolderCommand;
 pub use launch_alias::{LaunchAliasError, LaunchAliases};
 pub use login_env::{LoginEnvStatus, read_login_env_status};
-pub use service::{Lifecycle, SessionConfig, SessionService, SessionServiceError};
+pub use service::{Lifecycle, PasteError, SessionConfig, SessionService, SessionServiceError};
 pub use wire::SpecError;

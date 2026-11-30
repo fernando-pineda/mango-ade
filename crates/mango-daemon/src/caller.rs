@@ -1,14 +1,19 @@
+use mango_protocol::bots::BotId;
 use mango_protocol::session::{SessionId, SessionKey};
+
+pub const BOT_TOOLS_ONLY: &str = "a bot may use only its own tools";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller {
     Owner,
     Session(SessionId),
+    Bot(BotId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Evidence {
     Session(SessionId),
+    Bot(BotId),
     None,
     Unproven(String),
 }

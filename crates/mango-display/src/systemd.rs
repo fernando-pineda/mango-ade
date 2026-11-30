@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::Instant;
 
+use mango_protocol::bots::BotId;
 use mango_protocol::session::SessionId;
 
 use crate::family::{DisplayError, Target};
@@ -20,6 +21,7 @@ const ZOMBIE: &str = "Z";
 const SESSION_BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
 const NO_SESSION_BUS_KEEPS_CHROME_IN_SLICE: &str = "disabled:";
 const AGENT_PREFIX: &str = "s";
+const BOT_PREFIX: &str = "b";
 const SLICE_SUFFIX: &str = ".slice";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,15 +34,21 @@ impl Slice {
         let key = match target {
             Target::Owner => "owner".to_owned(),
             Target::Agent(session) => format!("{AGENT_PREFIX}{}", session.0),
+            Target::Bot(bot) => format!("{BOT_PREFIX}{}", bot.0),
         };
         Self::named(instance, &key)
     }
 
-    pub fn agent_of(instance: &str, unit: &str) -> Option<SessionId> {
-        let id = unit
-            .strip_prefix(&Self::named(instance, AGENT_PREFIX).stem)?
-            .strip_suffix(SLICE_SUFFIX)?;
-        id.parse().ok().map(SessionId)
+    pub fn target_of(instance: &str, unit: &str) -> Option<Target> {
+        let id = |prefix| {
+            unit.strip_prefix(&Self::named(instance, prefix).stem)?
+                .strip_suffix(SLICE_SUFFIX)?
+                .parse()
+                .ok()
+        };
+        id(AGENT_PREFIX)
+            .map(|session| Target::Agent(SessionId(session)))
+            .or_else(|| id(BOT_PREFIX).map(|bot| Target::Bot(BotId(bot))))
     }
 
     pub fn doctor(instance: &str) -> Self {
@@ -264,4 +272,24 @@ async fn systemctl(args: &[String]) -> Result<String, DisplayError> {
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_display_slice_names_its_agent_or_bot() {
+        for target in [Target::Agent(SessionId(3)), Target::Bot(BotId(3))] {
+            let unit = format!("{}{SLICE_SUFFIX}", Slice::of("i", target).stem);
+            assert_eq!(Slice::target_of("i", &unit), Some(target), "{unit}");
+        }
+        let owner = format!("{}{SLICE_SUFFIX}", Slice::of("i", Target::Owner).stem);
+        assert_eq!(Slice::target_of("i", &owner), None);
+        let other = format!(
+            "{}{SLICE_SUFFIX}",
+            Slice::of("j", Target::Bot(BotId(3))).stem
+        );
+        assert_eq!(Slice::target_of("i", &other), None);
+    }
 }
