@@ -12,6 +12,7 @@ use mango_protocol::bots::{
     Part, Role,
 };
 use mango_protocol::session::SessionId;
+use mango_test_support::{Guard, Owner};
 
 const MANGO: &str = env!("CARGO_BIN_EXE_mango");
 const BOT_TOOLS_ONLY: &str = "a bot may use only its own tools";
@@ -22,6 +23,7 @@ const CANARY: &str = "MANGO_BOTS_TEST_CANARY";
 struct Host {
     dir: PathBuf,
     daemon: Child,
+    guard: Option<Guard>,
 }
 
 impl Host {
@@ -40,14 +42,22 @@ impl Host {
         let config = dir.join("config/mango");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("providers.toml"), providers).unwrap();
-        let daemon = daemon(&dir);
-        Self { dir, daemon }
+        let mut guard = Guard::start(
+            "teardown_guard",
+            &Owner::new(&dir, &dir.join("mango.sock"), Path::new(MANGO)),
+        );
+        let daemon = daemon(&dir, &mut guard);
+        Self {
+            dir,
+            daemon,
+            guard: Some(guard),
+        }
     }
 
     fn restart(&mut self) {
         self.daemon.kill().unwrap();
         self.daemon.wait().unwrap();
-        self.daemon = daemon(&self.dir);
+        self.daemon = daemon(&self.dir, self.guard.as_mut().unwrap());
     }
 
     async fn client(&self) -> Client {
@@ -143,11 +153,18 @@ impl Drop for Host {
     fn drop(&mut self) {
         self.daemon.kill().unwrap();
         self.daemon.wait().unwrap();
+        drop(self.guard.take());
         std::fs::remove_dir_all(&self.dir).unwrap();
     }
 }
 
-fn daemon(dir: &Path) -> Child {
+#[test]
+#[ignore = "teardown guard, started by every Host"]
+fn teardown_guard() {
+    mango_test_support::guard();
+}
+
+fn daemon(dir: &Path, guard: &mut Guard) -> Child {
     let mut daemon = mango(dir)
         .env(CANARY, "visible")
         .args(["daemon", "--local"])
@@ -161,6 +178,7 @@ fn daemon(dir: &Path) -> Child {
         )
         .spawn()
         .unwrap();
+    guard.adopt(daemon.id());
     let socket = dir.join("mango.sock");
     for _ in 0..WAIT_STEPS {
         if UnixStream::connect(&socket).is_ok() {
