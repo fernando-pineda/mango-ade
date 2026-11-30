@@ -2,7 +2,7 @@ import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { viewStore } from "@/state/view"
 
-import { botProviders, clearBot, deleteBot, listBots, type Bot, type ListedBot, type Provider } from "./ipc"
+import { botProviders, clearBot, deleteBot, listBots, setBotProviderEnabled, type Bot, type ListedBot, type Provider } from "./ipc"
 
 export const BOTS_INTERVAL_MS = 1500
 
@@ -54,6 +54,15 @@ export async function loadProviders(place: PlaceId) {
   } catch (failure) {
     update(place, (previous) => ({ ...previous, providersError: `Could not load the providers: ${String(failure)}` }))
   }
+}
+
+export async function setProviderEnabled(place: PlaceId, provider: string, enabled: boolean) {
+  const providers = await setBotProviderEnabled(place, provider, enabled)
+  update(place, (previous) => ({ ...previous, providers, providersError: null }))
+}
+
+export function usableProviders(providers: readonly Provider[]): readonly Provider[] {
+  return providers.filter((provider) => provider.status.state === "ready")
 }
 
 export function keepPlaces(places: readonly PlaceId[]) {

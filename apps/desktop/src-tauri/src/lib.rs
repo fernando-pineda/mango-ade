@@ -147,6 +147,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::session_timeline,
             commands::bots,
             commands::bot_providers,
+            commands::set_bot_provider_enabled,
             commands::bot_models,
             commands::save_bot,
             commands::delete_bot,

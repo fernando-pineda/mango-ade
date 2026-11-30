@@ -18,11 +18,19 @@ const botSchema = v.object({ id: v.number(), spec: specSchema })
 
 const listedSchema = v.object({ bot: botSchema, replying: v.boolean() })
 
+const providerStatusSchema = v.variant("state", [
+  v.object({ state: v.literal("ready") }),
+  v.object({ state: v.literal("turned-off") }),
+  v.object({ state: v.literal("not-found"), command: v.string() }),
+  v.object({ state: v.literal("needs-vault-entry"), entry: v.string() }),
+  v.object({ state: v.literal("vault-unreadable"), error: v.string() }),
+])
+
 const providerSchema = v.object({
   id: v.string(),
   label: v.string(),
   restricted: v.boolean(),
-  unusable: v.nullable(v.string()),
+  status: providerStatusSchema,
 })
 
 const modelSchema = v.object({ id: v.string(), name: v.string() })
@@ -82,6 +90,7 @@ export type BotSpec = v.InferOutput<typeof specSchema>
 export type Bot = v.InferOutput<typeof botSchema>
 export type ListedBot = v.InferOutput<typeof listedSchema>
 export type Provider = v.InferOutput<typeof providerSchema>
+export type ProviderStatus = v.InferOutput<typeof providerStatusSchema>
 export type Model = v.InferOutput<typeof modelSchema>
 export type BotAction = v.InferOutput<typeof actionSchema>
 export type BotOutcome = v.InferOutput<typeof outcomeSchema>
@@ -95,6 +104,10 @@ export async function listBots(place: PlaceId): Promise<ListedBot[]> {
 
 export async function botProviders(place: PlaceId): Promise<Provider[]> {
   return v.parse(v.array(providerSchema), await invoke("bot_providers", { place }))
+}
+
+export async function setBotProviderEnabled(place: PlaceId, provider: string, enabled: boolean): Promise<Provider[]> {
+  return v.parse(v.array(providerSchema), await invoke("set_bot_provider_enabled", { place, provider, enabled }))
 }
 
 export async function botModels(place: PlaceId, provider: string): Promise<Model[]> {

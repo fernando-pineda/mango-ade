@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mango_display::family::OwnerInput;
-use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot, Model, Provider};
+use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot, Model};
 use mango_protocol::session::SessionId;
 use mango_vault::{Entry, EntryChange, EntrySummary};
 use tauri::WebviewWindow;
@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
-use crate::bots::{self, ChunkDto, HistoryDto};
+use crate::bots::{self, ChunkDto, HistoryDto, ProviderDto};
 use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings, UsageCommand};
@@ -582,8 +582,18 @@ pub async fn bots(
 pub async fn bot_providers(
     places: State<'_, Places>,
     place: PlaceId,
-) -> Result<Vec<Provider>, CommandError> {
+) -> Result<Vec<ProviderDto>, CommandError> {
     bots::providers(&places.connector(place)?).await
+}
+
+#[tauri::command]
+pub async fn set_bot_provider_enabled(
+    places: State<'_, Places>,
+    place: PlaceId,
+    provider: String,
+    enabled: bool,
+) -> Result<Vec<ProviderDto>, CommandError> {
+    bots::set_provider_enabled(&places.connector(place)?, provider, enabled).await
 }
 
 #[tauri::command]

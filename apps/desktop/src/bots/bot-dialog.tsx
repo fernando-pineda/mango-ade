@@ -6,8 +6,10 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import type { PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
+import { viewStore } from "@/state/view"
 
 import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
+import { botEditorStore } from "./store"
 import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type Provider } from "./ipc"
 
 const DEFAULT_MODEL = "default"
@@ -21,8 +23,13 @@ function FieldLabel({ label, children }: { label: string; children: React.ReactN
   )
 }
 
+function manageProviders() {
+  botEditorStore.set(null)
+  viewStore.set("settings")
+}
+
 function firstUsable(providers: readonly Provider[]): string {
-  return providers.find((provider) => provider.unusable === null)?.id ?? ""
+  return providers.find((provider) => provider.status.state === "ready")?.id ?? ""
 }
 
 type LoadedModels = { provider: string; models: readonly Model[] | null; error: string | null }
@@ -93,7 +100,8 @@ function BotForm({
   const [error, setError] = useState<string | null>(null)
   const models = useModels(place, provider)
   const chosen = providers.find((candidate) => candidate.id === provider)
-  const ready = name.trim() !== "" && chosen !== undefined && chosen.unusable === null && !busy
+  const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
+  const ready = name.trim() !== "" && chosen?.status.state === "ready" && !busy
 
   const submit = async () => {
     if (!ready) return
@@ -188,18 +196,21 @@ function BotForm({
                 <SelectValue>{chosen?.label ?? "Choose a provider"}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {providers.map((option) => (
-                  <SelectItem key={option.id} disabled={option.unusable !== null} value={option.id}>
+                {listed.map((option) => (
+                  <SelectItem key={option.id} disabled={option.status.state !== "ready"} value={option.id}>
                     <span className="flex min-w-0 flex-col">
                       <span>{option.label}</span>
-                      {option.unusable !== null ? (
-                        <span className="truncate text-[11px] text-muted-foreground">{option.unusable}</span>
-                      ) : option.restricted ? null : (
-                        <span className="truncate text-[11px] text-muted-foreground">Keeps its own shell and file tools</span>
-                      )}
+                      {option.restricted ? null : <span className="text-[11px] text-muted-foreground">Keeps its own shell and file tools</span>}
                     </span>
                   </SelectItem>
                 ))}
+                <button
+                  className="mt-1 w-full rounded-sm border-t border-border px-2 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                  type="button"
+                  onClick={manageProviders}
+                >
+                  Manage providers
+                </button>
               </SelectContent>
             </Select>
           </FieldLabel>

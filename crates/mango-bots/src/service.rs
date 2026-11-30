@@ -3,7 +3,7 @@ use std::fs::DirBuilder;
 use std::future::Future;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
-    Computer, ListedBot, Model, Outcome, Part, Provider, Role,
+    Computer, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
@@ -240,6 +240,9 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::SetMemory { bot, memory } => shared.set_memory(bot, &memory),
             BotsRequest::Screen(bot) => shared.screen(bot).await,
             BotsRequest::Act { key, action } => shared.act(&key, action).await,
+            BotsRequest::SetProviderEnabled { provider, enabled } => {
+                shared.set_provider_enabled(&provider, enabled).await
+            }
         };
         outcome.unwrap_or_else(BotsResponse::Error)
     }
@@ -255,13 +258,36 @@ impl<H: Host> Shared<H> {
         let mut providers = Vec::new();
         for spec in providers::load(&self.config.providers_file) {
             providers.push(Provider {
-                unusable: self.unusable(&spec, &env).await,
+                status: self.status(&spec, &env).await,
                 id: spec.id,
                 label: spec.label,
                 restricted: spec.restricted,
             });
         }
         providers
+    }
+
+    async fn set_provider_enabled(
+        &self,
+        provider: &str,
+        enabled: bool,
+    ) -> Result<BotsResponse, BotsError> {
+        if !providers::load(&self.config.providers_file)
+            .iter()
+            .any(|spec| spec.id == provider)
+        {
+            return Err(BotsError::UnknownProvider(provider.to_owned()));
+        }
+        providers::set_enabled(&self.config.providers_file, provider, enabled)
+            .map_err(BotsError::Storage)?;
+        if !enabled {
+            for bot in self.store.bots()? {
+                if bot.spec.provider == provider {
+                    self.discard_agent(bot.id);
+                }
+            }
+        }
+        Ok(BotsResponse::Providers(self.providers().await))
     }
 
     async fn inherited_env(&self) -> Vec<(String, String)> {
@@ -278,25 +304,27 @@ impl<H: Host> Shared<H> {
             .collect()
     }
 
-    async fn unusable(&self, spec: &ProviderSpec, env: &[(String, String)]) -> Option<String> {
+    async fn status(&self, spec: &ProviderSpec, env: &[(String, String)]) -> ProviderStatus {
         if !spec.enabled {
-            return Some(format!(
-                "Has its own shell and file tools. To allow it, add enabled = true under id = \"{}\" in {}",
-                spec.id,
-                self.config.providers_file.display()
-            ));
+            return ProviderStatus::TurnedOff;
         }
         if spec.program(path_of(env)).is_none() {
-            return Some(not_installed(spec, &self.config.providers_file));
+            return ProviderStatus::NotFound {
+                command: spec.command.clone(),
+            };
         }
         for entry in spec.vault_env.values() {
             match self.host.password(entry).await {
                 Ok(Some(_)) => {}
-                Ok(None) => return Some(format!("add the vault entry {entry}")),
-                Err(error) => return Some(error),
+                Ok(None) => {
+                    return ProviderStatus::NeedsVaultEntry {
+                        entry: entry.clone(),
+                    };
+                }
+                Err(error) => return ProviderStatus::VaultUnreadable(error),
             }
         }
-        None
+        ProviderStatus::Ready
     }
 
     async fn usable_provider(&self, id: &str) -> Result<Usable, BotsError> {
@@ -305,18 +333,19 @@ impl<H: Host> Shared<H> {
             .find(|spec| spec.id == id)
             .ok_or_else(|| BotsError::UnknownProvider(id.to_owned()))?;
         let env = self.inherited_env().await;
-        if let Some(reason) = self.unusable(&spec, &env).await {
-            return Err(BotsError::Unusable {
-                provider: id.to_owned(),
-                reason,
-            });
+        let unusable = |status: &ProviderStatus| BotsError::Unusable {
+            provider: id.to_owned(),
+            reason: unusable_reason(status),
+        };
+        let status = self.status(&spec, &env).await;
+        if status != ProviderStatus::Ready {
+            return Err(unusable(&status));
         }
-        let program = spec
-            .program(path_of(&env))
-            .ok_or_else(|| BotsError::Unusable {
-                provider: id.to_owned(),
-                reason: not_installed(&spec, &self.config.providers_file),
-            })?;
+        let program = spec.program(path_of(&env)).ok_or_else(|| {
+            unusable(&ProviderStatus::NotFound {
+                command: spec.command.clone(),
+            })
+        })?;
         let env = self.agent_env(&spec, env).await?;
         Ok(Usable { spec, program, env })
     }
@@ -966,12 +995,18 @@ fn path_of(env: &[(String, String)]) -> Option<&str> {
         .find_map(|(key, value)| (key == "PATH").then_some(value.as_str()))
 }
 
-fn not_installed(spec: &ProviderSpec, providers_file: &Path) -> String {
-    format!(
-        "{} is not on the login shell PATH. Install it, or set its full path as command in {}",
-        spec.command,
-        providers_file.display()
-    )
+fn unusable_reason(status: &ProviderStatus) -> String {
+    match status {
+        ProviderStatus::Ready => "ready".to_owned(),
+        ProviderStatus::TurnedOff => {
+            "turned off in Settings, because it keeps its own shell and file tools".to_owned()
+        }
+        ProviderStatus::NotFound { command } => {
+            format!("{command} is not on the login shell PATH")
+        }
+        ProviderStatus::NeedsVaultEntry { entry } => format!("add the vault entry {entry}"),
+        ProviderStatus::VaultUnreadable(error) => error.clone(),
+    }
 }
 
 fn agent_error(error: AcpError) -> BotsError {

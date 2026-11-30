@@ -1,7 +1,9 @@
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 
+use mango_protocol::bots::{Bots, BotsRequest};
 use serde_json::{Value, json};
 
 struct Tools {
@@ -268,6 +270,22 @@ impl Agent {
                     json!({ "sessionId": self.session, "path": "/etc/hostname" }),
                 );
                 self.say(&format!("fs: {}", reply["error"]["code"]));
+            }
+            "set-provider" => {
+                let (socket, provider) = rest.split_once(' ').unwrap();
+                let outcome = tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    let mut client = mango_client::Client::connect_unix(Path::new(socket))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    client
+                        .request::<Bots>(BotsRequest::SetProviderEnabled {
+                            provider: provider.to_owned(),
+                            enabled: true,
+                        })
+                        .await
+                        .map_err(|error| error.to_string())
+                });
+                self.say(&format!("set-provider: {outcome:?}"));
             }
             "env" => {
                 let visible: Vec<String> = std::env::vars().map(|(name, _)| name).collect();

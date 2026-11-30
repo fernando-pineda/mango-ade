@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 use toml::Table;
+use toml_edit::{ArrayOfTables, DocumentMut, Item, value};
 
 const BUNDLED: &str = include_str!("../providers.toml");
 
@@ -91,6 +92,42 @@ fn merge(mut providers: Vec<Table>, owner: Vec<Table>) -> Vec<Table> {
         }
     }
     providers
+}
+
+pub(crate) fn set_enabled(owner_file: &Path, id: &str, enabled: bool) -> Result<(), String> {
+    let shown = owner_file.display();
+    let text = match std::fs::read_to_string(owner_file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("cannot read {shown}: {error}")),
+    };
+    let mut document: DocumentMut = text
+        .parse()
+        .map_err(|error| format!("{shown} is not valid TOML: {error}"))?;
+    let entries = document
+        .entry("provider")
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+        .as_array_of_tables_mut()
+        .ok_or_else(|| format!("provider in {shown} is not a list of [[provider]] tables"))?;
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| entry.get("id").and_then(Item::as_str) == Some(id))
+    {
+        entry["enabled"] = value(enabled);
+    } else {
+        let mut entry = toml_edit::Table::new();
+        entry["id"] = value(id);
+        entry["enabled"] = value(enabled);
+        entries.push(entry);
+    }
+    let write = || {
+        let dir = owner_file.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let staged = owner_file.with_extension("toml.tmp");
+        std::fs::write(&staged, document.to_string())?;
+        std::fs::rename(&staged, owner_file)
+    };
+    write().map_err(|error: std::io::Error| format!("cannot write {shown}: {error}"))
 }
 
 fn find_program(command: &str, path: Option<&str>) -> Option<PathBuf> {

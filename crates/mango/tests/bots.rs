@@ -9,9 +9,9 @@ use std::time::Duration;
 use mango_client::Client;
 use mango_protocol::bots::{
     Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Outcome,
-    Part, Role,
+    Part, Provider, ProviderStatus, Role,
 };
-use mango_protocol::session::SessionId;
+use mango_protocol::session::{SessionId, SessionKey};
 use mango_test_support::{Guard, Owner};
 
 const MANGO: &str = env!("CARGO_BIN_EXE_mango");
@@ -139,6 +139,21 @@ impl Host {
         let agent = self.session(&["--name", "worker", "--", "sh", "-c", &script]);
         self.wait_for_line(agent, "ready");
         agent
+    }
+
+    fn line_starting(&self, session: SessionId, prefix: &str) -> String {
+        let session = session.0.to_string();
+        for _ in 0..WAIT_STEPS {
+            let text = self.mango(&["read", &session, "--last", "20"]);
+            if let Some(rest) = text
+                .lines()
+                .find_map(|line| line.trim_end().strip_prefix(prefix))
+            {
+                return rest.to_owned();
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        panic!("session {session} never showed a line starting with {prefix:?}");
     }
 
     fn wait_for_line(&self, session: SessionId, expected: &str) {
@@ -294,12 +309,12 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
         .iter()
         .find(|provider| provider.id == "fake")
         .unwrap();
-    assert_eq!(fake.unusable, None);
+    assert_eq!(fake.status, ProviderStatus::Ready);
     assert!(
         providers
             .iter()
             .filter(|provider| !provider.restricted)
-            .all(|provider| provider.unusable.is_some())
+            .all(|provider| provider.status == ProviderStatus::TurnedOff)
     );
     let models = host
         .request(BotsRequest::Models {
@@ -738,12 +753,20 @@ async fn agent_failures_are_reported_and_the_next_message_starts_over() {
         listed
             .iter()
             .find(|provider| provider.id == id)
-            .and_then(|provider| provider.unusable.clone())
+            .map(|provider| provider.status.clone())
     };
-    assert!(
-        reason("missing").is_some_and(|reason| reason.contains("is not on the login shell PATH"))
+    assert_eq!(
+        reason("missing"),
+        Some(ProviderStatus::NotFound {
+            command: "/nonexistent/agent".to_owned()
+        })
     );
-    assert!(reason("vaulted").is_some());
+    assert_eq!(
+        reason("vaulted"),
+        Some(ProviderStatus::NeedsVaultEntry {
+            entry: "no-such-entry".to_owned()
+        })
+    );
 
     let bot = create(&host, None).await;
     let exited = host.turn(bot, "exit").await;
@@ -812,7 +835,7 @@ async fn a_provider_found_only_on_the_login_path_starts_with_the_login_environme
         .iter()
         .find(|provider| provider.id == "login")
         .unwrap();
-    assert_eq!(login.unusable, None);
+    assert_eq!(login.status, ProviderStatus::Ready);
     let BotsResponse::Models(models) = host
         .request(BotsRequest::Models {
             provider: "login".to_owned(),
@@ -831,6 +854,91 @@ async fn a_provider_found_only_on_the_login_path_starts_with_the_login_environme
     let env = said(&host.turn(bot.id, "env").await);
     assert!(env.contains("PATH"), "{env}");
     assert!(!env.contains("LOGIN_SECRET"), "{env}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_owner_turns_a_provider_on_or_off() {
+    let providers = format!(
+        "# owner notes stay\n{}\n[[provider]]\nid = \"open\"\nlabel = \"Open\"\ncommand = \"{}\"\nrestricted = false\nenabled = false\n",
+        fake_provider(),
+        fake_agent().display()
+    );
+    let host = Host::with_providers(&providers);
+    let socket = host.dir.join("mango.sock");
+    let open_status = |listed: &[Provider]| {
+        listed
+            .iter()
+            .find(|provider| provider.id == "open")
+            .map(|provider| provider.status.clone())
+    };
+    let set = |enabled| BotsRequest::SetProviderEnabled {
+        provider: "open".to_owned(),
+        enabled,
+    };
+
+    let session = host.session(&[
+        "--name",
+        "keyed",
+        "--",
+        "sh",
+        "-c",
+        "echo \"key=$MANGO_SESSION_KEY\"; exec cat",
+    ]);
+    let key = host.line_starting(session, "key=");
+    let mut as_session = Client::connect_unix_as(&socket, Some(SessionKey(key)))
+        .await
+        .unwrap();
+    let refused = as_session.request::<Bots>(set(true)).await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("only the owner")),
+        "{refused:?}"
+    );
+    let bot = create(&host, None).await;
+    let from_bot = said(
+        &host
+            .turn(bot, &format!("set-provider {} open", socket.display()))
+            .await,
+    );
+    assert!(from_bot.contains(BOT_TOOLS_ONLY), "{from_bot}");
+    let BotsResponse::Providers(listed) = host.request(BotsRequest::Providers).await else {
+        panic!("no providers");
+    };
+    assert_eq!(open_status(&listed), Some(ProviderStatus::TurnedOff));
+
+    let BotsResponse::Providers(listed) = host.request(set(true)).await else {
+        panic!("not turned on");
+    };
+    assert_eq!(open_status(&listed), Some(ProviderStatus::Ready));
+    let file = std::fs::read_to_string(host.dir.join("config/mango/providers.toml")).unwrap();
+    assert!(file.starts_with("# owner notes stay"), "{file}");
+    let mut open = spec(None);
+    open.provider = "open".to_owned();
+    let BotsResponse::Bot(open) = host.request(BotsRequest::Create(open)).await else {
+        panic!("create failed");
+    };
+    assert_eq!(said(&host.turn(open.id, "echo hi").await), "echo: hi");
+
+    let BotsResponse::Providers(listed) = host.request(set(false)).await else {
+        panic!("not turned off");
+    };
+    assert_eq!(open_status(&listed), Some(ProviderStatus::TurnedOff));
+    let off = host.turn(open.id, "echo again").await;
+    assert!(
+        matches!(off.last(), Some(BotEvent::Failed(reason)) if reason.contains("turned off")),
+        "{off:?}"
+    );
+    let unknown = host
+        .request(BotsRequest::SetProviderEnabled {
+            provider: "nope".to_owned(),
+            enabled: true,
+        })
+        .await;
+    assert_eq!(
+        unknown,
+        BotsResponse::Error(BotsError::UnknownProvider("nope".to_owned()))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

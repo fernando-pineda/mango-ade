@@ -2,8 +2,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
     Action, ArtifactKind, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest,
-    BotsResponse, ChatMessage, Computer, ListedBot, Model, Outcome, Part, Provider, Role,
-    ScrollDirection,
+    BotsResponse, ChatMessage, Computer, ListedBot, Model, Outcome, Part, Provider, ProviderStatus,
+    Role, ScrollDirection,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -80,6 +80,44 @@ pub enum PartDto {
         action: ActionDto,
         outcome: Option<OutcomeDto>,
     },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderDto {
+    id: String,
+    label: String,
+    restricted: bool,
+    status: ProviderStatusDto,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum ProviderStatusDto {
+    Ready,
+    TurnedOff,
+    NotFound { command: String },
+    NeedsVaultEntry { entry: String },
+    VaultUnreadable { error: String },
+}
+
+impl From<Provider> for ProviderDto {
+    fn from(provider: Provider) -> Self {
+        let status = match provider.status {
+            ProviderStatus::Ready => ProviderStatusDto::Ready,
+            ProviderStatus::TurnedOff => ProviderStatusDto::TurnedOff,
+            ProviderStatus::NotFound { command } => ProviderStatusDto::NotFound { command },
+            ProviderStatus::NeedsVaultEntry { entry } => {
+                ProviderStatusDto::NeedsVaultEntry { entry }
+            }
+            ProviderStatus::VaultUnreadable(error) => ProviderStatusDto::VaultUnreadable { error },
+        };
+        Self {
+            id: provider.id,
+            label: provider.label,
+            restricted: provider.restricted,
+            status,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -220,9 +258,27 @@ pub async fn list(connector: &Connector) -> Result<Vec<ListedBot>, CommandError>
     }
 }
 
-pub async fn providers(connector: &Connector) -> Result<Vec<Provider>, CommandError> {
-    match request(connector, BotsRequest::Providers).await? {
-        BotsResponse::Providers(providers) => Ok(providers),
+pub async fn providers(connector: &Connector) -> Result<Vec<ProviderDto>, CommandError> {
+    provider_list(request(connector, BotsRequest::Providers).await?)
+}
+
+pub async fn set_provider_enabled(
+    connector: &Connector,
+    provider: String,
+    enabled: bool,
+) -> Result<Vec<ProviderDto>, CommandError> {
+    provider_list(
+        request(
+            connector,
+            BotsRequest::SetProviderEnabled { provider, enabled },
+        )
+        .await?,
+    )
+}
+
+fn provider_list(response: BotsResponse) -> Result<Vec<ProviderDto>, CommandError> {
+    match response {
+        BotsResponse::Providers(providers) => Ok(providers.into_iter().map(Into::into).collect()),
         _ => Err(CommandError::Unexpected),
     }
 }
