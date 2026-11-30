@@ -6,6 +6,10 @@ import { splitBeside } from "@/actions"
 import { App } from "@/app"
 import "@/index.css"
 import { onSplit } from "@/lib/ipc"
+import { IS_MAC } from "@/lib/platform"
+import { report } from "@/lib/report"
+import { startAppZoom } from "@/shell/app-zoom"
+import { watchFullscreen } from "@/shell/fullscreen"
 import { placesStore, startPlaces, type SessionKey } from "@/state/places"
 import { pruneGone } from "@/state/workspace"
 import { disposeGone } from "@/terminal/warm-terminals"
@@ -29,6 +33,10 @@ startPlaces().catch((error: unknown) => {
 onSplit(splitBeside).catch((error: unknown) => {
   console.error(error)
 })
+
+startAppZoom().catch(report)
+
+if (IS_MAC) watchFullscreen().catch(report)
 
 const root = document.getElementById("root")
 if (!root) throw new Error("index.html has no #root")

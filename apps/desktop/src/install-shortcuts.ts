@@ -3,6 +3,7 @@ import { IS_MAC } from "@/lib/platform"
 import { actionFor, type Action } from "@/shortcuts"
 import { moveFocus, toggleZoom } from "@/state/workspace"
 import { report } from "@/lib/report"
+import { changeAppZoom } from "@/shell/app-zoom"
 
 function perform(action: Action, openPalette: () => void) {
   switch (action.kind) {
@@ -17,6 +18,9 @@ function perform(action: Action, openPalette: () => void) {
       return
     case "zoom":
       toggleZoom()
+      return
+    case "appZoom":
+      changeAppZoom(action.change)
       return
   }
 }

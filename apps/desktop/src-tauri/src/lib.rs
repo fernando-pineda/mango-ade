@@ -13,6 +13,7 @@ mod test_daemon;
 mod tests;
 mod vault;
 mod watch;
+mod zoom;
 
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use crate::config::PlaceId;
 use crate::dashboard_files::{PublishTransfer, TransferDto, Transfers};
 use crate::place::{PlaceSnapshot, Places, Publish};
 use crate::watch::{PublishSplit, Split};
+use crate::zoom::Zoom;
 
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
@@ -59,6 +61,11 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(places);
             app.manage(Attachments::default());
             app.manage(Transfers::new(publish_transfer));
+            let zoom = Zoom::load(app.path().app_config_dir()?.join("zoom"));
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_zoom(zoom::factor(zoom.percent()))?;
+            }
+            app.manage(zoom);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -87,6 +94,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::vault_update,
             commands::vault_delete,
             commands::vault_copy,
+            commands::zoom,
+            commands::zoom_level,
         ])
         .run(tauri::generate_context!())
 }
