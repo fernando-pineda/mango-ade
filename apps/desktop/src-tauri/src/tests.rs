@@ -27,6 +27,9 @@ use crate::test_daemon::{NoNetwork, serve_mismatch, session_services};
 use crate::watch::{Edge, Split};
 use crate::zoom::{Zoom, ZoomChange};
 
+#[cfg(target_os = "linux")]
+mod display;
+
 const DEADLINE: Duration = Duration::from_secs(15);
 const SIZE: Size = Size { cols: 80, rows: 24 };
 
@@ -197,6 +200,8 @@ enum Served {
     Nothing,
     Sessions,
     Bus,
+    #[cfg(target_os = "linux")]
+    Display,
 }
 
 impl Daemon {
@@ -221,6 +226,8 @@ impl Daemon {
                         .await
                         .unwrap(),
                     Served::Bus => bus_services(&state).unwrap(),
+                    #[cfg(target_os = "linux")]
+                    Served::Display => display::services(&state).await,
                 };
                 serve_until(config, NoNetwork, services, async {
                     let _ = stopped.await;

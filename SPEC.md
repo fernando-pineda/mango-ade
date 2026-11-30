@@ -111,11 +111,11 @@ Main window, two zones only: a left sidebar and the terminal area.
 - Row, left to right: program icon, name, then right-aligned: place label (host name or `mac`, agent rows only), collapse chevron (rows with children only), time since last activity, state indicator. The selected row has a rounded filled background. A display mark shows when the agent has a live display.
 - State indicator: amber spinning partial ring = working, amber dot = waiting, blue dot = unseen output, green ring = done and seen, grey ring = idle.
 - Program icon: the daemon reports, for each session, the name of the foreground program of its terminal and nothing else; it knows no agent tool names. The holder reads the terminal's foreground process group once a second and writes the leader's program name (argv[0], or the script name when argv[1] is an absolute script path whose shebang names that same interpreter) to a file in the session directory; `SessionInfo.program` carries it. The app maps names to icons in one table: known agent tools get their brand mark; shells and every other program get the terminal icon (Animate UI has a single terminal glyph).
-- Below the brand mark: Files, then Vault.
+- Below the brand mark: Files, then Vault, then Browser. Browser is hidden for Local.
 - Bottom of the sidebar: Settings, then one row per machine: machine icon with a connection dot, name, then CPU (summed over cores), RAM and disk with their icons, read from that machine's daemon every few seconds while the window is visible. Values turn amber from 60% and red from 85% (CPU relative to cores). A machine that is not connected shows its state instead of numbers. Hovering a row opens a card with hostname, OS, uptime, cores and load, RAM and disk used and total, daemon version, address and state.
 - Settings screen, opened from the sidebar, with sections on the left: Skill (per machine, whether the mango skill bundled in the daemon is installed in each target folder and whether it matches, with Install or Update; the folder list is editable, default `~/.claude/skills/mango`), Machines (name, address, state, daemon and protocol version of each machine; the Host address and name are edited here and written to `~/.config/mango/config.toml`; a new address reconnects the app at once and closes the previous Host's panes, a new name only relabels the Host), Updates (app and daemon versions, and a check against the GitHub releases of the repository).
 - Footer under the terminal area: usage of the owner's subscriptions only. One footer for all panes. It is a mod zone.
-- No top bar, no tab bar, no status bar. On macOS the window has no title bar: the window buttons sit on the brand row of the sidebar, left of the logo, and that row drags the window.
+- No top bar and no status bar. On macOS the window has no title bar: the window buttons sit on the brand row of the sidebar, left of the logo, and that row drags the window.
 - Command palette (Cmd+K): jump to a session, create one, send a message.
 - New agent dialog: name, place (Host or Local), directory, command. The directory field is a folder picker: a button that opens a search box over a list of folder names. It opens at the place's home (`~`) with the place's recent directories first. Picking a folder chooses it; the arrow on a row, Tab or Right opens it; Backspace on an empty search goes up one folder; "Use this folder" chooses the open folder. Hidden folders show only when the search starts with a dot. A typed path also works.
 - The New agent command line is sent as the program and its arguments when it is plain words, so launch aliases apply; a line with shell syntax (quotes, `$`, `~`, pipes, redirections, globs, a leading `VAR=value`) runs through `sh -c` and gets no alias. A plain-word line must name a program; a shell builtin (`cd`, `exec`) or a script without a shebang line needs shell syntax or a shell session. An empty line opens a login shell.
@@ -145,6 +145,18 @@ Paste and links in the terminal
 - Links: http(s) URLs, absolute paths, `~/`, `./`, `../`, paths with a `/` or a file extension (a `:line` or `:line:col` suffix is dropped), and OSC 8 hyperlinks (`file://` with any host name, which is ignored). Paths resolve against the session's launch directory and are checked on the session's place only when the line is hovered (at most 32 per line); only existing paths are links. Cmd+click (Ctrl+click on Linux) opens a URL in the system browser and opens a path in Files on the session's place with the file selected (hidden files are shown when the name is hidden).
 - Known limits: the middle-click and menu paste stay text only; relative paths use the launch directory, not the shell's current one.
 
+## Tabs
+
+- A tab strip sits above the terminal area and belongs to the selected agent. Its first tab is the agent's terminal layout (program icon, name, state indicator); it cannot be closed, and splits, zoom and `mango layout` work inside it as before.
+- A Host agent has a Display tab (its virtual display) and a Browser tab (its own Chrome on that display) from the moment its session exists. The owner never waits for the agent to use its display and runs no command.
+- The active Display or Browser tab has a close button. "View display" in the row menu and the pane menu, and "Open browser" in the pane menu, bring a tab back; for a child session it opens as an extra tab in its agent's strip, labelled with the child's name. Local sessions have no such tabs or entries.
+- Clicking a session in the sidebar or the palette shows the terminal tab. An agent arranging the view with `mango layout` does not switch tabs.
+- Tabs are saved with the workspace and survive a restart.
+- A display and its Chrome start when a tab first shows them, not at spawn. Measured on the Host: Xvfb is ready in about 0.1 s, Chrome shows its window in 0.5 to 1.3 s and the first video frame follows in about 0.3 s, so the picture appears in under 2 s. Chrome takes about 450 MB and the display about 100 MB, so ten agents started at spawn would hold about 5 GB. A display closed after 15 minutes idle starts again when its tab is opened, or with Start in the viewer.
+- The viewer is one component for every Display and Browser tab and for the Browser entry: the picture keeps its aspect ratio at any size, reconnects after a network drop and streams only while it is on screen (a hidden tab, another screen or a minimized window stops the video). States: starting, live, reconnecting, closed (with Start), failed with the reason, and a message when the system has no H.264 decoder.
+- Take control in the viewer sends the owner's pointer, wheel and keys to the display and pauses the agent's input. Cmd on macOS is sent as Control. While control is held every key goes to the display; the owner releases it with the same button, by switching tab or by leaving the window. A dropped connection releases it. While a Display or Browser tab shows, only the palette and app zoom shortcuts work.
+- The Browser entry of the sidebar shows the owner's own display and Chrome with the same viewer.
+
 ## Files
 
 A screen, opened from the sidebar, that browses the files of one place at a time.
@@ -156,14 +168,15 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 ## Displays and computer use (Host only)
 
 - A display is a virtual X display (Xvfb). No KVM or GPU is needed.
-- The owner has one display. It is always alive.
-- Each agent gets its own display, created on its first computer use action, so an agent never moves the owner's pointer.
+- The owner has one display, shown in the Browser entry of the sidebar. It is always alive.
+- Each agent gets its own display, created on its first computer use action or when its Display or Browser tab is opened, so an agent never moves the owner's pointer.
 - Everything graphical that belongs to an agent runs in its own cgroup (`systemd-run --user --scope`). Closing the agent's session kills the cgroup. An agent display with no action and no viewer for 15 minutes is closed (configurable).
 - Chrome is the normal stable build, with a window, with a persistent profile. Profiles are named resources held by one Chrome at a time; without a named profile an agent gets an empty disposable one. The Chrome sandbox is never disabled silently.
 - Agents act through OS level input (XTest by default), following the Anthropic computer use tool schema, exposed by CLI and MCP.
 - From the CLI an agent acts only on its own display, the one of its `MANGO_SESSION`. The owner's display is reached only from the app. Requests do not carry the caller's identity yet, so this is a CLI rule, not a daemon check.
 - Video (H.264) is encoded only while someone is watching. The owner can take control, which pauses the agent's input.
-- `mango doctor` reports what is missing. Without a display stack, everything else works.
+- `mango doctor` reports what is missing. Without a display stack, the Browser entry and the Display and Browser tabs show the reason instead of a picture; everything else works.
+- Opening a Browser tab starts Chrome on that display when no Chrome window is there. The owner's Chrome uses a fixed profile directory of its own, outside the named profiles; an agent's Chrome uses the profile it holds, else a disposable one. Agents run as the same user and can read that directory, so this only keeps the CLI off it.
 
 ## Vault
 

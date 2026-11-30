@@ -3,14 +3,20 @@ import type { ReactNode } from "react"
 import { splitFocused } from "@/actions"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { report } from "@/lib/report"
-import { closePane, focusPane, toggleZoom } from "@/state/workspace"
+import { hasDisplay } from "@/layout/tabs"
+import type { SessionKey } from "@/state/places"
+import { closePane, focusPane, openTab, toggleZoom } from "@/state/workspace"
 
 export function PaneMenu({
+  agentKey,
+  session,
   paneId,
   zoomed,
   lastPane,
   children,
 }: {
+  agentKey: SessionKey
+  session: SessionKey
   paneId: string
   zoomed: boolean
   lastPane: boolean
@@ -37,6 +43,24 @@ export function PaneMenu({
         >
           Close pane
         </ContextMenuItem>
+        {hasDisplay(session) ? (
+          <>
+            <ContextMenuItem
+              onClick={() => {
+                openTab(agentKey, { kind: "display", session })
+              }}
+            >
+              View display
+            </ContextMenuItem>
+            <ContextMenuItem
+              onClick={() => {
+                openTab(agentKey, { kind: "browser", session })
+              }}
+            >
+              Open browser
+            </ContextMenuItem>
+          </>
+        ) : null}
       </ContextMenuContent>
     </ContextMenu>
   )

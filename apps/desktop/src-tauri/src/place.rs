@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mango_client::{Client, ClientError};
+use mango_display::family::DisplayError;
 use mango_protocol::session::{
     AgentState, Session, SessionError, SessionId, SessionInfo, SessionRequest, SessionResponse,
 };
@@ -123,6 +124,12 @@ pub enum CommandError {
     NotFound(SessionId),
     #[error("unknown attachment {0}")]
     UnknownAttachment(u64),
+    #[error("unknown display viewer {0}")]
+    UnknownViewer(u64),
+    #[error("displays run only on the Host")]
+    NoDisplay,
+    #[error(transparent)]
+    Display(DisplayError),
     #[error("the daemon sent an unexpected response")]
     Unexpected,
     #[error("{0}")]

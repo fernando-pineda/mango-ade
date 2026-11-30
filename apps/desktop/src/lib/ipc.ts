@@ -134,6 +134,51 @@ export async function sendInput(place: PlaceId, session: number, bytes: Uint8Arr
   })
 }
 
+export const DISPLAY_KEY = 0
+export const DISPLAY_DELTA = 1
+export const DISPLAY_LOST = 2
+export const DISPLAY_ENDED = 3
+export const DISPLAY_FAILED = 4
+export const DISPLAY_LIVE = 5
+
+export type DisplayTarget = { kind: "owner" } | { kind: "session"; place: PlaceId; session: number }
+
+export type OwnerInput =
+  | { PointerMove: { x: number; y: number } }
+  | { Button: { button: "Left" | "Middle" | "Right"; pressed: boolean } }
+  | { Scroll: "Up" | "Down" | "Left" | "Right" }
+  | { Key: { keysym: number; pressed: boolean } }
+
+export async function watchDisplay(
+  target: DisplayTarget,
+  browser: boolean,
+  onFrame: (tag: number, bytes: Uint8Array) => void,
+): Promise<number> {
+  const output = new Channel<ArrayBuffer>((buffer) => {
+    const frame = new Uint8Array(buffer)
+    onFrame(frame[0] ?? DISPLAY_ENDED, frame.subarray(1))
+  })
+  return v.parse(v.number(), await invoke("display_watch", { target, browser, output }))
+}
+
+export async function unwatchDisplay(viewer: number): Promise<void> {
+  await invoke("display_unwatch", { viewer })
+}
+
+const controlOutcomeSchema = v.picklist(["controlled", "released", "held"])
+
+type ControlOutcome = v.InferOutput<typeof controlOutcomeSchema>
+
+export async function controlDisplay(viewer: number, take: boolean): Promise<ControlOutcome> {
+  return v.parse(controlOutcomeSchema, await invoke("display_control", { viewer, take }))
+}
+
+const inputOutcomeSchema = v.picklist(["delivered", "released"])
+
+export async function sendDisplayInput(viewer: number, input: OwnerInput): Promise<v.InferOutput<typeof inputOutcomeSchema>> {
+  return v.parse(inputOutcomeSchema, await invoke("display_input", { viewer, input }))
+}
+
 const fileEntrySchema = v.object({
   name: v.string(),
   kind: v.picklist(["file", "directory", "symlink", "special"]),

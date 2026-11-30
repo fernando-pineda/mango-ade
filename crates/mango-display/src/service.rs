@@ -24,10 +24,12 @@ use crate::state::{Record, State};
 use crate::systemd::{self, Slice};
 use crate::tools;
 use crate::video::{Capture, SharedFrame, Subscription, Video};
-use crate::x11::{Screen, SharedScreen};
+use crate::x11::{Screen, SharedScreen, on_screen};
 use crate::xvfb;
 
 const DISPOSABLE_PROFILE: &str = "chrome-profile";
+const OWNER_PROFILE: &str = "owner-profile";
+const NEW_TAB: &str = "chrome://newtab/";
 const APPS_LOG: &str = "apps.log";
 const MAX_PROFILE_NAME: usize = 64;
 const APP_EXIT_GRACE: Duration = Duration::from_secs(10);
@@ -63,6 +65,7 @@ struct Live {
     activity: StdMutex<Activity>,
     video: Video,
     control: Control,
+    chrome_start: Mutex<()>,
 }
 
 impl DisplayService {
@@ -147,19 +150,30 @@ impl DisplayService {
         }
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
+        let _starting = live.chrome_start.lock().await;
         let profile_dir = match profile {
             Some(name) => self.inner.hold_profile(name, target).await?,
             None => live.dir.join(DISPOSABLE_PROFILE),
         };
-        files::create_private_dir(&profile_dir)?;
-        let launch = Launch {
-            slice: &live.slice,
-            number: live.number,
-            dir: &live.dir,
-            xauthority: &xvfb::xauthority(&live.dir),
-            screen: live.screen.clone(),
+        live.open_chrome(&profile_dir, url).await
+    }
+
+    async fn browser(&self, target: Target) -> Result<(), DisplayError> {
+        let live = self.inner.display(target).await?;
+        let _busy = live.busy();
+        let _starting = live.chrome_start.lock().await;
+        if on_screen(&live.screen, Screen::chrome_windows).await? > 0 {
+            return Ok(());
+        }
+        let profile_dir = match target {
+            Target::Owner => self.inner.state_dir.join(OWNER_PROFILE),
+            Target::Agent(_) => self
+                .inner
+                .held_profile_dir(target)
+                .await
+                .unwrap_or_else(|| live.dir.join(DISPOSABLE_PROFILE)),
         };
-        chrome::open(launch, &profile_dir, url).await
+        live.open_chrome(&profile_dir, NEW_TAB).await
     }
 
     async fn launch_app(&self, target: Target, id: &str) -> Result<(), DisplayError> {
@@ -288,6 +302,9 @@ impl Service for DisplayService {
                 .input(watch, input)
                 .await
                 .map(|()| DisplayResponse::Delivered),
+            DisplayRequest::Browser { target } => {
+                self.browser(target).await.map(|()| DisplayResponse::Opened)
+            }
         };
         result.unwrap_or_else(DisplayResponse::Error)
     }
@@ -371,6 +388,12 @@ impl Inner {
             }
         }
         Ok(self.state_dir.join("profiles").join(name))
+    }
+
+    async fn held_profile_dir(&self, target: Target) -> Option<PathBuf> {
+        let registry = self.registry.lock().await;
+        let name = registry.profiles_of(target).into_iter().next()?;
+        Some(self.state_dir.join("profiles").join(name))
     }
 
     fn begin_close(registry: &mut Registry, live: &Live) {
@@ -560,7 +583,20 @@ impl Live {
             }),
             video: Video::new(),
             control: Control::new(),
+            chrome_start: Mutex::new(()),
         }
+    }
+
+    async fn open_chrome(&self, profile_dir: &Path, url: &str) -> Result<(), DisplayError> {
+        files::create_private_dir(profile_dir)?;
+        let launch = Launch {
+            slice: &self.slice,
+            number: self.number,
+            dir: &self.dir,
+            xauthority: &xvfb::xauthority(&self.dir),
+            screen: self.screen.clone(),
+        };
+        chrome::open(launch, profile_dir, url).await
     }
 
     fn busy(&self) -> Busy<'_> {

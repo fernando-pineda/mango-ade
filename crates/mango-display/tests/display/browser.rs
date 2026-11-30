@@ -4,7 +4,11 @@ use mango_display::family::{
     Action, ActionOutput, Click, DisplayError, DisplayResponse, Point, ScrollDirection,
 };
 
-use crate::support::{Harness, IDLE_NEVER, TestPage, agent, cgroup_of, pids_in, processes_naming};
+use mango_display::family::{Display, DisplayRequest, Target};
+
+use crate::support::{
+    Harness, IDLE_NEVER, TestPage, agent, cgroup_of, chrome_windows, pids_in, processes_naming,
+};
 
 pub const FIELD: Point = Point { x: 640, y: 100 };
 const BODY: Point = Point { x: 640, y: 600 };
@@ -192,6 +196,64 @@ async fn named_profile_is_held_and_keeps_cookies() {
         DisplayResponse::Opened
     );
     page.expect("cookie", "mango=kept").await;
+}
+
+#[tokio::test]
+async fn browser_request_starts_one_chrome_and_reuses_it() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut other = harness.another_client().await;
+    let browser = DisplayRequest::Browser { target: agent(1) };
+
+    let (first, second) = tokio::join!(
+        harness.request(browser.clone()),
+        other.request::<Display>(browser.clone())
+    );
+
+    assert_eq!(first, DisplayResponse::Opened);
+    assert_eq!(second.unwrap(), DisplayResponse::Opened);
+    let number = harness.display(agent(1)).await.number;
+    assert_eq!(chrome_windows(&harness.state, agent(1), number), 1);
+    assert_eq!(
+        harness.request(browser.clone()).await,
+        DisplayResponse::Opened
+    );
+    assert_eq!(chrome_windows(&harness.state, agent(1), number), 1);
+
+    harness.close(agent(1)).await;
+    assert_eq!(harness.request(browser).await, DisplayResponse::Opened);
+    let reopened = harness.display(agent(1)).await.number;
+    assert_eq!(chrome_windows(&harness.state, agent(1), reopened), 1);
+}
+
+#[tokio::test]
+async fn agent_profile_named_owner_is_not_the_owner_profile() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let page = TestPage::serve().await;
+    let owner_profile = harness.state.join("owner-profile");
+
+    assert_eq!(
+        harness.open(agent(1), &page.url, Some("owner")).await,
+        DisplayResponse::Opened
+    );
+    assert_eq!(processes_naming(&owner_profile), Vec::<String>::new());
+    assert!(!owner_profile.exists());
+
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Browser {
+                target: Target::Owner
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    assert!(!processes_naming(&owner_profile).is_empty());
+    harness.close(Target::Owner).await;
 }
 
 #[tokio::test]

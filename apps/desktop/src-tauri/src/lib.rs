@@ -1,6 +1,7 @@
 mod attach;
 mod commands;
 mod config;
+mod display;
 mod file_browser;
 mod files;
 mod host;
@@ -22,6 +23,7 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
 use crate::attach::Attachments;
+use crate::display::Viewers;
 use crate::file_browser::{PublishTransfer, TransferDto, Transfers};
 use crate::place::{PlaceSnapshot, Places, Publish};
 use crate::watch::{PublishSplit, Split};
@@ -55,6 +57,7 @@ pub fn run() -> Result<(), tauri::Error> {
             });
             app.manage(places);
             app.manage(Attachments::default());
+            app.manage(Viewers::default());
             app.manage(Transfers::new(publish_transfer));
             let zoom = Zoom::load(app.path().app_config_dir()?.join("zoom"));
             if let Some(window) = app.get_webview_window("main") {
@@ -74,6 +77,10 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::detach,
             commands::resize,
             commands::send_input,
+            commands::display_watch,
+            commands::display_unwatch,
+            commands::display_control,
+            commands::display_input,
             commands::list_entries,
             commands::preview_file,
             commands::read_image,

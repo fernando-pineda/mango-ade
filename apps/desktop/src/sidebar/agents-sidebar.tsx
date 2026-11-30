@@ -4,6 +4,7 @@ import * as v from "valibot"
 
 import { closeTree } from "@/actions"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
+import { GlobeIcon } from "@/components/animate-ui/icons/globe"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
@@ -16,7 +17,8 @@ import { cn } from "@/lib/utils"
 import { draggedSession } from "@/state/drag"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
-import { openSession, placeSession, togglePin, workspaceStore } from "@/state/workspace"
+import { hasDisplay } from "@/layout/tabs"
+import { openSession, openTab, placeSession, togglePin, workspaceStore } from "@/state/workspace"
 
 import { Machines } from "./machines"
 import { sidebarRows, type SidebarRow } from "./rows"
@@ -126,6 +128,9 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
       <nav className="flex shrink-0 flex-col px-1.5 pb-1">
         <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
         <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
+        {places.some((snapshot) => snapshot.place === "host") ? (
+          <NavItem icon={<GlobeIcon animateOnHover size={14} />} label="Browser" view="browser" />
+        ) : null}
       </nav>
       <header className="flex h-10 shrink-0 items-center justify-between px-3">
         <span className="font-medium">Agents</span>
@@ -184,6 +189,15 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
                           }}
                         >
                           {pinned.has(row.entry.key) ? "Unpin" : "Pin"}
+                        </ContextMenuItem>
+                      ) : null}
+                      {hasDisplay(row.entry.key) ? (
+                        <ContextMenuItem
+                          onClick={() => {
+                            openTab(row.entry.agentKey, { kind: "display", session: row.entry.key })
+                          }}
+                        >
+                          View display
                         </ContextMenuItem>
                       ) : null}
                       <ContextMenuItem

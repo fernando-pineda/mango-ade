@@ -1,0 +1,317 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use mango_client::{Client, ClientError};
+use mango_display::family::{
+    Display, DisplayError, DisplayEvent, DisplayRequest, DisplayResponse, OwnerInput, Target,
+    WatchId,
+};
+use mango_protocol::session::SessionId;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::task::JoinHandle;
+
+use crate::attach::{FrameSink, frame};
+use crate::config::PlaceId;
+use crate::place::{CommandError, Connector, Places, RETRY};
+
+pub const KEY: u8 = 0;
+pub const DELTA: u8 = 1;
+pub const LOST: u8 = 2;
+pub const ENDED: u8 = 3;
+pub const FAILED: u8 = 4;
+pub const LIVE: u8 = 5;
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ViewTarget {
+    Owner,
+    Session { place: PlaceId, session: u64 },
+}
+
+impl ViewTarget {
+    fn display(self) -> Result<Target, CommandError> {
+        match self {
+            Self::Owner => Ok(Target::Owner),
+            Self::Session {
+                place: PlaceId::Host,
+                session,
+            } => Ok(Target::Agent(SessionId(session))),
+            Self::Session {
+                place: PlaceId::Local,
+                ..
+            } => Err(CommandError::NoDisplay),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ControlOutcome {
+    Controlled,
+    Released,
+    Held,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputOutcome {
+    Delivered,
+    Released,
+}
+
+type Seat = Arc<AsyncMutex<Option<Client>>>;
+
+struct Viewer {
+    connector: Connector,
+    watching: watch::Receiver<Option<WatchId>>,
+    seat: Seat,
+    task: JoinHandle<()>,
+}
+
+#[derive(Default)]
+pub struct Viewers {
+    next: AtomicU64,
+    live: Mutex<HashMap<u64, Viewer>>,
+}
+
+impl Viewers {
+    pub fn watch(
+        &self,
+        places: &Places,
+        target: ViewTarget,
+        browser: bool,
+        sink: FrameSink,
+    ) -> Result<u64, CommandError> {
+        let target = target.display()?;
+        let connector = places.connector(PlaceId::Host)?;
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let (publish, watching) = watch::channel(None);
+        let seat = Seat::default();
+        let task = tokio::spawn(stream(
+            connector.clone(),
+            target,
+            browser,
+            Watching {
+                publish,
+                seat: seat.clone(),
+            },
+            sink,
+        ));
+        self.lock().insert(
+            id,
+            Viewer {
+                connector,
+                watching,
+                seat,
+                task,
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn unwatch(&self, id: u64) {
+        if let Some(viewer) = self.lock().remove(&id) {
+            viewer.task.abort();
+        }
+    }
+
+    pub async fn control(&self, id: u64, take: bool) -> Result<ControlOutcome, CommandError> {
+        let (connector, seat, watch) = self.seat(id)?;
+        let Some(watch) = watch else {
+            return Ok(ControlOutcome::Released);
+        };
+        match request(&connector, &seat, DisplayRequest::Control { watch, take }).await? {
+            DisplayResponse::Controlled => Ok(ControlOutcome::Controlled),
+            DisplayResponse::Released
+            | DisplayResponse::Error(
+                DisplayError::NotInControl(_) | DisplayError::UnknownWatch(_),
+            ) => Ok(ControlOutcome::Released),
+            DisplayResponse::Error(DisplayError::ControlHeld(_)) => Ok(ControlOutcome::Held),
+            DisplayResponse::Error(error) => Err(CommandError::Display(error)),
+            _ => Err(CommandError::Unexpected),
+        }
+    }
+
+    pub async fn input(&self, id: u64, input: OwnerInput) -> Result<InputOutcome, CommandError> {
+        let (connector, seat, watch) = self.seat(id)?;
+        let Some(watch) = watch else {
+            return Ok(InputOutcome::Released);
+        };
+        match request(&connector, &seat, DisplayRequest::Input { watch, input }).await? {
+            DisplayResponse::Delivered => Ok(InputOutcome::Delivered),
+            DisplayResponse::Error(
+                DisplayError::NotInControl(_) | DisplayError::UnknownWatch(_),
+            ) => Ok(InputOutcome::Released),
+            DisplayResponse::Error(error) => Err(CommandError::Display(error)),
+            _ => Err(CommandError::Unexpected),
+        }
+    }
+
+    fn seat(&self, id: u64) -> Result<(Connector, Seat, Option<WatchId>), CommandError> {
+        let live = self.lock();
+        let viewer = live.get(&id).ok_or(CommandError::UnknownViewer(id))?;
+        Ok((
+            viewer.connector.clone(),
+            viewer.seat.clone(),
+            *viewer.watching.borrow(),
+        ))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<u64, Viewer>> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Viewers {
+    fn drop(&mut self) {
+        for viewer in self.lock().values() {
+            viewer.task.abort();
+        }
+    }
+}
+
+async fn request(
+    connector: &Connector,
+    seat: &Seat,
+    request: DisplayRequest,
+) -> Result<DisplayResponse, CommandError> {
+    let mut client = seat.lock().await;
+    let mut connected = match client.take() {
+        Some(connected) => connected,
+        None => connector.connect().await?,
+    };
+    let response = connected.request::<Display>(request).await?;
+    *client = Some(connected);
+    Ok(response)
+}
+
+struct Watching {
+    publish: watch::Sender<Option<WatchId>>,
+    seat: Seat,
+}
+
+impl Watching {
+    async fn started(&self, watch: WatchId) {
+        *self.seat.lock().await = None;
+        self.publish.send_replace(Some(watch));
+    }
+}
+
+enum Stop {
+    Ended,
+    Failed(String),
+    SinkGone,
+}
+
+async fn stream(
+    connector: Connector,
+    target: Target,
+    browser: bool,
+    watching: Watching,
+    sink: FrameSink,
+) {
+    let mut lost = false;
+    loop {
+        let stop = follow(&connector, target, browser, &watching, &sink, &mut lost).await;
+        watching.publish.send_replace(None);
+        match stop {
+            Ok(Stop::Ended) => {
+                sink(frame(ENDED, &[]));
+                return;
+            }
+            Ok(Stop::Failed(message)) => {
+                sink(frame(FAILED, message.as_bytes()));
+                return;
+            }
+            Ok(Stop::SinkGone) => return,
+            Err(error) => {
+                if !lost {
+                    eprintln!("display stream of {target:?} lost: {error}");
+                    if !sink(frame(LOST, &[])) {
+                        return;
+                    }
+                    lost = true;
+                }
+                tokio::time::sleep(RETRY).await;
+            }
+        }
+    }
+}
+
+async fn follow(
+    connector: &Connector,
+    target: Target,
+    browser: bool,
+    watching: &Watching,
+    sink: &FrameSink,
+    lost: &mut bool,
+) -> Result<Stop, ClientError> {
+    let mut client = connector.connect().await?;
+    let (response, mut events) = match client
+        .request_stream::<Display>(DisplayRequest::Watch { target })
+        .await
+    {
+        Ok(watching) => watching,
+        Err(error @ ClientError::Failure(_)) => return Ok(Stop::Failed(error.to_string())),
+        Err(error) => return Err(error),
+    };
+    let watch = match response {
+        DisplayResponse::Watching(watch) => watch,
+        DisplayResponse::Error(error) => return Ok(Stop::Failed(error.to_string())),
+        _ => return Err(ClientError::UnexpectedFrame),
+    };
+    watching.started(watch).await;
+    if !sink(frame(LIVE, &[])) {
+        return Ok(Stop::SinkGone);
+    }
+    *lost = false;
+    let opening = async {
+        if browser {
+            open_browser(connector, target).await
+        } else {
+            Ok(None)
+        }
+    };
+    tokio::pin!(opening);
+    let mut is_opening = true;
+    loop {
+        tokio::select! {
+            opened = &mut opening, if is_opening => {
+                is_opening = false;
+                if let Some(failure) = opened? {
+                    return Ok(Stop::Failed(failure));
+                }
+            }
+            event = events.next() => match event {
+                Some(Ok(DisplayEvent::Frame(video))) => {
+                    let tag = if video.key { KEY } else { DELTA };
+                    if !sink(frame(tag, &video.data)) {
+                        return Ok(Stop::SinkGone);
+                    }
+                }
+                Some(Ok(DisplayEvent::Ended)) => return Ok(Stop::Ended),
+                Some(Err(error)) => return Err(error),
+                None => return Err(ClientError::Closed),
+            },
+        }
+    }
+}
+
+async fn open_browser(
+    connector: &Connector,
+    target: Target,
+) -> Result<Option<String>, ClientError> {
+    let mut client = connector.connect().await?;
+    match client
+        .request::<Display>(DisplayRequest::Browser { target })
+        .await
+    {
+        Ok(DisplayResponse::Opened) => Ok(None),
+        Ok(DisplayResponse::Error(error)) => Ok(Some(error.to_string())),
+        Ok(_) => Err(ClientError::UnexpectedFrame),
+        Err(error @ ClientError::Failure(_)) => Ok(Some(error.to_string())),
+        Err(error) => Err(error),
+    }
+}

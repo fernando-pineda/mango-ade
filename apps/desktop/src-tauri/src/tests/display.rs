@@ -1,0 +1,240 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mango_client::Client;
+use mango_daemon::Services;
+use mango_display::DisplayService;
+use mango_display::family::{
+    Check, Display, DisplayInfo, DisplayRequest, DisplayResponse, OwnerInput, Point, Target,
+};
+use mango_protocol::session::SessionId;
+use tokio::sync::mpsc;
+
+use super::{Daemon, Frames, Host, Served, within};
+use crate::config::{PlaceConfig, PlaceId, Target as PlaceTarget};
+use crate::display::{self, ControlOutcome, InputOutcome, ViewTarget, Viewers};
+use crate::place::{CommandError, PlaceSnapshot, Places};
+use crate::watch::Split;
+
+const IDLE_NEVER: Duration = Duration::from_secs(3600);
+const SESSION: u64 = 7;
+const AGENT: Target = Target::Agent(SessionId(SESSION));
+const HOST_SESSION: ViewTarget = ViewTarget::Session {
+    place: PlaceId::Host,
+    session: SESSION,
+};
+const POLL: Duration = Duration::from_millis(50);
+const POINTER: OwnerInput = OwnerInput::PointerMove(Point { x: 10, y: 10 });
+
+pub(super) async fn services(state: &Path) -> Services {
+    let service = DisplayService::new(state.join("displays"), IDLE_NEVER)
+        .await
+        .unwrap();
+    Services::new().with(service).unwrap()
+}
+
+struct SliceCleanup(PathBuf);
+
+impl Drop for SliceCleanup {
+    fn drop(&mut self) {
+        let Ok(saved) = std::fs::read(self.0.join("displays/state.json")) else {
+            return;
+        };
+        let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let instance = saved["instance"].as_str().unwrap();
+        Command::new("systemctl")
+            .args(["--user", "stop"])
+            .arg(format!("mango-{instance}_*.slice"))
+            .status()
+            .unwrap();
+    }
+}
+
+fn host_places(socket: &Path) -> Places {
+    let config = PlaceConfig {
+        id: PlaceId::Host,
+        label: "host".to_owned(),
+        target: Ok(PlaceTarget::Unix(socket.to_owned())),
+    };
+    Places::start(
+        vec![config],
+        Arc::new(|_: &PlaceSnapshot| {}),
+        Arc::new(|_: &Split| {}),
+    )
+}
+
+fn watch(viewers: &Viewers, places: &Places, target: ViewTarget) -> (u64, Frames) {
+    let (sender, frames) = mpsc::unbounded_channel();
+    let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
+    let viewer = viewers.watch(places, target, false, sink).unwrap();
+    (viewer, Frames(frames))
+}
+
+async fn request(client: &mut Client, request: DisplayRequest) -> DisplayResponse {
+    client.request::<Display>(request).await.unwrap()
+}
+
+async fn displays(client: &mut Client) -> Vec<DisplayInfo> {
+    match request(client, DisplayRequest::List).await {
+        DisplayResponse::Displays(displays) => displays,
+        other => panic!("list failed: {other:?}"),
+    }
+}
+
+async fn has_video_stack(client: &mut Client) -> bool {
+    let DisplayResponse::Doctor(report) = request(client, DisplayRequest::Doctor).await else {
+        panic!("doctor failed");
+    };
+    let needed = [
+        &report.xvfb,
+        &report.systemd_scope,
+        &report.xtest,
+        &report.ffmpeg,
+    ];
+    if needed.iter().all(|check| **check == Check::Ok) {
+        return true;
+    }
+    assert!(
+        std::env::var_os("CI").is_some(),
+        "display video stack missing: {report:?}"
+    );
+    eprintln!("skipping, display video stack missing on CI: {report:?}");
+    false
+}
+
+fn encoders_of(number: u32) -> usize {
+    let input = format!("-i\0:{number}\0");
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| {
+            let dir = entry.ok()?.path();
+            let command = std::fs::read_to_string(dir.join("comm")).ok()?;
+            let line = std::fs::read(dir.join("cmdline")).ok()?;
+            Some(command.trim() == "ffmpeg" && String::from_utf8_lossy(&line).contains(&input))
+        })
+        .filter(|is_encoder| *is_encoder)
+        .count()
+}
+
+async fn wait_until(mut ready: impl FnMut() -> bool) {
+    within(async {
+        while !ready() {
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn display_viewer_streams_while_open_and_stops_when_closed() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::Display).await;
+    let _cleanup = SliceCleanup(host.state());
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    if !has_video_stack(&mut client).await {
+        return;
+    }
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+
+    let (viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
+
+    assert_eq!(frames.next().await.0, display::LIVE);
+    assert_eq!(frames.next().await.0, display::KEY);
+    let number = displays(&mut client).await[0].number;
+    assert_eq!(encoders_of(number), 1);
+    viewers.unwatch(viewer);
+    wait_until(|| encoders_of(number) == 0).await;
+    assert_eq!(
+        request(&mut client, DisplayRequest::Close { target: AGENT }).await,
+        DisplayResponse::Closed
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn display_viewer_reconnects_after_the_daemon_restarts() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::Display).await;
+    let _cleanup = SliceCleanup(host.state());
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    if !has_video_stack(&mut client).await {
+        return;
+    }
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+    let (viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
+    frames.until_tag(display::KEY).await;
+    assert_eq!(
+        viewers.control(viewer, true).await.unwrap(),
+        ControlOutcome::Controlled
+    );
+
+    daemon.stop().await;
+    frames.until_tag(display::LOST).await;
+    assert_eq!(
+        viewers.input(viewer, POINTER).await.unwrap(),
+        InputOutcome::Released
+    );
+    let daemon = Daemon::start(&host, Served::Display).await;
+    frames.until_tag(display::LIVE).await;
+    frames.until_tag(display::KEY).await;
+
+    assert_eq!(
+        viewers.input(viewer, POINTER).await.unwrap(),
+        InputOutcome::Released
+    );
+    assert_eq!(
+        viewers.control(viewer, true).await.unwrap(),
+        ControlOutcome::Controlled
+    );
+    assert_eq!(
+        viewers.input(viewer, POINTER).await.unwrap(),
+        InputOutcome::Delivered
+    );
+    viewers.unwatch(viewer);
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    assert_eq!(
+        request(&mut client, DisplayRequest::Close { target: AGENT }).await,
+        DisplayResponse::Closed
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_without_displays_fails_with_the_reason() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+
+    let (_viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
+
+    let (tag, reason) = frames.next().await;
+    assert_eq!(tag, display::FAILED);
+    assert!(String::from_utf8_lossy(&reason).contains("family"));
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_session_has_no_display() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::Display).await;
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+    let (sender, _frames) = mpsc::unbounded_channel::<Vec<u8>>();
+    let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
+    let local = ViewTarget::Session {
+        place: PlaceId::Local,
+        session: SESSION,
+    };
+
+    let watched = viewers.watch(&places, local, false, sink);
+
+    assert!(matches!(watched, Err(CommandError::NoDisplay)));
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    assert!(displays(&mut client).await.is_empty());
+    daemon.stop().await;
+}

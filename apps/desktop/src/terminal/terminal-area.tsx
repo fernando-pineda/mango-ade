@@ -119,7 +119,13 @@ function PaneArea({ active, agent }: { active: string; agent: AgentLayout }) {
               focusPane(pane.id)
             }}
           >
-            <PaneMenu lastPane={lastPane} paneId={pane.id} zoomed={agent.zoomed === pane.id}>
+            <PaneMenu
+              agentKey={active}
+              lastPane={lastPane}
+              paneId={pane.id}
+              session={pane.session}
+              zoomed={agent.zoomed === pane.id}
+            >
               {entry ? (
                 <TerminalPane
                   focused={focused}

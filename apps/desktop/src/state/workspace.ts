@@ -15,6 +15,17 @@ import {
   type Direction,
   type Layout,
 } from "@/layout/tree"
+import {
+  pruneTabs,
+  savedTabsSchema,
+  selectedTab,
+  tabsOf,
+  TERMINALS,
+  withoutTab,
+  withTab,
+  type AgentTabs,
+  type Tab,
+} from "@/layout/tabs"
 import { createStore } from "@/lib/store"
 import type { SessionKey } from "@/state/places"
 
@@ -25,6 +36,7 @@ type Workspace = {
   collapsed: readonly SessionKey[]
   seen: Readonly<Record<SessionKey, number>>
   layouts: Readonly<Record<SessionKey, AgentLayout>>
+  tabs: Readonly<Record<SessionKey, AgentTabs>>
   active: SessionKey | null
 }
 
@@ -50,10 +62,11 @@ const workspaceSchema = v.object({
     v.string(),
     v.object({ layout: layoutSchema, focused: v.string(), zoomed: v.nullable(v.string()) }),
   ),
+  tabs: savedTabsSchema,
   active: v.nullable(v.string()),
 })
 
-const EMPTY: Workspace = { pinned: [], collapsed: [], seen: {}, layouts: {}, active: null }
+const EMPTY: Workspace = { pinned: [], collapsed: [], seen: {}, layouts: {}, tabs: {}, active: null }
 
 function load(): Workspace {
   const stored = localStorage.getItem(STORAGE_KEY)
@@ -101,13 +114,16 @@ export function markSeen(key: SessionKey, lastActivityMs: number) {
   workspaceStore.set({ ...current(), seen: { ...current().seen, [key]: lastActivityMs } })
 }
 
+function layoutOf(agentKey: SessionKey): AgentLayout {
+  const existing = current().layouts[agentKey]
+  if (existing) return existing
+  const pane = single(agentKey)
+  return { layout: pane, focused: pane.id, zoomed: null }
+}
+
 export function openSession(agentKey: SessionKey, key: SessionKey) {
   viewStore.set("terminals")
-  const existing = current().layouts[agentKey]
-  const agent: AgentLayout = existing ?? (() => {
-    const pane = single(agentKey)
-    return { layout: pane, focused: pane.id, zoomed: null }
-  })()
+  const agent = layoutOf(agentKey)
   const showing = paneShowing(agent.layout, key)
   const layout = showing ? agent.layout : replace(agent.layout, agent.focused, key)
   const focused = showing?.id ?? agent.focused
@@ -116,6 +132,32 @@ export function openSession(agentKey: SessionKey, key: SessionKey) {
     ...current(),
     active: agentKey,
     layouts: { ...current().layouts, [agentKey]: { layout, focused, zoomed } },
+    tabs: { ...current().tabs, [agentKey]: selectedTab(tabsOf(current().tabs[agentKey], agentKey), TERMINALS) },
+  })
+}
+
+function changeTabs(agentKey: SessionKey, change: (tabs: AgentTabs) => AgentTabs) {
+  const stored = current().tabs[agentKey]
+  const next = change(tabsOf(stored, agentKey))
+  if (next === stored) return
+  workspaceStore.set({ ...current(), tabs: { ...current().tabs, [agentKey]: next } })
+}
+
+export function selectTab(agentKey: SessionKey, id: string) {
+  changeTabs(agentKey, (tabs) => selectedTab(tabs, id))
+}
+
+export function closeTab(agentKey: SessionKey, id: string) {
+  changeTabs(agentKey, (tabs) => withoutTab(tabs, id))
+}
+
+export function openTab(agentKey: SessionKey, tab: Tab) {
+  viewStore.set("terminals")
+  workspaceStore.set({
+    ...current(),
+    active: agentKey,
+    layouts: { ...current().layouts, [agentKey]: layoutOf(agentKey) },
+    tabs: { ...current().tabs, [agentKey]: withTab(tabsOf(current().tabs[agentKey], agentKey), tab) },
   })
 }
 
@@ -183,11 +225,17 @@ export function pruneGone(isGone: (key: SessionKey) => boolean) {
   const collapsed = workspace.collapsed.filter(keep)
   const seenEntries = Object.entries(workspace.seen).filter(([key]) => keep(key))
   const active = workspace.active !== null && keep(workspace.active) ? workspace.active : null
+  const tabs: Record<SessionKey, AgentTabs> = {}
+  for (const [agentKey, agentTabs] of Object.entries(workspace.tabs)) {
+    const pruned = isGone(agentKey) ? null : pruneTabs(agentTabs, isGone)
+    if (pruned !== agentTabs) changed = true
+    if (pruned) tabs[agentKey] = pruned
+  }
   changed ||=
     pinned.length !== workspace.pinned.length ||
     collapsed.length !== workspace.collapsed.length ||
     seenEntries.length !== Object.keys(workspace.seen).length ||
     active !== workspace.active
   if (!changed) return
-  workspaceStore.set({ pinned, collapsed, seen: Object.fromEntries(seenEntries), layouts, active })
+  workspaceStore.set({ pinned, collapsed, seen: Object.fromEntries(seenEntries), layouts, tabs, active })
 }
