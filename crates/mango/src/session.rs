@@ -31,6 +31,11 @@ pub enum SessionCommand {
         #[arg(value_parser = parse_session)]
         session: SessionId,
     },
+    Rename {
+        #[arg(value_parser = parse_session)]
+        session: SessionId,
+        name: String,
+    },
 }
 
 pub async fn run(command: SessionCommand) -> Result<(), CommandError> {
@@ -51,6 +56,7 @@ pub async fn run(command: SessionCommand) -> Result<(), CommandError> {
             }
             Ok(())
         }
+        SessionCommand::Rename { session, name } => rename(session, name).await,
     }
 }
 
@@ -116,6 +122,14 @@ pub async fn close(session: SessionId, tree: bool) -> Result<Vec<SessionId>, Com
     let request = SessionRequest::Close { session, tree };
     match session_request(&mut connect().await?, request).await? {
         SessionResponse::Closed(closed) => Ok(closed),
+        _ => Err(CommandError::UnexpectedReply),
+    }
+}
+
+pub async fn rename(session: SessionId, name: String) -> Result<(), CommandError> {
+    let request = SessionRequest::Rename { session, name };
+    match session_request(&mut connect().await?, request).await? {
+        SessionResponse::Accepted => Ok(()),
         _ => Err(CommandError::UnexpectedReply),
     }
 }

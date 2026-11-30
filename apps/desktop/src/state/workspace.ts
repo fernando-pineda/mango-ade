@@ -27,6 +27,7 @@ import {
   type Tab,
 } from "@/layout/tabs"
 import { createStore } from "@/lib/store"
+import { loadStored } from "@/lib/stored"
 import type { SessionKey } from "@/state/places"
 
 export type AgentLayout = { layout: Layout; focused: string; zoomed: string | null }
@@ -68,18 +69,7 @@ const workspaceSchema = v.object({
 
 const EMPTY: Workspace = { pinned: [], collapsed: [], seen: {}, layouts: {}, tabs: {}, active: null }
 
-function load(): Workspace {
-  const stored = localStorage.getItem(STORAGE_KEY)
-  if (stored === null) return EMPTY
-  try {
-    return v.parse(workspaceSchema, JSON.parse(stored))
-  } catch (error) {
-    console.warn("saved workspace ignored", error)
-    return EMPTY
-  }
-}
-
-export const workspaceStore = createStore<Workspace>(load(), (next) => {
+export const workspaceStore = createStore<Workspace>(loadStored(STORAGE_KEY, workspaceSchema, EMPTY), (next) => {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
 })
 

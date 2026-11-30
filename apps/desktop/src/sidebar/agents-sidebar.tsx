@@ -2,7 +2,6 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
-import { closeTree } from "@/actions"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
 import { GlobeIcon } from "@/components/animate-ui/icons/globe"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
@@ -12,16 +11,17 @@ import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { useNow } from "@/lib/clock"
 import { IS_MAC } from "@/lib/platform"
-import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import { ModsMachines } from "@/mods/machines"
+import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
-import { placesStore, type SessionEntry } from "@/state/places"
+import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
 import { hasDisplay } from "@/layout/tabs"
 import { openSession, openTab, placeSession, togglePin, workspaceStore } from "@/state/workspace"
 
-import { sidebarRows, type SidebarRow } from "./rows"
+import { RenameField } from "./rename-field"
+import { selectedRowKey, sidebarRows, type SidebarRow } from "./rows"
 import { SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
@@ -90,11 +90,16 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
   const pinnedList = workspaceStore.use((workspace) => workspace.pinned)
   const collapsedList = workspaceStore.use((workspace) => workspace.collapsed)
   const seen = workspaceStore.use((workspace) => workspace.seen)
-  const active = workspaceStore.use((workspace) => workspace.active)
+  const focusedAgent = workspaceStore.use((workspace) =>
+    workspace.active === null ? undefined : workspace.layouts[workspace.active],
+  )
+  const [renaming, setRenaming] = useState<SessionKey | null>(null)
+  const renameInput = useRef<HTMLInputElement>(null)
   const now = useNow()
   const pinned = useMemo(() => new Set(pinnedList), [pinnedList])
   const collapsed = useMemo(() => new Set(collapsedList), [collapsedList])
   const rows = useMemo(() => sidebarRows(sessions.values(), pinned, collapsed), [sessions, pinned, collapsed])
+  const selected = useMemo(() => selectedRowKey(rows, sessions, focusedAgent), [rows, sessions, focusedAgent])
   const rowKeys = useMemo(() => new Set(rows.map(rowKey)), [rows])
   const [shownKeys, setShownKeys] = useState(rowKeys)
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set())
@@ -169,19 +174,37 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
                     <ContextMenuTrigger className="h-full">
                       <SessionRow
                         collapsed={row.collapsed}
+                        editor={
+                          renaming === row.entry.key ? (
+                            <RenameField
+                              ref={renameInput}
+                              entry={row.entry}
+                              onDone={() => {
+                                setRenaming(null)
+                              }}
+                            />
+                          ) : null
+                        }
                         entering={entering.has(key)}
                         entry={row.entry}
                         guides={row.guides}
                         hasChildren={row.hasChildren}
                         now={now}
-                        selected={active === row.entry.key}
+                        selected={selected === row.entry.key}
                         unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
                         onPointerDown={(event) => {
                           startRowGesture(event, row.entry)
                         }}
                       />
                     </ContextMenuTrigger>
-                    <ContextMenuContent>
+                    <ContextMenuContent finalFocus={() => renameInput.current ?? true}>
+                      <ContextMenuItem
+                        onClick={() => {
+                          setRenaming(row.entry.key)
+                        }}
+                      >
+                        Rename
+                      </ContextMenuItem>
                       {row.depth === 0 ? (
                         <ContextMenuItem
                           onClick={() => {
@@ -202,7 +225,9 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
                       ) : null}
                       <ContextMenuItem
                         variant="destructive"
-                        onClick={() => void closeTree(row.entry.key).catch(report)}
+                        onClick={() => {
+                          requestClose(row.entry.key)
+                        }}
                       >
                         {row.hasChildren ? "Close with its sessions" : "Close"}
                       </ContextMenuItem>

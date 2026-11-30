@@ -88,6 +88,9 @@ impl From<SessionError> for CommandError {
         Self::Refused(match error {
             SessionError::NotFound(session) => format!("no session {}", session.0),
             SessionError::EmptyCommand => "the command is empty".to_owned(),
+            SessionError::InvalidName => {
+                "the name needs visible text, at most 128 characters and no control or direction characters".to_owned()
+            }
             SessionError::InvalidSize { cols, rows } => {
                 format!("invalid terminal size {cols}x{rows}")
             }

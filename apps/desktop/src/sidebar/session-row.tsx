@@ -1,4 +1,4 @@
-import { Fragment } from "react"
+import { Fragment, type ReactNode } from "react"
 
 import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -22,6 +22,7 @@ type RowProps = {
   unseen: boolean
   selected: boolean
   entering: boolean
+  editor: ReactNode
   now: number
   onPointerDown: (event: React.PointerEvent) => void
 }
@@ -78,6 +79,7 @@ export function SessionRow({
   unseen,
   selected,
   entering,
+  editor,
   now,
   onPointerDown,
 }: RowProps) {
@@ -100,7 +102,7 @@ export function SessionRow({
       <span className="flex shrink-0 items-center justify-center text-muted-foreground" data-program={session.program ?? ""}>
         <ProgramIcon program={session.program} size={ICON} />
       </span>
-      <span className="min-w-0 flex-1 truncate">{session.name}</span>
+      {editor ?? <span className="min-w-0 flex-1 truncate">{session.name}</span>}
       {depth === 0 ? <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span> : null}
       {hasChildren ? (
         <CollapsibleTrigger

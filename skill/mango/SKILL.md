@@ -20,6 +20,7 @@ Session ids are numbers. `mango session ls` shows them.
 mango session new [--parent <s>] --name <n> [--cwd <dir>] -- <command>...
 mango session ls [--json]
 mango session close [--tree] <s>
+mango session rename <s> <name>
 mango status working|waiting|done [text]
 mango send [--tree] <s> <text>
 mango inbox [--wait] [--last <n>] [--json]
@@ -41,6 +42,7 @@ mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <
 
 - `session new` prints the new id. Inside a session the new session is your child unless `--parent` names another one. The directory defaults to your current directory.
 - `session close --tree` closes the session and every session below it. It prints the closed ids.
+- `session rename` changes the name shown in the sidebar and prints nothing. The name is trimmed and needs visible text, at most 128 characters and no control or text direction characters; the same rule applies to `session new --name`. The MCP tool is `session_rename`.
 - Mango reads your state from your terminal: your program's OSC 7501 reports, otherwise output activity (working while you print, idle when quiet). `status` wins until your terminal shows you moved on, and it is the only way to attach a text or, for a program without OSC 7501, to say `waiting` or `done`. Report `waiting` when you need the owner's input and `done` with a short result when you finish. When a session that reported exits, it shows as done until it is closed.
 - `send` delivers a stored message to a session's inbox; `--tree` delivers it to the session and all its descendants. Never type into another session's terminal to talk to it.
 - `inbox` prints your unread messages once and marks them read. `--wait` blocks until at least one arrives. `--last <n>` prints the last n messages you sent (`to <id>: <text>`) or received, read or not, without marking anything.

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 
+import { CloseDialog } from "@/dialogs/close-dialog"
 import { DisplayViewer } from "@/display/display-viewer"
 import { FilesScreen } from "@/files/files-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
@@ -61,6 +62,7 @@ export function App() {
       <ZoomToast />
       <CommandPalette open={paletteOpen} onNewAgent={openNewAgent} onOpenChange={setPaletteOpen} />
       <NewAgentDialog open={newAgentOpen} onOpenChange={setNewAgentOpen} />
+      <CloseDialog />
     </div>
   )
 }

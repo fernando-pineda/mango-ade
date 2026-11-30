@@ -95,6 +95,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::places,
             commands::create_session,
             commands::close_session,
+            commands::rename_session,
             commands::home_dir,
             commands::list_folders,
             commands::host_stats,

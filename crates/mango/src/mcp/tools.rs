@@ -125,7 +125,7 @@ fn tools() -> Vec<Tool> {
             input_schema: || {
                 object(
                     json!({
-                        "name": { "type": "string", "description": "Name shown in the sidebar." },
+                        "name": { "type": "string", "maxLength": 128, "description": "Name shown in the sidebar." },
                         "command": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Program and its arguments." },
                         "cwd": { "type": "string", "description": "Working directory; defaults to the server's directory." },
                         "parent": { "type": "integer", "minimum": 0, "description": "Parent session id; defaults to your own session." },
@@ -161,6 +161,24 @@ fn tools() -> Vec<Tool> {
                 ..WRITES
             },
             call: |arguments| Box::pin(respond(arguments, session_close)),
+        },
+        Tool {
+            name: "session_rename",
+            description: "Rename a session; the name is trimmed and needs visible text, at most 128 characters and no control characters.",
+            input_schema: || {
+                object(
+                    json!({
+                        "session": { "type": "integer", "minimum": 0 },
+                        "name": { "type": "string", "maxLength": 128, "description": "Name shown in the sidebar." },
+                    }),
+                    &["session", "name"],
+                )
+            },
+            annotations: Annotations {
+                idempotent_hint: true,
+                ..WRITES
+            },
+            call: |arguments| Box::pin(respond(arguments, session_rename)),
         },
         Tool {
             name: "status",
@@ -328,6 +346,18 @@ struct SessionClose {
 
 async fn session_close(arguments: SessionClose) -> Result<Vec<Content>, CommandError> {
     json_text(&session::close(arguments.session, arguments.tree).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionRename {
+    session: SessionId,
+    name: String,
+}
+
+async fn session_rename(arguments: SessionRename) -> Result<Vec<Content>, CommandError> {
+    session::rename(arguments.session, arguments.name).await?;
+    Ok(text("renamed"))
 }
 
 #[derive(Deserialize)]

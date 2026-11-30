@@ -1,7 +1,7 @@
 import type { Direction } from "@/layout/tree"
 import { findPane, paneShowing } from "@/layout/tree"
 import { LOGIN_SHELL, shellLine } from "@/lib/command-line"
-import { closeSession, createSession, type PlaceId, type SplitRequest } from "@/lib/ipc"
+import { createSession, renameSession, type PlaceId, type SplitRequest } from "@/lib/ipc"
 import { withoutTrailingSlash } from "@/dialogs/directory-path"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 import { rememberDir } from "@/state/recent-dirs"
@@ -52,7 +52,7 @@ export function splitBeside({ place, origin, session, edge }: SplitRequest): voi
   if (pane) placeSession(pane.id, edge, sessionKey(place, session))
 }
 
-export async function closeTree(key: SessionKey): Promise<void> {
+export async function renameTo(key: SessionKey, name: string): Promise<void> {
   const entry = placesStore.get().sessions.get(key)
-  if (entry) await closeSession(entry.place, entry.session.id)
+  if (entry) await renameSession(entry.place, entry.session.id, name)
 }

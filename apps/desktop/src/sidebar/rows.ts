@@ -1,5 +1,7 @@
+import { findPane } from "@/layout/tree"
 import type { Session } from "@/lib/ipc"
 import type { SessionEntry, SessionKey } from "@/state/places"
+import type { AgentLayout } from "@/state/workspace"
 
 export type Section = "pinned" | "working" | "done" | "idle"
 
@@ -72,4 +74,19 @@ export function sidebarRows(
     for (const agent of members) addTree(agent, [])
   }
   return rows
+}
+
+export function selectedRowKey(
+  rows: readonly SidebarRow[],
+  sessions: ReadonlyMap<SessionKey, SessionEntry>,
+  agent: AgentLayout | undefined,
+): SessionKey | null {
+  const focused = agent && findPane(agent.layout, agent.focused)
+  const shown = new Set(rows.flatMap((row) => (row.kind === "session" ? [row.entry.key] : [])))
+  let entry = focused && sessions.get(focused.session)
+  while (entry) {
+    if (shown.has(entry.key)) return entry.key
+    entry = entry.parentKey === null ? undefined : sessions.get(entry.parentKey)
+  }
+  return null
 }

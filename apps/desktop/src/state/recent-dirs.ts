@@ -1,6 +1,7 @@
 import * as v from "valibot"
 
 import type { PlaceId } from "@/lib/ipc"
+import { loadStored } from "@/lib/stored"
 
 const STORAGE_KEY = "mango.recent-dirs.v1"
 const MAX_RECENT = 8
@@ -8,14 +9,7 @@ const MAX_RECENT = 8
 const recentSchema = v.record(v.string(), v.array(v.string()))
 
 function load(): Record<string, string[]> {
-  const stored = localStorage.getItem(STORAGE_KEY)
-  if (stored === null) return {}
-  try {
-    return v.parse(recentSchema, JSON.parse(stored))
-  } catch (error) {
-    console.warn("saved recent directories ignored", error)
-    return {}
-  }
+  return loadStored(STORAGE_KEY, recentSchema, {})
 }
 
 export function recentDirs(place: PlaceId): string[] {

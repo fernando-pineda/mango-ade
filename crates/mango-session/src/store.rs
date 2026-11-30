@@ -135,6 +135,14 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn set_name(&self, id: SessionId, name: &str) -> Result<bool, StoreError> {
+        let changed = self.connection().execute(
+            "UPDATE sessions SET name = ?2 WHERE id = ?1",
+            params![id.0, name],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub(crate) fn set_status(
         &self,
         id: SessionId,

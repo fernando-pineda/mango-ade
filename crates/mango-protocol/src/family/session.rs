@@ -6,7 +6,7 @@ pub enum Session {}
 
 impl Family for Session {
     const ID: FamilyId = FamilyId::SESSION;
-    const VERSION: u16 = 3;
+    const VERSION: u16 = 4;
     type Request = SessionRequest;
     type Response = SessionResponse;
     type Event = SessionEvent;
@@ -62,6 +62,10 @@ pub enum SessionRequest {
     Close {
         session: SessionId,
         tree: bool,
+    },
+    Rename {
+        session: SessionId,
+        name: String,
     },
     Attach {
         session: SessionId,
@@ -147,6 +151,7 @@ pub enum SessionEvent {
 pub enum SessionError {
     NotFound(SessionId),
     EmptyCommand,
+    InvalidName,
     InvalidSize { cols: u16, rows: u16 },
     Launch(String),
     Storage(String),

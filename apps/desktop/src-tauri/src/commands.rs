@@ -57,6 +57,16 @@ pub async fn close_session(
 }
 
 #[tauri::command]
+pub async fn rename_session(
+    places: State<'_, Places>,
+    place: PlaceId,
+    session: u64,
+    name: String,
+) -> Result<(), CommandError> {
+    places.rename(place, SessionId(session), name).await
+}
+
+#[tauri::command]
 pub async fn home_dir(places: State<'_, Places>, place: PlaceId) -> Result<String, CommandError> {
     files::home(&places.connector(place)?).await
 }

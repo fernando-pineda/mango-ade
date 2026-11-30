@@ -129,6 +129,7 @@ impl Service for SessionService {
             } => shared.create(parent, name, cwd, command).await,
             SessionRequest::List => shared.list(),
             SessionRequest::Close { session, tree } => shared.close(session, tree).await,
+            SessionRequest::Rename { session, name } => shared.rename(session, &name),
             SessionRequest::Attach {
                 session,
                 cols,
@@ -394,6 +395,7 @@ impl Shared {
         cwd: Option<String>,
         command: Vec<String>,
     ) -> Outcome {
+        let name = session_name(&name)?;
         if command.is_empty() {
             return Err(SessionError::EmptyCommand);
         }
@@ -550,6 +552,14 @@ impl Shared {
         Ok(SessionResponse::Accepted)
     }
 
+    fn rename(&self, session: SessionId, name: &str) -> Outcome {
+        let name = session_name(name)?;
+        if !self.store.set_name(session, &name)? {
+            return Err(SessionError::NotFound(session));
+        }
+        Ok(SessionResponse::Accepted)
+    }
+
     async fn read(&self, session: SessionId, last: u32) -> Outcome {
         let live = self.session(session)?;
         let (reply, text) = oneshot::channel();
@@ -612,6 +622,36 @@ fn check_size(cols: u16, rows: u16) -> Result<(), SessionError> {
     } else {
         Err(SessionError::InvalidSize { cols, rows })
     }
+}
+
+const MAX_NAME_CHARS: usize = 128;
+
+fn session_name(name: &str) -> Result<String, SessionError> {
+    let name = name.trim();
+    let refused = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    };
+    let invisible = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{115F}'
+                    | '\u{1160}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{3164}'
+                    | '\u{FEFF}'
+            )
+    };
+    if name.chars().count() > MAX_NAME_CHARS
+        || name.chars().any(refused)
+        || name.chars().all(invisible)
+    {
+        return Err(SessionError::InvalidName);
+    }
+    Ok(name.to_owned())
 }
 
 fn subtree(sessions: &[StoredSession], root: SessionId) -> Vec<SessionId> {
