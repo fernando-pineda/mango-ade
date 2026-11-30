@@ -6,7 +6,7 @@ type Provider = { launch: string; default: string; levels: Record<string, { buil
 const provider = (harness: string): Provider => readJson(join(import.meta.dir, "providers", `${harness}.json`), null);
 
 function session({ harness, model, role }: Context) {
-  if (role) return `mango-orchestration: you were launched as the ${role} of another session. Do what the brief asks yourself, do not launch other models, and end with the report the brief asks for.`;
+  if (role) return `mango-orchestration: you were launched as the ${role} of another session. Do what the brief asks yourself, do not launch other models, and end with the report the brief asks for. Before you report, stop every process you started and delete your scratch files.`;
   const table = provider(harness);
   const per = (pick: "builder" | "reviewer") => Object.entries(table.levels).map(([level, models]) => `${level} ${models[pick]}`).join(", ");
   const launch = (pick: string) => table.launch.replace("{role}", pick).replace("{model}", "<model>");
@@ -20,10 +20,12 @@ function session({ harness, model, role }: Context) {
     "- The brief is everything the launched model gets: the goal, the files it owns, what it must not touch, how to verify and what to report. Its report is in the `response` field of the JSON output.",
     "- A rejected review goes back to the builder with the findings, then to the reviewer again. Nothing is done until the review approves it and you ran the checks yourself.",
     "- One builder at a time per module. Do not start a second task on files a builder is changing.",
+    "- HYGIENE, hard rule: a task is not done while its leftovers remain. Before you report it done, remove what you and the models you launched created and nobody uses: worktrees of finished tasks, merged or abandoned branches (local and remote), scratch files and directories, test servers and background processes, stopped containers and the caches of removed worktrees. Check with `git worktree list`, `git branch -a` and the process list, and say in one line what you removed.",
+    "- Never remove anything with uncommitted or unpushed work, anything another session uses, secrets, memories or data. When in doubt, leave it and name it in your report.",
   ].join("\n");
 }
 
-const reminder = ({ role }: Context) => (role ? `mango-orchestration: you are the ${role}; do the brief yourself and report.` : "mango-orchestration: first line `Triage: <level>, <reason>`; builder and reviewer from the model table; nothing is done until it is reviewed and you verified it.");
+const reminder = ({ role }: Context) => (role ? `mango-orchestration: you are the ${role}; do the brief yourself and report.` : "mango-orchestration: first line `Triage: <level>, <reason>`; builder and reviewer from the model table; nothing is done until it is reviewed, you verified it and its worktrees, branches, scratch and processes are cleaned up.");
 
 export default {
   name: "mango-orchestration",
