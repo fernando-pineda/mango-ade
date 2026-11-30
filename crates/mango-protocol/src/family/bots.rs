@@ -56,9 +56,23 @@ pub struct Provider {
 pub enum ProviderStatus {
     Ready,
     TurnedOff,
-    NotFound { command: String },
-    NeedsVaultEntry { entry: String },
+    NotFound {
+        command: String,
+        install: Option<String>,
+    },
+    NeedsVaultEntry {
+        entry: String,
+    },
     VaultUnreadable(String),
+    NeedsLogin(Vec<Login>),
+    CannotStart(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Login {
+    pub name: String,
+    pub description: String,
+    pub command: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +188,7 @@ pub enum BotsRequest {
     Screen(BotId),
     Act { key: String, action: Action },
     SetProviderEnabled { provider: String, enabled: bool },
+    CheckProviders,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

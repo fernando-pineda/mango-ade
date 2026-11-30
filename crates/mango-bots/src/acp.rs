@@ -23,7 +23,11 @@ pub(crate) enum AcpError {
     #[error("the agent stopped{0}")]
     Stopped(String),
     #[error("the agent refused {method}: {message}")]
-    Refused { method: String, message: String },
+    Refused {
+        method: String,
+        code: i64,
+        message: String,
+    },
 }
 
 pub(crate) struct Launch<'a> {
@@ -140,6 +144,7 @@ impl Agent {
                 "clientCapabilities": {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
+                    "auth": { "terminal": true },
                 },
                 "clientInfo": { "name": "mango", "version": env!("CARGO_PKG_VERSION") },
             }),
@@ -170,8 +175,9 @@ impl Agent {
             .await
             .unwrap_or_else(|_| Err(AcpError::Stopped(String::new())));
         result.map_err(|error| match error {
-            AcpError::Refused { message, .. } => AcpError::Refused {
+            AcpError::Refused { code, message, .. } => AcpError::Refused {
                 method: method.to_owned(),
+                code,
                 message,
             },
             error => error,
@@ -298,6 +304,10 @@ fn complete(pending: &Mutex<Pending>, id: &Value, message: &Value) {
     let result = match message.get("error") {
         Some(error) => Err(AcpError::Refused {
             method: String::new(),
+            code: error
+                .get("code")
+                .and_then(Value::as_i64)
+                .unwrap_or_default(),
             message: error
                 .get("message")
                 .and_then(Value::as_str)

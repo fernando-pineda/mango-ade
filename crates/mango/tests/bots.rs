@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use mango_client::Client;
 use mango_protocol::bots::{
-    Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Outcome,
-    Part, Provider, ProviderStatus, Role,
+    Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Login,
+    Outcome, Part, Provider, ProviderStatus, Role,
 };
 use mango_protocol::session::{SessionId, SessionKey};
 use mango_test_support::{Guard, Owner};
@@ -741,7 +741,7 @@ async fn a_running_reply_is_exclusive_visible_and_its_key_ends_with_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_failures_are_reported_and_the_next_message_starts_over() {
     let providers = format!(
-        "{}\n[[provider]]\nid = \"missing\"\nlabel = \"Missing\"\ncommand = \"/nonexistent/agent\"\nrestricted = true\n\n[[provider]]\nid = \"vaulted\"\nlabel = \"Vaulted\"\ncommand = \"{}\"\nrestricted = true\n\n[provider.vault_env]\nFAKE_TOKEN = \"no-such-entry\"\n",
+        "{}\n[[provider]]\nid = \"missing\"\nlabel = \"Missing\"\ncommand = \"/nonexistent/agent\"\ninstall = \"get-agent --now\"\nrestricted = true\n\n[[provider]]\nid = \"vaulted\"\nlabel = \"Vaulted\"\ncommand = \"{}\"\nrestricted = true\n\n[provider.vault_env]\nFAKE_TOKEN = \"no-such-entry\"\n",
         fake_provider(),
         fake_agent().display()
     );
@@ -758,7 +758,8 @@ async fn agent_failures_are_reported_and_the_next_message_starts_over() {
     assert_eq!(
         reason("missing"),
         Some(ProviderStatus::NotFound {
-            command: "/nonexistent/agent".to_owned()
+            command: "/nonexistent/agent".to_owned(),
+            install: Some("get-agent --now".to_owned()),
         })
     );
     assert_eq!(
@@ -854,6 +855,105 @@ async fn a_provider_found_only_on_the_login_path_starts_with_the_login_environme
     let env = said(&host.turn(bot.id, "env").await);
     assert!(env.contains("PATH"), "{env}");
     assert!(!env.contains("LOGIN_SECRET"), "{env}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_again_finds_a_program_on_a_new_login_path_directory() {
+    let host = Host::with_login(
+        "[[provider]]\nid = \"late\"\nlabel = \"Late\"\ncommand = \"late-acp\"\ninstall = \"get-late\"\nrestricted = true\n",
+        "",
+    );
+    let status = |response: BotsResponse| match response {
+        BotsResponse::Providers(listed) => listed
+            .into_iter()
+            .find(|provider| provider.id == "late")
+            .map(|provider| provider.status),
+        other => panic!("no providers: {other:?}"),
+    };
+    assert_eq!(
+        status(host.request(BotsRequest::Providers).await),
+        Some(ProviderStatus::NotFound {
+            command: "late-acp".to_owned(),
+            install: Some("get-late".to_owned()),
+        })
+    );
+
+    let bin = host.dir.join("home/late-bin");
+    std::fs::create_dir(&bin).unwrap();
+    executable(
+        &bin.join("late-acp"),
+        &format!("#!/bin/sh\nexec {}\n", fake_agent().display()),
+    );
+    std::fs::write(
+        host.dir.join("home/.bash_profile"),
+        "export PATH=\"$HOME/late-bin:$PATH\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        status(host.request(BotsRequest::CheckProviders).await),
+        Some(ProviderStatus::Ready)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_out_provider_names_its_login_and_check_again_sees_the_login() {
+    let signed_in =
+        std::env::temp_dir().join(format!("mango-bots-signed-in-{}", std::process::id()));
+    let _ = std::fs::remove_file(&signed_in);
+    let host = Host::with_providers(&format!(
+        "{}\n[provider.env]\nFAKE_ACP_SIGNED_IN = \"{}\"\n",
+        fake_provider(),
+        signed_in.display()
+    ));
+    let status = |response: BotsResponse| match response {
+        BotsResponse::Providers(listed) => listed
+            .into_iter()
+            .find(|provider| provider.id == "fake")
+            .map(|provider| provider.status),
+        other => panic!("no providers: {other:?}"),
+    };
+    let needs_login = Some(ProviderStatus::NeedsLogin(vec![Login {
+        name: "Fake login".to_owned(),
+        description: "Signs in with a code".to_owned(),
+        command: vec![fake_agent().display().to_string(), "--login".to_owned()],
+    }]));
+    assert_eq!(
+        status(host.request(BotsRequest::Providers).await),
+        needs_login
+    );
+    let models = host
+        .request(BotsRequest::Models {
+            provider: "fake".to_owned(),
+        })
+        .await;
+    assert!(
+        matches!(&models, BotsResponse::Error(BotsError::Unusable { reason, .. }) if reason.contains("needs a login")),
+        "{models:?}"
+    );
+    let bot = create(&host, None).await;
+    let refused = host.turn(bot, "echo hi").await;
+    assert!(
+        matches!(refused.last(), Some(BotEvent::Failed(reason)) if reason.contains("needs a login")),
+        "{refused:?}"
+    );
+
+    std::fs::write(&signed_in, "").unwrap();
+    assert_eq!(
+        status(host.request(BotsRequest::CheckProviders).await),
+        Some(ProviderStatus::Ready)
+    );
+    assert_eq!(said(&host.turn(bot, "echo hi").await), "echo: hi");
+
+    std::fs::remove_file(&signed_in).unwrap();
+    let signed_out = host.turn(bot, "echo again").await;
+    assert!(
+        matches!(signed_out.last(), Some(BotEvent::Failed(reason)) if reason.contains("needs a login")),
+        "{signed_out:?}"
+    );
+    assert_eq!(
+        status(host.request(BotsRequest::Providers).await),
+        needs_login
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

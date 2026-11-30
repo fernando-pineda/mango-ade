@@ -21,9 +21,14 @@ const listedSchema = v.object({ bot: botSchema, replying: v.boolean() })
 const providerStatusSchema = v.variant("state", [
   v.object({ state: v.literal("ready") }),
   v.object({ state: v.literal("turned-off") }),
-  v.object({ state: v.literal("not-found"), command: v.string() }),
+  v.object({ state: v.literal("not-found"), command: v.string(), install: v.nullable(v.string()) }),
   v.object({ state: v.literal("needs-vault-entry"), entry: v.string() }),
   v.object({ state: v.literal("vault-unreadable"), error: v.string() }),
+  v.object({
+    state: v.literal("needs-login"),
+    logins: v.array(v.object({ name: v.string(), description: v.string(), command: v.array(v.string()) })),
+  }),
+  v.object({ state: v.literal("cannot-start"), error: v.string() }),
 ])
 
 const providerSchema = v.object({
@@ -104,6 +109,10 @@ export async function listBots(place: PlaceId): Promise<ListedBot[]> {
 
 export async function botProviders(place: PlaceId): Promise<Provider[]> {
   return v.parse(v.array(providerSchema), await invoke("bot_providers", { place }))
+}
+
+export async function checkBotProviders(place: PlaceId): Promise<Provider[]> {
+  return v.parse(v.array(providerSchema), await invoke("check_bot_providers", { place }))
 }
 
 export async function setBotProviderEnabled(place: PlaceId, provider: string, enabled: boolean): Promise<Provider[]> {

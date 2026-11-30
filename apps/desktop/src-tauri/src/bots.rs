@@ -95,9 +95,29 @@ pub struct ProviderDto {
 pub enum ProviderStatusDto {
     Ready,
     TurnedOff,
-    NotFound { command: String },
-    NeedsVaultEntry { entry: String },
-    VaultUnreadable { error: String },
+    NotFound {
+        command: String,
+        install: Option<String>,
+    },
+    NeedsVaultEntry {
+        entry: String,
+    },
+    VaultUnreadable {
+        error: String,
+    },
+    NeedsLogin {
+        logins: Vec<LoginDto>,
+    },
+    CannotStart {
+        error: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LoginDto {
+    name: String,
+    description: String,
+    command: Vec<String>,
 }
 
 impl From<Provider> for ProviderDto {
@@ -105,11 +125,24 @@ impl From<Provider> for ProviderDto {
         let status = match provider.status {
             ProviderStatus::Ready => ProviderStatusDto::Ready,
             ProviderStatus::TurnedOff => ProviderStatusDto::TurnedOff,
-            ProviderStatus::NotFound { command } => ProviderStatusDto::NotFound { command },
+            ProviderStatus::NotFound { command, install } => {
+                ProviderStatusDto::NotFound { command, install }
+            }
             ProviderStatus::NeedsVaultEntry { entry } => {
                 ProviderStatusDto::NeedsVaultEntry { entry }
             }
             ProviderStatus::VaultUnreadable(error) => ProviderStatusDto::VaultUnreadable { error },
+            ProviderStatus::NeedsLogin(logins) => ProviderStatusDto::NeedsLogin {
+                logins: logins
+                    .into_iter()
+                    .map(|login| LoginDto {
+                        name: login.name,
+                        description: login.description,
+                        command: login.command,
+                    })
+                    .collect(),
+            },
+            ProviderStatus::CannotStart(error) => ProviderStatusDto::CannotStart { error },
         };
         Self {
             id: provider.id,
@@ -260,6 +293,10 @@ pub async fn list(connector: &Connector) -> Result<Vec<ListedBot>, CommandError>
 
 pub async fn providers(connector: &Connector) -> Result<Vec<ProviderDto>, CommandError> {
     provider_list(request(connector, BotsRequest::Providers).await?)
+}
+
+pub async fn check_providers(connector: &Connector) -> Result<Vec<ProviderDto>, CommandError> {
+    provider_list(request(connector, BotsRequest::CheckProviders).await?)
 }
 
 pub async fn set_provider_enabled(

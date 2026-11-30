@@ -2,6 +2,7 @@
 id = "claude"
 label = "Claude"
 command = "claude-agent-acp"
+install = "npm install -g @agentclientprotocol/claude-agent-acp"
 restricted = true
 
 [provider.env]
@@ -18,6 +19,7 @@ allowedTools = ["mcp__mango"]
 id = "zai"
 label = "Z.ai GLM"
 command = "claude-agent-acp"
+install = "npm install -g @agentclientprotocol/claude-agent-acp"
 restricted = true
 
 [provider.env]
@@ -39,6 +41,7 @@ id = "antigravity"
 label = "Antigravity"
 command = "agy"
 args = ["acp"]
+install = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
 restricted = false
 enabled = false
 
@@ -46,6 +49,7 @@ enabled = false
 id = "vibe"
 label = "Mistral Vibe"
 command = "vibe-acp"
+install = "curl -LsSf https://mistral.ai/vibe/install.sh | bash"
 restricted = false
 enabled = false
 

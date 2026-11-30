@@ -6,6 +6,12 @@ use std::sync::mpsc;
 use mango_protocol::bots::{Bots, BotsRequest};
 use serde_json::{Value, json};
 
+const SIGNED_IN_FILE: &str = "FAKE_ACP_SIGNED_IN";
+
+fn signed_out() -> bool {
+    std::env::var_os(SIGNED_IN_FILE).is_some_and(|file| !Path::new(&file).exists())
+}
+
 struct Tools {
     child: Child,
     stdin: ChildStdin,
@@ -333,10 +339,33 @@ fn main() {
         let id = message["id"].clone();
         let params = &message["params"];
         let result = match message["method"].as_str().unwrap_or_default() {
-            "initialize" => json!({
-                "protocolVersion": 1,
-                "agentCapabilities": { "sessionCapabilities": { "systemPrompt": { "mode": { "override": {} } } } },
-            }),
+            "initialize" => {
+                let mut initialized = json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "systemPrompt": { "mode": { "override": {} } } } },
+                });
+                if std::env::var_os(SIGNED_IN_FILE).is_some() {
+                    initialized["agentCapabilities"]["auth"] = json!({ "status": {} });
+                    if params["clientCapabilities"]["auth"]["terminal"] == true {
+                        initialized["authMethods"] = json!([
+                            { "id": "fake-login", "type": "terminal", "name": "Fake login", "description": "Signs in with a code ", "args": ["--login"] },
+                            { "id": "fake-gateway", "name": "Gateway" },
+                        ]);
+                    }
+                }
+                initialized
+            }
+            "auth/status" => {
+                json!({ "state": if signed_out() { "unauthenticated" } else { "authenticated" } })
+            }
+            "session/new" | "session/prompt" if signed_out() => {
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": "Authentication required" },
+                }));
+                continue;
+            }
             "session/new" => {
                 agent.system = params["systemPrompt"]["mode"].clone();
                 if let Some(server) = params["mcpServers"].as_array().unwrap().first() {

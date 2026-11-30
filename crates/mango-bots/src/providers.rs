@@ -18,6 +18,8 @@ pub(crate) struct ProviderSpec {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
+    pub install: Option<String>,
+    #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub vault_env: BTreeMap<String, String>,

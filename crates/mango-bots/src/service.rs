@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
-    Computer, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role,
+    Computer, ListedBot, Login, Model, Outcome, Part, Provider, ProviderStatus, Role,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
@@ -29,7 +29,9 @@ use crate::store::Store;
 const DATABASE: &str = "bots.sqlite3";
 const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
 const MAX_TURN: Duration = Duration::from_secs(30 * 60);
-const MODEL_PROBE: Duration = Duration::from_secs(60);
+const PROBE_LIMIT: Duration = Duration::from_secs(30);
+const AUTH_REQUIRED: i64 = -32000;
+const NEEDS_LOGIN: &str = "it needs a login; Settings > Providers shows the command to run";
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const HISTORY: u32 = 100;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
@@ -79,6 +81,7 @@ pub trait Host: Send + Sync + 'static {
     fn close_display(&self, bot: BotId) -> impl Future<Output = ()> + Send;
     fn password(&self, entry: &str) -> impl Future<Output = Result<Option<String>, String>> + Send;
     fn login_env(&self) -> impl Future<Output = Vec<(String, String)>> + Send;
+    fn read_login_env_again(&self) -> impl Future<Output = Vec<(String, String)>> + Send;
 }
 
 pub struct BotsConfig {
@@ -105,8 +108,14 @@ struct Shared<H> {
     host: H,
     store: Store,
     live: Mutex<Live>,
-    models: Mutex<HashMap<String, Vec<Model>>>,
+    probes: Mutex<HashMap<String, Result<Probe, String>>>,
     runners: Runners,
+}
+
+#[derive(Clone)]
+struct Probe {
+    signed_out: Option<Vec<Login>>,
+    models: Vec<Model>,
 }
 
 #[derive(Default)]
@@ -191,7 +200,7 @@ impl<H: Host> BotsService<H> {
                 host,
                 store,
                 live: Mutex::new(Live::default()),
-                models: Mutex::new(HashMap::new()),
+                probes: Mutex::new(HashMap::new()),
                 runners: Runners::default(),
             }),
         })
@@ -243,6 +252,7 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::SetProviderEnabled { provider, enabled } => {
                 shared.set_provider_enabled(&provider, enabled).await
             }
+            BotsRequest::CheckProviders => Ok(shared.check_providers().await),
         };
         outcome.unwrap_or_else(BotsResponse::Error)
     }
@@ -255,16 +265,34 @@ impl<H: Host> Shared<H> {
 
     async fn providers(&self) -> Vec<Provider> {
         let env = self.inherited_env().await;
-        let mut providers = Vec::new();
-        for spec in providers::load(&self.config.providers_file) {
-            providers.push(Provider {
-                status: self.status(&spec, &env).await,
-                id: spec.id,
-                label: spec.label,
-                restricted: spec.restricted,
+        let listed = providers::load(&self.config.providers_file)
+            .into_iter()
+            .map(|spec| async {
+                let status = match self.status(&spec, &env).await {
+                    ProviderStatus::Ready => match self.probe(&spec.id).await {
+                        Ok(Probe {
+                            signed_out: Some(logins),
+                            ..
+                        }) => ProviderStatus::NeedsLogin(logins),
+                        Ok(_) => ProviderStatus::Ready,
+                        Err(error) => ProviderStatus::CannotStart(error),
+                    },
+                    status => status,
+                };
+                Provider {
+                    status,
+                    id: spec.id,
+                    label: spec.label,
+                    restricted: spec.restricted,
+                }
             });
-        }
-        providers
+        futures_util::future::join_all(listed).await
+    }
+
+    async fn check_providers(&self) -> BotsResponse {
+        self.host.read_login_env_again().await;
+        lock(&self.probes).clear();
+        BotsResponse::Providers(self.providers().await)
     }
 
     async fn set_provider_enabled(
@@ -311,6 +339,7 @@ impl<H: Host> Shared<H> {
         if spec.program(path_of(env)).is_none() {
             return ProviderStatus::NotFound {
                 command: spec.command.clone(),
+                install: spec.install.clone(),
             };
         }
         for entry in spec.vault_env.values() {
@@ -344,6 +373,7 @@ impl<H: Host> Shared<H> {
         let program = spec.program(path_of(&env)).ok_or_else(|| {
             unusable(&ProviderStatus::NotFound {
                 command: spec.command.clone(),
+                install: spec.install.clone(),
             })
         })?;
         let env = self.agent_env(&spec, env).await?;
@@ -372,19 +402,39 @@ impl<H: Host> Shared<H> {
     }
 
     async fn models(&self, provider: &str) -> Result<BotsResponse, BotsError> {
-        if let Some(models) = lock(&self.models).get(provider) {
-            return Ok(BotsResponse::Models(models.clone()));
+        self.usable_provider(provider).await?;
+        match self.probe(provider).await {
+            Ok(Probe {
+                signed_out: None,
+                models,
+            }) => Ok(BotsResponse::Models(models)),
+            Ok(Probe {
+                signed_out: Some(_),
+                ..
+            }) => Err(BotsError::Unusable {
+                provider: provider.to_owned(),
+                reason: NEEDS_LOGIN.to_owned(),
+            }),
+            Err(error) => Err(BotsError::Agent(error)),
         }
-        let models = tokio::time::timeout(MODEL_PROBE, self.probe_models(provider))
-            .await
-            .map_err(|_| {
-                BotsError::Agent(format!("{provider} did not list its models in time"))
-            })??;
-        lock(&self.models).insert(provider.to_owned(), models.clone());
-        Ok(BotsResponse::Models(models))
     }
 
-    async fn probe_models(&self, provider: &str) -> Result<Vec<Model>, BotsError> {
+    async fn probe(&self, provider: &str) -> Result<Probe, String> {
+        if let Some(probe) = lock(&self.probes).get(provider) {
+            return probe.clone();
+        }
+        let probe = match tokio::time::timeout(PROBE_LIMIT, self.run_probe(provider)).await {
+            Ok(probe) => probe.map_err(|error| describe(&error)),
+            Err(_) => Err(format!(
+                "it did not answer within {}s",
+                PROBE_LIMIT.as_secs()
+            )),
+        };
+        lock(&self.probes).insert(provider.to_owned(), probe.clone());
+        probe
+    }
+
+    async fn run_probe(&self, provider: &str) -> Result<Probe, BotsError> {
         let Usable { spec, program, env } = self.usable_provider(provider).await?;
         let probe = self.config.state_dir.join("probe");
         private_dir(&probe).map_err(storage)?;
@@ -400,16 +450,57 @@ impl<H: Host> Shared<H> {
             &self.runners,
         )
         .map_err(agent_error)?;
-        agent.initialize().await.map_err(agent_error)?;
+        let initialized = agent.initialize().await.map_err(agent_error)?;
+        if initialized["agentCapabilities"]["auth"]
+            .get("status")
+            .is_some()
+        {
+            let status = agent
+                .request("auth/status", json!({}))
+                .await
+                .map_err(agent_error)?;
+            if status["state"] == "unauthenticated" {
+                return Ok(Probe {
+                    signed_out: Some(logins(&spec, &initialized)),
+                    models: Vec::new(),
+                });
+            }
+        }
         let mut params = json!({ "cwd": probe, "mcpServers": [] });
         if let Some(meta) = &spec.meta {
             params["_meta"] = meta.clone();
         }
-        let session = agent
-            .request("session/new", params)
-            .await
-            .map_err(agent_error)?;
-        Ok(context::models(&session))
+        match agent.request("session/new", params).await {
+            Ok(session) => Ok(Probe {
+                signed_out: None,
+                models: context::models(&session),
+            }),
+            Err(AcpError::Refused {
+                code: AUTH_REQUIRED,
+                ..
+            }) => Ok(Probe {
+                signed_out: Some(logins(&spec, &initialized)),
+                models: Vec::new(),
+            }),
+            Err(error) => Err(agent_error(error)),
+        }
+    }
+
+    fn agent_failure(&self, provider: &str, error: AcpError) -> BotsError {
+        if matches!(
+            error,
+            AcpError::Refused {
+                code: AUTH_REQUIRED,
+                ..
+            }
+        ) {
+            lock(&self.probes).remove(provider);
+            return BotsError::Unusable {
+                provider: provider.to_owned(),
+                reason: NEEDS_LOGIN.to_owned(),
+            };
+        }
+        agent_error(error)
     }
 
     fn create(&self, spec: BotSpec) -> Result<BotsResponse, BotsError> {
@@ -696,7 +787,7 @@ impl<H: Host> Shared<H> {
             }
             Err(error) => {
                 self.live().keys.remove(&running.key);
-                Err(error.to_string())
+                Err(describe(&self.agent_failure(&bot.spec.provider, error)))
             }
         }
     }
@@ -782,7 +873,7 @@ impl<H: Host> Shared<H> {
         let session = agent
             .request("session/new", params)
             .await
-            .map_err(agent_error)?;
+            .map_err(|error| self.agent_failure(&spec.id, error))?;
         let session_id = session
             .get("sessionId")
             .and_then(Value::as_str)
@@ -1001,12 +1092,42 @@ fn unusable_reason(status: &ProviderStatus) -> String {
         ProviderStatus::TurnedOff => {
             "turned off in Settings, because it keeps its own shell and file tools".to_owned()
         }
-        ProviderStatus::NotFound { command } => {
+        ProviderStatus::NotFound { command, .. } => {
             format!("{command} is not on the login shell PATH")
         }
         ProviderStatus::NeedsVaultEntry { entry } => format!("add the vault entry {entry}"),
-        ProviderStatus::VaultUnreadable(error) => error.clone(),
+        ProviderStatus::VaultUnreadable(error) | ProviderStatus::CannotStart(error) => {
+            error.clone()
+        }
+        ProviderStatus::NeedsLogin(_) => NEEDS_LOGIN.to_owned(),
     }
+}
+
+fn logins(spec: &ProviderSpec, initialized: &Value) -> Vec<Login> {
+    let methods = initialized["authMethods"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    methods
+        .iter()
+        .filter(|method| method["type"] == "terminal")
+        .map(|method| {
+            let text = |key: &str| method[key].as_str().unwrap_or_default().trim().to_owned();
+            let extra = method["args"].as_array().map_or(&[][..], Vec::as_slice);
+            let command = std::iter::once(spec.command.clone())
+                .chain(spec.args.iter().cloned())
+                .chain(
+                    extra
+                        .iter()
+                        .filter_map(|arg| arg.as_str().map(str::to_owned)),
+                )
+                .collect();
+            Login {
+                name: text("name"),
+                description: text("description"),
+                command,
+            }
+        })
+        .collect()
 }
 
 fn agent_error(error: AcpError) -> BotsError {

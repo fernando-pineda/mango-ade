@@ -587,6 +587,14 @@ pub async fn bot_providers(
 }
 
 #[tauri::command]
+pub async fn check_bot_providers(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<ProviderDto>, CommandError> {
+    bots::check_providers(&places.connector(place)?).await
+}
+
+#[tauri::command]
 pub async fn set_bot_provider_enabled(
     places: State<'_, Places>,
     place: PlaceId,
