@@ -20,7 +20,7 @@ function workerSession(role: string, table: Provider): string {
   return [
     `mango-orchestration: you are the single-session ${role} for this task, working in your own git worktree. Own the entire lifecycle end-to-end: recon, best-practice skill exploration, planning (when Medium/Large), implementation, review, checks, and evidence.`,
     `- Delegation: use ONLY native subagents (\`invoke_subagent\` on \`${table.subagent}\`) if you need helpers (recon, checks, review). NEVER spawn nested \`mango session new\` sessions or external CLI models (\`agy -p\`, etc.).`,
-    "- Deliverable: inside a git repo (unless the brief explicitly says otherwise), open a PR with Conventional Commits (subject <= 72 chars), zero Claude attribution, and a brief body carrying real `Evidence` tables (UI before/after screenshots via `--attach` or backend request/output) and exact `Checks`.",
+    "- Deliverable: inside a git repo (unless the brief explicitly says otherwise), open a PR with Conventional Commits (subject <= 72 chars), zero Claude attribution, and a brief body carrying real `Evidence` tables (UI before/after screenshots via `--attach` or backend request/output) and exact `Checks`. Never merge PRs.",
     "- Hygiene & reporting: before reporting, stop every process you started, delete scratch/temp files and build/cache leftovers you created (keep committed/pushed work), then report via `mango status done` and `mango send \"$MANGO_PARENT\" ...` with the exact report requested.",
   ].join("\n");
 }
@@ -39,8 +39,8 @@ function session({ harness, model, role }: Context): string {
     `- Inside Mango (\`MANGO_SESSION\` set), launch each task's single worker with \`${worktreeLaunch}\` (pre-trusts the folder without prompts), collect via \`mango inbox --wait\`, send follow-up fixes to the SAME worker via \`mango send\`, and close finished sessions. Outside Mango, launch with \`${launch("worker")}\` (report in \`response\` JSON).`,
     `- Worker model by level: ${perWorker}. Advisor: ${table.advisor} (only when a design decision is unclear or after a second failed review). Workers handle recon, skills, planning, coding, review, checks, and PR inside that one session using ONLY native subagents (\`${table.subagent}\`).`,
     "- Brief = goal, owned files, off-limits files, verification, and deliverable (inside a git repo: opened PR with Conventional Commits <= 72 chars, real `Evidence` + `Checks` tables, zero Claude attribution, unless told otherwise).",
-    "- Review & verify: inspect the worker's PR diff, checks, and evidence yourself before merging. If fixes are needed, send `file:line: reason` findings back to the same worker session; nothing is done until checks and evidence pass.",
-    "- HYGIENE, hard rule: before reporting done (and after merging), remove all leftovers you and workers created and nobody uses: finished worktrees, build outputs (`target/`, `dist/`, `node_modules/`), caches, temp/scratch files, merged or abandoned branches (local and remote), and background/test processes or stopped containers. Check `git worktree list`, `git branch -a`, and processes; state in one line what you removed. Never remove uncommitted/unpushed work, another session's files, secrets, memories, or data.",
+    "- Review & verify: inspect the worker's PR diff, checks, and evidence yourself. If fixes are needed, send `file:line: reason` findings back to the same worker session. Never merge PRs by default; leave verified PRs open with URL, checks, and evidence unless the user explicitly asks to merge. Do not block the conversation waiting for background workers.",
+    "- HYGIENE, hard rule: before reporting done (once a PR is opened or merged), remove all leftovers you and workers created and nobody uses: finished worktrees, build outputs (`target/`, `dist/`, `node_modules/`), caches, temp/scratch files, merged or abandoned branches (local and remote), and background/test processes or stopped containers. Check `git worktree list`, `git branch -a`, and processes; state in one line what you removed. Never remove uncommitted/unpushed work, another session's files, secrets, memories, or data.",
   ].join("\n");
 }
 
@@ -48,7 +48,7 @@ function reminder({ role }: Context): string {
   const activeRole = effectiveRole(role);
   return activeRole
     ? `mango-orchestration: single-session ${activeRole} in your worktree; own recon, skills, plan, code, review, checks, PR with Evidence + Checks; use ONLY native subagents (never mango session new); clean leftovers before reporting.`
-    : "mango-orchestration: first line `Triage: <level>, <reason>`; delegate fast to ONE worker session per task in pre-trusted parallel worktrees (never split plan/build/review sessions); verify PRs; clean worktrees, builds, caches, scratch, branches, processes.";
+    : "mango-orchestration: first line `Triage: <level>, <reason>`; delegate fast to ONE worker session per task in pre-trusted parallel worktrees (never split plan/build/review sessions); verify PRs, never merge by default; clean worktrees, builds, caches, scratch, branches, processes.";
 }
 
 export default {
