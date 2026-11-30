@@ -1,0 +1,35 @@
+name: check-macos
+
+on:
+  pull_request:
+    paths:
+      - crates/mango-display/**
+      - crates/mango-session/**
+      - crates/mango/**
+      - .github/workflows/check-macos.yml
+  push:
+    branches: [develop]
+    paths:
+      - crates/mango-display/**
+      - crates/mango-session/**
+      - crates/mango/**
+      - .github/workflows/check-macos.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: brew install ffmpeg
+      - run: cargo clippy -p mango-display -p mango --all-targets --locked -- -D warnings
+      - run: cargo test -p mango-display --locked --test mac
+      - run: cargo test -p mango --locked --test cli

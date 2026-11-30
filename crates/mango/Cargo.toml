@@ -32,6 +32,6 @@ tokio = { workspace = true, features = ["io-std", "io-util", "process", "rt-mult
 [dev-dependencies]
 mango-test-support.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 base64.workspace = true
 mango-display.workspace = true

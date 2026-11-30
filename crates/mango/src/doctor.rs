@@ -34,7 +34,7 @@ pub struct DoctorArgs {
 
 #[derive(Serialize)]
 struct Check {
-    name: &'static str,
+    name: String,
     required: bool,
     ok: bool,
     detail: String,
@@ -42,9 +42,9 @@ struct Check {
 }
 
 impl Check {
-    fn ok(name: &'static str, required: bool, detail: String) -> Self {
+    fn ok(name: impl Into<String>, required: bool, detail: String) -> Self {
         Self {
-            name,
+            name: name.into(),
             required,
             ok: true,
             detail,
@@ -52,9 +52,9 @@ impl Check {
         }
     }
 
-    fn missing(name: &'static str, required: bool, detail: String, fix: Option<&str>) -> Self {
+    fn missing(name: impl Into<String>, required: bool, detail: String, fix: Option<&str>) -> Self {
         Self {
-            name,
+            name: name.into(),
             required,
             ok: false,
             detail,
@@ -90,6 +90,8 @@ pub async fn run(args: DoctorArgs) -> Result<(), CommandError> {
     ];
     #[cfg(target_os = "linux")]
     checks.extend(linux::checks().await);
+    #[cfg(target_os = "macos")]
+    checks.extend(display::checks().await);
     if args.json {
         print_json(&checks)?;
     } else {
@@ -248,62 +250,18 @@ mod linux {
     use std::collections::HashMap;
     use std::path::Path;
 
-    use mango_display::family::{
-        Check as DisplayCheck, DisplayRequest, DisplayResponse, DoctorReport,
-    };
     use tokio::process::Command;
 
     use super::{Check, START_DAEMON};
-    use crate::command::{CommandError, capture, connect, display_request};
+    use crate::command::capture;
 
     const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh";
 
     pub async fn checks() -> Vec<Check> {
-        let mut checks = display().await;
+        let mut checks = super::display::checks().await;
         checks.push(service().await);
         checks.push(linger());
         checks
-    }
-
-    async fn display() -> Vec<Check> {
-        let report = async {
-            match display_request(&mut connect().await?, DisplayRequest::Doctor).await? {
-                DisplayResponse::Doctor(report) => Ok(report),
-                _ => Err(CommandError::UnexpectedReply),
-            }
-        };
-        match report.await {
-            Ok(report) => display_checks(report),
-            Err(error) => vec![Check::missing("display", false, error.to_string(), None)],
-        }
-    }
-
-    fn display_checks(report: DoctorReport) -> Vec<Check> {
-        [
-            ("xvfb", report.xvfb, "sudo apt install xvfb"),
-            (
-                "chrome",
-                report.chrome,
-                "install Google Chrome from https://www.google.com/chrome/, or make its chrome-sandbox setuid root",
-            ),
-            ("xtest", report.xtest, "sudo apt install xvfb"),
-            (
-                "systemd-scope",
-                report.systemd_scope,
-                "loginctl enable-linger $USER, then log in again so the user systemd manager runs",
-            ),
-            (
-                "user-namespaces",
-                report.user_namespaces,
-                "sudo sysctl -w user.max_user_namespaces=15000 or sudo sysctl -w kernel.unprivileged_userns_clone=1, whichever the detail names",
-            ),
-        ]
-        .into_iter()
-        .map(|(name, check, fix)| match check {
-            DisplayCheck::Ok => Check::ok(name, false, "available".to_owned()),
-            DisplayCheck::Missing(reason) => Check::missing(name, false, reason, Some(fix)),
-        })
-        .collect()
     }
 
     async fn service() -> Check {
@@ -359,5 +317,41 @@ mod linux {
                 Some("loginctl enable-linger $USER"),
             )
         }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod display {
+    use mango_display::family::{
+        Check as DisplayCheck, DisplayRequest, DisplayResponse, DoctorReport,
+    };
+
+    use super::Check;
+    use crate::command::{CommandError, connect, display_request};
+
+    pub async fn checks() -> Vec<Check> {
+        let report = async {
+            match display_request(&mut connect().await?, DisplayRequest::Doctor).await? {
+                DisplayResponse::Doctor(report) => Ok(report),
+                _ => Err(CommandError::UnexpectedReply),
+            }
+        };
+        match report.await {
+            Ok(report) => display_checks(report),
+            Err(error) => vec![Check::missing("display", false, error.to_string(), None)],
+        }
+    }
+
+    fn display_checks(report: DoctorReport) -> Vec<Check> {
+        report
+            .checks
+            .into_iter()
+            .map(|check| match check.check {
+                DisplayCheck::Ok => Check::ok(check.name, false, "available".to_owned()),
+                DisplayCheck::Missing(reason) => {
+                    Check::missing(check.name, false, reason, Some(&check.fix))
+                }
+            })
+            .collect()
     }
 }

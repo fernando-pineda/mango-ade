@@ -6,7 +6,7 @@ pub enum Display {}
 
 impl Family for Display {
     const ID: FamilyId = FamilyId::DISPLAY;
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5;
     type Request = DisplayRequest;
     type Response = DisplayResponse;
     type Event = DisplayEvent;
@@ -197,25 +197,52 @@ pub struct App {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayInfo {
     pub target: Target,
-    pub number: u32,
-    pub slice: String,
+    pub surface: Surface,
     pub profiles: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Surface {
+    Xvfb { number: u32, slice: String },
+    Chrome { pid: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorReport {
-    pub xvfb: Check,
-    pub chrome: Check,
-    pub xtest: Check,
-    pub systemd_scope: Check,
-    pub user_namespaces: Check,
-    pub ffmpeg: Check,
+    pub ready: bool,
+    pub checks: Vec<DoctorCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoctorCheck {
+    pub name: String,
+    pub check: Check,
+    pub fix: String,
+}
+
+impl DoctorCheck {
+    pub fn new(name: &str, check: Check, fix: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            check,
+            fix: fix.to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Check {
     Ok,
     Missing(String),
+}
+
+impl Check {
+    pub fn from_result(result: Result<(), DisplayError>) -> Self {
+        match result {
+            Ok(()) => Self::Ok,
+            Err(error) => Self::Missing(error.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

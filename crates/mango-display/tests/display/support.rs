@@ -6,16 +6,17 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{SocketAddr as UnixSocketAddr, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mango_client::Client;
 use mango_daemon::{Callers, DaemonConfig, DaemonError, Evidence, Services, serve_until};
-use mango_display::DisplayService;
 use mango_display::family::{
     Action, ActionOutput, Check, Display, DisplayEvent, DisplayInfo, DisplayRequest,
-    DisplayResponse, DoctorReport, Point, Target, VideoFrame, WatchId,
+    DisplayResponse, DoctorReport, Point, Surface, Target, VideoFrame, WatchId,
 };
+use mango_display::{DisplayService, LoginPath};
 use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -231,14 +232,14 @@ impl Harness {
         }
     }
 
-    pub async fn displays(&mut self) -> Vec<DisplayInfo> {
+    pub async fn displays(&mut self) -> Vec<Shown> {
         match self.request(DisplayRequest::List).await {
-            DisplayResponse::Displays(displays) => displays,
+            DisplayResponse::Displays(displays) => displays.into_iter().map(Shown::from).collect(),
             other => panic!("list failed: {other:?}"),
         }
     }
 
-    pub async fn display(&mut self, target: Target) -> DisplayInfo {
+    pub async fn display(&mut self, target: Target) -> Shown {
         self.displays()
             .await
             .into_iter()
@@ -276,9 +277,13 @@ impl Harness {
 
     pub async fn has_stack(&mut self, needs_chrome: bool) -> bool {
         let report = self.doctor().await;
-        let mut needed = vec![&report.xvfb, &report.systemd_scope, &report.xtest];
+        let mut needed = vec![
+            check(&report, "xvfb"),
+            check(&report, "systemd-scope"),
+            check(&report, "xtest"),
+        ];
         if needs_chrome {
-            needed.push(&report.chrome);
+            needed.push(check(&report, "chrome"));
         }
         if needed.iter().all(|check| **check == Check::Ok) {
             return true;
@@ -296,7 +301,7 @@ impl Harness {
             return false;
         }
         let report = self.doctor().await;
-        if report.ffmpeg == Check::Ok {
+        if *check(&report, "ffmpeg") == Check::Ok {
             return true;
         }
         assert!(
@@ -385,7 +390,8 @@ async fn start_daemon(
 ) {
     let socket = dir.join("mango.sock");
     let (recorder, timeline) = mpsc::unbounded_channel();
-    let service = DisplayService::new(state.to_owned(), idle_timeout, recorder)
+    let no_login_path: LoginPath = Arc::new(|| Box::pin(async { None }));
+    let service = DisplayService::new(state.to_owned(), idle_timeout, no_login_path, recorder)
         .await
         .unwrap();
     let services = Services::new()
@@ -753,4 +759,35 @@ fn percent_decode(value: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub target: Target,
+    pub number: u32,
+    pub slice: String,
+    pub profiles: Vec<String>,
+}
+
+impl From<DisplayInfo> for Shown {
+    fn from(info: DisplayInfo) -> Self {
+        let Surface::Xvfb { number, slice } = info.surface else {
+            panic!("not an Xvfb display: {info:?}");
+        };
+        Self {
+            target: info.target,
+            number,
+            slice,
+            profiles: info.profiles,
+        }
+    }
+}
+
+pub fn check<'a>(report: &'a DoctorReport, name: &str) -> &'a Check {
+    report
+        .checks
+        .iter()
+        .find(|check| check.name == name)
+        .map(|check| &check.check)
+        .unwrap_or_else(|| panic!("no {name} check in {report:?}"))
 }

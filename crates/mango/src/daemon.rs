@@ -46,7 +46,7 @@ pub enum DaemonCommandError {
     Bus(#[from] mango_bus::OpenError),
     #[error(transparent)]
     Registry(#[from] DuplicateFamily),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[error("cannot start the display service: {0}")]
     Display(#[from] mango_display::family::DisplayError),
     #[error(transparent)]
@@ -91,11 +91,18 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         .with(sessions.clone())?
         .with(files.clone())?
         .with(HostService::with_run_path(run_path(sessions_for_run)))?;
-    let (services, displays) = if args.local {
+    let (services, displays) = if args.local && !cfg!(target_os = "macos") {
         let services = services.with(VaultService::new(vault_dir, NoDisplay, timeline))?;
         (services, Displays::none())
     } else {
-        Displays::start(services, vault_dir, root.join("display"), timeline).await?
+        Displays::start(
+            services,
+            vault_dir,
+            root.join("display"),
+            run_path(sessions.clone()),
+            timeline,
+        )
+        .await?
     };
     let services = services.identify_with(Identities {
         displays: displays.clone(),

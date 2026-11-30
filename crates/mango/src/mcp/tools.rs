@@ -51,7 +51,7 @@ pub enum Content {
     Text {
         text: String,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Image {
         data: String,
         #[serde(rename = "mimeType")]
@@ -293,7 +293,7 @@ fn tools() -> Vec<Tool> {
             call: |arguments| Box::pin(respond(arguments, secret_run)),
         },
     ];
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     tools.extend(super::computer::tools());
     tools
 }

@@ -7,7 +7,7 @@ use mango_client::Client;
 use mango_display::DisplayService;
 use mango_display::family::{
     Action, ActionOutput, Check, Display, DisplayInfo, DisplayRequest, DisplayResponse, OwnerInput,
-    Point, Target,
+    Point, Surface, Target,
 };
 use mango_protocol::session::SessionId;
 use tokio::sync::mpsc;
@@ -32,6 +32,7 @@ pub(super) async fn service(state: &Path) -> DisplayService {
     DisplayService::new(
         state.join("displays"),
         IDLE_NEVER,
+        Arc::new(|| Box::pin(async { None })),
         mpsc::unbounded_channel().0,
     )
     .await
@@ -99,13 +100,13 @@ async fn has_video_stack(client: &mut Client) -> bool {
     let DisplayResponse::Doctor(report) = request(client, DisplayRequest::Doctor).await else {
         panic!("doctor failed");
     };
-    let needed = [
-        &report.xvfb,
-        &report.systemd_scope,
-        &report.xtest,
-        &report.ffmpeg,
-    ];
-    if needed.iter().all(|check| **check == Check::Ok) {
+    let needed = ["xvfb", "systemd-scope", "xtest", "ffmpeg"];
+    let is_ready = report
+        .checks
+        .iter()
+        .filter(|check| needed.contains(&check.name.as_str()))
+        .all(|check| check.check == Check::Ok);
+    if is_ready {
         return true;
     }
     assert!(
@@ -155,7 +156,9 @@ async fn display_viewer_streams_while_open_and_stops_when_closed() {
 
     assert_eq!(frames.next().await.0, display::LIVE);
     assert_eq!(frames.next().await.0, display::KEY);
-    let number = displays(&mut client).await[0].number;
+    let Surface::Xvfb { number, .. } = displays(&mut client).await[0].surface else {
+        panic!("not an Xvfb display");
+    };
     assert_eq!(encoders_of(number), 1);
     viewers.unwatch(viewer);
     wait_until(|| encoders_of(number) == 0).await;

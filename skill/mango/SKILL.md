@@ -55,9 +55,9 @@ mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <
 - `secret run` runs the command with each password in the named variable. The value never prints and never enters your context; do not echo or log it.
 - `secret fill` types the entry's user, Tab, and password into your display, where the focused field is. It does not press Enter.
 
-## Display (host only)
+## Display (Linux host, or a Mac)
 
-A top-level session gets its own virtual display when it is created; a child session gets one on its first `browser` or `computer` command, or when the owner views it in the app. The owner may resize your display at any time to fit his window, so take a new `computer screenshot` before you click instead of reusing old coordinates. If you close Chrome, it is started again. It closes when the session ends or after 15 idle minutes. You only ever act on your own display. The owner can watch your display and your Chrome from the app at any time and take control; your input waits while he holds it.
+On a Linux host a top-level session gets its own virtual display when it is created; a child session gets one on its first `browser` or `computer` command, or when the owner views it in the app. On a Mac your display is a headless Chrome page that starts on your first `browser` or `computer` command, or when the owner views it, and it ends when that Chrome exits. The owner may resize your display at any time to fit his window, so take a new `computer screenshot` before you click instead of reusing old coordinates. On a Linux host, if you close Chrome, it is started again. It closes when the session ends or after 15 idle minutes. You only ever act on your own display. The owner can watch your display and your Chrome from the app at any time and take control; your input waits while he holds it.
 
 - `browser open` opens the URL in Chrome on your display. `--profile` keeps a named Chrome profile (logins survive); without it the profile is thrown away.
 - `computer screenshot` writes a PNG of your display and prints its size `<width>x<height>`. Look at it before you click.
@@ -111,9 +111,9 @@ mango update
 mango mcp
 ```
 
-- `doctor` prints one line per check: `ok` or `missing`, the detail, and `fix:` with the command that repairs it. It checks the daemon (reachable, same version as the CLI), the state directory permissions, Tailscale, and on the host the display stack (Xvfb, Chrome, XTEST, systemd scopes, user namespaces), the `mango.service` user unit and linger. It exits 1 only when the daemon or the state directory is missing; the other checks are optional and marked so.
+- `doctor` prints one line per check: `ok` or `missing`, the detail, and `fix:` with the command that repairs it. It checks the daemon (reachable, same version as the CLI), the state directory permissions, Tailscale, and the display stack (on a Linux host Xvfb, Chrome, XTEST, systemd scopes, user namespaces and ffmpeg; on a Mac Chrome and ffmpeg), the `mango.service` user unit and linger. It exits 1 only when the daemon or the state directory is missing; the other checks are optional and marked so.
 - `update` replaces the `mango` binary with the latest release and restarts `mango.service` when that unit runs it. Sessions survive the restart.
-- `mango mcp` is an MCP server over stdio with the same operations as these commands (sessions, status, send, inbox, read, layout, secrets, and on the host browser and computer use with the Anthropic computer use actions). It acts as the `MANGO_SESSION` it starts in, under the same rules as the CLI, and never returns a secret value; `secret_run` output shows `[secret]` in place of every password. Register it from inside a session, for example `claude mcp add mango -- mango mcp`.
+- `mango mcp` is an MCP server over stdio with the same operations as these commands (sessions, status, send, inbox, read, layout, secrets, and where displays run browser and computer use with the Anthropic computer use actions). It acts as the `MANGO_SESSION` it starts in, under the same rules as the CLI, and never returns a secret value; `secret_run` output shows `[secret]` in place of every password. Register it from inside a session, for example `claude mcp add mango -- mango mcp`.
 
 ## Launch aliases
 

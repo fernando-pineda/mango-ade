@@ -4,7 +4,7 @@ use mango_display::family::{Action, Check, DisplayError, DisplayRequest, Display
 use mango_protocol::core::{Core, CoreRequest, CoreResponse};
 
 use crate::apps::FixtureApps;
-use crate::support::{Harness, IDLE_NEVER, TempDir, agent, run_child};
+use crate::support::{Harness, IDLE_NEVER, TempDir, agent, check, run_child};
 
 const WITHOUT_XVFB: [&str; 4] = ["systemd-run", "systemctl", "true", "google-chrome"];
 const WITHOUT_SYSTEMD: [&str; 3] = ["Xvfb", "true", "google-chrome"];
@@ -16,7 +16,7 @@ async fn doctor_reports_a_complete_stack() {
         return;
     }
     let report = harness.doctor().await;
-    assert_eq!(report.user_namespaces, Check::Ok);
+    assert_eq!(*check(&report, "user-namespaces"), Check::Ok);
     assert!(harness.displays().await.is_empty());
 }
 
@@ -69,10 +69,10 @@ async fn child_without_xvfb() {
     );
     let report = harness.doctor().await;
     assert_eq!(
-        report.xvfb,
+        *check(&report, "xvfb"),
         Check::Missing("display stack unavailable: Xvfb not found in PATH".to_owned())
     );
-    assert_eq!(report.systemd_scope, Check::Ok);
+    assert_eq!(*check(&report, "systemd-scope"), Check::Ok);
     assert_eq!(
         harness
             .client
@@ -98,13 +98,13 @@ async fn child_without_systemd() {
         ))
     );
     let report = harness.doctor().await;
-    assert_eq!(report.xvfb, Check::Ok);
+    assert_eq!(*check(&report, "xvfb"), Check::Ok);
     assert_eq!(
-        report.systemd_scope,
+        *check(&report, "systemd-scope"),
         Check::Missing("display stack unavailable: systemd-run not found in PATH".to_owned())
     );
     assert_eq!(
-        report.xtest,
+        *check(&report, "xtest"),
         Check::Missing("needs Xvfb and a systemd user scope".to_owned())
     );
     assert_eq!(

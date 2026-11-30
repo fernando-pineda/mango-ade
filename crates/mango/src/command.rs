@@ -2,7 +2,7 @@ use std::env;
 use std::io;
 
 use mango_client::{Client, ClientError};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use mango_display::family::{Display, DisplayError, DisplayRequest, DisplayResponse};
 use mango_protocol::bus::{Bus, BusError, BusRequest, BusResponse};
 use mango_protocol::session::{
@@ -115,7 +115,7 @@ impl From<BusError> for CommandError {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<DisplayError> for CommandError {
     fn from(error: DisplayError) -> Self {
         Self::Refused(error.to_string())
@@ -171,7 +171,7 @@ pub async fn bus_request(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub async fn display_request(
     client: &mut Client,
     request: DisplayRequest,

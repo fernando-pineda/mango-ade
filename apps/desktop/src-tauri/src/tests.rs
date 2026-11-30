@@ -385,14 +385,58 @@ async fn a_connected_place_tells_whether_it_runs_displays() {
     {
         let with = Host::new();
         let daemon = Daemon::start(&with, Served::SessionsAndDisplay).await;
+        let mut client = Client::connect_unix(&with.socket()).await.unwrap();
+        let doctor = client
+            .request::<mango_display::family::Display>(
+                mango_display::family::DisplayRequest::Doctor,
+            )
+            .await
+            .unwrap();
+        let mango_display::family::DisplayResponse::Doctor(report) = doctor else {
+            panic!("doctor failed: {doctor:?}");
+        };
         let mut watch = Watch::local(&with.socket());
         let snapshot = watch.until(is_connected).await;
         assert!(matches!(
             snapshot.status,
-            PlaceStatus::Connected { display: true, .. }
+            PlaceStatus::Connected { display, .. } if display == report.ready
         ));
         daemon.stop().await;
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_place_whose_display_stack_is_missing_shows_no_display() {
+    let empty = std::env::temp_dir().join(format!("mango-desktop-no-tools-{}", std::process::id()));
+    DirBuilder::new().mode(0o700).create(&empty).unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "tests::child_without_display_tools"])
+        .env("PATH", &empty)
+        .output()
+        .unwrap();
+    std::fs::remove_dir(&empty).unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by a_place_whose_display_stack_is_missing_shows_no_display with a PATH without tools"]
+async fn child_without_display_tools() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::SessionsAndDisplay).await;
+    let mut watch = Watch::local(&host.socket());
+    let snapshot = watch.until(is_connected).await;
+    assert!(matches!(
+        snapshot.status,
+        PlaceStatus::Connected { display: false, .. }
+    ));
+    daemon.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

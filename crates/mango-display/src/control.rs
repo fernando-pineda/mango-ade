@@ -5,8 +5,7 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use tokio::sync::{Mutex, OwnedRwLockWriteGuard, RwLock, RwLockReadGuard};
 
 use crate::family::{DisplayError, OwnerInput, WatchId};
-use crate::input::{self, Pressed};
-use crate::x11::SharedScreen;
+use crate::stack::{Pressed, Stack};
 
 pub struct Control {
     agent_gate: Arc<RwLock<()>>,
@@ -45,9 +44,9 @@ impl Control {
         self.watchers().insert(watch);
     }
 
-    pub async fn leave(&self, watch: WatchId, screen: &SharedScreen) -> Result<(), DisplayError> {
+    pub async fn leave(&self, watch: WatchId, stack: &Stack) -> Result<(), DisplayError> {
         self.watchers().remove(&watch);
-        self.release(watch, screen)
+        self.release(watch, stack)
             .await
             .or_else(|error| match error {
                 DisplayError::NotInControl(_) => Ok(()),
@@ -85,13 +84,13 @@ impl Control {
         Ok(())
     }
 
-    pub async fn release(&self, watch: WatchId, screen: &SharedScreen) -> Result<(), DisplayError> {
+    pub async fn release(&self, watch: WatchId, stack: &Stack) -> Result<(), DisplayError> {
         let mut seat = self.seat.lock().await;
         if seat.occupant() != Some(watch) {
             return Err(DisplayError::NotInControl(watch));
         }
         match std::mem::replace(&mut *seat, Seat::Free) {
-            Seat::Held(holder) => input::release_all(screen, holder.pressed).await,
+            Seat::Held(holder) => stack.release_all(holder.pressed).await,
             Seat::Free | Seat::Pending { .. } => Ok(()),
         }
     }
@@ -99,7 +98,7 @@ impl Control {
     pub async fn input(
         &self,
         watch: WatchId,
-        screen: &SharedScreen,
+        stack: &Stack,
         owner_input: OwnerInput,
     ) -> Result<(), DisplayError> {
         let mut seat = self.seat.lock().await;
@@ -109,7 +108,9 @@ impl Control {
         if holder.watch != watch {
             return Err(DisplayError::NotInControl(watch));
         }
-        holder.pressed = input::owner(screen, owner_input, holder.pressed.clone()).await?;
+        holder.pressed = stack
+            .owner_input(owner_input, holder.pressed.clone())
+            .await?;
         Ok(())
     }
 
