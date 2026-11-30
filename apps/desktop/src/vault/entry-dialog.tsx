@@ -24,13 +24,15 @@ function save(place: PlaceId, editing: VaultEntry | null, fields: VaultEntry, pa
 function EntryForm({
   place,
   editing,
+  initialName,
   onSaved,
 }: {
   place: PlaceId
   editing: VaultEntry | null
+  initialName: string
   onSaved: (name: string) => void
 }) {
-  const [name, setName] = useState(editing?.name ?? "")
+  const [name, setName] = useState(editing?.name ?? initialName)
   const [user, setUser] = useState(editing?.user ?? "")
   const [password, setPassword] = useState("")
   const [note, setNote] = useState(editing?.note ?? "")
@@ -108,6 +110,7 @@ export function EntryDialog({
   place,
   placeLabel,
   editing,
+  initialName,
   onOpenChange,
   onSaved,
 }: {
@@ -115,6 +118,7 @@ export function EntryDialog({
   place: PlaceId
   placeLabel: string
   editing: VaultEntry | null
+  initialName: string
   onOpenChange: (open: boolean) => void
   onSaved: (name: string) => void
 }) {
@@ -124,7 +128,7 @@ export function EntryDialog({
         <DialogTitle className="mb-4 text-[15px] font-medium">
           {editing === null ? `New entry in ${placeLabel}` : `Edit ${editing.name}`}
         </DialogTitle>
-        <EntryForm editing={editing} place={place} onSaved={onSaved} />
+        <EntryForm editing={editing} initialName={initialName} place={place} onSaved={onSaved} />
       </DialogContent>
     </Dialog>
   )

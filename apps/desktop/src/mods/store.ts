@@ -90,7 +90,7 @@ async function reload() {
   generation += 1
   const current = generation
   const listing = await listingOrProblem()
-  const apiFor = (name: string) => modApi(configFor(listing.configs, name))
+  const apiFor = (name: string) => modApi(configFor(listing.configs, name), scheduleReload)
   const bundled = await loadMods(BUNDLED, apiFor)
   if (current !== generation) return
   if (listing.entries.length > 0) modsStore.set(derive(bundled, listing))
@@ -101,13 +101,16 @@ async function reload() {
   if (current === generation) modsStore.set(derive(withUserMods(bundled, users), listing))
 }
 
+let timer: ReturnType<typeof setTimeout> | undefined
+
+function scheduleReload() {
+  clearTimeout(timer)
+  timer = setTimeout(() => {
+    reload().catch(report)
+  }, RELOAD_DELAY_MS)
+}
+
 export async function startMods(): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  await onModsChanged(() => {
-    clearTimeout(timer)
-    timer = setTimeout(() => {
-      reload().catch(report)
-    }, RELOAD_DELAY_MS)
-  })
+  await onModsChanged(scheduleReload)
   await reload()
 }

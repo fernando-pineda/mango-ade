@@ -34,7 +34,7 @@ async function fakeMod(): Promise<ModSource> {
 
 describe("usage footer", () => {
   it("renders the usage of a fake provider from a fake mod", async () => {
-    const { usage } = derive(await loadMods([...BUNDLED, await fakeMod()], () => modApi({})))
+    const { usage } = derive(await loadMods([...BUNDLED, await fakeMod()], () => modApi({}, () => undefined)))
     expect(usage.map((provider) => provider.name)).toEqual(["Fake"])
     const readings = new Map<string, Reading>()
     for (const provider of usage) readings.set(provider.id, { items: await provider.read(), error: null, at: 0 })

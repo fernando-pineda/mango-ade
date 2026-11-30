@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react"
+import { useEffect } from "react"
 
 import { Detail } from "@/components/detail"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { report } from "@/lib/report"
+import { createStore } from "@/lib/store"
 import { cn } from "@/lib/utils"
 
 import type { UsageItem, UsageProvider } from "../../api"
@@ -14,39 +15,50 @@ const HOT = 90
 
 export type Reading = { items: UsageItem[]; error: null; at: number } | { items: null; error: string; at: number }
 
+export const readingsStore = createStore<ReadonlyMap<string, Reading>>(new Map())
+
+const reading = new Set<string>()
+
+export function forgetReading(id: string) {
+  const readings = new Map(readingsStore.get())
+  if (readings.delete(id)) readingsStore.set(readings)
+}
+
+function readDue(providers: readonly UsageProvider[]) {
+  if (document.hidden) return
+  const now = Date.now()
+  for (const provider of providers) {
+    const last = readingsStore.get().get(provider.id)
+    if (reading.has(provider.id) || (last !== undefined && last.at + EVERY_MS > now)) continue
+    reading.add(provider.id)
+    provider
+      .read()
+      .then(
+        (items): Reading => ({ items, error: null, at: Date.now() }),
+        (error: unknown): Reading => ({ items: null, error: error instanceof Error ? error.message : String(error), at: Date.now() }),
+      )
+      .then((result) => {
+        readingsStore.set(new Map(readingsStore.get()).set(provider.id, result))
+      })
+      .finally(() => reading.delete(provider.id))
+      .catch(report)
+  }
+}
+
 function useReadings(providers: readonly UsageProvider[]): ReadonlyMap<string, Reading> {
-  const [readings, setReadings] = useState<ReadonlyMap<string, Reading>>(new Map())
   useEffect(() => {
-    let live = true
-    const due = new Map<string, number>()
     const tick = () => {
-      if (document.hidden) return
-      const now = Date.now()
-      for (const provider of providers) {
-        if ((due.get(provider.id) ?? 0) > now) continue
-        due.set(provider.id, now + EVERY_MS)
-        provider
-          .read()
-          .then(
-            (items): Reading => ({ items, error: null, at: Date.now() }),
-            (error: unknown): Reading => ({ items: null, error: error instanceof Error ? error.message : String(error), at: Date.now() }),
-          )
-          .then((reading) => {
-            if (live) setReadings((current) => new Map(current).set(provider.id, reading))
-          })
-          .catch(report)
-      }
+      readDue(providers)
     }
     tick()
     const timer = setInterval(tick, TICK_MS)
     document.addEventListener("visibilitychange", tick)
     return () => {
-      live = false
       clearInterval(timer)
       document.removeEventListener("visibilitychange", tick)
     }
   }, [providers])
-  return readings
+  return readingsStore.use((readings) => readings)
 }
 
 function Value({ item }: { item: UsageItem }) {

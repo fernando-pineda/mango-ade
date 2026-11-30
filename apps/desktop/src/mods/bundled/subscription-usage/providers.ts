@@ -7,10 +7,16 @@ import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 import { ClaudeMark, GeminiMark } from "../program-icons/marks"
 import { FalMark, MistralMark } from "./marks"
 
-type Kind = {
+type Standard = {
+  command: readonly string[]
+  programs: readonly string[]
+  vault?: string
+}
+
+export type Kind = {
   name: string
   icon: Icon
-  command?: readonly string[]
+  standard?: Standard
   parse: (stdout: string) => UsageItem[]
 }
 
@@ -269,14 +275,28 @@ export function parseGeneric(stdout: string): UsageItem[] {
 const sh = (script: string) => ["sh", "-c", script]
 
 export const KINDS: Readonly<Record<string, Kind>> = {
-  claude: { name: "Claude", icon: ClaudeMark, command: sh(CLAUDE_SCRIPT), parse: parseClaude },
-  antigravity: { name: "Antigravity", icon: GeminiMark, command: sh(ANTIGRAVITY_SCRIPT), parse: parseAntigravity },
+  claude: { name: "Claude", icon: ClaudeMark, standard: { command: sh(CLAUDE_SCRIPT), programs: ["claude"] }, parse: parseClaude },
+  antigravity: {
+    name: "Antigravity",
+    icon: GeminiMark,
+    standard: { command: sh(ANTIGRAVITY_SCRIPT), programs: ["agy"] },
+    parse: parseAntigravity,
+  },
   mistral: { name: "Mistral", icon: MistralMark, parse: parseMistral },
-  fal: { name: "fal", icon: FalMark, command: ["mango", "secret", "run", "--env", "FAL_KEY=fal", "--", ...sh(FAL_SCRIPT)], parse: parseFal },
+  fal: {
+    name: "fal",
+    icon: FalMark,
+    standard: { command: ["mango", "secret", "run", "--env", "FAL_KEY=fal", "--", ...sh(FAL_SCRIPT)], programs: ["curl"], vault: "fal" },
+    parse: parseFal,
+  },
   daytona: {
     name: "Daytona",
     icon: GaugeIcon,
-    command: ["mango", "secret", "run", "--env", "DAYTONA_KEY=daytona", "--", ...sh(DAYTONA_SCRIPT)],
+    standard: {
+      command: ["mango", "secret", "run", "--env", "DAYTONA_KEY=daytona", "--", ...sh(DAYTONA_SCRIPT)],
+      programs: ["curl"],
+      vault: "daytona",
+    },
     parse: parseDaytona,
   },
 }

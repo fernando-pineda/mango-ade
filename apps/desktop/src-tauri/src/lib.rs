@@ -136,6 +136,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::settings,
             commands::save_host,
             commands::save_skill_folders,
+            commands::save_usage_shown,
+            commands::save_usage_command,
             commands::host_details,
             commands::skill_status,
             commands::install_skill,

@@ -434,6 +434,14 @@ export async function saveSkillFolders(folders: string[]): Promise<string[]> {
   return v.parse(v.array(v.string()), await invoke("save_skill_folders", { folders }))
 }
 
+export async function saveUsageShown(id: string, shown: boolean): Promise<void> {
+  await invoke("save_usage_shown", { id, shown })
+}
+
+export async function saveUsageCommand(name: string, command: { place: PlaceId; command: string } | null): Promise<void> {
+  await invoke("save_usage_command", { name, command })
+}
+
 const runOutputSchema = v.object({ code: v.nullable(v.number()), stdout: v.string(), stderr: v.string() })
 
 export type RunOutput = v.InferOutput<typeof runOutputSchema>
