@@ -32,6 +32,7 @@ function EditorDialog() {
       open={open}
       place={place}
       placePicker={shown?.bot == null && connected.length > 1 ? <PlaceSwitch places={connected} value={place} onValueChange={setChosen} /> : null}
+      failure={place === undefined ? null : (byPlace.get(place)?.providersError ?? null)}
       providers={place === undefined ? null : (byPlace.get(place)?.providers ?? null)}
       onOpenChange={(next) => {
         if (!next) botEditorStore.set(null)

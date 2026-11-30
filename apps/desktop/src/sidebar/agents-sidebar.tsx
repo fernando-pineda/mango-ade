@@ -134,104 +134,106 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
         <MangoLogo className="pointer-events-none h-5 w-auto" />
         <span className="pointer-events-none text-[15px] font-semibold">Mango</span>
       </div>
-      <SectionHeader addLabel="New agent" title="Agents" onAdd={onNewAgent} />
-      <div
-        ref={scroller}
-        className="min-h-0 shrink-[1000] overflow-y-auto px-1.5"
-        style={{ minHeight: `min(${AGENTS_SHARE}, ${String(rows.length === 0 ? EMPTY_HEIGHT : virtualizer.getTotalSize())}px)` }}
-      >
-        {rows.length === 0 ? <p className="px-2 py-3 text-muted-foreground">No sessions yet.</p> : null}
-        <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-          {virtualizer.getVirtualItems().map((item) => {
-            const row = rows[item.index]
-            if (!row) return null
-            const key = rowKey(row)
-            return (
-              <div
-                key={key}
-                className="absolute inset-x-0 top-0 transition-transform duration-150 ease-out motion-reduce:transition-none"
-                style={{ height: item.size, transform: `translateY(${String(item.start)}px)` }}
-              >
-                {row.kind === "section" ? (
-                  <div
-                    className="flex h-full items-end gap-1.5 px-2 pb-1 text-[12px] text-muted-foreground"
-                    data-section={row.section}
-                  >
-                    <span>{row.title}</span>
-                    <span className="text-muted-foreground/70 tabular-nums">{row.count}</span>
-                  </div>
-                ) : (
-                  <ContextMenu>
-                    <ContextMenuTrigger className="h-full">
-                      <SessionRow
-                        collapsed={row.collapsed}
-                        editor={
-                          renaming === row.entry.key ? (
-                            <RenameField
-                              ref={renameInput}
-                              entry={row.entry}
-                              onDone={() => {
-                                setRenaming(null)
-                              }}
-                            />
-                          ) : null
-                        }
-                        entering={entering.has(key)}
-                        entry={row.entry}
-                        guides={row.guides}
-                        hasChildren={row.hasChildren}
-                        now={now}
-                        selected={selected === row.entry.key}
-                        unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
-                        onPointerDown={(event) => {
-                          startRowGesture(event, row.entry)
-                        }}
-                      />
-                    </ContextMenuTrigger>
-                    <ContextMenuContent finalFocus={() => renameInput.current ?? true}>
-                      <ContextMenuItem
-                        onClick={() => {
-                          setRenaming(row.entry.key)
-                        }}
-                      >
-                        Rename
-                      </ContextMenuItem>
-                      {row.depth === 0 ? (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <SectionHeader addLabel="New agent" title="Agents" onAdd={onNewAgent} />
+        <div
+          ref={scroller}
+          className="min-h-0 shrink-[1000] overflow-y-auto px-1.5"
+          style={{ minHeight: `min(${AGENTS_SHARE}, ${String(rows.length === 0 ? EMPTY_HEIGHT : virtualizer.getTotalSize())}px)` }}
+        >
+          {rows.length === 0 ? <p className="px-2 py-3 text-muted-foreground">No sessions yet.</p> : null}
+          <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+            {virtualizer.getVirtualItems().map((item) => {
+              const row = rows[item.index]
+              if (!row) return null
+              const key = rowKey(row)
+              return (
+                <div
+                  key={key}
+                  className="absolute inset-x-0 top-0 transition-transform duration-150 ease-out motion-reduce:transition-none"
+                  style={{ height: item.size, transform: `translateY(${String(item.start)}px)` }}
+                >
+                  {row.kind === "section" ? (
+                    <div
+                      className="flex h-full items-end gap-1.5 px-2 pb-1 text-[12px] text-muted-foreground"
+                      data-section={row.section}
+                    >
+                      <span>{row.title}</span>
+                      <span className="text-muted-foreground/70 tabular-nums">{row.count}</span>
+                    </div>
+                  ) : (
+                    <ContextMenu>
+                      <ContextMenuTrigger className="h-full">
+                        <SessionRow
+                          collapsed={row.collapsed}
+                          editor={
+                            renaming === row.entry.key ? (
+                              <RenameField
+                                ref={renameInput}
+                                entry={row.entry}
+                                onDone={() => {
+                                  setRenaming(null)
+                                }}
+                              />
+                            ) : null
+                          }
+                          entering={entering.has(key)}
+                          entry={row.entry}
+                          guides={row.guides}
+                          hasChildren={row.hasChildren}
+                          now={now}
+                          selected={selected === row.entry.key}
+                          unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
+                          onPointerDown={(event) => {
+                            startRowGesture(event, row.entry)
+                          }}
+                        />
+                      </ContextMenuTrigger>
+                      <ContextMenuContent finalFocus={() => renameInput.current ?? true}>
                         <ContextMenuItem
                           onClick={() => {
-                            togglePin(row.entry.key)
+                            setRenaming(row.entry.key)
                           }}
                         >
-                          {pinned.has(row.entry.key) ? "Unpin" : "Pin"}
+                          Rename
                         </ContextMenuItem>
-                      ) : null}
-                      {hasDisplay(row.entry.key) ? (
+                        {row.depth === 0 ? (
+                          <ContextMenuItem
+                            onClick={() => {
+                              togglePin(row.entry.key)
+                            }}
+                          >
+                            {pinned.has(row.entry.key) ? "Unpin" : "Pin"}
+                          </ContextMenuItem>
+                        ) : null}
+                        {hasDisplay(row.entry.key) ? (
+                          <ContextMenuItem
+                            onClick={() => {
+                              openTab(row.entry.agentKey, { kind: "display", session: row.entry.key })
+                            }}
+                          >
+                            View display
+                          </ContextMenuItem>
+                        ) : null}
                         <ContextMenuItem
+                          variant="destructive"
                           onClick={() => {
-                            openTab(row.entry.agentKey, { kind: "display", session: row.entry.key })
+                            requestClose(row.entry.key)
                           }}
                         >
-                          View display
+                          {row.hasChildren ? "Close with its sessions" : "Close"}
                         </ContextMenuItem>
-                      ) : null}
-                      <ContextMenuItem
-                        variant="destructive"
-                        onClick={() => {
-                          requestClose(row.entry.key)
-                        }}
-                      >
-                        {row.hasChildren ? "Close with its sessions" : "Close"}
-                      </ContextMenuItem>
-                    </ContextMenuContent>
-                  </ContextMenu>
-                )}
-              </div>
-            )
-          })}
+                      </ContextMenuContent>
+                    </ContextMenu>
+                  )}
+                </div>
+              )
+            })}
+          </div>
         </div>
+        <BotsSection />
       </div>
-      <BotsSection />
-      <footer className="mt-auto flex shrink-0 flex-col border-t px-1.5 py-1.5">
+      <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5">
         <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
         <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
         <NavItem icon={<SettingsIcon animateOnHover size={14} />} label="Settings" view="settings" />

@@ -22,6 +22,7 @@ import {
   type OwnerInput,
 } from "@/lib/ipc"
 import { IS_MAC } from "@/lib/platform"
+import { useDocumentVisible } from "@/lib/visibility"
 import { report } from "@/lib/report"
 import { controlStore } from "@/state/display-control"
 
@@ -42,20 +43,6 @@ const FRAME_US = 1_000_000 / 30
 const BUTTONS = ["Left", "Middle", "Right"] as const
 const NOTCH_PX = 100
 const WHEEL_UNIT_PX = [1, NOTCH_PX / 3, NOTCH_PX * 8] as const
-
-function useDocumentVisible(): boolean {
-  const [visible, setVisible] = useState(() => document.visibilityState === "visible")
-  useEffect(() => {
-    const update = () => {
-      setVisible(document.visibilityState === "visible")
-    }
-    document.addEventListener("visibilitychange", update)
-    return () => {
-      document.removeEventListener("visibilitychange", update)
-    }
-  }, [])
-  return visible
-}
 
 function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase: (phase: Phase) => void) {
   let decoder: VideoDecoder | null = null

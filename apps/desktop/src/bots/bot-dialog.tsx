@@ -273,6 +273,7 @@ export function BotDialog({
   place,
   editing,
   providers,
+  failure,
   placePicker,
   onOpenChange,
   onSaved,
@@ -281,6 +282,7 @@ export function BotDialog({
   place: PlaceId | undefined
   editing: Bot | null
   providers: readonly Provider[] | null
+  failure: string | null
   placePicker: ReactNode
   onOpenChange: (open: boolean) => void
   onSaved: (bot: Bot) => void
@@ -295,7 +297,13 @@ export function BotDialog({
         {place === undefined ? (
           <p className="text-muted-foreground">No place is connected.</p>
         ) : providers === null ? (
-          <p className="text-muted-foreground">Loading…</p>
+          failure === null ? (
+            <p className="text-muted-foreground">Loading…</p>
+          ) : (
+            <p className="break-words text-destructive" role="alert">
+              {failure}
+            </p>
+          )
         ) : (
           <BotForm key={`${place}-${String(editing?.id ?? "new")}`} editing={editing} place={place} providers={providers} onSaved={onSaved} />
         )}
