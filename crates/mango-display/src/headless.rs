@@ -155,10 +155,6 @@ impl Backend {
         ))
     }
 
-    pub async fn sweep(&self, _adopted: &[&Stack]) -> Result<(), DisplayError> {
-        Ok(())
-    }
-
     pub fn running(&self, _pid: u32) -> Option<Target> {
         None
     }
@@ -185,10 +181,6 @@ impl Backend {
 }
 
 impl Stack {
-    pub fn adoptable_number(&self) -> Option<u32> {
-        None
-    }
-
     pub fn surface(&self) -> Surface {
         Surface::Chrome {
             pid: self.current.pid.load(Ordering::Relaxed),

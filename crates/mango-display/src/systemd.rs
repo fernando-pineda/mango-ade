@@ -35,6 +35,7 @@ impl Slice {
             Target::Owner => "owner".to_owned(),
             Target::Agent(session) => format!("{AGENT_PREFIX}{}", session.0),
             Target::Bot(bot) => format!("{BOT_PREFIX}{}", bot.0),
+            Target::Desktop => "desktop".to_owned(),
         };
         Self::named(instance, &key)
     }

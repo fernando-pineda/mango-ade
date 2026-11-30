@@ -5,6 +5,8 @@ mod command;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod computer;
 mod daemon;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod desktop;
 mod directory;
 mod displays;
 mod doctor;
@@ -57,8 +59,10 @@ enum Command {
     #[command(subcommand)]
     Browser(BrowserCommand),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Computer(computer::ComputerArgs),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[command(subcommand)]
-    Computer(computer::ComputerCommand),
+    Desktop(desktop::DesktopCommand),
     Doctor(doctor::DoctorArgs),
     Update(update::UpdateArgs),
     Mcp,
@@ -138,7 +142,9 @@ fn run(command: Command) -> Result<(), CliError> {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Command::Browser(BrowserCommand::Open(args)) => browser::open(args).await?,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Command::Computer(command) => computer::run(command).await?,
+            Command::Computer(args) => computer::run(args).await?,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Command::Desktop(command) => desktop::run(command).await?,
             Command::Doctor(args) => doctor::run(args).await?,
             Command::Update(args) => update::run(args).await?,
             Command::Mcp => mcp::run().await?,

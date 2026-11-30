@@ -8,6 +8,8 @@ mod cdp;
 mod chrome;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod control;
+#[cfg(target_os = "macos")]
+mod desktop;
 #[cfg(target_os = "linux")]
 mod doctor;
 pub mod family;
@@ -21,6 +23,8 @@ mod headless;
 mod input;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod keys;
+#[cfg(target_os = "macos")]
+mod mac_stack;
 #[cfg(target_os = "macos")]
 mod page_input;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -45,7 +49,7 @@ mod xauth;
 mod xvfb;
 
 #[cfg(target_os = "macos")]
-use headless as stack;
+use mac_stack as stack;
 #[cfg(target_os = "linux")]
 use x11_stack as stack;
 

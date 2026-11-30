@@ -12,6 +12,8 @@ use serde::Serialize;
 
 use crate::command::{CommandError, connect, print_json};
 use crate::ping;
+#[cfg(target_os = "macos")]
+use mango_display::family::DisplayRequest;
 
 #[cfg(target_os = "linux")]
 const START_DAEMON: &str = "systemctl --user enable --now mango.service";
@@ -30,6 +32,9 @@ const START_TAILSCALE: &str = "open -a Tailscale";
 pub struct DoctorArgs {
     #[arg(long)]
     json: bool,
+    #[cfg(target_os = "macos")]
+    #[arg(long)]
+    ask_permissions: bool,
 }
 
 #[derive(Serialize)]
@@ -91,7 +96,11 @@ pub async fn run(args: DoctorArgs) -> Result<(), CommandError> {
     #[cfg(target_os = "linux")]
     checks.extend(linux::checks().await);
     #[cfg(target_os = "macos")]
-    checks.extend(display::checks().await);
+    checks.extend(if args.ask_permissions {
+        display::display_checks(display::report(DisplayRequest::AskDesktopPermissions).await?)
+    } else {
+        display::checks().await
+    });
     if args.json {
         print_json(&checks)?;
     } else {
@@ -330,19 +339,20 @@ mod display {
     use crate::command::{CommandError, connect, display_request};
 
     pub async fn checks() -> Vec<Check> {
-        let report = async {
-            match display_request(&mut connect().await?, DisplayRequest::Doctor).await? {
-                DisplayResponse::Doctor(report) => Ok(report),
-                _ => Err(CommandError::UnexpectedReply),
-            }
-        };
-        match report.await {
+        match report(DisplayRequest::Doctor).await {
             Ok(report) => display_checks(report),
             Err(error) => vec![Check::missing("display", false, error.to_string(), None)],
         }
     }
 
-    fn display_checks(report: DoctorReport) -> Vec<Check> {
+    pub async fn report(request: DisplayRequest) -> Result<DoctorReport, CommandError> {
+        match display_request(&mut connect().await?, request).await? {
+            DisplayResponse::Doctor(report) => Ok(report),
+            _ => Err(CommandError::UnexpectedReply),
+        }
+    }
+
+    pub fn display_checks(report: DoctorReport) -> Vec<Check> {
         report
             .checks
             .into_iter()

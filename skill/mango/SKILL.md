@@ -32,7 +32,7 @@ mango layout split right|down <s>
 mango secret ls [--json]
 mango secret run --env VAR=<name> [--env VAR=<name>]... -- <command>...
 mango secret fill <name>
-mango browser open [--profile <p>] <url>
+mango browser open [--profile <p> | --desktop] <url>
 mango computer screenshot <file.png>
 mango computer click [--right|--middle|--double|--triple] [--modifiers <m>] [<x> <y>]
 mango computer move <x> <y>
@@ -41,6 +41,7 @@ mango computer cursor
 mango computer type <text>
 mango computer key <combo> [--repeat <n>]
 mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <y>]
+mango computer --desktop <any computer command above>
 ```
 
 - `session new` prints the new id. Inside a session the new session is your child; `--parent` may name only yourself or a session below you. The directory defaults to your current directory.
@@ -64,6 +65,7 @@ On a Linux host a top-level session gets its own virtual display when it is crea
 - Coordinates are screen pixels from the top-left corner. `click` without coordinates clicks where the pointer is.
 - `key` takes a combo such as `Return`, `ctrl+l` or `shift+Tab`. `type` types text as-is.
 - `cursor` prints the pointer position `<x> <y>`.
+- On a Mac, `--desktop` acts on the owner's real screen instead of your display, and `browser open --desktop` opens the URL in his default browser. It works only while the owner allows your session (`mango desktop allow <your id>`); otherwise it is refused with that hint. Everything you do there lands on the owner's screen and in your timeline, so ask before you use it.
 
 ## Patterns
 

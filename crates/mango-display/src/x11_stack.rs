@@ -61,6 +61,9 @@ impl Backend {
         dir: &Path,
         _profile: &Path,
     ) -> Result<Stack, DisplayError> {
+        if target == Target::Desktop {
+            return Err(no_desktop());
+        }
         tools::require(XVFB)?;
         let slice = Slice::of(&self.instance, target);
         let started = xvfb::start(&slice, dir).await?;
@@ -99,6 +102,14 @@ impl Backend {
     pub async fn doctor(&self, probe_dir: &Path) -> DoctorReport {
         doctor::report(&self.instance, probe_dir).await
     }
+
+    pub fn ask_desktop_permissions(&self) -> Result<(), DisplayError> {
+        Err(no_desktop())
+    }
+}
+
+fn no_desktop() -> DisplayError {
+    DisplayError::Unavailable("this machine has no desktop display".to_owned())
 }
 
 impl Stack {

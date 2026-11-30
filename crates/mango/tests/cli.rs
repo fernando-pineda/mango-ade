@@ -390,6 +390,8 @@ fn doctor_reports_every_check_as_json() {
             "session env",
             "chrome",
             "ffmpeg",
+            "screen-recording",
+            "accessibility",
         ]
     };
     assert_eq!(names, expected);

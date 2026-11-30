@@ -8,6 +8,14 @@ use serde::Deserialize;
 
 use crate::command::{CommandError, connect, display_request, own_session};
 
+#[derive(Args)]
+pub struct ComputerArgs {
+    #[arg(long)]
+    desktop: bool,
+    #[command(subcommand)]
+    command: ComputerCommand,
+}
+
 #[derive(Subcommand)]
 pub enum ComputerCommand {
     Screenshot {
@@ -84,8 +92,8 @@ impl From<Direction> for ScrollDirection {
     }
 }
 
-pub async fn run(command: ComputerCommand) -> Result<(), CommandError> {
-    let (action, file) = match command {
+pub async fn run(args: ComputerArgs) -> Result<(), CommandError> {
+    let (action, file) = match args.command {
         ComputerCommand::Screenshot { file } => (Action::Screenshot, Some(file)),
         ComputerCommand::Click(args) => (click(args), None),
         ComputerCommand::Move { x, y } => (Action::MouseMove(Point { x, y }), None),
@@ -122,7 +130,12 @@ pub async fn run(command: ComputerCommand) -> Result<(), CommandError> {
             None,
         ),
     };
-    match (act(action).await?, file) {
+    let output = if args.desktop {
+        act_on_desktop(action).await?
+    } else {
+        act(action).await?
+    };
+    match (output, file) {
         (ActionOutput::Done, None) => {}
         (ActionOutput::CursorPosition(at), None) => println!("{} {}", at.x, at.y),
         (ActionOutput::Screenshot(shot), Some(file)) => {
@@ -138,10 +151,22 @@ pub async fn run(command: ComputerCommand) -> Result<(), CommandError> {
 }
 
 pub async fn act(action: Action) -> Result<ActionOutput, CommandError> {
-    let request = DisplayRequest::Act {
+    acted(DisplayRequest::Act {
         target: Target::Agent(own_session()?),
         action,
-    };
+    })
+    .await
+}
+
+async fn act_on_desktop(action: Action) -> Result<ActionOutput, CommandError> {
+    acted(DisplayRequest::DesktopAct {
+        session: own_session()?,
+        action,
+    })
+    .await
+}
+
+async fn acted(request: DisplayRequest) -> Result<ActionOutput, CommandError> {
     match display_request(&mut connect().await?, request).await? {
         DisplayResponse::Acted(output) => Ok(output),
         _ => Err(CommandError::UnexpectedReply),

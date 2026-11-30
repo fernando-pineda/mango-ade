@@ -1,16 +1,21 @@
 use mango_client::ClientError;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, Service};
 use mango_display::family::{
-    Action, Display, DisplayRequest, DisplayResponse, OwnerInput, Point, Target, WatchId,
+    Action, Display, DisplayError, DisplayRequest, DisplayResponse, OwnerInput, Point, Target,
+    WatchId,
 };
 use mango_protocol::RequestError;
 use mango_protocol::bots::BotId;
+use mango_protocol::session::SessionId;
 
 use crate::support::{Harness, IDLE_NEVER, SESSION, agent};
 
 const OWN_DISPLAY_ONLY: &str = "session 7 may use only its own display";
 const OWNER_ONLY: &str =
     "only the owner may launch apps on, close, watch, control or resize a display";
+const NOT_ALLOWED: &str =
+    "the owner has not allowed session 7 on the desktop: mango desktop allow 7";
+const NO_DESKTOP: &str = "this machine has no desktop display";
 
 fn refusal(result: Result<DisplayResponse, ClientError>) -> String {
     match result {
@@ -159,4 +164,120 @@ async fn a_bot_may_not_use_any_display() {
             Err(BOT_TOOLS_ONLY.to_owned())
         );
     }
+}
+
+#[tokio::test]
+async fn a_session_acts_on_the_desktop_only_as_itself_while_the_owner_allows_it() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    let mut session = harness.session_client().await;
+    let screenshot = |session| DisplayRequest::DesktopAct {
+        session,
+        action: Action::Screenshot,
+    };
+    let refused = [
+        (screenshot(SESSION), NOT_ALLOWED),
+        (screenshot(SessionId(8)), "session 7 may act only as itself"),
+        (
+            DisplayRequest::AllowDesktop {
+                session: SESSION,
+                allowed: true,
+            },
+            "only the owner may allow the desktop or ask for its permissions",
+        ),
+        (
+            DisplayRequest::AskDesktopPermissions,
+            "only the owner may allow the desktop or ask for its permissions",
+        ),
+        (
+            DisplayRequest::Act {
+                target: Target::Desktop,
+                action: Action::Screenshot,
+            },
+            OWN_DISPLAY_ONLY,
+        ),
+        (
+            DisplayRequest::Watch {
+                target: Target::Desktop,
+            },
+            OWNER_ONLY,
+        ),
+    ];
+    for (request, reason) in refused {
+        assert_eq!(refusal(session.request::<Display>(request).await), reason);
+    }
+
+    let allow = |allowed| DisplayRequest::AllowDesktop {
+        session: SESSION,
+        allowed,
+    };
+    assert_eq!(
+        harness.request(allow(true)).await,
+        DisplayResponse::DesktopAllowed
+    );
+    assert_eq!(
+        session
+            .request::<Display>(screenshot(SESSION))
+            .await
+            .unwrap(),
+        DisplayResponse::Error(DisplayError::Unavailable(NO_DESKTOP.to_owned()))
+    );
+    assert_eq!(
+        session
+            .request::<Display>(DisplayRequest::DesktopOpenUrl {
+                session: SESSION,
+                url: "-a Terminal".to_owned(),
+            })
+            .await
+            .unwrap(),
+        DisplayResponse::Error(DisplayError::InvalidAction(
+            "not an http or https URL: -a Terminal".to_owned()
+        ))
+    );
+    assert_eq!(
+        harness.request(allow(false)).await,
+        DisplayResponse::DesktopAllowed
+    );
+    assert_eq!(
+        refusal(session.request::<Display>(screenshot(SESSION)).await),
+        NOT_ALLOWED
+    );
+
+    assert_eq!(
+        harness.request(allow(true)).await,
+        DisplayResponse::DesktopAllowed
+    );
+    harness.service.forget_session(SESSION);
+    assert_eq!(
+        refusal(session.request::<Display>(screenshot(SESSION)).await),
+        NOT_ALLOWED
+    );
+    assert!(harness.recorded().is_empty());
+}
+
+#[tokio::test]
+async fn a_linux_daemon_has_no_desktop() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    let no_desktop = DisplayResponse::Error(DisplayError::Unavailable(NO_DESKTOP.to_owned()));
+    for request in [
+        DisplayRequest::Act {
+            target: Target::Desktop,
+            action: Action::Screenshot,
+        },
+        DisplayRequest::Watch {
+            target: Target::Desktop,
+        },
+        DisplayRequest::AskDesktopPermissions,
+    ] {
+        assert_eq!(harness.request(request).await, no_desktop);
+    }
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Close {
+                target: Target::Desktop
+            })
+            .await,
+        DisplayResponse::Error(DisplayError::InvalidAction(
+            "the desktop cannot be closed or given a browser".to_owned()
+        ))
+    );
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -49,6 +49,7 @@ struct Inner {
     next_watch: AtomicU64,
     doctor: Mutex<()>,
     timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
+    desktop_allowed: StdMutex<HashSet<SessionId>>,
 }
 
 #[derive(Default)]
@@ -91,6 +92,7 @@ impl DisplayService {
             next_watch: AtomicU64::new(1),
             doctor: Mutex::new(()),
             timeline,
+            desktop_allowed: StdMutex::new(HashSet::new()),
         });
         let mut registry = inner.registry.lock().await;
         let mut stale = Vec::new();
@@ -207,9 +209,13 @@ impl DisplayService {
         width: u16,
         height: u16,
     ) -> Result<DisplayResponse, DisplayError> {
-        let (width, height) = action::fit(width, height);
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
+        if target == Target::Desktop {
+            let (width, height) = live.stack.size().await?;
+            return Ok(DisplayResponse::Resized { width, height });
+        }
+        let (width, height) = action::fit(width, height);
         let _starting = live.chrome_start.lock().await;
         let current = live.stack.size().await?;
         if current != (width, height) {
@@ -288,11 +294,35 @@ impl DisplayService {
 
     fn record(&self, target: Target, action: String) {
         if let Target::Agent(session) = target {
-            let _ = self
-                .inner
-                .timeline
-                .send((session, TimelineEvent::Computer(action)));
+            self.record_for(session, action);
         }
+    }
+
+    fn record_for(&self, session: SessionId, action: String) {
+        let _ = self
+            .inner
+            .timeline
+            .send((session, TimelineEvent::Computer(action)));
+    }
+
+    fn allow_desktop(&self, session: SessionId, allowed: bool) {
+        let mut sessions = self.inner.desktop_allowed();
+        if allowed {
+            sessions.insert(session);
+        } else {
+            sessions.remove(&session);
+        }
+    }
+
+    pub fn forget_session(&self, session: SessionId) {
+        self.allow_desktop(session, false);
+    }
+
+    async fn open_on_desktop(&self, url: &str) -> Result<(), DisplayError> {
+        let url = desktop_url(url)?;
+        let live = self.inner.display(Target::Desktop).await?;
+        let _busy = live.busy();
+        live.stack.open_browser(Path::new(""), &url).await
     }
 
     async fn doctor(&self) -> DoctorReport {
@@ -320,6 +350,22 @@ impl DisplayService {
                 self.record(target, described);
                 Ok(DisplayResponse::Acted(output))
             }
+            DisplayRequest::OpenUrl {
+                target: Target::Desktop,
+                url,
+                ..
+            } => self
+                .open_on_desktop(&url)
+                .await
+                .map(|()| DisplayResponse::Opened),
+            DisplayRequest::Close {
+                target: Target::Desktop,
+            }
+            | DisplayRequest::Browser {
+                target: Target::Desktop,
+            } => Err(DisplayError::InvalidAction(
+                "the desktop cannot be closed or given a browser".to_owned(),
+            )),
             DisplayRequest::OpenUrl {
                 target,
                 url,
@@ -357,6 +403,25 @@ impl DisplayService {
                 width,
                 height,
             } => self.resize(target, width, height).await,
+            DisplayRequest::DesktopAct { session, action } => {
+                let described = describe(&action);
+                let output = self.act(Target::Desktop, action).await?;
+                self.record_for(session, format!("{described} on the desktop"));
+                Ok(DisplayResponse::Acted(output))
+            }
+            DisplayRequest::DesktopOpenUrl { session, url } => {
+                self.open_on_desktop(&url).await?;
+                self.record_for(session, format!("{} on the desktop", opened(&url)));
+                Ok(DisplayResponse::Opened)
+            }
+            DisplayRequest::AllowDesktop { session, allowed } => {
+                self.allow_desktop(session, allowed);
+                Ok(DisplayResponse::DesktopAllowed)
+            }
+            DisplayRequest::AskDesktopPermissions => {
+                self.inner.backend.ask_desktop_permissions()?;
+                Ok(DisplayResponse::Doctor(self.doctor().await))
+            }
         }
     }
 }
@@ -373,14 +438,39 @@ impl Service for DisplayService {
     fn authorize(&self, caller: Caller, request: &DisplayRequest) -> Result<(), String> {
         match caller {
             Caller::Owner => Ok(()),
-            Caller::Session(session) => session_may(session, request),
+            Caller::Session(session) => session_may(
+                session,
+                request,
+                self.inner.desktop_allowed().contains(&session),
+            ),
             Caller::Bot(_) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }
 
-fn session_may(caller: SessionId, request: &DisplayRequest) -> Result<(), String> {
+fn session_may(
+    caller: SessionId,
+    request: &DisplayRequest,
+    desktop_allowed: bool,
+) -> Result<(), String> {
     match request {
+        DisplayRequest::DesktopAct { session, .. }
+        | DisplayRequest::DesktopOpenUrl { session, .. }
+            if *session != caller =>
+        {
+            Err(format!("session {} may act only as itself", caller.0))
+        }
+        DisplayRequest::DesktopAct { .. } | DisplayRequest::DesktopOpenUrl { .. }
+            if !desktop_allowed =>
+        {
+            Err(format!(
+                "the owner has not allowed session {} on the desktop: mango desktop allow {}",
+                caller.0, caller.0
+            ))
+        }
+        DisplayRequest::AllowDesktop { .. } | DisplayRequest::AskDesktopPermissions => {
+            Err("only the owner may allow the desktop or ask for its permissions".to_owned())
+        }
         DisplayRequest::Act { target, .. }
         | DisplayRequest::OpenUrl { target, .. }
         | DisplayRequest::Browser { target }
@@ -402,8 +492,19 @@ fn session_may(caller: SessionId, request: &DisplayRequest) -> Result<(), String
         | DisplayRequest::Browser { .. }
         | DisplayRequest::Apps
         | DisplayRequest::List
-        | DisplayRequest::Doctor => Ok(()),
+        | DisplayRequest::Doctor
+        | DisplayRequest::DesktopAct { .. }
+        | DisplayRequest::DesktopOpenUrl { .. } => Ok(()),
     }
+}
+
+fn desktop_url(url: &str) -> Result<String, DisplayError> {
+    let invalid = || DisplayError::InvalidAction(format!("not an http or https URL: {url}"));
+    let parsed = url::Url::parse(url).map_err(|_| invalid())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(invalid());
+    }
+    Ok(parsed.into())
 }
 
 impl Inner {
@@ -416,6 +517,7 @@ impl Inner {
             Target::Owner => "owner".to_owned(),
             Target::Agent(session) => format!("s{}", session.0),
             Target::Bot(bot) => format!("b{}", bot.0),
+            Target::Desktop => "desktop".to_owned(),
         };
         self.state_dir.join("displays").join(key)
     }
@@ -478,7 +580,9 @@ impl Inner {
     }
 
     fn watch_chrome(self: &Arc<Self>, live: &Arc<Live>) {
-        if live.target == Target::Owner || live.is_chrome_watched.swap(true, Ordering::SeqCst) {
+        if matches!(live.target, Target::Owner | Target::Desktop)
+            || live.is_chrome_watched.swap(true, Ordering::SeqCst)
+        {
             return;
         }
         let (all_closed, closes) = mpsc::unbounded_channel();
@@ -537,7 +641,7 @@ impl Inner {
 
     fn default_profile(&self, registry: &Registry, target: Target, dir: &Path) -> PathBuf {
         match target {
-            Target::Owner => self.state_dir.join(OWNER_PROFILE),
+            Target::Owner | Target::Desktop => self.state_dir.join(OWNER_PROFILE),
             Target::Agent(_) | Target::Bot(_) => {
                 match registry.profiles_of(target).into_iter().next() {
                     Some(name) => self.state_dir.join("profiles").join(name),
@@ -572,6 +676,12 @@ impl Inner {
 
     fn watches(&self) -> std::sync::MutexGuard<'_, HashMap<WatchId, Arc<Live>>> {
         self.watches.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn desktop_allowed(&self) -> std::sync::MutexGuard<'_, HashSet<SessionId>> {
+        self.desktop_allowed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn watched(&self, watch: WatchId) -> Result<Arc<Live>, DisplayError> {
@@ -625,7 +735,7 @@ impl Inner {
     }
 
     fn watch_idle(self: &Arc<Self>, live: &Arc<Live>) {
-        if live.target == Target::Owner {
+        if matches!(live.target, Target::Owner | Target::Desktop) {
             return;
         }
         tokio::spawn(close_when_idle(Arc::downgrade(self), Arc::downgrade(live)));

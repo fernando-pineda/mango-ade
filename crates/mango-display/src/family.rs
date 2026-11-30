@@ -3,11 +3,13 @@ use mango_protocol::session::SessionId;
 use mango_protocol::{Family, FamilyId};
 use serde::{Deserialize, Serialize};
 
+pub const SCREEN_RECORDING_CHECK: &str = "screen-recording";
+
 pub enum Display {}
 
 impl Family for Display {
     const ID: FamilyId = FamilyId::DISPLAY;
-    const VERSION: u16 = 6;
+    const VERSION: u16 = 7;
     type Request = DisplayRequest;
     type Response = DisplayResponse;
     type Event = DisplayEvent;
@@ -18,6 +20,7 @@ pub enum Target {
     Owner,
     Agent(SessionId),
     Bot(BotId),
+    Desktop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +144,19 @@ pub enum DisplayRequest {
         width: u16,
         height: u16,
     },
+    DesktopAct {
+        session: SessionId,
+        action: Action,
+    },
+    DesktopOpenUrl {
+        session: SessionId,
+        url: String,
+    },
+    AllowDesktop {
+        session: SessionId,
+        allowed: bool,
+    },
+    AskDesktopPermissions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +173,7 @@ pub enum DisplayResponse {
     Released,
     Delivered,
     Resized { width: u16, height: u16 },
+    DesktopAllowed,
     Error(DisplayError),
 }
 
@@ -207,6 +224,7 @@ pub struct DisplayInfo {
 pub enum Surface {
     Xvfb { number: u32, slice: String },
     Chrome { pid: u32 },
+    Desktop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

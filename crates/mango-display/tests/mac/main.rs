@@ -656,7 +656,7 @@ async fn a_browser_that_exits_ends_its_display() {
 }
 
 #[tokio::test]
-async fn doctor_names_chrome_and_ffmpeg() {
+async fn doctor_names_chrome_ffmpeg_and_the_desktop_permissions() {
     let Some(mut harness) = Harness::start().await else {
         return;
     };
@@ -668,6 +668,14 @@ async fn doctor_names_chrome_and_ffmpeg() {
         .iter()
         .map(|check| check.name.as_str())
         .collect();
-    assert_eq!(names, ["chrome", "ffmpeg"]);
-    assert!(report.checks.iter().all(|check| check.check == Check::Ok));
+    assert_eq!(
+        names,
+        ["chrome", "ffmpeg", "screen-recording", "accessibility"]
+    );
+    assert!(
+        report.checks[..2]
+            .iter()
+            .all(|check| check.check == Check::Ok)
+    );
+    assert!(report.ready);
 }

@@ -15,7 +15,7 @@ use crate::family::{
 };
 use crate::keys::parse_combo;
 
-const DRAG_STEPS: u16 = 10;
+pub(crate) const DRAG_STEPS: u16 = 10;
 const SCROLL_STEP: f64 = 100.0;
 const SCREENSHOT_SETTLE: Duration = Duration::from_secs(2);
 const SCREENSHOT_RETRY: Duration = Duration::from_millis(200);
@@ -23,8 +23,8 @@ const ALT: u32 = 1;
 const CONTROL: u32 = 2;
 const META: u32 = 4;
 const SHIFT: u32 = 8;
-const UNSHIFTED: &str = "`1234567890-=[]\\;',./";
-const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
+pub(crate) const UNSHIFTED: &str = "`1234567890-=[]\\;',./";
+pub(crate) const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
 
 #[derive(Clone)]
 pub struct Page {
@@ -42,8 +42,8 @@ struct PointerState {
 
 #[derive(Clone, Default)]
 pub struct Pressed {
-    keys: Vec<Keysym>,
-    buttons: Vec<PointerButton>,
+    pub(crate) keys: Vec<Keysym>,
+    pub(crate) buttons: Vec<PointerButton>,
 }
 
 struct KeyEvent {
@@ -426,7 +426,7 @@ async fn drag(
     .await
 }
 
-fn between(from: u16, to: u16, step: u16) -> u16 {
+pub(crate) fn between(from: u16, to: u16, step: u16) -> u16 {
     let from = i32::from(from);
     let travelled = (i32::from(to) - from) * i32::from(step) / i32::from(DRAG_STEPS);
     u16::try_from(from + travelled).unwrap_or(to)

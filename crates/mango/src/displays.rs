@@ -65,7 +65,7 @@ mod shared {
             match self.0.as_ref()?.running(pid)? {
                 Target::Agent(session) => Some(Evidence::Session(session)),
                 Target::Bot(bot) => Some(Evidence::Bot(bot)),
-                Target::Owner => None,
+                Target::Owner | Target::Desktop => None,
             }
         }
 
@@ -81,6 +81,7 @@ mod shared {
 
         pub async fn close(&self, session: SessionId) {
             let Some(displays) = &self.0 else { return };
+            displays.forget_session(session);
             match displays.close(Target::Agent(session)).await {
                 Ok(()) | Err(DisplayError::NotOpen(_)) => {}
                 Err(error) => {
