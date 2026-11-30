@@ -5,11 +5,15 @@ function dropDirAt(position: { x: number; y: number }): string | null {
   return document.elementFromPoint(position.x, position.y)?.closest("[data-drop-dir]")?.getAttribute("data-drop-dir") ?? null
 }
 
-export function useFileDrop(onDrop: (paths: string[], dir: string) => void): string | null {
+export function useFileDrop(onDrop: ((paths: string[], dir: string) => void) | null): string | null {
   const [hovered, setHovered] = useState<string | null>(null)
-  const drop = useEffectEvent(onDrop)
+  const drop = useEffectEvent((paths: string[], dir: string) => {
+    onDrop?.(paths, dir)
+  })
+  const listening = onDrop !== null
 
   useEffect(() => {
+    if (!listening) return
     let current = true
     const unlisten = getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (!current) return
@@ -31,7 +35,7 @@ export function useFileDrop(onDrop: (paths: string[], dir: string) => void): str
         stop()
       })
     }
-  }, [])
+  }, [listening])
 
   return hovered
 }

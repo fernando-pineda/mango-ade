@@ -3,8 +3,8 @@ import { useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
 import { closeTree } from "@/actions"
+import { FolderIcon } from "@/components/animate-ui/icons/folder"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
-import { LayoutDashboardIcon } from "@/components/animate-ui/icons/layout-dashboard"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { MangoLogo } from "@/components/brand/mango-logo"
@@ -124,9 +124,7 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
         <span className="pointer-events-none text-[15px] font-semibold">Mango</span>
       </div>
       <nav className="flex shrink-0 flex-col px-1.5 pb-1">
-        {places.some((snapshot) => snapshot.place === "host") ? (
-          <NavItem icon={<LayoutDashboardIcon animateOnHover size={14} />} label="Dashboard" view="dashboard" />
-        ) : null}
+        <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
         <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
       </nav>
       <header className="flex h-10 shrink-0 items-center justify-between px-3">

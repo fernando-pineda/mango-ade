@@ -2,7 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import * as v from "valibot"
 
-const placeIdSchema = v.picklist(["host", "local"])
+export const placeIdSchema = v.picklist(["host", "local"])
 
 const sessionSchema = v.object({
   id: v.number(),
@@ -170,20 +170,20 @@ export type FileEntry = v.InferOutput<typeof fileEntrySchema>
 export type FilePreview = v.InferOutput<typeof filePreviewSchema>
 export type Transfer = v.InferOutput<typeof transferSchema>
 
-export async function listEntries(path: string): Promise<FileEntry[]> {
-  return v.parse(v.array(fileEntrySchema), await invoke("list_entries", { path }))
+export async function listEntries(place: PlaceId, path: string): Promise<FileEntry[]> {
+  return v.parse(v.array(fileEntrySchema), await invoke("list_entries", { place, path }))
 }
 
-export async function previewFile(path: string): Promise<FilePreview> {
-  return v.parse(filePreviewSchema, await invoke("preview_file", { path }))
+export async function previewFile(place: PlaceId, path: string): Promise<FilePreview> {
+  return v.parse(filePreviewSchema, await invoke("preview_file", { place, path }))
 }
 
-export async function readImage(path: string): Promise<ArrayBuffer> {
-  return v.parse(v.instance(ArrayBuffer), await invoke("read_image", { path }))
+export async function readImage(place: PlaceId, path: string): Promise<ArrayBuffer> {
+  return v.parse(v.instance(ArrayBuffer), await invoke("read_image", { place, path }))
 }
 
-export async function sendPath(session: number, path: string): Promise<void> {
-  await invoke("send_path", { session, path })
+export async function sendPath(place: PlaceId, session: number, path: string): Promise<void> {
+  await invoke("send_path", { place, session, path })
 }
 
 export async function startUploads(paths: string[], dir: string): Promise<void> {

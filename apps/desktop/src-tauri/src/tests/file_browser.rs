@@ -10,8 +10,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{Daemon, Host, KNOWN_SESSION, Served, within};
 use crate::config::{PlaceConfig, PlaceId, Target};
-use crate::dashboard_files::transfers::{TransferState, numbered, transfer_name};
-use crate::dashboard_files::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
+use crate::file_browser::transfers::{TransferState, numbered, transfer_name};
+use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
 use crate::place::{CommandError, Connector, Places};
 
 const MIB: usize = 1024 * 1024;
@@ -161,9 +161,7 @@ async fn listing_puts_folders_first_in_name_order_and_leaves_out_non_utf8_names(
     std::os::unix::fs::symlink("b.txt", root.join("link")).unwrap();
     std::fs::write(root.join(OsStr::from_bytes(b"bad\xff")), b"").unwrap();
 
-    let entries = dashboard_files::list(&connector(&places), root)
-        .await
-        .unwrap();
+    let entries = file_browser::list(&connector(&places), root).await.unwrap();
 
     assert_eq!(
         names(&entries),
@@ -190,9 +188,7 @@ async fn listing_returns_every_entry_past_one_page() {
         std::fs::write(root.join(format!("f{index:04}")), b"").unwrap();
     }
 
-    let entries = dashboard_files::list(&connector(&places), root)
-        .await
-        .unwrap();
+    let entries = file_browser::list(&connector(&places), root).await.unwrap();
 
     assert_eq!(entries.len(), 1500);
     assert_eq!(entries[1499].name, "f1499");
@@ -207,14 +203,57 @@ async fn listing_a_missing_folder_or_a_file_is_refused() {
     let root = folder(&host, "refused");
     std::fs::write(root.join("file"), b"x").unwrap();
 
-    let missing = dashboard_files::list(&connector(&places), root.join("gone")).await;
-    let file = dashboard_files::list(&connector(&places), root.join("file")).await;
+    let missing = file_browser::list(&connector(&places), root.join("gone")).await;
+    let file = file_browser::list(&connector(&places), root.join("file")).await;
 
     assert!(
         matches!(missing, Err(CommandError::Refused(reason)) if reason == "the path does not exist")
     );
     assert!(matches!(file, Err(CommandError::Refused(reason)) if reason == "not a folder"));
     daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_place_lists_through_its_own_daemon_and_local_outlives_the_host() {
+    let host = Host::new();
+    let local = Host::new();
+    let host_daemon = Daemon::sessions(&host).await;
+    let local_daemon = Daemon::sessions(&local).await;
+    let place = |id, label: &str, owner: &Host| PlaceConfig {
+        id,
+        label: label.to_owned(),
+        target: Ok(Target::Unix(owner.socket())),
+    };
+    let places = Places::start(
+        vec![
+            place(PlaceId::Host, "host", &host),
+            place(PlaceId::Local, "mac", &local),
+        ],
+        Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
+    );
+    let host_root = folder(&host, "remote");
+    std::fs::write(host_root.join("server.log"), b"s").unwrap();
+    let local_root = folder(&local, "here");
+    std::fs::write(local_root.join("notes.txt"), b"n").unwrap();
+    let to_host = places.connector(PlaceId::Host).unwrap();
+    let to_local = places.connector(PlaceId::Local).unwrap();
+
+    let on_host = file_browser::list(&to_host, host_root.clone())
+        .await
+        .unwrap();
+    let on_local = file_browser::list(&to_local, local_root.clone())
+        .await
+        .unwrap();
+    host_daemon.stop().await;
+    let host_gone = file_browser::list(&to_host, host_root).await;
+    let local_after = file_browser::list(&to_local, local_root).await.unwrap();
+
+    assert_eq!(names(&on_host), vec![("server.log", EntryKindDto::File)]);
+    assert_eq!(names(&on_local), vec![("notes.txt", EntryKindDto::File)]);
+    assert!(host_gone.is_err());
+    assert_eq!(names(&local_after), vec![("notes.txt", EntryKindDto::File)]);
+    local_daemon.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -226,10 +265,10 @@ async fn text_preview_is_marked_truncated_only_past_the_preview_length() {
     std::fs::write(root.join("short.txt"), "héllo\n").unwrap();
     std::fs::write(root.join("long.txt"), "é".repeat(40 * 1024)).unwrap();
 
-    let short = dashboard_files::preview(&connector(&places), root.join("short.txt"))
+    let short = file_browser::preview(&connector(&places), root.join("short.txt"))
         .await
         .unwrap();
-    let long = dashboard_files::preview(&connector(&places), root.join("long.txt"))
+    let long = file_browser::preview(&connector(&places), root.join("long.txt"))
         .await
         .unwrap();
 
@@ -265,13 +304,13 @@ async fn image_preview_reads_the_whole_image_also_through_a_symlink() {
     std::os::unix::fs::symlink("picture.png", root.join("alias.png")).unwrap();
     std::fs::write(root.join("binary.bin"), [0u8, 1, 2, 0, 255]).unwrap();
 
-    let preview = dashboard_files::preview(&connector(&places), root.join("alias.png"))
+    let preview = file_browser::preview(&connector(&places), root.join("alias.png"))
         .await
         .unwrap();
-    let bytes = dashboard_files::image(&connector(&places), root.join("alias.png"))
+    let bytes = file_browser::image(&connector(&places), root.join("alias.png"))
         .await
         .unwrap();
-    let binary = dashboard_files::preview(&connector(&places), root.join("binary.bin"))
+    let binary = file_browser::preview(&connector(&places), root.join("binary.bin"))
         .await
         .unwrap();
 
@@ -301,7 +340,7 @@ async fn an_image_over_the_limit_is_refused() {
         .set_len(32 * MIB as u64 + 1)
         .unwrap();
 
-    let refused = dashboard_files::image(&connector(&places), path).await;
+    let refused = file_browser::image(&connector(&places), path).await;
 
     assert!(
         matches!(refused, Err(CommandError::Refused(reason)) if reason == "the image is larger than 32 MiB")
@@ -791,7 +830,7 @@ async fn send_path_reaches_the_session_inbox_and_an_unknown_session_is_not_found
     let daemon = Daemon::start(&host, Served::Bus).await;
     let places = host_places(&host);
 
-    dashboard_files::send_path(
+    file_browser::send_path(
         &connector(&places),
         KNOWN_SESSION,
         "/srv/data/report.pdf".to_owned(),
@@ -799,7 +838,7 @@ async fn send_path_reaches_the_session_inbox_and_an_unknown_session_is_not_found
     .await
     .unwrap();
     let unknown =
-        dashboard_files::send_path(&connector(&places), SessionId(999), "/x".to_owned()).await;
+        file_browser::send_path(&connector(&places), SessionId(999), "/x".to_owned()).await;
 
     let mut client = Client::connect_unix(&host.socket()).await.unwrap();
     let history = client

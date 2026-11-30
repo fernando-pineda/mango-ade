@@ -1,5 +1,11 @@
 import type { PlaceId, PlaceSnapshot, Settings } from "@/lib/ipc"
 
+type PlaceChoice = { value: PlaceId; label: string; disabled: boolean }
+
+export function isConnected(snapshot: PlaceSnapshot | undefined): boolean {
+  return snapshot?.status.kind === "connected"
+}
+
 export function placeDot(snapshot: PlaceSnapshot): string {
   switch (snapshot.status.kind) {
     case "connected":
@@ -37,4 +43,12 @@ export function placeText(snapshot: PlaceSnapshot): string {
 
 export function placeAddress(place: PlaceId, settings: Settings): string {
   return place === "local" ? "this computer" : (settings.host?.address ?? "not set")
+}
+
+export function placeChoices(places: readonly PlaceSnapshot[]): PlaceChoice[] {
+  return places.map((snapshot) => ({
+    value: snapshot.place,
+    label: isConnected(snapshot) ? snapshot.label : `${snapshot.label} · ${placeText(snapshot)}`,
+    disabled: !isConnected(snapshot),
+  }))
 }
