@@ -575,6 +575,7 @@ impl Inner {
     async fn finish_close(&self, live: &Live) -> Result<(), DisplayError> {
         live.video.close().await;
         let teardown = async {
+            let _starting = live.chrome_start.lock().await;
             if let Err(error) = ask_windows_to_close(live).await {
                 eprintln!("windows of {:?} not asked to close: {error}", live.target);
             }

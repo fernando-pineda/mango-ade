@@ -119,9 +119,6 @@ impl Screen {
 
     pub fn resize(&self, width: u16, height: u16) -> Result<(), DisplayError> {
         let old = (self.width(), self.height());
-        if old == (width, height) {
-            return Ok(());
-        }
         self.conn
             .set_close_down_mode(CloseDown::RETAIN_PERMANENT)
             .map_err(x11)?;
@@ -173,8 +170,14 @@ impl Screen {
         if previous != mode && !is_kept {
             self.conn
                 .randr_delete_output_mode(output, previous)
+                .map_err(x11)?
+                .check()
                 .map_err(x11)?;
-            self.conn.randr_destroy_mode(previous).map_err(x11)?;
+            self.conn
+                .randr_destroy_mode(previous)
+                .map_err(x11)?
+                .check()
+                .map_err(x11)?;
         }
         self.width.set(width);
         self.height.set(height);
@@ -203,7 +206,11 @@ impl Screen {
             .reply()
             .map_err(x11)?
             .mode;
-        self.conn.randr_add_output_mode(output, mode).map_err(x11)?;
+        self.conn
+            .randr_add_output_mode(output, mode)
+            .map_err(x11)?
+            .check()
+            .map_err(x11)?;
         Ok(mode)
     }
 
@@ -249,14 +256,15 @@ impl Screen {
                 && fills(geometry.width, old.0)
                 && fills(geometry.height, old.1);
             if is_full_screen {
-                self.conn
-                    .configure_window(
-                        window,
-                        &ConfigureWindowAux::new()
-                            .width(u32::from(new.0))
-                            .height(u32::from(new.1)),
-                    )
-                    .map_err(x11)?;
+                let size = ConfigureWindowAux::new()
+                    .width(u32::from(new.0))
+                    .height(u32::from(new.1));
+                unless_gone(
+                    self.conn
+                        .configure_window(window, &size)
+                        .map_err(x11)?
+                        .check(),
+                )?;
             }
         }
         Ok(())
