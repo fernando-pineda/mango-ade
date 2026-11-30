@@ -10,7 +10,7 @@ const TEST_BOT: Bot = {
   spec: {
     name: "Helper",
     avatar: { shape: "circle", color: "amber" },
-    provider: "claude",
+    provider: "demo",
     model: "sonnet",
     effort: "medium",
     soul: "",
