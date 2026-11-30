@@ -530,6 +530,19 @@ pub fn chrome_windows(state: &Path, target: Target, number: u32) -> usize {
     chrome_window_sizes(state, target, number).len()
 }
 
+pub fn chrome_has_focus(state: &Path, target: Target, number: u32) -> bool {
+    let (conn, _) = connect_display(state, target, number);
+    let focus = conn.get_input_focus().unwrap().reply().unwrap().focus;
+    conn.get_property(false, focus, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
+        .unwrap()
+        .reply()
+        .is_ok_and(|reply| {
+            String::from_utf8_lossy(&reply.value)
+                .to_lowercase()
+                .contains("google-chrome")
+        })
+}
+
 pub fn chrome_window_sizes(state: &Path, target: Target, number: u32) -> Vec<(u16, u16)> {
     let (conn, root) = connect_display(state, target, number);
     let windows = conn.query_tree(root).unwrap().reply().unwrap().children;

@@ -7,8 +7,8 @@ use mango_display::family::{
 use mango_display::family::{Display, DisplayRequest, Target};
 
 use crate::support::{
-    Harness, IDLE_NEVER, TestPage, agent, cgroup_of, chrome_windows, pids_in, processes_naming,
-    wait_until,
+    Harness, IDLE_NEVER, TestPage, agent, cgroup_of, chrome_has_focus, chrome_windows, pids_in,
+    processes_naming, wait_until,
 };
 
 pub const FIELD: Point = Point { x: 640, y: 100 };
@@ -16,6 +16,7 @@ const BODY: Point = Point { x: 640, y: 600 };
 const READY: Point = Point { x: 1000, y: 700 };
 const READY_ATTEMPTS: usize = 30;
 const READY_WAIT: Duration = Duration::from_secs(1);
+const REOPEN_GUARD: Duration = Duration::from_secs(5);
 
 pub fn click(at: Point) -> Click {
     Click {
@@ -299,6 +300,7 @@ async fn chrome_that_exits_is_started_again() {
     let browser = DisplayRequest::Browser { target: agent(1) };
     assert_eq!(harness.request(browser).await, DisplayResponse::Opened);
     let number = harness.display(agent(1)).await.number;
+    assert!(chrome_has_focus(&harness.state, agent(1), number));
 
     harness.act(agent(1), key("ctrl+shift+w")).await;
 
@@ -318,10 +320,13 @@ async fn chrome_closed_again_right_after_its_restart_comes_back_on_request() {
         DisplayResponse::Opened
     );
     let number = harness.display(agent(1)).await.number;
+    assert!(chrome_has_focus(&harness.state, agent(1), number));
     harness.act(agent(1), key("ctrl+shift+w")).await;
     wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
     wait_until(|| chrome_windows(&harness.state, agent(1), number) == 1).await;
+    let restarted = tokio::time::Instant::now();
 
+    wait_until(|| chrome_has_focus(&harness.state, agent(1), number)).await;
     harness.act(agent(1), key("ctrl+shift+w")).await;
     wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -329,7 +334,8 @@ async fn chrome_closed_again_right_after_its_restart_comes_back_on_request() {
 
     assert_eq!(harness.request(browser).await, DisplayResponse::Opened);
     assert_eq!(chrome_windows(&harness.state, agent(1), number), 1);
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(chrome_has_focus(&harness.state, agent(1), number));
+    tokio::time::sleep_until(restarted + REOPEN_GUARD).await;
     harness.act(agent(1), key("ctrl+shift+w")).await;
     wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
     wait_until(|| chrome_windows(&harness.state, agent(1), number) == 1).await;

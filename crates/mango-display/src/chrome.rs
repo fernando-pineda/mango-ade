@@ -76,13 +76,17 @@ pub async fn open(launch: Launch<'_>, profile: &Path, url: &str) -> Result<(), D
                 )))
             };
         }
-        if on_screen(&launch.screen, Screen::chrome_windows).await? > windows_before {
+        if on_screen(&launch.screen, move |screen| {
+            Ok(screen.chrome_windows()? > windows_before && screen.is_chrome_focused()?)
+        })
+        .await?
+        {
             return Ok(());
         }
         tokio::time::sleep(POLL).await;
     }
     Err(DisplayError::ChromeFailed(format!(
-        "no window after {}s: {}",
+        "no focused window after {}s: {}",
         START_TIMEOUT.as_secs(),
         files::log_tail(&log_path)
     )))
