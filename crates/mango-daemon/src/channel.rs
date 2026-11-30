@@ -2,11 +2,14 @@ use std::io;
 use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
-use mango_protocol::{HandshakeError, RequestHeader, channel, daemon_handshake, decode_header};
+use mango_protocol::{
+    HandshakeError, RequestError, RequestHeader, channel, daemon_handshake, decode_header,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_util::bytes::{Bytes, BytesMut};
 
+use crate::caller::{Caller, Evidence};
 use crate::daemon::DAEMON_VERSION;
 use crate::service::{Services, reply_failure};
 
@@ -22,12 +25,32 @@ pub(crate) enum ChannelError {
     Io(#[from] io::Error),
 }
 
-pub(crate) async fn serve_channel<S>(stream: S, services: Arc<Services>) -> Result<(), ChannelError>
+pub(crate) enum Peer {
+    OwnerDevice,
+    LocalProcess(Evidence),
+}
+
+pub(crate) async fn serve_channel<S>(
+    stream: S,
+    peer: Peer,
+    services: Arc<Services>,
+) -> Result<(), ChannelError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut channel = channel(stream);
-    daemon_handshake(&mut channel, DAEMON_VERSION).await?;
+    let hello = daemon_handshake(&mut channel, DAEMON_VERSION).await?;
+    let caller = match peer {
+        Peer::OwnerDevice => Ok(Caller::Owner),
+        Peer::LocalProcess(evidence) => {
+            let services = services.clone();
+            tokio::task::spawn_blocking(move || {
+                services.identify(evidence, hello.session_key.as_ref())
+            })
+            .await
+            .unwrap_or_else(|error| Err(format!("identifying the caller failed: {error}")))
+        }
+    };
     let (mut sink, mut frames) = channel.split();
     let (outbox, mut queue) = mpsc::channel::<Bytes>(OUTBOX_CAPACITY);
     let writer = async move {
@@ -38,7 +61,7 @@ where
     };
     let reader = async move {
         while let Some(frame) = frames.next().await {
-            dispatch(frame?, &services, &outbox).await?;
+            dispatch(frame?, &services, &caller, &outbox).await?;
         }
         Ok::<(), ChannelError>(())
     };
@@ -51,15 +74,23 @@ where
 async fn dispatch(
     mut frame: BytesMut,
     services: &Services,
+    caller: &Result<Caller, String>,
     outbox: &mpsc::Sender<Bytes>,
 ) -> Result<(), ChannelError> {
     let (header, body) =
         decode_header::<RequestHeader>(&frame).map_err(|_| ChannelError::MalformedHeader)?;
+    let caller = match caller {
+        Ok(caller) => *caller,
+        Err(reason) => {
+            reply_failure(outbox, header.id, RequestError::Refused(reason.clone())).await;
+            return Ok(());
+        }
+    };
     let body_start = frame.len() - body.len();
     let body = frame.split_off(body_start).freeze();
     match services.route(header.family, header.family_version) {
         Ok(route) => {
-            tokio::spawn(route.call(header.id, body, outbox.clone()));
+            tokio::spawn(route.call(header.id, caller, body, outbox.clone()));
         }
         Err(error) => reply_failure(outbox, header.id, error).await,
     }

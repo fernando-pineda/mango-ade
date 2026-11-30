@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 alacritty_terminal = "0.26.0"
 futures-util.workspace = true
+getrandom.workspace = true
 mango-client.workspace = true
 mango-daemon.workspace = true
 mango-protocol.workspace = true

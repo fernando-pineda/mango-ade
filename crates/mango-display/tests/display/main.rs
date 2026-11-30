@@ -3,6 +3,7 @@
 mod actions;
 mod apps;
 mod browser;
+mod callers;
 mod doctor;
 mod lifecycle;
 mod support;

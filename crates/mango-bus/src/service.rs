@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mango_daemon::{EventSink, SendError, Service};
+use mango_daemon::{Caller, EventSink, SendError, Service};
 use mango_protocol::bus::{Bus, BusError, BusEvent, BusRequest, BusResponse, Message, MessageId};
 use mango_protocol::session::SessionId;
 use tokio::sync::Notify;
@@ -215,6 +215,27 @@ impl<D: SessionDirectory> Service for BusService<D> {
             BusRequest::History { session, last } => self.history(session, last).await,
         };
         outcome.unwrap_or_else(BusResponse::Error)
+    }
+
+    fn authorize(&self, caller: Caller, request: &BusRequest) -> Result<(), String> {
+        match caller {
+            Caller::Owner => Ok(()),
+            Caller::Session(session) => session_may(session, request),
+        }
+    }
+}
+
+fn session_may(caller: SessionId, request: &BusRequest) -> Result<(), String> {
+    match request {
+        BusRequest::Send { from, .. } if *from != Some(caller) => {
+            Err(format!("session {} may send only as itself", caller.0))
+        }
+        BusRequest::Inbox { session, .. } | BusRequest::History { session, .. }
+            if *session != caller =>
+        {
+            Err(format!("session {} may read only its own inbox", caller.0))
+        }
+        BusRequest::Send { .. } | BusRequest::Inbox { .. } | BusRequest::History { .. } => Ok(()),
     }
 }
 

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use futures_util::{SinkExt, StreamExt};
+use mango_protocol::session::SessionKey;
 use mango_protocol::{
     Channel, Family, HandshakeError, ReplyHeader, RequestError, RequestHeader, RequestId, Welcome,
     channel, client_handshake, decode_header, encode,
@@ -50,6 +51,13 @@ pub struct Client {
 
 impl Client {
     pub async fn connect_unix(path: &Path) -> Result<Self, ClientError> {
+        Self::connect_unix_as(path, None).await
+    }
+
+    pub async fn connect_unix_as(
+        path: &Path,
+        session_key: Option<SessionKey>,
+    ) -> Result<Self, ClientError> {
         let stream =
             UnixStream::connect(path)
                 .await
@@ -57,7 +65,7 @@ impl Client {
                     path: path.to_owned(),
                     source,
                 })?;
-        Self::handshake(Box::pin(stream), None).await
+        Self::handshake(Box::pin(stream), None, session_key).await
     }
 
     pub async fn connect_quic<I: IdentitySource>(
@@ -67,15 +75,16 @@ impl Client {
     ) -> Result<Self, ClientError> {
         let connection = connect_quic(identity, address, credential).await?;
         let stream = connection.open_channel().await?;
-        Self::handshake(Box::pin(stream), Some(connection)).await
+        Self::handshake(Box::pin(stream), Some(connection), None).await
     }
 
     async fn handshake(
         stream: Pin<Box<dyn Stream>>,
         connection: Option<QuicConnection>,
+        session_key: Option<SessionKey>,
     ) -> Result<Self, ClientError> {
         let mut channel = channel(stream);
-        let welcome = client_handshake(&mut channel, CLIENT_VERSION).await?;
+        let welcome = client_handshake(&mut channel, CLIENT_VERSION, session_key).await?;
         Ok(Self {
             channel,
             welcome,

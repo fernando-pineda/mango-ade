@@ -5,7 +5,9 @@ use mango_client::{Client, ClientError};
 #[cfg(target_os = "linux")]
 use mango_display::family::{Display, DisplayError, DisplayRequest, DisplayResponse};
 use mango_protocol::bus::{Bus, BusError, BusRequest, BusResponse};
-use mango_protocol::session::{Session, SessionError, SessionId, SessionRequest, SessionResponse};
+use mango_protocol::session::{
+    Session, SessionError, SessionId, SessionKey, SessionRequest, SessionResponse,
+};
 use mango_transport::{SocketPathError, default_socket_path};
 use mango_vault::{Vault, VaultError, VaultRequest, VaultResponse};
 use serde::Serialize;
@@ -127,7 +129,8 @@ impl From<VaultError> for CommandError {
 }
 
 pub async fn connect() -> Result<Client, CommandError> {
-    Ok(Client::connect_unix(&default_socket_path()?).await?)
+    let key = env::var(SessionKey::VARIABLE).ok().map(SessionKey);
+    Ok(Client::connect_unix_as(&default_socket_path()?, key).await?)
 }
 
 pub fn parse_session(value: &str) -> Result<SessionId, String> {

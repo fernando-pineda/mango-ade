@@ -43,7 +43,7 @@ async fn client_disconnecting_while_waiting_loses_no_message() {
 
     let stream = UnixStream::connect(&daemon.socket).await.unwrap();
     let mut raw = channel(stream);
-    client_handshake(&mut raw, "bus-test").await.unwrap();
+    client_handshake(&mut raw, "bus-test", None).await.unwrap();
     let header = RequestHeader {
         id: RequestId(1),
         family: Bus::ID,

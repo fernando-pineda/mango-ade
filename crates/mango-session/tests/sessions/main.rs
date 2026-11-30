@@ -1,6 +1,7 @@
 mod close;
 mod detection;
 mod foreground;
+mod identity;
 mod layout;
 mod lifecycle;
 mod restart;

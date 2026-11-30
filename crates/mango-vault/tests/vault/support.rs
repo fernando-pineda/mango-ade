@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mango_client::Client;
-use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
-use mango_protocol::session::{SessionId, TimelineEvent};
+use mango_daemon::{Callers, DaemonConfig, DaemonError, Evidence, Services, serve_until};
+use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use mango_vault::{
     Entry, EntryChange, Password, TypingFailed, Typist, Vault, VaultError, VaultRequest,
@@ -92,9 +92,24 @@ impl Drop for TempDir {
     }
 }
 
+struct KeyedCallers;
+
+pub const SESSION: SessionId = SessionId(7);
+
+impl Callers for KeyedCallers {
+    fn examine(&self, _pid: u32) -> Evidence {
+        Evidence::None
+    }
+
+    fn session_with_key(&self, _key: &SessionKey) -> Option<SessionId> {
+        Some(SESSION)
+    }
+}
+
 pub struct Daemon {
     pub client: Client,
     timeline: mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
+    socket: PathBuf,
     shutdown: oneshot::Sender<()>,
     task: JoinHandle<Result<(), DaemonError>>,
     _dir: TempDir,
@@ -107,7 +122,8 @@ impl Daemon {
         let (recorder, timeline) = mpsc::unbounded_channel();
         let services = Services::new()
             .with(VaultService::new(state_dir.to_owned(), typist, recorder))
-            .unwrap();
+            .unwrap()
+            .identify_with(KeyedCallers);
         let (shutdown, stopped) = oneshot::channel();
         let config = DaemonConfig {
             socket: socket.clone(),
@@ -121,6 +137,7 @@ impl Daemon {
         Self {
             client,
             timeline,
+            socket,
             shutdown,
             task,
             _dir: dir,
@@ -133,6 +150,12 @@ impl Daemon {
 
     pub fn recorded(&mut self) -> Vec<(SessionId, TimelineEvent)> {
         std::iter::from_fn(|| self.timeline.try_recv().ok()).collect()
+    }
+
+    pub async fn session_client(&self) -> Client {
+        Client::connect_unix_as(&self.socket, Some(SessionKey("session".to_owned())))
+            .await
+            .unwrap()
     }
 
     pub async fn stop(self) {

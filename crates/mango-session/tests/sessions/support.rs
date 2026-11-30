@@ -19,7 +19,7 @@ use mango_protocol::session::{
 };
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
-const TEST_BIN: &str = env!("CARGO_BIN_EXE_mango-session-test");
+pub const TEST_BIN: &str = env!("CARGO_BIN_EXE_mango-session-test");
 const WAIT_STEP: Duration = Duration::from_millis(20);
 const WAIT_STEPS: usize = 750;
 const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -53,6 +53,7 @@ impl Drop for TempDir {
 pub struct Host {
     pub socket: PathBuf,
     state: PathBuf,
+    pub display_for_every_caller: Option<SessionId>,
     daemon: Option<Child>,
     session_pids: Vec<u32>,
     dir: TempDir,
@@ -64,6 +65,7 @@ impl Host {
         let mut host = Self {
             socket: dir.path().join("run").join("mango.sock"),
             state: dir.path().join("state"),
+            display_for_every_caller: None,
             daemon: None,
             session_pids: Vec::new(),
             dir,
@@ -78,6 +80,10 @@ impl Host {
             .arg("daemon")
             .arg(&self.state)
             .arg(&self.socket)
+            .args(
+                self.display_for_every_caller
+                    .map(|session| session.0.to_string()),
+            )
             .env_remove("INVOCATION_ID")
             .stdout(std::fs::File::create(self.dir.path().join("daemon.out")).unwrap())
             .stderr(std::fs::File::create(self.dir.path().join("daemon.err")).unwrap())
@@ -92,6 +98,17 @@ impl Host {
         let mut daemon = self.daemon.take().unwrap();
         daemon.kill().unwrap();
         daemon.wait().unwrap();
+    }
+
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn spec_of(&self, session: SessionId) -> PathBuf {
+        self.state
+            .join("sessions")
+            .join(session.0.to_string())
+            .join("spec")
     }
 
     pub async fn client(&self) -> Client {

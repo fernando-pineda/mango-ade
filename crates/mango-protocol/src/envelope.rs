@@ -30,6 +30,8 @@ pub enum RequestError {
     FamilyVersionMismatch(FamilyVersionMismatch),
     #[error("malformed request body")]
     Malformed,
+    #[error("{0}")]
+    Refused(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

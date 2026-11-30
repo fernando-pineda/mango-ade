@@ -6,6 +6,8 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::Instant;
 
+use mango_protocol::session::SessionId;
+
 use crate::family::{DisplayError, Target};
 use crate::files::failed;
 use crate::tools::{self, SYSTEMCTL, SYSTEMD_RUN};
@@ -17,6 +19,8 @@ const EXIT_POLL: Duration = Duration::from_millis(100);
 const ZOMBIE: &str = "Z";
 const SESSION_BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
 const NO_SESSION_BUS_KEEPS_CHROME_IN_SLICE: &str = "disabled:";
+const AGENT_PREFIX: &str = "s";
+const SLICE_SUFFIX: &str = ".slice";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slice {
@@ -27,9 +31,16 @@ impl Slice {
     pub fn of(instance: &str, target: Target) -> Self {
         let key = match target {
             Target::Owner => "owner".to_owned(),
-            Target::Agent(session) => format!("s{}", session.0),
+            Target::Agent(session) => format!("{AGENT_PREFIX}{}", session.0),
         };
         Self::named(instance, &key)
+    }
+
+    pub fn agent_of(instance: &str, unit: &str) -> Option<SessionId> {
+        let id = unit
+            .strip_prefix(&Self::named(instance, AGENT_PREFIX).stem)?
+            .strip_suffix(SLICE_SUFFIX)?;
+        id.parse().ok().map(SessionId)
     }
 
     pub fn doctor(instance: &str) -> Self {
@@ -43,7 +54,7 @@ impl Slice {
     }
 
     pub fn unit(&self) -> String {
-        format!("{}.slice", self.stem)
+        format!("{}{SLICE_SUFFIX}", self.stem)
     }
 
     fn xvfb_scope(&self) -> String {
@@ -224,7 +235,7 @@ pub async fn sweep(instance: &str, keep: &[Slice]) -> Result<(), DisplayError> {
         .lines()
         .filter_map(|line| line.split_whitespace().next())
     {
-        let Some(stem) = unit.strip_suffix(".slice") else {
+        let Some(stem) = unit.strip_suffix(SLICE_SUFFIX) else {
             continue;
         };
         let slice = Slice {

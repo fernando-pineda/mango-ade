@@ -18,7 +18,7 @@ struct Host {
 
 impl Host {
     fn start() -> Self {
-        Self::start_in(Self::new_dir(), None)
+        Self::start_in(Self::new_dir(), None, |_| {})
     }
 
     fn new_dir() -> PathBuf {
@@ -34,7 +34,11 @@ impl Host {
         dir
     }
 
-    fn start_in(dir: PathBuf, login_shell: Option<&Path>) -> Self {
+    fn start_in(
+        dir: PathBuf,
+        login_shell: Option<&Path>,
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
         let path = std::env::join_paths(
             std::iter::once(dir.join("bin"))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -48,12 +52,12 @@ impl Host {
         if let Some(shell) = login_shell {
             daemon.env("SHELL", shell).env("HOME", dir.join("home"));
         }
-        let daemon = daemon
+        daemon
             .args(["daemon", "--local"])
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(dir.join("daemon.err")).unwrap())
-            .spawn()
-            .unwrap();
+            .stderr(std::fs::File::create(dir.join("daemon.err")).unwrap());
+        configure(&mut daemon);
+        let daemon = daemon.spawn().unwrap();
         let socket = dir.join("mango.sock");
         let host = Self {
             dir,
@@ -134,6 +138,66 @@ impl Drop for Host {
     }
 }
 
+const ORPHAN_AFTER_LAUNCHER_EXITS: &str = r#"#!/bin/sh
+launcher=$$
+wait='launcher=$1 out=$2
+shift 2
+while [ -e /proc/$launcher ] || [ "$(cat /proc/$(cut -d" " -f4 /proc/$$/stat)/comm)" = setsid ]; do sleep 0.02; done
+"$@" > "$out.tmp" 2>&1
+echo "exit=$?" >> "$out.tmp"
+mv "$out.tmp" "$out"'
+if [ -n "$ORPHAN_SETSID" ]; then
+    setsid -f sh -c "$wait" sh "$launcher" "$@"
+else
+    sh -c "$wait" sh "$launcher" "$@" &
+fi
+"#;
+
+impl Host {
+    fn run_steps_in_new_session(
+        &mut self,
+        name: &str,
+        steps: &[(&str, &str)],
+    ) -> (String, Vec<(String, String)>) {
+        executable(
+            &self.dir.join("bin/orphan"),
+            ORPHAN_AFTER_LAUNCHER_EXITS.as_bytes(),
+        );
+        let dir = self.dir.clone();
+        let record = |label: &str| dir.join(format!("{name}.{label}"));
+        let mut script = String::from(
+            "run() { out=$1; shift; \"$@\" > \"$out\" 2>&1; echo \"exit=$?\" >> \"$out\"; }\n",
+        );
+        for (label, command) in steps {
+            script.push_str(&format!("run {} {command}\n", record(label).display()));
+        }
+        let done = record("done");
+        script.push_str(&format!("touch {}\nexec cat\n", done.display()));
+        let id = self.new_session(name, &["sh", "-c", &script]);
+        wait_for_file(&done);
+        let recorded = steps
+            .iter()
+            .map(|(label, _)| {
+                (
+                    (*label).to_owned(),
+                    std::fs::read_to_string(record(label)).unwrap(),
+                )
+            })
+            .collect();
+        (id, recorded)
+    }
+}
+
+fn wait_for_file(path: &Path) -> String {
+    for _ in 0..WAIT_STEPS {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            return text;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    panic!("{} never appeared", path.display());
+}
+
 fn mango(dir: &Path, session: Option<&str>) -> Command {
     let mut command = Command::new(MANGO);
     command
@@ -141,6 +205,7 @@ fn mango(dir: &Path, session: Option<&str>) -> Command {
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env_remove("MANGO_SESSION")
+        .env_remove("MANGO_SESSION_KEY")
         .env_remove("INVOCATION_ID");
     if let Some(session) = session {
         command.env("MANGO_SESSION", session);
@@ -929,7 +994,7 @@ fn a_session_started_with_a_command_gets_the_login_shell_environment() {
         &home.join("login-bin/login-only-tool"),
         b"#!/bin/sh\necho \"tool=$LOGIN_ONLY\"\necho \"sock=$MANGO_SOCK\"\necho \"gpg=${GPG_TTY-unset}\"\nexec cat\n",
     );
-    let mut host = Host::start_in(dir, Some(Path::new("/bin/bash")));
+    let mut host = Host::start_in(dir, Some(Path::new("/bin/bash")), |_| {});
 
     let session = host.new_session("tool", &["login-only-tool"]);
 
@@ -947,7 +1012,7 @@ fn a_failing_login_shell_leaves_sessions_working_and_shows_in_doctor() {
     let dir = Host::new_dir();
     let shell = dir.join("broken-shell");
     executable(&shell, b"#!/bin/sh\necho rc failed here >&2\nexit 3\n");
-    let mut host = Host::start_in(dir, Some(&shell));
+    let mut host = Host::start_in(dir, Some(&shell), |_| {});
 
     let session = host.new_session("works", &["sh", "-c", "echo still-works; exec cat"]);
 
@@ -963,7 +1028,7 @@ fn a_slow_login_shell_does_not_hold_session_creation() {
     let dir = Host::new_dir();
     let shell = dir.join("slow-shell");
     executable(&shell, b"#!/bin/sh\nexec sleep 5\n");
-    let mut host = Host::start_in(dir, Some(&shell));
+    let mut host = Host::start_in(dir, Some(&shell), |_| {});
 
     let started = std::time::Instant::now();
     let session = host.new_session("quick", &["sh", "-c", "echo started; exec cat"]);
@@ -974,4 +1039,185 @@ fn a_slow_login_shell_does_not_hold_session_creation() {
         started.elapsed()
     );
     host.wait_for_lines(&session, &["started"]);
+}
+
+fn refused_with(recorded: &str, reason: &str) {
+    assert!(
+        recorded.contains(reason) && recorded.ends_with("exit=1\n"),
+        "expected a refusal containing {reason:?}, got {recorded:?}"
+    );
+}
+
+#[test]
+fn an_agent_cannot_act_as_another_agent_or_the_owner() {
+    let mut host = Host::start();
+    let other = host.new_root("other");
+    let peer = host.new_root("peer");
+    let out = |label: &str| {
+        host.dir
+            .join(format!("orphan.{label}"))
+            .display()
+            .to_string()
+    };
+    let (orphan_sid, orphan_key, orphan_bad_key) = (out("sid"), out("key"), out("bad-key"));
+    let steps = [
+        ("forged_from", format!("env MANGO_SESSION={other} mango send {peer} x")),
+        (
+            "forged_from_no_key",
+            format!("env -u MANGO_SESSION_KEY MANGO_SESSION={other} mango send {peer} x"),
+        ),
+        (
+            "forged_from_bad_key",
+            format!("env MANGO_SESSION_KEY=bogus MANGO_SESSION={other} mango send {peer} x"),
+        ),
+        ("close_other", format!("mango session close {other}")),
+        (
+            "close_other_no_key",
+            format!("env -u MANGO_SESSION_KEY mango session close {other}"),
+        ),
+        (
+            "parent_other",
+            format!("mango session new --parent {other} --name x -- cat"),
+        ),
+        ("status_other", format!("env MANGO_SESSION={other} mango status working")),
+        (
+            "close_exited_child",
+            "sh -c 'k=$(mango session new --name k -- sh -c \"until mango status done; do sleep 0.02; done\"); i=0; \
+             while mango read --last 1 $k >/dev/null 2>&1 && [ $i -lt 250 ]; do i=$((i+1)); sleep 0.02; done; \
+             mango read --last 1 $k >/dev/null 2>&1 && echo still-live; mango session close $k'"
+                .to_owned(),
+        ),
+        (
+            "orphan_sid",
+            format!(
+                "env -u MANGO_SESSION_KEY orphan {orphan_sid} env MANGO_SESSION={other} mango send {peer} y"
+            ),
+        ),
+        (
+            "orphan_key",
+            format!("env ORPHAN_SETSID=1 orphan {orphan_key} mango send {peer} detached"),
+        ),
+        (
+            "orphan_bad_key",
+            format!(
+                "env ORPHAN_SETSID=1 MANGO_SESSION_KEY=bogus orphan {orphan_bad_key} mango send {peer} z"
+            ),
+        ),
+    ];
+    let steps: Vec<(&str, &str)> = steps
+        .iter()
+        .map(|(label, command)| (*label, command.as_str()))
+        .collect();
+    let (agent, recorded) = host.run_steps_in_new_session("agent", &steps);
+    let recorded: std::collections::HashMap<String, String> = recorded.into_iter().collect();
+
+    let only_as_itself = format!("session {agent} may send only as itself");
+    let not_in_tree = format!(
+        "session {agent} may act only on itself and its descendants; session {other} is not one of them"
+    );
+    refused_with(&recorded["forged_from"], &only_as_itself);
+    refused_with(&recorded["forged_from_no_key"], &only_as_itself);
+    refused_with(&recorded["forged_from_bad_key"], &only_as_itself);
+    refused_with(&recorded["close_other"], &not_in_tree);
+    refused_with(&recorded["close_other_no_key"], &not_in_tree);
+    refused_with(&recorded["parent_other"], &not_in_tree);
+    refused_with(
+        &recorded["status_other"],
+        &format!("session {agent} may report status only for itself"),
+    );
+    let closed = &recorded["close_exited_child"];
+    assert!(
+        closed.ends_with("exit=0\n") && !closed.contains("still-live"),
+        "{closed:?}"
+    );
+    refused_with(&wait_for_file(Path::new(&orphan_sid)), &only_as_itself);
+    assert_eq!(wait_for_file(Path::new(&orphan_key)), "exit=0\n");
+    refused_with(
+        &wait_for_file(Path::new(&orphan_bad_key)),
+        "the session key matches no listed session",
+    );
+
+    host.ok(Some(&other), &["send", &peer, "owner", "as", "other"]);
+    assert_eq!(
+        host.ok(Some(&peer), &["inbox"]),
+        format!("from {agent}: detached\nfrom {other}: owner as other\n")
+    );
+    assert_eq!(
+        host.ok(None, &["session", "close", &other]),
+        format!("{other}\n")
+    );
+}
+
+fn has_user_manager() -> bool {
+    Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn left_behind_send(detach: &str, other: &str, peer: &str, out: &Path) -> String {
+    let out = out.display();
+    format!(
+        "{detach} sh -c 'while mango read --last 1 \"$MANGO_SESSION\" >/dev/null 2>&1; do sleep 0.05; done; \
+         env -u MANGO_SESSION_KEY MANGO_SESSION={other} mango send {peer} x > {out}.tmp 2>&1; \
+         echo \"exit=$?\" >> {out}.tmp; mv {out}.tmp {out}' </dev/null >/dev/null 2>&1 & sleep 0.5"
+    )
+}
+
+#[test]
+fn a_process_left_behind_by_an_ended_session_is_not_the_owner() {
+    let mut host = Host::start();
+    let other = host.new_root("other");
+    let peer = host.new_root("peer");
+    let sent = host.dir.join("left.behind");
+    let script = left_behind_send("nohup", &other, &peer, &sent);
+    let left = host.new_session("left", &["sh", "-c", &script]);
+    refused_with(
+        &wait_for_file(&sent),
+        &format!("session {left} may send only as itself"),
+    );
+}
+
+#[test]
+fn a_detached_process_that_drops_its_key_is_still_its_session_under_systemd() {
+    if !has_user_manager() {
+        eprintln!("skipped: no systemd user manager");
+        return;
+    }
+    let mut host = Host::start_in(Host::new_dir(), None, |daemon| {
+        daemon.env("INVOCATION_ID", "mango-cli-test");
+    });
+    let other = host.new_root("other");
+    let peer = host.new_root("peer");
+    let sent = host.dir.join("orphan.scoped").display().to_string();
+    let command = format!(
+        "env ORPHAN_SETSID=1 orphan {sent} env -u MANGO_SESSION_KEY MANGO_SESSION={other} mango send {peer} x"
+    );
+    let (agent, _) = host.run_steps_in_new_session("agent", &[("scoped", &command)]);
+    refused_with(
+        &wait_for_file(Path::new(&sent)),
+        &format!("session {agent} may send only as itself"),
+    );
+}
+
+#[test]
+fn a_detached_process_left_behind_by_an_ended_session_is_refused_under_systemd() {
+    if !has_user_manager() {
+        eprintln!("skipped: no systemd user manager");
+        return;
+    }
+    let mut host = Host::start_in(Host::new_dir(), None, |daemon| {
+        daemon.env("INVOCATION_ID", "mango-cli-test");
+    });
+    let other = host.new_root("other");
+    let peer = host.new_root("peer");
+    let sent = host.dir.join("left.behind");
+    let script = left_behind_send("setsid -f", &other, &peer, &sent);
+    let left = host.new_session("left", &["sh", "-c", &script]);
+    refused_with(
+        &wait_for_file(&sent),
+        &format!("belongs to session {left}, which has ended"),
+    );
 }
