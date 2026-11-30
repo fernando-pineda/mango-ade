@@ -3,26 +3,26 @@ import { useEffect, useLayoutEffect, useRef } from "react"
 import type { PlaceId } from "@/lib/ipc"
 import { sessionKey } from "@/state/places"
 
-import { PANE_PADDING_PX, type Grid } from "./pane-grid"
+import { PANE_PADDING_PX, type Box } from "./pane-grid"
 import { conditions, showTerminal, type WarmTerminal } from "./warm-terminals"
 
 export function TerminalPane({
   place,
   session,
   focused,
-  grid,
+  box,
 }: {
   place: PlaceId
   session: number
   focused: boolean
-  grid: Grid | undefined
+  box: Box | undefined
 }) {
   const slot = useRef<HTMLDivElement>(null)
   const shown = useRef<WarmTerminal | null>(null)
   const key = sessionKey(place, session)
   const condition = conditions.use((map) => map.get(key) ?? "attaching")
-  const cols = grid?.cols
-  const rows = grid?.rows
+  const width = box?.width
+  const height = box?.height
 
   useLayoutEffect(() => {
     const element = slot.current
@@ -36,8 +36,8 @@ export function TerminalPane({
   }, [place, session])
 
   useLayoutEffect(() => {
-    if (cols !== undefined && rows !== undefined) shown.current?.fit({ cols, rows })
-  }, [cols, rows, place, session])
+    if (width !== undefined && height !== undefined) shown.current?.fit({ width, height })
+  }, [width, height, place, session])
 
   useEffect(() => {
     if (focused) shown.current?.term.focus()

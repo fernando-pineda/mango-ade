@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { remove, single, split, type Layout } from "@/layout/tree"
 
-import { paneGrids, type Grid } from "./pane-grid"
+import { gridFor, paneBoxes, type Grid } from "./pane-grid"
 
 const AREA = { width: 1200, height: 800 }
 const CELL = { width: 8, height: 17 }
@@ -23,8 +23,8 @@ function resized(before: ReadonlyMap<string, Grid>, after: ReadonlyMap<string, G
   })
 }
 
-function grids(layout: Layout, zoomed: string | null = null) {
-  return paneGrids(layout, zoomed, AREA, CELL)
+function grids(layout: Layout, zoomed: string | null = null): Map<string, Grid> {
+  return new Map([...paneBoxes(layout, zoomed, AREA)].map(([id, box]) => [id, gridFor(box, CELL)]))
 }
 
 describe("pane grids", () => {

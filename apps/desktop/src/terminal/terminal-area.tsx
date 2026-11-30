@@ -11,10 +11,9 @@ import { focusPane, markSeen, workspaceStore, type AgentLayout } from "@/state/w
 
 import { PaneDropZone } from "./pane-drop-zone"
 import { PaneMenu } from "./pane-menu"
-import { FULL, PANE_BORDER_PX, paneGrids, type Box, type Grid } from "./pane-grid"
+import { FULL, PANE_BORDER_PX, paneBoxes, type Box } from "./pane-grid"
 import { percent, SplitHandle } from "./split-view"
 import { TerminalPane } from "./terminal-pane"
-import { cellSize } from "./warm-terminals"
 
 const PANE_MOTION = { duration: 0.16, ease: "easeOut" } as const
 
@@ -76,11 +75,10 @@ export function TerminalArea() {
 function PaneArea({ active, agent }: { active: string; agent: AgentLayout }) {
   const sessions = placesStore.use((state) => state.sessions)
   const dragging = draggedSession.use((key) => key !== null)
-  const cell = cellSize.use((size) => size)
   const area = useRef<HTMLDivElement>(null)
   const box = useBox(area)
   const placed = rects(agent.layout)
-  const grids = box && cell ? paneGrids(agent.layout, agent.zoomed, box, cell) : new Map<string, Grid>()
+  const boxes = box ? paneBoxes(agent.layout, agent.zoomed, box) : new Map<string, Box>()
   const all = panes(agent.layout)
   const lastPane = all.length === 1
   const visible = agent.zoomed === null ? all : all.filter((pane) => pane.id === agent.zoomed)
@@ -119,7 +117,7 @@ function PaneArea({ active, agent }: { active: string; agent: AgentLayout }) {
               {entry ? (
                 <TerminalPane
                   focused={focused}
-                  grid={grids.get(pane.id)}
+                  box={boxes.get(pane.id)}
                   place={entry.place}
                   session={entry.session.id}
                 />

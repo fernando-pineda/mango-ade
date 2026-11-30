@@ -17,11 +17,11 @@ import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
 import { sessionKey, type SessionKey } from "@/state/places"
 
-import type { Box, Grid } from "./pane-grid"
+import { gridFor, type Box, type Grid } from "./pane-grid"
 
 type Condition = "attaching" | "live" | "lost" | "ended"
 
-export type WarmTerminal = { host: HTMLDivElement; term: Terminal; fit: (grid: Grid) => void; dispose: () => void }
+export type WarmTerminal = { host: HTMLDivElement; term: Terminal; fit: (box: Box) => void; dispose: () => void }
 
 const THEME = {
   background: "#1c1c1c",
@@ -46,21 +46,18 @@ const warm = new Map<SessionKey, WarmTerminal>()
 
 export const conditions = createStore<ReadonlyMap<SessionKey, Condition>>(new Map())
 
-export const cellSize = createStore<Box | null>(null)
-
-function measureCell(term: Terminal) {
-  const { width, height } = term._core._renderService.dimensions.css.cell
-  if (width === 0 || height === 0) return
-  const known = cellSize.get()
-  if (known?.width !== width || known.height !== height) cellSize.set({ width, height })
+function cellOf(term: Terminal): Box | null {
+  const { width, height } = term._core._renderService.dimensions.device.cell
+  if (width === 0 || height === 0) return null
+  return { width: width / window.devicePixelRatio, height: height / window.devicePixelRatio }
 }
 
 function resizeAndDraw(term: Terminal, grid: Grid) {
   const service = term._core._renderService
-  const before = service.dimensions.css.canvas
+  const { width, height } = service.dimensions.css.canvas
   term.resize(grid.cols, grid.rows)
   const after = service.dimensions.css.canvas
-  if (after.width !== before.width || after.height !== before.height) service._renderRows(0, term.rows - 1)
+  if (after.width !== width || after.height !== height) service._renderRows(0, term.rows - 1)
 }
 
 function setCondition(key: SessionKey, condition: Condition) {
@@ -99,7 +96,6 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
   })
   term.open(host)
   if (WEBGL) loadWebgl(term)
-  measureCell(term)
   for (const query of HOLDER_ANSWERED_QUERIES) term.parser.registerCsiHandler(query, () => true)
   setCondition(key, "attaching")
 
@@ -138,7 +134,14 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     }, report)
   }
 
-  const fit = (grid: Grid) => {
+  let fittedBox: Box | null = null
+  let fittedCell: Box | null = null
+  const fit = (box: Box) => {
+    const cell = cellOf(term)
+    fittedBox = box
+    fittedCell = cell
+    if (!cell) return
+    const grid = gridFor(box, cell)
     if (grid.cols !== term.cols || grid.rows !== term.rows) resizeAndDraw(term, grid)
     if (!attaching) startAttach()
   }
@@ -155,7 +158,8 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     if (attachment !== null) resize(attachment, size).catch(report)
   })
   const rendered = term.onRender(() => {
-    measureCell(term)
+    const cell = cellOf(term)
+    if (fittedBox && cell && (cell.width !== fittedCell?.width || cell.height !== fittedCell.height)) fit(fittedBox)
   })
 
   const dispose = () => {
