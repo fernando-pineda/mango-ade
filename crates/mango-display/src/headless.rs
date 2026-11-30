@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
@@ -18,11 +19,12 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use crate::action::START_SIZE;
 use crate::cdp::{Cdp, Event};
 use crate::family::{
-    Action, ActionOutput, App, Check, DisplayError, DoctorCheck, DoctorReport, OwnerInput, Surface,
-    Target,
+    Action, ActionOutput, App, Check, DisplayError, DoctorCheck, DoctorReport, OwnerInput,
+    PageInfo, Surface, TabId, Target,
 };
 use crate::files::{self, failed};
 use crate::page_input::{self, Page, Pointer};
+use crate::service::clean_page_title;
 use crate::state::Record;
 use crate::tools::{self, FFMPEG};
 use crate::video::{Capture, Feed};
@@ -33,6 +35,32 @@ const CHROME_APP: &str = "Applications/Google Chrome.app/Contents/MacOS/Google C
 const APPS_LOG: &str = "apps.log";
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(10);
+const CREATE_TAB_TIMEOUT: Duration = Duration::from_secs(10);
+const PRIMARY_TAB: TabId = TabId(0);
+const TITLE_BINDING: &str = "__mangoTitle";
+const TITLE_OBSERVER: &str = r#"(() => {
+  let last = null;
+  const check = () => {
+    const title = document.title || "";
+    if (title !== last) {
+      last = title;
+      if (typeof window.__mangoTitle === "function") window.__mangoTitle(title);
+    }
+  };
+  const start = () => {
+    check();
+    const root = document.head || document.documentElement;
+    if (root) {
+      new MutationObserver(check).observe(root, { subtree: true, childList: true, characterData: true });
+    }
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", start, { once: true });
+  } else {
+    start();
+  }
+  window.addEventListener("load", check);
+})();"#;
 const PIPE_FDS: &str = r#"exec "$0" "$@" 3<&0 4>&1 0</dev/null 1>&2"#;
 const FLAGS: [&str; 16] = [
     "--headless=new",
@@ -83,6 +111,26 @@ struct Current {
     size: watch::Sender<(u16, u16)>,
     gone: watch::Sender<bool>,
     next_id: AtomicU64,
+    tabs: StdMutex<Tabs>,
+    page_updates: watch::Sender<u64>,
+}
+
+#[derive(Default)]
+struct Tabs {
+    entries: HashMap<TabId, TabEntry>,
+    active: Option<TabId>,
+    target_to_tab: HashMap<String, TabId>,
+    target_info: HashMap<String, PageInfo>,
+    pending_create: Option<PendingCreate>,
+}
+
+struct TabEntry {
+    pages: Vec<(String, Page)>,
+}
+
+struct PendingCreate {
+    tab: TabId,
+    reply: oneshot::Sender<Page>,
 }
 
 struct Instance {
@@ -98,6 +146,10 @@ struct TargetInfo {
     id: String,
     #[serde(rename = "type")]
     kind: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +195,8 @@ impl Backend {
                 size: watch::Sender::new(START_SIZE),
                 gone: watch::Sender::new(false),
                 next_id: AtomicU64::new(1),
+                tabs: StdMutex::new(Tabs::default()),
+                page_updates: watch::Sender::new(0),
             }),
             pointer: Pointer::new(),
         };
@@ -184,6 +238,64 @@ impl Backend {
     }
 }
 
+impl Tabs {
+    fn fallback_active(&mut self) -> Option<Page> {
+        let next_tab = self
+            .entries
+            .contains_key(&PRIMARY_TAB)
+            .then_some(PRIMARY_TAB)
+            .or_else(|| self.entries.keys().copied().min_by_key(|id| id.0));
+        self.active = next_tab;
+        next_tab.and_then(|id| {
+            self.entries
+                .get(&id)
+                .and_then(|entry| entry.pages.last().map(|(_, page)| page.clone()))
+        })
+    }
+}
+
+impl Current {
+    fn tabs(&self) -> MutexGuard<'_, Tabs> {
+        self.tabs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn notify_page_updates(&self) {
+        self.page_updates.send_modify(|version| *version += 1);
+    }
+
+    fn set_active_page(&self, next: Option<Page>) -> bool {
+        let changed = self.page.borrow().as_ref().map(|page| &page.session)
+            != next.as_ref().map(|page| &page.session);
+        if changed {
+            self.page.send_replace(next);
+        }
+        changed
+    }
+
+    fn top_page_of(&self, tab: TabId) -> Option<Page> {
+        self.tabs()
+            .entries
+            .get(&tab)
+            .and_then(|entry| entry.pages.last().map(|(_, page)| page.clone()))
+    }
+
+    fn page_info(&self, tab: Option<TabId>) -> PageInfo {
+        let tabs = self.tabs();
+        let entry = match tab {
+            Some(id) => tabs.entries.get(&id),
+            None => tabs
+                .entries
+                .get(&PRIMARY_TAB)
+                .or_else(|| tabs.active.and_then(|id| tabs.entries.get(&id))),
+        };
+        entry
+            .and_then(|entry| entry.pages.last())
+            .and_then(|(target_id, _)| tabs.target_info.get(target_id))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 impl Stack {
     pub fn adoptable_number(&self) -> Option<u32> {
         None
@@ -195,8 +307,16 @@ impl Stack {
         }
     }
 
+    pub fn page_info(&self, tab: Option<TabId>) -> PageInfo {
+        self.current.page_info(tab)
+    }
+
+    pub fn subscribe_page_info(&self) -> watch::Receiver<u64> {
+        self.current.page_updates.subscribe()
+    }
+
     pub async fn perform(&self, action: Action) -> Result<ActionOutput, DisplayError> {
-        let page = self.running_page().await?;
+        let page = self.running_page(PRIMARY_TAB).await?;
         page_input::perform(&page, &self.pointer, action, self.current_size()).await
     }
 
@@ -205,8 +325,13 @@ impl Stack {
         owner_input: OwnerInput,
         pressed: Pressed,
     ) -> Result<Pressed, DisplayError> {
+        let current = self.current.page.borrow().clone();
+        let page = match current {
+            Some(page) => page,
+            None => self.running_page(PRIMARY_TAB).await?,
+        };
         page_input::owner(
-            &self.running_page().await?,
+            &page,
             &self.pointer,
             owner_input,
             pressed,
@@ -247,32 +372,97 @@ impl Stack {
         Ok(())
     }
 
-    pub async fn open_browser(&self, profile_dir: &Path, url: &str) -> Result<(), DisplayError> {
-        let page = self.page_of(profile_dir).await?;
-        let mut events = page.cdp.events();
-        let navigated: Navigated = page
-            .cdp
-            .call(Some(&page.session), "Page.navigate", json!({ "url": url }))
-            .await?;
-        if let Some(error) = navigated.error {
-            return Err(DisplayError::Failed(format!("cannot open {url}: {error}")));
-        }
-        let committed = async {
-            loop {
-                match events.recv().await {
-                    Ok(event) if is_main_frame_commit(&event, &page.session) => return,
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
-                    Err(RecvError::Closed) => return,
-                }
-            }
+    pub async fn select_tab(&self, tab: Option<TabId>) -> Result<(), DisplayError> {
+        let tab_id = tab.unwrap_or(PRIMARY_TAB);
+        let Some(page) = self.current.top_page_of(tab_id) else {
+            return Ok(());
         };
-        if tokio::time::timeout(COMMIT_TIMEOUT, committed)
-            .await
-            .is_err()
-        {
-            log_line(&self.log, &format!("{url} did not commit in time"));
+        self.activate_tab(tab_id, &page).await
+    }
+
+    pub async fn open_browser(
+        &self,
+        profile_dir: &Path,
+        tab: Option<TabId>,
+        url: &str,
+    ) -> Result<(), DisplayError> {
+        let tab_id = tab.unwrap_or(PRIMARY_TAB);
+        let page = self.ensure_tab(profile_dir, tab_id).await?;
+        self.activate_tab(tab_id, &page).await?;
+        navigate_page(&page, url, &self.log).await
+    }
+
+    pub async fn open_browser_tab(
+        &self,
+        profile_dir: &Path,
+        tab: Option<TabId>,
+        url: &str,
+    ) -> Result<(), DisplayError> {
+        let tab_id = tab.unwrap_or(PRIMARY_TAB);
+        let mut instance = self.instance.lock().await;
+        if instance.is_none() {
+            let started = self.launch(profile_dir, tab_id).await?;
+            *instance = Some(started);
+            drop(instance);
+            let page = self.tab_page(tab_id)?;
+            return navigate_page(&page, url, &self.log).await;
         }
-        Ok(())
+        if let Some(page) = self.current.top_page_of(tab_id) {
+            drop(instance);
+            return self.activate_tab(tab_id, &page).await;
+        }
+        let cdp = instance
+            .as_ref()
+            .ok_or_else(|| DisplayError::Failed("the browser is not running".to_owned()))?
+            .cdp
+            .clone();
+        let page = self.create_tab(&cdp, tab_id).await?;
+        drop(instance);
+        self.activate_tab(tab_id, &page).await?;
+        navigate_page(&page, url, &self.log).await
+    }
+
+    pub async fn close_tab(&self, tab: TabId) -> Result<bool, DisplayError> {
+        let cdp = self
+            .instance
+            .lock()
+            .await
+            .as_ref()
+            .map(|instance| instance.cdp.clone());
+        let Some(cdp) = cdp else {
+            return Ok(false);
+        };
+        let (targets, next_page, closed_last) = {
+            let mut tabs = self.current.tabs();
+            let Some(entry) = tabs.entries.remove(&tab) else {
+                return Ok(false);
+            };
+            let targets: Vec<String> = entry.pages.into_iter().map(|(id, _)| id).collect();
+            for target_id in &targets {
+                tabs.target_to_tab.remove(target_id);
+                tabs.target_info.remove(target_id);
+            }
+            let closed_last = tabs.entries.is_empty();
+            let next_page = if tabs.active == Some(tab) {
+                tabs.fallback_active()
+            } else {
+                None
+            };
+            (targets, next_page, closed_last)
+        };
+        if let Some(page) = &next_page {
+            self.current.set_active_page(Some(page.clone()));
+            let _ = show(page, self.current_size()).await;
+        } else if closed_last {
+            self.current.set_active_page(None);
+        }
+        self.current.notify_page_updates();
+        for target_id in targets {
+            let _ = cdp
+                .call::<Value>(None, "Target.closeTarget", json!({ "targetId": target_id }))
+                .await;
+        }
+        Ok(closed_last)
     }
 
     pub fn launch_app(&self, app: &App) -> Result<(), DisplayError> {
@@ -310,6 +500,7 @@ impl Stack {
     pub async fn teardown(&self) -> Result<(), DisplayError> {
         self.current.id.store(0, Ordering::Relaxed);
         self.current.page.send_replace(None);
+        *self.current.tabs() = Tabs::default();
         if let Some(instance) = self.instance.lock().await.take() {
             instance.close().await;
         }
@@ -320,39 +511,85 @@ impl Stack {
         *self.current.size.borrow()
     }
 
-    async fn running_page(&self) -> Result<Page, DisplayError> {
+    async fn running_page(&self, tab_id: TabId) -> Result<Page, DisplayError> {
         let mut instance = self.instance.lock().await;
         if instance.is_none() {
-            *instance = Some(self.launch(&self.default_profile).await?);
+            *instance = Some(self.launch(&self.default_profile, tab_id).await?);
         }
         drop(instance);
-        self.page()
+        self.current
+            .top_page_of(tab_id)
+            .or_else(|| self.current.page.borrow().clone())
+            .ok_or_else(|| DisplayError::Failed("the browser has no page".to_owned()))
     }
 
-    async fn page_of(&self, profile: &Path) -> Result<Page, DisplayError> {
+    async fn ensure_tab(&self, profile: &Path, tab_id: TabId) -> Result<Page, DisplayError> {
         let mut instance = self.instance.lock().await;
         if instance
             .as_ref()
             .is_none_or(|running| running.profile != profile)
         {
-            let started = self.launch(profile).await?;
+            let started = self.launch(profile, tab_id).await?;
             if let Some(previous) = instance.replace(started) {
                 previous.close().await;
             }
+            drop(instance);
+            return self.tab_page(tab_id);
         }
-        drop(instance);
-        self.page()
+        if let Some(page) = self.current.top_page_of(tab_id) {
+            return Ok(page);
+        }
+        let cdp = instance
+            .as_ref()
+            .ok_or_else(|| DisplayError::Failed("the browser is not running".to_owned()))?
+            .cdp
+            .clone();
+        self.create_tab(&cdp, tab_id).await
     }
 
-    fn page(&self) -> Result<Page, DisplayError> {
+    async fn create_tab(&self, cdp: &Cdp, tab_id: TabId) -> Result<Page, DisplayError> {
+        let (reply, created) = oneshot::channel();
+        self.current.tabs().pending_create = Some(PendingCreate { tab: tab_id, reply });
+        let result = cdp
+            .call::<Value>(None, "Target.createTarget", json!({ "url": "about:blank" }))
+            .await;
+        if let Err(error) = result {
+            self.current.tabs().pending_create = None;
+            return Err(error);
+        }
+        match tokio::time::timeout(CREATE_TAB_TIMEOUT, created).await {
+            Ok(Ok(page)) => Ok(page),
+            Ok(Err(_)) => {
+                self.current.tabs().pending_create = None;
+                Err(DisplayError::Failed(
+                    "browser closed before creating tab".to_owned(),
+                ))
+            }
+            Err(_) => {
+                self.current.tabs().pending_create = None;
+                Err(DisplayError::Failed(format!(
+                    "new browser tab did not attach in {}s",
+                    CREATE_TAB_TIMEOUT.as_secs()
+                )))
+            }
+        }
+    }
+
+    async fn activate_tab(&self, tab_id: TabId, page: &Page) -> Result<(), DisplayError> {
+        self.current.tabs().active = Some(tab_id);
+        show(page, self.current_size()).await?;
+        self.current.set_active_page(Some(page.clone()));
+        self.current.notify_page_updates();
+        Ok(())
+    }
+
+    fn tab_page(&self, tab_id: TabId) -> Result<Page, DisplayError> {
         self.current
-            .page
-            .borrow()
-            .clone()
+            .top_page_of(tab_id)
             .ok_or_else(|| DisplayError::Failed("the browser has no page".to_owned()))
     }
 
-    async fn launch(&self, profile: &Path) -> Result<Instance, DisplayError> {
+    async fn launch(&self, profile: &Path, initial_tab: TabId) -> Result<Instance, DisplayError> {
         files::create_private_dir(profile)?;
         let (from_chrome, chrome_writes) = std::io::pipe().map_err(pipe_failed)?;
         let (chrome_reads, to_chrome) = std::io::pipe().map_err(pipe_failed)?;
@@ -396,11 +633,13 @@ impl Stack {
             kill: Some(kill),
         };
         let first = match first_page(&cdp, &self.log).await {
-            Ok(page) => show(&page, self.current_size()).await.map(|()| page),
+            Ok((target, page)) => show(&page, self.current_size())
+                .await
+                .map(|()| (target, page)),
             Err(error) => Err(error),
         };
-        let page = match first {
-            Ok(page) => page,
+        let (target, page) = match first {
+            Ok(first) => first,
             Err(error) => {
                 instance.close().await;
                 return Err(DisplayError::ChromeFailed(format!(
@@ -409,12 +648,26 @@ impl Stack {
                 )));
             }
         };
+        {
+            let mut tabs = self.current.tabs();
+            *tabs = Tabs::default();
+            tabs.target_info
+                .insert(target.id.clone(), page_info_from_target(&target));
+            tabs.target_to_tab.insert(target.id.clone(), initial_tab);
+            tabs.entries.insert(
+                initial_tab,
+                TabEntry {
+                    pages: vec![(target.id, page.clone())],
+                },
+            );
+            tabs.active = Some(initial_tab);
+        }
         self.current.id.store(id, Ordering::Relaxed);
         self.current.pid.store(pid, Ordering::Relaxed);
-        self.current.page.send_replace(Some(page.clone()));
+        self.current.page.send_replace(Some(page));
+        self.current.notify_page_updates();
         tokio::spawn(follow_pages(
             cdp,
-            page,
             id,
             self.current.clone(),
             self.log.clone(),
@@ -441,6 +694,95 @@ impl Instance {
     }
 }
 
+async fn navigate_page(page: &Page, url: &str, log: &Path) -> Result<(), DisplayError> {
+    let mut events = page.cdp.events();
+    let navigated: Navigated = page
+        .cdp
+        .call(Some(&page.session), "Page.navigate", json!({ "url": url }))
+        .await?;
+    if let Some(error) = navigated.error {
+        return Err(DisplayError::Failed(format!("cannot open {url}: {error}")));
+    }
+    let committed = async {
+        loop {
+            match events.recv().await {
+                Ok(event) if is_main_frame_commit(&event, &page.session) => return,
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return,
+            }
+        }
+    };
+    if tokio::time::timeout(COMMIT_TIMEOUT, committed)
+        .await
+        .is_err()
+    {
+        log_line(log, &format!("{url} did not commit in time"));
+    }
+    Ok(())
+}
+
+fn page_info_from_target(info: &TargetInfo) -> PageInfo {
+    let raw_title = if !info.url.is_empty() && info.title == info.url {
+        ""
+    } else {
+        info.title.as_str()
+    };
+    PageInfo {
+        title: clean_page_title(raw_title),
+        url: (!info.url.is_empty()).then(|| info.url.clone()),
+    }
+}
+
+async fn configure_page(page: &Page) -> Result<(), DisplayError> {
+    page.send("Page.enable", json!({})).await?;
+    page.send("Runtime.enable", json!({})).await?;
+    page.send("Runtime.addBinding", json!({ "name": TITLE_BINDING }))
+        .await?;
+    page.send(
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({ "source": TITLE_OBSERVER }),
+    )
+    .await
+}
+
+async fn refresh_page_title(page: Page, current: Arc<Current>) {
+    let result = page
+        .cdp
+        .call::<Value>(
+            Some(&page.session),
+            "Runtime.evaluate",
+            json!({ "expression": "document.title || ''", "returnByValue": true }),
+        )
+        .await;
+    if let Ok(value) = result
+        && let Some(title) = value["result"]["value"].as_str()
+    {
+        update_session_title(&current, &page.session, title);
+    }
+}
+
+fn update_session_title(current: &Arc<Current>, session: &str, raw_title: &str) {
+    let title = clean_page_title(raw_title);
+    let mut tabs = current.tabs();
+    let target_id = tabs.entries.values().find_map(|entry| {
+        entry
+            .pages
+            .iter()
+            .find(|(_, page)| page.session == session)
+            .map(|(id, _)| id.clone())
+    });
+    let Some(target_id) = target_id else {
+        return;
+    };
+    let info = tabs.target_info.entry(target_id).or_default();
+    if info.title == title {
+        return;
+    }
+    info.title = title;
+    drop(tabs);
+    current.notify_page_updates();
+}
+
 fn chrome() -> Result<PathBuf, DisplayError> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     [Some(PathBuf::from("/")), home]
@@ -465,118 +807,242 @@ fn append(path: &Path) -> Result<File, DisplayError> {
         .map_err(|error| failed(path, error))
 }
 
-async fn first_page(cdp: &Cdp, log: &Path) -> Result<Page, DisplayError> {
-    cdp.call::<Value>(
-        None,
-        "Target.setDiscoverTargets",
-        json!({ "discover": true }),
-    )
-    .await?;
+async fn first_page(cdp: &Cdp, log: &Path) -> Result<(TargetInfo, Page), DisplayError> {
     let targets: Targets = cdp.call(None, "Target.getTargets", json!({})).await?;
     let target = targets
         .infos
         .into_iter()
         .find(|info| info.kind == "page")
         .ok_or_else(|| DisplayError::Failed("the browser opened no page".to_owned()))?;
-    attach(cdp, &target.id, log).await
-}
-
-async fn attach(cdp: &Cdp, target: &str, log: &Path) -> Result<Page, DisplayError> {
     let attached: Attached = cdp
         .call(
             None,
             "Target.attachToTarget",
-            json!({ "targetId": target, "flatten": true }),
+            json!({ "targetId": target.id, "flatten": true }),
         )
         .await?;
     let page = Page {
         cdp: cdp.clone(),
         session: attached.session,
     };
-    page.send("Page.enable", json!({})).await?;
-    log_line(log, &format!("page {target} attached"));
-    Ok(page)
-}
-
-async fn follow_pages(cdp: Cdp, first: Page, id: u64, current: Arc<Current>, log: PathBuf) {
-    let mut events = cdp.events();
-    let mut pages: Vec<(String, Page)> = Vec::new();
-    if let Some(target) = target_of(&cdp, &first).await {
-        pages.push((target, first));
-    }
-    let auto_attach =
-        json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true });
+    configure_page(&page).await?;
+    cdp.call::<Value>(
+        None,
+        "Target.setAutoAttach",
+        json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
+    )
+    .await?;
     if let Err(error) = cdp
-        .call::<Value>(None, "Target.setAutoAttach", auto_attach)
+        .call::<Value>(
+            None,
+            "Target.setDiscoverTargets",
+            json!({ "discover": true }),
+        )
         .await
     {
-        log_line(&log, &format!("new pages are not followed: {error}"));
+        log_line(log, &format!("target discovery not enabled: {error}"));
     }
+    Ok((target, page))
+}
+
+async fn follow_pages(cdp: Cdp, id: u64, current: Arc<Current>, log: PathBuf) {
+    let mut events = cdp.events();
     loop {
         let event = match events.recv().await {
             Ok(event) => event,
-            Err(RecvError::Lagged(skipped)) => {
-                log_line(&log, &format!("{skipped} browser events skipped"));
-                continue;
-            }
+            Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
         };
+        if current.id.load(Ordering::Relaxed) != id {
+            return;
+        }
         match event.method.as_str() {
             "Target.attachedToTarget" => {
-                let (Some(session), Ok(info)) = (
-                    event.params["sessionId"].as_str(),
-                    serde_json::from_value::<TargetInfo>(event.params["targetInfo"].clone()),
-                ) else {
-                    continue;
-                };
-                let page = Page {
-                    cdp: cdp.clone(),
-                    session: session.to_owned(),
-                };
-                let is_new_page =
-                    info.kind == "page" && !pages.iter().any(|(target, _)| *target == info.id);
-                let is_waiting = event.params["waitingForDebugger"].as_bool() == Some(true);
-                tokio::spawn(start_attached(
-                    page.clone(),
-                    is_new_page,
-                    is_waiting,
-                    log.clone(),
-                ));
-                if !is_new_page {
-                    continue;
-                }
-                log_line(&log, &format!("page {} attached", info.id));
-                pages.push((info.id, page));
+                handle_attached(&cdp, &event, &current, &log);
+            }
+            "Target.targetInfoChanged" => {
+                handle_info_changed(&event, &current);
             }
             "Target.targetDestroyed" => {
-                let destroyed = event.params["targetId"].as_str().unwrap_or_default();
-                pages.retain(|(target, _)| target != destroyed);
+                handle_destroyed(&event, &current, &log);
+            }
+            "Runtime.bindingCalled" => {
+                if event.params["name"].as_str() == Some(TITLE_BINDING)
+                    && let Some(session) = event.session.as_deref()
+                    && let Some(title) = event.params["payload"].as_str()
+                {
+                    update_session_title(&current, session, title);
+                }
+            }
+            "Page.domContentEventFired"
+            | "Page.loadEventFired"
+            | "Page.navigatedWithinDocument" => {
+                if let Some(session) = event.session.clone() {
+                    let page = Page {
+                        cdp: cdp.clone(),
+                        session,
+                    };
+                    tokio::spawn(refresh_page_title(page, current.clone()));
+                }
             }
             "Page.javascriptDialogOpening" => accept_dialog(&cdp, &event, &log),
-            _ => continue,
-        }
-        let Some((_, top)) = pages.last() else {
-            continue;
-        };
-        let is_new_top =
-            current.page.borrow().as_ref().map(|page| &page.session) != Some(&top.session);
-        if current.id.load(Ordering::Relaxed) == id && is_new_top {
-            let size = *current.size.borrow();
-            let (top, log) = (top.clone(), log.clone());
-            current.page.send_replace(Some(top.clone()));
-            tokio::spawn(async move {
-                if let Err(error) = show(&top, size).await {
-                    log_line(&log, &format!("page not shown: {error}"));
-                }
-            });
+            _ => {}
         }
     }
 }
 
-async fn start_attached(page: Page, is_new_page: bool, is_waiting: bool, log: PathBuf) {
+fn handle_attached(cdp: &Cdp, event: &Event, current: &Arc<Current>, log: &Path) {
+    let Some(session) = event.params["sessionId"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let Ok(info) = serde_json::from_value::<TargetInfo>(event.params["targetInfo"].clone()) else {
+        return;
+    };
+    let page = Page {
+        cdp: cdp.clone(),
+        session,
+    };
+    let is_waiting = event.params["waitingForDebugger"].as_bool() == Some(true);
+    let mut tabs = current.tabs();
+    let is_new_page = info.kind == "page" && !tabs.target_to_tab.contains_key(&info.id);
+    if !is_new_page {
+        drop(tabs);
+        tokio::spawn(start_attached(
+            page,
+            false,
+            is_waiting,
+            log.to_path_buf(),
+            None,
+        ));
+        return;
+    }
+    log_line(log, &format!("page {} attached", info.id));
+    tabs.target_info
+        .insert(info.id.clone(), page_info_from_target(&info));
+    if let Some(pending) = tabs.pending_create.take() {
+        tabs.target_to_tab.insert(info.id.clone(), pending.tab);
+        tabs.entries.insert(
+            pending.tab,
+            TabEntry {
+                pages: vec![(info.id, page.clone())],
+            },
+        );
+        drop(tabs);
+        current.notify_page_updates();
+        tokio::spawn(start_attached(
+            page,
+            true,
+            is_waiting,
+            log.to_path_buf(),
+            Some(pending.reply),
+        ));
+        return;
+    }
+    let owner_tab = tabs.active.unwrap_or(PRIMARY_TAB);
+    tabs.target_to_tab.insert(info.id.clone(), owner_tab);
+    tabs.entries
+        .entry(owner_tab)
+        .or_insert_with(|| TabEntry { pages: Vec::new() })
+        .pages
+        .push((info.id, page.clone()));
+    let should_show = tabs.active == Some(owner_tab);
+    drop(tabs);
+    tokio::spawn(start_attached(
+        page.clone(),
+        true,
+        is_waiting,
+        log.to_path_buf(),
+        None,
+    ));
+    current.notify_page_updates();
+    if should_show && current.set_active_page(Some(page.clone())) {
+        let size = *current.size.borrow();
+        let log = log.to_path_buf();
+        tokio::spawn(async move {
+            if let Err(error) = show(&page, size).await {
+                log_line(&log, &format!("page not shown: {error}"));
+            }
+        });
+    }
+}
+
+fn handle_info_changed(event: &Event, current: &Arc<Current>) {
+    let Ok(info) = serde_json::from_value::<TargetInfo>(event.params["targetInfo"].clone()) else {
+        return;
+    };
+    if info.kind != "page" {
+        return;
+    }
+    let next = page_info_from_target(&info);
+    let mut tabs = current.tabs();
+    let entry = tabs.target_info.entry(info.id).or_default();
+    let title = if next.title.is_empty() && entry.url == next.url {
+        entry.title.clone()
+    } else {
+        next.title
+    };
+    let merged = PageInfo {
+        title,
+        url: next.url.or_else(|| entry.url.clone()),
+    };
+    if *entry == merged {
+        return;
+    }
+    *entry = merged;
+    drop(tabs);
+    current.notify_page_updates();
+}
+
+fn handle_destroyed(event: &Event, current: &Arc<Current>, log: &Path) {
+    let destroyed = event.params["targetId"].as_str().unwrap_or_default();
+    let mut tabs = current.tabs();
+    tabs.target_info.remove(destroyed);
+    let Some(tab_id) = tabs.target_to_tab.remove(destroyed) else {
+        return;
+    };
+    let mut next_top = None;
+    if let Some(entry) = tabs.entries.get_mut(&tab_id) {
+        entry.pages.retain(|(target, _)| target != destroyed);
+        if entry.pages.is_empty() {
+            tabs.entries.remove(&tab_id);
+        }
+    }
+    if tabs.active == Some(tab_id) {
+        if let Some(top) = tabs
+            .entries
+            .get(&tab_id)
+            .and_then(|entry| entry.pages.last().map(|(_, page)| page.clone()))
+        {
+            next_top = Some(top);
+        } else {
+            next_top = tabs.fallback_active();
+        }
+    }
+    drop(tabs);
+    current.notify_page_updates();
+    if let Some(top) = next_top
+        && current.set_active_page(Some(top.clone()))
+    {
+        let size = *current.size.borrow();
+        let log = log.to_path_buf();
+        tokio::spawn(async move {
+            if let Err(error) = show(&top, size).await {
+                log_line(&log, &format!("page not shown: {error}"));
+            }
+        });
+    }
+}
+
+async fn start_attached(
+    page: Page,
+    is_new_page: bool,
+    is_waiting: bool,
+    log: PathBuf,
+    reply: Option<oneshot::Sender<Page>>,
+) {
     let started = async {
         if is_new_page {
-            page.send("Page.enable", json!({})).await?;
+            configure_page(&page).await?;
         }
         if is_waiting {
             page.send("Runtime.runIfWaitingForDebugger", json!({}))
@@ -596,6 +1062,9 @@ async fn start_attached(page: Page, is_new_page: bool, is_waiting: bool, log: Pa
     if let Err(error) = started.await {
         log_line(&log, &format!("target not started: {error}"));
     }
+    if let Some(reply) = reply {
+        let _ = reply.send(page);
+    }
 }
 
 async fn show(page: &Page, (width, height): (u16, u16)) -> Result<(), DisplayError> {
@@ -605,14 +1074,6 @@ async fn show(page: &Page, (width, height): (u16, u16)) -> Result<(), DisplayErr
     )
     .await?;
     page.send("Page.bringToFront", json!({})).await
-}
-
-async fn target_of(cdp: &Cdp, page: &Page) -> Option<String> {
-    let info: Value = cdp
-        .call(Some(&page.session), "Target.getTargetInfo", json!({}))
-        .await
-        .ok()?;
-    info["targetInfo"]["targetId"].as_str().map(str::to_owned)
 }
 
 fn accept_dialog(cdp: &Cdp, event: &Event, log: &Path) {
@@ -671,12 +1132,30 @@ async fn screencast(
             continue;
         };
         let mut events = page.cdp.events();
-        page.send("Page.stopScreencast", json!({})).await?;
-        page.send(
-            "Page.startScreencast",
-            json!({ "format": "png", "maxWidth": size.0, "maxHeight": size.1 }),
-        )
-        .await?;
+        let started = async {
+            page.send("Page.bringToFront", json!({})).await?;
+            let _ = page.send("Page.stopScreencast", json!({})).await;
+            page.send(
+                "Page.startScreencast",
+                json!({ "format": "png", "maxWidth": size.0, "maxHeight": size.1 }),
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = started {
+            if error.to_string().contains("Not attached to an active page") {
+                tokio::select! {
+                    changed = pages.changed() => {
+                        if changed.is_err() {
+                            return Ok(());
+                        }
+                    }
+                    () = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
+                continue;
+            }
+            return Err(error);
+        }
         loop {
             let event = tokio::select! {
                 changed = pages.changed() => {

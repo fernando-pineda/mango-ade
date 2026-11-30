@@ -147,8 +147,23 @@ export const DISPLAY_LOST = 2
 export const DISPLAY_ENDED = 3
 export const DISPLAY_FAILED = 4
 export const DISPLAY_LIVE = 5
+export const DISPLAY_PAGE = 6
 
-export type DisplayTarget = { kind: "session"; place: PlaceId; session: number }
+export type DisplayTarget = { kind: "session"; place: PlaceId; session: number; tab?: number }
+
+export type DisplayPage = { title: string; url: string | null }
+
+export function parseDisplayPage(bytes: Uint8Array): DisplayPage | null {
+  if (bytes.byteLength < 5) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const titleLen = view.getUint32(0, false)
+  const urlFlagAt = 4 + titleLen
+  if (urlFlagAt >= bytes.byteLength) return null
+  const decoder = new TextDecoder()
+  const title = decoder.decode(bytes.subarray(4, urlFlagAt))
+  const url = bytes[urlFlagAt] === 1 ? decoder.decode(bytes.subarray(urlFlagAt + 1)) : null
+  return { title, url }
+}
 
 export type OwnerInput =
   | { PointerMove: { x: number; y: number } }
@@ -199,6 +214,10 @@ export async function isDisplayPageOnly(viewer: number): Promise<boolean> {
 
 export async function openDisplayUrl(viewer: number, url: string): Promise<void> {
   await invoke("display_open_url", { viewer, url })
+}
+
+export async function closeDisplayTab(target: DisplayTarget): Promise<void> {
+  await invoke("display_close_tab", { target })
 }
 
 const fileEntrySchema = v.object({

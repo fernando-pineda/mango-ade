@@ -16,7 +16,7 @@ use mango_client::{Client, ClientError};
 use mango_daemon::{Callers, DaemonConfig, Evidence, Services, serve_until};
 use mango_display::family::{
     Action, ActionOutput, Check, Click, Display, DisplayError, DisplayEvent, DisplayRequest,
-    DisplayResponse, OwnerInput, Point, Surface, Target, WatchId,
+    DisplayResponse, OwnerInput, PageInfo, Point, Surface, TabId, Target, WatchId,
 };
 use mango_display::{DisplayService, LoginPath};
 use mango_protocol::RequestError;
@@ -257,12 +257,20 @@ impl Harness {
         &self,
         target: Target,
     ) -> (WatchId, tokio::sync::mpsc::UnboundedReceiver<DisplayEvent>) {
+        self.watch_tab(target, None).await
+    }
+
+    async fn watch_tab(
+        &self,
+        target: Target,
+        tab: Option<TabId>,
+    ) -> (WatchId, tokio::sync::mpsc::UnboundedReceiver<DisplayEvent>) {
         let mut client = Client::connect_unix(&self.socket).await.unwrap();
         let (sender, events) = tokio::sync::mpsc::unbounded_channel();
         let (started, watching) = oneshot::channel();
         tokio::spawn(async move {
             let (response, mut stream) = client
-                .request_stream::<Display>(DisplayRequest::Watch { target })
+                .request_stream::<Display>(DisplayRequest::Watch { target, tab })
                 .await
                 .unwrap();
             started.send(response).unwrap();
@@ -525,10 +533,40 @@ async fn the_owner_types_characters_that_need_shift_or_option() {
 async fn next_frame(
     events: &mut tokio::sync::mpsc::UnboundedReceiver<DisplayEvent>,
 ) -> mango_display::family::VideoFrame {
-    match tokio::time::timeout(EVENT_TIMEOUT, events.recv()).await {
-        Ok(Some(DisplayEvent::Frame(frame))) => frame,
-        other => panic!("no frame: {other:?}"),
-    }
+    tokio::time::timeout(EVENT_TIMEOUT, async {
+        loop {
+            match events.recv().await {
+                Some(DisplayEvent::Frame(frame)) => return frame,
+                Some(DisplayEvent::Page(_)) => {}
+                other => panic!("no frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("no frame in time")
+}
+
+async fn wait_page_title(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<DisplayEvent>,
+    expected: &str,
+) -> PageInfo {
+    let mut seen = Vec::new();
+    let result = tokio::time::timeout(EVENT_TIMEOUT, async {
+        loop {
+            match events.recv().await {
+                Some(DisplayEvent::Page(page)) => {
+                    if page.title == expected {
+                        return page;
+                    }
+                    seen.push(page);
+                }
+                Some(DisplayEvent::Frame(_)) => {}
+                other => panic!("expected page title {expected:?}, got {other:?}, seen {seen:?}"),
+            }
+        }
+    })
+    .await;
+    result.unwrap_or_else(|_| panic!("did not receive title {expected:?} in time; seen: {seen:?}"))
 }
 
 fn has_sps(data: &[u8]) -> bool {
@@ -644,7 +682,7 @@ async fn a_browser_that_exits_ends_its_display() {
         loop {
             match events.recv().await {
                 Some(DisplayEvent::Ended) | None => return,
-                Some(DisplayEvent::Frame(_)) => {}
+                Some(DisplayEvent::Frame(_) | DisplayEvent::Page(_)) => {}
             }
         }
     });
@@ -670,4 +708,101 @@ async fn doctor_names_chrome_and_ffmpeg() {
         .collect();
     assert_eq!(names, ["chrome", "ffmpeg"]);
     assert!(report.checks.iter().all(|check| check.check == Check::Ok));
+}
+
+#[tokio::test]
+async fn multiple_browser_tabs_stream_independent_pages_and_live_titles() {
+    let Some(mut harness) = Harness::start().await else {
+        return;
+    };
+    let (_, mut tab1_events) = harness.watch_tab(agent(1), Some(TabId(1))).await;
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Browser {
+                target: agent(1),
+                tab: Some(TabId(1)),
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    let pid = harness.pid(agent(1)).await;
+    harness.guard.adopt(pid);
+    wait_page_title(&mut tab1_events, "New Tab").await;
+    next_frame(&mut tab1_events).await;
+
+    let alpha_html = r#"<html><head><title>Alpha Page</title></head><body style="margin:0;background:#008000"><script>setTimeout(() => { document.title = 'Alpha Updated'; }, 150);</script></body></html>"#;
+    let alpha_url = format!("data:text/html;base64,{}", STANDARD.encode(alpha_html));
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Navigate {
+                target: agent(1),
+                tab: Some(TabId(1)),
+                url: alpha_url,
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    let updated = wait_page_title(&mut tab1_events, "Alpha Updated").await;
+    assert!(
+        updated
+            .url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("data:text/html"))
+    );
+
+    let (_, mut tab2_events) = harness.watch_tab(agent(1), Some(TabId(2))).await;
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Browser {
+                target: agent(1),
+                tab: Some(TabId(2)),
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    assert_eq!(harness.pid(agent(1)).await, pid);
+
+    let beta_html = r#"<html><head><title>Beta Page</title></head><body style="margin:0;background:#0000ff"></body></html>"#;
+    let beta_url = format!("data:text/html;base64,{}", STANDARD.encode(beta_html));
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Navigate {
+                target: agent(1),
+                tab: Some(TabId(2)),
+                url: beta_url,
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    wait_page_title(&mut tab2_events, "Beta Page").await;
+
+    drop(tab1_events);
+    drop(tab2_events);
+
+    let (_, mut back_to_tab1) = harness.watch_tab(agent(1), Some(TabId(1))).await;
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Browser {
+                target: agent(1),
+                tab: Some(TabId(1)),
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    wait_page_title(&mut back_to_tab1, "Alpha Updated").await;
+    next_frame(&mut back_to_tab1).await;
+
+    assert_eq!(
+        harness
+            .request(DisplayRequest::CloseTab {
+                target: agent(1),
+                tab: TabId(2),
+            })
+            .await,
+        DisplayResponse::Closed
+    );
+    assert!(is_alive(pid));
+    assert_eq!(harness.pid(agent(1)).await, pid);
+    harness.close(agent(1)).await;
+    gone(pid).await;
 }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use mango_client::{Client, ClientError};
 use mango_display::family::{
     Display, DisplayError, DisplayEvent, DisplayInfo, DisplayRequest, DisplayResponse, OwnerInput,
-    Surface, Target, WatchId,
+    PageInfo, Surface, TabId, Target, WatchId,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -22,17 +22,27 @@ pub const LOST: u8 = 2;
 pub const ENDED: u8 = 3;
 pub const FAILED: u8 = 4;
 pub const LIVE: u8 = 5;
+pub const PAGE: u8 = 6;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ViewTarget {
-    Session { place: PlaceId, session: u64 },
+    Session {
+        place: PlaceId,
+        session: u64,
+        #[serde(default)]
+        tab: Option<u64>,
+    },
 }
 
 impl ViewTarget {
-    fn display(self) -> (PlaceId, Target) {
+    fn display(self) -> (PlaceId, Target, Option<TabId>) {
         match self {
-            Self::Session { place, session } => (place, Target::Agent(SessionId(session))),
+            Self::Session {
+                place,
+                session,
+                tab,
+            } => (place, Target::Agent(SessionId(session)), tab.map(TabId)),
         }
     }
 }
@@ -63,6 +73,7 @@ pub struct DisplaySize {
 struct Viewer {
     connector: Connector,
     target: Target,
+    tab: Option<TabId>,
     watching: watch::Receiver<Option<WatchId>>,
     size: watch::Sender<Option<DisplaySize>>,
     seat: Seat,
@@ -84,7 +95,7 @@ impl Viewers {
         size: Option<DisplaySize>,
         sink: FrameSink,
     ) -> Result<u64, CommandError> {
-        let (place, target) = target.display();
+        let (place, target, tab) = target.display();
         let connector = places.connector(place)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (publish, watching) = watch::channel(None);
@@ -93,6 +104,7 @@ impl Viewers {
         let task = tokio::spawn(stream(
             connector.clone(),
             target,
+            tab,
             browser,
             Watching {
                 publish,
@@ -106,6 +118,7 @@ impl Viewers {
             Viewer {
                 connector,
                 target,
+                tab,
                 watching,
                 size,
                 seat,
@@ -131,23 +144,16 @@ impl Viewers {
     }
 
     pub async fn is_page_only(&self, id: u64) -> Result<bool, CommandError> {
-        let (connector, target) = self.target(id)?;
+        let (connector, target, _) = self.target(id)?;
         let mut client = connector.connect().await?;
         let shown = listed(&mut client, target).await?;
         Ok(shown.is_some_and(|info| matches!(info.surface, Surface::Chrome { .. })))
     }
 
     pub async fn open_url(&self, id: u64, url: String) -> Result<(), CommandError> {
-        let (connector, target) = self.target(id)?;
+        let (connector, target, tab) = self.target(id)?;
         let mut client = connector.connect().await?;
-        let profile = listed(&mut client, target)
-            .await?
-            .and_then(|info| info.profiles.into_iter().next());
-        let open = DisplayRequest::OpenUrl {
-            target,
-            url,
-            profile,
-        };
+        let open = DisplayRequest::Navigate { target, tab, url };
         match client.request::<Display>(open).await? {
             DisplayResponse::Opened => Ok(()),
             DisplayResponse::Error(error) => Err(CommandError::Display(error)),
@@ -155,10 +161,27 @@ impl Viewers {
         }
     }
 
-    fn target(&self, id: u64) -> Result<(Connector, Target), CommandError> {
+    pub async fn close_tab(&self, places: &Places, target: ViewTarget) -> Result<(), CommandError> {
+        let (place, target, tab) = target.display();
+        let Some(tab) = tab else {
+            return Ok(());
+        };
+        let connector = places.connector(place)?;
+        let mut client = connector.connect().await?;
+        match client
+            .request::<Display>(DisplayRequest::CloseTab { target, tab })
+            .await?
+        {
+            DisplayResponse::Closed => Ok(()),
+            DisplayResponse::Error(error) => Err(CommandError::Display(error)),
+            _ => Err(CommandError::Unexpected),
+        }
+    }
+
+    fn target(&self, id: u64) -> Result<(Connector, Target, Option<TabId>), CommandError> {
         let live = self.lock();
         let viewer = live.get(&id).ok_or(CommandError::UnknownViewer(id))?;
-        Ok((viewer.connector.clone(), viewer.target))
+        Ok((viewer.connector.clone(), viewer.target, viewer.tab))
     }
 
     pub fn unwatch(&self, id: u64) {
@@ -269,13 +292,17 @@ enum Stop {
 async fn stream(
     connector: Connector,
     target: Target,
+    tab: Option<TabId>,
     browser: bool,
     watching: Watching,
     sink: FrameSink,
 ) {
     let mut lost = false;
     loop {
-        let stop = follow(&connector, target, browser, &watching, &sink, &mut lost).await;
+        let stop = follow(
+            &connector, target, tab, browser, &watching, &sink, &mut lost,
+        )
+        .await;
         watching.publish.send_replace(None);
         match stop {
             Ok(Stop::Ended) => {
@@ -304,6 +331,7 @@ async fn stream(
 async fn follow(
     connector: &Connector,
     target: Target,
+    tab: Option<TabId>,
     browser: bool,
     watching: &Watching,
     sink: &FrameSink,
@@ -322,7 +350,7 @@ async fn follow(
         }
     }
     let (response, mut events) = match client
-        .request_stream::<Display>(DisplayRequest::Watch { target })
+        .request_stream::<Display>(DisplayRequest::Watch { target, tab })
         .await
     {
         Ok(watching) => watching,
@@ -341,7 +369,7 @@ async fn follow(
     *lost = false;
     let opening = async {
         if browser {
-            open_browser(connector, target).await
+            open_browser(connector, target, tab).await
         } else {
             Ok(None)
         }
@@ -363,12 +391,34 @@ async fn follow(
                         return Ok(Stop::SinkGone);
                     }
                 }
+                Some(Ok(DisplayEvent::Page(page))) => {
+                    if !sink(frame(PAGE, &encode_page(&page))) {
+                        return Ok(Stop::SinkGone);
+                    }
+                }
                 Some(Ok(DisplayEvent::Ended)) => return Ok(Stop::Ended),
                 Some(Err(error)) => return Err(error),
                 None => return Err(ClientError::Closed),
             },
         }
     }
+}
+
+fn encode_page(page: &PageInfo) -> Vec<u8> {
+    let title = page.title.as_bytes();
+    let url = page.url.as_deref().map(str::as_bytes);
+    let title_len = u32::try_from(title.len()).unwrap_or(u32::MAX);
+    let mut bytes = Vec::with_capacity(4 + title_len as usize + 1 + url.map_or(0, <[u8]>::len));
+    bytes.extend_from_slice(&title_len.to_be_bytes());
+    bytes.extend_from_slice(&title[..title_len as usize]);
+    match url {
+        Some(url) => {
+            bytes.push(1);
+            bytes.extend_from_slice(url);
+        }
+        None => bytes.push(0),
+    }
+    bytes
 }
 
 fn resize(target: Target, size: DisplaySize) -> DisplayRequest {
@@ -382,10 +432,11 @@ fn resize(target: Target, size: DisplaySize) -> DisplayRequest {
 async fn open_browser(
     connector: &Connector,
     target: Target,
+    tab: Option<TabId>,
 ) -> Result<Option<String>, ClientError> {
     let mut client = connector.connect().await?;
     match client
-        .request::<Display>(DisplayRequest::Browser { target })
+        .request::<Display>(DisplayRequest::Browser { target, tab })
         .await
     {
         Ok(DisplayResponse::Opened) => Ok(None),

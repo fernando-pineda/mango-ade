@@ -95,7 +95,13 @@ async fn encoder_runs_only_while_watched() {
     let mut third = harness.watch(agent(1)).await;
     third.frame().await;
     harness.close(agent(1)).await;
-    assert_eq!(third.next().await, DisplayEvent::Ended);
+    loop {
+        match third.next().await {
+            DisplayEvent::Ended => break,
+            DisplayEvent::Page(_) => {}
+            other => panic!("expected Ended, got {other:?}"),
+        }
+    }
     assert!(encoders_in(&cgroup).is_empty());
 }
 

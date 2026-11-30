@@ -1,7 +1,7 @@
 import * as v from "valibot"
 import { describe, expect, it } from "vitest"
 
-import { pruneTabs, savedTabsSchema, selectedTab, tabId, tabsOf, TERMINALS, withoutTab, withTab } from "./tabs"
+import { nextBrowserTab, pruneTabs, savedTabsSchema, selectedTab, tabId, tabsOf, TERMINALS, withoutTab, withTab } from "./tabs"
 
 const AGENT = "host:1"
 const CHILD = "host:2"
@@ -53,6 +53,20 @@ describe("agent tabs", () => {
     const browser = { kind: "browser", session: AGENT } as const
     const tabs = withTab(withTab(tabsOf(undefined, hostOnly), term, hostOnly), browser, hostOnly)
     expect(tabs).toEqual({ open: [term, browser], active: tabId(browser) })
+  })
+
+  it("opens multiple distinct browser tabs per session and persists them", () => {
+    const empty = tabsOf(undefined, hostOnly)
+    const first = { kind: "browser" as const, session: AGENT, tab: nextBrowserTab(empty) }
+    const withFirst = withTab(empty, first, hostOnly)
+    const second = { kind: "browser" as const, session: AGENT, tab: nextBrowserTab(withFirst) }
+    const withBoth = withTab(withFirst, second, hostOnly)
+
+    expect(first.tab).toBe(1)
+    expect(second.tab).toBe(2)
+    expect(withBoth).toEqual({ open: [first, second], active: `browser:${AGENT}:2` })
+    expect(withoutTab(withBoth, tabId(second))).toEqual({ open: [first], active: `browser:${AGENT}:1` })
+    expect(v.parse(savedTabsSchema, JSON.parse(JSON.stringify({ [AGENT]: withBoth })))).toEqual({ [AGENT]: withBoth })
   })
 
   it("treats every open tab as closable and shifts active focus left on close", () => {

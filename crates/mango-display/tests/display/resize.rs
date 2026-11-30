@@ -201,7 +201,10 @@ async fn a_full_screen_chrome_window_follows_the_display_size() {
     }
     assert_eq!(
         harness
-            .request(DisplayRequest::Browser { target: agent(1) })
+            .request(DisplayRequest::Browser {
+                target: agent(1),
+                tab: None,
+            })
             .await,
         DisplayResponse::Opened
     );

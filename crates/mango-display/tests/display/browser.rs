@@ -4,7 +4,7 @@ use mango_display::family::{
     Action, ActionOutput, Click, DisplayError, DisplayResponse, Point, ScrollDirection,
 };
 
-use mango_display::family::{Display, DisplayRequest, Target};
+use mango_display::family::{Display, DisplayEvent, DisplayRequest, TabId, Target};
 
 use crate::support::{
     Harness, IDLE_NEVER, TestPage, agent, cgroup_of, chrome_has_focus, chrome_windows, pids_in,
@@ -207,7 +207,10 @@ async fn browser_request_starts_one_chrome_and_reuses_it() {
         return;
     }
     let mut other = harness.another_client().await;
-    let browser = DisplayRequest::Browser { target: agent(1) };
+    let browser = DisplayRequest::Browser {
+        target: agent(1),
+        tab: None,
+    };
 
     let (first, second) = tokio::join!(
         harness.request(browser.clone()),
@@ -249,7 +252,8 @@ async fn agent_profile_named_owner_is_not_the_owner_profile() {
     assert_eq!(
         harness
             .request(DisplayRequest::Browser {
-                target: Target::Owner
+                target: Target::Owner,
+                tab: None,
             })
             .await,
         DisplayResponse::Opened
@@ -297,7 +301,10 @@ async fn chrome_that_exits_is_started_again() {
     if !harness.has_stack(true).await {
         return;
     }
-    let browser = DisplayRequest::Browser { target: agent(1) };
+    let browser = DisplayRequest::Browser {
+        target: agent(1),
+        tab: None,
+    };
     assert_eq!(harness.request(browser).await, DisplayResponse::Opened);
     let number = harness.display(agent(1)).await.number;
     assert!(chrome_has_focus(&harness.state, agent(1), number));
@@ -314,7 +321,10 @@ async fn chrome_closed_again_right_after_its_restart_comes_back_on_request() {
     if !harness.has_stack(true).await {
         return;
     }
-    let browser = DisplayRequest::Browser { target: agent(1) };
+    let browser = DisplayRequest::Browser {
+        target: agent(1),
+        tab: None,
+    };
     assert_eq!(
         harness.request(browser.clone()).await,
         DisplayResponse::Opened
@@ -359,6 +369,70 @@ async fn open_url_right_after_chrome_exited_shows_the_page() {
         DisplayResponse::Opened
     );
     page.expect("cookie", "").await;
+}
+
+#[tokio::test]
+async fn multiple_browser_tabs_open_separate_windows_and_report_titles() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut watcher = harness.watch_tab(agent(1), Some(TabId(1))).await;
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Browser {
+                target: agent(1),
+                tab: Some(TabId(1)),
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    let number = harness.display(agent(1)).await.number;
+    assert_eq!(chrome_windows(&harness.state, agent(1), number), 1);
+
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Navigate {
+                target: agent(1),
+                tab: Some(TabId(1)),
+                url: "data:text/html,<title>VPS Alpha</title><body>alpha</body>".to_owned(),
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let DisplayEvent::Page(page) = watcher.next().await
+                && page.title == "VPS Alpha"
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("did not receive VPS Alpha page title");
+
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Browser {
+                target: agent(1),
+                tab: Some(TabId(2)),
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    assert_eq!(chrome_windows(&harness.state, agent(1), number), 2);
+
+    assert_eq!(
+        harness
+            .request(DisplayRequest::CloseTab {
+                target: agent(1),
+                tab: TabId(2),
+            })
+            .await,
+        DisplayResponse::Closed
+    );
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 1).await;
 }
 
 async fn save_artifact(harness: &mut Harness, name: &str) {

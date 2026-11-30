@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { HaloTabs, HaloTabsIndicator, HaloTabsList, HaloTabsTrigger } from "@/components/ui/halo-tabs"
 import { tabId, tabsOf, TERMINALS, type Tab } from "@/layout/tabs"
+import { closeDisplayTab } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import { ProgramIcon } from "@/sidebar/programs"
@@ -14,13 +15,23 @@ import { indicatorState } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { requestClose } from "@/state/close-confirmation"
 import { displaysOf, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
-import { closeTab, openTab, selectTab, workspaceStore } from "@/state/workspace"
+import { closeTab, openBrowserTab, selectTab, workspaceStore } from "@/state/workspace"
+import { browserTitlesStore, clearBrowserTitle } from "@/tabs/browser-titles"
 
 const ICON = 14
 const TRIGGER = "group/tab h-8 min-h-8 shrink-0 gap-2 px-2.5 py-0 text-[13px]"
 
-function tabLabel(tab: Tab, agentKey: SessionKey, entry: SessionEntry | undefined): string {
-  if (tab.kind === "browser") return tab.session === agentKey || !entry ? "Browser" : `Browser · ${entry.session.name}`
+function tabLabel(
+  tab: Tab,
+  agentKey: SessionKey,
+  entry: SessionEntry | undefined,
+  titles: ReadonlyMap<string, string>,
+): string {
+  if (tab.kind === "browser") {
+    const title = titles.get(tabId(tab))
+    if (title) return title
+    return tab.session === agentKey || !entry ? "New tab" : entry.session.name
+  }
   return entry?.session.name ?? tab.session
 }
 
@@ -30,6 +41,7 @@ export function AgentTabStrip() {
   const seen = workspaceStore.use((workspace) => workspace.seen)
   const sessions = placesStore.use((state) => state.sessions)
   const displays = placesStore.use((state) => state.displays)
+  const titles = browserTitlesStore.use((state) => state)
   if (active === null) return null
   const canBrowse = displaysOf(displays)(active)
   const tabs = tabsOf(stored, displaysOf(displays))
@@ -62,7 +74,7 @@ export function AgentTabStrip() {
                 ) : (
                   <ProgramIcon program={entry?.session.program ?? null} size={ICON} />
                 )}
-                <span className="max-w-48 truncate">{tabLabel(tab, active, entry)}</span>
+                <span className="max-w-48 truncate">{tabLabel(tab, active, entry, titles)}</span>
                 {tab.kind === "terminal" && entry ? (
                   <StateIndicator state={indicatorState(entry, entry.session.lastActivityMs > (seen[tab.session] ?? 0))} />
                 ) : null}
@@ -76,7 +88,15 @@ export function AgentTabStrip() {
                   onClick={(event) => {
                     event.stopPropagation()
                     if (tab.kind === "terminal" && sessions.has(tab.session)) requestClose(tab.session)
-                    else closeTab(active, id)
+                    else {
+                      closeTab(active, id)
+                      if (tab.kind === "browser") {
+                        clearBrowserTitle(id)
+                        if (tab.tab !== undefined && entry) {
+                          closeDisplayTab({ kind: "session", place: entry.place, session: entry.session.id, tab: tab.tab }).catch(report)
+                        }
+                      }
+                    }
                   }}
                   onPointerDown={(event) => {
                     event.stopPropagation()
@@ -115,7 +135,7 @@ export function AgentTabStrip() {
             {canBrowse ? (
               <DropdownMenuItem
                 onClick={() => {
-                  openTab(active, { kind: "browser", session: active })
+                  openBrowserTab(active)
                 }}
               >
                 <GlobeIcon size={ICON} />

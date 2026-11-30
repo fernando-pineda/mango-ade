@@ -1,7 +1,7 @@
 use mango_client::ClientError;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, Service};
 use mango_display::family::{
-    Action, Display, DisplayRequest, DisplayResponse, OwnerInput, Point, Target, WatchId,
+    Action, Display, DisplayRequest, DisplayResponse, OwnerInput, Point, TabId, Target, WatchId,
 };
 use mango_protocol::RequestError;
 use mango_protocol::bots::BotId;
@@ -49,6 +49,7 @@ async fn session_may_act_only_on_its_own_display() {
         (
             DisplayRequest::Browser {
                 target: Target::Owner,
+                tab: None,
             },
             OWN_DISPLAY_ONLY,
         ),
@@ -92,6 +93,7 @@ async fn session_may_act_only_on_its_own_display() {
         (
             DisplayRequest::Watch {
                 target: Target::Agent(SESSION),
+                tab: None,
             },
             OWNER_ONLY,
         ),
@@ -106,6 +108,21 @@ async fn session_may_act_only_on_its_own_display() {
             DisplayRequest::Input {
                 watch: WatchId(1),
                 input: OwnerInput::PointerMove(Point { x: 1, y: 1 }),
+            },
+            OWNER_ONLY,
+        ),
+        (
+            DisplayRequest::CloseTab {
+                target: Target::Agent(SESSION),
+                tab: TabId(1),
+            },
+            OWNER_ONLY,
+        ),
+        (
+            DisplayRequest::Navigate {
+                target: Target::Agent(SESSION),
+                tab: Some(TabId(1)),
+                url: "https://example.com".to_owned(),
             },
             OWNER_ONLY,
         ),
