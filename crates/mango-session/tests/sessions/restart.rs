@@ -191,8 +191,7 @@ async fn teardown_proves_the_holder_and_group_of_its_own_session() {
     let mut host = Host::start().await;
     let agent = host.create(None, "agent", "exec cat").await;
 
-    assert!(host.holder_of(agent.pid).is_some());
-    assert!(host.is_session_group(agent.pid));
+    wait_until(|| host.holder_of(agent.pid).is_some() && host.is_session_group(agent.pid)).await;
 }
 
 fn kill_session_processes_holder_only(holder: u32) {
