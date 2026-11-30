@@ -22,7 +22,7 @@ import { SettingsGroup, SettingsRow } from "./settings-row"
 
 type Line = { text: string; tone: "muted" | "error" }
 
-const MISTRAL_HINT = 'Mistral has no usage API for Pro plans. Add a command named mistral below; it prints {"spend": {"today", "week", "month"}} in USD.'
+const MISTRAL_HINT = 'Mistral has no usage API. Add a command below named mistral. It prints {"spend": {"today", "week", "month"}} in USD.'
 
 function firstLine(text: string): string {
   return text.split("\n")[0] ?? ""
@@ -178,34 +178,35 @@ function AddCommandRow() {
     <SettingsRow
       data-usage-add=""
       detail={<span className={cn(problem ?? error ? "text-destructive" : "text-muted-foreground")}>{problem ?? error ?? 'One shell line that prints {"items": [{"label", "text", "percent", "detail"}]}.'}</span>}
+      footer={
+        <form
+          className="flex w-full flex-wrap items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!ready) return
+            saveUsageCommand(name.trim(), { place, command: command.trim() }).then(
+              () => {
+                setName("")
+                setCommand("")
+                setError(null)
+              },
+              (failure: unknown) => {
+                setError(String(failure))
+              },
+            )
+          }}
+        >
+          <HaloInput aria-label="Name" name="usage-name" placeholder="Name" shellClassName="w-28 shrink-0" value={name} onChange={(event) => { setName(event.target.value) }} />
+          <PlaceSwitch places={places} value={place} onValueChange={setChosen} />
+          <HaloInput aria-label="Command" name="usage-command" placeholder="my-usage --json" shellClassName="min-w-48 flex-1" spellCheck={false} value={command} onChange={(event) => { setCommand(event.target.value) }} />
+          <HaloButton disabled={!ready} type="submit">
+            Add
+          </HaloButton>
+        </form>
+      }
       icon={<GaugeIcon size={16} />}
       title="Add a command"
-    >
-      <form
-        className="flex items-center gap-2"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (!ready) return
-          saveUsageCommand(name.trim(), { place, command: command.trim() }).then(
-            () => {
-              setName("")
-              setCommand("")
-              setError(null)
-            },
-            (failure: unknown) => {
-              setError(String(failure))
-            },
-          )
-        }}
-      >
-        <HaloInput aria-label="Name" name="usage-name" placeholder="Name" shellClassName="w-28" value={name} onChange={(event) => { setName(event.target.value) }} />
-        <PlaceSwitch places={places} value={place} onValueChange={setChosen} />
-        <HaloInput aria-label="Command" name="usage-command" placeholder="my-usage --json" shellClassName="w-44" spellCheck={false} value={command} onChange={(event) => { setCommand(event.target.value) }} />
-        <HaloButton disabled={!ready} type="submit">
-          Add
-        </HaloButton>
-      </form>
-    </SettingsRow>
+    />
   )
 }
 
