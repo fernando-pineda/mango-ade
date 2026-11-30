@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -21,6 +22,7 @@ use crate::wire::{FromHolder, ToHolder, decode, encode};
 
 const HOLDER_QUEUE: usize = 64;
 const SUBSCRIBER_QUEUE: usize = 1024;
+const CLOSE_ACK: Duration = Duration::from_secs(1);
 
 type Frames = SplitStream<Channel<UnixStream>>;
 type PendingReplies = Arc<Mutex<Option<HashMap<u64, Pending>>>>;
@@ -31,6 +33,7 @@ pub(crate) enum Pending {
         events: EventSink<Session>,
     },
     Text(oneshot::Sender<String>),
+    Closing(oneshot::Sender<()>),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -155,6 +158,21 @@ impl Live {
         match kill_process_group(group, signal) {
             Ok(()) | Err(Errno::SRCH) => {}
             Err(error) => eprintln!("cannot signal session {}: {error}", self.id.0),
+        }
+    }
+
+    pub(crate) async fn close(&self) {
+        let (reply, acknowledged) = oneshot::channel();
+        let requested = self
+            .request(|id| ToHolder::Close { id }, Pending::Closing(reply))
+            .await;
+        let closing = requested.is_ok()
+            && matches!(
+                tokio::time::timeout(CLOSE_ACK, acknowledged).await,
+                Ok(Ok(()))
+            );
+        if !closing {
+            self.signal_group(Signal::HUP);
         }
     }
 
@@ -297,6 +315,14 @@ impl Supervisor {
                     }
                 }
                 _ => eprintln!("unexpected text {id} from session {}", session.0),
+            },
+            FromHolder::Closing { id } => match self.take_pending(id) {
+                Some(Pending::Closing(reply)) => {
+                    if reply.send(()).is_err() {
+                        eprintln!("close requester of session {} left", session.0);
+                    }
+                }
+                _ => eprintln!("unexpected close reply {id} from session {}", session.0),
             },
             FromHolder::Welcome { .. } => {
                 eprintln!("unexpected welcome from session {}", session.0);

@@ -238,13 +238,8 @@ impl Host {
     }
 
     pub fn is_session_group(&self, pid: u32) -> bool {
-        let socket_entry = format!("MANGO_SOCK={}", self.socket.display());
-        let leads_group =
-            proc_stat(pid).is_some_and(|stat| stat_fields(&stat)[2] == pid.to_string());
-        leads_group
-            && proc_strings(pid, "environ")
-                .iter()
-                .any(|entry| *entry == *socket_entry)
+        stat_field(pid, 2).is_some_and(|group| group == pid.to_string())
+            && carries_socket(pid, &self.socket)
     }
 }
 
@@ -266,7 +261,7 @@ fn signal(pid: u32, signal: Signal) {
     }
 }
 
-fn proc_strings(pid: u32, file: &str) -> Vec<OsString> {
+pub fn proc_strings(pid: u32, file: &str) -> Vec<OsString> {
     std::fs::read(format!("/proc/{pid}/{file}"))
         .unwrap_or_default()
         .split(|&byte| byte == 0)
@@ -286,6 +281,17 @@ fn proc_stat(pid: u32) -> Option<String> {
 fn stat_fields(stat: &str) -> Vec<&str> {
     let after_name = &stat[stat.rfind(')').unwrap() + 2..];
     after_name.split(' ').collect()
+}
+
+pub fn stat_field(pid: u32, index: usize) -> Option<String> {
+    proc_stat(pid).map(|stat| stat_fields(&stat)[index].to_owned())
+}
+
+pub fn carries_socket(pid: u32, socket: &Path) -> bool {
+    let socket_entry = format!("MANGO_SOCK={}", socket.display());
+    proc_strings(pid, "environ")
+        .iter()
+        .any(|entry| *entry == *socket_entry)
 }
 
 pub fn is_alive(pid: u32) -> bool {

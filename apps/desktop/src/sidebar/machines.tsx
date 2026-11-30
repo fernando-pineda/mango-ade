@@ -157,7 +157,7 @@ function MachineRow({ snapshot }: { snapshot: PlaceSnapshot }) {
               <Value
                 icon={<CircuitBoardIcon size={12} />}
                 label="CPU"
-                load={stats.cpuPercent / (Math.max(stats.cores, 1) * 100)}
+                load={stats.cpuPercent / 100}
                 percent={stats.cpuPercent}
               />
               <span>·</span>

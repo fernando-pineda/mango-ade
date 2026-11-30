@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ use crate::foreground::read_program;
 use crate::launch::{HolderCommand, LaunchError, launch};
 use crate::launch_alias::{Launch, LaunchAliases};
 use crate::live::{Connection, Live, Pending, Supervisor, connect};
+use crate::login_env::{Env, LoginEnv};
 use crate::scrollback::read_range;
 use crate::store::{NewSession, Store, StoreError, StoredSession};
 use crate::wire::{HolderSpec, ToHolder};
@@ -28,7 +30,7 @@ use crate::wire::{HolderSpec, ToHolder};
 const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
 const MAX_SIZE: u16 = 1000;
-const CLOSE_GRACE: Duration = Duration::from_secs(3);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const SPLIT_QUEUE: usize = 64;
 
 #[derive(Debug, Clone)]
@@ -36,7 +38,8 @@ pub struct SessionConfig {
     pub state_dir: PathBuf,
     pub daemon_socket: PathBuf,
     pub holder: HolderCommand,
-    pub env: Vec<(String, String)>,
+    pub bin_dir: Option<PathBuf>,
+    pub login_shell: Option<PathBuf>,
     pub config_file: PathBuf,
     pub ended: mpsc::UnboundedSender<SessionId>,
 }
@@ -54,6 +57,7 @@ pub struct SessionService(Arc<Shared>);
 
 struct Shared {
     config: SessionConfig,
+    login_env: LoginEnv,
     store: Store,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
     splits: broadcast::Sender<SessionEvent>,
@@ -75,8 +79,11 @@ impl SessionService {
         let stored = store
             .all()
             .map_err(|error| SessionServiceError::Store(error.to_string()))?;
+        let login_env = LoginEnv::new(config.login_shell.clone(), &config.state_dir);
+        login_env.refresh();
         let shared = Arc::new(Shared {
             config,
+            login_env,
             store,
             live: Mutex::new(HashMap::new()),
             splits: broadcast::channel(SPLIT_QUEUE).0,
@@ -187,9 +194,15 @@ impl Shared {
         )
     }
 
-    fn spec(&self, session: &StoredSession) -> HolderSpec {
+    async fn spec(&self, session: &StoredSession) -> HolderSpec {
         let aliased = self.apply_launch_aliases(&session.command);
-        let mut env = aliased.env;
+        let (login_path, mut env): (Env, Env) = self
+            .login_env
+            .current()
+            .await
+            .into_iter()
+            .partition(|(key, _)| key == "PATH");
+        env.extend(aliased.env);
         env.extend([
             ("MANGO_SESSION".to_owned(), session.id.0.to_string()),
             (
@@ -202,7 +215,15 @@ impl Shared {
         if let Some(parent) = session.parent {
             env.push(("MANGO_PARENT".to_owned(), parent.0.to_string()));
         }
-        env.extend(self.config.env.iter().cloned());
+        let base_path = login_path
+            .into_iter()
+            .map(|(_, path)| OsString::from(path))
+            .next()
+            .or_else(|| std::env::var_os("PATH"));
+        env.extend(
+            session_path(self.config.bin_dir.as_deref(), base_path)
+                .map(|path| ("PATH".to_owned(), path)),
+        );
         HolderSpec {
             command: aliased.command,
             cwd: session.cwd.clone(),
@@ -224,7 +245,7 @@ impl Shared {
 
     async fn start_holder(&self, session: &StoredSession) -> Result<Connection, LaunchError> {
         let dir = self.session_dir(session.id);
-        launch(&self.config.holder, &dir, &self.spec(session)).await?;
+        launch(&self.config.holder, &dir, &self.spec(session).await).await?;
         connect(&dir).await.map_err(|error| {
             LaunchError::NotReady(format!("cannot connect to the holder: {error}"))
         })
@@ -450,10 +471,13 @@ impl Shared {
             .collect();
         for live in &closing {
             live.start_closing();
-            live.signal_group(Signal::HUP);
         }
+        join_all(closing.iter().map(|live| live.close())).await;
         let all_ended = join_all(closing.iter().map(|live| live.wait_ended()));
-        if tokio::time::timeout(CLOSE_GRACE, all_ended).await.is_err() {
+        if tokio::time::timeout(CLOSE_TIMEOUT, all_ended)
+            .await
+            .is_err()
+        {
             for live in &closing {
                 live.signal_group(Signal::KILL);
             }
@@ -613,5 +637,27 @@ fn info(
         last_activity_ms,
         pid,
         program,
+    }
+}
+
+fn session_path(bin_dir: Option<&Path>, base: Option<OsString>) -> Option<String> {
+    let base = base.unwrap_or_default();
+    let dirs = bin_dir
+        .map(Path::to_owned)
+        .into_iter()
+        .chain(std::env::split_paths(&base));
+    let joined = match std::env::join_paths(dirs) {
+        Ok(joined) => joined,
+        Err(error) => {
+            eprintln!("sessions keep the inherited PATH: {error}");
+            return None;
+        }
+    };
+    match joined.into_string() {
+        Ok(path) => Some(path),
+        Err(_) => {
+            eprintln!("sessions keep the inherited PATH: it is not valid UTF-8");
+            None
+        }
     }
 }

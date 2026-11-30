@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use clap::Args;
 use mango_client::ClientError;
 use mango_protocol::PROTOCOL_VERSION;
-use mango_session::LaunchAliases;
+use mango_session::{LaunchAliases, LoginEnvStatus, read_login_env_status};
 use mango_transport::{
     IdentityError, IdentitySource, TailscaleCli, default_config_path, default_state_root,
 };
@@ -81,7 +81,13 @@ impl Check {
 }
 
 pub async fn run(args: DoctorArgs) -> Result<(), CommandError> {
-    let mut checks = vec![daemon().await, state(), tailscale().await, launch_aliases()];
+    let mut checks = vec![
+        daemon().await,
+        state(),
+        tailscale().await,
+        launch_aliases(),
+        session_env(),
+    ];
     #[cfg(target_os = "linux")]
     checks.extend(linux::checks().await);
     if args.json {
@@ -193,6 +199,48 @@ fn launch_aliases() -> Check {
         Ok(aliases) => Check::ok(NAME, false, format!("{} loaded", aliases.count())),
         Err(error) => Check::missing(NAME, false, error, None),
     }
+}
+
+fn session_env() -> Check {
+    const NAME: &str = "session env";
+    let status = default_state_root()
+        .map_err(|error| error.to_string())
+        .and_then(|root| {
+            read_login_env_status(&root.join("session")).map_err(|error| error.to_string())
+        });
+    match status {
+        Ok(Some(status)) => login_env_check(NAME, status),
+        Ok(None) => Check::missing(
+            NAME,
+            false,
+            "the daemon has not read the login shell yet".to_owned(),
+            Some(START_DAEMON),
+        ),
+        Err(error) => Check::missing(NAME, false, error, None),
+    }
+}
+
+fn login_env_check(name: &'static str, status: LoginEnvStatus) -> Check {
+    let shell = status.shell.map_or_else(
+        || "no shell".to_owned(),
+        |shell| shell.display().to_string(),
+    );
+    if let Some(error) = status.error {
+        return Check::missing(name, false, format!("{shell}: {error}"), None);
+    }
+    let detail = format!(
+        "from {shell} in {} ms, {} variables",
+        status.millis, status.variables
+    );
+    if status.slow {
+        return Check::missing(
+            name,
+            false,
+            format!("{detail}; slower than a new session waits"),
+            Some("make the shell startup files faster"),
+        );
+    }
+    Check::ok(name, false, detail)
 }
 
 #[cfg(target_os = "linux")]

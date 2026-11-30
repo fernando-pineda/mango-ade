@@ -5,6 +5,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
@@ -12,10 +13,12 @@ use futures_util::{SinkExt, StreamExt};
 use mango_protocol::{Channel, channel};
 use mango_transport::{UnixError, UnixServer};
 use pty_process::{OwnedReadPty, OwnedWritePty, Size as PtySize};
+use rustix::io::Errno;
+use rustix::process::{WaitId, WaitIdOptions, waitid};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::process::Child;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::bytes::Bytes;
@@ -25,13 +28,15 @@ use crate::dir::SessionDir;
 use crate::foreground;
 use crate::screen::{Screen, Size};
 use crate::scrollback::ScrollbackWriter;
+use crate::sweep::{self, SessionProcesses};
 use crate::wire::{FromHolder, HolderSpec, SpecError, ToHolder, decode, encode, read_spec};
 
 const READ_BUFFER: usize = 64 * 1024;
 const LINK_QUEUE: usize = 1024;
 const MAX_PENDING_INPUT: usize = 4 * 1024 * 1024;
 const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(200);
-const SESSION_ENV_REMOVED: [&str; 2] = ["INVOCATION_ID", "JOURNAL_STREAM"];
+const STOPPED_POLL: Duration = Duration::from_millis(100);
+pub(crate) const SESSION_ENV_REMOVED: [&str; 2] = ["INVOCATION_ID", "JOURNAL_STREAM"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum HolderError {
@@ -65,12 +70,17 @@ pub enum HolderError {
 
 pub async fn run_holder(dir: &Path) -> Result<(), HolderError> {
     rustix::process::setsid().map_err(|errno| HolderError::Detach(errno.into()))?;
+    let scope = sweep::own_scope().unwrap_or_else(|error| {
+        eprintln!("close will not use the holder cgroup: {error}");
+        None
+    });
     let dir = SessionDir::new(dir.to_owned());
     let spec = read_spec(&dir)?;
     let server = UnixServer::bind(&dir.socket()).await?;
     let scrollback = ScrollbackWriter::open(&dir.scrollback()).map_err(HolderError::Scrollback)?;
-    let (pty, child) = spawn(&spec)?;
+    let (pty, mut child) = spawn(&spec)?;
     let pid = child.id().ok_or(HolderError::NoPid)?;
+    let exited = watch_exit(pid)?;
     let master = pty
         .as_fd()
         .try_clone_to_owned()
@@ -90,8 +100,20 @@ pub async fn run_holder(dir: &Path) -> Result<(), HolderError> {
         link: None,
         pid,
         last_output_ms: now_ms(),
+        processes: Arc::new(SessionProcesses::new(pid, scope)),
+        closing: None,
     };
-    let status = holder.run(&server, reader, child).await?;
+    holder.run(&server, reader, exited).await?;
+    if let Some(closing) = holder.closing.take() {
+        match closing.await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                eprintln!("cannot read the process table to close the session: {error}")
+            }
+            Err(error) => eprintln!("closing the session processes failed: {error}"),
+        }
+    }
+    let status = child.wait().await.map_err(HolderError::Wait)?;
     write_exit_marker(&dir, status)?;
     if let Some(link) = holder.link.take() {
         link.finish().await;
@@ -116,6 +138,37 @@ fn spawn(spec: &HolderSpec) -> Result<(pty_process::Pty, Child), HolderError> {
     }
     let child = command.spawn(pts).map_err(HolderError::Pty)?;
     Ok((pty, child))
+}
+
+fn watch_exit(pid: u32) -> Result<oneshot::Receiver<io::Result<()>>, HolderError> {
+    let (exited, receiver) = oneshot::channel();
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or(HolderError::NoPid)?;
+    std::thread::Builder::new()
+        .name("session-exit".to_owned())
+        .spawn(move || {
+            let _ = exited.send(wait_without_reaping(pid));
+        })
+        .map_err(HolderError::Wait)?;
+    Ok(receiver)
+}
+
+fn wait_without_reaping(pid: rustix::process::Pid) -> io::Result<()> {
+    loop {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(Some(status)) if status.exited() || status.killed() || status.dumped() => {
+                return Ok(());
+            }
+            Ok(_) => std::thread::sleep(STOPPED_POLL),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn announce_ready() -> Result<(), HolderError> {
@@ -191,14 +244,13 @@ struct Holder {
     link: Option<Link>,
     pid: u32,
     last_output_ms: u64,
+    processes: Arc<SessionProcesses>,
+    closing: Option<JoinHandle<Result<(), sysinfo::Error>>>,
 }
 
 enum Exit {
     Running,
-    Exited {
-        status: ExitStatus,
-        quiet_until: Instant,
-    },
+    Exited { quiet_until: Instant },
 }
 
 impl Holder {
@@ -206,17 +258,17 @@ impl Holder {
         &mut self,
         server: &UnixServer,
         mut reader: OwnedReadPty,
-        mut child: Child,
-    ) -> Result<ExitStatus, HolderError> {
+        mut exited: oneshot::Receiver<io::Result<()>>,
+    ) -> Result<(), HolderError> {
         let mut buffer = vec![0; READ_BUFFER];
         let mut pty_open = true;
         let mut exit = Exit::Running;
         loop {
-            if let (Exit::Exited { status, .. }, false) = (&exit, pty_open) {
-                return Ok(*status);
+            if let (Exit::Exited { .. }, false) = (&exit, pty_open) {
+                return Ok(());
             }
             let quiet_until = match exit {
-                Exit::Exited { quiet_until, .. } => Some(quiet_until),
+                Exit::Exited { quiet_until } => Some(quiet_until),
                 Exit::Running => None,
             };
             let outbox = self.link.as_ref().map(|link| link.outbox.clone());
@@ -225,7 +277,7 @@ impl Holder {
                     Ok(0) => pty_open = false,
                     Ok(count) => {
                         self.output(&buffer[..count]);
-                        if let Exit::Exited { quiet_until, .. } = &mut exit {
+                        if let Exit::Exited { quiet_until } = &mut exit {
                             *quiet_until = Instant::now() + DRAIN_AFTER_EXIT;
                         }
                     }
@@ -235,9 +287,12 @@ impl Holder {
                 written = write_front(&mut self.writer, &self.pending_input), if !self.pending_input.is_empty() => {
                     self.consume_input(written);
                 }
-                status = child.wait(), if matches!(exit, Exit::Running) => {
+                watched = &mut exited, if matches!(exit, Exit::Running) => {
+                    watched
+                        .map_err(|_| io::Error::other("the exit watcher stopped"))
+                        .flatten()
+                        .map_err(HolderError::Wait)?;
                     exit = Exit::Exited {
-                        status: status.map_err(HolderError::Wait)?,
                         quiet_until: Instant::now() + DRAIN_AFTER_EXIT,
                     };
                 }
@@ -356,6 +411,19 @@ impl Holder {
                 let text = self.screen.last_lines(last);
                 self.forward(&FromHolder::Text { id, text });
             }
+            ToHolder::Close { id } => {
+                self.close_session();
+                self.forward(&FromHolder::Closing { id });
+            }
+        }
+    }
+
+    fn close_session(&mut self) {
+        if self.closing.is_none() {
+            let processes = self.processes.clone();
+            self.closing = Some(tokio::task::spawn_blocking(move || {
+                sweep::close(&processes)
+            }));
         }
     }
 
