@@ -80,7 +80,15 @@ pub async fn copy(
 }
 
 async fn entry(connector: &Connector, name: String) -> Result<Entry, CommandError> {
-    match request(connector, VaultRequest::Reveal { name }).await? {
+    match request(
+        connector,
+        VaultRequest::Reveal {
+            name,
+            session: None,
+        },
+    )
+    .await?
+    {
         VaultResponse::Entry(entry) => Ok(entry),
         _ => Err(CommandError::Unexpected),
     }

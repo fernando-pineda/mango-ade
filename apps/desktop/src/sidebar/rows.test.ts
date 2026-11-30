@@ -14,7 +14,7 @@ function entry(id: number, parent: number | null, state: Session["state"] = null
     placeLabel: "local",
     parentKey: parent === null ? null : `local:${String(parent)}`,
     agentKey: `local:${String(parent ?? id)}`,
-    session: { id, parent, name: `s${String(id)}`, cwd: "/", state, statusText: null, lastActivityMs, program: null },
+    session: { id, parent, name: `s${String(id)}`, cwd: "/", state, statusText: null, lastActivityMs, program: null, running: true },
   }
 }
 

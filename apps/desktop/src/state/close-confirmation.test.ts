@@ -14,7 +14,7 @@ async function startApp() {
           placeLabel: "vps",
           parentKey: null,
           agentKey: "host:4",
-          session: { id: 4, parent: null, name: "agent", cwd: "/", state: null, statusText: null, lastActivityMs: 0, program: null },
+          session: { id: 4, parent: null, name: "agent", cwd: "/", state: null, statusText: null, lastActivityMs: 0, program: null, running: true },
         },
       ],
       [
@@ -25,7 +25,7 @@ async function startApp() {
           placeLabel: "vps",
           parentKey: "host:4",
           agentKey: "host:4",
-          session: { id: 5, parent: 4, name: "worker", cwd: "/", state: null, statusText: null, lastActivityMs: 0, program: null },
+          session: { id: 5, parent: 4, name: "worker", cwd: "/", state: null, statusText: null, lastActivityMs: 0, program: null, running: true },
         },
       ],
     ]),

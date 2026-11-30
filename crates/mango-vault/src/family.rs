@@ -8,7 +8,7 @@ pub enum Vault {}
 
 impl Family for Vault {
     const ID: FamilyId = FamilyId::VAULT;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     type Request = VaultRequest;
     type Response = VaultResponse;
     type Event = NoEvent;
@@ -70,11 +70,22 @@ pub struct EntryChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VaultRequest {
     List,
-    Reveal { name: String },
+    Reveal {
+        name: String,
+        session: Option<SessionId>,
+    },
     Add(Entry),
-    Update { name: String, change: EntryChange },
-    Delete { name: String },
-    Fill { name: String, session: SessionId },
+    Update {
+        name: String,
+        change: EntryChange,
+    },
+    Delete {
+        name: String,
+    },
+    Fill {
+        name: String,
+        session: SessionId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,6 +4,7 @@ import { settingsSectionStore, type SettingsSection } from "@/state/view"
 import { AgentsSection } from "./agents-section"
 import { MachinesSection } from "./machines-section"
 import { ModsSection } from "./mods-section"
+import { NotificationsSection } from "./notifications-section"
 import { SkillSection } from "./skill-section"
 import { UpdatesSection } from "./updates-section"
 import { useSettings } from "./use-settings"
@@ -12,6 +13,7 @@ const SECTIONS = [
   { id: "skill", title: "Skill" },
   { id: "machines", title: "Machines" },
   { id: "agents", title: "Agents" },
+  { id: "notifications", title: "Notifications" },
   { id: "updates", title: "Updates" },
   { id: "mods", title: "Mods" },
 ] as const satisfies readonly { id: SettingsSection; title: string }[]
@@ -49,6 +51,9 @@ export function SettingsScreen() {
             </TabsContent>
             <TabsContent value="agents">
               <AgentsSection />
+            </TabsContent>
+            <TabsContent value="notifications">
+              <NotificationsSection />
             </TabsContent>
             <TabsContent value="updates">
               <UpdatesSection settings={settings} />

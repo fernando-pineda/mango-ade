@@ -29,9 +29,13 @@ const POLL: Duration = Duration::from_millis(50);
 const POINTER: OwnerInput = OwnerInput::PointerMove(Point { x: 10, y: 10 });
 
 pub(super) async fn services(state: &Path) -> Services {
-    let service = DisplayService::new(state.join("displays"), IDLE_NEVER)
-        .await
-        .unwrap();
+    let service = DisplayService::new(
+        state.join("displays"),
+        IDLE_NEVER,
+        mpsc::unbounded_channel().0,
+    )
+    .await
+    .unwrap();
     Services::new().with(service).unwrap()
 }
 

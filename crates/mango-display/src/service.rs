@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
 use mango_daemon::{EventSink, SendError, Service};
+use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::apps;
@@ -22,6 +23,7 @@ use crate::files::{self, failed};
 use crate::input;
 use crate::state::{Record, State};
 use crate::systemd::{self, Slice};
+use crate::timeline::{describe, opened};
 use crate::tools;
 use crate::video::{Capture, SharedFrame, Subscription, Video};
 use crate::x11::{Screen, SharedScreen, on_screen};
@@ -47,6 +49,7 @@ struct Inner {
     watches: StdMutex<HashMap<WatchId, Arc<Live>>>,
     next_watch: AtomicU64,
     doctor: Mutex<()>,
+    timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
 }
 
 #[derive(Default)]
@@ -69,7 +72,11 @@ struct Live {
 }
 
 impl DisplayService {
-    pub async fn new(state_dir: PathBuf, idle_timeout: Duration) -> Result<Self, DisplayError> {
+    pub async fn new(
+        state_dir: PathBuf,
+        idle_timeout: Duration,
+        timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
+    ) -> Result<Self, DisplayError> {
         files::create_private_dir(&state_dir)?;
         let state = State::load_or_create(&state_dir)?;
         let inner = Arc::new(Inner {
@@ -80,6 +87,7 @@ impl DisplayService {
             watches: StdMutex::new(HashMap::new()),
             next_watch: AtomicU64::new(1),
             doctor: Mutex::new(()),
+            timeline,
         });
         let mut registry = inner.registry.lock().await;
         let mut stale = Vec::new();
@@ -261,33 +269,47 @@ impl DisplayService {
         live.control.input(watch, &live.screen, owner_input).await
     }
 
+    fn record(&self, target: Target, action: String) {
+        if let Target::Agent(session) = target {
+            let _ = self
+                .inner
+                .timeline
+                .send((session, TimelineEvent::Computer(action)));
+        }
+    }
+
     async fn doctor(&self) -> DoctorReport {
         let _probe = self.inner.doctor.lock().await;
         doctor::report(&self.inner.instance, &self.inner.state_dir.join("doctor")).await
     }
-}
 
-impl Service for DisplayService {
-    type Family = Display;
-
-    async fn handle(&self, request: DisplayRequest, events: EventSink<Display>) -> DisplayResponse {
-        let result = match request {
+    async fn respond(
+        &self,
+        request: DisplayRequest,
+        events: EventSink<Display>,
+    ) -> Result<DisplayResponse, DisplayError> {
+        match request {
             DisplayRequest::Act { target, action } => {
-                self.act(target, action).await.map(DisplayResponse::Acted)
+                let described = describe(&action);
+                let output = self.act(target, action).await?;
+                self.record(target, described);
+                Ok(DisplayResponse::Acted(output))
             }
             DisplayRequest::OpenUrl {
                 target,
                 url,
                 profile,
-            } => self
-                .open_url(target, &url, profile)
-                .await
-                .map(|()| DisplayResponse::Opened),
+            } => {
+                self.open_url(target, &url, profile).await?;
+                self.record(target, opened(&url));
+                Ok(DisplayResponse::Opened)
+            }
             DisplayRequest::Apps => apps::list().map(DisplayResponse::Apps),
-            DisplayRequest::LaunchApp { target, app } => self
-                .launch_app(target, &app)
-                .await
-                .map(|()| DisplayResponse::Launched),
+            DisplayRequest::LaunchApp { target, app } => {
+                self.launch_app(target, &app).await?;
+                self.record(target, format!("launch {app}"));
+                Ok(DisplayResponse::Launched)
+            }
             DisplayRequest::Close { target } => {
                 self.close(target).await.map(|()| DisplayResponse::Closed)
             }
@@ -305,8 +327,17 @@ impl Service for DisplayService {
             DisplayRequest::Browser { target } => {
                 self.browser(target).await.map(|()| DisplayResponse::Opened)
             }
-        };
-        result.unwrap_or_else(DisplayResponse::Error)
+        }
+    }
+}
+
+impl Service for DisplayService {
+    type Family = Display;
+
+    async fn handle(&self, request: DisplayRequest, events: EventSink<Display>) -> DisplayResponse {
+        self.respond(request, events)
+            .await
+            .unwrap_or_else(DisplayResponse::Error)
     }
 }
 

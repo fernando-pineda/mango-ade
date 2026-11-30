@@ -29,6 +29,7 @@ fn mode(path: &Path) -> u32 {
 fn reveal(name: &str) -> VaultRequest {
     VaultRequest::Reveal {
         name: name.to_owned(),
+        session: None,
     }
 }
 

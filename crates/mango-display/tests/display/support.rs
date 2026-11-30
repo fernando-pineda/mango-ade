@@ -16,7 +16,7 @@ use mango_display::family::{
     Action, ActionOutput, Check, Display, DisplayEvent, DisplayInfo, DisplayRequest,
     DisplayResponse, DoctorReport, Point, Target, VideoFrame, WatchId,
 };
-use mango_protocol::session::SessionId;
+use mango_protocol::session::{SessionId, TimelineEvent};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -123,6 +123,7 @@ impl Drop for Cleanup {
 pub struct Harness {
     pub client: Client,
     pub state: PathBuf,
+    timeline: mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
     daemon: Option<Daemon>,
     _cleanup: Cleanup,
     _dir: TempDir,
@@ -140,10 +141,11 @@ impl Harness {
         let cleanup = Cleanup {
             state_dir: state.clone(),
         };
-        let (client, daemon) = start_daemon(dir.path(), &state, idle_timeout).await;
+        let (client, daemon, timeline) = start_daemon(dir.path(), &state, idle_timeout).await;
         Self {
             client,
             state,
+            timeline,
             daemon: Some(daemon),
             _cleanup: cleanup,
             _dir: dir,
@@ -153,9 +155,14 @@ impl Harness {
     pub async fn restart(&mut self, idle_timeout: Duration) {
         self.stop_daemon().await;
         let socket_dir = self.state.parent().unwrap().to_owned();
-        let (client, daemon) = start_daemon(&socket_dir, &self.state, idle_timeout).await;
+        let (client, daemon, timeline) = start_daemon(&socket_dir, &self.state, idle_timeout).await;
         self.client = client;
+        self.timeline = timeline;
         self.daemon = Some(daemon);
+    }
+
+    pub fn recorded(&mut self) -> Vec<(SessionId, TimelineEvent)> {
+        std::iter::from_fn(|| self.timeline.try_recv().ok()).collect()
     }
 
     pub async fn another_client(&self) -> Client {
@@ -337,9 +344,18 @@ impl Drop for Watcher {
     }
 }
 
-async fn start_daemon(dir: &Path, state: &Path, idle_timeout: Duration) -> (Client, Daemon) {
+async fn start_daemon(
+    dir: &Path,
+    state: &Path,
+    idle_timeout: Duration,
+) -> (
+    Client,
+    Daemon,
+    mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
+) {
     let socket = dir.join("mango.sock");
-    let service = DisplayService::new(state.to_owned(), idle_timeout)
+    let (recorder, timeline) = mpsc::unbounded_channel();
+    let service = DisplayService::new(state.to_owned(), idle_timeout, recorder)
         .await
         .unwrap();
     let services = Services::new().with(service).unwrap();
@@ -358,7 +374,7 @@ async fn start_daemon(dir: &Path, state: &Path, idle_timeout: Duration) -> (Clie
     }));
     wait_until(|| socket.exists()).await;
     let client = Client::connect_unix(&socket).await.unwrap();
-    (client, Daemon { shutdown, task })
+    (client, Daemon { shutdown, task }, timeline)
 }
 
 pub fn run_child(test: &str, env: &[(&str, std::ffi::OsString)]) {

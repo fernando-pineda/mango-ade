@@ -23,7 +23,8 @@ async fn add_list_reveal_and_delete_round_trip() {
     assert_eq!(
         daemon
             .request(VaultRequest::Reveal {
-                name: "github".to_owned()
+                name: "github".to_owned(),
+                session: None,
             })
             .await,
         VaultResponse::Entry(entry("github", "gh-secret"))
@@ -207,7 +208,8 @@ async fn unknown_names_and_empty_names_return_family_errors() {
     assert_eq!(
         daemon
             .request(VaultRequest::Reveal {
-                name: "missing".to_owned()
+                name: "missing".to_owned(),
+                session: None,
             })
             .await,
         unknown
@@ -231,6 +233,7 @@ async fn reveal(daemon: &mut Daemon, name: &str) -> VaultResponse {
     daemon
         .request(VaultRequest::Reveal {
             name: name.to_owned(),
+            session: None,
         })
         .await
 }

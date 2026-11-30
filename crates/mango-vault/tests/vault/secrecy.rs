@@ -54,6 +54,7 @@ async fn debug_output_of_requests_entries_and_passwords_hides_the_value() {
     let revealed = daemon
         .request(VaultRequest::Reveal {
             name: "github".to_owned(),
+            session: None,
         })
         .await;
 
@@ -87,6 +88,7 @@ async fn every_vault_error_hides_the_password() {
         daemon
             .request(VaultRequest::Reveal {
                 name: "missing".to_owned(),
+                session: None,
             })
             .await,
         daemon.request(VaultRequest::Add(entry("", SECRET))).await,

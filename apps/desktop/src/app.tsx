@@ -5,6 +5,7 @@ import { DisplayViewer } from "@/display/display-viewer"
 import { FilesScreen } from "@/files/files-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
 import { ModsFooter } from "@/mods/footer"
+import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
 import { CommandPalette } from "@/palette/command-palette"
 import { ConnectionBanner } from "@/shell/connection-banner"
 import { ZoomToast } from "@/shell/zoom-toast"
@@ -14,6 +15,7 @@ import { viewStore } from "@/state/view"
 import { ShownTab, useShownTab } from "@/tabs/shown-tab"
 import { AgentTabStrip } from "@/tabs/tab-strip"
 import { TerminalArea } from "@/terminal/terminal-area"
+import { TimelineDialog } from "@/timeline/timeline-dialog"
 import { VaultScreen } from "@/vault/vault-screen"
 import { SettingsScreen } from "@/settings/settings-screen"
 
@@ -63,6 +65,8 @@ export function App() {
       <CommandPalette open={paletteOpen} onNewAgent={openNewAgent} onOpenChange={setPaletteOpen} />
       <NewAgentDialog open={newAgentOpen} onOpenChange={setNewAgentOpen} />
       <CloseDialog />
+      <QuickReplyDialog />
+      <TimelineDialog />
     </div>
   )
 }

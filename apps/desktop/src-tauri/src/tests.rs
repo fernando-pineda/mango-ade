@@ -14,7 +14,7 @@ use mango_client::Client;
 use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
 use mango_files::family::MAX_PAGE;
 use mango_protocol::session::{
-    Session, SessionId, SessionInfo, SessionRequest, SessionResponse, SplitDirection,
+    Session, SessionId, SessionInfo, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
 };
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tokio::sync::{mpsc, oneshot};
@@ -23,7 +23,7 @@ use crate::attach::{self, Attachments, Size};
 use crate::config::{PlaceConfig, PlaceId, Target};
 use crate::files;
 use crate::place::{CommandError, NewSession, PlaceSnapshot, PlaceStatus, Places, Update};
-use crate::test_daemon::{NoNetwork, serve_mismatch, session_services};
+use crate::test_daemon::{NoNetwork, TimelineSender, serve_mismatch, session_services};
 use crate::watch::{Edge, Split};
 use crate::zoom::{Zoom, ZoomChange};
 
@@ -175,6 +175,10 @@ impl SessionDirectory for KnownSession {
         session == KNOWN_SESSION
     }
 
+    async fn is_listed(&self, session: SessionId) -> bool {
+        session == KNOWN_SESSION
+    }
+
     async fn subtree(&self, session: SessionId) -> Vec<SessionId> {
         if session == KNOWN_SESSION {
             vec![session]
@@ -192,6 +196,7 @@ fn bus_services(state: &Path) -> Result<Services, String> {
 
 struct Daemon {
     shutdown: oneshot::Sender<()>,
+    timeline: TimelineSender,
     thread: std::thread::JoinHandle<Result<(), DaemonError>>,
 }
 
@@ -213,6 +218,8 @@ impl Daemon {
             socket: socket.clone(),
             quic_port: None,
         };
+        let (timeline, timeline_events) = mpsc::unbounded_channel();
+        let recorder = timeline.clone();
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -222,9 +229,15 @@ impl Daemon {
             let served = runtime.block_on(async {
                 let services = match served {
                     Served::Nothing => Services::new(),
-                    Served::Sessions => session_services(&state, &config.socket, holder_program())
-                        .await
-                        .unwrap(),
+                    Served::Sessions => session_services(
+                        &state,
+                        &config.socket,
+                        holder_program(),
+                        recorder,
+                        timeline_events,
+                    )
+                    .await
+                    .unwrap(),
                     Served::Bus => bus_services(&state).unwrap(),
                     #[cfg(target_os = "linux")]
                     Served::Display => display::services(&state).await,
@@ -243,7 +256,15 @@ impl Daemon {
             }
         })
         .await;
-        Self { shutdown, thread }
+        Self {
+            shutdown,
+            timeline,
+            thread,
+        }
+    }
+
+    fn record(&self, session: SessionId, event: TimelineEvent) {
+        self.timeline.send((session, event)).unwrap();
     }
 
     async fn sessions(host: &Host) -> Self {
@@ -975,6 +996,7 @@ async fn replacing_a_place_ends_its_attachments_and_follows_only_the_new_daemon(
 
 mod file_browser;
 mod paste;
+mod timeline;
 mod vault;
 
 #[test]

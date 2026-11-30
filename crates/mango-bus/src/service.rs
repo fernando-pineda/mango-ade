@@ -172,7 +172,7 @@ impl<D: SessionDirectory> BusService<D> {
     }
 
     async fn history(&self, session: SessionId, last: u32) -> Result<BusResponse, BusError> {
-        if !self.sessions.contains(session).await {
+        if !self.sessions.is_listed(session).await {
             return Err(BusError::UnknownSession(session));
         }
         Ok(BusResponse::Messages(self.shared.store.history(

@@ -11,7 +11,7 @@ use futures_util::future::join_all;
 use mango_daemon::{EventSink, Service};
 use mango_protocol::session::{
     AgentState, ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionInfo,
-    SessionRequest, SessionResponse, SplitDirection,
+    SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
 };
 use rustix::process::Signal;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -106,6 +106,22 @@ impl SessionService {
             .is_some_and(|live| !live.is_closing())
     }
 
+    pub fn is_listed(&self, session: SessionId) -> bool {
+        self.0.is_listed(session)
+    }
+
+    pub fn record(&self, session: SessionId, event: TimelineEvent) {
+        if !self.0.is_listed(session) {
+            return;
+        }
+        if let Err(error) = self.0.store.append_timeline(session, now_ms(), &event) {
+            eprintln!(
+                "cannot record on the timeline of session {}: {error}",
+                session.0
+            );
+        }
+    }
+
     pub fn subtree(&self, session: SessionId) -> Result<Vec<SessionId>, SessionError> {
         if !self.contains(session) {
             return Ok(Vec::new());
@@ -160,6 +176,7 @@ impl Service for SessionService {
                 session,
                 direction,
             } => shared.layout(origin, session, direction),
+            SessionRequest::Timeline { session, last } => shared.timeline(session, last),
         };
         outcome.unwrap_or_else(SessionResponse::Error)
     }
@@ -345,11 +362,12 @@ impl Shared {
     }
 
     fn exited(&self, id: SessionId, dir: &SessionDir) {
-        let status = match self.store.get(id) {
+        let (status, status_at_ms) = match self.store.get(id) {
             Ok(Some(StoredSession {
                 status: Some(status),
+                status_at_ms,
                 ..
-            })) => status,
+            })) => (status, status_at_ms),
             Ok(_) => return self.forget(id, dir),
             Err(error) => {
                 eprintln!("cannot read session {}: {error}", id.0);
@@ -357,14 +375,23 @@ impl Shared {
             }
         };
         self.sessions().remove(&id);
-        if status.state != AgentState::Done {
+        let shown_done = combined(Some(&status), status_at_ms, read_detected(dir))
+            .is_some_and(|shown| shown.state == AgentState::Done);
+        let marked = if status.state == AgentState::Done {
+            if shown_done {
+                Ok(())
+            } else {
+                self.store.set_status(id, &status, now_ms(), true)
+            }
+        } else {
             let done = ReportedStatus {
                 state: AgentState::Done,
                 text: None,
             };
-            if let Err(error) = self.store.set_status(id, &done, now_ms()) {
-                eprintln!("cannot mark session {} done: {error}", id.0);
-            }
+            self.store.set_status(id, &done, now_ms(), !shown_done)
+        };
+        if let Err(error) = marked {
+            eprintln!("cannot mark session {} done: {error}", id.0);
         }
         let _ = self.config.ended.send(id);
     }
@@ -375,6 +402,10 @@ impl Shared {
 
     fn is_exited(&self, id: SessionId) -> bool {
         !self.sessions().contains_key(&id) && self.exit_recorded(id)
+    }
+
+    fn is_listed(&self, id: SessionId) -> bool {
+        self.sessions().contains_key(&id) || self.exit_recorded(id)
     }
 
     fn forget(&self, id: SessionId, dir: &SessionDir) {
@@ -547,8 +578,16 @@ impl Shared {
     }
 
     fn status(&self, session: SessionId, status: ReportedStatus) -> Outcome {
-        self.session(session)?;
-        self.store.set_status(session, &status, now_ms())?;
+        let live = self.session(session)?;
+        let shown = self.store.get(session)?.and_then(|stored| {
+            combined(
+                stored.status.as_ref(),
+                stored.status_at_ms,
+                read_detected(&live.dir),
+            )
+        });
+        let changed = shown.as_ref() != Some(&status);
+        self.store.set_status(session, &status, now_ms(), changed)?;
         Ok(SessionResponse::Accepted)
     }
 
@@ -558,6 +597,15 @@ impl Shared {
             return Err(SessionError::NotFound(session));
         }
         Ok(SessionResponse::Accepted)
+    }
+
+    fn timeline(&self, session: SessionId, last: u32) -> Outcome {
+        if !self.is_listed(session) {
+            return Err(SessionError::NotFound(session));
+        }
+        Ok(SessionResponse::Timeline(
+            self.store.timeline(session, last)?,
+        ))
     }
 
     async fn read(&self, session: SessionId, last: u32) -> Outcome {

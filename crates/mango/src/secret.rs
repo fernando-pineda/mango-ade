@@ -5,7 +5,11 @@ use clap::Subcommand;
 use mango_client::Client;
 use mango_vault::{EntrySummary, Password, VaultRequest, VaultResponse};
 
-use crate::command::{CommandError, connect, own_session, print_json, vault_request};
+use mango_protocol::session::SessionId;
+
+use crate::command::{
+    CommandError, connect, current_session, own_session, print_json, vault_request,
+};
 
 #[derive(Subcommand)]
 pub enum SecretCommand {
@@ -101,17 +105,22 @@ async fn run_with(bindings: Vec<Binding>, command: Vec<String>) -> Result<(), Co
 }
 
 pub async fn reveal_all(bindings: Vec<Binding>) -> Result<Vec<(String, Password)>, CommandError> {
+    let session = current_session()?;
     let mut client = connect().await?;
     let mut variables = Vec::with_capacity(bindings.len());
     for binding in bindings {
-        let password = reveal(&mut client, binding.entry).await?;
+        let password = reveal(&mut client, binding.entry, session).await?;
         variables.push((binding.variable, password));
     }
     Ok(variables)
 }
 
-async fn reveal(client: &mut Client, name: String) -> Result<Password, CommandError> {
-    match vault_request(client, VaultRequest::Reveal { name }).await? {
+async fn reveal(
+    client: &mut Client,
+    name: String,
+    session: Option<SessionId>,
+) -> Result<Password, CommandError> {
+    match vault_request(client, VaultRequest::Reveal { name, session }).await? {
         VaultResponse::Entry(entry) => Ok(entry.password),
         _ => Err(CommandError::UnexpectedReply),
     }

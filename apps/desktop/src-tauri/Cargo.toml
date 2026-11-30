@@ -29,6 +29,7 @@ png = "0.18.1"
 serde.workspace = true
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-clipboard-manager = "2.5.0"
+tauri-plugin-notification = "2.8.1"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
 toml = { workspace = true, features = ["display"] }

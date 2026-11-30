@@ -159,7 +159,9 @@ fn serve(
 ) -> Result<(), String> {
     let holder = std::env::current_exe().map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let services = session_services(&args.state, &args.socket, holder).await?;
+        let (timeline, timeline_events) = mpsc::unbounded_channel();
+        let services =
+            session_services(&args.state, &args.socket, holder, timeline, timeline_events).await?;
         if let Some(file) = seed_file {
             let socket = args.socket.clone();
             tokio::spawn(async move {
