@@ -226,21 +226,21 @@ fn login_env_check(name: &'static str, status: LoginEnvStatus) -> Check {
         |shell| shell.display().to_string(),
     );
     if let Some(error) = status.error {
-        return Check::missing(name, false, format!("{shell}: {error}"), None);
+        let kept = if status.kept {
+            "; sessions keep the earlier reading"
+        } else {
+            ""
+        };
+        return Check::missing(name, false, format!("{shell}: {error}{kept}"), None);
     }
-    let detail = format!(
-        "from {shell} in {} ms, {} variables",
-        status.millis, status.variables
-    );
-    if status.slow {
-        return Check::missing(
-            name,
-            false,
-            format!("{detail}; slower than a new session waits"),
-            Some("make the shell startup files faster"),
-        );
-    }
-    Check::ok(name, false, detail)
+    Check::ok(
+        name,
+        false,
+        format!(
+            "from {shell} in {} ms, {} variables",
+            status.millis, status.variables
+        ),
+    )
 }
 
 #[cfg(target_os = "linux")]

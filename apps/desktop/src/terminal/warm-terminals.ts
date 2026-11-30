@@ -24,6 +24,7 @@ import { createStore } from "@/lib/store"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 
 import { linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink } from "./links"
+import { linkHint, type LinkHint } from "./link-hint"
 import { gridFor, type Box, type Grid } from "./pane-grid"
 import { runPaste } from "./paste"
 
@@ -34,6 +35,7 @@ export type WarmTerminal = {
   term: Terminal
   fit: (box: Box) => void
   pasteDropped: (paths: string[]) => void
+  hideLinkHint: () => void
   dispose: () => void
 }
 
@@ -105,6 +107,10 @@ function opensLink(event: MouseEvent): boolean {
   return IS_MAC ? event.metaKey : event.ctrlKey
 }
 
+function linkAction(link: Pick<FoundLink, "kind">): string {
+  return link.kind === "url" ? "Open in browser" : "Show in Files"
+}
+
 function openLink(place: PlaceId, link: Pick<FoundLink, "kind" | "target">) {
   if (link.kind === "url") openUrl(link.target).catch(report)
   else revealInFiles(place, link.target, link.kind)
@@ -128,7 +134,7 @@ async function pathResolver(place: PlaceId, key: SessionKey): Promise<((target: 
   return (target) => resolvePath(target, cwd, home)
 }
 
-function linkProvider(term: Terminal, place: PlaceId, key: SessionKey): ILinkProvider {
+function linkProvider(term: Terminal, place: PlaceId, key: SessionKey, hint: LinkHint): ILinkProvider {
   return {
     provideLinks(row, callback) {
       const line = readLogicalLine((y) => term.buffer.active.getLine(y), row - 1)
@@ -141,8 +147,14 @@ function linkProvider(term: Terminal, place: PlaceId, key: SessionKey): ILinkPro
                 range: link.range,
                 text: link.text,
                 activate: (event) => {
-                  if (opensLink(event)) openLink(place, link)
+                  if (!opensLink(event)) return
+                  hint.hide()
+                  openLink(place, link)
                 },
+                hover: () => {
+                  hint.show(link.range, linkAction(link))
+                },
+                leave: hint.hide,
               })),
             )
           },
@@ -166,22 +178,22 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     scrollback: 5000,
     cursorBlink: false,
     theme: THEME,
-    linkHandler: {
-      allowNonHttpProtocols: true,
-      activate: (event, uri) => {
-        if (!opensLink(event)) return
-        if (/^https?:/i.test(uri)) openUrl(uri).catch(report)
-        else revealFileUri(place, uri)
-      },
-      hover: (_event, uri) => {
-        host.title = uri
-      },
-      leave: () => {
-        host.removeAttribute("title")
-      },
-    },
   })
   term.open(host)
+  const hint = linkHint(term)
+  term.options.linkHandler = {
+    allowNonHttpProtocols: true,
+    activate: (event, uri) => {
+      if (!opensLink(event)) return
+      hint.hide()
+      if (/^https?:/i.test(uri)) openUrl(uri).catch(report)
+      else revealFileUri(place, uri)
+    },
+    hover: (_event, uri, range) => {
+      hint.show(range, uri)
+    },
+    leave: hint.hide,
+  }
   if (WEBGL) loadWebgl(term)
   for (const query of HOLDER_ANSWERED_QUERIES) term.parser.registerCsiHandler(query, () => true)
   setCondition(key, "attaching")
@@ -270,7 +282,7 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     event.stopImmediatePropagation()
   }
   host.addEventListener("paste", onNativePaste, true)
-  const links = term.registerLinkProvider(linkProvider(term, place, key))
+  const links = term.registerLinkProvider(linkProvider(term, place, key, hint))
   const pasteDropped = (paths: string[]) => {
     term.focus()
     void runPaste(key, (onProgress) => pasteFiles(place, session, paths, onProgress), insert)
@@ -293,13 +305,14 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     term.dispose()
     host.remove()
   }
-  return { host, term, fit, pasteDropped, dispose }
+  return { host, term, fit, pasteDropped, hideLinkHint: hint.hide, dispose }
 }
 
 export function showTerminal(slot: HTMLElement, place: PlaceId, session: number): WarmTerminal {
   const key = sessionKey(place, session)
   const existing = warm.get(key)
   if (existing) {
+    existing.hideLinkHint()
     slot.append(existing.host)
     return existing
   }

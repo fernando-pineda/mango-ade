@@ -82,8 +82,7 @@ impl SessionService {
         let stored = store
             .all()
             .map_err(|error| SessionServiceError::Store(error.to_string()))?;
-        let login_env = LoginEnv::new(config.login_shell.clone(), &config.state_dir);
-        login_env.refresh();
+        let login_env = LoginEnv::start(config.login_shell.clone(), &config.state_dir);
         let shared = Arc::new(Shared {
             config,
             login_env,
@@ -353,7 +352,7 @@ impl Shared {
         let aliased = self.apply_launch_aliases(&session.command);
         let (login_path, mut env): (Env, Env) = self
             .login_env
-            .current()
+            .for_launch()
             .await
             .into_iter()
             .partition(|(key, _)| key == "PATH");
