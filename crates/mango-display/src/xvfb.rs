@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+use crate::action::{MAX_SIZE, START_SIZE};
 use crate::family::DisplayError;
 use crate::files::{self, failed};
 use crate::systemd::Slice;
@@ -12,9 +13,6 @@ use crate::tools::{self, XVFB};
 use crate::x11::Screen;
 use crate::xauth;
 
-pub const MAX_SIZE: (u16, u16) = (2560, 1600);
-pub const START_SIZE: (u16, u16) = (1280, 800);
-const MIN_SIZE: (u16, u16) = (320, 200);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const XAUTHORITY: &str = "xauthority";
 const LOG: &str = "xvfb.log";
@@ -68,21 +66,6 @@ pub async fn start(slice: &Slice, dir: &Path) -> Result<Started, DisplayError> {
             Err(error)
         }
     }
-}
-
-pub fn fit(width: u16, height: u16) -> (u16, u16) {
-    let scale = [
-        1.0,
-        f64::from(MAX_SIZE.0) / f64::from(width.max(1)),
-        f64::from(MAX_SIZE.1) / f64::from(height.max(1)),
-    ]
-    .into_iter()
-    .fold(f64::INFINITY, f64::min);
-    let side = |size: u16, min: u16| {
-        let scaled = (f64::from(size) * scale).floor() as u16;
-        scaled.max(min) & !1
-    };
-    (side(width, MIN_SIZE.0), side(height, MIN_SIZE.1))
 }
 
 async fn connect_at_start_size(number: u32, cookie: Vec<u8>) -> Result<Screen, DisplayError> {

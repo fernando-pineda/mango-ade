@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
@@ -11,30 +10,22 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::time::Instant;
 
-use crate::apps;
-use crate::chrome::{self, Launch};
+use crate::action;
 use crate::control::Control;
-use crate::doctor;
 use crate::family::{
     Action, ActionOutput, Display, DisplayError, DisplayEvent, DisplayInfo, DisplayRequest,
     DisplayResponse, DoctorReport, OwnerInput, Target, VideoFrame, WatchId,
 };
-use crate::files::{self, failed};
-use crate::input;
+use crate::files;
+use crate::stack::{Backend, Stack};
 use crate::state::{Record, State};
-use crate::systemd::{self, Slice};
 use crate::timeline::{describe, opened};
-use crate::tools;
-use crate::video::{Capture, SharedFrame, Subscription, Video};
-use crate::x11::{Screen, SharedScreen, on_screen};
-use crate::xvfb;
+use crate::video::{SharedFrame, Subscription, Video};
 
 const DISPOSABLE_PROFILE: &str = "chrome-profile";
 const OWNER_PROFILE: &str = "owner-profile";
 const NEW_TAB: &str = "chrome://newtab/";
-const APPS_LOG: &str = "apps.log";
 const MAX_PROFILE_NAME: usize = 64;
-const APP_EXIT_GRACE: Duration = Duration::from_secs(10);
 const CHROME_REOPEN_GUARD: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
@@ -45,6 +36,7 @@ pub struct DisplayService {
 struct Inner {
     state_dir: PathBuf,
     instance: String,
+    backend: Backend,
     idle_timeout: Duration,
     registry: Mutex<Registry>,
     watches: StdMutex<HashMap<WatchId, Arc<Live>>>,
@@ -62,10 +54,8 @@ struct Registry {
 
 struct Live {
     target: Target,
-    number: u32,
-    slice: Slice,
     dir: PathBuf,
-    screen: SharedScreen,
+    stack: Stack,
     activity: StdMutex<Activity>,
     video: Video,
     control: Control,
@@ -85,6 +75,7 @@ impl DisplayService {
         let state = State::load_or_create(&state_dir)?;
         let inner = Arc::new(Inner {
             state_dir,
+            backend: Backend::new(&state.instance),
             instance: state.instance,
             idle_timeout,
             registry: Mutex::new(Registry::default()),
@@ -109,12 +100,8 @@ impl DisplayService {
                 }
             }
         }
-        let adopted: Vec<Slice> = registry
-            .displays
-            .values()
-            .map(|live| live.slice.clone())
-            .collect();
-        if let Err(error) = systemd::sweep(&inner.instance, &adopted).await {
+        let adopted: Vec<&Stack> = registry.displays.values().map(|live| &live.stack).collect();
+        if let Err(error) = inner.backend.sweep(&adopted).await {
             eprintln!("display slices of an earlier run not swept: {error}");
         }
         for dir in stale {
@@ -123,9 +110,10 @@ impl DisplayService {
         inner.persist(&registry)?;
         for live in registry.displays.values() {
             inner.watch_idle(live);
-            match on_screen(&live.screen, Screen::chrome_windows).await {
-                Ok(0) => {}
-                Ok(_) => inner.watch_chrome(live),
+            inner.watch_exit(live);
+            match live.stack.has_browser().await {
+                Ok(false) => {}
+                Ok(true) => inner.watch_chrome(live),
                 Err(error) => eprintln!("Chrome windows of {:?} not counted: {error}", live.target),
             }
         }
@@ -136,12 +124,12 @@ impl DisplayService {
     pub async fn act(&self, target: Target, action: Action) -> Result<ActionOutput, DisplayError> {
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
-        let _resumed = if input::is_input(&action) {
+        let _resumed = if action::is_input(&action) {
             Some(live.control.agent_input().await)
         } else {
             None
         };
-        input::perform(&live.screen, action).await
+        live.stack.perform(action).await
     }
 
     pub async fn close(&self, target: Target) -> Result<(), DisplayError> {
@@ -183,7 +171,7 @@ impl DisplayService {
         let _busy = live.busy();
         let _starting = live.chrome_start.lock().await;
         live.is_chrome_left_closed.store(false, Ordering::SeqCst);
-        if on_screen(&live.screen, Screen::chrome_windows).await? > 0 {
+        if live.stack.has_browser().await? {
             return Ok(());
         }
         let profile_dir = self.inner.chrome_profile(&live).await;
@@ -202,46 +190,31 @@ impl DisplayService {
         width: u16,
         height: u16,
     ) -> Result<DisplayResponse, DisplayError> {
-        let (width, height) = xvfb::fit(width, height);
+        let (width, height) = action::fit(width, height);
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
         let _starting = live.chrome_start.lock().await;
-        let current =
-            on_screen(&live.screen, |screen| Ok((screen.width(), screen.height()))).await?;
+        let current = live.stack.size().await?;
         if current != (width, height) {
             live.video.pause();
-            let resized = on_screen(&live.screen, move |screen| screen.resize(width, height)).await;
-            live.video.resume(&live.capture())?;
+            let resized = live.stack.resize(width, height).await;
+            live.video.resume(&live.stack, &live.dir)?;
             resized?;
         }
         Ok(DisplayResponse::Resized { width, height })
     }
 
     async fn launch_app(&self, target: Target, id: &str) -> Result<(), DisplayError> {
-        let app = apps::list()?
+        let app = self
+            .inner
+            .backend
+            .apps()?
             .into_iter()
             .find(|app| app.id == id)
             .ok_or_else(|| DisplayError::UnknownApp(id.to_owned()))?;
-        let argv =
-            apps::exec_argv(&app.exec).ok_or_else(|| DisplayError::UnknownApp(id.to_owned()))?;
-        let program = resolve_program(&argv[0])?;
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
-        let log_path = live.dir.join(APPS_LOG);
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .map_err(|error| failed(&log_path, error))?;
-        let log_err = log.try_clone().map_err(|error| failed(&log_path, error))?;
-        live.slice
-            .app_command(&program, live.number, &xvfb::xauthority(&live.dir))?
-            .args(&argv[1..])
-            .stdout(log)
-            .stderr(log_err)
-            .spawn()
-            .map_err(|error| DisplayError::Failed(format!("cannot launch {id}: {error}")))?;
-        Ok(())
+        live.stack.launch_app(&app)
     }
 
     async fn list(&self) -> Vec<DisplayInfo> {
@@ -251,12 +224,11 @@ impl DisplayService {
             .values()
             .map(|live| DisplayInfo {
                 target: live.target,
-                number: live.number,
-                slice: live.slice.unit(),
+                surface: live.stack.surface(),
                 profiles: registry.profiles_of(live.target),
             })
             .collect();
-        displays.sort_by_key(|display| display.number);
+        displays.sort_by(|a, b| a.surface.cmp(&b.surface));
         displays
     }
 
@@ -268,7 +240,7 @@ impl DisplayService {
         let live = self.inner.display(target).await?;
         let subscription = live
             .video
-            .subscribe(&live.capture())?
+            .subscribe(&live.stack, &live.dir)?
             .ok_or(DisplayError::NotOpen(target))?;
         let watch = WatchId(self.inner.next_watch.fetch_add(1, Ordering::Relaxed));
         live.control.join(watch);
@@ -287,14 +259,14 @@ impl DisplayService {
             live.control.take(watch).await?;
             Ok(DisplayResponse::Controlled)
         } else {
-            live.control.release(watch, &live.screen).await?;
+            live.control.release(watch, &live.stack).await?;
             Ok(DisplayResponse::Released)
         }
     }
 
     async fn input(&self, watch: WatchId, owner_input: OwnerInput) -> Result<(), DisplayError> {
         let live = self.inner.watched(watch)?;
-        live.control.input(watch, &live.screen, owner_input).await
+        live.control.input(watch, &live.stack, owner_input).await
     }
 
     fn record(&self, target: Target, action: String) {
@@ -308,14 +280,14 @@ impl DisplayService {
 
     async fn doctor(&self) -> DoctorReport {
         let _probe = self.inner.doctor.lock().await;
-        doctor::report(&self.inner.instance, &self.inner.state_dir.join("doctor")).await
+        self.inner
+            .backend
+            .doctor(&self.inner.state_dir.join("doctor"))
+            .await
     }
 
     pub fn agent_running(&self, pid: u32) -> Option<SessionId> {
-        let cgroup = mango_daemon::cgroup_of(pid)?;
-        cgroup
-            .split('/')
-            .find_map(|unit| Slice::agent_of(&self.inner.instance, unit))
+        self.inner.backend.agent_running(pid)
     }
 
     async fn respond(
@@ -339,7 +311,7 @@ impl DisplayService {
                 self.record(target, opened(&url));
                 Ok(DisplayResponse::Opened)
             }
-            DisplayRequest::Apps => apps::list().map(DisplayResponse::Apps),
+            DisplayRequest::Apps => self.inner.backend.apps().map(DisplayResponse::Apps),
             DisplayRequest::LaunchApp { target, app } => {
                 self.launch_app(target, &app).await?;
                 self.record(target, format!("launch {app}"));
@@ -425,23 +397,9 @@ impl Inner {
     }
 
     async fn adopt(&self, record: &Record) -> Result<Arc<Live>, DisplayError> {
-        let slice = Slice::of(&self.instance, record.target);
-        if !slice.runs_xvfb().await? {
-            return Err(DisplayError::Failed(format!(
-                "{} has no running Xvfb",
-                slice.unit()
-            )));
-        }
-        slice.stop_video().await?;
         let dir = self.display_dir(record.target);
-        let screen = xvfb::reconnect(record.number, &dir).await?;
-        Ok(Arc::new(Live::new(
-            record.target,
-            record.number,
-            slice,
-            dir,
-            screen,
-        )))
+        let stack = self.backend.adopt(record, &dir).await?;
+        Ok(Arc::new(Live::new(record.target, dir, stack)))
     }
 
     async fn display(self: &Arc<Self>, target: Target) -> Result<Arc<Live>, DisplayError> {
@@ -455,22 +413,15 @@ impl Inner {
         if let Some(live) = registry.displays.get(&target) {
             return Ok(live.clone());
         }
-        tools::require(tools::XVFB)?;
         let dir = self.display_dir(target);
         files::remove_dir(&dir)?;
         files::create_private_dir(&dir)?;
-        let slice = Slice::of(&self.instance, target);
-        let started = xvfb::start(&slice, &dir).await?;
-        let live = Arc::new(Live::new(
-            target,
-            started.number,
-            slice,
-            dir,
-            started.screen,
-        ));
+        let stack = self.backend.start(target, &dir).await?;
+        let live = Arc::new(Live::new(target, dir, stack));
         registry.displays.insert(target, live.clone());
         self.persist(&registry)?;
         self.watch_idle(&live);
+        self.watch_exit(&live);
         Ok(live)
     }
 
@@ -510,9 +461,7 @@ impl Inner {
             return;
         }
         let (all_closed, closes) = mpsc::unbounded_channel();
-        if let Err(error) =
-            chrome::watch_windows(live.number, xvfb::xauthority(&live.dir), all_closed)
-        {
+        if let Err(error) = live.stack.watch_browser_closes(all_closed) {
             live.is_chrome_watched.store(false, Ordering::SeqCst);
             eprintln!(
                 "Chrome of {:?} is not reopened when closed: {error}",
@@ -532,7 +481,7 @@ impl Inner {
         if !self.is_registered(live).await {
             return Ok(());
         }
-        if on_screen(&live.screen, Screen::chrome_windows).await? > 0 {
+        if live.stack.has_browser().await? {
             return Ok(());
         }
         let last_restart = *live
@@ -582,11 +531,7 @@ impl Inner {
         live.video.close().await;
         let teardown = async {
             let _starting = live.chrome_start.lock().await;
-            if let Err(error) = ask_windows_to_close(live).await {
-                eprintln!("windows of {:?} not asked to close: {error}", live.target);
-            }
-            live.slice.wait_for_apps_to_exit(APP_EXIT_GRACE).await?;
-            live.slice.stop().await?;
+            live.stack.teardown().await?;
             files::remove_dir(&live.dir)
         };
         let result = teardown.await;
@@ -628,7 +573,7 @@ impl Inner {
         live.video.leave(generation);
         drop(frames);
         self.watches().remove(&watch);
-        if let Err(error) = live.control.leave(watch, &live.screen).await {
+        if let Err(error) = live.control.leave(watch, &live.stack).await {
             eprintln!("control of {:?} not released: {error}", live.target);
         }
         drop(busy);
@@ -640,10 +585,12 @@ impl Inner {
             displays: registry
                 .displays
                 .values()
-                .map(|live| Record {
-                    target: live.target,
-                    number: live.number,
-                    profiles: registry.profiles_of(live.target),
+                .filter_map(|live| {
+                    Some(Record {
+                        target: live.target,
+                        number: live.stack.adoptable_number()?,
+                        profiles: registry.profiles_of(live.target),
+                    })
                 })
                 .collect(),
         };
@@ -655,6 +602,30 @@ impl Inner {
             return;
         }
         tokio::spawn(close_when_idle(Arc::downgrade(self), Arc::downgrade(live)));
+    }
+
+    fn watch_exit(self: &Arc<Self>, live: &Arc<Live>) {
+        if let Some(gone) = live.stack.gone() {
+            tokio::spawn(close_when_gone(
+                Arc::downgrade(self),
+                Arc::downgrade(live),
+                gone,
+            ));
+        }
+    }
+
+    async fn close_if_current(&self, live: &Arc<Live>) -> Result<(), DisplayError> {
+        let mut registry = self.registry.lock().await;
+        let is_current = registry
+            .displays
+            .get(&live.target)
+            .is_some_and(|current| Arc::ptr_eq(current, live));
+        if !is_current {
+            return Ok(());
+        }
+        Self::begin_close(&mut registry, live);
+        drop(registry);
+        self.finish_close(live).await
     }
 
     async fn close_if_idle(&self, live: &Arc<Live>) -> Result<Watch, DisplayError> {
@@ -676,11 +647,17 @@ impl Inner {
     }
 }
 
-async fn ask_windows_to_close(live: &Live) -> Result<(), DisplayError> {
-    let screen = xvfb::reconnect(live.number, &live.dir).await?;
-    tokio::task::spawn_blocking(move || screen.ask_windows_to_close())
-        .await
-        .map_err(|error| DisplayError::Failed(format!("display task failed: {error}")))?
+async fn close_when_gone(inner: Weak<Inner>, live: Weak<Live>, gone: impl Future<Output = ()>) {
+    gone.await;
+    let (Some(inner), Some(live)) = (inner.upgrade(), live.upgrade()) else {
+        return;
+    };
+    if let Err(error) = inner.close_if_current(&live).await {
+        eprintln!(
+            "display of {:?} not closed after its browser exited: {error}",
+            live.target
+        );
+    }
 }
 
 enum Watch {
@@ -761,13 +738,11 @@ async fn close_when_idle(inner: Weak<Inner>, live: Weak<Live>) {
 }
 
 impl Live {
-    fn new(target: Target, number: u32, slice: Slice, dir: PathBuf, screen: Screen) -> Self {
+    fn new(target: Target, dir: PathBuf, stack: Stack) -> Self {
         Self {
             target,
-            number,
-            slice,
             dir,
-            screen: Arc::new(StdMutex::new(screen)),
+            stack,
             activity: StdMutex::new(Activity {
                 last: Instant::now(),
                 running: 0,
@@ -783,22 +758,7 @@ impl Live {
 
     async fn open_chrome(&self, profile_dir: &Path, url: &str) -> Result<(), DisplayError> {
         files::create_private_dir(profile_dir)?;
-        let launch = Launch {
-            slice: &self.slice,
-            number: self.number,
-            dir: &self.dir,
-            xauthority: &xvfb::xauthority(&self.dir),
-            screen: self.screen.clone(),
-        };
-        chrome::open(launch, profile_dir, url).await
-    }
-
-    fn capture(&self) -> Capture<'_> {
-        Capture {
-            slice: &self.slice,
-            number: self.number,
-            dir: &self.dir,
-        }
+        self.stack.open_browser(profile_dir, url).await
     }
 
     fn busy(&self) -> Busy<'_> {
@@ -858,11 +818,4 @@ fn validate_profile(name: &str) -> Result<(), DisplayError> {
     } else {
         Err(DisplayError::InvalidProfile(name.to_owned()))
     }
-}
-
-fn resolve_program(program: &str) -> Result<PathBuf, DisplayError> {
-    if program.contains('/') {
-        return Ok(Path::new(program).to_path_buf());
-    }
-    tools::require(program)
 }

@@ -1,7 +1,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use crate::family::{Check, DisplayError, DoctorReport};
+use crate::family::{Check, DisplayError, DoctorCheck, DoctorReport};
 use crate::files;
 use crate::systemd::Slice;
 use crate::tools::{self, CHROME, FFMPEG, SYSTEMCTL, SYSTEMD_RUN, XVFB};
@@ -18,29 +18,41 @@ pub async fn report(instance: &str, probe_dir: &Path) -> DoctorReport {
     let slice = Slice::doctor(instance);
     let systemd_scope = systemd_scope(&slice).await;
     let xtest = if xvfb == Check::Ok && systemd_scope == Check::Ok {
-        outcome(xtest(&slice, probe_dir).await)
+        Check::from_result(xtest(&slice, probe_dir).await)
     } else {
         Check::Missing("needs Xvfb and a systemd user scope".to_owned())
     };
+    let ffmpeg = presence(FFMPEG);
+    let ready = [&xvfb, &chrome, &xtest, &systemd_scope, &ffmpeg]
+        .iter()
+        .all(|check| **check == Check::Ok);
     DoctorReport {
-        xvfb,
-        chrome,
-        xtest,
-        systemd_scope,
-        user_namespaces,
-        ffmpeg: presence(FFMPEG),
+        ready,
+        checks: vec![
+            DoctorCheck::new("xvfb", xvfb, "sudo apt install xvfb"),
+            DoctorCheck::new(
+                "chrome",
+                chrome,
+                "install Google Chrome from https://www.google.com/chrome/, or make its chrome-sandbox setuid root",
+            ),
+            DoctorCheck::new("xtest", xtest, "sudo apt install xvfb"),
+            DoctorCheck::new(
+                "systemd-scope",
+                systemd_scope,
+                "loginctl enable-linger $USER, then log in again so the user systemd manager runs",
+            ),
+            DoctorCheck::new(
+                "user-namespaces",
+                user_namespaces,
+                "sudo sysctl -w user.max_user_namespaces=15000 or sudo sysctl -w kernel.unprivileged_userns_clone=1, whichever the detail names",
+            ),
+            DoctorCheck::new("ffmpeg", ffmpeg, "sudo apt install ffmpeg"),
+        ],
     }
 }
 
 fn presence(tool: &str) -> Check {
-    outcome(tools::require(tool).map(|_| ()))
-}
-
-fn outcome(result: Result<(), DisplayError>) -> Check {
-    match result {
-        Ok(()) => Check::Ok,
-        Err(error) => Check::Missing(error.to_string()),
-    }
+    Check::from_result(tools::require(tool).map(|_| ()))
 }
 
 fn user_namespaces() -> Check {
@@ -101,7 +113,7 @@ async fn systemd_scope(slice: &Slice) -> Check {
             )))
         }
     };
-    outcome(probe.await)
+    Check::from_result(probe.await)
 }
 
 async fn xtest(slice: &Slice, probe_dir: &Path) -> Result<(), DisplayError> {

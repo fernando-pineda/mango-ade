@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use xkeysym::{Keysym, key};
 
+use crate::action::{inside, validate};
 use crate::family::{
     Action, ActionOutput, Click, DisplayError, OwnerInput, Point, PointerButton, Screenshot,
     ScrollDirection,
@@ -10,8 +11,6 @@ use crate::family::{
 use crate::keys::parse_combo;
 use crate::x11::{KeyStroke, Screen, SharedScreen, on_screen};
 
-const MAX_REPEAT: u8 = 100;
-const MAX_DURATION_MS: u32 = 300_000;
 const TYPING_DELAY: Duration = Duration::from_millis(12);
 const CLICK_GAP: Duration = Duration::from_millis(10);
 const DRAG_STEPS: i32 = 10;
@@ -43,13 +42,6 @@ pub async fn perform(screen: &SharedScreen, action: Action) -> Result<ActionOutp
             Ok(ActionOutput::Done)
         }
     }
-}
-
-pub fn is_input(action: &Action) -> bool {
-    !matches!(
-        action,
-        Action::Screenshot | Action::CursorPosition | Action::Wait { .. }
-    )
 }
 
 #[derive(Clone, Default)]
@@ -184,49 +176,6 @@ fn pointer_button(button: PointerButton) -> u8 {
         PointerButton::Left => LEFT,
         PointerButton::Middle => MIDDLE,
         PointerButton::Right => RIGHT,
-    }
-}
-
-fn inside(point: &Point, width: u16, height: u16) -> Result<(), DisplayError> {
-    if point.x < width && point.y < height {
-        Ok(())
-    } else {
-        Err(DisplayError::InvalidAction(format!(
-            "coordinate ({}, {}) is outside the {width}x{height} display",
-            point.x, point.y
-        )))
-    }
-}
-
-fn validate(action: &Action, width: u16, height: u16) -> Result<(), DisplayError> {
-    let inside = |point: &Point| inside(point, width, height);
-    match action {
-        Action::LeftClick(click)
-        | Action::RightClick(click)
-        | Action::MiddleClick(click)
-        | Action::DoubleClick(click)
-        | Action::TripleClick(click) => click.at.as_ref().map_or(Ok(()), inside),
-        Action::LeftClickDrag { start, end, .. } => inside(start).and_then(|()| inside(end)),
-        Action::MouseMove(point) => inside(point),
-        Action::Scroll { amount, at, .. } => {
-            if !(1..=MAX_REPEAT).contains(amount) {
-                return Err(DisplayError::InvalidAction(format!(
-                    "scroll amount must be 1 to {MAX_REPEAT}"
-                )));
-            }
-            at.as_ref().map_or(Ok(()), inside)
-        }
-        Action::Key { repeat, .. } if !(1..=MAX_REPEAT).contains(repeat) => Err(
-            DisplayError::InvalidAction(format!("repeat must be 1 to {MAX_REPEAT}")),
-        ),
-        Action::HoldKey { duration_ms, .. } | Action::Wait { duration_ms }
-            if *duration_ms > MAX_DURATION_MS =>
-        {
-            Err(DisplayError::InvalidAction(format!(
-                "duration must be at most {MAX_DURATION_MS} ms"
-            )))
-        }
-        _ => Ok(()),
     }
 }
 

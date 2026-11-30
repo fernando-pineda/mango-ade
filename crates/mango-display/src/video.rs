@@ -3,35 +3,20 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio::process::{Child, ChildStdout};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::family::{DisplayError, VideoFrame};
 use crate::files::{self, failed};
 use crate::flv::FlvReader;
-use crate::systemd::Slice;
-use crate::tools::{self, FFMPEG};
-use crate::xvfb;
+use crate::stack::Stack;
 
 const VIDEO_LOG: &str = "video.log";
 const GOP_FRAMES: usize = 60;
 const FRAME_BACKLOG: usize = GOP_FRAMES + 4;
 const RUN_NAME_BYTES: usize = 4;
-const CAPTURE: [&str; 9] = [
-    "-hide_banner",
-    "-loglevel",
-    "error",
-    "-nostats",
-    "-nostdin",
-    "-f",
-    "x11grab",
-    "-framerate",
-    "30",
-];
-const ENCODE: [&str; 22] = [
-    "-vf",
-    "mpdecimate=hi=64:lo=64:frac=0",
+const ENCODE: [&str; 20] = [
     "-fps_mode",
     "passthrough",
     "-c:v",
@@ -90,10 +75,11 @@ pub struct Subscription {
     pub frames: broadcast::Receiver<SharedFrame>,
 }
 
-pub struct Capture<'a> {
-    pub slice: &'a Slice,
-    pub number: u32,
-    pub dir: &'a Path,
+pub type Feed = Box<dyn FnOnce(ChildStdin) -> JoinHandle<()> + Send>;
+
+pub struct Capture {
+    pub command: Command,
+    pub feed: Option<Feed>,
 }
 
 impl Video {
@@ -107,11 +93,15 @@ impl Video {
         }
     }
 
-    pub fn subscribe(&self, capture: &Capture<'_>) -> Result<Option<Subscription>, DisplayError> {
+    pub fn subscribe(
+        &self,
+        stack: &Stack,
+        dir: &Path,
+    ) -> Result<Option<Subscription>, DisplayError> {
         let mut state = self.lock();
         if matches!(state.phase, Phase::Idle) {
             let (frames, _) = broadcast::channel(FRAME_BACKLOG);
-            let encoder = self.spawn_encoder(&mut state, capture, frames.clone())?;
+            let encoder = self.spawn_encoder(&mut state, stack, dir, frames.clone())?;
             state.phase = Phase::Running(Running {
                 watchers: 0,
                 gop: Vec::new(),
@@ -168,7 +158,7 @@ impl Video {
         }
     }
 
-    pub fn resume(&self, capture: &Capture<'_>) -> Result<(), DisplayError> {
+    pub fn resume(&self, stack: &Stack, dir: &Path) -> Result<(), DisplayError> {
         let mut state = self.lock();
         let frames = match &state.phase {
             Phase::Running(Running {
@@ -178,7 +168,7 @@ impl Video {
             }) => frames.clone(),
             _ => return Ok(()),
         };
-        match self.spawn_encoder(&mut state, capture, frames) {
+        match self.spawn_encoder(&mut state, stack, dir, frames) {
             Ok(encoder) => {
                 if let Phase::Running(running) = &mut state.phase {
                     running.encoder = Some(encoder);
@@ -195,10 +185,11 @@ impl Video {
     fn spawn_encoder(
         &self,
         state: &mut State,
-        capture: &Capture<'_>,
+        stack: &Stack,
+        dir: &Path,
         frames: broadcast::Sender<SharedFrame>,
     ) -> Result<EncoderRun, DisplayError> {
-        let log_path = capture.dir.join(VIDEO_LOG);
+        let log_path = dir.join(VIDEO_LOG);
         let log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -208,16 +199,11 @@ impl Video {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let mut child = capture
-            .slice
-            .video_command(
-                &tools::require(FFMPEG)?,
-                capture.number,
-                &xvfb::xauthority(capture.dir),
-                &run_name,
-            )?
-            .args(CAPTURE)
-            .args(["-i", &format!(":{}", capture.number)])
+        let Capture { mut command, feed } = stack.capture(&run_name)?;
+        if feed.is_some() {
+            command.stdin(Stdio::piped());
+        }
+        let mut child = command
             .args(["-g", &GOP_FRAMES.to_string()])
             .args(ENCODE)
             .stdout(Stdio::piped())
@@ -229,6 +215,10 @@ impl Video {
             .stdout
             .take()
             .ok_or_else(|| DisplayError::Failed("ffmpeg has no stdout".to_owned()))?;
+        let feeder = match (feed, child.stdin.take()) {
+            (Some(feed), Some(stdin)) => Some(feed(stdin)),
+            _ => None,
+        };
         state.run += 1;
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(encode(
@@ -238,6 +228,7 @@ impl Video {
                 child,
                 frames,
                 log_path,
+                feeder,
             },
             stdout,
             stopped,
@@ -256,6 +247,7 @@ struct Encoder {
     child: Child,
     frames: broadcast::Sender<SharedFrame>,
     log_path: PathBuf,
+    feeder: Option<JoinHandle<()>>,
 }
 
 async fn encode(mut encoder: Encoder, stdout: ChildStdout, stopped: oneshot::Receiver<()>) {
@@ -263,6 +255,9 @@ async fn encode(mut encoder: Encoder, stdout: ChildStdout, stopped: oneshot::Rec
         _ = stopped => None,
         error = pump(&encoder, stdout) => Some(error),
     };
+    if let Some(feeder) = &encoder.feeder {
+        feeder.abort();
+    }
     if let Err(error) = encoder.child.kill().await {
         eprintln!("ffmpeg not stopped: {error}");
     }

@@ -34,7 +34,7 @@ pub struct DoctorArgs {
 
 #[derive(Serialize)]
 struct Check {
-    name: &'static str,
+    name: String,
     required: bool,
     ok: bool,
     detail: String,
@@ -42,9 +42,9 @@ struct Check {
 }
 
 impl Check {
-    fn ok(name: &'static str, required: bool, detail: String) -> Self {
+    fn ok(name: impl Into<String>, required: bool, detail: String) -> Self {
         Self {
-            name,
+            name: name.into(),
             required,
             ok: true,
             detail,
@@ -52,9 +52,9 @@ impl Check {
         }
     }
 
-    fn missing(name: &'static str, required: bool, detail: String, fix: Option<&str>) -> Self {
+    fn missing(name: impl Into<String>, required: bool, detail: String, fix: Option<&str>) -> Self {
         Self {
-            name,
+            name: name.into(),
             required,
             ok: false,
             detail,
@@ -279,31 +279,16 @@ mod linux {
     }
 
     fn display_checks(report: DoctorReport) -> Vec<Check> {
-        [
-            ("xvfb", report.xvfb, "sudo apt install xvfb"),
-            (
-                "chrome",
-                report.chrome,
-                "install Google Chrome from https://www.google.com/chrome/, or make its chrome-sandbox setuid root",
-            ),
-            ("xtest", report.xtest, "sudo apt install xvfb"),
-            (
-                "systemd-scope",
-                report.systemd_scope,
-                "loginctl enable-linger $USER, then log in again so the user systemd manager runs",
-            ),
-            (
-                "user-namespaces",
-                report.user_namespaces,
-                "sudo sysctl -w user.max_user_namespaces=15000 or sudo sysctl -w kernel.unprivileged_userns_clone=1, whichever the detail names",
-            ),
-        ]
-        .into_iter()
-        .map(|(name, check, fix)| match check {
-            DisplayCheck::Ok => Check::ok(name, false, "available".to_owned()),
-            DisplayCheck::Missing(reason) => Check::missing(name, false, reason, Some(fix)),
-        })
-        .collect()
+        report
+            .checks
+            .into_iter()
+            .map(|check| match check.check {
+                DisplayCheck::Ok => Check::ok(check.name, false, "available".to_owned()),
+                DisplayCheck::Missing(reason) => {
+                    Check::missing(check.name, false, reason, Some(&check.fix))
+                }
+            })
+            .collect()
     }
 
     async fn service() -> Check {

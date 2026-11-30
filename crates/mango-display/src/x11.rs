@@ -19,8 +19,8 @@ use x11rb::rust_connection::{DefaultStream, RustConnection};
 use x11rb::wrapper::ConnectionExt as _;
 use xkeysym::Keysym;
 
+use crate::action::MAX_SIZE;
 use crate::family::{DisplayError, Point};
-use crate::xvfb::MAX_SIZE;
 
 const AUTH_PROTOCOL: &[u8] = b"MIT-MAGIC-COOKIE-1";
 const XTEST: &str = "XTEST";
