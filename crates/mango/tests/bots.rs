@@ -413,6 +413,7 @@ async fn a_bot_agent_reaches_mango_only_through_its_own_tools() {
     ]);
     host.wait_for_line(session, "tools-done");
     let output = std::fs::read_to_string(host.dir.join("tools.out")).unwrap();
+    host.mango(&["session", "close", &session.0.to_string()]);
     assert!(
         output.contains("only the owner may manage or talk to bots"),
         "{output}"
@@ -420,7 +421,29 @@ async fn a_bot_agent_reaches_mango_only_through_its_own_tools() {
 
     let sessions = host.mango(&["session", "ls"]);
     assert!(!sessions.contains("escaped"), "{sessions}");
-    host.mango(&["session", "close", &session.0.to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_outlives_its_bot_agent_is_refused() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    host.turn(bot, "mango-later session new --name escaped-after -- true")
+        .await;
+    host.turn(bot, "exit").await;
+    let later = host
+        .dir
+        .join(format!("state/mango/bots/workspace/{}/later.err", bot.0));
+    let mut refused = String::new();
+    for _ in 0..WAIT_STEPS {
+        refused = std::fs::read_to_string(&later).unwrap_or_default();
+        if !refused.is_empty() {
+            break;
+        }
+        std::thread::sleep(WAIT_STEP);
+    }
+    assert!(refused.contains("outlived the agent of bot"), "{refused}");
+    let sessions = host.mango(&["session", "ls"]);
+    assert!(!sessions.contains("escaped"), "{sessions}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

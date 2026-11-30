@@ -3,12 +3,13 @@ use std::ffi::OsString;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mango_daemon::{Evidence, cgroup_of, owner_of_scope, scope_args, scope_unit};
 use mango_protocol::bots::BotId;
 use rustix::process::{Pid as RawPid, getpgid, getsid};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 use tokio::process::Command;
 
 const SCOPE_PREFIX: &str = "mango-bot-";
@@ -31,6 +32,13 @@ impl Runner {
         }
     }
 
+    fn described(self) -> String {
+        match self {
+            Self::Bot(bot) => format!("bot {}", bot.0),
+            Self::Probe => "a model probe".to_owned(),
+        }
+    }
+
     fn owner(self) -> String {
         match self {
             Self::Bot(bot) => bot.0.to_string(),
@@ -39,26 +47,68 @@ impl Runner {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Registry {
+    pub running: HashMap<u32, Runner>,
+    stopped: HashMap<u32, Runner>,
+}
+
+impl Registry {
+    pub(crate) fn stop(&mut self, pid: u32) {
+        if let Some(runner) = self.running.remove(&pid) {
+            self.stopped.insert(pid, runner);
+        }
+    }
+}
+
 #[derive(Clone, Default)]
-pub struct Runners(Arc<Mutex<HashMap<u32, Runner>>>);
+pub struct Runners(Arc<Mutex<Registry>>);
 
 impl Runners {
-    pub(crate) fn lock(&self) -> MutexGuard<'_, HashMap<u32, Runner>> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Registry> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn examine(&self, pid: u32) -> Option<Evidence> {
-        let running = self.lock().clone();
-        let registered = [leader(pid, getsid), leader(pid, getpgid)]
+        let (running, stopped) = {
+            let registry = self.lock();
+            (registry.running.clone(), registry.stopped.clone())
+        };
+        let session = leader(pid, getsid);
+        let registered = [session, leader(pid, getpgid)]
             .into_iter()
             .flatten()
             .chain(ancestors(pid))
             .find_map(|candidate| running.get(&candidate));
-        match registered {
-            Some(runner) => Some(runner.evidence(pid)),
-            None => scope_evidence(pid, cgroup_of(pid).as_deref()?, &running),
+        if let Some(runner) = registered {
+            return Some(runner.evidence(pid));
         }
+        if let Some(runner) = session
+            .filter(|leader| is_gone(*leader))
+            .and_then(|leader| stopped.get(&leader))
+        {
+            return Some(Evidence::Unproven(format!(
+                "process {pid} outlived the agent of {}",
+                runner.described()
+            )));
+        }
+        scope_evidence(pid, cgroup_of(pid).as_deref()?, &running)
     }
+}
+
+fn is_gone(pid: u32) -> bool {
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
+    let pid = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    system
+        .process(pid)
+        .is_none_or(|process| process.status() == ProcessStatus::Zombie)
 }
 
 fn scope_evidence(pid: u32, cgroup: &str, running: &HashMap<u32, Runner>) -> Option<Evidence> {
@@ -155,6 +205,8 @@ pub(crate) fn stop_scope(unit: String) {
     let stop = Command::new("systemctl")
         .args(["--user", "stop", "--no-block"])
         .arg(format!("{unit}.scope"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn();
     match stop {
         Ok(mut child) => {
@@ -202,12 +254,12 @@ mod tests {
     fn a_registered_ancestor_names_the_runner() {
         let runners = Runners::default();
         let parent = std::os::unix::process::parent_id();
-        runners.lock().insert(parent, Runner::Bot(BotId(3)));
+        runners.lock().running.insert(parent, Runner::Bot(BotId(3)));
         assert_eq!(
             runners.examine(std::process::id()),
             Some(Evidence::Bot(BotId(3)))
         );
-        runners.lock().insert(parent, Runner::Probe);
+        runners.lock().running.insert(parent, Runner::Probe);
         assert!(matches!(
             runners.examine(std::process::id()),
             Some(Evidence::Unproven(_))

@@ -194,11 +194,14 @@ impl Agent {
             }
             "mango-later" => {
                 let script = format!(
-                    "( timeout 30 sh -c 'sleep 1; exec \"$0\" {rest} 2> later.err' \"$0\" ) &"
+                    "( timeout 30 sh -c 'sleep 2; exec \"$0\" {rest} 2> later.err' \"$0\" ) &"
                 );
                 let status = Command::new("sh")
                     .args(["-c", &script, self.mango()])
                     .env("MANGO_SOCK", self.socket())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
                     .status()
                     .unwrap();
                 self.say(&format!("started: {status}"));

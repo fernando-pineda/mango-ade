@@ -42,7 +42,7 @@ struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.runners.lock().remove(&self.pid);
+        self.runners.lock().stop(self.pid);
     }
 }
 
@@ -92,7 +92,7 @@ impl Agent {
             .spawn()
             .map_err(|error| spawn_error(error.to_string()))?;
         let registration = child.id().map(|pid| {
-            running.insert(pid, launch.runner);
+            running.running.insert(pid, launch.runner);
             Registration {
                 runners: runners.clone(),
                 pid,
