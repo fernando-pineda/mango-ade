@@ -170,14 +170,12 @@ mod tests {
     #[tokio::test]
     async fn programs_are_found_on_the_given_path() {
         let folder = Folder::new("path");
-        let script = folder.0.join("mango-run-only-here");
-        std::fs::write(&script, "#!/bin/sh\necho found\n").unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        // A freshly written script can fail with ETXTBSY while another test forks.
+        std::os::unix::fs::symlink("/bin/sh", folder.0.join("mango-run-only-here")).unwrap();
         let path = format!("{}:/usr/bin:/bin", folder.0.display());
         let output = run(
             "mango-run-only-here".to_owned(),
-            Vec::new(),
+            vec!["-c".to_owned(), "echo found".to_owned()],
             Some(&path),
             RUN_LIMITS,
         )
