@@ -4,7 +4,7 @@ use mango_protocol::session::{
 };
 
 use crate::support::{
-    Host, Rendered, attach, is_alive, next_event, output_until, parent_pid, sh,
+    Host, Rendered, TEST_BIN, attach, is_alive, next_event, output_until, parent_pid, sh,
     snapshot_containing, wait_gone,
 };
 
@@ -92,6 +92,49 @@ async fn reported_status_is_stored_and_activity_follows_output() {
     output_until(&mut events, b"ping").await;
     let after_output = host.list().await.remove(0).last_activity_ms;
     assert!(after_output > reported_at);
+}
+
+#[tokio::test]
+async fn a_status_report_sent_before_the_session_is_registered_is_kept() {
+    let mut host = Host::start().await;
+    host.kill_daemon();
+    let gate = host.dir().join("registered");
+    host.ready_gate = Some(gate.clone());
+    host.start_daemon().await;
+    let placeholder = u64::MAX;
+    let request = host.dir().join("report.json");
+    std::fs::write(
+        &request,
+        serde_json::to_string(&SessionRequest::Status {
+            session: SessionId(placeholder),
+            state: AgentState::Waiting,
+            text: Some("first".to_owned()),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let output = host.dir().join("report.out");
+    let script = format!(
+        "{TEST_BIN} call \"$MANGO_SOCK\" \"$(sed s/{placeholder}/$MANGO_SESSION/ {request})\" > {output} 2>&1\n\
+         touch {gate}\n\
+         exec cat\n",
+        request = request.display(),
+        output = output.display(),
+        gate = gate.display(),
+    );
+
+    host.create(None, "agent", &script).await;
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap().trim_end(),
+        "\"Accepted\""
+    );
+    assert_eq!(
+        host.list().await.remove(0).status,
+        Some(ReportedStatus {
+            state: AgentState::Waiting,
+            text: Some("first".to_owned()),
+        })
+    );
 }
 
 #[tokio::test]

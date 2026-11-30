@@ -54,6 +54,7 @@ pub struct Host {
     pub socket: PathBuf,
     state: PathBuf,
     pub display_for_every_caller: Option<SessionId>,
+    pub ready_gate: Option<PathBuf>,
     daemon: Option<Child>,
     session_pids: Vec<u32>,
     dir: TempDir,
@@ -66,6 +67,7 @@ impl Host {
             socket: dir.path().join("run").join("mango.sock"),
             state: dir.path().join("state"),
             display_for_every_caller: None,
+            ready_gate: None,
             daemon: None,
             session_pids: Vec::new(),
             dir,
@@ -85,6 +87,11 @@ impl Host {
                     .map(|session| session.0.to_string()),
             )
             .env_remove("INVOCATION_ID")
+            .envs(
+                self.ready_gate
+                    .as_ref()
+                    .map(|gate| ("MANGO_TEST_READY_GATE", gate)),
+            )
             .stdout(std::fs::File::create(self.dir.path().join("daemon.out")).unwrap())
             .stderr(std::fs::File::create(self.dir.path().join("daemon.err")).unwrap())
             .spawn()

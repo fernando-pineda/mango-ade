@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use mango_client::Client;
@@ -12,6 +12,9 @@ use mango_protocol::session::{
 };
 use mango_session::{HolderCommand, SessionConfig, SessionService, run_holder};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+const GATE_POLL: Duration = Duration::from_millis(20);
 
 struct NoNetwork;
 
@@ -33,6 +36,7 @@ async fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let outcome = match args.as_slice() {
         ["holder", dir] => run_holder(Path::new(dir)).await.map_err(|error| error.to_string()),
+        ["gated-holder", gate, dir] => gated_holder(Path::new(gate), dir).await,
         ["daemon", state, socket] => daemon(Path::new(state), Path::new(socket), None).await,
         ["daemon", state, socket, display] => match display.parse() {
             Ok(display) => {
@@ -44,7 +48,7 @@ async fn main() -> ExitCode {
         ["attach", socket, session, cols, rows, millis] => {
             attach(Path::new(socket), session, cols, rows, millis).await
         }
-        _ => Err("usage: holder <dir> | daemon <state> <socket> [<display session>] | call <socket> <json> | attach <socket> <id> <cols> <rows> <ms>".to_owned()),
+        _ => Err("usage: holder <dir> | gated-holder <gate> <dir> | daemon <state> <socket> [<display session>] | call <socket> <json> | attach <socket> <id> <cols> <rows> <ms>".to_owned()),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -75,13 +79,14 @@ impl Callers for Identities {
 
 async fn daemon(state: &Path, socket: &Path, display: Option<SessionId>) -> Result<(), String> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    let args = match std::env::var_os("MANGO_TEST_READY_GATE") {
+        Some(gate) => vec![OsString::from("gated-holder"), gate],
+        None => vec![OsString::from("holder")],
+    };
     let service = SessionService::start(SessionConfig {
         state_dir: state.to_owned(),
         daemon_socket: socket.to_owned(),
-        holder: HolderCommand {
-            program,
-            args: vec![OsString::from("holder")],
-        },
+        holder: HolderCommand { program, args },
         bin_dir: None,
         login_shell: None,
         config_file: state.join("config.toml"),
@@ -103,6 +108,29 @@ async fn daemon(state: &Path, socket: &Path, display: Option<SessionId>) -> Resu
     mango_daemon::run(config, NoNetwork, services)
         .await
         .map_err(|error| error.to_string())
+}
+
+async fn gated_holder(gate: &Path, dir: &str) -> Result<(), String> {
+    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut holder = tokio::process::Command::new(program)
+        .args(["holder", dir])
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let stdout = holder
+        .stdout
+        .take()
+        .ok_or_else(|| "holder stdout is not piped".to_owned())?;
+    let mut ready = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut ready)
+        .await
+        .map_err(|error| error.to_string())?;
+    while !gate.exists() {
+        tokio::time::sleep(GATE_POLL).await;
+    }
+    print!("{ready}");
+    Ok(())
 }
 
 async fn call(socket: &Path, request: &str) -> Result<(), String> {
