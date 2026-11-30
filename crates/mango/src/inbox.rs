@@ -16,12 +16,7 @@ pub struct InboxArgs {
 }
 
 pub async fn run(args: InboxArgs) -> Result<(), CommandError> {
-    let session = own_session()?;
-    let mut client = connect().await?;
-    let messages = match args.last {
-        Some(last) => history(&mut client, session, last).await?,
-        None => take(&mut client, session, args.wait).await?,
-    };
+    let (session, messages) = messages(args.last, args.wait).await?;
     if args.json {
         return print_json(&messages);
     }
@@ -29,6 +24,19 @@ pub async fn run(args: InboxArgs) -> Result<(), CommandError> {
         print_message(session, message);
     }
     Ok(())
+}
+
+pub async fn messages(
+    last: Option<u32>,
+    wait: bool,
+) -> Result<(SessionId, Vec<Message>), CommandError> {
+    let session = own_session()?;
+    let mut client = connect().await?;
+    let messages = match last {
+        Some(last) => history(&mut client, session, last).await?,
+        None => take(&mut client, session, wait).await?,
+    };
+    Ok((session, messages))
 }
 
 async fn history(

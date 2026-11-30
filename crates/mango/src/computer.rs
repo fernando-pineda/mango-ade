@@ -4,6 +4,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use mango_display::family::{
     Action, ActionOutput, Click, DisplayRequest, DisplayResponse, Point, ScrollDirection, Target,
 };
+use serde::Deserialize;
 
 use crate::command::{CommandError, connect, display_request, own_session};
 
@@ -63,12 +64,24 @@ pub struct ClickArgs {
     y: Option<u16>,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Direction {
     Up,
     Down,
     Left,
     Right,
+}
+
+impl From<Direction> for ScrollDirection {
+    fn from(direction: Direction) -> Self {
+        match direction {
+            Direction::Up => Self::Up,
+            Direction::Down => Self::Down,
+            Direction::Left => Self::Left,
+            Direction::Right => Self::Right,
+        }
+    }
 }
 
 pub async fn run(command: ComputerCommand) -> Result<(), CommandError> {
@@ -101,12 +114,7 @@ pub async fn run(command: ComputerCommand) -> Result<(), CommandError> {
             y,
         } => (
             Action::Scroll {
-                direction: match direction {
-                    Direction::Up => ScrollDirection::Up,
-                    Direction::Down => ScrollDirection::Down,
-                    Direction::Left => ScrollDirection::Left,
-                    Direction::Right => ScrollDirection::Right,
-                },
+                direction: direction.into(),
                 amount,
                 at: point(x, y),
                 modifiers,
@@ -114,15 +122,7 @@ pub async fn run(command: ComputerCommand) -> Result<(), CommandError> {
             None,
         ),
     };
-    let request = DisplayRequest::Act {
-        target: Target::Agent(own_session()?),
-        action,
-    };
-    let DisplayResponse::Acted(output) = display_request(&mut connect().await?, request).await?
-    else {
-        return Err(CommandError::UnexpectedReply);
-    };
-    match (output, file) {
+    match (act(action).await?, file) {
         (ActionOutput::Done, None) => {}
         (ActionOutput::CursorPosition(at), None) => println!("{} {}", at.x, at.y),
         (ActionOutput::Screenshot(shot), Some(file)) => {
@@ -135,6 +135,17 @@ pub async fn run(command: ComputerCommand) -> Result<(), CommandError> {
         _ => return Err(CommandError::UnexpectedReply),
     }
     Ok(())
+}
+
+pub async fn act(action: Action) -> Result<ActionOutput, CommandError> {
+    let request = DisplayRequest::Act {
+        target: Target::Agent(own_session()?),
+        action,
+    };
+    match display_request(&mut connect().await?, request).await? {
+        DisplayResponse::Acted(output) => Ok(output),
+        _ => Err(CommandError::UnexpectedReply),
+    }
 }
 
 fn click(args: ClickArgs) -> Action {

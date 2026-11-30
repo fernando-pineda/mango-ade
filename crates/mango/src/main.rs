@@ -6,14 +6,17 @@ mod computer;
 mod daemon;
 mod directory;
 mod displays;
+mod doctor;
 mod inbox;
 mod layout;
+mod mcp;
 mod ping;
 mod read;
 mod secret;
 mod send;
 mod session;
 mod status;
+mod update;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -54,6 +57,9 @@ enum Command {
     #[cfg(target_os = "linux")]
     #[command(subcommand)]
     Computer(computer::ComputerCommand),
+    Doctor(doctor::DoctorArgs),
+    Update(update::UpdateArgs),
+    Mcp,
 }
 
 #[cfg(target_os = "linux")]
@@ -114,6 +120,9 @@ fn run(command: Command) -> Result<(), CliError> {
             Command::Browser(BrowserCommand::Open(args)) => browser::open(args).await?,
             #[cfg(target_os = "linux")]
             Command::Computer(command) => computer::run(command).await?,
+            Command::Doctor(args) => doctor::run(args).await?,
+            Command::Update(args) => update::run(args).await?,
+            Command::Mcp => mcp::run().await?,
         }
         Ok(())
     })

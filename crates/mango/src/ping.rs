@@ -42,9 +42,8 @@ pub async fn run(args: PingArgs) -> Result<(), PingError> {
         }
         None => Client::connect_unix(&socket).await?,
     };
-    let CoreResponse::Pong = client.request::<Core>(CoreRequest::Ping).await?;
     let report = PingReport {
-        daemon_version: &client.welcome().daemon_version,
+        daemon_version: &daemon_version(&mut client).await?,
         protocol_version: PROTOCOL_VERSION,
     };
     if args.json {
@@ -56,6 +55,11 @@ pub async fn run(args: PingArgs) -> Result<(), PingError> {
         );
     }
     Ok(())
+}
+
+pub async fn daemon_version(client: &mut Client) -> Result<String, ClientError> {
+    let CoreResponse::Pong = client.request::<Core>(CoreRequest::Ping).await?;
+    Ok(client.welcome().daemon_version.clone())
 }
 
 fn parse_remote(value: &str) -> Result<SocketAddr, String> {

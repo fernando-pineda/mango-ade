@@ -166,3 +166,545 @@ fn failures_exit_with_distinct_codes() {
     );
     assert_eq!(unreachable.status.code(), Some(3));
 }
+
+fn json(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).unwrap()
+}
+
+fn checks_by_name(report: &serde_json::Value) -> Vec<(String, &serde_json::Value)> {
+    report
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| (check["name"].as_str().unwrap().to_owned(), check))
+        .collect()
+}
+
+#[test]
+fn doctor_reports_every_check_as_json() {
+    let host = Host::start();
+
+    let report = json(&host.ok(None, &["doctor", "--json"]));
+
+    let checks = checks_by_name(&report);
+    let names: Vec<&str> = checks.iter().map(|(name, _)| name.as_str()).collect();
+    let expected: &[&str] = if cfg!(target_os = "linux") {
+        &[
+            "daemon",
+            "state",
+            "tailscale",
+            "display",
+            "service",
+            "linger",
+        ]
+    } else {
+        &["daemon", "state", "tailscale"]
+    };
+    assert_eq!(names, expected);
+    let daemon = checks[0].1;
+    assert_eq!(daemon["ok"], true);
+    assert_eq!(daemon["required"], true);
+    assert!(
+        daemon["detail"]
+            .as_str()
+            .unwrap()
+            .contains(env!("CARGO_PKG_VERSION")),
+        "{daemon}"
+    );
+    let state = checks[1].1;
+    assert_eq!(state["ok"], true);
+    assert_eq!(state["required"], true);
+    for (name, check) in &checks[2..] {
+        assert_eq!(check["required"], false, "{name}");
+    }
+    if cfg!(target_os = "linux") {
+        let display = checks[3].1;
+        assert_eq!(display["ok"], false);
+        assert!(
+            display["detail"].as_str().unwrap().contains("family 3"),
+            "{display}"
+        );
+    }
+}
+
+#[test]
+fn doctor_fails_when_the_daemon_is_unreachable() {
+    let host = Host::start();
+
+    let output = mango(&host.dir.join("missing"), None)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let report = json(&String::from_utf8(output.stdout).unwrap());
+    let daemon = &report[0];
+    assert_eq!(daemon["name"], "daemon");
+    assert_eq!(daemon["ok"], false);
+    assert!(daemon["fix"].as_str().is_some_and(|fix| !fix.is_empty()));
+    let text = mango(&host.dir.join("missing"), None)
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert_eq!(text.status.code(), Some(1));
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .starts_with("missing"),
+    );
+}
+
+const SECRET: &str = "hunter2-correct-horse";
+
+fn store_secret(host: &Host, name: &str) {
+    let socket = host.dir.join("mango.sock");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut client = mango_client::Client::connect_unix(&socket).await.unwrap();
+        let entry = mango_vault::Entry {
+            name: name.to_owned(),
+            user: "deploy".to_owned(),
+            password: mango_vault::Password::new(SECRET.to_owned()),
+            note: "test entry".to_owned(),
+        };
+        let response = client
+            .request::<mango_vault::Vault>(mango_vault::VaultRequest::Add(entry))
+            .await
+            .unwrap();
+        assert_eq!(response, mango_vault::VaultResponse::Stored);
+    });
+}
+
+struct Mcp {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    transcript: String,
+    next_id: u64,
+}
+
+impl Mcp {
+    fn start(host: &Host, session: Option<&str>) -> Self {
+        let mut child = mango(&host.dir, session)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            stdin,
+            stdout,
+            transcript: String::new(),
+            next_id: 0,
+        }
+    }
+
+    fn write(&mut self, line: &str) {
+        use std::io::Write;
+        writeln!(self.stdin, "{line}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn read(&mut self) -> serde_json::Value {
+        use std::io::BufRead;
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        assert!(line.ends_with('\n'), "the server closed stdout: {line:?}");
+        self.transcript.push_str(&line);
+        json(&line)
+    }
+
+    fn send(&mut self, method: &str, params: serde_json::Value) -> u64 {
+        self.next_id += 1;
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": self.next_id,
+            "method": method,
+            "params": params,
+        });
+        self.write(&request.to_string());
+        self.next_id
+    }
+
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let id = self.send(method, params);
+        let reply = self.read();
+        assert_eq!(reply["id"], id, "{reply}");
+        assert_eq!(reply["jsonrpc"], "2.0", "{reply}");
+        reply
+    }
+
+    fn call(&mut self, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let reply = self.request(
+            "tools/call",
+            serde_json::json!({ "name": tool, "arguments": arguments }),
+        );
+        reply["result"].clone()
+    }
+
+    fn call_ok(&mut self, tool: &str, arguments: serde_json::Value) -> String {
+        let result = self.call(tool, arguments);
+        assert_eq!(result["isError"], false, "{tool}: {result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    fn call_error(&mut self, tool: &str, arguments: serde_json::Value) -> String {
+        let result = self.call(tool, arguments);
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+}
+
+#[test]
+fn mcp_server_answers_the_protocol_and_every_tool_group() {
+    let mut host = Host::start();
+    let agent = host.new_root("agent");
+    store_secret(&host, "deploy-token");
+    let mut mcp = Mcp::start(&host, Some(&agent));
+
+    let initialized = mcp.request(
+        "initialize",
+        serde_json::json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1" },
+        }),
+    );
+    assert_eq!(initialized["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "mango");
+    assert!(initialized["result"]["capabilities"]["tools"].is_object());
+    mcp.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    assert_eq!(
+        mcp.request("ping", serde_json::json!({}))["result"],
+        serde_json::json!({})
+    );
+
+    let listed = mcp.request("tools/list", serde_json::json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| {
+            assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+            tool["name"].as_str().unwrap()
+        })
+        .collect();
+    let mut expected = vec![
+        "session_new",
+        "session_list",
+        "session_close",
+        "status",
+        "send",
+        "inbox",
+        "read",
+        "layout_split",
+        "secret_list",
+        "secret_fill",
+        "secret_run",
+    ];
+    if cfg!(target_os = "linux") {
+        expected.extend(["browser_open", "computer"]);
+    }
+    assert_eq!(names, expected);
+
+    let created = json(&mcp.call_ok(
+        "session_new",
+        serde_json::json!({ "name": "worker", "command": ["cat"] }),
+    ));
+    let worker_id = created["id"].as_u64().unwrap();
+    let worker = worker_id.to_string();
+    assert_eq!(created["parent"].to_string(), agent);
+    let sessions = json(&mcp.call_ok("session_list", serde_json::json!({})));
+    assert!(
+        sessions
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|session| session["id"] == worker_id),
+        "{sessions}"
+    );
+
+    mcp.call_ok(
+        "status",
+        serde_json::json!({ "state": "working", "text": "busy" }),
+    );
+    assert!(
+        host.ok(None, &["session", "ls"])
+            .contains(&format!("{agent}\t-\tworking\tagent")),
+    );
+
+    host.ok(Some(&worker), &["send", &agent, "first"]);
+    let inbox = json(&mcp.call_ok("inbox", serde_json::json!({})));
+    assert_eq!(inbox[0]["text"], "first");
+    assert_eq!(inbox[0]["from"].to_string(), worker);
+    let waiting = mcp.send(
+        "tools/call",
+        serde_json::json!({ "name": "inbox", "arguments": { "wait": true } }),
+    );
+    let pinged = mcp.request("ping", serde_json::json!({}));
+    assert_eq!(pinged["result"], serde_json::json!({}));
+    host.ok(Some(&worker), &["send", &agent, "second"]);
+    let waited = mcp.read();
+    assert_eq!(waited["id"], waiting);
+    let waited = json(waited["result"]["content"][0]["text"].as_str().unwrap());
+    assert_eq!(waited[0]["text"], "second");
+    let abandoned = mcp.send(
+        "tools/call",
+        serde_json::json!({ "name": "inbox", "arguments": { "wait": true } }),
+    );
+    mcp.write(
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": abandoned, "reason": "timed out" },
+        })
+        .to_string(),
+    );
+    mcp.request("ping", serde_json::json!({}));
+    std::thread::sleep(Duration::from_millis(200));
+    host.ok(Some(&worker), &["send", &agent, "third"]);
+    let after_cancel = json(&mcp.call_ok("inbox", serde_json::json!({})));
+    assert_eq!(after_cancel[0]["text"], "third");
+    mcp.call_error("inbox", serde_json::json!({ "wait": true, "last": 2 }));
+    let sent = json(&mcp.call_ok(
+        "send",
+        serde_json::json!({ "session": worker_id, "text": "reply" }),
+    ));
+    assert_eq!(sent.as_array().unwrap().len(), 1);
+    assert_eq!(
+        host.ok(Some(&worker), &["inbox"]),
+        format!("from {agent}: reply\n")
+    );
+
+    mcp.call_ok(
+        "read",
+        serde_json::json!({ "session": worker_id, "last": 5 }),
+    );
+    mcp.call_ok(
+        "layout_split",
+        serde_json::json!({ "session": worker_id, "direction": "right" }),
+    );
+
+    let entries = json(&mcp.call_ok("secret_list", serde_json::json!({})));
+    assert_eq!(
+        entries,
+        serde_json::json!([{ "name": "deploy-token", "user": "deploy", "note": "test entry" }])
+    );
+    let ran = json(&mcp.call_ok(
+        "secret_run",
+        serde_json::json!({
+            "env": ["TOKEN=deploy-token"],
+            "command": ["sh", "-c", "printf %s \"$TOKEN\"; printf %s \"$TOKEN\" >&2; exit 3"],
+        }),
+    ));
+    assert_eq!(
+        ran,
+        serde_json::json!({ "exit_code": 3, "stdout": "[secret]", "stderr": "[secret]" })
+    );
+    mcp.call_error("secret_fill", serde_json::json!({ "name": "deploy-token" }));
+    mcp.call_error(
+        "secret_run",
+        serde_json::json!({ "env": ["TOKEN"], "command": ["true"] }),
+    );
+
+    if cfg!(target_os = "linux") {
+        let refused = mcp.call_error(
+            "browser_open",
+            serde_json::json!({ "url": "https://example.com" }),
+        );
+        assert!(refused.contains("family 3"), "{refused}");
+        let refused = mcp.call_error("computer", serde_json::json!({ "action": "screenshot" }));
+        assert!(refused.contains("family 3"), "{refused}");
+        mcp.call_error(
+            "computer",
+            serde_json::json!({ "action": "zoom", "region": [0, 0, 1, 1] }),
+        );
+        mcp.call_error(
+            "computer",
+            serde_json::json!({ "action": "wait", "duration": 301 }),
+        );
+    }
+
+    let closed = json(&mcp.call_ok("session_close", serde_json::json!({ "session": worker_id })));
+    assert_eq!(closed.to_string(), format!("[{worker}]"));
+
+    mcp.call_error("session_new", serde_json::json!({ "name": "no command" }));
+    mcp.call_error("status", serde_json::json!({ "state": "sleeping" }));
+    let unknown_tool = mcp.request(
+        "tools/call",
+        serde_json::json!({ "name": "format_disk", "arguments": {} }),
+    );
+    assert_eq!(unknown_tool["error"]["code"], -32602, "{unknown_tool}");
+    let unknown_method = mcp.request("resources/list", serde_json::json!({}));
+    assert_eq!(unknown_method["error"]["code"], -32601, "{unknown_method}");
+    mcp.write("{not json");
+    let garbage = mcp.read();
+    assert_eq!(garbage["error"]["code"], -32700, "{garbage}");
+    assert!(garbage["id"].is_null());
+
+    assert!(!mcp.transcript.contains(SECRET), "{}", mcp.transcript);
+}
+
+#[test]
+fn mcp_tools_that_need_a_session_refuse_outside_one() {
+    let host = Host::start();
+    let mut mcp = Mcp::start(&host, None);
+
+    let refused = mcp.call_error("status", serde_json::json!({ "state": "done" }));
+
+    assert!(refused.contains("MANGO_SESSION"), "{refused}");
+    mcp.call_ok("session_list", serde_json::json!({}));
+}
+
+fn release_asset() -> String {
+    format!("mango-{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn executable(path: &Path, contents: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, contents).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn install_without_service_leaves_the_binary_the_skill_and_a_passing_doctor() {
+    let host = Host::start();
+    let assets = host.dir.join("assets");
+    let home = host.dir.join("home");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let binary = std::fs::read(MANGO).unwrap();
+    executable(&assets.join(release_asset()), &binary);
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let skill = std::fs::read(repo.join("skill/mango/SKILL.md")).unwrap();
+    std::fs::write(assets.join("SKILL.md"), &skill).unwrap();
+
+    for _ in 0..2 {
+        let installed = Command::new("sh")
+            .arg(repo.join("install.sh"))
+            .args(["--no-service", "--from"])
+            .arg(format!("file://{}", assets.display()))
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_STATE_HOME", host.dir.join("state"))
+            .env("MANGO_SOCK", host.dir.join("mango.sock"))
+            .env_remove("MANGO_SESSION")
+            .output()
+            .unwrap();
+        assert!(
+            installed.status.success(),
+            "install.sh failed: {}{}",
+            String::from_utf8_lossy(&installed.stdout),
+            String::from_utf8_lossy(&installed.stderr)
+        );
+        let stdout = String::from_utf8(installed.stdout).unwrap();
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.starts_with("ok") && line.contains("daemon")),
+            "{stdout}"
+        );
+    }
+
+    let installed = home.join(".local/bin/mango");
+    assert_eq!(std::fs::read(&installed).unwrap(), binary);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(
+        std::fs::read(home.join(".claude/skills/mango/SKILL.md")).unwrap(),
+        skill
+    );
+    assert!(!home.join(".config/systemd").exists());
+    let leftovers: Vec<_> = std::fs::read_dir(home.join(".local/bin"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(leftovers, ["mango"]);
+    let doctor = Command::new(&installed)
+        .arg("doctor")
+        .env("HOME", &home)
+        .env("XDG_STATE_HOME", host.dir.join("state"))
+        .env("MANGO_SOCK", host.dir.join("mango.sock"))
+        .env_remove("MANGO_SESSION")
+        .output()
+        .unwrap();
+    assert!(doctor.status.success(), "{doctor:?}");
+}
+
+#[test]
+fn update_replaces_the_binary_and_keeps_it_on_failure() {
+    let host = Host::start();
+    let assets = host.dir.join("assets");
+    let bin = host.dir.join("bin");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let binary = std::fs::read(MANGO).unwrap();
+    let installed = bin.join("mango");
+    executable(&installed, &binary);
+    let update = || {
+        Command::new(&installed)
+            .args(["update", "--from"])
+            .arg(format!("file://{}", assets.display()))
+            .output()
+            .unwrap()
+    };
+    let bin_entries = || -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(&bin)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    };
+
+    let missing = update();
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains(&release_asset()),
+        "{missing:?}"
+    );
+    assert_eq!(std::fs::read(&installed).unwrap(), binary);
+    assert_eq!(bin_entries(), ["mango"]);
+
+    executable(&assets.join(release_asset()), &binary);
+    let current = update();
+    assert!(current.status.success(), "{current:?}");
+    assert_eq!(
+        String::from_utf8(current.stdout).unwrap(),
+        format!("mango {} is up to date\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(std::fs::read(&installed).unwrap(), binary);
+    assert_eq!(bin_entries(), ["mango"]);
+
+    let newer = b"#!/bin/sh\necho 'mango 9.9.9'\n";
+    executable(&assets.join(release_asset()), newer);
+    let updated = update();
+    assert!(updated.status.success(), "{updated:?}");
+    assert!(
+        String::from_utf8(updated.stdout)
+            .unwrap()
+            .contains(&format!(
+                "mango {} -> mango 9.9.9",
+                env!("CARGO_PKG_VERSION")
+            )),
+    );
+    assert_eq!(std::fs::read(&installed).unwrap(), newer);
+    assert_eq!(bin_entries(), ["mango"]);
+}

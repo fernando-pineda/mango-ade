@@ -3,7 +3,7 @@ use std::process::Command;
 
 use clap::Subcommand;
 use mango_client::Client;
-use mango_vault::{Password, VaultRequest, VaultResponse};
+use mango_vault::{EntrySummary, Password, VaultRequest, VaultResponse};
 
 use crate::command::{CommandError, connect, own_session, print_json, vault_request};
 
@@ -30,7 +30,7 @@ pub struct Binding {
     entry: String,
 }
 
-fn parse_binding(value: &str) -> Result<Binding, String> {
+pub fn parse_binding(value: &str) -> Result<Binding, String> {
     match value.split_once('=') {
         Some((variable, entry))
             if !variable.is_empty() && !entry.is_empty() && !variable.contains('\0') =>
@@ -46,13 +46,13 @@ fn parse_binding(value: &str) -> Result<Binding, String> {
 
 pub async fn run(command: SecretCommand) -> Result<(), CommandError> {
     match command {
-        SecretCommand::Ls { json } => list(json).await,
+        SecretCommand::Ls { json } => print_list(json).await,
         SecretCommand::Fill { name } => fill(name).await,
         SecretCommand::Run { bindings, command } => run_with(bindings, command).await,
     }
 }
 
-async fn fill(name: String) -> Result<(), CommandError> {
+pub async fn fill(name: String) -> Result<(), CommandError> {
     let request = VaultRequest::Fill {
         name,
         session: own_session()?,
@@ -63,12 +63,15 @@ async fn fill(name: String) -> Result<(), CommandError> {
     }
 }
 
-async fn list(json: bool) -> Result<(), CommandError> {
-    let VaultResponse::Entries(entries) =
-        vault_request(&mut connect().await?, VaultRequest::List).await?
-    else {
-        return Err(CommandError::UnexpectedReply);
-    };
+pub async fn list() -> Result<Vec<EntrySummary>, CommandError> {
+    match vault_request(&mut connect().await?, VaultRequest::List).await? {
+        VaultResponse::Entries(entries) => Ok(entries),
+        _ => Err(CommandError::UnexpectedReply),
+    }
+}
+
+async fn print_list(json: bool) -> Result<(), CommandError> {
+    let entries = list().await?;
     if json {
         return print_json(&entries);
     }
@@ -79,12 +82,7 @@ async fn list(json: bool) -> Result<(), CommandError> {
 }
 
 async fn run_with(bindings: Vec<Binding>, command: Vec<String>) -> Result<(), CommandError> {
-    let mut client = connect().await?;
-    let mut variables = Vec::with_capacity(bindings.len());
-    for binding in bindings {
-        let password = reveal(&mut client, binding.entry).await?;
-        variables.push((binding.variable, password));
-    }
+    let variables = reveal_all(bindings).await?;
     let (program, args) = command
         .split_first()
         .expect("clap requires at least one command word");
@@ -100,6 +98,16 @@ async fn run_with(bindings: Vec<Binding>, command: Vec<String>) -> Result<(), Co
         program: program.clone(),
         source,
     })
+}
+
+pub async fn reveal_all(bindings: Vec<Binding>) -> Result<Vec<(String, Password)>, CommandError> {
+    let mut client = connect().await?;
+    let mut variables = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let password = reveal(&mut client, binding.entry).await?;
+        variables.push((binding.variable, password));
+    }
+    Ok(variables)
 }
 
 async fn reveal(client: &mut Client, name: String) -> Result<Password, CommandError> {

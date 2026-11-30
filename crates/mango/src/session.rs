@@ -40,18 +40,26 @@ pub async fn run(command: SessionCommand) -> Result<(), CommandError> {
             name,
             cwd,
             command,
-        } => create(parent, name, cwd, command).await,
-        SessionCommand::Ls { json } => list(json).await,
-        SessionCommand::Close { tree, session } => close(session, tree).await,
+        } => {
+            println!("{}", create(parent, name, cwd, command).await?.id.0);
+            Ok(())
+        }
+        SessionCommand::Ls { json } => print_list(json).await,
+        SessionCommand::Close { tree, session } => {
+            for session in close(session, tree).await? {
+                println!("{}", session.0);
+            }
+            Ok(())
+        }
     }
 }
 
-async fn create(
+pub async fn create(
     parent: Option<SessionId>,
     name: String,
     cwd: Option<PathBuf>,
     command: Vec<String>,
-) -> Result<(), CommandError> {
+) -> Result<SessionInfo, CommandError> {
     let parent = match parent {
         Some(parent) => Some(parent),
         None => current_session()?,
@@ -68,16 +76,18 @@ async fn create(
     else {
         return Err(CommandError::UnexpectedReply);
     };
-    println!("{}", info.id.0);
-    Ok(())
+    Ok(info)
 }
 
-async fn list(json: bool) -> Result<(), CommandError> {
-    let SessionResponse::Sessions(sessions) =
-        session_request(&mut connect().await?, SessionRequest::List).await?
-    else {
-        return Err(CommandError::UnexpectedReply);
-    };
+pub async fn list() -> Result<Vec<SessionInfo>, CommandError> {
+    match session_request(&mut connect().await?, SessionRequest::List).await? {
+        SessionResponse::Sessions(sessions) => Ok(sessions),
+        _ => Err(CommandError::UnexpectedReply),
+    }
+}
+
+async fn print_list(json: bool) -> Result<(), CommandError> {
+    let sessions = list().await?;
     if json {
         return print_json(&sessions);
     }
@@ -102,14 +112,10 @@ fn list_line(session: &SessionInfo) -> String {
     format!("{}\t{parent}\t{state}\t{}", session.id.0, session.name)
 }
 
-async fn close(session: SessionId, tree: bool) -> Result<(), CommandError> {
+pub async fn close(session: SessionId, tree: bool) -> Result<Vec<SessionId>, CommandError> {
     let request = SessionRequest::Close { session, tree };
-    let SessionResponse::Closed(closed) = session_request(&mut connect().await?, request).await?
-    else {
-        return Err(CommandError::UnexpectedReply);
-    };
-    for session in closed {
-        println!("{}", session.0);
+    match session_request(&mut connect().await?, request).await? {
+        SessionResponse::Closed(closed) => Ok(closed),
+        _ => Err(CommandError::UnexpectedReply),
     }
-    Ok(())
 }
