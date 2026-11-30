@@ -6,7 +6,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import type { PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
-import { viewStore } from "@/state/view"
+import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
 import { botEditorStore, usableProviders } from "./store"
@@ -36,6 +36,7 @@ export function NoReadyProvider({ className }: { className?: string }) {
 
 function manageProviders() {
   botEditorStore.set(null)
+  settingsSectionStore.set("providers")
   viewStore.set("settings")
 }
 

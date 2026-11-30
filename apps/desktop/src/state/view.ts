@@ -5,7 +5,7 @@ export type View = "terminals" | "files" | "bots" | "vault" | "settings"
 
 export const viewStore = createStore<View>("terminals")
 
-export type SettingsSection = "skill" | "machines" | "agents" | "notifications" | "updates" | "usage" | "mods"
+export type SettingsSection = "skill" | "machines" | "agents" | "providers" | "notifications" | "updates" | "usage" | "mods"
 
 export const settingsSectionStore = createStore<SettingsSection>("skill")
 

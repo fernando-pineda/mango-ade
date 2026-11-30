@@ -57,8 +57,12 @@ export async function loadProviders(place: PlaceId) {
 }
 
 export async function checkProviders(place: PlaceId) {
-  const providers = await checkBotProviders(place)
-  update(place, (previous) => ({ ...previous, providers, providersError: null }))
+  try {
+    const providers = await checkBotProviders(place)
+    update(place, (previous) => ({ ...previous, providers, providersError: null }))
+  } catch (failure) {
+    update(place, (previous) => ({ ...previous, providersError: `Could not check the providers: ${String(failure)}` }))
+  }
 }
 
 export async function setProviderEnabled(place: PlaceId, provider: string, enabled: boolean) {
