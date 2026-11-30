@@ -33,6 +33,7 @@ tauri-plugin-notification = "2.8.1"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
 toml = { workspace = true, features = ["display"] }
+toml_edit.workspace = true
 
 [dev-dependencies]
 mango-bus.workspace = true

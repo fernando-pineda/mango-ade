@@ -30,7 +30,7 @@ async function userMod(name: string, source: string): Promise<ModSource> {
   return { name, origin: "user", location: join(folder, name), load: () => import(/* @vite-ignore */ pathToFileURL(file).href) }
 }
 
-const api = () => modApi({})
+const api = () => modApi({}, () => undefined)
 
 describe("mods loader", () => {
   it("loads a mod written after the app was built and keeps the others when some fail", async () => {

@@ -13,7 +13,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::attach::Attachments;
-use crate::config::{self, ConfigError, PlaceConfig, PlaceId, Target};
+use crate::config::{self, ConfigError, PlaceConfig, PlaceId, Target, UsageCommand};
 use crate::input::{self, InputChunk};
 use crate::watch::{self, PublishSplit};
 
@@ -270,6 +270,20 @@ impl Places {
     ) -> Result<Vec<String>, CommandError> {
         let _turn = self.config_writes.lock().await;
         Ok(config::save_skill_folders(folders)?)
+    }
+
+    pub async fn save_usage_shown(&self, id: &str, shown: bool) -> Result<(), CommandError> {
+        let _turn = self.config_writes.lock().await;
+        Ok(config::save_usage_shown(id, shown)?)
+    }
+
+    pub async fn save_usage_command(
+        &self,
+        name: &str,
+        command: Option<&UsageCommand>,
+    ) -> Result<(), CommandError> {
+        let _turn = self.config_writes.lock().await;
+        Ok(config::save_usage_command(name, command)?)
     }
 
     fn install(&self, config: PlaceConfig) {

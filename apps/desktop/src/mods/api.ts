@@ -57,8 +57,9 @@ export type ModApi = {
   hostStats: (place: PlaceId) => Promise<HostStats>
   hostDetails: (place: PlaceId) => Promise<HostDetails>
   settings: () => Promise<Settings>
+  reload: () => void
 }
 
-export function modApi(config: ConfigTable): ModApi {
-  return { React, config, run: runCommand, hostStats, hostDetails, settings: loadSettings }
+export function modApi(config: ConfigTable, reload: () => void): ModApi {
+  return { React, config, run: runCommand, hostStats, hostDetails, settings: loadSettings, reload }
 }

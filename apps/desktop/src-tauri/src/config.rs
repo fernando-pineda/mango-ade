@@ -8,15 +8,26 @@ use mango_transport::{
     HostCredentialPaths, QUIC_PORT, TailscaleCli, default_config_path, default_socket_path,
 };
 use serde::{Deserialize, Serialize};
-use toml::{Table, Value};
+use toml::Table;
+use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike};
 
 const DEFAULT_SKILL_FOLDER: &str = "~/.claude/skills/mango";
+const USAGE_MOD: &str = "subscription-usage";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PlaceId {
     Host,
     Local,
+}
+
+impl PlaceId {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Local => "local",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +83,12 @@ struct SkillSection {
     folders: Vec<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct UsageCommand {
+    pub place: PlaceId,
+    pub command: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("cannot read {path}: {source}")]
@@ -84,6 +101,11 @@ pub enum ConfigError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[error("invalid {path}: {source}")]
+    Edit {
+        path: PathBuf,
+        source: toml_edit::TomlError,
+    },
     #[error("cannot write {path}: {source}")]
     Write {
         path: PathBuf,
@@ -91,12 +113,18 @@ pub enum ConfigError {
     },
     #[error("{0} must be a table")]
     NotATable(&'static str),
+    #[error("{0} must be a list of strings")]
+    NotAList(&'static str),
     #[error("invalid host address {0}, expected an IP address with an optional port")]
     Address(String),
     #[error("invalid skill folder {0}, expected a path that starts with ~/ or / and has no ..")]
     Folder(String),
     #[error("at least one skill folder is needed")]
     NoFolders,
+    #[error("a usage command needs a name")]
+    NoCommandName,
+    #[error("the usage command {0} is empty")]
+    EmptyCommand(String),
     #[error(transparent)]
     ConfigPath(#[from] mango_transport::ConfigPathError),
     #[error(transparent)]
@@ -156,6 +184,14 @@ pub fn save_host(address: &str, name: &str) -> Result<SavedHost, ConfigError> {
 
 pub fn save_skill_folders(folders: &[String]) -> Result<Vec<String>, ConfigError> {
     write_skill_folders(&default_config_path()?, folders)
+}
+
+pub fn save_usage_shown(id: &str, shown: bool) -> Result<(), ConfigError> {
+    write_usage_shown(&default_config_path()?, id, shown)
+}
+
+pub fn save_usage_command(name: &str, command: Option<&UsageCommand>) -> Result<(), ConfigError> {
+    write_usage_command(&default_config_path()?, name, command)
 }
 
 fn local_label() -> &'static str {
@@ -234,12 +270,12 @@ fn write_host(path: &Path, address: &str, name: &str) -> Result<(HostEntry, bool
     parse_address(address)?;
     let name = Some(name.trim()).filter(|name| !name.is_empty());
     let mut moved = true;
-    edit(path, |table| {
-        let host = section(table, "host")?;
-        moved = host.get("address").and_then(Value::as_str) != Some(address);
-        host.insert("address".to_owned(), address.into());
+    edit(path, |root| {
+        let host = section(root, "host")?;
+        moved = host.get("address").and_then(Item::as_str) != Some(address);
+        host.insert("address", toml_edit::value(address));
         match name {
-            Some(name) => host.insert("name".to_owned(), name.into()),
+            Some(name) => host.insert("name", toml_edit::value(name)),
             None => host.remove("name"),
         };
         Ok(())
@@ -264,29 +300,89 @@ fn write_skill_folders(path: &Path, folders: &[String]) -> Result<Vec<String>, C
     if let Some(folder) = kept.iter().find(|folder| !is_skill_folder(folder)) {
         return Err(ConfigError::Folder(folder.clone()));
     }
-    edit(path, |table| {
-        let skill = section(table, "skill")?;
-        skill.insert(
-            "folders".to_owned(),
-            Value::Array(kept.iter().map(|folder| folder.as_str().into()).collect()),
-        );
+    edit(path, |root| {
+        section(root, "skill")?.insert("folders", toml_edit::value(strings(&kept)));
         Ok(())
     })?;
     Ok(kept)
 }
 
+fn write_usage_shown(path: &Path, id: &str, shown: bool) -> Result<(), ConfigError> {
+    edit(path, |root| {
+        let usage = usage_section(root)?;
+        let mut hidden = match usage.get("hidden") {
+            None => Vec::new(),
+            Some(item) => item
+                .as_array()
+                .and_then(|ids| {
+                    ids.iter()
+                        .map(|id| id.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or(ConfigError::NotAList("hidden"))?,
+        };
+        hidden.retain(|known| known != id);
+        if !shown {
+            hidden.push(id.to_owned());
+        }
+        usage.insert("hidden", toml_edit::value(strings(&hidden)));
+        Ok(())
+    })
+}
+
+fn write_usage_command(
+    path: &Path,
+    name: &str,
+    command: Option<&UsageCommand>,
+) -> Result<(), ConfigError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ConfigError::NoCommandName);
+    }
+    let entry = command
+        .map(|command| {
+            let line = command.command.trim();
+            if line.is_empty() {
+                return Err(ConfigError::EmptyCommand(name.to_owned()));
+            }
+            let mut entry = InlineTable::new();
+            entry.insert("place", command.place.name().into());
+            entry.insert("command", line.into());
+            Ok(entry)
+        })
+        .transpose()?;
+    edit(path, |root| {
+        let commands = section(usage_section(root)?, "commands")?;
+        match entry {
+            Some(entry) => commands.insert(name, toml_edit::value(entry)),
+            None => commands.remove(name),
+        };
+        Ok(())
+    })
+}
+
+fn strings(values: &[String]) -> Array {
+    values.iter().map(String::as_str).collect()
+}
+
+fn usage_section(root: &mut dyn TableLike) -> Result<&mut dyn TableLike, ConfigError> {
+    section(section(root, "mods")?, USAGE_MOD)
+}
+
 fn edit(
     path: &Path,
-    change: impl FnOnce(&mut Table) -> Result<(), ConfigError>,
+    change: impl FnOnce(&mut dyn TableLike) -> Result<(), ConfigError>,
 ) -> Result<(), ConfigError> {
-    let mut table = match read_text(path)? {
-        Some(text) => text.parse::<Table>().map_err(|source| ConfigError::Parse {
-            path: path.to_owned(),
-            source,
-        })?,
-        None => Table::new(),
+    let mut document = match read_text(path)? {
+        Some(text) => text
+            .parse::<DocumentMut>()
+            .map_err(|source| ConfigError::Edit {
+                path: path.to_owned(),
+                source,
+            })?,
+        None => DocumentMut::new(),
     };
-    change(&mut table)?;
+    change(document.as_table_mut())?;
     let write_error = |source| ConfigError::Write {
         path: path.to_owned(),
         source,
@@ -301,7 +397,7 @@ fn edit(
     };
     let staged = target.with_extension("toml.new");
     let written = std::fs::File::create(&staged).and_then(|mut file| {
-        file.write_all(table.to_string().as_bytes())?;
+        file.write_all(document.to_string().as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&staged, &target)
     });
@@ -311,11 +407,18 @@ fn edit(
     written.map_err(write_error)
 }
 
-fn section<'a>(table: &'a mut Table, name: &'static str) -> Result<&'a mut Table, ConfigError> {
+fn section<'a>(
+    table: &'a mut dyn TableLike,
+    name: &'static str,
+) -> Result<&'a mut dyn TableLike, ConfigError> {
+    if !table.contains_key(name) {
+        let mut fresh = toml_edit::Table::new();
+        fresh.set_implicit(true);
+        table.insert(name, Item::Table(fresh));
+    }
     table
-        .entry(name)
-        .or_insert_with(|| Value::Table(Table::new()))
-        .as_table_mut()
+        .get_mut(name)
+        .and_then(Item::as_table_like_mut)
         .ok_or(ConfigError::NotATable(name))
 }
 
@@ -334,7 +437,10 @@ fn parse_address(value: &str) -> Result<SocketAddr, ConfigError> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{ConfigError, HostEntry, read_at, write_host, write_skill_folders};
+    use super::{
+        ConfigError, HostEntry, PlaceId, UsageCommand, read_at, write_host, write_skill_folders,
+        write_usage_command, write_usage_shown,
+    };
 
     struct Dir(PathBuf);
 
@@ -422,7 +528,7 @@ mod tests {
         std::fs::write(&path, "[host\naddress = ").unwrap();
         assert!(matches!(
             write_host(&path, "100.64.0.7", "vps"),
-            Err(ConfigError::Parse { .. })
+            Err(ConfigError::Edit { .. })
         ));
         assert!(matches!(
             write_host(&path, "vps.example", "vps"),
@@ -442,6 +548,134 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[host\naddress = ");
+    }
+
+    const HAND_WRITTEN: &str = "# my mango config\n[theme]\nname = \"dark\" # keep\n\n[mods.subscription-usage]\n# owner providers\n[[mods.subscription-usage.providers]]\nid = \"claude\" # on the vps\nplace = \"host\"\n\n[[mods.subscription-usage.providers]]\nid = \"mistral\"\nplace = \"host\"\ncommand = [\"python3\", \"mistral-usage.py\"]\n";
+
+    fn host_command(command: &str) -> UsageCommand {
+        UsageCommand {
+            place: PlaceId::Host,
+            command: command.to_owned(),
+        }
+    }
+
+    #[test]
+    fn usage_writes_keep_comments_other_tables_and_hand_written_providers() {
+        let dir = Dir::new("usage-keep");
+        let path = dir.file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, HAND_WRITTEN).unwrap();
+        write_usage_shown(&path, "antigravity", false).unwrap();
+        write_usage_shown(&path, "fal", false).unwrap();
+        write_usage_shown(&path, "antigravity", false).unwrap();
+        write_usage_shown(&path, "claude", false).unwrap();
+        write_usage_shown(&path, "claude", true).unwrap();
+        write_usage_command(&path, "My tool", Some(&host_command(" my-usage --json "))).unwrap();
+        write_usage_command(&path, "a.b", Some(&host_command("ab"))).unwrap();
+        write_usage_command(&path, "a.b", Some(&host_command("ab2"))).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let providers_start = HAND_WRITTEN.find("# owner providers").unwrap();
+        assert!(text.starts_with(&HAND_WRITTEN[..providers_start]), "{text}");
+        assert!(text.contains(&HAND_WRITTEN[providers_start..]), "{text}");
+        let usage = &read_at(&path).unwrap().mods.unwrap()["subscription-usage"];
+        assert_eq!(
+            usage["hidden"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .collect::<Vec<_>>(),
+            ["fal", "antigravity"]
+        );
+        assert_eq!(
+            usage["commands"]["My tool"]["command"].as_str(),
+            Some("my-usage --json")
+        );
+        assert_eq!(usage["commands"]["My tool"]["place"].as_str(), Some("host"));
+        assert_eq!(usage["commands"]["a.b"]["command"].as_str(), Some("ab2"));
+        assert_eq!(
+            usage["providers"][1]["command"][1].as_str(),
+            Some("mistral-usage.py")
+        );
+        write_usage_command(&path, "My tool", None).unwrap();
+        write_usage_command(&path, "missing", None).unwrap();
+        let usage = &read_at(&path).unwrap().mods.unwrap()["subscription-usage"];
+        assert!(usage["commands"].get("My tool").is_none());
+        assert_eq!(usage["commands"]["a.b"]["place"].as_str(), Some("host"));
+    }
+
+    #[test]
+    fn first_usage_write_creates_the_file_with_the_mod_table() {
+        let dir = Dir::new("usage-first");
+        let path = dir.file();
+        write_usage_shown(&path, "claude", false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "[mods.subscription-usage]\nhidden = [\"claude\"]\n");
+    }
+
+    #[test]
+    fn inline_tables_take_writes() {
+        let dir = Dir::new("usage-inline");
+        let path = dir.file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "host = { address = \"10.0.0.1\" }\nmods = { subscription-usage = { providers = [{ id = \"claude\", place = \"local\" }] } }\n",
+        )
+        .unwrap();
+        write_host(&path, "100.64.0.7", "vps").unwrap();
+        write_usage_shown(&path, "fal", false).unwrap();
+        write_usage_command(&path, "x", Some(&host_command("x"))).unwrap();
+        let file = read_at(&path).unwrap();
+        assert_eq!(file.host.unwrap().address, "100.64.0.7");
+        let usage = &file.mods.unwrap()["subscription-usage"];
+        assert_eq!(usage["providers"][0]["place"].as_str(), Some("local"));
+        assert_eq!(usage["hidden"][0].as_str(), Some("fal"));
+        assert_eq!(usage["commands"]["x"]["command"].as_str(), Some("x"));
+    }
+
+    #[test]
+    fn refused_usage_writes_leave_the_file_unchanged() {
+        let dir = Dir::new("usage-refused");
+        let path = dir.file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "mods = 1\n").unwrap();
+        assert!(matches!(
+            write_usage_shown(&path, "fal", false),
+            Err(ConfigError::NotATable("mods"))
+        ));
+        assert!(matches!(
+            write_usage_command(&path, " ", Some(&host_command("x"))),
+            Err(ConfigError::NoCommandName)
+        ));
+        assert!(matches!(
+            write_usage_command(&path, "x", Some(&host_command("  "))),
+            Err(ConfigError::EmptyCommand(name)) if name == "x"
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mods = 1\n");
+        for hidden in ["hidden = \"fal\"", "hidden = [\"fal\", 1]"] {
+            let text = format!("[mods.subscription-usage]\n{hidden}\n");
+            std::fs::write(&path, &text).unwrap();
+            assert!(matches!(
+                write_usage_shown(&path, "claude", false),
+                Err(ConfigError::NotAList("hidden"))
+            ));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn host_and_folder_writes_keep_comments() {
+        let dir = Dir::new("comments");
+        let path = dir.file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "# top\n[host]\naddress = \"10.0.0.1\" # vps\n").unwrap();
+        write_skill_folders(&path, &["~/.agents/mango".to_owned()]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("# top\n[host]\naddress = \"10.0.0.1\" # vps\n"),
+            "{text}"
+        );
     }
 
     #[test]

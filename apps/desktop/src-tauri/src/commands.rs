@@ -12,7 +12,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use crate::attach::{Attachments, Size};
 use crate::config::ConfigError;
 use crate::config::PlaceId;
-use crate::config::{self as settings_file, Settings};
+use crate::config::{self as settings_file, Settings, UsageCommand};
 use crate::display::{ControlOutcome, DisplaySize, InputOutcome, ViewTarget, Viewers};
 use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
@@ -485,6 +485,24 @@ pub async fn save_skill_folders(
     folders: Vec<String>,
 ) -> Result<Vec<String>, CommandError> {
     places.save_skill_folders(&folders).await
+}
+
+#[tauri::command]
+pub async fn save_usage_shown(
+    places: State<'_, Places>,
+    id: String,
+    shown: bool,
+) -> Result<(), CommandError> {
+    places.save_usage_shown(&id, shown).await
+}
+
+#[tauri::command]
+pub async fn save_usage_command(
+    places: State<'_, Places>,
+    name: String,
+    command: Option<UsageCommand>,
+) -> Result<(), CommandError> {
+    places.save_usage_command(&name, command.as_ref()).await
 }
 
 #[tauri::command]

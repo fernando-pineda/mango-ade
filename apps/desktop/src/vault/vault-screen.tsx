@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
@@ -17,6 +17,7 @@ import {
 } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { placesStore } from "@/state/places"
+import { vaultRequestStore } from "@/state/view"
 
 import { EntryDialog } from "./entry-dialog"
 import { EntryList, type EntryActions } from "./entry-list"
@@ -35,7 +36,11 @@ function matching(entries: readonly VaultEntry[], query: string): readonly Vault
 
 export function VaultScreen() {
   const places = placesStore.use((state) => state.places)
-  const [chosen, setChosen] = useState<PlaceId | undefined>(undefined)
+  const [request] = useState(() => vaultRequestStore.get())
+  useEffect(() => {
+    vaultRequestStore.set(null)
+  }, [])
+  const [chosen, setChosen] = useState<PlaceId | undefined>(request?.place)
   const firstConnected = places.find(isConnected)
   if (chosen === undefined && firstConnected !== undefined) setChosen(firstConnected.place)
   const current = places.find((snapshot) => snapshot.place === chosen) ?? places[0]
@@ -47,7 +52,11 @@ export function VaultScreen() {
   const [query, setQuery] = useState("")
   const [revealed, setRevealed] = useState<Revealed>(NOTHING_REVEALED)
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [editor, setEditor] = useState<{ open: boolean; entry: VaultEntry | null }>({ open: false, entry: null })
+  const [editor, setEditor] = useState<{ open: boolean; entry: VaultEntry | null; name: string }>({
+    open: request !== null,
+    entry: null,
+    name: request?.name ?? "",
+  })
   const [confirmer, setConfirmer] = useState<{ open: boolean; confirmation: Confirmation | null }>({
     open: false,
     confirmation: null,
@@ -118,7 +127,7 @@ export function VaultScreen() {
         setNotice({ tone: "info", text: `Password of ${name} copied.` })
       }),
     edit: (entry) => {
-      setEditor({ open: true, entry })
+      setEditor({ open: true, entry, name: "" })
     },
     copyToOther: (name) => {
       void attempt(() => copyToOther(name, false))
@@ -164,7 +173,7 @@ export function VaultScreen() {
           disabled={!connected}
           type="button"
           onClick={() => {
-            setEditor({ open: true, entry: null })
+            setEditor({ open: true, entry: null, name: "" })
           }}
         >
           <span className="flex items-center gap-1.5">
@@ -201,6 +210,7 @@ export function VaultScreen() {
       />
       <EntryDialog
         editing={editor.entry}
+        initialName={editor.name}
         open={editor.open}
         place={place}
         placeLabel={current.label}
