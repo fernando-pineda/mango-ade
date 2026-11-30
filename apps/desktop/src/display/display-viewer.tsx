@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react"
 
 import { HaloButton } from "@/components/ui/halo-button"
 import { HaloInput } from "@/components/ui/halo-input"
+import { addressUrl } from "@/display/address"
 import {
   controlDisplay,
   isDisplayPageOnly,
@@ -231,7 +232,7 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
     const id = viewer.current
     const typed = address.trim()
     if (id === null || typed === "") return
-    openDisplayUrl(id, /^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : `https://${typed}`).catch(report)
+    openDisplayUrl(id, addressUrl(typed)).catch(report)
   }
 
   useEffect(() => {
@@ -370,7 +371,7 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
   return (
     <div className="flex size-full flex-col bg-background">
       <div className="flex shrink-0 items-center justify-end gap-2 border-b px-3 py-1.5">
-        {pageOnly ? (
+        {pageOnly && isLive ? (
           <form
             className="mr-auto w-full max-w-md"
             onSubmit={(event) => {
