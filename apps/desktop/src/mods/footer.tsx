@@ -10,7 +10,7 @@ export function ModsFooter() {
   const failed = modsStore.use((state) => state.failed)
   const configError = modsStore.use((state) => state.configError)
   const userFilled = modsStore.use((state) => state.mods.some((mod) => mod.origin === "user" && mod.contributions.footer))
-  const problem = failed > 0 ? (failed === 1 ? "1 mod failed" : `${String(failed)} mods failed`) : configError ? "Mods config error" : null
+  const problem = failed > 0 ? (failed === 1 ? "1 mod failed" : `${String(failed)} mods failed`) : configError ? "Mods error" : null
   if (usage.length === 0 && problem === null && !userFilled) return null
   return (
     <footer className="flex h-7 shrink-0 items-center gap-2 border-t px-2 text-[11px] tabular-nums" data-footer="">

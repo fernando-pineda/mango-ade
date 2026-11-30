@@ -93,7 +93,7 @@ async function reload() {
   const apiFor = (name: string) => modApi(configFor(listing.configs, name))
   const bundled = await loadMods(BUNDLED, apiFor)
   if (current !== generation) return
-  modsStore.set(derive(bundled, listing))
+  if (listing.entries.length > 0) modsStore.set(derive(bundled, listing))
   const users = await loadMods(
     listing.entries.map((entry) => userSource(listing.folder, entry, current)),
     apiFor,
