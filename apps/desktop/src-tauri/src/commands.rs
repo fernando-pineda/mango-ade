@@ -177,7 +177,7 @@ pub async fn start_uploads(
 }
 
 #[tauri::command]
-pub fn start_download(
+pub async fn start_download(
     app: AppHandle,
     places: State<'_, Places>,
     transfers: State<'_, Transfers>,
@@ -196,6 +196,7 @@ pub fn transfers(transfers: State<'_, Transfers>) -> Vec<TransferDto> {
 }
 
 #[tauri::command]
-pub fn remove_transfer(transfers: State<'_, Transfers>, id: u64) {
+pub async fn remove_transfer(transfers: State<'_, Transfers>, id: u64) -> Result<(), CommandError> {
     transfers.remove(id);
+    Ok(())
 }

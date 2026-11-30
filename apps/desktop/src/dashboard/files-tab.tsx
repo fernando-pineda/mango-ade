@@ -201,26 +201,22 @@ function Browser({ home }: { home: string }) {
       <div className="flex min-h-0 flex-1 gap-4">
         <ContextMenu>
           <ContextMenuTrigger className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {shown === null ? (
-              <p className="p-2 text-muted-foreground">Loading…</p>
-            ) : shown.error !== null ? (
+            {shown?.error ? (
               <p className="p-2 text-destructive">{shown.error}</p>
-            ) : (
-              <>
-                {entries.length === 0 ? <p className="p-2 text-muted-foreground">This folder is empty.</p> : null}
-                <FileList
-                  dir={dir}
-                  dropDir={dropDir}
-                  entries={entries}
-                  selected={selectedName}
-                  onOpen={openEntry}
-                  onSelect={(name) => {
-                    setSelection({ dir, name })
-                  }}
-                  onUp={goUp}
-                />
-              </>
-            )}
+            ) : shown === null || entries.length === 0 ? (
+              <p className="p-2 text-muted-foreground">{shown === null ? "Loading…" : "This folder is empty."}</p>
+            ) : null}
+            <FileList
+              dir={dir}
+              dropDir={dropDir}
+              entries={entries}
+              selected={selectedName}
+              onOpen={openEntry}
+              onSelect={(name) => {
+                setSelection({ dir, name })
+              }}
+              onUp={goUp}
+            />
           </ContextMenuTrigger>
           <ContextMenuContent>
             {selected !== null && opensAsFolder(selected) ? (
