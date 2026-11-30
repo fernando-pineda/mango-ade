@@ -15,5 +15,6 @@
       "reviewer": "claude-opus-5-5-medium"
     }
   },
+  "planner": "gemini-4-carbon-medium",
   "advisor": "claude-opus-5-5-medium"
 }

@@ -28,7 +28,7 @@ It needs `bun` and `agy`. `bun-tools` also needs `rg`, `diff` and `git`; `coding
 | `mango-ade` | The `mango` skill from `skill/mango`. Skill only. |
 | `de-slop-communication` | Writing rules for replies and messages. Skill, rules, reminder, a check of the final reply. |
 | `coding-best-practices` | Code rules, best-practice skill search per stack with `npx skills`, a review pack per project. Skill, rules, reminder. |
-| `mango-orchestration` | Task triage with a builder, reviewer and advisor model per level. Rules and reminder only. The model table is `mango-orchestration/providers/<harness>.json`. |
+| `mango-orchestration` | Task triage with a builder and reviewer model per level, a planner for large tasks and an advisor. Rules and reminder only. The model table is `mango-orchestration/providers/<harness>.json`. |
 
 Everything is stored outside your repositories:
 
