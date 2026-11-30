@@ -75,7 +75,7 @@ function statusLine(provider: Provider, placeLabel: string): Line {
     case "ready":
       return { text: `Ready on ${placeLabel}`, tone: "muted" }
     case "turned-off":
-      return { text: "Off", tone: "muted" }
+      return { text: `Turned off on ${placeLabel} · Turn on to check and use`, tone: "muted" }
     case "not-found":
       return { text: `${status.command} is not installed on ${placeLabel}`, tone: "muted" }
     case "needs-vault-entry":

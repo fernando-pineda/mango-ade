@@ -44,6 +44,24 @@ function firstUsable(providers: readonly Provider[]): string {
   return providers.find((provider) => provider.status.state === "ready")?.id ?? ""
 }
 
+function disabledReason(status: Provider["status"]): string | null {
+  switch (status.state) {
+    case "ready":
+      return null
+    case "turned-off":
+      return "Turned off — enable in Settings"
+    case "not-found":
+      return "Not installed"
+    case "needs-login":
+      return "Needs login"
+    case "needs-vault-entry":
+      return "Needs vault entry"
+    case "vault-unreadable":
+    case "cannot-start":
+      return "Unavailable"
+  }
+}
+
 type LoadedModels = { provider: string; models: readonly Model[] | null; error: string | null }
 
 function useModels(place: PlaceId, provider: string): LoadedModels | null {
@@ -208,14 +226,18 @@ function BotForm({
                 <SelectValue>{chosen?.label ?? "Choose a provider"}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {listed.map((option) => (
-                  <SelectItem key={option.id} disabled={option.status.state !== "ready"} value={option.id}>
-                    <span className="flex min-w-0 flex-col">
-                      <span>{option.label}</span>
-                      {option.restricted ? null : <span className="text-[11px] text-muted-foreground">Keeps its own shell and file tools</span>}
-                    </span>
-                  </SelectItem>
-                ))}
+                {listed.map((option) => {
+                  const reason = disabledReason(option.status)
+                  return (
+                    <SelectItem key={option.id} disabled={reason !== null} value={option.id}>
+                      <span className="flex min-w-0 flex-col">
+                        <span>{option.label}</span>
+                        {reason === null ? null : <span className="text-[11px] text-muted-foreground">{reason}</span>}
+                        {option.restricted ? null : <span className="text-[11px] text-muted-foreground">Keeps its own shell and file tools</span>}
+                      </span>
+                    </SelectItem>
+                  )
+                })}
                 <button
                   className="mt-1 w-full rounded-sm border-t border-border px-2 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
                   type="button"
