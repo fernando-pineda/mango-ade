@@ -89,6 +89,14 @@ describe("focused session", () => {
     expect(focusedSession(showingDisplay, "terminals", true)).toBeNull()
   })
 
+  it("is the tab session while the agent shows a terminal tab", () => {
+    const showingTerminal = {
+      ...workspace,
+      tabs: { "host:1": { open: [{ kind: "terminal" as const, session: "host:3" }], active: "terminal:host:3" } },
+    }
+    expect(focusedSession(showingTerminal, "terminals", true)).toBe("host:3")
+  })
+
   it("is nobody without an active agent", () => {
     expect(focusedSession({ active: null, layouts: {}, tabs: {} }, "terminals", true)).toBeNull()
   })

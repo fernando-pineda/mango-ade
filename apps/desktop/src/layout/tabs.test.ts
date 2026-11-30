@@ -1,7 +1,7 @@
 import * as v from "valibot"
 import { describe, expect, it } from "vitest"
 
-import { isClosable, pruneTabs, savedTabsSchema, selectedTab, tabId, tabsOf, TERMINALS, withoutTab, withTab } from "./tabs"
+import { pruneTabs, savedTabsSchema, selectedTab, tabId, tabsOf, TERMINALS, withoutTab, withTab } from "./tabs"
 
 const AGENT = "host:1"
 const CHILD = "host:2"
@@ -59,9 +59,6 @@ describe("agent tabs", () => {
     const first = { kind: "browser", session: AGENT } as const
     const second = { kind: "terminal", session: CHILD } as const
     const tabs = withTab(withTab(tabsOf(undefined, hostOnly), first, hostOnly), second, hostOnly)
-
-    expect(isClosable()).toBe(true)
-    expect(isClosable()).toBe(true)
 
     const afterSecond = withoutTab(tabs, tabId(second))
     expect(afterSecond).toEqual({ open: [first], active: tabId(first) })

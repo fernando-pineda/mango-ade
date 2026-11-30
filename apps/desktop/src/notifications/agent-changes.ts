@@ -1,4 +1,4 @@
-import { type AgentTabs, TERMINALS } from "@/layout/tabs"
+import { type AgentTabs, tabId, tabsOf, TERMINALS } from "@/layout/tabs"
 import { findPane } from "@/layout/tree"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import type { View } from "@/state/view"
@@ -12,7 +12,11 @@ type Focus = {
 
 export function focusedSession(workspace: Focus, view: View, windowFocused: boolean): SessionKey | null {
   if (!windowFocused || view !== "terminals" || workspace.active === null) return null
-  if ((workspace.tabs[workspace.active]?.active ?? TERMINALS) !== TERMINALS) return null
+  const tabs = tabsOf(workspace.tabs[workspace.active], () => true)
+  if (tabs.active !== TERMINALS) {
+    const tab = tabs.open.find((known) => tabId(known) === tabs.active)
+    return tab?.kind === "terminal" ? tab.session : null
+  }
   const agent = workspace.layouts[workspace.active]
   if (!agent) return null
   return findPane(agent.layout, agent.focused)?.session ?? null

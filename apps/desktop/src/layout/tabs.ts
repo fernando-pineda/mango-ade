@@ -38,10 +38,6 @@ export function tabsOf(stored: AgentTabs | undefined, hasDisplay: HasDisplay): A
   return withActive(open, stored?.active ?? TERMINALS)
 }
 
-export function isClosable(): boolean {
-  return true
-}
-
 export function selectedTab(tabs: AgentTabs, id: string): AgentTabs {
   if (tabs.active === id) return tabs
   return withActive(tabs.open, id).active === id ? { ...tabs, active: id } : tabs

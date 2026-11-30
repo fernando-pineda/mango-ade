@@ -6,7 +6,7 @@ import { newTerminalTab } from "@/actions"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { HaloTabs, HaloTabsIndicator, HaloTabsList, HaloTabsTrigger } from "@/components/ui/halo-tabs"
-import { isClosable, tabId, tabsOf, TERMINALS, type Tab } from "@/layout/tabs"
+import { tabId, tabsOf, TERMINALS, type Tab } from "@/layout/tabs"
 import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import { ProgramIcon } from "@/sidebar/programs"
@@ -17,7 +17,7 @@ import { displaysOf, placesStore, type SessionEntry, type SessionKey } from "@/s
 import { closeTab, openTab, selectTab, workspaceStore } from "@/state/workspace"
 
 const ICON = 14
-const TRIGGER = "group/tab h-8 min-h-8 gap-2 px-2.5 py-0 text-[13px]"
+const TRIGGER = "group/tab h-8 min-h-8 shrink-0 gap-2 px-2.5 py-0 text-[13px]"
 
 function tabLabel(tab: Tab, agentKey: SessionKey, entry: SessionEntry | undefined): string {
   if (tab.kind === "browser") return tab.session === agentKey || !entry ? "Browser" : `Browser · ${entry.session.name}`
@@ -43,7 +43,7 @@ export function AgentTabStrip() {
       }}
     >
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 px-2" data-tab-strip>
-        <HaloTabsList className="h-full w-auto gap-1 border-b-0 pb-0">
+        <HaloTabsList className="h-full w-auto min-w-0 gap-1 overflow-x-auto border-b-0 pb-0 [scrollbar-width:none]">
           <HaloTabsTrigger className={TRIGGER} data-tab={TERMINALS} nativeButton={false} render={<div />} value={TERMINALS}>
             <ProgramIcon program={agent?.session.program ?? null} size={ICON} />
             <span className="max-w-48 truncate">{agent?.session.name ?? active}</span>
@@ -66,37 +66,35 @@ export function AgentTabStrip() {
                 {tab.kind === "terminal" && entry ? (
                   <StateIndicator state={indicatorState(entry, entry.session.lastActivityMs > (seen[tab.session] ?? 0))} />
                 ) : null}
-                {isClosable() ? (
-                  <button
-                    aria-label="Close tab"
-                    className={cn(
-                      "flex size-4 items-center justify-center rounded text-muted-foreground transition-opacity duration-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100",
-                      isActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100",
-                    )}
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      if (tab.kind === "terminal" && sessions.has(tab.session)) requestClose(tab.session)
-                      else closeTab(active, id)
-                    }}
-                    onPointerDown={(event) => {
-                      event.stopPropagation()
-                    }}
-                  >
-                    <XIcon size={12} />
-                  </button>
-                ) : null}
+                <button
+                  aria-label="Close tab"
+                  className={cn(
+                    "flex size-4 items-center justify-center rounded text-muted-foreground transition-opacity duration-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100",
+                    isActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100",
+                  )}
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    if (tab.kind === "terminal" && sessions.has(tab.session)) requestClose(tab.session)
+                    else closeTab(active, id)
+                  }}
+                  onPointerDown={(event) => {
+                    event.stopPropagation()
+                  }}
+                >
+                  <XIcon size={12} />
+                </button>
               </HaloTabsTrigger>
             )
           })}
-          <HaloTabsIndicator />
+          <HaloTabsIndicator className="bottom-0" />
         </HaloTabsList>
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
               <Button
                 aria-label="New tab"
-                className="text-muted-foreground hover:text-foreground"
+                className="shrink-0 text-muted-foreground hover:text-foreground"
                 size="icon-xs"
                 type="button"
                 variant="ghost"

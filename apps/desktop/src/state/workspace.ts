@@ -20,6 +20,7 @@ import {
   sameTabs,
   savedTabsSchema,
   selectedTab,
+  tabId,
   tabsOf,
   TERMINALS,
   withoutTab,
@@ -114,6 +115,16 @@ function layoutOf(agentKey: SessionKey): AgentLayout {
 
 export function openSession(agentKey: SessionKey, key: SessionKey) {
   viewStore.set("terminals")
+  const tabs = tabsOf(current().tabs[agentKey], hasDisplay)
+  const tab = tabs.open.find((known) => known.kind === "terminal" && known.session === key)
+  if (tab) {
+    workspaceStore.set({
+      ...current(),
+      active: agentKey,
+      tabs: { ...current().tabs, [agentKey]: selectedTab(tabs, tabId(tab)) },
+    })
+    return
+  }
   const agent = layoutOf(agentKey)
   const showing = paneShowing(agent.layout, key)
   const layout = showing ? agent.layout : replace(agent.layout, agent.focused, key)
@@ -123,7 +134,7 @@ export function openSession(agentKey: SessionKey, key: SessionKey) {
     ...current(),
     active: agentKey,
     layouts: { ...current().layouts, [agentKey]: { layout, focused, zoomed } },
-    tabs: { ...current().tabs, [agentKey]: selectedTab(tabsOf(current().tabs[agentKey], hasDisplay), TERMINALS) },
+    tabs: { ...current().tabs, [agentKey]: selectedTab(tabs, TERMINALS) },
   })
 }
 
