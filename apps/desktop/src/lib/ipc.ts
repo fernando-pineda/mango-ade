@@ -206,3 +206,45 @@ export function onTransfer(handler: (transfer: Transfer) => void): Promise<Unlis
     handler(v.parse(transferSchema, event.payload))
   })
 }
+
+const vaultEntrySchema = v.object({
+  name: v.string(),
+  user: v.string(),
+  note: v.string(),
+})
+
+const copyOutcomeSchema = v.picklist(["copied", "exists"])
+
+export type VaultEntry = v.InferOutput<typeof vaultEntrySchema>
+type CopyOutcome = v.InferOutput<typeof copyOutcomeSchema>
+
+type VaultEntryInput = VaultEntry & { password: string }
+type VaultEntryChange = VaultEntry & { password: string | null }
+
+export async function vaultEntries(place: PlaceId): Promise<VaultEntry[]> {
+  return v.parse(v.array(vaultEntrySchema), await invoke("vault_entries", { place }))
+}
+
+export async function revealPassword(place: PlaceId, name: string): Promise<string> {
+  return v.parse(v.string(), await invoke("vault_reveal", { place, name }))
+}
+
+export async function copyPassword(place: PlaceId, name: string): Promise<void> {
+  await invoke("vault_copy_password", { place, name })
+}
+
+export async function addVaultEntry(place: PlaceId, entry: VaultEntryInput): Promise<void> {
+  await invoke("vault_add", { place, entry })
+}
+
+export async function updateVaultEntry(place: PlaceId, name: string, change: VaultEntryChange): Promise<void> {
+  await invoke("vault_update", { place, name, change })
+}
+
+export async function deleteVaultEntry(place: PlaceId, name: string): Promise<void> {
+  await invoke("vault_delete", { place, name })
+}
+
+export async function copyVaultEntry(place: PlaceId, name: string, replace: boolean): Promise<CopyOutcome> {
+  return v.parse(copyOutcomeSchema, await invoke("vault_copy", { place, name, replace }))
+}

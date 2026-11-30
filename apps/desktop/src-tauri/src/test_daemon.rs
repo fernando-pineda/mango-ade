@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use mango_daemon::{EventSink, Service, Services};
 use mango_files::FilesService;
 use mango_protocol::PROTOCOL_VERSION;
-use mango_protocol::session::{Session, SessionRequest, SessionResponse};
+use mango_protocol::session::{Session, SessionId, SessionRequest, SessionResponse};
 use mango_session::{HolderCommand, SessionConfig, SessionService};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
+use mango_vault::{TypingFailed, Typist, VaultService};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
@@ -20,6 +21,14 @@ impl IdentitySource for NoNetwork {
 
     async fn whois(&self, _peer: SocketAddr) -> Result<Option<UserId>, IdentityError> {
         Ok(None)
+    }
+}
+
+struct NoDisplay;
+
+impl Typist for NoDisplay {
+    async fn type_text(&self, _session: SessionId, _text: &str) -> Result<(), TypingFailed> {
+        Err(TypingFailed)
     }
 }
 
@@ -54,9 +63,11 @@ pub async fn session_services(
     .await
     .map_err(|error| error.to_string())?;
     let files = FilesService::open(&state.join("files")).map_err(|error| error.to_string())?;
+    let vault = VaultService::new(state.join("vault"), NoDisplay);
     Services::new()
         .with(AttachLog(service))
         .and_then(|services| services.with(files))
+        .and_then(|services| services.with(vault))
         .map_err(|error| error.to_string())
 }
 

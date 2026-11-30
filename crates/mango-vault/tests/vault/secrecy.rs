@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use mango_protocol::session::SessionId;
 use mango_vault::{VaultRequest, VaultResponse};
 
-use crate::support::{Daemon, RecordingTypist, TempDir, entry};
+use crate::support::{Daemon, RecordingTypist, TempDir, change, entry};
 
 const SECRET: &str = "hunter2-correct-horse";
 
@@ -29,7 +29,7 @@ async fn list_never_contains_a_password() {
     let state = TempDir::new();
     let mut daemon = Daemon::start(state.path(), RecordingTypist::default()).await;
     daemon
-        .request(VaultRequest::Put(entry("github", SECRET)))
+        .request(VaultRequest::Add(entry("github", SECRET)))
         .await;
 
     let listed = daemon.request(VaultRequest::List).await;
@@ -43,8 +43,13 @@ async fn list_never_contains_a_password() {
 async fn debug_output_of_requests_entries_and_passwords_hides_the_value() {
     let state = TempDir::new();
     let mut daemon = Daemon::start(state.path(), RecordingTypist::default()).await;
-    let put = VaultRequest::Put(entry("github", SECRET));
-    daemon.request(put.clone()).await;
+    let added = VaultRequest::Add(entry("github", SECRET));
+    daemon.request(added.clone()).await;
+    let update = VaultRequest::Update {
+        name: "github".to_owned(),
+        change: change("github", Some(SECRET)),
+    };
+    daemon.request(update.clone()).await;
 
     let revealed = daemon
         .request(VaultRequest::Reveal {
@@ -57,7 +62,8 @@ async fn debug_output_of_requests_entries_and_passwords_hides_the_value() {
     };
     assert_eq!(stored.password.expose(), SECRET);
     for debug in [
-        format!("{put:?}"),
+        format!("{added:?}"),
+        format!("{update:?}"),
         format!("{revealed:?}"),
         format!("{stored:?}"),
         format!("{:?}", stored.password),
@@ -74,7 +80,7 @@ async fn every_vault_error_hides_the_password() {
     let key = state.path().join("vault.key");
     let mut daemon = Daemon::start(state.path(), RecordingTypist::failing()).await;
     daemon
-        .request(VaultRequest::Put(entry("github", SECRET)))
+        .request(VaultRequest::Add(entry("github", SECRET)))
         .await;
     let sealed = fs::read(&vault).unwrap();
     let mut responses = vec![
@@ -83,7 +89,16 @@ async fn every_vault_error_hides_the_password() {
                 name: "missing".to_owned(),
             })
             .await,
-        daemon.request(VaultRequest::Put(entry("", SECRET))).await,
+        daemon.request(VaultRequest::Add(entry("", SECRET))).await,
+        daemon
+            .request(VaultRequest::Add(entry("github", SECRET)))
+            .await,
+        daemon
+            .request(VaultRequest::Update {
+                name: "missing".to_owned(),
+                change: change("missing", Some(SECRET)),
+            })
+            .await,
         daemon.request(fill("github")).await,
     ];
 
@@ -92,7 +107,7 @@ async fn every_vault_error_hides_the_password() {
     fs::write(&vault, &tampered).unwrap();
     responses.push(
         daemon
-            .request(VaultRequest::Put(entry("github", SECRET)))
+            .request(VaultRequest::Add(entry("github", SECRET)))
             .await,
     );
     fs::write(&vault, &sealed).unwrap();
@@ -113,11 +128,11 @@ async fn every_vault_error_hides_the_password() {
     fs::set_permissions(state.path(), fs::Permissions::from_mode(0o755)).unwrap();
     responses.push(
         daemon
-            .request(VaultRequest::Put(entry("github", SECRET)))
+            .request(VaultRequest::Add(entry("github", SECRET)))
             .await,
     );
 
-    assert_eq!(responses.len(), 8);
+    assert_eq!(responses.len(), 10);
     for response in &responses {
         assert!(matches!(response, VaultResponse::Error(_)), "{response:?}");
         assert_hides_secret(response);

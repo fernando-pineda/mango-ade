@@ -11,6 +11,7 @@ mod place;
 mod test_daemon;
 #[cfg(test)]
 mod tests;
+mod vault;
 mod watch;
 
 use std::sync::Arc;
@@ -25,6 +26,7 @@ use crate::watch::{PublishSplit, Split};
 
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             local_daemon::ensure_running(&app.path().resolve_external_bin("mango")?);
             let handle = app.handle().clone();
@@ -78,6 +80,13 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::start_download,
             commands::transfers,
             commands::remove_transfer,
+            commands::vault_entries,
+            commands::vault_reveal,
+            commands::vault_copy_password,
+            commands::vault_add,
+            commands::vault_update,
+            commands::vault_delete,
+            commands::vault_copy,
         ])
         .run(tauri::generate_context!())
 }

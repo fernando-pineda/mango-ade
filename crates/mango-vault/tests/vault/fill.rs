@@ -9,7 +9,7 @@ async fn fill_types_user_tab_and_password_into_the_session_display() {
     let typist = RecordingTypist::default();
     let mut daemon = Daemon::start(state.path(), typist.clone()).await;
     daemon
-        .request(VaultRequest::Put(entry("github", "gh-secret")))
+        .request(VaultRequest::Add(entry("github", "gh-secret")))
         .await;
 
     let filled = daemon
@@ -53,7 +53,7 @@ async fn fill_reports_a_typing_failure_for_the_session() {
     let state = TempDir::new();
     let mut daemon = Daemon::start(state.path(), RecordingTypist::failing()).await;
     daemon
-        .request(VaultRequest::Put(entry("github", "gh-secret")))
+        .request(VaultRequest::Add(entry("github", "gh-secret")))
         .await;
 
     let filled = daemon
