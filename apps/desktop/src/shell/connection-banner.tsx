@@ -2,6 +2,7 @@ import { AnimatePresence } from "motion/react"
 
 import { HaloPolishedNotification } from "@/components/ui/halo-notification"
 import type { PlaceSnapshot } from "@/lib/ipc"
+import { UpdateToast } from "@/shell/update-toast"
 import { placesStore } from "@/state/places"
 
 function message(snapshot: PlaceSnapshot): { title: string; description: string } | null {
@@ -48,6 +49,7 @@ export function ConnectionBanner() {
           />
         ))}
       </AnimatePresence>
+      <UpdateToast />
     </div>
   )
 }

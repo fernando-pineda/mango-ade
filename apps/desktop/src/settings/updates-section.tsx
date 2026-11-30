@@ -1,17 +1,17 @@
-import { useState } from "react"
-
+import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
 import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { PlaceIcon } from "@/components/place-icon"
+import { Button } from "@/components/ui/button"
 import { HaloButton } from "@/components/ui/halo-button"
-import { latestRelease, type Settings } from "@/lib/ipc"
+import { openUrl, type Settings } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
+import { report } from "@/lib/report"
 import { placesStore } from "@/state/places"
+import { checkForUpdates, isNewerVersion, releaseUrl, updatesStore, type Check } from "@/state/updates"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
-
-type Check = { kind: "release"; tag: string } | { kind: "none" } | { kind: "error"; text: string }
 
 function checkText(check: Check, appVersion: string): string {
   switch (check.kind) {
@@ -20,14 +20,15 @@ function checkText(check: Check, appVersion: string): string {
     case "error":
       return `Could not check: ${check.text}`
     case "release":
-      return check.tag.replace(/^v/, "") === appVersion ? `Up to date (${check.tag}).` : `Release ${check.tag} is available.`
+      return isNewerVersion(check.tag, appVersion) ? `Release ${check.tag} is available.` : `Up to date (${check.tag}).`
   }
 }
 
 export function UpdatesSection({ settings }: { settings: Settings }) {
   const places = placesStore.use((state) => state.places)
-  const [check, setCheck] = useState<Check | null>(null)
-  const [busy, setBusy] = useState(false)
+  const { check, busy } = updatesStore.use((state) => state)
+  const availableTag = check?.kind === "release" && isNewerVersion(check.tag, settings.appVersion) ? check.tag : null
+
   return (
     <div className="max-w-2xl">
       <SectionTitle detail="Versions of this app and of each daemon." title="Updates" />
@@ -59,24 +60,25 @@ export function UpdatesSection({ settings }: { settings: Settings }) {
           icon={<RefreshCwIcon size={16} />}
           title="Check for updates"
         >
+          {availableTag ? (
+            <Button
+              size="xs"
+              type="button"
+              variant="outline"
+              onClick={() => {
+                openUrl(releaseUrl(availableTag)).catch(report)
+              }}
+            >
+              <CloudDownloadIcon aria-hidden data-icon="inline-start" size={12} />
+              View release
+            </Button>
+          ) : null}
           <HaloButton
             isLoading={busy}
             loadingText="Checking…"
             type="button"
             onClick={() => {
-              setBusy(true)
-              latestRelease()
-                .then(
-                  (tag) => {
-                    setCheck(tag ? { kind: "release", tag } : { kind: "none" })
-                  },
-                  (error: unknown) => {
-                    setCheck({ kind: "error", text: String(error) })
-                  },
-                )
-                .finally(() => {
-                  setBusy(false)
-                })
+              checkForUpdates().catch(report)
             }}
           >
             Check
