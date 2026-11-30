@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use mango_daemon::Services;
+use mango_host::RunPath;
 use mango_protocol::session::{SessionId, TimelineEvent};
 use mango_vault::{TypingFailed, Typist, VaultService};
 use tokio::sync::mpsc;
@@ -15,11 +16,11 @@ impl Typist for NoDisplay {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub use linux::Displays;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use shared::Displays;
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod shared {
     use std::time::Duration;
 
     use mango_display::DisplayService;
@@ -41,9 +42,11 @@ mod linux {
             services: Services,
             vault_dir: PathBuf,
             state_dir: PathBuf,
+            login_path: RunPath,
             timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
         ) -> Result<(Services, Self), DaemonCommandError> {
-            let displays = DisplayService::new(state_dir, DISPLAY_IDLE, timeline.clone()).await?;
+            let displays =
+                DisplayService::new(state_dir, DISPLAY_IDLE, login_path, timeline.clone()).await?;
             let services = services
                 .with(VaultService::new(
                     vault_dir,
@@ -59,6 +62,9 @@ mod linux {
         }
 
         pub async fn start_agent(&self, session: SessionId) {
+            if cfg!(target_os = "macos") {
+                return;
+            }
             let Some(displays) = &self.0 else { return };
             if let Err(error) = displays.start(Target::Agent(session)).await {
                 eprintln!("cannot start the display of session {}: {error}", session.0);
@@ -95,11 +101,11 @@ mod linux {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[derive(Clone)]
 pub struct Displays;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl Displays {
     pub fn none() -> Self {
         Self
@@ -109,6 +115,7 @@ impl Displays {
         services: Services,
         vault_dir: PathBuf,
         _state_dir: PathBuf,
+        _login_path: RunPath,
         timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
     ) -> Result<(Services, Self), DaemonCommandError> {
         Ok((

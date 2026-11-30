@@ -56,7 +56,12 @@ impl Backend {
         }
     }
 
-    pub async fn start(&self, target: Target, dir: &Path) -> Result<Stack, DisplayError> {
+    pub async fn start(
+        &self,
+        target: Target,
+        dir: &Path,
+        _profile: &Path,
+    ) -> Result<Stack, DisplayError> {
         tools::require(XVFB)?;
         let slice = Slice::of(&self.instance, target);
         let started = xvfb::start(&slice, dir).await?;

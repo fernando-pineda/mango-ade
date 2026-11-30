@@ -1,7 +1,7 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod browser;
 mod command;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod computer;
 mod daemon;
 mod directory;
@@ -51,10 +51,10 @@ enum Command {
     Layout(layout::LayoutCommand),
     #[command(subcommand)]
     Secret(secret::SecretCommand),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[command(subcommand)]
     Browser(BrowserCommand),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[command(subcommand)]
     Computer(computer::ComputerCommand),
     Doctor(doctor::DoctorArgs),
@@ -62,7 +62,7 @@ enum Command {
     Mcp,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Subcommand)]
 enum BrowserCommand {
     Open(browser::OpenArgs),
@@ -116,9 +116,9 @@ fn run(command: Command) -> Result<(), CliError> {
             Command::Read(args) => read::run(args).await?,
             Command::Layout(command) => layout::run(command).await?,
             Command::Secret(command) => secret::run(command).await?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Command::Browser(BrowserCommand::Open(args)) => browser::open(args).await?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Command::Computer(command) => computer::run(command).await?,
             Command::Doctor(args) => doctor::run(args).await?,
             Command::Update(args) => update::run(args).await?,

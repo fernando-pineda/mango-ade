@@ -6,16 +6,17 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{SocketAddr as UnixSocketAddr, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mango_client::Client;
 use mango_daemon::{Callers, DaemonConfig, DaemonError, Evidence, Services, serve_until};
-use mango_display::DisplayService;
 use mango_display::family::{
     Action, ActionOutput, Check, Display, DisplayEvent, DisplayInfo, DisplayRequest,
     DisplayResponse, DoctorReport, Point, Surface, Target, VideoFrame, WatchId,
 };
+use mango_display::{DisplayService, LoginPath};
 use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -389,7 +390,8 @@ async fn start_daemon(
 ) {
     let socket = dir.join("mango.sock");
     let (recorder, timeline) = mpsc::unbounded_channel();
-    let service = DisplayService::new(state.to_owned(), idle_timeout, recorder)
+    let no_login_path: LoginPath = Arc::new(|| Box::pin(async { None }));
+    let service = DisplayService::new(state.to_owned(), idle_timeout, no_login_path, recorder)
         .await
         .unwrap();
     let services = Services::new()

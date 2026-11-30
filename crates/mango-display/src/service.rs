@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
@@ -20,6 +21,7 @@ use crate::files;
 use crate::stack::{Backend, Stack};
 use crate::state::{Record, State};
 use crate::timeline::{describe, opened};
+use crate::tools;
 use crate::video::{SharedFrame, Subscription, Video};
 
 const DISPOSABLE_PROFILE: &str = "chrome-profile";
@@ -27,6 +29,9 @@ const OWNER_PROFILE: &str = "owner-profile";
 const NEW_TAB: &str = "chrome://newtab/";
 const MAX_PROFILE_NAME: usize = 64;
 const CHROME_REOPEN_GUARD: Duration = Duration::from_secs(5);
+
+pub type LoginPath =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct DisplayService {
@@ -38,6 +43,7 @@ struct Inner {
     instance: String,
     backend: Backend,
     idle_timeout: Duration,
+    login_path: LoginPath,
     registry: Mutex<Registry>,
     watches: StdMutex<HashMap<WatchId, Arc<Live>>>,
     next_watch: AtomicU64,
@@ -69,6 +75,7 @@ impl DisplayService {
     pub async fn new(
         state_dir: PathBuf,
         idle_timeout: Duration,
+        login_path: LoginPath,
         timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
     ) -> Result<Self, DisplayError> {
         files::create_private_dir(&state_dir)?;
@@ -78,6 +85,7 @@ impl DisplayService {
             backend: Backend::new(&state.instance),
             instance: state.instance,
             idle_timeout,
+            login_path,
             registry: Mutex::new(Registry::default()),
             watches: StdMutex::new(HashMap::new()),
             next_watch: AtomicU64::new(1),
@@ -280,6 +288,7 @@ impl DisplayService {
 
     async fn doctor(&self) -> DoctorReport {
         let _probe = self.inner.doctor.lock().await;
+        self.inner.refresh_login_path().await;
         self.inner
             .backend
             .doctor(&self.inner.state_dir.join("doctor"))
@@ -388,6 +397,10 @@ fn session_may(caller: SessionId, request: &DisplayRequest) -> Result<(), String
 }
 
 impl Inner {
+    async fn refresh_login_path(&self) {
+        tools::set_login_path((self.login_path)().await);
+    }
+
     fn display_dir(&self, target: Target) -> PathBuf {
         let key = match target {
             Target::Owner => "owner".to_owned(),
@@ -413,10 +426,12 @@ impl Inner {
         if let Some(live) = registry.displays.get(&target) {
             return Ok(live.clone());
         }
+        self.refresh_login_path().await;
         let dir = self.display_dir(target);
         files::remove_dir(&dir)?;
         files::create_private_dir(&dir)?;
-        let stack = self.backend.start(target, &dir).await?;
+        let profile = self.default_profile(&registry, target, &dir);
+        let stack = self.backend.start(target, &dir, &profile).await?;
         let live = Arc::new(Live::new(target, dir, stack));
         registry.displays.insert(target, live.clone());
         self.persist(&registry)?;
@@ -447,13 +462,8 @@ impl Inner {
     }
 
     async fn chrome_profile(&self, live: &Live) -> PathBuf {
-        match live.target {
-            Target::Owner => self.state_dir.join(OWNER_PROFILE),
-            Target::Agent(_) => self
-                .held_profile_dir(live.target)
-                .await
-                .unwrap_or_else(|| live.dir.join(DISPOSABLE_PROFILE)),
-        }
+        let registry = self.registry.lock().await;
+        self.default_profile(&registry, live.target, &live.dir)
     }
 
     fn watch_chrome(self: &Arc<Self>, live: &Arc<Live>) {
@@ -514,10 +524,14 @@ impl Inner {
             .is_some_and(|current| Arc::ptr_eq(current, live))
     }
 
-    async fn held_profile_dir(&self, target: Target) -> Option<PathBuf> {
-        let registry = self.registry.lock().await;
-        let name = registry.profiles_of(target).into_iter().next()?;
-        Some(self.state_dir.join("profiles").join(name))
+    fn default_profile(&self, registry: &Registry, target: Target, dir: &Path) -> PathBuf {
+        match target {
+            Target::Owner => self.state_dir.join(OWNER_PROFILE),
+            Target::Agent(_) => match registry.profiles_of(target).into_iter().next() {
+                Some(name) => self.state_dir.join("profiles").join(name),
+                None => dir.join(DISPOSABLE_PROFILE),
+            },
+        }
     }
 
     fn begin_close(registry: &mut Registry, live: &Live) {

@@ -32,6 +32,7 @@ pub(super) async fn service(state: &Path) -> DisplayService {
     DisplayService::new(
         state.join("displays"),
         IDLE_NEVER,
+        Arc::new(|| Box::pin(async { None })),
         mpsc::unbounded_channel().0,
     )
     .await
