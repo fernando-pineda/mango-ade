@@ -61,10 +61,10 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
     let sessions = SessionService::start(SessionConfig {
         state_dir: root.join("session"),
         daemon_socket: socket.clone(),
-        env: session_path(&program)
-            .map(|path| ("PATH".to_owned(), path))
-            .into_iter()
-            .collect(),
+        bin_dir: program.parent().map(Path::to_owned),
+        login_shell: std::env::var_os("SHELL")
+            .filter(|shell| !shell.is_empty())
+            .map(PathBuf::from),
         holder: HolderCommand {
             program,
             args: vec![OsString::from("holder")],
@@ -100,29 +100,6 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
     };
     mango_daemon::run(config, TailscaleCli, services).await?;
     Ok(())
-}
-
-fn session_path(program: &Path) -> Option<String> {
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = program
-        .parent()
-        .map(Path::to_owned)
-        .into_iter()
-        .chain(std::env::split_paths(&inherited));
-    let joined = match std::env::join_paths(dirs) {
-        Ok(joined) => joined,
-        Err(error) => {
-            eprintln!("sessions keep the inherited PATH: {error}");
-            return None;
-        }
-    };
-    match joined.into_string() {
-        Ok(path) => Some(path),
-        Err(_) => {
-            eprintln!("sessions keep the inherited PATH: it is not valid UTF-8");
-            None
-        }
-    }
 }
 
 async fn clean_up_ended_sessions(

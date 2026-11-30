@@ -1,4 +1,4 @@
-use sysinfo::{Cpu, MINIMUM_CPU_UPDATE_INTERVAL, System};
+use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, System};
 
 use crate::HostError;
 use crate::family::{HostDetails, HostStats};
@@ -27,9 +27,8 @@ impl Machine {
         self.sample_cpu();
         self.system.refresh_memory();
         let disk = disk()?;
-        let cpu_usage: f32 = self.system.cpus().iter().map(Cpu::usage).sum();
         Ok(HostStats {
-            cpu_percent: cpu_usage.round() as u32,
+            cpu_percent: self.system.global_cpu_usage().round() as u32,
             cores: self.cores(),
             ram_percent: percent(self.system.used_memory(), self.system.total_memory())
                 .ok_or(HostError::Unreadable("memory"))?,

@@ -1,3 +1,4 @@
+mod close;
 mod foreground;
 mod layout;
 mod lifecycle;

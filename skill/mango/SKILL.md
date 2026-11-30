@@ -119,3 +119,9 @@ mango mcp
 ## Pasted files
 
 - When the owner pastes or drops an image or file into your terminal, its path is typed at your prompt. On a remote place the file was uploaded into the daemon's pastes folder for your session, which is deleted when your session ends; copy the file elsewhere if it must outlive the session.
+
+## Session environment and close
+
+- A session you start with a direct command (`mango session new --name worker -- bun test`) sees the environment of the owner's login shell, so tools that are on `PATH` in a terminal window are found. No `sh -lc` wrapper is needed.
+- `mango doctor` shows on its `session env` line which shell was read and how long it took, or why it failed; when it failed, sessions run with the daemon's own environment.
+- `mango session close <id>` (and `--tree`) ends every process started inside the session, including background jobs, pipelines and children that ignore SIGHUP; a process that ignores SIGTERM too is killed 2 seconds later. Do not clean up a closed session's processes yourself.

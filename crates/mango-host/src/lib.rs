@@ -89,6 +89,7 @@ fn home() -> Result<PathBuf, HostError> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{HostError, answer};
     use crate::family::{HostRequest, HostResponse};
@@ -103,9 +104,37 @@ mod tests {
             panic!("stats expected");
         };
         assert!(stats.cores > 0);
-        assert!(stats.cpu_percent <= stats.cores * 100);
+        assert!(stats.cpu_percent <= 100);
         assert!((1..=100).contains(&stats.ram_percent));
         assert!((1..=100).contains(&stats.disk_percent));
+    }
+
+    #[test]
+    fn cpu_percent_covers_the_whole_machine_when_every_core_is_busy() {
+        let busy = AtomicBool::new(true);
+        let cores = std::thread::available_parallelism().unwrap().get();
+        let stats = std::thread::scope(|scope| {
+            for _ in 0..cores {
+                scope.spawn(|| {
+                    while busy.load(Ordering::Relaxed) {
+                        std::hint::spin_loop();
+                    }
+                });
+            }
+            let stats = ask(HostRequest::Stats);
+            busy.store(false, Ordering::Relaxed);
+            stats
+        });
+        let HostResponse::Stats(stats) = stats else {
+            panic!("stats expected");
+        };
+        let busy_floor = if stats.cores as usize == cores { 50 } else { 0 };
+        assert!(
+            (busy_floor..=100).contains(&stats.cpu_percent),
+            "{} with {cores} of {} cores busy",
+            stats.cpu_percent,
+            stats.cores
+        );
     }
 
     #[test]

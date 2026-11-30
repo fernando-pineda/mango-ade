@@ -25,6 +25,7 @@ pub(crate) enum ToHolder {
     Input(#[serde(with = "serde_bytes")] Vec<u8>),
     Resize { cols: u16, rows: u16 },
     Read { id: u64, last: u32 },
+    Close { id: u64 },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +34,7 @@ pub(crate) enum FromHolder {
     Output(#[serde(with = "serde_bytes")] Vec<u8>),
     Snapshot { id: u64, snapshot: Snapshot },
     Text { id: u64, text: String },
+    Closing { id: u64 },
 }
 
 #[derive(Debug, thiserror::Error)]

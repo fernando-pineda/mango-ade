@@ -18,6 +18,10 @@ struct Host {
 
 impl Host {
     fn start() -> Self {
+        Self::start_in(Self::new_dir(), None)
+    }
+
+    fn new_dir() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "mango-cli-test-{}-{}",
@@ -26,13 +30,25 @@ impl Host {
         ));
         DirBuilder::new().mode(0o700).create(&dir).unwrap();
         std::fs::create_dir(dir.join("bin")).unwrap();
+        std::fs::create_dir(dir.join("home")).unwrap();
+        dir
+    }
+
+    fn start_in(dir: PathBuf, login_shell: Option<&Path>) -> Self {
         let path = std::env::join_paths(
             std::iter::once(dir.join("bin"))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
-        let daemon = mango(&dir, None)
+        let mut daemon = mango(&dir, None);
+        daemon
             .env("PATH", path)
+            .env_remove("SHELL")
+            .env_remove("GPG_TTY");
+        if let Some(shell) = login_shell {
+            daemon.env("SHELL", shell).env("HOME", dir.join("home"));
+        }
+        let daemon = daemon
             .args(["daemon", "--local"])
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(dir.join("daemon.err")).unwrap())
@@ -234,12 +250,19 @@ fn doctor_reports_every_check_as_json() {
             "state",
             "tailscale",
             "launch aliases",
+            "session env",
             "display",
             "service",
             "linger",
         ]
     } else {
-        &["daemon", "state", "tailscale", "launch aliases"]
+        &[
+            "daemon",
+            "state",
+            "tailscale",
+            "launch aliases",
+            "session env",
+        ]
     };
     assert_eq!(names, expected);
     let daemon = checks[0].1;
@@ -262,7 +285,7 @@ fn doctor_reports_every_check_as_json() {
     assert_eq!(aliases["ok"], true);
     assert_eq!(aliases["detail"], "0 loaded");
     if cfg!(target_os = "linux") {
-        let display = checks[4].1;
+        let display = checks[5].1;
         assert_eq!(display["ok"], false);
         assert!(
             display["detail"].as_str().unwrap().contains("family 3"),
@@ -824,4 +847,75 @@ fn update_replaces_the_binary_and_keeps_it_on_failure() {
     );
     assert_eq!(std::fs::read(&installed).unwrap(), newer);
     assert_eq!(bin_entries(), ["mango"]);
+}
+
+fn session_env_line(host: &Host) -> String {
+    let doctor = host.run(None, &["doctor"]);
+    String::from_utf8(doctor.stdout)
+        .unwrap()
+        .lines()
+        .find(|line| line.contains("session env"))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_session_started_with_a_command_gets_the_login_shell_environment() {
+    let dir = Host::new_dir();
+    let home = dir.join("home");
+    std::fs::write(
+        home.join(".bash_profile"),
+        "echo profile noise on stdout\necho profile noise on stderr >&2\nexport PATH=\"$HOME/login-bin:$PATH\"\nexport LOGIN_ONLY=from-profile\nexport MANGO_SOCK=/not/the/daemon\nexport GPG_TTY=$(tty)\n",
+    )
+    .unwrap();
+    std::fs::create_dir(home.join("login-bin")).unwrap();
+    executable(
+        &home.join("login-bin/login-only-tool"),
+        b"#!/bin/sh\necho \"tool=$LOGIN_ONLY\"\necho \"sock=$MANGO_SOCK\"\necho \"gpg=${GPG_TTY-unset}\"\nexec cat\n",
+    );
+    let mut host = Host::start_in(dir, Some(Path::new("/bin/bash")));
+
+    let session = host.new_session("tool", &["login-only-tool"]);
+
+    let sock = format!("sock={}", host.dir.join("mango.sock").display());
+    host.wait_for_lines(&session, &["tool=from-profile", &sock, "gpg=unset"]);
+    let line = session_env_line(&host);
+    assert!(
+        line.starts_with("ok") && line.contains("from /bin/bash in"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_failing_login_shell_leaves_sessions_working_and_shows_in_doctor() {
+    let dir = Host::new_dir();
+    let shell = dir.join("broken-shell");
+    executable(&shell, b"#!/bin/sh\necho rc failed here >&2\nexit 3\n");
+    let mut host = Host::start_in(dir, Some(&shell));
+
+    let session = host.new_session("works", &["sh", "-c", "echo still-works; exec cat"]);
+
+    host.wait_for_lines(&session, &["still-works"]);
+    let line = session_env_line(&host);
+    assert!(line.starts_with("missing"), "{line}");
+    assert!(line.contains("exit status: 3"), "{line}");
+    assert!(line.contains("rc failed here"), "{line}");
+}
+
+#[test]
+fn a_slow_login_shell_does_not_hold_session_creation() {
+    let dir = Host::new_dir();
+    let shell = dir.join("slow-shell");
+    executable(&shell, b"#!/bin/sh\nexec sleep 5\n");
+    let mut host = Host::start_in(dir, Some(&shell));
+
+    let started = std::time::Instant::now();
+    let session = host.new_session("quick", &["sh", "-c", "echo started; exec cat"]);
+
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    host.wait_for_lines(&session, &["started"]);
 }

@@ -58,7 +58,8 @@ pub async fn session_services(
             program: holder,
             args: vec![OsString::from("holder")],
         },
-        env: Vec::new(),
+        bin_dir: None,
+        login_shell: None,
         config_file: state.join("config.toml"),
         ended: tokio::sync::mpsc::unbounded_channel().0,
     })
