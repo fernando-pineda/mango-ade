@@ -1,17 +1,20 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useMemo, useRef } from "react"
+import { useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
+import { closeTree } from "@/actions"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { MangoLogo } from "@/components/brand/mango-logo"
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { useNow } from "@/lib/clock"
 import type { PlaceSnapshot } from "@/lib/ipc"
+import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import { draggedSession } from "@/state/drag"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { openSession, placeSession, workspaceStore } from "@/state/workspace"
 
-import { sectionOf, sidebarRows, type Section } from "./rows"
+import { sectionOf, sidebarRows, type Section, type SidebarRow } from "./rows"
 import { SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
@@ -49,6 +52,10 @@ function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
   window.addEventListener("pointermove", move)
   window.addEventListener("pointerup", up)
   window.addEventListener("pointercancel", up)
+}
+
+function rowKey(row: SidebarRow): string {
+  return row.kind === "section" ? row.section : row.entry.key
 }
 
 function placeDot(snapshot: PlaceSnapshot): string {
@@ -95,10 +102,14 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
   const now = useNow()
   const pinned = useMemo(() => new Set(pinnedList), [pinnedList])
   const collapsed = useMemo(() => new Set(collapsedList), [collapsedList])
-  const rows = useMemo(
-    () => sidebarRows(sessions.values(), pinned, collapsed, now),
-    [sessions, pinned, collapsed, now],
-  )
+  const rows = useMemo(() => sidebarRows(sessions.values(), pinned, collapsed), [sessions, pinned, collapsed])
+  const rowKeys = useMemo(() => new Set(rows.map(rowKey)), [rows])
+  const [shownKeys, setShownKeys] = useState(rowKeys)
+  const [entering, setEntering] = useState<ReadonlySet<string>>(new Set())
+  if (shownKeys !== rowKeys) {
+    setEntering(new Set([...rowKeys].filter((key) => !shownKeys.has(key))))
+    setShownKeys(rowKeys)
+  }
   const scroller = useRef<HTMLDivElement>(null)
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -109,7 +120,7 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
 
   const sectionFor = (entry: SessionEntry): Section => {
     const agent = sessions.get(entry.agentKey) ?? entry
-    return sectionOf(agent.session, pinned.has(agent.key), now)
+    return sectionOf(agent.session, pinned.has(agent.key))
   }
 
   return (
@@ -135,11 +146,12 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
           {virtualizer.getVirtualItems().map((item) => {
             const row = rows[item.index]
             if (!row) return null
+            const key = rowKey(row)
             return (
               <div
-                key={row.kind === "section" ? row.section : row.entry.key}
-                className="absolute inset-x-0"
-                style={{ top: item.start, height: item.size }}
+                key={key}
+                className="absolute inset-x-0 top-0 transition-transform duration-150 ease-out motion-reduce:transition-none"
+                style={{ height: item.size, transform: `translateY(${String(item.start)}px)` }}
               >
                 {row.kind === "section" ? (
                   <div
@@ -150,20 +162,33 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
                     <span className="tabular-nums">{row.count}</span>
                   </div>
                 ) : (
-                  <SessionRow
-                    collapsed={row.collapsed}
-                    depth={row.depth}
-                    entry={row.entry}
-                    hasChildren={row.hasChildren}
-                    now={now}
-                    pinned={pinned.has(row.entry.key)}
-                    section={sectionFor(row.entry)}
-                    selected={active === row.entry.key}
-                    unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
-                    onPointerDown={(event) => {
-                      startRowGesture(event, row.entry)
-                    }}
-                  />
+                  <ContextMenu>
+                    <ContextMenuTrigger className="h-full">
+                      <SessionRow
+                        collapsed={row.collapsed}
+                        depth={row.depth}
+                        entering={entering.has(key)}
+                        entry={row.entry}
+                        hasChildren={row.hasChildren}
+                        now={now}
+                        pinned={pinned.has(row.entry.key)}
+                        section={sectionFor(row.entry)}
+                        selected={active === row.entry.key}
+                        unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
+                        onPointerDown={(event) => {
+                          startRowGesture(event, row.entry)
+                        }}
+                      />
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      <ContextMenuItem
+                        variant="destructive"
+                        onClick={() => void closeTree(row.entry.key).catch(report)}
+                      >
+                        {row.hasChildren ? "Close with its sessions" : "Close"}
+                      </ContextMenuItem>
+                    </ContextMenuContent>
+                  </ContextMenu>
                 )}
               </div>
             )

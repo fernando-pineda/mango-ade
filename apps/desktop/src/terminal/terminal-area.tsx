@@ -1,3 +1,4 @@
+import { AnimatePresence, motion } from "motion/react"
 import { useEffect } from "react"
 
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
@@ -13,6 +14,7 @@ import { percent, SplitHandle } from "./split-view"
 import { TerminalPane } from "./terminal-pane"
 
 const FULL = { x: 0, y: 0, width: 1, height: 1 }
+const PANE_MOTION = { duration: 0.16, ease: "easeOut" } as const
 
 function EmptyState() {
   return (
@@ -36,6 +38,7 @@ function useMarkSeen(agent: AgentLayout | undefined) {
 }
 
 export function TerminalArea() {
+  const active = workspaceStore.use((workspace) => workspace.active)
   const agent = workspaceStore.use((workspace) =>
     workspace.active === null ? undefined : workspace.layouts[workspace.active],
   )
@@ -48,20 +51,27 @@ export function TerminalArea() {
   const all = panes(agent.layout)
   const lastPane = all.length === 1
   const visible = agent.zoomed === null ? all : all.filter((pane) => pane.id === agent.zoomed)
+  const structure = all.map((pane) => pane.id).join(" ")
   return (
     <div className="relative size-full overflow-hidden">
+      <AnimatePresence key={active} initial={false}>
       {visible.map((pane) => {
         const entry = sessions.get(pane.session)
         const rect = agent.zoomed === pane.id ? FULL : (placed.get(pane.id) ?? FULL)
         const focused = agent.focused === pane.id
         return (
-          <div
-            key={pane.id}
+          <motion.div
+            key={agent.zoomed === pane.id ? `${pane.id}:zoomed` : pane.id}
+            animate={{ opacity: 1 }}
             className="absolute border border-transparent data-[focused=true]:border-primary/50"
             data-focused={focused && !lastPane}
             data-pane={pane.id}
             data-pane-session={pane.session}
+            initial={{ opacity: 0 }}
+            layout="position"
+            layoutDependency={structure}
             style={{ left: percent(rect.x), top: percent(rect.y), width: percent(rect.width), height: percent(rect.height) }}
+            transition={PANE_MOTION}
             onPointerDown={() => {
               focusPane(pane.id)
             }}
@@ -74,9 +84,10 @@ export function TerminalArea() {
               )}
             </PaneMenu>
             {dragging ? <PaneDropZone paneId={pane.id} /> : null}
-          </div>
+          </motion.div>
         )
       })}
+      </AnimatePresence>
       {agent.zoomed === null ? dividers(agent.layout).map((divider) => <SplitHandle key={divider.splitId} divider={divider} />) : null}
     </div>
   )

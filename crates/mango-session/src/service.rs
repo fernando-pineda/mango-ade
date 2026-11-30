@@ -9,8 +9,8 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use mango_daemon::{EventSink, Service};
 use mango_protocol::session::{
-    ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionInfo, SessionRequest,
-    SessionResponse, SplitDirection,
+    AgentState, ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionInfo,
+    SessionRequest, SessionResponse, SplitDirection,
 };
 use rustix::process::Signal;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -227,8 +227,8 @@ impl Shared {
 
     async fn restore(self: &Arc<Self>, session: &StoredSession) {
         let dir = self.session_dir(session.id);
-        if dir.exit_marker().exists() {
-            self.forget(session.id, &dir);
+        if self.exit_recorded(session.id) {
+            self.exited(session.id, &dir);
             return;
         }
         let connection = match connect(&dir).await {
@@ -254,7 +254,11 @@ impl Shared {
             }
         }
         let live = supervisor.end();
-        self.forget(live.id, &live.dir);
+        if live.is_closing() || !live.dir.exit_marker().exists() {
+            self.forget(live.id, &live.dir);
+        } else {
+            self.exited(live.id, &live.dir);
+        }
         live.mark_ended();
     }
 
@@ -284,6 +288,39 @@ impl Shared {
                 None
             }
         }
+    }
+
+    fn exited(&self, id: SessionId, dir: &SessionDir) {
+        let status = match self.store.get(id) {
+            Ok(Some(StoredSession {
+                status: Some(status),
+                ..
+            })) => status,
+            Ok(_) => return self.forget(id, dir),
+            Err(error) => {
+                eprintln!("cannot read session {}: {error}", id.0);
+                return self.forget(id, dir);
+            }
+        };
+        self.sessions().remove(&id);
+        if status.state != AgentState::Done {
+            let done = ReportedStatus {
+                state: AgentState::Done,
+                text: None,
+            };
+            if let Err(error) = self.store.set_status(id, &done, now_ms()) {
+                eprintln!("cannot mark session {} done: {error}", id.0);
+            }
+        }
+        let _ = self.config.ended.send(id);
+    }
+
+    fn exit_recorded(&self, id: SessionId) -> bool {
+        self.session_dir(id).exit_marker().exists()
+    }
+
+    fn is_exited(&self, id: SessionId) -> bool {
+        !self.sessions().contains_key(&id) && self.exit_recorded(id)
     }
 
     fn forget(&self, id: SessionId, dir: &SessionDir) {
@@ -347,7 +384,7 @@ impl Shared {
         match started {
             Ok(connection) => {
                 let live = self.register(id, connection);
-                Ok(SessionResponse::Created(info(&stored, &live)))
+                Ok(SessionResponse::Created(live_info(&stored, &live)))
             }
             Err(error) => {
                 self.forget(id, &dir);
@@ -369,18 +406,24 @@ impl Shared {
     }
 
     fn list(&self) -> Outcome {
+        let stored = self.store.all()?;
         let sessions = self.sessions();
-        let infos = self
-            .store
-            .all()?
+        let infos = stored
             .iter()
-            .filter_map(|stored| sessions.get(&stored.id).map(|live| info(stored, live)))
+            .filter_map(|stored| match sessions.get(&stored.id) {
+                Some(live) => Some(live_info(stored, live)),
+                None => self
+                    .exit_recorded(stored.id)
+                    .then(|| info(stored, 0, stored.status_at_ms)),
+            })
             .collect();
         Ok(SessionResponse::Sessions(infos))
     }
 
     async fn close(&self, session: SessionId, tree: bool) -> Outcome {
-        self.session(session)?;
+        if !self.is_exited(session) {
+            self.session(session)?;
+        }
         let ids = if tree {
             subtree(&self.store.all()?, session)
         } else {
@@ -400,6 +443,9 @@ impl Shared {
                 live.signal_group(Signal::KILL);
             }
             join_all(closing.iter().map(|live| live.wait_ended())).await;
+        }
+        for id in ids.iter().filter(|id| self.is_exited(**id)) {
+            self.forget(*id, &self.session_dir(*id));
         }
         Ok(SessionResponse::Closed(ids))
     }
@@ -527,7 +573,15 @@ fn subtree(sessions: &[StoredSession], root: SessionId) -> Vec<SessionId> {
     ids
 }
 
-fn info(stored: &StoredSession, live: &Live) -> SessionInfo {
+fn live_info(stored: &StoredSession, live: &Live) -> SessionInfo {
+    info(
+        stored,
+        live.pid(),
+        live.last_output_ms().max(stored.status_at_ms),
+    )
+}
+
+fn info(stored: &StoredSession, pid: u32, last_activity_ms: u64) -> SessionInfo {
     SessionInfo {
         id: stored.id,
         parent: stored.parent,
@@ -535,7 +589,7 @@ fn info(stored: &StoredSession, live: &Live) -> SessionInfo {
         cwd: stored.cwd.display().to_string(),
         command: stored.command.clone(),
         status: stored.status.clone(),
-        last_activity_ms: live.last_output_ms().max(stored.status_at_ms),
-        pid: live.pid(),
+        last_activity_ms,
+        pid,
     }
 }

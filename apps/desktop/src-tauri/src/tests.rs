@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
+use mango_files::family::MAX_PAGE;
 use mango_protocol::session::{
     Session, SessionId, SessionInfo, SessionRequest, SessionResponse, SplitDirection,
 };
@@ -15,7 +16,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::attach::{self, Attachments, Size};
 use crate::config::{PlaceConfig, PlaceId, Target};
-use crate::place::{NewSession, PlaceSnapshot, PlaceStatus, Places, Update};
+use crate::files;
+use crate::place::{CommandError, NewSession, PlaceSnapshot, PlaceStatus, Places, Update};
 use crate::test_daemon::{NoNetwork, serve_mismatch, session_services};
 use crate::watch::{Edge, Split};
 
@@ -380,6 +382,54 @@ async fn created_session_is_listed_before_the_next_poll() {
             .iter()
             .any(|session| session.id == created.id && session.name == "fresh")
     );
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_session_is_gone_before_the_next_poll() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let session = host.create("exec cat").await;
+    let mut watch = Watch::local(&host.socket());
+    watch
+        .until(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .any(|listed| listed.id == session.0)
+        })
+        .await;
+    watch.places.close(PlaceId::Local, session).await.unwrap();
+    assert!(watch.places.snapshots()[0].sessions.is_empty());
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folders_lists_only_directories_sorted_across_pages() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let root = host.dir.join("tree");
+    let count = usize::try_from(MAX_PAGE).unwrap() + 5;
+    for index in 0..count {
+        std::fs::create_dir_all(root.join(format!("Dir{index:04}"))).unwrap();
+    }
+    std::fs::create_dir_all(root.join("alpha")).unwrap();
+    std::fs::write(root.join("file.txt"), b"x").unwrap();
+    let watch = Watch::local(&host.socket());
+    let connector = watch.places.connector(PlaceId::Local).unwrap();
+
+    let folders = within(files::folders(&connector, root.clone()))
+        .await
+        .unwrap();
+    assert_eq!(folders.len(), count + 1);
+    assert_eq!(folders[0], "alpha");
+    assert_eq!(folders[1], "Dir0000");
+    assert!(!folders.iter().any(|name| name == "file.txt"));
+
+    let missing = within(files::folders(&connector, root.join("nope"))).await;
+    assert!(matches!(missing, Err(CommandError::Refused(_))));
+    let home = within(files::home(&connector)).await.unwrap();
+    assert!(home.starts_with('/'));
     daemon.stop().await;
 }
 

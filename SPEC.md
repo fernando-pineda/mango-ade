@@ -48,7 +48,8 @@ One binary, `mango`, with subcommands.
 - A session is a terminal with a command, a working directory and a place.
 - Sessions form a tree: a session may have a parent. A top-level session is an agent; sessions it creates are its children and live in the same place.
 - The daemon injects `MANGO_SESSION`, `MANGO_PARENT` and `MANGO_SOCK` into every session, and puts the directory of its own `mango` binary first on the session's `PATH`.
-- Status is reported by whoever runs in the session: `mango status working|waiting|done [text]`. Without reports, the daemon falls back to terminal activity.
+- Status is reported by whoever runs in the session: `mango status working|waiting|done [text]`. State comes only from these reports; Mango never guesses it from terminal activity. A session that never reported has no state.
+- When the process of a session that reported a status exits, the session stays listed as done (no process) until it is closed. A session that never reported disappears when its process exits.
 - Scrollback is persisted. After a host reboot the daemon restores the tree and relaunches each session with its original command.
 - Closing a session can close its whole subtree in one step.
 
@@ -106,15 +107,15 @@ Main window, two zones only: a left sidebar and the terminal area.
 - Top of the sidebar, above everything else in it: the Mango logo and the word "Mango".
 - The UI font is Inter, bundled with the app. Terminals use a monospace font.
 - The app icon is the white Mango logo on a black tile.
-- Sidebar title is "Agents". Sections by state with counts: Pinned, Working, Done, Idle. An agent moves between sections on its own.
-- An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them and can be collapsed.
+- Sidebar title is "Agents". Sections by state with counts: Pinned, Working, Done, Idle. An agent moves between sections only when it reports a state: working goes to Working, waiting and done go to Done, no report stays in Idle.
+- An agent row is itself a session: clicking it opens its terminal. Children are nested under the agent that created them and can be collapsed with the chevron. A row's context menu closes the session with its subtree.
 - Row: name, place label (host name or `mac`), time since last activity, state dot (filled = unseen output, hollow = seen), a display mark when the agent has a live display.
 - Below the brand mark: Dashboard, then Vault. Dashboard is hidden for Local.
 - Bottom of the sidebar: Settings, then one line with Host CPU, RAM and disk. Values change color as they rise.
 - Footer under the terminal area: usage of the owner's subscriptions only. One footer for all panes. It is a mod zone.
 - No top bar, no tab bar, no status bar.
 - Command palette (Cmd+K): jump to a session, create one, send a message.
-- New agent dialog: name, place (Host or Local), directory, command.
+- New agent dialog: name, place (Host or Local), directory, command. The directory field suggests the place's recent directories and searches its folders as you type (`~` is the place's home); picking a folder enters it, Backspace after `/` goes up one folder.
 
 Tiling
 
@@ -124,10 +125,10 @@ Tiling
 
 UI rules (hard)
 
-- The main UI is built only from Cult UI components (https://www.cult-ui.com), themed or modified. A custom component is allowed only when it is strictly necessary and no Cult UI component can do the job; each one is listed in the PR with the reason. The terminal view (xterm.js with the WebGL renderer) and the display video canvas are the known cases.
+- The main UI is built from Cult UI components (https://www.cult-ui.com), themed or modified. Where Cult UI has no component, shadcn/ui base-nova components (Base UI) themed like Cult UI are used. A custom component is allowed only when neither can do the job; each one is listed in the PR with the reason. The terminal view (xterm.js with the WebGL renderer) and the display video canvas are the known cases.
 - Icons come only from Animate UI's Lucide icons (https://animate-ui.com/docs/icons/lucide-icons).
-- Dense, dark by default, minimal. Animations are kept away from the terminal.
-- Terminal bytes go from Rust to xterm.js through a binary channel and never through React state. Only visible panes have a mounted terminal. Lists are virtualized.
+- Dense, dark by default, minimal. Short animations (dialogs, menus, sidebar rows, pane moves) are welcome around the terminal; nothing animates or scales the terminal content. Reduced motion is respected.
+- Terminal bytes go from Rust to xterm.js through a binary channel and never through React state. Every terminal the owner opened stays alive in the app (xterm instance and attachment) until the session is closed or the app quits; only visible panes are in the DOM, and switching moves a terminal into view with no reconnect and no snapshot replay. Lists are virtualized.
 
 Also in the app: paste an image or file into a session (uploaded to the session's place, path inserted), notifications when an agent waits or finishes with reply from the notification, a per-agent timeline (messages, state changes, computer use actions, secrets used).
 

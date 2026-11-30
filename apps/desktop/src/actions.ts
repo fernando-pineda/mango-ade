@@ -1,7 +1,9 @@
 import type { Direction } from "@/layout/tree"
 import { findPane, paneShowing } from "@/layout/tree"
-import { createSession, type PlaceId, type SplitRequest } from "@/lib/ipc"
+import { closeSession, createSession, type PlaceId, type SplitRequest } from "@/lib/ipc"
+import { withoutTrailingSlash } from "@/dialogs/directory-path"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
+import { rememberDir } from "@/state/recent-dirs"
 import { openSession, placeSession, splitPane, workspaceStore } from "@/state/workspace"
 
 export const LOGIN_SHELL = ["sh", "-c", 'exec "${SHELL:-/bin/sh}" -l']
@@ -12,6 +14,7 @@ export function shellLine(line: string): string[] {
 
 export async function newAgent(place: PlaceId, name: string, cwd: string | null, line: string): Promise<void> {
   const session = await createSession({ place, parent: null, name, cwd, command: shellLine(line) })
+  if (cwd !== null) rememberDir(place, withoutTrailingSlash(cwd))
   const key = sessionKey(place, session.id)
   openSession(key, key)
 }
@@ -52,4 +55,9 @@ export function splitBeside({ place, origin, session, edge }: SplitRequest): voi
   const agent = active === null ? undefined : layouts[active]
   const pane = agent && paneShowing(agent.layout, sessionKey(place, origin))
   if (pane) placeSession(pane.id, edge, sessionKey(place, session))
+}
+
+export async function closeTree(key: SessionKey): Promise<void> {
+  const entry = placesStore.get().sessions.get(key)
+  if (entry) await closeSession(entry.place, entry.session.id)
 }

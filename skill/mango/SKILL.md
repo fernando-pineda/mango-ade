@@ -41,7 +41,7 @@ mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <
 
 - `session new` prints the new id. Inside a session the new session is your child unless `--parent` names another one. The directory defaults to your current directory.
 - `session close --tree` closes the session and every session below it. It prints the closed ids.
-- `status` tells the owner what you are doing. Report `working` when you start, `waiting` when you need input, `done` with a short result when you finish.
+- `status` is the only way the owner sees what you are doing; Mango never guesses it from your terminal. Report `working` when you start, `waiting` when you need the owner's input, `done` with a short result when you finish. A session that never reports is shown as a plain terminal (Idle). When a session that reported exits, it shows as done until it is closed.
 - `send` delivers a stored message to a session's inbox; `--tree` delivers it to the session and all its descendants. Never type into another session's terminal to talk to it.
 - `inbox` prints your unread messages once and marks them read. `--wait` blocks until at least one arrives. `--last <n>` prints the last n messages you sent (`to <id>: <text>`) or received, read or not, without marking anything.
 - `read` prints the last n lines of another session's terminal.
@@ -67,6 +67,11 @@ Delegate and collect:
 child=$(mango session new --name tests -- sh -c 'make test; mango send "$MANGO_PARENT" "tests exit $?"')
 mango inbox --wait
 mango session close "$child"
+```
+
+Delegate to another agent: put the reporting rule into the prompt you give it, for example
+```
+mango session new --name reviewer -- <agent command> "Review the diff. Run 'mango status working' when you start, 'mango status waiting <question>' when you need input, and 'mango status done <result>' when you finish."
 ```
 
 Answer the session that wrote to you: messages show `from <id>: <text>`; reply with `mango send <id> <text>`.

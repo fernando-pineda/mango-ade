@@ -10,24 +10,21 @@ const SECTIONS: readonly { id: Section; title: string }[] = [
   { id: "idle", title: "Idle" },
 ]
 
-export const ACTIVITY_WINDOW_MS = 10_000
-
-type SidebarRow =
+export type SidebarRow =
   | { kind: "section"; section: Section; title: string; count: number }
   | { kind: "session"; entry: SessionEntry; depth: number; hasChildren: boolean; collapsed: boolean }
 
-export function sectionOf(session: Session, pinned: boolean, now: number): Section {
+export function sectionOf(session: Session, pinned: boolean): Section {
   if (pinned) return "pinned"
   if (session.state === "done" || session.state === "waiting") return "done"
   if (session.state === "working") return "working"
-  return now - session.lastActivityMs < ACTIVITY_WINDOW_MS ? "working" : "idle"
+  return "idle"
 }
 
 export function sidebarRows(
   sessions: Iterable<SessionEntry>,
   pinned: ReadonlySet<SessionKey>,
   collapsed: ReadonlySet<SessionKey>,
-  now: number,
 ): SidebarRow[] {
   const children = new Map<SessionKey, SessionEntry[]>()
   const agents: SessionEntry[] = []
@@ -42,7 +39,7 @@ export function sidebarRows(
   }
   const bySection = new Map<Section, SessionEntry[]>(SECTIONS.map((section) => [section.id, []]))
   for (const agent of agents) {
-    bySection.get(sectionOf(agent.session, pinned.has(agent.key), now))?.push(agent)
+    bySection.get(sectionOf(agent.session, pinned.has(agent.key)))?.push(agent)
   }
   const rows: SidebarRow[] = []
   const addTree = (entry: SessionEntry, depth: number) => {

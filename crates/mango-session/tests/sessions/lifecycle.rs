@@ -140,27 +140,76 @@ async fn closing_a_tree_ends_every_process_and_holder_in_it() {
 }
 
 #[tokio::test]
-async fn a_session_whose_process_exits_emits_ended_and_disappears() {
+async fn an_exited_session_that_reported_stays_done_until_closed() {
     let mut host = Host::start().await;
-    let info = host
-        .create(None, "short", "read line; echo bye-$line")
+    let plain = host
+        .create(None, "plain", "read line; echo bye-$line")
         .await;
-    let holder = parent_pid(info.pid).unwrap();
+    let reporter = host
+        .create(None, "reporter", "read line; echo bye-$line")
+        .await;
+    let holders = [plain.pid, reporter.pid].map(|pid| parent_pid(pid).unwrap());
     let mut client = host.client().await;
-    let (_, mut events) = attach(&mut client, info.id, 80, 24).await;
-    host.input(info.id, b"now\n").await;
+    let reported = client
+        .request::<Session>(SessionRequest::Status {
+            session: reporter.id,
+            state: AgentState::Working,
+            text: Some("building".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reported, SessionResponse::Accepted);
+    let (_, mut events) = attach(&mut client, reporter.id, 80, 24).await;
+    host.input(plain.id, b"now\n").await;
+    host.input(reporter.id, b"now\n").await;
     output_until(&mut events, b"bye-now").await;
     loop {
         match next_event(&mut events).await {
             SessionEvent::Output { .. } => {}
             SessionEvent::Ended { session } => {
-                assert_eq!(session, info.id);
+                assert_eq!(session, reporter.id);
                 break;
             }
             other => panic!("unexpected event {other:?}"),
         }
     }
-    wait_gone(holder).await;
+    for holder in holders {
+        wait_gone(holder).await;
+    }
+
+    let mut listed = host.list().await;
+    for _ in 0..250 {
+        if listed.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        listed = host.list().await;
+    }
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, reporter.id);
+    assert_eq!(listed[0].pid, 0);
+    assert_eq!(
+        listed[0].status,
+        Some(ReportedStatus {
+            state: AgentState::Done,
+            text: None,
+        })
+    );
+    let mut late = host.client().await;
+    let reattach = late
+        .request::<Session>(SessionRequest::Attach {
+            session: reporter.id,
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        reattach,
+        SessionResponse::Error(SessionError::NotFound(reporter.id))
+    );
+
+    assert_eq!(host.close(reporter.id, true).await, vec![reporter.id]);
     assert!(host.list().await.is_empty());
 }
 

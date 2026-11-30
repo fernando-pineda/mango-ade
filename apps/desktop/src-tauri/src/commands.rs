@@ -1,9 +1,12 @@
+use std::path::PathBuf;
+
 use mango_protocol::session::SessionId;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 
 use crate::attach::{Attachments, Size};
 use crate::config::PlaceId;
+use crate::files;
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 
 #[tauri::command]
@@ -27,6 +30,29 @@ pub async fn create_session(
         command,
     };
     places.create(place, session).await
+}
+
+#[tauri::command]
+pub async fn close_session(
+    places: State<'_, Places>,
+    place: PlaceId,
+    session: u64,
+) -> Result<(), CommandError> {
+    places.close(place, SessionId(session)).await
+}
+
+#[tauri::command]
+pub async fn home_dir(places: State<'_, Places>, place: PlaceId) -> Result<String, CommandError> {
+    files::home(&places.connector(place)?).await
+}
+
+#[tauri::command]
+pub async fn list_folders(
+    places: State<'_, Places>,
+    place: PlaceId,
+    path: PathBuf,
+) -> Result<Vec<String>, CommandError> {
+    files::folders(&places.connector(place)?, path).await
 }
 
 #[tauri::command]
