@@ -137,6 +137,16 @@ pub fn display_unwatch(viewers: State<'_, Viewers>, viewer: u64) {
 }
 
 #[tauri::command]
+pub async fn display_resize(
+    viewers: State<'_, Viewers>,
+    viewer: u64,
+    width: u16,
+    height: u16,
+) -> Result<(), CommandError> {
+    viewers.resize(viewer, width, height).await
+}
+
+#[tauri::command]
 pub async fn display_control(
     viewers: State<'_, Viewers>,
     viewer: u64,

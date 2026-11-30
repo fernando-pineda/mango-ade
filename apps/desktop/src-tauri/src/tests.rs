@@ -207,6 +207,8 @@ enum Served {
     Bus,
     #[cfg(target_os = "linux")]
     Display,
+    #[cfg(target_os = "linux")]
+    SessionsAndDisplay,
 }
 
 impl Daemon {
@@ -240,7 +242,21 @@ impl Daemon {
                     .unwrap(),
                     Served::Bus => bus_services(&state).unwrap(),
                     #[cfg(target_os = "linux")]
-                    Served::Display => display::services(&state).await,
+                    Served::Display => Services::new()
+                        .with(display::service(&state).await)
+                        .unwrap(),
+                    #[cfg(target_os = "linux")]
+                    Served::SessionsAndDisplay => session_services(
+                        &state,
+                        &config.socket,
+                        holder_program(),
+                        recorder,
+                        timeline_events,
+                    )
+                    .await
+                    .unwrap()
+                    .with(display::service(&state).await)
+                    .unwrap(),
                 };
                 serve_until(config, NoNetwork, services, async {
                     let _ = stopped.await;
@@ -401,6 +417,32 @@ async fn teardown_proves_the_holder_and_group_of_its_own_session() {
     })
     .await;
     daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_place_tells_whether_it_runs_displays() {
+    let without = Host::new();
+    let daemon = Daemon::sessions(&without).await;
+    let mut watch = Watch::local(&without.socket());
+    let snapshot = watch.until(is_connected).await;
+    assert!(matches!(
+        snapshot.status,
+        PlaceStatus::Connected { display: false, .. }
+    ));
+    daemon.stop().await;
+
+    #[cfg(target_os = "linux")]
+    {
+        let with = Host::new();
+        let daemon = Daemon::start(&with, Served::SessionsAndDisplay).await;
+        let mut watch = Watch::local(&with.socket());
+        let snapshot = watch.until(is_connected).await;
+        assert!(matches!(
+            snapshot.status,
+            PlaceStatus::Connected { display: true, .. }
+        ));
+        daemon.stop().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

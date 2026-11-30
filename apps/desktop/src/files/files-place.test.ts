@@ -4,7 +4,7 @@ import type { FileEntry, PlaceSnapshot } from "@/lib/ipc"
 
 import { fileActions, shownPlace } from "./files-place"
 
-const CONNECTED: PlaceSnapshot["status"] = { kind: "connected", daemonVersion: "1.0.0" }
+const CONNECTED: PlaceSnapshot["status"] = { kind: "connected", daemonVersion: "1.0.0", display: false }
 
 function snapshot(place: PlaceSnapshot["place"], status: PlaceSnapshot["status"]): PlaceSnapshot {
   return { place, label: place === "host" ? "vps" : "mac", status, sessions: [] }

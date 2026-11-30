@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mango_client::{Client, ClientError};
-use mango_display::family::DisplayError;
+use mango_display::family::{Display, DisplayError, DisplayRequest};
 use mango_protocol::session::{
     AgentState, Session, SessionError, SessionId, SessionInfo, SessionRequest, SessionResponse,
 };
@@ -31,6 +31,7 @@ pub enum PlaceStatus {
     Connecting,
     Connected {
         daemon_version: String,
+        display: bool,
     },
     Unreachable {
         reason: String,
@@ -131,8 +132,6 @@ pub enum CommandError {
     UnknownAttachment(u64),
     #[error("unknown display viewer {0}")]
     UnknownViewer(u64),
-    #[error("displays run only on the Host")]
-    NoDisplay,
     #[error(transparent)]
     Display(DisplayError),
     #[error("the daemon sent an unexpected response")]
@@ -479,8 +478,12 @@ async fn supervise(
                 Ok(sessions) => {
                     was_connected = true;
                     let daemon_version = client.welcome().daemon_version.clone();
+                    let display = has_display(&mut client).await;
                     board.update(place, |snapshot| {
-                        snapshot.status = PlaceStatus::Connected { daemon_version };
+                        snapshot.status = PlaceStatus::Connected {
+                            daemon_version,
+                            display,
+                        };
                         snapshot.sessions = sessions;
                     });
                     match serve(place, client, &mut commands, &board).await {
@@ -497,6 +500,13 @@ async fn supervise(
             return;
         }
     }
+}
+
+async fn has_display(client: &mut Client) -> bool {
+    client
+        .request::<Display>(DisplayRequest::List)
+        .await
+        .is_ok()
 }
 
 async fn serve(

@@ -3,6 +3,7 @@ import { IS_MAC } from "@/lib/platform"
 import { TERMINALS, tabsOf } from "@/layout/tabs"
 import { actionOn, type Action, type Surface } from "@/shortcuts"
 import { controlStore } from "@/state/display-control"
+import { hasDisplay } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { moveFocus, toggleZoom, workspaceStore } from "@/state/workspace"
 import { report } from "@/lib/report"
@@ -35,7 +36,7 @@ function surface(): Surface {
   if (view !== "terminals") return "terminals"
   const { active, tabs } = workspaceStore.get()
   if (active === null) return "terminals"
-  return tabsOf(tabs[active], active).active === TERMINALS ? "terminals" : "display"
+  return tabsOf(tabs[active], active, hasDisplay).active === TERMINALS ? "terminals" : "display"
 }
 
 export function installShortcuts(openPalette: () => void): () => void {

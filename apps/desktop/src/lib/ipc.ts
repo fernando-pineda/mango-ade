@@ -20,7 +20,7 @@ const sessionSchema = v.object({
 
 const statusSchema = v.variant("kind", [
   v.object({ kind: v.literal("connecting") }),
-  v.object({ kind: v.literal("connected"), daemonVersion: v.string() }),
+  v.object({ kind: v.literal("connected"), daemonVersion: v.string(), display: v.boolean() }),
   v.object({ kind: v.literal("unreachable"), reason: v.string() }),
   v.object({ kind: v.literal("lost"), reason: v.string() }),
   v.object({
@@ -170,6 +170,10 @@ export async function watchDisplay(
 
 export async function unwatchDisplay(viewer: number): Promise<void> {
   await invoke("display_unwatch", { viewer })
+}
+
+export async function resizeDisplay(viewer: number, width: number, height: number): Promise<void> {
+  await invoke("display_resize", { viewer, width, height })
 }
 
 const controlOutcomeSchema = v.picklist(["controlled", "released", "held"])

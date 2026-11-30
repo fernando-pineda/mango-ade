@@ -57,6 +57,17 @@ export function subtreeSize(sessions: ReadonlyMap<SessionKey, SessionEntry>, key
 
 export const placesStore = createStore<PlacesState>({ places: [], sessions: new Map() })
 
+export function displaysOf(places: readonly PlaceSnapshot[]): (key: SessionKey) => boolean {
+  const withDisplay = new Set(
+    places.filter((snapshot) => snapshot.status.kind === "connected" && snapshot.status.display).map((snapshot) => snapshot.place),
+  )
+  return (key) => withDisplay.has(key.slice(0, key.indexOf(":")) as PlaceId)
+}
+
+export function hasDisplay(key: SessionKey): boolean {
+  return displaysOf(placesStore.get().places)(key)
+}
+
 function merge(snapshot: PlaceSnapshot) {
   const places = [...placesStore.get().places.filter((known) => known.place !== snapshot.place), snapshot].toSorted(
     (a, b) => PLACE_ORDER[a.place] - PLACE_ORDER[b.place],

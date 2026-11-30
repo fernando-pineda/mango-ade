@@ -31,17 +31,10 @@ pub enum ViewTarget {
 }
 
 impl ViewTarget {
-    fn display(self) -> Result<Target, CommandError> {
+    fn display(self) -> (PlaceId, Target) {
         match self {
-            Self::Owner => Ok(Target::Owner),
-            Self::Session {
-                place: PlaceId::Host,
-                session,
-            } => Ok(Target::Agent(SessionId(session))),
-            Self::Session {
-                place: PlaceId::Local,
-                ..
-            } => Err(CommandError::NoDisplay),
+            Self::Owner => (PlaceId::Host, Target::Owner),
+            Self::Session { place, session } => (place, Target::Agent(SessionId(session))),
         }
     }
 }
@@ -63,9 +56,13 @@ pub enum InputOutcome {
 
 type Seat = Arc<AsyncMutex<Option<Client>>>;
 
+type Size = (u16, u16);
+
 struct Viewer {
     connector: Connector,
+    target: Target,
     watching: watch::Receiver<Option<WatchId>>,
+    size: watch::Sender<Option<Size>>,
     seat: Seat,
     task: JoinHandle<()>,
 }
@@ -84,10 +81,11 @@ impl Viewers {
         browser: bool,
         sink: FrameSink,
     ) -> Result<u64, CommandError> {
-        let target = target.display()?;
-        let connector = places.connector(PlaceId::Host)?;
+        let (place, target) = target.display();
+        let connector = places.connector(place)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (publish, watching) = watch::channel(None);
+        let (size, sizes) = watch::channel(None);
         let seat = Seat::default();
         let task = tokio::spawn(stream(
             connector.clone(),
@@ -96,6 +94,7 @@ impl Viewers {
             Watching {
                 publish,
                 seat: seat.clone(),
+                size: sizes,
             },
             sink,
         ));
@@ -103,12 +102,33 @@ impl Viewers {
             id,
             Viewer {
                 connector,
+                target,
                 watching,
+                size,
                 seat,
                 task,
             },
         );
         Ok(id)
+    }
+
+    pub async fn resize(&self, id: u64, width: u16, height: u16) -> Result<(), CommandError> {
+        let (connector, seat, target) = {
+            let live = self.lock();
+            let viewer = live.get(&id).ok_or(CommandError::UnknownViewer(id))?;
+            viewer.size.send_replace(Some((width, height)));
+            (viewer.connector.clone(), viewer.seat.clone(), viewer.target)
+        };
+        let resize = DisplayRequest::Resize {
+            target,
+            width,
+            height,
+        };
+        match request(&connector, &seat, resize).await? {
+            DisplayResponse::Resized { .. } => Ok(()),
+            DisplayResponse::Error(error) => Err(CommandError::Display(error)),
+            _ => Err(CommandError::Unexpected),
+        }
     }
 
     pub fn unwatch(&self, id: u64) {
@@ -190,6 +210,7 @@ async fn request(
 struct Watching {
     publish: watch::Sender<Option<WatchId>>,
     seat: Seat,
+    size: watch::Receiver<Option<Size>>,
 }
 
 impl Watching {
@@ -249,6 +270,21 @@ async fn follow(
     lost: &mut bool,
 ) -> Result<Stop, ClientError> {
     let mut client = connector.connect().await?;
+    let size = *watching.size.borrow();
+    if let Some((width, height)) = size {
+        let resize = DisplayRequest::Resize {
+            target,
+            width,
+            height,
+        };
+        match client.request::<Display>(resize).await {
+            Ok(DisplayResponse::Resized { .. }) => {}
+            Ok(DisplayResponse::Error(error)) => return Ok(Stop::Failed(error.to_string())),
+            Ok(_) => return Err(ClientError::UnexpectedFrame),
+            Err(error @ ClientError::Failure(_)) => return Ok(Stop::Failed(error.to_string())),
+            Err(error) => return Err(error),
+        }
+    }
     let (response, mut events) = match client
         .request_stream::<Display>(DisplayRequest::Watch { target })
         .await
