@@ -1,0 +1,44 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { CONFIG, readJson, writeJson } from "./paths.ts";
+
+export type Call = { kind: "shell" | "read" | "edit" | "write" | "search" | "other"; name: string; command: string; path: string; harnessPath: boolean };
+export type Verdict = { deny: string } | "allow" | "ask" | undefined;
+export type Context = {
+  harness: string;
+  cwd: string;
+  model: string;
+  role: string | undefined;
+  call?: Call;
+  response: () => string;
+  mine: Record<string, any>;
+  turn: Record<string, any>;
+};
+export type Tool = {
+  name: string;
+  description: string;
+  skill?: { name: string; file: string };
+  session?: (ctx: Context) => string;
+  reminder?: (ctx: Context) => string;
+  gates?: Call["kind"][];
+  gate?: (ctx: Context) => Verdict;
+  after?: (ctx: Context) => void;
+  stop?: (ctx: Context) => string | null;
+};
+
+export const NAMES = ["bun-tools", "memory-md", "mango-ade", "de-slop-communication", "coding-best-practices", "mango-orchestration"];
+const selectionFile = join(CONFIG, "tools.json");
+
+export const selection = (): Record<string, "on" | "off"> => readJson(selectionFile, {});
+export const select = (value: Record<string, "on" | "off">) => writeJson(selectionFile, value);
+
+export async function load(names: string[], root = join(import.meta.dir, "..")): Promise<Tool[]> {
+  return Promise.all(names.map(async (name) => (await import(join(root, name, "tool.ts"))).default));
+}
+
+export const active = () => load(NAMES.filter((name) => selection()[name] === "on"));
+export const available = (tool: Tool) => !tool.skill || existsSync(tool.skill.file);
+
+export function changesFiles(call: Call) {
+  return call.kind === "edit" || call.kind === "write" || (call.kind === "shell" && /\b(edits?|write)\(|\brecipe\(\s*["']replace-all/.test(call.command));
+}
