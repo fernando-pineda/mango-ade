@@ -113,9 +113,9 @@ Main window, two zones only: a left sidebar and the terminal area.
 - Below the brand mark: Dashboard, then Vault. Dashboard is hidden for Local.
 - Bottom of the sidebar: Settings, then one line with Host CPU, RAM and disk. Values change color as they rise.
 - Footer under the terminal area: usage of the owner's subscriptions only. One footer for all panes. It is a mod zone.
-- No top bar, no tab bar, no status bar.
+- No top bar, no tab bar, no status bar. On macOS the window has no title bar: the window buttons sit on the brand row of the sidebar, left of the logo, and that row drags the window.
 - Command palette (Cmd+K): jump to a session, create one, send a message.
-- New agent dialog: name, place (Host or Local), directory, command. The directory field suggests the place's recent directories and searches its folders as you type (`~` is the place's home); picking a folder enters it, Backspace after `/` goes up one folder.
+- New agent dialog: name, place (Host or Local), directory, command. The directory field is a folder picker: a button that opens a search box over a list of folder names. It opens at the place's home (`~`) with the place's recent directories first. Picking a folder chooses it; the arrow on a row, Tab or Right opens it; Backspace on an empty search goes up one folder; "Use this folder" chooses the open folder. Hidden folders show only when the search starts with a dot. A typed path also works.
 
 Tiling
 
