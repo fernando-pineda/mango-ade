@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG, mainRoot, slug } from "../core/paths.ts";
-import { changesFiles, type Context, type Tool } from "../core/tools.ts";
+import type { Context, Tool } from "../core/tools.ts";
 
 const INDEX_LINES = 40;
 const WORK_CALLS = 3;
@@ -26,7 +26,7 @@ function session({ cwd }: Context) {
 const reminder = ({ cwd }: Context) => `memory-md: save decisions, corrections and facts the code does not show (machines, locations, procedures that worked) in ${dirOf(cwd)} (index MEMORY.md) in this turn, without asking; fix or delete outdated memories.`;
 
 function after({ call, turn }: Context) {
-  const saves = call!.kind === "shell" ? /\b(write|edits?)\(\s*["'`][^"'`]*mango-tools\/memory\//.test(call!.command) : changesFiles(call!) && call!.path.includes(ROOT);
+  const saves = call!.kind === "shell" ? /\b(write|edits?)\(\s*["'`][^"'`]*mango-tools\/memory\//.test(call!.command) : (call!.kind === "edit" || call!.kind === "write") && call!.path.startsWith(ROOT);
   turn.calls = (turn.calls ?? 0) + 1;
   if (saves) turn.saved = true;
 }

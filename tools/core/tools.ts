@@ -43,5 +43,6 @@ export const active = () => load(NAMES.filter((name) => selection()[name] === "o
 export const available = (tool: Tool) => !tool.skill || existsSync(tool.skill.file);
 
 export function changesFiles(call: Call) {
-  return call.kind === "edit" || call.kind === "write" || (call.kind === "shell" && /\b(edits?|write)\(|\brecipe\(\s*["']replace-all/.test(call.command));
+  if (call.kind === "edit" || call.kind === "write") return !call.path.startsWith(CONFIG);
+  return call.kind === "shell" && /\b(edits?|write)\(\s*(?!["'`][^"'`]*\/mango-tools\/)|\brecipe\(\s*["']replace-all/.test(call.command);
 }
