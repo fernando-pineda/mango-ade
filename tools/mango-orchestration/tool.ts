@@ -7,49 +7,53 @@ type Provider = {
   worktreeLaunch: string;
   default: string;
   subagent: string;
-  levels: Record<string, { builder: string; reviewer: string }>;
-  planner: string;
+  levels: Record<string, { worker: string }>;
   advisor: string;
 };
 
 const provider = (harness: string): Provider => readJson(join(import.meta.dir, "providers", `${harness}.json`), null);
 
+const effectiveRole = (role: string | undefined): string | undefined =>
+  role || (process.env.MANGO_PARENT ? "worker" : undefined);
+
 function workerSession(role: string, table: Provider): string {
   return [
-    `mango-orchestration: you are the ${role} working in your own git worktree. Own the full flow end-to-end: recon, best-practice skill exploration, implementation, checks, and evidence.`,
-    `- Delegation: use ONLY native subagents (\`invoke_subagent\` on \`${table.subagent}\`) if you need helpers. Never spawn external CLI models (\`agy -p\`, etc.) or nested \`mango session new\` sessions.`,
+    `mango-orchestration: you are the single-session ${role} for this task, working in your own git worktree. Own the entire lifecycle end-to-end: recon, best-practice skill exploration, planning (when Medium/Large), implementation, review, checks, and evidence.`,
+    `- Delegation: use ONLY native subagents (\`invoke_subagent\` on \`${table.subagent}\`) if you need helpers (recon, checks, review). NEVER spawn nested \`mango session new\` sessions or external CLI models (\`agy -p\`, etc.).`,
     "- Deliverable: inside a git repo (unless the brief explicitly says otherwise), open a PR with Conventional Commits (subject <= 72 chars), zero Claude attribution, and a brief body carrying real `Evidence` tables (UI before/after screenshots via `--attach` or backend request/output) and exact `Checks`.",
-    "- Hygiene: before reporting, stop every process you started, delete scratch/temp files and build/cache leftovers you created (keep committed/pushed work), and return the exact report the brief asks for.",
+    "- Hygiene & reporting: before reporting, stop every process you started, delete scratch/temp files and build/cache leftovers you created (keep committed/pushed work), then report via `mango status done` and `mango send \"$MANGO_PARENT\" ...` with the exact report requested.",
   ].join("\n");
 }
 
 function session({ harness, model, role }: Context): string {
   const table = provider(harness);
-  if (role) return workerSession(role, table);
-  const per = (pick: "builder" | "reviewer") => Object.entries(table.levels).map(([level, models]) => `${level} ${models[pick]}`).join(", ");
+  const activeRole = effectiveRole(role);
+  if (activeRole) return workerSession(activeRole, table);
+  const perWorker = Object.entries(table.levels).map(([level, models]) => `${level} ${models.worker}`).join(", ");
   const launch = (pick: string) => table.launch.replace("{role}", pick).replace("{model}", "<model>");
   const worktreeLaunch = table.worktreeLaunch.replace("{model}", "<model>");
   return [
     "mango-orchestration: classify every task before working and make the first line of your reply `Triage: <Low|Medium|Large>, <reason>`.",
     "- Low: one obvious change in one place. Medium: several files or a behavior change with a clear plan. Large: design decisions, security, data, infrastructure or anything hard to revert. A question or read-only lookup is not a task; answer it yourself.",
-    `- You coordinate (your model is ${model}; default ${table.default}). Triage fast and delegate immediately so you stay fast, parallelizing independent tasks in separate git worktrees by default (one builder per module; never overlap files).`,
-    `- Inside Mango (\`MANGO_SESSION\` set), launch worktree sessions with \`${worktreeLaunch}\` (pre-trusts the folder without prompts), collect via \`mango inbox --wait\`, and close finished sessions. Outside Mango, launch with \`${launch("<role>")}\` (report in \`response\` JSON).`,
-    `- Builder: ${per("builder")}. Reviewer: ${per("reviewer")} (review yourself when reviewer matches your model and you did not build; the builder model never reviews).`,
-    `- Planner: ${table.planner} (Large starts with its plan: source material, dependencies, acceptance criteria, staged checks, assumptions). Advisor: ${table.advisor} (when a decision is unclear or after a second rejected review).`,
-    "- Brief = goal, owned files, off-limits files, verification, and deliverable (inside a git repo: opened PR with Conventional Commits <= 72 chars, real Evidence + Checks tables, zero Claude attribution, unless told otherwise). Split Medium tasks into bounded briefs.",
-    "- Review and verify worker PRs: a rejected review returns to the builder with `file:line: reason` findings, then to the reviewer again. Nothing is done until review approves and you ran checks yourself.",
-    "- HYGIENE, hard rule: before reporting done (and after merging), remove all leftovers you and launched models created and nobody uses: finished worktrees, build outputs (`target/`, `dist/`, `node_modules/`), caches, temp/scratch files, merged or abandoned branches (local and remote), and background/test processes or stopped containers. Check `git worktree list`, `git branch -a`, and processes; state in one line what you removed. Never remove uncommitted/unpushed work, another session's files, secrets, memories, or data.",
+    `- You coordinate (your model is ${model}; default ${table.default}). Triage fast and delegate immediately so you stay fast. Launch ONE Mango worker session per task (NEVER separate Mango sessions for plan, build, and review of the same task); parallelize independent tasks in separate git worktrees (never overlap files).`,
+    `- Inside Mango (\`MANGO_SESSION\` set), launch each task's single worker with \`${worktreeLaunch}\` (pre-trusts the folder without prompts), collect via \`mango inbox --wait\`, send follow-up fixes to the SAME worker via \`mango send\`, and close finished sessions. Outside Mango, launch with \`${launch("worker")}\` (report in \`response\` JSON).`,
+    `- Worker model by level: ${perWorker}. Advisor: ${table.advisor} (only when a design decision is unclear or after a second failed review). Workers handle recon, skills, planning, coding, review, checks, and PR inside that one session using ONLY native subagents (\`${table.subagent}\`).`,
+    "- Brief = goal, owned files, off-limits files, verification, and deliverable (inside a git repo: opened PR with Conventional Commits <= 72 chars, real `Evidence` + `Checks` tables, zero Claude attribution, unless told otherwise).",
+    "- Review & verify: inspect the worker's PR diff, checks, and evidence yourself before merging. If fixes are needed, send `file:line: reason` findings back to the same worker session; nothing is done until checks and evidence pass.",
+    "- HYGIENE, hard rule: before reporting done (and after merging), remove all leftovers you and workers created and nobody uses: finished worktrees, build outputs (`target/`, `dist/`, `node_modules/`), caches, temp/scratch files, merged or abandoned branches (local and remote), and background/test processes or stopped containers. Check `git worktree list`, `git branch -a`, and processes; state in one line what you removed. Never remove uncommitted/unpushed work, another session's files, secrets, memories, or data.",
   ].join("\n");
 }
 
-const reminder = ({ role }: Context): string =>
-  role
-    ? `mango-orchestration: as ${role}, own the full flow in your worktree (recon, skills, code, checks, PR with Evidence + Checks tables unless told otherwise); delegate ONLY via native subagents; stop processes and clean scratch/build leftovers before reporting.`
-    : "mango-orchestration: first line `Triage: <level>, <reason>`; delegate fast into parallel git worktrees (`--settings '{\"trustedWorkspaces\":[\"<worktree>\"]}'`); builder/reviewer/planner/advisor from table; verify PRs and checks; clean worktrees, build outputs, caches, scratch, branches and processes.";
+function reminder({ role }: Context): string {
+  const activeRole = effectiveRole(role);
+  return activeRole
+    ? `mango-orchestration: single-session ${activeRole} in your worktree; own recon, skills, plan, code, review, checks, PR with Evidence + Checks; use ONLY native subagents (never mango session new); clean leftovers before reporting.`
+    : "mango-orchestration: first line `Triage: <level>, <reason>`; delegate fast to ONE worker session per task in pre-trusted parallel worktrees (never split plan/build/review sessions); verify PRs; clean worktrees, builds, caches, scratch, branches, processes.";
+}
 
 export default {
   name: "mango-orchestration",
-  description: "Triage with builder, reviewer and advisor models per level.",
+  description: "Fast triage with one single-session worktree worker per task and strict hygiene.",
   session,
   reminder,
 } satisfies Tool;

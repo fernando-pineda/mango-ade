@@ -5,18 +5,14 @@
   "subagent": "gemini-4-hydrogen-high",
   "levels": {
     "Low": {
-      "builder": "gemini-4-hydrogen-high",
-      "reviewer": "gemini-4-neon-high"
+      "worker": "gemini-4-hydrogen-high"
     },
     "Medium": {
-      "builder": "gemini-4-hydrogen-high",
-      "reviewer": "gemini-4-neon-high"
+      "worker": "gemini-4-hydrogen-high"
     },
     "Large": {
-      "builder": "gemini-4-neon-high",
-      "reviewer": "claude-opus-5-5-medium"
+      "worker": "gemini-4-neon-high"
     }
   },
-  "planner": "gemini-4-carbon-medium",
   "advisor": "claude-opus-5-5-medium"
 }
