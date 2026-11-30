@@ -75,7 +75,7 @@ function Body({ shown }: { shown: Shown | null }) {
           {preview.text}
         </pre>
         {preview.truncated ? (
-          <p className="text-[12px] text-muted-foreground">Showing the first {formatSize(preview.text.length)}.</p>
+          <p className="text-[12px] text-muted-foreground">Only the start of the file is shown.</p>
         ) : null}
       </div>
     )

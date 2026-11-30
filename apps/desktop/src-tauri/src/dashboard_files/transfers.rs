@@ -114,6 +114,7 @@ struct Upload {
     name: String,
     version: Option<(u64, SystemTime)>,
     upload: Option<UploadId>,
+    committing: bool,
 }
 
 struct Download {
@@ -204,6 +205,7 @@ impl Transfers {
                         name,
                         version: None,
                         upload: None,
+                        committing: false,
                     };
                     self.start(connector, dto, Work::Upload(upload));
                 }
@@ -246,28 +248,7 @@ impl Transfers {
         if let Some(task) = tracked.task {
             task.abort();
         }
-        match tracked.leftover {
-            Leftover::Nothing => {}
-            Leftover::Upload(upload) => {
-                tokio::spawn(async move {
-                    if let Err(error) = abort_upload(&tracked.connector, upload).await {
-                        eprintln!("upload {} not aborted on the host: {error}", upload.0);
-                    }
-                });
-            }
-            Leftover::Partial(partial) => {
-                tokio::spawn(async move {
-                    if let Err(error) = tokio::fs::remove_file(&partial).await
-                        && error.kind() != std::io::ErrorKind::NotFound
-                    {
-                        eprintln!(
-                            "partial download {} not removed: {error}",
-                            partial.display()
-                        );
-                    }
-                });
-            }
-        }
+        Self::discard(tracked.connector, tracked.leftover);
     }
 
     fn blank(&self, direction: Direction, name: &str) -> TransferDto {
@@ -320,6 +301,31 @@ impl Transfers {
         let task = tokio::spawn(job.run(work)).abort_handle();
         if let Some(tracked) = self.lock().tracked.get_mut(&id) {
             tracked.task = Some(task);
+        }
+    }
+
+    fn discard(connector: Connector, leftover: Leftover) {
+        match leftover {
+            Leftover::Nothing => {}
+            Leftover::Upload(upload) => {
+                tokio::spawn(async move {
+                    if let Err(error) = abort_upload(&connector, upload).await {
+                        eprintln!("upload {} not aborted on the host: {error}", upload.0);
+                    }
+                });
+            }
+            Leftover::Partial(partial) => {
+                tokio::spawn(async move {
+                    if let Err(error) = tokio::fs::remove_file(&partial).await
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        eprintln!(
+                            "partial download {} not removed: {error}",
+                            partial.display()
+                        );
+                    }
+                });
+            }
         }
     }
 
@@ -418,7 +424,12 @@ impl Job {
                     return;
                 }
                 Err(Stop::Failed(reason)) => {
-                    self.set_state(TransferState::Failed { reason });
+                    let mut leftover = Leftover::Nothing;
+                    self.transfers.update(self.id, |tracked| {
+                        tracked.dto.state = TransferState::Failed { reason };
+                        leftover = std::mem::replace(&mut tracked.leftover, Leftover::Nothing);
+                    });
+                    Transfers::discard(self.connector.clone(), leftover);
                     self.transfers.lock().release(self.id);
                     return;
                 }
@@ -447,6 +458,7 @@ impl Job {
                 abort_on(&mut client, stale).await?;
             }
             work.version = Some(version);
+            work.committing = false;
             self.transfers
                 .update(self.id, |tracked| tracked.dto.size = version.0);
         }
@@ -455,6 +467,16 @@ impl Job {
             Some(upload) => upload_status(&mut client, upload).await?,
             None => None,
         };
+        if resumed.is_none() && work.committing {
+            if let Some(path) = self.transfers.reserved(self.id)
+                && stat(&mut client, path)
+                    .await?
+                    .is_some_and(|entry| entry.size == size)
+            {
+                return Ok(());
+            }
+            work.committing = false;
+        }
         let status = match resumed {
             Some(status) => status,
             None => self.begin_upload(&mut client, work).await?,
@@ -466,7 +488,14 @@ impl Job {
         let mut buffer = vec![0; MAX_CHUNK as usize];
         while offset < size {
             let length = (size - offset).min(u64::from(MAX_CHUNK)) as usize;
-            file.read_exact(&mut buffer[..length]).await?;
+            file.read_exact(&mut buffer[..length])
+                .await
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::UnexpectedEof => {
+                        Stop::Interrupted("the file changed on the Mac".to_owned())
+                    }
+                    _ => error.into(),
+                })?;
             let request = FilesRequest::UploadChunk {
                 upload: status.upload,
                 offset,
@@ -495,6 +524,7 @@ impl Job {
         let commit = FilesRequest::UploadCommit {
             upload: status.upload,
         };
+        work.committing = true;
         match client.request::<Files>(commit).await? {
             FilesResponse::Entry(_) => Ok(()),
             FilesResponse::Error(error) => Err(rejected(&error)),

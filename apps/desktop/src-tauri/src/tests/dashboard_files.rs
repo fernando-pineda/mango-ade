@@ -823,3 +823,88 @@ async fn send_path_reaches_the_session_inbox_and_an_unknown_session_is_not_found
     ));
     daemon.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_download_removes_its_partial() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let places = host_places(&host);
+    let remote = folder(&host, "remote");
+    let downloads = folder(&host, "downloads");
+    std::fs::write(remote.join("big.bin"), pattern(8 * MIB, 5)).unwrap();
+    let (cut, interruption) = interruption();
+    let mut recorder = Recorder::with_cut(Some(cut));
+
+    recorder
+        .transfers
+        .download(
+            &connector(&places),
+            remote.join("big.bin"),
+            downloads.clone(),
+        )
+        .unwrap();
+    interruption.stop_daemon_mid_transfer(daemon).await;
+    let interrupted = recorder
+        .until(|dto| matches!(dto.state, TransferState::Interrupted { .. }))
+        .await;
+    std::fs::remove_file(remote.join("big.bin")).unwrap();
+    std::fs::create_dir(remote.join("big.bin")).unwrap();
+    let daemon = Daemon::sessions(&host).await;
+    let failed = recorder.settled(interrupted.id).await;
+
+    assert!(
+        matches!(failed.state, TransferState::Failed { .. }),
+        "{failed:?}"
+    );
+    within(async {
+        while !leftovers(&downloads, ".mango-download").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_whose_name_was_taken_meanwhile_fails_and_leaves_no_temp() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let places = host_places(&host);
+    let mac = folder(&host, "mac");
+    let remote = folder(&host, "remote");
+    std::fs::write(mac.join("big.bin"), pattern(8 * MIB, 6)).unwrap();
+    let (cut, interruption) = interruption();
+    let mut recorder = Recorder::with_cut(Some(cut));
+
+    recorder
+        .transfers
+        .upload(
+            &connector(&places),
+            vec![mac.join("big.bin")],
+            remote.clone(),
+        )
+        .await;
+    interruption.stop_daemon_mid_transfer(daemon).await;
+    let interrupted = recorder
+        .until(|dto| matches!(dto.state, TransferState::Interrupted { .. }))
+        .await;
+    std::fs::write(remote.join("big.bin"), b"someone else").unwrap();
+    let daemon = Daemon::sessions(&host).await;
+    let failed = recorder.settled(interrupted.id).await;
+
+    assert!(
+        matches!(failed.state, TransferState::Failed { .. }),
+        "{failed:?}"
+    );
+    assert_eq!(
+        std::fs::read(remote.join("big.bin")).unwrap(),
+        b"someone else"
+    );
+    within(async {
+        while !leftovers(&remote, ".mango-upload-").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    daemon.stop().await;
+}

@@ -31,7 +31,7 @@ import { TransfersPanel } from "./transfers-panel"
 import { useFileDrop } from "./use-file-drop"
 import { useTransfers } from "./use-transfers"
 
-type Listing = { dir: string; version: number; entries: readonly FileEntry[]; error: string | null }
+type Listing = { dir: string; entries: readonly FileEntry[]; error: string | null }
 
 function ToolButton({
   label,
@@ -99,10 +99,10 @@ function Browser({ home }: { home: string }) {
     let current = true
     listEntries(dir).then(
       (entries) => {
-        if (current) setListing({ dir, version, entries, error: null })
+        if (current) setListing({ dir, entries, error: null })
       },
       (failure: unknown) => {
-        if (current) setListing({ dir, version, entries: [], error: String(failure) })
+        if (current) setListing({ dir, entries: [], error: String(failure) })
       },
     )
     return () => {

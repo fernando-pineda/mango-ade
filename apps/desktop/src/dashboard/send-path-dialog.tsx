@@ -1,20 +1,15 @@
-import { useVirtualizer } from "@tanstack/react-virtual"
-import { useMemo, useRef, useState } from "react"
+import { useMemo, useState } from "react"
 
-import { SearchIcon } from "@/components/animate-ui/icons/search"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { Combobox, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { VirtualPicker } from "@/components/virtual-picker"
 import { sendPath } from "@/lib/ipc"
 import { placesStore, type SessionEntry } from "@/state/places"
-
-const ITEM_HEIGHT = 32
 
 function SessionPicker({ path, onDone }: { path: string; onDone: () => void }) {
   const sessions = placesStore.use((state) => state.sessions)
   const [query, setQuery] = useState("")
   const [error, setError] = useState<string | null>(null)
-  const scroller = useRef<HTMLDivElement>(null)
 
   const items = useMemo(() => {
     const needle = query.trim().toLowerCase()
@@ -23,13 +18,6 @@ function SessionPicker({ path, onDone }: { path: string; onDone: () => void }) {
         entry.place === "host" && `${entry.session.name} ${entry.session.cwd}`.toLowerCase().includes(needle),
     )
   }, [sessions, query])
-
-  const virtualizer = useVirtualizer({
-    count: items.length,
-    getScrollElement: () => scroller.current,
-    estimateSize: () => ITEM_HEIGHT,
-    overscan: 8,
-  })
 
   const send = (entry: SessionEntry | null) => {
     if (!entry) return
@@ -40,62 +28,37 @@ function SessionPicker({ path, onDone }: { path: string; onDone: () => void }) {
   }
 
   return (
-    <Combobox<SessionEntry>
-      autoHighlight
-      inline
-      open
-      virtualized
-      filter={null}
-      inputValue={query}
-      isItemEqualToValue={(a, b) => a.key === b.key}
-      itemToStringLabel={(entry) => entry.session.name}
-      items={items}
-      value={null}
-      onInputValueChange={setQuery}
-      onItemHighlighted={(entry, details) => {
-        if (entry && details.reason === "keyboard") virtualizer.scrollToIndex(details.index)
-      }}
-      onValueChange={send}
-    >
-      <div className="flex flex-col gap-2">
-        <p className="truncate text-[12px] text-muted-foreground" title={path}>
-          {path}
-        </p>
-        <ComboboxInput
-          autoFocus
-          aria-label="Search Host sessions"
-          leadingSlot={<SearchIcon className="text-muted-foreground" size={14} />}
-          placeholder="Choose a Host session"
-        />
-        <ComboboxEmpty>No Host session matches.</ComboboxEmpty>
-        <ComboboxList ref={scroller} className="max-h-72 p-0">
-          <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-            {virtualizer.getVirtualItems().map((virtual) => {
-              const entry = items[virtual.index]
-              if (!entry) return null
-              return (
-                <ComboboxItem
-                  key={entry.key}
-                  className="absolute inset-x-0 top-0"
-                  index={virtual.index}
-                  style={{ height: virtual.size, transform: `translateY(${String(virtual.start)}px)` }}
-                  value={entry}
-                >
-                  <TerminalIcon className="shrink-0 text-muted-foreground" size={14} />
-                  <span className="min-w-0 flex-1 truncate">{entry.session.name}</span>
-                  <span className="truncate text-[11px] text-muted-foreground">{entry.session.cwd}</span>
-                </ComboboxItem>
-              )
-            })}
-          </div>
-        </ComboboxList>
-        {error !== null ? (
+    <VirtualPicker
+      after={
+        error !== null ? (
           <p className="text-destructive" role="alert">
             {error}
           </p>
-        ) : null}
-      </div>
-    </Combobox>
+        ) : null
+      }
+      before={
+        <p className="truncate text-[12px] text-muted-foreground" title={path}>
+          {path}
+        </p>
+      }
+      empty="No Host session matches."
+      itemKey={(entry) => entry.key}
+      itemLabel={(entry) => entry.session.name}
+      items={items}
+      label="Search Host sessions"
+      placeholder="Choose a Host session"
+      query={query}
+      onPick={send}
+      onQueryChange={setQuery}
+    >
+      {(entry) => (
+        <>
+          <TerminalIcon className="shrink-0 text-muted-foreground" size={14} />
+          <span className="min-w-0 flex-1 truncate">{entry.session.name}</span>
+          <span className="truncate text-[11px] text-muted-foreground">{entry.session.cwd}</span>
+        </>
+      )}
+    </VirtualPicker>
   )
 }
 
