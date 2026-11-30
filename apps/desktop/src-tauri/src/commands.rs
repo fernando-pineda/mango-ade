@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use mango_protocol::session::SessionId;
 use mango_vault::{Entry, EntryChange, EntrySummary};
+use tauri::WebviewWindow;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -13,6 +14,7 @@ use crate::files;
 use crate::host::{self, HostStatsDto};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 use crate::vault::{self, CopyOutcome};
+use crate::zoom::{self, Zoom, ZoomChange, ZoomError};
 
 #[tauri::command]
 pub fn places(places: State<'_, Places>) -> Vec<PlaceSnapshot> {
@@ -273,4 +275,20 @@ pub async fn vault_copy(
     let from = places.connector(place)?;
     let to = places.connector(vault::other(place))?;
     vault::copy(&from, &to, name, replace).await
+}
+
+#[tauri::command]
+pub fn zoom(
+    window: WebviewWindow,
+    zoom: State<'_, Zoom>,
+    change: ZoomChange,
+) -> Result<u16, ZoomError> {
+    let percent = zoom.change(change)?;
+    window.set_zoom(zoom::factor(percent))?;
+    Ok(percent)
+}
+
+#[tauri::command]
+pub fn zoom_level(zoom: State<'_, Zoom>) -> u16 {
+    zoom.percent()
 }

@@ -1,4 +1,5 @@
 import type { Direction } from "@/layout/tree"
+import type { ZoomChange } from "@/lib/ipc"
 import { IS_MAC } from "@/lib/platform"
 
 export type Action =
@@ -6,6 +7,7 @@ export type Action =
   | { kind: "split"; edge: "right" | "down" }
   | { kind: "focus"; direction: Direction }
   | { kind: "zoom" }
+  | { kind: "appZoom"; change: ZoomChange }
 
 type Keys = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">
 
@@ -16,7 +18,22 @@ const ARROWS: Record<string, Direction> = {
   ArrowDown: "down",
 }
 
+const APP_ZOOM_KEYS: Record<string, ZoomChange> = {
+  "=": "in",
+  "+": "in",
+  "-": "out",
+  "0": "reset",
+}
+
+function appZoomFor(keys: Keys, mac: boolean): ZoomChange | null {
+  const modifier = mac ? keys.metaKey && !keys.ctrlKey : keys.ctrlKey && !keys.metaKey
+  if (!modifier || keys.altKey) return null
+  return APP_ZOOM_KEYS[keys.key] ?? null
+}
+
 export function actionFor(keys: Keys, mac: boolean): Action | null {
+  const change = appZoomFor(keys, mac)
+  if (change) return { kind: "appZoom", change }
   const modifier = mac ? keys.metaKey && !keys.ctrlKey : keys.ctrlKey && keys.shiftKey && !keys.metaKey
   if (!modifier) return null
   const refine = mac ? keys.shiftKey : keys.altKey

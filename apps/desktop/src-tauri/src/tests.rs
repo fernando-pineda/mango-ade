@@ -25,6 +25,7 @@ use crate::files;
 use crate::place::{CommandError, NewSession, PlaceSnapshot, PlaceStatus, Places, Update};
 use crate::test_daemon::{NoNetwork, serve_mismatch, session_services};
 use crate::watch::{Edge, Split};
+use crate::zoom::{Zoom, ZoomChange};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const SIZE: Size = Size { cols: 80, rows: 24 };
@@ -885,3 +886,37 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
 
 mod dashboard_files;
 mod vault;
+
+#[test]
+fn zoom_stops_at_both_limits_and_survives_a_restart() {
+    let host = Host::new();
+    let file = host.dir.join("config").join("zoom");
+    let zoom = Zoom::load(file.clone());
+    assert_eq!(zoom.percent(), 100);
+    let steps: Vec<u16> = (0..7)
+        .map(|_| zoom.change(ZoomChange::In).unwrap())
+        .collect();
+    assert_eq!(steps, [110, 120, 130, 140, 150, 150, 150]);
+    assert_eq!(Zoom::load(file.clone()).percent(), 150);
+    for _ in 0..10 {
+        zoom.change(ZoomChange::Out).unwrap();
+    }
+    assert_eq!(zoom.percent(), 70);
+    assert_eq!(Zoom::load(file.clone()).percent(), 70);
+    assert_eq!(zoom.change(ZoomChange::Reset).unwrap(), 100);
+    assert_eq!(Zoom::load(file).percent(), 100);
+}
+
+#[test]
+fn saved_zoom_outside_the_limits_or_unreadable_loads_within_them() {
+    let host = Host::new();
+    let file = host.dir.join("zoom");
+    for (saved, loaded) in [("300", 150), ("10", 70), ("large", 100), ("", 100)] {
+        std::fs::write(&file, saved).unwrap();
+        assert_eq!(
+            Zoom::load(file.clone()).percent(),
+            loaded,
+            "saved {saved:?}"
+        );
+    }
+}

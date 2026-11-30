@@ -151,7 +151,12 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
   return (
     <aside className="flex h-full w-72 shrink-0 flex-col border-r bg-sidebar">
       <div
-        className={cn("flex h-10 shrink-0 items-center gap-2 pr-3", IS_MAC ? "pl-[84px]" : "pl-3")}
+        className={cn(
+          "flex shrink-0 items-center gap-2 pr-3",
+          IS_MAC
+            ? "h-[calc(40px/var(--app-zoom,1))] pl-[calc(84px/var(--app-zoom,1))] transition-[padding] duration-200 in-data-fullscreen:pl-3 motion-reduce:transition-none"
+            : "h-10 pl-3",
+        )}
         data-brand="mango"
         data-tauri-drag-region
       >

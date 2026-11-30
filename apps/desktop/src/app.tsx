@@ -4,6 +4,7 @@ import { DashboardScreen } from "@/dashboard/dashboard-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
 import { CommandPalette } from "@/palette/command-palette"
 import { ConnectionBanner } from "@/shell/connection-banner"
+import { ZoomToast } from "@/shell/zoom-toast"
 import { installShortcuts } from "@/install-shortcuts"
 import { AgentsSidebar } from "@/sidebar/agents-sidebar"
 import { viewStore } from "@/state/view"
@@ -38,6 +39,7 @@ export function App() {
         {view === "vault" ? <VaultScreen /> : null}
       </main>
       <ConnectionBanner />
+      <ZoomToast />
       <CommandPalette open={paletteOpen} onNewAgent={openNewAgent} onOpenChange={setPaletteOpen} />
       <NewAgentDialog open={newAgentOpen} onOpenChange={setNewAgentOpen} />
     </div>

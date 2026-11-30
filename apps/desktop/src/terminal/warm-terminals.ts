@@ -1,4 +1,3 @@
-import { FitAddon } from "@xterm/addon-fit"
 import { WebglAddon } from "@xterm/addon-webgl"
 import { Terminal } from "@xterm/xterm"
 
@@ -18,9 +17,11 @@ import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
 import { sessionKey, type SessionKey } from "@/state/places"
 
+import { gridFor, type Box, type Grid } from "./pane-grid"
+
 type Condition = "attaching" | "live" | "lost" | "ended"
 
-export type WarmTerminal = { host: HTMLDivElement; term: Terminal; fit: FitAddon; dispose: () => void }
+export type WarmTerminal = { host: HTMLDivElement; term: Terminal; fit: (box: Box) => void; dispose: () => void }
 
 const THEME = {
   background: "#1c1c1c",
@@ -44,6 +45,20 @@ const HOLDER_ANSWERED_QUERIES = [
 const warm = new Map<SessionKey, WarmTerminal>()
 
 export const conditions = createStore<ReadonlyMap<SessionKey, Condition>>(new Map())
+
+function cellOf(term: Terminal): Box | null {
+  const { width, height } = term._core._renderService.dimensions.device.cell
+  if (width === 0 || height === 0) return null
+  return { width: width / window.devicePixelRatio, height: height / window.devicePixelRatio }
+}
+
+function resizeAndDraw(term: Terminal, grid: Grid) {
+  const service = term._core._renderService
+  const { width, height } = service.dimensions.css.canvas
+  term.resize(grid.cols, grid.rows)
+  const after = service.dimensions.css.canvas
+  if (after.width !== width || after.height !== height) service._renderRows(0, term.rows - 1)
+}
 
 function setCondition(key: SessionKey, condition: Condition) {
   conditions.set(new Map(conditions.get()).set(key, condition))
@@ -79,11 +94,8 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     cursorBlink: false,
     theme: THEME,
   })
-  const fit = new FitAddon()
-  term.loadAddon(fit)
   term.open(host)
   if (WEBGL) loadWebgl(term)
-  fit.fit()
   for (const query of HOLDER_ANSWERED_QUERIES) term.parser.registerCsiHandler(query, () => true)
   setCondition(key, "attaching")
 
@@ -106,10 +118,33 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
       setCondition(key, "ended")
     }
   }
-  attach(place, session, { cols: term.cols, rows: term.rows }, onFrame).then((id) => {
-    if (disposed) void detach(id).catch(report)
-    else attachment = id
-  }, report)
+  let attaching = false
+  const startAttach = () => {
+    attaching = true
+    const sent = { cols: term.cols, rows: term.rows }
+    attach(place, session, sent, onFrame).then((id) => {
+      if (disposed) {
+        void detach(id).catch(report)
+        return
+      }
+      attachment = id
+      if (term.cols !== sent.cols || term.rows !== sent.rows) {
+        resize(id, { cols: term.cols, rows: term.rows }).catch(report)
+      }
+    }, report)
+  }
+
+  let fittedBox: Box | null = null
+  let fittedCell: Box | null = null
+  const fit = (box: Box) => {
+    const cell = cellOf(term)
+    fittedBox = box
+    fittedCell = cell
+    if (!cell) return
+    const grid = gridFor(box, cell)
+    if (grid.cols !== term.cols || grid.rows !== term.rows) resizeAndDraw(term, grid)
+    if (!attaching) startAttach()
+  }
 
   const typed = term.onData((data) => {
     if (replays > 0) return
@@ -122,12 +157,17 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
   const resized = term.onResize((size) => {
     if (attachment !== null) resize(attachment, size).catch(report)
   })
+  const rendered = term.onRender(() => {
+    const cell = cellOf(term)
+    if (fittedBox && cell && (cell.width !== fittedCell?.width || cell.height !== fittedCell.height)) fit(fittedBox)
+  })
 
   const dispose = () => {
     disposed = true
     typed.dispose()
     binary.dispose()
     resized.dispose()
+    rendered.dispose()
     if (attachment !== null) detach(attachment).catch(report)
     term.dispose()
     host.remove()
@@ -140,7 +180,6 @@ export function showTerminal(slot: HTMLElement, place: PlaceId, session: number)
   const existing = warm.get(key)
   if (existing) {
     slot.append(existing.host)
-    existing.fit.fit()
     return existing
   }
   const created = open(slot, place, session, key)

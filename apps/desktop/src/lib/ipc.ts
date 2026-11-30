@@ -248,3 +248,13 @@ export async function deleteVaultEntry(place: PlaceId, name: string): Promise<vo
 export async function copyVaultEntry(place: PlaceId, name: string, replace: boolean): Promise<CopyOutcome> {
   return v.parse(copyOutcomeSchema, await invoke("vault_copy", { place, name, replace }))
 }
+
+export type ZoomChange = "in" | "out" | "reset"
+
+export async function zoomApp(change: ZoomChange): Promise<number> {
+  return v.parse(v.number(), await invoke("zoom", { change }))
+}
+
+export async function zoomLevel(): Promise<number> {
+  return v.parse(v.number(), await invoke("zoom_level"))
+}

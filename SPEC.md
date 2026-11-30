@@ -122,6 +122,7 @@ Tiling
 - Split right (Cmd+D), split down (Cmd+Shift+D), move focus (Cmd+Opt+arrows), zoom a pane (Cmd+Shift+Enter), resize by dragging borders, drag a sidebar row to an edge to open it there.
 - Each agent remembers its layout.
 - Agents can arrange the view with `mango layout`.
+- Zoom the whole app with its terminals: Cmd+Plus or Cmd+=, Cmd+Minus, Cmd+0 resets (Ctrl on Linux); 70% to 150% in 10% steps, kept across restarts.
 
 UI rules (hard)
 
