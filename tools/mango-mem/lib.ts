@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { MEMORY_ROOT, dirAnchor, gitTopLevel, mainRoot, markMemorySaved, projectRoot, realPath, slug } from "../core/paths.ts";
 
@@ -7,6 +7,9 @@ export type MemoryScope = "project" | "global";
 export type ScopeInput = { cwd?: string; project?: string; global?: boolean };
 export type ScalarValue = string | number | boolean | null;
 export type ScalarMeta = Record<string, ScalarValue>;
+type YamlValue = ScalarValue | YamlValue[] | { [key: string]: YamlValue };
+type YamlMap = { [key: string]: YamlValue };
+
 export type MemorySummary = {
   id: string;
   name: string;
@@ -60,7 +63,19 @@ const INDEX_FILE = "MEMORY.md";
 const MAX_SUMMARY_PATHS = 2;
 const MAX_PATHS_CHARS = 60;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function toYamlValue(value: ReturnType<typeof Bun.YAML.parse>): YamlValue {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) return value.map(toYamlValue);
+  if (typeof value === "object") {
+    const out: YamlMap = {};
+    for (const [k, v] of Object.entries(value)) out[k] = toYamlValue(v);
+    return out;
+  }
+  return String(value);
+}
+
+function isYamlMap(value: YamlValue | undefined): value is YamlMap {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -76,6 +91,11 @@ export function parseMemoryType(value: string): MemoryType {
 function cleanRel(raw: string): string {
   const normalized = raw.trim().replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
   return normalized === "." ? "" : normalized;
+}
+
+function assertSingleLine(label: string, value: string): string {
+  if (/[\r\n]/.test(value)) throw new MemError(`${label} must be a single line without newlines`, 2);
+  return value;
 }
 
 export function normalizePaths(input: readonly string[] | undefined): string[] {
@@ -105,10 +125,28 @@ export function normalizeId(raw: string): string {
   return parts.join("/");
 }
 
+function assertNoSymlinks(bucketDir: string, id: string): void {
+  const parts = `${id}.md`.split("/");
+  let current = resolve(bucketDir);
+  for (const part of parts) {
+    current = join(current, part);
+    try {
+      if (lstatSync(current).isSymbolicLink()) {
+        throw new MemError(`memory path must not traverse a symlink: ${id}`, 2);
+      }
+    } catch (error) {
+      if (error instanceof MemError) throw error;
+      if (typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "ENOENT") return;
+      throw error;
+    }
+  }
+}
+
 function assertInside(bucketDir: string, id: string): string {
   const base = resolve(bucketDir);
   const full = resolve(base, `${id}.md`);
   if (!full.startsWith(`${base}${sep}`)) throw new MemError(`memory id escapes bucket: ${id}`, 2);
+  assertNoSymlinks(base, id);
   const realBase = realPath(base);
   const realFull = realPath(full);
   if (!realFull.startsWith(`${realBase}${sep}`)) throw new MemError(`memory path escapes bucket via symlink: ${id}`, 2);
@@ -126,8 +164,8 @@ export function bucketInfo(opts: ScopeInput = {}): { dir: string; index: string;
   return { dir, index: join(dir, INDEX_FILE), scope: "project", projectRoot: proj, mainRoot: main };
 }
 
-function toScalarMeta(raw: unknown): ScalarMeta | undefined {
-  if (!isRecord(raw)) return undefined;
+function toScalarMeta(raw: YamlMap | undefined): ScalarMeta | undefined {
+  if (!raw) return undefined;
   const out: ScalarMeta = {};
   for (const [k, v] of Object.entries(raw)) {
     if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null) out[k] = v;
@@ -145,8 +183,8 @@ function fallbackDescription(body: string): string {
 
 type ParsedFile = {
   record: MemoryRecord;
-  extra: Record<string, unknown>;
-  rawMeta?: Record<string, unknown>;
+  extra: YamlMap;
+  rawMeta?: YamlMap;
 };
 
 function parseFile(file: string, id: string, scope: MemoryScope): ParsedFile {
@@ -159,14 +197,14 @@ function parseFile(file: string, id: string, scope: MemoryScope): ParsedFile {
       extra: {},
     };
   }
-  let parsed: unknown;
+  let parsed: YamlValue;
   try {
-    parsed = Bun.YAML.parse(matched[1]);
+    parsed = toYamlValue(Bun.YAML.parse(matched[1]));
   } catch (error) {
     throw new MemError(`corrupt frontmatter in ${file}: ${error instanceof Error ? error.message : String(error)}`, 1);
   }
-  const fm = isRecord(parsed) ? parsed : {};
-  const rawMeta = isRecord(fm.metadata) ? fm.metadata : undefined;
+  const fm: YamlMap = isYamlMap(parsed) ? parsed : {};
+  const rawMeta = isYamlMap(fm.metadata) ? fm.metadata : undefined;
   const meta = toScalarMeta(rawMeta);
   const rawType = typeof fm.type === "string" ? fm.type : typeof rawMeta?.type === "string" ? rawMeta.type : "project";
   const type: MemoryType = isMemoryType(rawType) ? rawType : "project";
@@ -179,7 +217,7 @@ function parseFile(file: string, id: string, scope: MemoryScope): ParsedFile {
       ? [fm.paths]
       : [];
   const paths = normalizePaths(rawPaths);
-  const extra: Record<string, unknown> = {};
+  const extra: YamlMap = {};
   for (const [k, v] of Object.entries(fm)) {
     if (k !== "name" && k !== "description" && k !== "type" && k !== "paths" && k !== "metadata") extra[k] = v;
   }
@@ -190,15 +228,15 @@ function parseFile(file: string, id: string, scope: MemoryScope): ParsedFile {
   };
 }
 
-function serializeFile(record: MemoryRecord, extra: Record<string, unknown>, rawMeta?: Record<string, unknown>): string {
-  const fm: Record<string, unknown> = {
+function serializeFile(record: MemoryRecord, extra: YamlMap, rawMeta?: YamlMap): string {
+  const fm: YamlMap = {
     name: record.name,
     description: record.description,
     type: record.type,
   };
   if (record.paths.length > 0) fm.paths = record.paths;
   if (rawMeta && Object.keys(rawMeta).length > 0) {
-    const nextMeta: Record<string, unknown> = { ...rawMeta };
+    const nextMeta: YamlMap = { ...rawMeta };
     if ("type" in nextMeta) nextMeta.type = record.type;
     if ("modified" in nextMeta) nextMeta.modified = new Date().toISOString();
     fm.metadata = nextMeta;
@@ -215,7 +253,7 @@ function walkBucket(bucketDir: string, scope: MemoryScope): MemoryRecord[] {
   const out: MemoryRecord[] = [];
   const visit = (dir: string, prefix: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name.startsWith(".")) continue;
+      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
       const full = join(dir, entry.name);
       const realFull = realPath(full);
       if (!realFull.startsWith(`${realBase}${sep}`)) continue;
@@ -225,7 +263,11 @@ function walkBucket(bucketDir: string, scope: MemoryScope): MemoryRecord[] {
         if (!prefix && entry.name.toLowerCase() === INDEX_FILE.toLowerCase()) continue;
         const stem = entry.name.slice(0, -3);
         const id = prefix ? `${prefix}/${stem}` : stem;
-        out.push(parseFile(full, id, scope).record);
+        try {
+          out.push(parseFile(full, id, scope).record);
+        } catch (error) {
+          console.error(`mango-mem skipped corrupt file ${full}: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
     }
   };
@@ -245,15 +287,25 @@ function summarizePaths(paths: readonly string[]): string {
   return combined.length > MAX_PATHS_CHARS ? `${combined.slice(0, MAX_PATHS_CHARS - 3)}...` : combined;
 }
 
+function sanitizeIndexText(text: string): string {
+  return text.replace(/[\r\n]+/g, " ").trim();
+}
+
+function escapeLinkLabel(label: string): string {
+  return sanitizeIndexText(label).replace(/([\[\]])/g, "\\$1");
+}
+
 function renderIndex(records: readonly MemoryRecord[]): string {
   const wide = records.filter((r) => r.paths.length === 0).sort((a, b) => a.id.localeCompare(b.id));
   const scoped = records.filter((r) => r.paths.length > 0).sort((a, b) => a.id.localeCompare(b.id));
   return [...wide, ...scoped]
-    .map((r) =>
-      r.paths.length > 0
-        ? `- [${r.name}](${r.id}.md) \`${summarizePaths(r.paths)}\`: ${r.description}`
-        : `- [${r.name}](${r.id}.md): ${r.description}`,
-    )
+    .map((r) => {
+      const label = escapeLinkLabel(r.name);
+      const desc = sanitizeIndexText(r.description);
+      return r.paths.length > 0
+        ? `- [${label}](${r.id}.md) \`${summarizePaths(r.paths)}\`: ${desc}`
+        : `- [${label}](${r.id}.md): ${desc}`;
+    })
     .join("\n") + "\n";
 }
 
@@ -440,10 +492,12 @@ export function setMemory(input: SetInput): MemoryRecord {
   const existing = exists ? parseFile(file, id, info.scope) : null;
   const body = input.body !== undefined ? input.body.replace(/\s+$/, "") : existing?.record.body;
   if (!body || !body.trim()) throw new MemError("body is required when creating a memory", 2);
-  const description = input.description !== undefined ? input.description.trim() : existing?.record.description;
-  if (!description) throw new MemError("description is required when creating a memory", 2);
+  const descriptionRaw = input.description !== undefined ? input.description.trim() : existing?.record.description;
+  if (!descriptionRaw) throw new MemError("description is required when creating a memory", 2);
+  const description = assertSingleLine("description", descriptionRaw);
   const type = input.type !== undefined ? parseMemoryType(input.type) : (existing?.record.type ?? "project");
-  const name = input.name !== undefined && input.name.trim() ? input.name.trim() : (existing?.record.name ?? id);
+  const nameRaw = input.name !== undefined && input.name.trim() ? input.name.trim() : (existing?.record.name ?? id);
+  const name = assertSingleLine("name", nameRaw);
   const paths = input.clearPaths ? [] : input.paths !== undefined ? normalizePaths(input.paths) : (existing?.record.paths ?? []);
   const record: MemoryRecord = {
     id,

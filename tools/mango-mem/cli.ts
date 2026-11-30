@@ -167,7 +167,15 @@ export async function main(argv: string[]): Promise<number> {
       ...(parsed.project ? { project: parsed.project } : {}),
       ...(parsed.global ? { global: true } : {}),
     };
-    const print = (text: string, data: unknown) => {
+    type CliOutput =
+      | ReturnType<typeof listMemories>
+      | ReturnType<typeof memoriesFor>["results"]
+      | ReturnType<typeof searchMemories>
+      | ReturnType<typeof setMemory>
+      | ReturnType<typeof setMemory>[]
+      | ReturnType<typeof removeMemory>[]
+      | ReturnType<typeof bucketInfo>;
+    const print = (text: string, data: CliOutput) => {
       console.log(parsed.json ? JSON.stringify(data, null, 2) : text);
     };
 

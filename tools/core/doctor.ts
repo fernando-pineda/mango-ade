@@ -22,12 +22,12 @@ export async function newer({ name, version }: Package) {
   return latest?.version && Bun.semver.order(latest.version, version) > 0 ? `${latest.version} is out; update with \`npx ${name}@latest\`` : null;
 }
 
-export async function doctor(tools: Tool[], adapters: Adapter[], installed: boolean, pkg: Package) {
-  const update = await newer(pkg);
+export async function doctor(tools: Tool[], adapters: Adapter[], installed: boolean, pack: Package) {
+  const update = await newer(pack);
   const withMem = tools.some((tool) => tool.name === "mango-mem");
   const checks = [
+    { state: update ? "warn" : "ok", label: "version", detail: update ? `${pack.version}; ${update}` : pack.version } as Check,
     ...requirements(tools, adapters),
-    ...(update ? [{ state: "warn", label: pkg.name, detail: update } as Check] : []),
     ...(installed ? [...launcherChecks(withMem), ...adapters.flatMap((adapter) => adapter.checks(tools))] : [{ state: "warn", label: "mango-tools", detail: "not installed yet" } as Check]),
     ...tools.flatMap((tool) => tool.checks?.() ?? []),
   ];

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,12 +15,6 @@ export function runBun(entry, args = process.argv.slice(2)) {
   process.exit(run.status ?? 1);
 }
 
-if (process.argv[1]) {
-  let isMain = false;
-  try {
-    isMain = realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    isMain = false;
-  }
-  if (isMain) runBun("core/setup.ts");
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  runBun("core/setup.ts");
 }

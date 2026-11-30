@@ -47,7 +47,3 @@ export function checks(withMem: boolean): Check[] {
   const targets = withMem ? BINS : BINS.filter((item) => item.name === "mango-tools");
   return targets.map((item) => checkOne(item.name));
 }
-
-export function check(): Check {
-  return checkOne("mango-tools");
-}

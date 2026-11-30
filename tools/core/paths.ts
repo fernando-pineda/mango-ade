@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
@@ -9,6 +9,7 @@ export const STATE = join(process.env.XDG_STATE_HOME ?? join(home, ".local/state
 export const MEMORY_ROOT = join(CONFIG, "memory");
 
 const SAVED_MARK = ".saved";
+const MAX_SYMLINK_DEPTH = 40;
 
 export const tilde = (path: string) => path.replace(home, "~");
 export const slug = (p: string) => p.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -18,18 +19,26 @@ export const writeJson = (path: string, value: any) => {
   writeFileSync(path, JSON.stringify(value, null, 1));
 };
 
-export function realPath(target: string): string {
+function isEnoent(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "ENOENT";
+}
+
+export function realPath(target: string, depth = 0): string {
+  if (depth > MAX_SYMLINK_DEPTH) throw new Error(`symlink loop resolving ${target}`);
   const abs = resolve(target);
-  if (existsSync(abs)) {
-    try {
-      return realpathSync(abs);
-    } catch {
-      return abs;
+  try {
+    const stat = lstatSync(abs);
+    if (stat.isSymbolicLink()) {
+      const link = readlinkSync(abs);
+      return realPath(resolve(dirname(abs), link), depth + 1);
     }
+    return realpathSync(abs);
+  } catch (error) {
+    if (!isEnoent(error)) throw error;
+    const parent = dirname(abs);
+    if (parent === abs) return abs;
+    return join(realPath(parent, depth), basename(abs));
   }
-  const parent = dirname(abs);
-  if (parent === abs) return abs;
-  return join(realPath(parent), basename(abs));
 }
 
 export function dirAnchor(target: string): string {
@@ -39,11 +48,7 @@ export function dirAnchor(target: string): string {
     if (parent === current) return current;
     current = parent;
   }
-  try {
-    return statSync(current).isDirectory() ? current : dirname(current);
-  } catch {
-    return dirname(current);
-  }
+  return statSync(current).isDirectory() ? current : dirname(current);
 }
 
 const git = (cwd: string, ...args: string[]) => {

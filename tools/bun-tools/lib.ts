@@ -212,8 +212,11 @@ export async function undo(...rest: any[]) {
       if ((now === null ? null : sha(now)) !== entry.after) throw new Error(`undo refused: ${shown(path)} changed after that edit. Reverted so far: ${reverted.join(", ") || "nothing"}`);
     }
     for (const entry of [...target.entries].reverse()) {
-      if (entry.before === null) rmSync(entry.path!);
-      else writeFileSync(entry.path!, readFileSync(join(entry.dir, "blobs", entry.before!), "utf8"));
+      if (entry.before === null) rmSync(entry.path!, { force: true });
+      else {
+        mkdirSync(dirname(entry.path!), { recursive: true });
+        writeFileSync(entry.path!, readFileSync(join(entry.dir, "blobs", entry.before!), "utf8"));
+      }
     }
     mkdirSync(journalDir(), { recursive: true });
     appendFileSync(join(journalDir(), "journal.jsonl"), `${JSON.stringify({ undone: target.id, ts: Date.now() })}\n`);
@@ -289,10 +292,9 @@ type MemModule = typeof import("../mango-mem/lib.ts");
 let memModulePromise: Promise<MemModule> | null = null;
 function loadMem(): Promise<MemModule> {
   if (!memModulePromise) {
-    memModulePromise = import("../mango-mem/lib.ts").catch(() => {
-      memModulePromise = null;
-      throw new Error("mango-mem is not installed");
-    });
+    const file = join(import.meta.dir, "../mango-mem/lib.ts");
+    if (!existsSync(file)) throw new Error("mango-mem is not installed");
+    memModulePromise = import("../mango-mem/lib.ts");
   }
   return memModulePromise;
 }
