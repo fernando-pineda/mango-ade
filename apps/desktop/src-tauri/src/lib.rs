@@ -110,6 +110,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::display_resize,
             commands::display_control,
             commands::display_input,
+            commands::display_is_page_only,
+            commands::display_open_url,
             commands::list_entries,
             commands::preview_file,
             commands::read_image,

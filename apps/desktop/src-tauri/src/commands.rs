@@ -165,6 +165,23 @@ pub async fn display_input(
 }
 
 #[tauri::command]
+pub async fn display_is_page_only(
+    viewers: State<'_, Viewers>,
+    viewer: u64,
+) -> Result<bool, CommandError> {
+    viewers.is_page_only(viewer).await
+}
+
+#[tauri::command]
+pub async fn display_open_url(
+    viewers: State<'_, Viewers>,
+    viewer: u64,
+    url: String,
+) -> Result<(), CommandError> {
+    viewers.open_url(viewer, url).await
+}
+
+#[tauri::command]
 pub async fn resize(
     places: State<'_, Places>,
     attachments: State<'_, Attachments>,

@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from "react"
 
 import { HaloButton } from "@/components/ui/halo-button"
+import { HaloInput } from "@/components/ui/halo-input"
 import {
   controlDisplay,
+  isDisplayPageOnly,
+  openDisplayUrl,
   resizeDisplay,
   DISPLAY_DELTA,
   DISPLAY_ENDED,
@@ -214,6 +217,22 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
   )
   const [control, setControl] = useState(false)
   const [held, setHeld] = useState(false)
+  const [pageOnly, setPageOnly] = useState(false)
+  const [address, setAddress] = useState("")
+  const isLive = phase.kind === "live"
+
+  useEffect(() => {
+    const id = viewer.current
+    if (!isLive || target.kind !== "session" || id === null) return
+    isDisplayPageOnly(id).then(setPageOnly).catch(report)
+  }, [isLive, target.kind])
+
+  const openAddress = () => {
+    const id = viewer.current
+    const typed = address.trim()
+    if (id === null || typed === "") return
+    openDisplayUrl(id, /^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : `https://${typed}`).catch(report)
+  }
 
   useEffect(() => {
     if (typeof VideoDecoder === "undefined") return
@@ -351,6 +370,24 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
   return (
     <div className="flex size-full flex-col bg-background">
       <div className="flex shrink-0 items-center justify-end gap-2 border-b px-3 py-1.5">
+        {pageOnly ? (
+          <form
+            className="mr-auto w-full max-w-md"
+            onSubmit={(event) => {
+              event.preventDefault()
+              openAddress()
+            }}
+          >
+            <HaloInput
+              aria-label="Address"
+              placeholder="Open a URL"
+              value={address}
+              onChange={(event) => {
+                setAddress(event.target.value)
+              }}
+            />
+          </form>
+        ) : null}
         {held ? <span className="text-muted-foreground text-xs">Another viewer has control</span> : null}
         <HaloButton type="button" disabled={phase.kind !== "live"} onClick={toggleControl}>
           {control ? "Release control" : "Take control"}

@@ -233,6 +233,40 @@ async fn a_daemon_without_displays_fails_with_the_reason() {
     daemon.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_x11_display_has_no_address_field_and_opens_urls_in_the_held_profile() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::Display).await;
+    let _cleanup = SliceCleanup(host.state());
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    if !has_video_stack(&mut client).await {
+        return;
+    }
+    let held = DisplayRequest::OpenUrl {
+        target: AGENT,
+        url: "about:blank".to_owned(),
+        profile: Some("work".to_owned()),
+    };
+    assert_eq!(request(&mut client, held).await, DisplayResponse::Opened);
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+    let (viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
+    frames.until_tag(display::KEY).await;
+
+    assert!(!viewers.is_page_only(viewer).await.unwrap());
+    viewers
+        .open_url(viewer, "data:text/html,opened".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(displays(&mut client).await[0].profiles, ["work"]);
+    viewers.unwatch(viewer);
+    assert_eq!(
+        request(&mut client, DisplayRequest::Close { target: AGENT }).await,
+        DisplayResponse::Closed
+    );
+    daemon.stop().await;
+}
+
 async fn screen_size(client: &mut Client) -> (u16, u16) {
     match request(
         client,
