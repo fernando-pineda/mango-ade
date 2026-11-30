@@ -11,9 +11,11 @@ import { bold, dim, step } from "./ui.ts";
 
 const SOURCE = join(import.meta.dir, "..");
 const ADAPTERS = ["antigravity"];
-const VERSION = readJson(join(SOURCE, "package.json"), {}).version;
+const PACKAGE = readJson(join(SOURCE, "package.json"), {});
+const VERSION = PACKAGE.version;
 const USAGE = `usage: mango-tools [--tools a,b | --all]     install or change the installed tools
        mango-tools run "label" <<'EOF'       run one bun-tools script; also run recipe <name>, recipes, history, undo [n]
+       mango-tools --update                    install the newest version from npm with the same tools
        mango-tools --doctor                    check bun, the harness, the hooks, the skills and the mango daemon
        mango-tools --off [tool] | --on [tool]  stop or resume the rules of every tool or one, measurements keep running
        mango-tools --stats                     steps per turn by set of active tools
@@ -51,7 +53,12 @@ function selfTest() {
   if (!ok) fail(`bun-tools self-test failed\n${run.stdout}${run.stderr}`);
 }
 
+function latest(args: string[]): never {
+  process.exit(Bun.spawnSync(["npx", "--yes", `${PACKAGE.name}@latest`, ...args], { stdio: ["inherit", "inherit", "inherit"] }).exitCode ?? 1);
+}
+
 async function install(args: string[]) {
+  if (SOURCE === CONFIG) latest(args);
   await header(VERSION);
   const tools = await load(NAMES, SOURCE);
   const usable = tools.filter(available).map((tool) => tool.name);
@@ -106,6 +113,7 @@ else if (command === "run") {
   if (!existsSync(runner)) fail("bun-tools is not installed");
   await (await import(runner)).run(rest);
 }
+else if (command === "--update") latest(["--tools", Object.keys(installed()).join(",")]);
 else if (command === "--doctor" || command === "doctor") process.exit((await check()) ? 0 : 1);
 else if (command === "install" || command === "--tools" || command === "--all") await install(Bun.argv.slice(2));
 else if (command === "--off" || command === "--on") {

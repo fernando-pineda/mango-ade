@@ -19,6 +19,10 @@ From a checkout of the repository, `tools/setup.sh` takes the same arguments.
 The installer puts a `mango-tools` command in `~/.local/bin` (or `~/.bun/bin`). After that the same arguments work as
 `mango-tools --doctor`, and agents run their scripts with `mango-tools run`.
 
+`mango-tools --update` installs the newest version from npm with the tools you already have. Recipes, memories and
+measurements stay. With `npx`, ask for `@mango-ade/tools@latest`: plain `npx @mango-ade/tools` can reuse an older copy from
+its cache.
+
 It needs `bun` and `agy`. `bun-tools` also needs `rg`, `diff` and `git`; `coding-best-practices` needs `npx`.
 
 | Tool | What it installs |
