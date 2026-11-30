@@ -12,6 +12,7 @@ import { ROW_GAP, ROW_HEIGHT, ROW_START, rowClass } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 
 import { BotAvatar } from "./bot-avatar"
+import { NoReadyProvider } from "./bot-dialog"
 import type { ListedBot } from "./ipc"
 import {
   BOTS_INTERVAL_MS,
@@ -20,9 +21,11 @@ import {
   botsStore,
   clearChat,
   keepPlaces,
+  loadProviders,
   refreshBots,
   shownBotStore,
   showBot,
+  usableProviders,
 } from "./store"
 
 const AVATAR = 18
@@ -117,6 +120,17 @@ export function BotsSection() {
     gap: ROW_GAP,
     overscan: 8,
   })
+  const empty = entries.length === 0
+  const placeKey = connected.map((snapshot) => snapshot.place).join(",")
+  useEffect(() => {
+    if (!empty) return
+    for (const place of placeIdSchema.options.filter((option) => placeKey.split(",").includes(option))) {
+      if (botsStore.get().get(place)?.providers == null) void loadProviders(place)
+    }
+  }, [empty, placeKey])
+  const providerLists = connected.map((snapshot) => byPlace.get(snapshot.place)?.providers)
+  const noReadyProvider =
+    providerLists.length > 0 && providerLists.every((providers) => providers != null && usableProviders(providers).length === 0)
   const errors = connected.flatMap((snapshot) => {
     const error = byPlace.get(snapshot.place)?.error
     return error == null ? [] : [`${snapshot.label}: ${error}`]
@@ -132,7 +146,13 @@ export function BotsSection() {
         }}
       />
       <div ref={scroller} className="min-h-0 overflow-y-auto px-1.5 pb-1" data-section="bots">
-        {entries.length === 0 && errors.length === 0 ? <p className="px-2 py-1.5 text-muted-foreground">No bots yet.</p> : null}
+        {entries.length === 0 && errors.length === 0 ? (
+          noReadyProvider ? (
+            <NoReadyProvider className="px-2 py-1.5" />
+          ) : (
+            <p className="px-2 py-1.5 text-muted-foreground">No bots yet.</p>
+          )
+        ) : null}
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((item) => {
             const entry = entries[item.index]

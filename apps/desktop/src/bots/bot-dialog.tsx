@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils"
 import { viewStore } from "@/state/view"
 
 import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
-import { botEditorStore } from "./store"
+import { botEditorStore, usableProviders } from "./store"
 import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type Provider } from "./ipc"
 
 const DEFAULT_MODEL = "default"
@@ -20,6 +20,17 @@ function FieldLabel({ label, children }: { label: string; children: React.ReactN
       <span className="text-[12px] text-muted-foreground">{label}</span>
       {children}
     </label>
+  )
+}
+
+export function NoReadyProvider({ className }: { className?: string }) {
+  return (
+    <p className={cn("text-muted-foreground", className)} data-no-provider="">
+      No provider is ready here yet.{" "}
+      <button className="text-foreground underline underline-offset-2 hover:text-primary" type="button" onClick={manageProviders}>
+        Set one up in Settings
+      </button>
+    </p>
   )
 }
 
@@ -315,6 +326,8 @@ export function BotDialog({
               {failure}
             </p>
           )
+        ) : editing === null && usableProviders(providers).length === 0 ? (
+          <NoReadyProvider />
         ) : (
           <BotForm key={`${place}-${String(editing?.id ?? "new")}`} editing={editing} place={place} providers={providers} onSaved={onSaved} />
         )}
