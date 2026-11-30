@@ -1,6 +1,8 @@
 {
   "launch": "MANGO_ROLE={role} agy -p '<brief>' --model {model} --output-format json",
+  "worktreeLaunch": "mango session new --name <task> --cwd <worktree> -- agy --model {model} --settings '{\"trustedWorkspaces\":[\"<worktree>\"]}' -i \"Read your brief at <path> and start.\"",
   "default": "gemini-4-neon-high",
+  "subagent": "gemini-4-hydrogen-high",
   "levels": {
     "Low": {
       "builder": "gemini-4-hydrogen-high",
