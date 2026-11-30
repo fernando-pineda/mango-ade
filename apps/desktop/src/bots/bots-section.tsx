@@ -8,7 +8,7 @@ import { useDocumentVisible } from "@/lib/visibility"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { SectionHeader } from "@/sidebar/section-header"
-import { ROW_HEIGHT, ROW_START, rowClass } from "@/sidebar/session-row"
+import { ROW_GAP, ROW_HEIGHT, ROW_START, rowClass } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 
 import { BotAvatar } from "./bot-avatar"
@@ -114,6 +114,7 @@ export function BotsSection() {
     count: entries.length,
     getScrollElement: () => scroller.current,
     estimateSize: () => ROW_HEIGHT,
+    gap: ROW_GAP,
     overscan: 8,
   })
   const errors = connected.flatMap((snapshot) => {

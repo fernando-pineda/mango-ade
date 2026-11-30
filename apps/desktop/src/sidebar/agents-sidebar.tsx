@@ -21,7 +21,7 @@ import { openSession, openTab, placeSession, togglePin, workspaceStore } from "@
 import { RenameField } from "./rename-field"
 import { selectedRowKey, sidebarRows, type SidebarRow } from "./rows"
 import { SectionHeader } from "./section-header"
-import { ROW_HEIGHT, SessionRow } from "./session-row"
+import { ROW_GAP, ROW_HEIGHT, rowClass, SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
@@ -69,11 +69,9 @@ function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; 
   const active = viewStore.use((current) => current === view)
   return (
     <button
-      className={cn(
-        "flex h-8 items-center gap-2 rounded-md px-2 text-left transition-colors duration-150 hover:bg-accent hover:text-foreground",
-        active ? "bg-accent text-foreground" : "text-muted-foreground",
-      )}
+      className={cn(rowClass(active, false), "px-2 text-left hover:text-foreground", active ? "text-foreground" : "text-muted-foreground")}
       data-nav={view}
+      style={{ height: ROW_HEIGHT }}
       type="button"
       onClick={() => {
         viewStore.set(active ? "terminals" : view)
@@ -116,6 +114,7 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
     count: rows.length,
     getScrollElement: () => scroller.current,
     estimateSize: (index) => (rows[index]?.kind === "section" ? SECTION_HEIGHT : ROW_HEIGHT),
+    gap: ROW_GAP,
     overscan: 8,
   })
 
@@ -233,7 +232,7 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
         </div>
         <BotsSection />
       </div>
-      <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5">
+      <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5" style={{ gap: ROW_GAP }}>
         <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
         <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
         <NavItem icon={<SettingsIcon animateOnHover size={14} />} label="Settings" view="settings" />

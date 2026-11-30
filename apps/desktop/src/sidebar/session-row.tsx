@@ -14,6 +14,7 @@ const INDENT = 14
 const ICON = 14
 export const ROW_START = 6
 export const ROW_HEIGHT = 28
+export const ROW_GAP = 2
 
 type RowProps = {
   entry: SessionEntry
