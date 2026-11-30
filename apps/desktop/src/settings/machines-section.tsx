@@ -1,6 +1,9 @@
 import { useState } from "react"
 
-import { Detail } from "@/components/detail"
+import { GlobeIcon } from "@/components/animate-ui/icons/globe"
+import { PencilIcon } from "@/components/animate-ui/icons/pencil"
+import { PlaceIcon } from "@/components/place-icon"
+import { Badge } from "@/components/ui/badge"
 import { HaloButton } from "@/components/ui/halo-button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { saveHost, type PlaceSnapshot, type Settings } from "@/lib/ipc"
@@ -10,30 +13,32 @@ import { placesStore, type SessionKey } from "@/state/places"
 import { pruneGone } from "@/state/workspace"
 import { disposeGone } from "@/terminal/warm-terminals"
 
-import { Panel, SectionTitle } from "./section"
+import { SectionTitle } from "./section"
+import { SettingsGroup, SettingsRow } from "./settings-row"
 
 function isHostKey(key: SessionKey): boolean {
   return key.startsWith("host:")
 }
 
-function MachinePanel({ snapshot, settings }: { snapshot: PlaceSnapshot; settings: Settings }) {
+function machineDetail(snapshot: PlaceSnapshot, settings: Settings): string {
+  const address = placeAddress(snapshot.place, settings)
+  if (snapshot.status.kind !== "connected") return address
+  return `${address} · daemon ${snapshot.status.daemonVersion} · protocol ${String(settings.protocolVersion)}`
+}
+
+function MachineRow({ snapshot, settings }: { snapshot: PlaceSnapshot; settings: Settings }) {
   return (
-    <Panel data-machine={snapshot.place}>
-      <div className="flex items-center gap-2">
+    <SettingsRow
+      data-machine={snapshot.place}
+      detail={machineDetail(snapshot, settings)}
+      icon={<PlaceIcon place={snapshot.place} size={16} />}
+      title={snapshot.label}
+    >
+      <Badge variant="outline">
         <span className={cn("size-1.5 rounded-full", placeDot(snapshot))} />
-        <span className="font-medium">{snapshot.label}</span>
-        <span className="text-muted-foreground">{placeText(snapshot)}</span>
-      </div>
-      <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">
-        <Detail label="Address" value={placeAddress(snapshot.place, settings)} />
-        {snapshot.status.kind === "connected" ? (
-          <>
-            <Detail label="Daemon version" value={snapshot.status.daemonVersion} />
-            <Detail label="Protocol" value={String(settings.protocolVersion)} />
-          </>
-        ) : null}
-      </dl>
-    </Panel>
+        {placeText(snapshot)}
+      </Badge>
+    </SettingsRow>
   )
 }
 
@@ -44,70 +49,71 @@ function HostForm({ settings, onSaved }: { settings: Settings; onSaved: () => vo
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
   const changed = address.trim() !== (settings.host?.address ?? "") || name.trim() !== (settings.host?.name ?? "")
   return (
-    <Panel data-host-form>
-      <span className="font-medium">Host</span>
-      <p className="text-[12px] text-muted-foreground">
-        Written to ~/.config/mango/config.toml. A new address reconnects at once and closes the panes of the previous host.
-      </p>
-      {settings.hostError ? <p className="text-destructive">{settings.hostError}</p> : null}
-      <form
-        className="flex flex-col gap-2"
-        onSubmit={(event) => {
-          event.preventDefault()
-          setBusy(true)
-          saveHost(address, name)
-            .then(
-              (moved) => {
-                if (moved) {
-                  pruneGone(isHostKey)
-                  disposeGone(isHostKey)
-                }
-                setResult({ ok: true, text: moved ? "Saved. Reconnecting." : "Saved." })
-                onSaved()
-              },
-              (error: unknown) => {
-                setResult({ ok: false, text: String(error) })
-              },
-            )
-            .finally(() => {
-              setBusy(false)
-            })
-        }}
-      >
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] text-muted-foreground">Address</span>
+    <form
+      data-host-form
+      onSubmit={(event) => {
+        event.preventDefault()
+        setBusy(true)
+        saveHost(address, name)
+          .then(
+            (moved) => {
+              if (moved) {
+                pruneGone(isHostKey)
+                disposeGone(isHostKey)
+              }
+              setResult({ ok: true, text: moved ? "Saved. Reconnecting." : "Saved." })
+              onSaved()
+            },
+            (error: unknown) => {
+              setResult({ ok: false, text: String(error) })
+            },
+          )
+          .finally(() => {
+            setBusy(false)
+          })
+      }}
+    >
+      <SettingsGroup title="Host connection">
+        <SettingsRow
+          detail="A new address reconnects at once and closes the panes of the previous host."
+          icon={<GlobeIcon size={16} />}
+          render={<label />}
+          title="Address"
+        >
           <HaloInput
             name="address"
             placeholder="100.64.0.7 or 100.64.0.7:4433"
+            shellClassName="w-64"
             value={address}
             onChange={(event) => {
               setAddress(event.target.value)
             }}
           />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] text-muted-foreground">Name</span>
+        </SettingsRow>
+        <SettingsRow detail="Written to ~/.config/mango/config.toml." icon={<PencilIcon size={16} />} render={<label />} title="Name">
           <HaloInput
             name="name"
             placeholder="host"
+            shellClassName="w-64"
             value={name}
             onChange={(event) => {
               setName(event.target.value)
             }}
           />
-        </label>
-        <div className="flex items-center gap-3">
-          <HaloButton disabled={!changed || address.trim() === ""} isLoading={busy} loadingText="Saving…" type="submit">
-            Save
-          </HaloButton>
-          {result ? (
-            <span className={result.ok ? "text-emerald-400" : "text-destructive"} data-host-result={result.ok ? "ok" : "error"}>
-              {result.text}
-            </span>
-          ) : null}
-        </div>
-      </form>
-    </Panel>
+        </SettingsRow>
+      </SettingsGroup>
+      {settings.hostError ? <p className="mb-3 text-destructive">{settings.hostError}</p> : null}
+      <div className="flex items-center justify-end gap-3">
+        {result ? (
+          <span className={result.ok ? "text-emerald-400" : "text-destructive"} data-host-result={result.ok ? "ok" : "error"}>
+            {result.text}
+          </span>
+        ) : null}
+        <HaloButton disabled={!changed || address.trim() === ""} isLoading={busy} loadingText="Saving…" type="submit">
+          Save
+        </HaloButton>
+      </div>
+    </form>
   )
 }
 
@@ -116,9 +122,11 @@ export function MachinesSection({ settings, onSaved }: { settings: Settings; onS
   return (
     <div className="max-w-2xl">
       <SectionTitle detail="Each machine this app talks to, and the Host connection." title="Machines" />
-      {places.map((snapshot) => (
-        <MachinePanel key={snapshot.place} settings={settings} snapshot={snapshot} />
-      ))}
+      <SettingsGroup title="Machines">
+        {places.map((snapshot) => (
+          <MachineRow key={snapshot.place} settings={settings} snapshot={snapshot} />
+        ))}
+      </SettingsGroup>
       <HostForm settings={settings} onSaved={onSaved} />
     </div>
   )

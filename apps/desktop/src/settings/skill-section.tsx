@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useState } from "react"
 
+import { CheckIcon } from "@/components/animate-ui/icons/check"
 import { DownloadIcon } from "@/components/animate-ui/icons/download"
+import { FolderIcon } from "@/components/animate-ui/icons/folder"
+import { PlusIcon } from "@/components/animate-ui/icons/plus"
+import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
 import { XIcon } from "@/components/animate-ui/icons/x"
+import { PlaceIcon } from "@/components/place-icon"
 import { HaloButton } from "@/components/ui/halo-button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { installSkill, saveSkillFolders, skillStatus, type PlaceSnapshot, type Settings, type SkillCopy } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
 import { placesStore } from "@/state/places"
 
-import { Panel, SectionTitle } from "./section"
+import { SectionTitle } from "./section"
+import { SettingsGroup, SettingsRow } from "./settings-row"
 
 const STATE_TEXT: Record<SkillCopy["state"], string> = {
   missing: "Not installed",
@@ -50,22 +55,30 @@ function MachineSkill({ snapshot, folders }: { snapshot: PlaceSnapshot; folders:
   }
 
   return (
-    <Panel data-skill-machine={place}>
-      <div className="flex items-center justify-between">
-        <span className="font-medium">{snapshot.label}</span>
-        {connected ? null : <span className="text-muted-foreground">{placeText(snapshot)}</span>}
-      </div>
-      {status?.error ? <p className="text-destructive">{status.error}</p> : null}
+    <SettingsGroup data-skill-machine={place} title={snapshot.label}>
+      {connected ? null : (
+        <SettingsRow detail={placeText(snapshot)} icon={<PlaceIcon place={place} size={16} />} title="Not connected" />
+      )}
+      {status?.error ? (
+        <SettingsRow
+          detail={<span className="text-destructive">{status.error}</span>}
+          icon={<TriangleAlertIcon size={16} />}
+          title="Could not read the skill"
+        />
+      ) : null}
       {connected
         ? status?.copies.map((copy) => (
-            <div key={copy.folder} className="flex items-center gap-3" data-skill-folder={copy.folder} data-skill-state={copy.state}>
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-mono text-[12px]">{copy.path}</span>
-                <span className={cn("text-[12px]", copy.state === "current" ? "text-emerald-400" : "text-amber-400")}>
-                  {STATE_TEXT[copy.state]}
-                </span>
-              </div>
-              {copy.state === "current" ? null : (
+            <SettingsRow
+              key={copy.folder}
+              data-skill-folder={copy.folder}
+              data-skill-state={copy.state}
+              detail={<span className={copy.state === "current" ? "text-emerald-400" : "text-amber-400"}>{STATE_TEXT[copy.state]}</span>}
+              icon={<FolderIcon size={16} />}
+              title={<span className="font-mono text-[12px]">{copy.path}</span>}
+            >
+              {copy.state === "current" ? (
+                <CheckIcon className="text-emerald-400" size={16} />
+              ) : (
                 <HaloButton
                   isLoading={busy === copy.folder}
                   loadingText="Writing…"
@@ -80,10 +93,10 @@ function MachineSkill({ snapshot, folders }: { snapshot: PlaceSnapshot; folders:
                   </span>
                 </HaloButton>
               )}
-            </div>
+            </SettingsRow>
           ))
         : null}
-    </Panel>
+    </SettingsGroup>
   )
 }
 
@@ -103,12 +116,9 @@ function FolderList({ folders, onSaved }: { folders: readonly string[]; onSaved:
     )
   }
   return (
-    <Panel data-skill-folders>
-      <span className="font-medium">Target folders</span>
-      <p className="text-[12px] text-muted-foreground">Each agent tool reads skills from its own folder. Paths start with ~/ or /.</p>
+    <SettingsGroup data-skill-folders title="Target folders">
       {folders.map((folder) => (
-        <div key={folder} className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{folder}</span>
+        <SettingsRow key={folder} icon={<FolderIcon size={16} />} title={<span className="font-mono text-[12px]">{folder}</span>}>
           <button
             aria-label={`Remove ${folder}`}
             className="flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
@@ -120,29 +130,41 @@ function FolderList({ folders, onSaved }: { folders: readonly string[]; onSaved:
           >
             <XIcon animateOnHover size={12} />
           </button>
-        </div>
+        </SettingsRow>
       ))}
-      <form
-        className="flex items-center gap-2"
-        onSubmit={(event) => {
-          event.preventDefault()
-          save([...folders, draft])
-        }}
+      <SettingsRow
+        detail={
+          error ? (
+            <span className="text-destructive">{error}</span>
+          ) : (
+            "Each agent tool reads skills from its own folder. Paths start with ~/ or /."
+          )
+        }
+        icon={<PlusIcon size={16} />}
+        title="Add a folder"
       >
-        <HaloInput
-          name="folder"
-          placeholder="~/.agents/skills/mango"
-          value={draft}
-          onChange={(event) => {
-            setDraft(event.target.value)
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            save([...folders, draft])
           }}
-        />
-        <HaloButton disabled={draft.trim() === ""} type="submit">
-          Add
-        </HaloButton>
-      </form>
-      {error ? <p className="text-destructive">{error}</p> : null}
-    </Panel>
+        >
+          <HaloInput
+            name="folder"
+            placeholder="~/.agents/skills/mango"
+            shellClassName="w-56"
+            value={draft}
+            onChange={(event) => {
+              setDraft(event.target.value)
+            }}
+          />
+          <HaloButton disabled={draft.trim() === ""} type="submit">
+            Add
+          </HaloButton>
+        </form>
+      </SettingsRow>
+    </SettingsGroup>
   )
 }
 

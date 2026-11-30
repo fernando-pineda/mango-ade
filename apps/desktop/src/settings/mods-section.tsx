@@ -1,29 +1,59 @@
+import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
+import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
+import { Badge } from "@/components/ui/badge"
 import type { LoadedMod } from "@/mods/loader"
 import { modsStore } from "@/mods/store"
-import { cn } from "@/lib/utils"
 
-import { Panel, SectionTitle } from "./section"
+import { SectionTitle } from "./section"
+import { SettingsGroup, SettingsRow } from "./settings-row"
+
+const ORIGIN_TITLE: Record<LoadedMod["origin"], string> = {
+  bundled: "Built-in",
+  user: "Mods folder",
+}
+
+function ModRow({ mod }: { mod: LoadedMod }) {
+  return (
+    <SettingsRow
+      data-mod={mod.name}
+      data-mod-state={mod.error === null ? "loaded" : "failed"}
+      detail={
+        <>
+          {mod.location}
+          {mod.error === null ? null : <span className="block text-destructive">{mod.error}</span>}
+        </>
+      }
+      icon={<BlocksIcon size={16} />}
+      title={mod.name}
+    >
+      {mod.error === null ? <Badge variant="secondary">Loaded</Badge> : <Badge variant="destructive">Failed</Badge>}
+    </SettingsRow>
+  )
+}
 
 export function ModsList({ mods, configError }: { mods: readonly LoadedMod[]; configError: string | null }) {
   return (
     <>
       {configError ? (
-        <Panel data-mods-config-error="">
-          <p className="text-destructive">{configError}</p>
-        </Panel>
+        <SettingsGroup title="Configuration">
+          <SettingsRow
+            data-mods-config-error=""
+            detail={<span className="text-destructive">{configError}</span>}
+            icon={<TriangleAlertIcon size={16} />}
+            title="Could not read the mods"
+          />
+        </SettingsGroup>
       ) : null}
-      {mods.map((mod) => (
-        <Panel key={`${mod.origin}:${mod.name}`} data-mod={mod.name} data-mod-state={mod.error === null ? "loaded" : "failed"}>
-          <div className="flex items-center justify-between gap-3">
-            <span className="font-medium">{mod.name}</span>
-            <span className={cn("text-[12px]", mod.error === null ? "text-muted-foreground" : "text-destructive")}>
-              {mod.error === null ? "Loaded" : "Failed"}
-            </span>
-          </div>
-          <span className="truncate text-[12px] text-muted-foreground">{mod.location}</span>
-          {mod.error === null ? null : <p className="text-[12px] break-words text-destructive">{mod.error}</p>}
-        </Panel>
-      ))}
+      {(["bundled", "user"] as const).map((origin) => {
+        const listed = mods.filter((mod) => mod.origin === origin)
+        return listed.length === 0 ? null : (
+          <SettingsGroup key={origin} title={ORIGIN_TITLE[origin]}>
+            {listed.map((mod) => (
+              <ModRow key={`${mod.origin}:${mod.name}`} mod={mod} />
+            ))}
+          </SettingsGroup>
+        )
+      })}
     </>
   )
 }

@@ -1,4 +1,11 @@
+import { BellIcon } from "@/components/animate-ui/icons/bell"
+import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
+import { BotIcon } from "@/components/animate-ui/icons/bot"
+import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
+import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
+import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import type { Icon } from "@/mods/api"
 import { settingsSectionStore, type SettingsSection } from "@/state/view"
 
 import { AgentsSection } from "./agents-section"
@@ -10,13 +17,13 @@ import { UpdatesSection } from "./updates-section"
 import { useSettings } from "./use-settings"
 
 const SECTIONS = [
-  { id: "skill", title: "Skill" },
-  { id: "machines", title: "Machines" },
-  { id: "agents", title: "Agents" },
-  { id: "notifications", title: "Notifications" },
-  { id: "updates", title: "Updates" },
-  { id: "mods", title: "Mods" },
-] as const satisfies readonly { id: SettingsSection; title: string }[]
+  { id: "skill", title: "Skill", icon: SparklesIcon },
+  { id: "machines", title: "Machines", icon: CircuitBoardIcon },
+  { id: "agents", title: "Agents", icon: BotIcon },
+  { id: "notifications", title: "Notifications", icon: BellIcon },
+  { id: "updates", title: "Updates", icon: CloudDownloadIcon },
+  { id: "mods", title: "Mods", icon: BlocksIcon },
+] as const satisfies readonly { id: SettingsSection; title: string; icon: Icon }[]
 
 export function SettingsScreen() {
   const [settings, reload] = useSettings()
@@ -37,6 +44,7 @@ export function SettingsScreen() {
         <TabsList>
           {SECTIONS.map((section) => (
             <TabsTrigger key={section.id} data-settings-section={section.id} value={section.id}>
+              <section.icon size={14} />
               {section.title}
             </TabsTrigger>
           ))}
