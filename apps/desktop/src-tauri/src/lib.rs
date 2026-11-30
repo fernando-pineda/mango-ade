@@ -1,6 +1,7 @@
 mod attach;
 mod commands;
 mod config;
+mod files;
 mod input;
 mod local_daemon;
 mod place;
@@ -51,6 +52,9 @@ pub fn run() -> Result<(), tauri::Error> {
         .invoke_handler(tauri::generate_handler![
             commands::places,
             commands::create_session,
+            commands::close_session,
+            commands::home_dir,
+            commands::list_folders,
             commands::attach,
             commands::detach,
             commands::resize,

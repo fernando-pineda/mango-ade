@@ -163,6 +163,10 @@ enum Command {
         session: NewSession,
         reply: oneshot::Sender<Result<SessionDto, CommandError>>,
     },
+    Close {
+        session: SessionId,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
     Resize {
         session: SessionId,
         cols: u16,
@@ -238,6 +242,14 @@ impl Places {
     ) -> Result<SessionDto, CommandError> {
         let (reply, replied) = oneshot::channel();
         self.send(place, Command::Create { session, reply }).await?;
+        replied
+            .await
+            .map_err(|_| CommandError::NotConnected(place))?
+    }
+
+    pub async fn close(&self, place: PlaceId, session: SessionId) -> Result<(), CommandError> {
+        let (reply, replied) = oneshot::channel();
+        self.send(place, Command::Close { session, reply }).await?;
         replied
             .await
             .map_err(|_| CommandError::NotConnected(place))?
@@ -449,6 +461,33 @@ async fn run(
                 }
             }
         }
+        Command::Close { session, reply } => {
+            let request = SessionRequest::Close {
+                session,
+                tree: true,
+            };
+            match client.request::<Session>(request).await {
+                Ok(response) => {
+                    let closed = match response {
+                        SessionResponse::Closed(_) => Ok(()),
+                        SessionResponse::Error(SessionError::NotFound(id)) => {
+                            Err(CommandError::NotFound(id))
+                        }
+                        SessionResponse::Error(error) => {
+                            Err(CommandError::Refused(describe(&error)))
+                        }
+                        _ => Err(CommandError::Unexpected),
+                    };
+                    let refreshed = refresh(place, client, board).await;
+                    let _ = reply.send(closed);
+                    refreshed
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(CommandError::NotConnected(place)));
+                    Err(error)
+                }
+            }
+        }
         Command::Resize {
             session,
             cols,
@@ -487,6 +526,9 @@ async fn refuse_commands_for(
             () = &mut deadline => return true,
             command = commands.recv() => match command {
                 Some(Command::Create { reply, .. }) => {
+                    let _ = reply.send(Err(CommandError::NotConnected(place)));
+                }
+                Some(Command::Close { reply, .. }) => {
                     let _ = reply.send(Err(CommandError::NotConnected(place)));
                 }
                 Some(Command::Resize { .. }) => {}

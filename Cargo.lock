@@ -2230,6 +2230,7 @@ version = "0.1.0"
 dependencies = [
  "mango-client",
  "mango-daemon",
+ "mango-files",
  "mango-protocol",
  "mango-session",
  "mango-transport",

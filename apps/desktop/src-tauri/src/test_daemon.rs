@@ -2,8 +2,10 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use mango_daemon::Services;
+use mango_daemon::{EventSink, Service, Services};
+use mango_files::FilesService;
 use mango_protocol::PROTOCOL_VERSION;
+use mango_protocol::session::{Session, SessionRequest, SessionResponse};
 use mango_session::{HolderCommand, SessionConfig, SessionService};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,6 +20,19 @@ impl IdentitySource for NoNetwork {
 
     async fn whois(&self, _peer: SocketAddr) -> Result<Option<UserId>, IdentityError> {
         Ok(None)
+    }
+}
+
+struct AttachLog(SessionService);
+
+impl Service for AttachLog {
+    type Family = Session;
+
+    async fn handle(&self, request: SessionRequest, events: EventSink<Session>) -> SessionResponse {
+        if let SessionRequest::Attach { session, .. } = &request {
+            println!("attach {}", session.0);
+        }
+        self.0.handle(request, events).await
     }
 }
 
@@ -38,8 +53,10 @@ pub async fn session_services(
     })
     .await
     .map_err(|error| error.to_string())?;
+    let files = FilesService::open(&state.join("files")).map_err(|error| error.to_string())?;
     Services::new()
-        .with(service)
+        .with(AttachLog(service))
+        .and_then(|services| services.with(files))
         .map_err(|error| error.to_string())
 }
 

@@ -1,12 +1,15 @@
-import { Dialog } from "@base-ui/react/dialog"
 import { useState } from "react"
 
 import { newAgent } from "@/actions"
 import { HaloButton } from "@/components/ui/halo-button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { HaloSegmented } from "@/components/ui/halo-segmented"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import type { PlaceId } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
+
+import { DirectoryField, usePlaceHome } from "./directory-field"
+import { expandHome } from "./directory-path"
 
 function FieldLabel({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -26,14 +29,21 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
   const [line, setLine] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const home = usePlaceHome(place)
   const ready = place !== undefined && name.trim() !== "" && !busy
 
   const submit = async () => {
     if (place === undefined || !ready) return
+    const typed = cwd.trim()
+    if (home === null && (typed === "~" || typed.startsWith("~/"))) {
+      setError("The home directory of this place is not known yet. Enter a full path.")
+      return
+    }
     setBusy(true)
     setError(null)
+    const dir = expandHome(typed, home)
     try {
-      await newAgent(place, name.trim(), cwd.trim() === "" ? null : cwd.trim(), line)
+      await newAgent(place, name.trim(), dir === "" ? null : dir, line)
       onDone()
     } catch (failure) {
       setError(String(failure))
@@ -66,19 +76,24 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
             value={place ?? ""}
             onValueChange={(next) => {
               setPlace(places.find((snapshot) => snapshot.place === next)?.place)
+              setCwd("")
             }}
           />
         )}
       </div>
       <FieldLabel label="Directory">
-        <HaloInput name="cwd" placeholder="Home directory" value={cwd} onChange={(event) => { setCwd(event.target.value) }} />
+        {place === undefined ? (
+          <HaloInput disabled name="cwd" placeholder="Home directory" />
+        ) : (
+          <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
+        )}
       </FieldLabel>
       <FieldLabel label="Command">
         <HaloInput name="command" placeholder="Login shell" value={line} onChange={(event) => { setLine(event.target.value) }} />
       </FieldLabel>
       {error !== null ? <p className="text-destructive" role="alert">{error}</p> : null}
       <div className="flex justify-end gap-2">
-        <Dialog.Close className="rounded-full px-4 text-muted-foreground hover:text-foreground">Cancel</Dialog.Close>
+        <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
         <HaloButton disabled={!ready} isLoading={busy} loadingText="Starting…" type="submit">
           Start agent
         </HaloButton>
@@ -89,18 +104,15 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
 
 export function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/50" />
-        <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 w-[420px] -translate-x-1/2 -translate-y-1/2 rounded-xl border bg-popover p-5 text-popover-foreground shadow-2xl">
-          <Dialog.Title className="mb-4 text-[15px] font-medium">New agent</Dialog.Title>
-          <NewAgentForm
-            onDone={() => {
-              onOpenChange(false)
-            }}
-          />
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="w-[420px] p-5">
+        <DialogTitle className="mb-4 text-[15px] font-medium">New agent</DialogTitle>
+        <NewAgentForm
+          onDone={() => {
+            onOpenChange(false)
+          }}
+        />
+      </DialogContent>
+    </Dialog>
   )
 }

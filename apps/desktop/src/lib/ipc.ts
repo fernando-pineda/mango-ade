@@ -81,6 +81,18 @@ export async function createSession(request: NewSession): Promise<Session> {
   return v.parse(sessionSchema, await invoke("create_session", request))
 }
 
+export async function closeSession(place: PlaceId, session: number): Promise<void> {
+  await invoke("close_session", { place, session })
+}
+
+export async function homeDir(place: PlaceId): Promise<string> {
+  return v.parse(v.string(), await invoke("home_dir", { place }))
+}
+
+export async function listFolders(place: PlaceId, path: string): Promise<string[]> {
+  return v.parse(v.array(v.string()), await invoke("list_folders", { place, path }))
+}
+
 export async function attach(
   place: PlaceId,
   session: number,

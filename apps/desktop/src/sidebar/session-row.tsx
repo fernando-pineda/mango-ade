@@ -1,6 +1,6 @@
-import { ChevronDownIcon } from "@/components/animate-ui/icons/chevron-down"
 import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
 import { PinIcon } from "@/components/animate-ui/icons/pin"
+import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { age } from "@/lib/age"
 import { cn } from "@/lib/utils"
 import type { SessionEntry } from "@/state/places"
@@ -24,6 +24,7 @@ type RowProps = {
   pinned: boolean
   unseen: boolean
   selected: boolean
+  entering: boolean
   now: number
   onPointerDown: (event: React.PointerEvent) => void
 }
@@ -37,38 +38,36 @@ export function SessionRow({
   pinned,
   unseen,
   selected,
+  entering,
   now,
   onPointerDown,
 }: RowProps) {
   const { session } = entry
-  const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon
-  return (
-    <div
-      className={cn(
-        "group flex h-full cursor-default items-center gap-1.5 rounded-md pr-1.5 hover:bg-accent/60",
-        selected && "bg-accent",
-      )}
-      data-session={entry.key}
-      style={{ paddingLeft: 6 + depth * 14 }}
-      title={session.statusText ?? session.cwd}
-      onPointerDown={onPointerDown}
-    >
+  const rowProps = {
+    className: cn(
+      "group flex h-full cursor-default items-center gap-1 rounded-md pr-1.5 transition-colors duration-100 hover:bg-accent/60 active:bg-accent/80",
+      selected && "bg-accent",
+      entering && "animate-in fade-in-0 slide-in-from-top-1 duration-150",
+    ),
+    "data-session": entry.key,
+    style: { paddingLeft: 2 + depth * 14 },
+    title: session.statusText ?? session.cwd,
+    onPointerDown,
+  }
+  const content = (
+    <>
       {hasChildren ? (
-        <button
+        <CollapsibleTrigger
           aria-label={collapsed ? "Expand" : "Collapse"}
-          className="flex size-4 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
-          type="button"
+          className="flex h-full w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors duration-100 hover:bg-accent hover:text-foreground data-panel-open:[&_svg]:rotate-90 [&_svg]:transition-transform [&_svg]:duration-150 motion-reduce:[&_svg]:transition-none"
           onPointerDown={(event) => {
             event.stopPropagation()
           }}
-          onClick={() => {
-            toggleCollapsed(entry.key)
-          }}
         >
-          <Chevron size={12} />
-        </button>
+          <ChevronRightIcon size={12} />
+        </CollapsibleTrigger>
       ) : (
-        <span className="size-4 shrink-0" />
+        <span className="w-5 shrink-0" />
       )}
       <span
         className={cn(
@@ -103,6 +102,19 @@ export function SessionRow({
       ) : (
         <span className="size-5 shrink-0" />
       )}
-    </div>
+    </>
+  )
+  return hasChildren ? (
+    <Collapsible
+      open={!collapsed}
+      onOpenChange={() => {
+        toggleCollapsed(entry.key)
+      }}
+      {...rowProps}
+    >
+      {content}
+    </Collapsible>
+  ) : (
+    <div {...rowProps}>{content}</div>
   )
 }
