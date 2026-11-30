@@ -12,7 +12,7 @@ const USAGE = `usage: mango-tools [--tools a,b | --all]     install or change th
        mango-tools --off [tool] | --on [tool]  stop or resume the rules of every tool or one, measurements keep running
        mango-tools --stats                     steps per turn by set of active tools
        mango-tools --uninstall [tool] [--purge]
-run it as \`npx mango-ade tools\` or \`tools/setup.sh\` from the repository
+run it as \`npx @mango-ade/tools\` or \`tools/setup.sh\` from the repository
 tools: ${NAMES.join(", ")}`;
 
 const fail = (text: string): never => {

@@ -1,5 +1,5 @@
 {
-  "name": "mango-ade",
+  "name": "@mango-ade/tools",
   "version": "0.1.0",
   "description": "mango-tools: skills, rules, turn reminders and hooks for coding agents, in one installer",
   "license": "MIT",
@@ -18,7 +18,6 @@
   ],
   "type": "module",
   "bin": {
-    "mango-ade": "bin.js",
     "mango-tools": "bin.js"
   },
   "files": [
@@ -36,5 +35,8 @@
   "scripts": {
     "prepack": "cp ../skill/mango/SKILL.md mango-ade/SKILL.md && cp ../LICENSE LICENSE",
     "postpack": "rm mango-ade/SKILL.md LICENSE"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

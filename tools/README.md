@@ -4,13 +4,13 @@ Skills, rules, turn reminders and hooks for coding agents, in one installer. It 
 CLI. Antigravity CLI (`agy`) is the only harness supported today; a harness is one folder in `adapters/`.
 
 ```
-npx mango-ade tools                        # pick the tools in a list
-npx mango-ade tools --tools bun-tools,memory-md
-npx mango-ade tools --all
-npx mango-ade tools --off [tool]           # stop the rules of every tool or one; measurements keep running
-npx mango-ade tools --on [tool]
-npx mango-ade tools --stats                # steps per turn by set of active tools
-npx mango-ade tools --uninstall [tool] [--purge]
+npx @mango-ade/tools                       # pick the tools in a list
+npx @mango-ade/tools --tools bun-tools,memory-md
+npx @mango-ade/tools --all
+npx @mango-ade/tools --off [tool]           # stop the rules of every tool or one; measurements keep running
+npx @mango-ade/tools --on [tool]
+npx @mango-ade/tools --stats                # steps per turn by set of active tools
+npx @mango-ade/tools --uninstall [tool] [--purge]
 ```
 
 From a checkout of the repository, `tools/setup.sh` takes the same arguments.
