@@ -29,6 +29,7 @@ async function startApp() {
         },
       ],
     ]),
+    displays: new Set(),
   })
   return await import("./close-confirmation")
 }

@@ -13,6 +13,7 @@ import {
   sendDisplayInput,
   unwatchDisplay,
   watchDisplay,
+  type DisplaySize,
   type DisplayTarget,
   type OwnerInput,
 } from "@/lib/ipc"
@@ -110,6 +111,11 @@ function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase: (phase
   return { decode, restart, close }
 }
 
+function sizeOf(element: HTMLElement | null): DisplaySize | null {
+  if (!element || element.clientWidth === 0 || element.clientHeight === 0) return null
+  return { width: element.clientWidth, height: element.clientHeight }
+}
+
 function displayPoint(event: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } | null {
   const canvas = event.currentTarget
   const rect = canvas.getBoundingClientRect()
@@ -200,7 +206,7 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
   const canvas = useRef<HTMLCanvasElement>(null)
   const area = useRef<HTMLDivElement>(null)
   const viewer = useRef<number | null>(null)
-  const size = useRef<{ width: number; height: number } | null>(null)
+  const size = useRef<DisplaySize | null>(null)
   const sender = useRef<ReturnType<typeof inputSender> | null>(null)
   const wheel = useRef({ x: 0, y: 0 })
   const [phase, setPhase] = useState<Phase>(() =>
@@ -222,7 +228,8 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
     }
     sender.current = inputSender(() => viewer.current, release)
     let closed = false
-    watchDisplay(target, browser, (tag, bytes) => {
+    size.current = sizeOf(area.current)
+    watchDisplay(target, browser, size.current, (tag, bytes) => {
       if (tag === DISPLAY_KEY || tag === DISPLAY_DELTA) decoder.decode(tag === DISPLAY_KEY, bytes)
       else if (tag === DISPLAY_LIVE) decoder.restart()
       else if (tag === DISPLAY_LOST) {
@@ -242,7 +249,6 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
           return
         }
         viewer.current = id
-        if (size.current) resizeDisplay(id, size.current.width, size.current.height).catch(report)
       })
       .catch((error: unknown) => {
         setPhase({ kind: "failed", message: String(error) })
@@ -264,12 +270,12 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
       timer = setTimeout(() => {
-        const next = { width: Math.round(element.clientWidth), height: Math.round(element.clientHeight) }
-        if (next.width === 0 || next.height === 0) return
+        const next = sizeOf(element)
+        const id = viewer.current
+        if (!next || id === null) return
         if (size.current?.width === next.width && size.current.height === next.height) return
         size.current = next
-        const id = viewer.current
-        if (id !== null) resizeDisplay(id, next.width, next.height).catch(report)
+        resizeDisplay(id, next).catch(report)
       }, RESIZE_SETTLE_MS)
     })
     observer.observe(element)

@@ -20,9 +20,9 @@ export function AgentTabStrip() {
   const stored = workspaceStore.use((workspace) => (workspace.active === null ? undefined : workspace.tabs[workspace.active]))
   const seen = workspaceStore.use((workspace) => (workspace.active === null ? 0 : (workspace.seen[workspace.active] ?? 0)))
   const sessions = placesStore.use((state) => state.sessions)
-  const places = placesStore.use((state) => state.places)
+  const displays = placesStore.use((state) => state.displays)
   if (active === null) return null
-  const tabs = tabsOf(stored, active, displaysOf(places))
+  const tabs = tabsOf(stored, active, displaysOf(displays))
   const agent = sessions.get(active)
   return (
     <HaloTabs

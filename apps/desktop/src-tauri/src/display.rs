@@ -56,13 +56,17 @@ pub enum InputOutcome {
 
 type Seat = Arc<AsyncMutex<Option<Client>>>;
 
-type Size = (u16, u16);
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct DisplaySize {
+    pub width: u16,
+    pub height: u16,
+}
 
 struct Viewer {
     connector: Connector,
     target: Target,
     watching: watch::Receiver<Option<WatchId>>,
-    size: watch::Sender<Option<Size>>,
+    size: watch::Sender<Option<DisplaySize>>,
     seat: Seat,
     task: JoinHandle<()>,
 }
@@ -79,13 +83,14 @@ impl Viewers {
         places: &Places,
         target: ViewTarget,
         browser: bool,
+        size: Option<DisplaySize>,
         sink: FrameSink,
     ) -> Result<u64, CommandError> {
         let (place, target) = target.display();
         let connector = places.connector(place)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (publish, watching) = watch::channel(None);
-        let (size, sizes) = watch::channel(None);
+        let (size, sizes) = watch::channel(size);
         let seat = Seat::default();
         let task = tokio::spawn(stream(
             connector.clone(),
@@ -112,19 +117,15 @@ impl Viewers {
         Ok(id)
     }
 
-    pub async fn resize(&self, id: u64, width: u16, height: u16) -> Result<(), CommandError> {
-        let (connector, seat, target) = {
+    pub async fn resize(&self, id: u64, size: DisplaySize) -> Result<(), CommandError> {
+        let (connector, target) = {
             let live = self.lock();
             let viewer = live.get(&id).ok_or(CommandError::UnknownViewer(id))?;
-            viewer.size.send_replace(Some((width, height)));
-            (viewer.connector.clone(), viewer.seat.clone(), viewer.target)
+            viewer.size.send_replace(Some(size));
+            (viewer.connector.clone(), viewer.target)
         };
-        let resize = DisplayRequest::Resize {
-            target,
-            width,
-            height,
-        };
-        match request(&connector, &seat, resize).await? {
+        let mut client = connector.connect().await?;
+        match client.request::<Display>(resize(target, size)).await? {
             DisplayResponse::Resized { .. } => Ok(()),
             DisplayResponse::Error(error) => Err(CommandError::Display(error)),
             _ => Err(CommandError::Unexpected),
@@ -210,7 +211,7 @@ async fn request(
 struct Watching {
     publish: watch::Sender<Option<WatchId>>,
     seat: Seat,
-    size: watch::Receiver<Option<Size>>,
+    size: watch::Receiver<Option<DisplaySize>>,
 }
 
 impl Watching {
@@ -271,17 +272,13 @@ async fn follow(
 ) -> Result<Stop, ClientError> {
     let mut client = connector.connect().await?;
     let size = *watching.size.borrow();
-    if let Some((width, height)) = size {
-        let resize = DisplayRequest::Resize {
-            target,
-            width,
-            height,
-        };
-        match client.request::<Display>(resize).await {
+    if let Some(size) = size {
+        match client.request::<Display>(resize(target, size)).await {
             Ok(DisplayResponse::Resized { .. }) => {}
-            Ok(DisplayResponse::Error(error)) => return Ok(Stop::Failed(error.to_string())),
-            Ok(_) => return Err(ClientError::UnexpectedFrame),
-            Err(error @ ClientError::Failure(_)) => return Ok(Stop::Failed(error.to_string())),
+            Ok(other) => eprintln!("display {target:?} not resized: {other:?}"),
+            Err(error @ ClientError::Failure(_)) => {
+                eprintln!("display {target:?} not resized: {error}")
+            }
             Err(error) => return Err(error),
         }
     }
@@ -332,6 +329,14 @@ async fn follow(
                 None => return Err(ClientError::Closed),
             },
         }
+    }
+}
+
+fn resize(target: Target, size: DisplaySize) -> DisplayRequest {
+    DisplayRequest::Resize {
+        target,
+        width: size.width,
+        height: size.height,
     }
 }
 

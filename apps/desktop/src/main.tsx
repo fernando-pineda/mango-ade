@@ -12,13 +12,13 @@ import { startMods } from "@/mods/store"
 import { startNotifications } from "@/notifications/notifications"
 import { startAppZoom } from "@/shell/app-zoom"
 import { watchFullscreen } from "@/shell/fullscreen"
-import { placesStore, startPlaces, type SessionKey } from "@/state/places"
+import { placeOf, placesStore, startPlaces, type SessionKey } from "@/state/places"
 import { pruneGone } from "@/state/workspace"
 import { disposeGone } from "@/terminal/warm-terminals"
 
 function isGone(key: SessionKey): boolean {
   const { places, sessions } = placesStore.get()
-  const place = key.slice(0, key.indexOf(":"))
+  const place = placeOf(key)
   const snapshot = places.find((known) => known.place === place)
   return snapshot?.status.kind === "connected" && !sessions.has(key)
 }

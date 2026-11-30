@@ -13,7 +13,7 @@ use crate::attach::{Attachments, Size};
 use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings};
-use crate::display::{ControlOutcome, InputOutcome, ViewTarget, Viewers};
+use crate::display::{ControlOutcome, DisplaySize, InputOutcome, ViewTarget, Viewers};
 use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
@@ -125,10 +125,11 @@ pub async fn display_watch(
     viewers: State<'_, Viewers>,
     target: ViewTarget,
     browser: bool,
+    size: Option<DisplaySize>,
     output: Channel<InvokeResponseBody>,
 ) -> Result<u64, CommandError> {
     let sink = Arc::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
-    viewers.watch(&places, target, browser, sink)
+    viewers.watch(&places, target, browser, size, sink)
 }
 
 #[tauri::command]
@@ -140,10 +141,9 @@ pub fn display_unwatch(viewers: State<'_, Viewers>, viewer: u64) {
 pub async fn display_resize(
     viewers: State<'_, Viewers>,
     viewer: u64,
-    width: u16,
-    height: u16,
+    size: DisplaySize,
 ) -> Result<(), CommandError> {
-    viewers.resize(viewer, width, height).await
+    viewers.resize(viewer, size).await
 }
 
 #[tauri::command]

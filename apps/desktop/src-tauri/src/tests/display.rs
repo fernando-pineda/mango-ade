@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use super::{Daemon, Frames, Host, Served, within};
 use crate::config::{PlaceConfig, PlaceId, Target as PlaceTarget};
-use crate::display::{self, ControlOutcome, InputOutcome, ViewTarget, Viewers};
+use crate::display::{self, ControlOutcome, DisplaySize, InputOutcome, ViewTarget, Viewers};
 use crate::place::{CommandError, PlaceSnapshot, Places};
 use crate::watch::Split;
 
@@ -69,9 +69,18 @@ fn host_places(socket: &Path) -> Places {
 }
 
 fn watch(viewers: &Viewers, places: &Places, target: ViewTarget) -> (u64, Frames) {
+    watch_at(viewers, places, target, None)
+}
+
+fn watch_at(
+    viewers: &Viewers,
+    places: &Places,
+    target: ViewTarget,
+    size: Option<DisplaySize>,
+) -> (u64, Frames) {
     let (sender, frames) = mpsc::unbounded_channel();
     let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
-    let viewer = viewers.watch(places, target, false, sink).unwrap();
+    let viewer = viewers.watch(places, target, false, size, sink).unwrap();
     (viewer, Frames(frames))
 }
 
@@ -248,12 +257,19 @@ async fn display_viewer_sizes_the_display_and_keeps_the_size_across_reconnects()
     let places = host_places(&host.socket());
     let viewers = Viewers::default();
 
-    let (viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
-    viewers.resize(viewer, 1000, 640).await.unwrap();
+    let tab = DisplaySize {
+        width: 1000,
+        height: 640,
+    };
+    let (viewer, mut frames) = watch_at(&viewers, &places, HOST_SESSION, Some(tab));
     assert_eq!(frames.next().await.0, display::LIVE);
     assert_eq!(screen_size(&mut client).await, (1000, 640));
 
-    viewers.resize(viewer, 800, 600).await.unwrap();
+    let smaller = DisplaySize {
+        width: 800,
+        height: 600,
+    };
+    viewers.resize(viewer, smaller).await.unwrap();
     assert_eq!(screen_size(&mut client).await, (800, 600));
 
     let other_viewer = DisplayRequest::Resize {
@@ -289,7 +305,7 @@ async fn a_session_is_watched_through_its_own_place() {
         session: SESSION,
     };
 
-    let watched = viewers.watch(&places, local, false, sink);
+    let watched = viewers.watch(&places, local, false, None, sink);
 
     assert!(matches!(
         watched,

@@ -29,10 +29,6 @@ export function tabId(tab: Tab): string {
   return `${tab.kind}:${tab.session}`
 }
 
-function ownTabId(agentKey: SessionKey): string {
-  return tabId({ kind: "display", session: agentKey })
-}
-
 function withActive(open: readonly Tab[], active: string): AgentTabs {
   return { open, active: active === TERMINALS || open.some((tab) => tabId(tab) === active) ? active : TERMINALS }
 }
@@ -61,7 +57,8 @@ export function withTab(tabs: AgentTabs, tab: Tab, hasDisplay: HasDisplay): Agen
 
 export function withoutTab(tabs: AgentTabs, id: string, agentKey: SessionKey): AgentTabs {
   const index = tabs.open.findIndex((tab) => tabId(tab) === id)
-  if (index === -1 || id === ownTabId(agentKey)) return tabs
+  const tab = tabs.open[index]
+  if (!tab || !isClosable(tab, agentKey)) return tabs
   const open = tabs.open.filter((_, at) => at !== index)
   if (tabs.active !== id) return { open, active: tabs.active }
   const left = tabs.open[index - 1]

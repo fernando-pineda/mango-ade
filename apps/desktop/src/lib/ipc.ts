@@ -156,24 +156,27 @@ export type OwnerInput =
   | { Scroll: "Up" | "Down" | "Left" | "Right" }
   | { Key: { keysym: number; pressed: boolean } }
 
+export type DisplaySize = { width: number; height: number }
+
 export async function watchDisplay(
   target: DisplayTarget,
   browser: boolean,
+  size: DisplaySize | null,
   onFrame: (tag: number, bytes: Uint8Array) => void,
 ): Promise<number> {
   const output = new Channel<ArrayBuffer>((buffer) => {
     const frame = new Uint8Array(buffer)
     onFrame(frame[0] ?? DISPLAY_ENDED, frame.subarray(1))
   })
-  return v.parse(v.number(), await invoke("display_watch", { target, browser, output }))
+  return v.parse(v.number(), await invoke("display_watch", { target, browser, size, output }))
 }
 
 export async function unwatchDisplay(viewer: number): Promise<void> {
   await invoke("display_unwatch", { viewer })
 }
 
-export async function resizeDisplay(viewer: number, width: number, height: number): Promise<void> {
-  await invoke("display_resize", { viewer, width, height })
+export async function resizeDisplay(viewer: number, size: DisplaySize): Promise<void> {
+  await invoke("display_resize", { viewer, size })
 }
 
 const controlOutcomeSchema = v.picklist(["controlled", "released", "held"])

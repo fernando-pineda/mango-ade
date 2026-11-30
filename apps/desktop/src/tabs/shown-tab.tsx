@@ -6,9 +6,9 @@ import { workspaceStore } from "@/state/workspace"
 export function useShownTab() {
   const active = workspaceStore.use((workspace) => workspace.active)
   const stored = workspaceStore.use((workspace) => (workspace.active === null ? undefined : workspace.tabs[workspace.active]))
-  const places = placesStore.use((state) => state.places)
+  const displays = placesStore.use((state) => state.displays)
   if (active === null) return null
-  const tabs = tabsOf(stored, active, displaysOf(places))
+  const tabs = tabsOf(stored, active, displaysOf(displays))
   return tabs.open.find((tab) => tabId(tab) === tabs.active) ?? null
 }
 
