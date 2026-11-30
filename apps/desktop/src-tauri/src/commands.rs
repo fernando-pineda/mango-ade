@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 
 use mango_protocol::session::SessionId;
-use tauri::State;
-use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
+use tauri::{AppHandle, Manager, State};
 
 use crate::attach::{Attachments, Size};
 use crate::config::PlaceId;
+use crate::dashboard_files::{self, EntryDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
 use crate::host::{self, HostStatsDto};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
@@ -126,4 +127,76 @@ fn terminal_size(cols: u16, rows: u16) -> Result<Size, CommandError> {
         return Err(CommandError::BadInput("terminal size must not be zero"));
     }
     Ok(Size { cols, rows })
+}
+
+#[tauri::command]
+pub async fn list_entries(
+    places: State<'_, Places>,
+    path: PathBuf,
+) -> Result<Vec<EntryDto>, CommandError> {
+    dashboard_files::list(&places.connector(PlaceId::Host)?, path).await
+}
+
+#[tauri::command]
+pub async fn preview_file(
+    places: State<'_, Places>,
+    path: PathBuf,
+) -> Result<PreviewDto, CommandError> {
+    dashboard_files::preview(&places.connector(PlaceId::Host)?, path).await
+}
+
+#[tauri::command]
+pub async fn read_image(
+    places: State<'_, Places>,
+    path: PathBuf,
+) -> Result<Response, CommandError> {
+    let bytes = dashboard_files::image(&places.connector(PlaceId::Host)?, path).await?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn send_path(
+    places: State<'_, Places>,
+    session: u64,
+    path: String,
+) -> Result<(), CommandError> {
+    dashboard_files::send_path(&places.connector(PlaceId::Host)?, SessionId(session), path).await
+}
+
+#[tauri::command]
+pub async fn start_uploads(
+    places: State<'_, Places>,
+    transfers: State<'_, Transfers>,
+    paths: Vec<PathBuf>,
+    dir: PathBuf,
+) -> Result<(), CommandError> {
+    transfers
+        .upload(&places.connector(PlaceId::Host)?, paths, dir)
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_download(
+    app: AppHandle,
+    places: State<'_, Places>,
+    transfers: State<'_, Transfers>,
+    path: PathBuf,
+) -> Result<(), CommandError> {
+    let downloads = app
+        .path()
+        .download_dir()
+        .map_err(|error| CommandError::Refused(error.to_string()))?;
+    transfers.download(&places.connector(PlaceId::Host)?, path, downloads)
+}
+
+#[tauri::command]
+pub fn transfers(transfers: State<'_, Transfers>) -> Vec<TransferDto> {
+    transfers.list()
+}
+
+#[tauri::command]
+pub async fn remove_transfer(transfers: State<'_, Transfers>, id: u64) -> Result<(), CommandError> {
+    transfers.remove(id);
+    Ok(())
 }

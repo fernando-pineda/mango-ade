@@ -2229,6 +2229,7 @@ dependencies = [
 name = "mango-desktop"
 version = "0.1.0"
 dependencies = [
+ "mango-bus",
  "mango-client",
  "mango-daemon",
  "mango-files",
