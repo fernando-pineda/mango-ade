@@ -11,6 +11,9 @@
     "lint": "eslint .",
     "test": "vitest run",
     "tauri": "tauri",
+    "ios:init": "tauri ios init --ci --skip-targets-install",
+    "ios:dev": "tauri ios dev",
+    "ios:build": "tauri ios build",
     "bundle": "scripts/bundle",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
   },

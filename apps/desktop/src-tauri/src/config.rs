@@ -4,9 +4,16 @@ use std::path::{Path, PathBuf};
 
 use mango_client::{Client, ClientError};
 use mango_host::is_skill_folder;
-use mango_transport::{
-    HostCredentialPaths, QUIC_PORT, TailscaleCli, default_config_path, default_socket_path,
-};
+#[cfg(target_os = "ios")]
+use std::net::Ipv4Addr;
+#[cfg(target_os = "ios")]
+use std::sync::OnceLock;
+
+#[cfg(target_os = "ios")]
+use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
+#[cfg(not(target_os = "ios"))]
+use mango_transport::{TailscaleCli, default_config_path, default_socket_path};
+use mango_transport::{HostCredentialPaths, QUIC_PORT};
 use serde::{Deserialize, Serialize};
 use toml::Table;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike};
@@ -32,6 +39,7 @@ impl PlaceId {
 
 #[derive(Debug, Clone)]
 pub enum Target {
+    #[cfg(not(target_os = "ios"))]
     Unix(PathBuf),
     Quic {
         address: SocketAddr,
@@ -39,14 +47,63 @@ pub enum Target {
     },
 }
 
+#[cfg(target_os = "ios")]
+static IOS_CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg(target_os = "ios")]
+pub fn set_config_dir(dir: PathBuf) {
+    let _ = IOS_CONFIG_DIR.set(dir);
+}
+
+#[cfg(target_os = "ios")]
+struct IosTailscaleIdentity;
+
+#[cfg(target_os = "ios")]
+impl IdentitySource for IosTailscaleIdentity {
+    async fn local(&self) -> Result<LocalNode, IdentityError> {
+        Ok(LocalNode {
+            user: UserId(1),
+            ipv4: Ipv4Addr::UNSPECIFIED,
+        })
+    }
+
+    async fn whois(&self, peer: SocketAddr) -> Result<Option<UserId>, IdentityError> {
+        Ok(is_tailscale_ip(peer.ip()).then_some(UserId(1)))
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub fn is_tailscale_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [first, second, ..] = v4.octets();
+            first == 100 && (64..=127).contains(&second)
+        }
+        IpAddr::V6(v6) => {
+            let [s0, s1, s2, ..] = v6.segments();
+            s0 == 0xfd7a && s1 == 0x115c && s2 == 0xa1e0
+        }
+    }
+}
+
 impl Target {
     pub async fn connect(&self) -> Result<Client, ClientError> {
         match self {
+            #[cfg(not(target_os = "ios"))]
             Self::Unix(path) => Client::connect_unix(path).await,
             Self::Quic {
                 address,
                 credential,
-            } => Client::connect_quic(&TailscaleCli, *address, credential).await,
+            } => {
+                #[cfg(target_os = "ios")]
+                {
+                    Client::connect_quic(&IosTailscaleIdentity, *address, credential).await
+                }
+                #[cfg(not(target_os = "ios"))]
+                {
+                    Client::connect_quic(&TailscaleCli, *address, credential).await
+                }
+            }
         }
     }
 }
@@ -131,19 +188,53 @@ pub enum ConfigError {
     SocketPath(#[from] mango_transport::SocketPathError),
 }
 
+pub fn config_path() -> Result<PathBuf, ConfigError> {
+    #[cfg(target_os = "ios")]
+    {
+        IOS_CONFIG_DIR
+            .get()
+            .map(|dir| dir.join("config.toml"))
+            .ok_or(ConfigError::ConfigPath(mango_transport::ConfigPathError))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        Ok(default_config_path()?)
+    }
+}
+
+fn credential_paths() -> Result<HostCredentialPaths, ConfigError> {
+    #[cfg(target_os = "ios")]
+    {
+        Ok(HostCredentialPaths::beside(
+            &config_path()?.with_file_name("mango.sock"),
+        ))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        Ok(HostCredentialPaths::beside(&default_socket_path()?))
+    }
+}
+
 pub fn load() -> Vec<PlaceConfig> {
-    let local = PlaceConfig {
-        id: PlaceId::Local,
-        label: local_label().to_owned(),
-        target: default_socket_path()
-            .map(Target::Unix)
-            .map_err(|error| error.to_string()),
-    };
     let host = match read() {
         Ok(file) => file.host.map(|host| host_config(&host)),
         Err(error) => Some(invalid_host(&error)),
     };
-    host.into_iter().chain([local]).collect()
+    #[cfg(target_os = "ios")]
+    {
+        host.into_iter().collect()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let local = PlaceConfig {
+            id: PlaceId::Local,
+            label: local_label().to_owned(),
+            target: default_socket_path()
+                .map(Target::Unix)
+                .map_err(|error| error.to_string()),
+        };
+        host.into_iter().chain([local]).collect()
+    }
 }
 
 pub fn settings() -> Settings {
@@ -175,7 +266,7 @@ pub struct SavedHost {
 }
 
 pub fn save_host(address: &str, name: &str) -> Result<SavedHost, ConfigError> {
-    let (host, moved) = write_host(&default_config_path()?, address, name)?;
+    let (host, moved) = write_host(&config_path()?, address, name)?;
     Ok(SavedHost {
         config: host_config(&host),
         moved,
@@ -183,17 +274,18 @@ pub fn save_host(address: &str, name: &str) -> Result<SavedHost, ConfigError> {
 }
 
 pub fn save_skill_folders(folders: &[String]) -> Result<Vec<String>, ConfigError> {
-    write_skill_folders(&default_config_path()?, folders)
+    write_skill_folders(&config_path()?, folders)
 }
 
 pub fn save_usage_shown(id: &str, shown: bool) -> Result<(), ConfigError> {
-    write_usage_shown(&default_config_path()?, id, shown)
+    write_usage_shown(&config_path()?, id, shown)
 }
 
 pub fn save_usage_command(name: &str, command: Option<&UsageCommand>) -> Result<(), ConfigError> {
-    write_usage_command(&default_config_path()?, name, command)
+    write_usage_command(&config_path()?, name, command)
 }
 
+#[cfg(not(target_os = "ios"))]
 fn local_label() -> &'static str {
     if cfg!(target_os = "macos") {
         "mac"
@@ -236,12 +328,12 @@ fn invalid_host(error: &ConfigError) -> PlaceConfig {
 fn quic_target(address: &str) -> Result<Target, ConfigError> {
     Ok(Target::Quic {
         address: parse_address(address)?,
-        credential: HostCredentialPaths::beside(&default_socket_path()?),
+        credential: credential_paths()?,
     })
 }
 
 fn read() -> Result<ConfigFile, ConfigError> {
-    read_at(&default_config_path()?)
+    read_at(&config_path()?)
 }
 
 fn read_at(path: &Path) -> Result<ConfigFile, ConfigError> {
@@ -437,9 +529,11 @@ fn parse_address(value: &str) -> Result<SocketAddr, ConfigError> {
 mod tests {
     use std::path::PathBuf;
 
+    use std::net::IpAddr;
+
     use super::{
-        ConfigError, HostEntry, PlaceId, UsageCommand, read_at, write_host, write_skill_folders,
-        write_usage_command, write_usage_shown,
+        ConfigError, HostEntry, PlaceId, UsageCommand, is_tailscale_ip, read_at, write_host,
+        write_skill_folders, write_usage_command, write_usage_shown,
     };
 
     struct Dir(PathBuf);
@@ -463,6 +557,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn tailscale_ip_matches_cgnat_and_ula_ranges_only() {
+        assert!(is_tailscale_ip("100.64.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_tailscale_ip("100.127.255.254".parse::<IpAddr>().unwrap()));
+        assert!(is_tailscale_ip("fd7a:115c:a1e0::1".parse::<IpAddr>().unwrap()));
+        assert!(!is_tailscale_ip("100.63.255.255".parse::<IpAddr>().unwrap()));
+        assert!(!is_tailscale_ip("100.128.0.1".parse::<IpAddr>().unwrap()));
+        assert!(!is_tailscale_ip("192.168.1.10".parse::<IpAddr>().unwrap()));
+        assert!(!is_tailscale_ip("2001:db8::1".parse::<IpAddr>().unwrap()));
     }
 
     #[test]

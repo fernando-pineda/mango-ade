@@ -8,6 +8,7 @@ mod files;
 mod host;
 mod input;
 mod links;
+#[cfg(not(target_os = "ios"))]
 mod local_daemon;
 mod mods;
 mod paste;
@@ -21,7 +22,9 @@ mod vault;
 mod watch;
 mod zoom;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(not(target_os = "ios"))]
+use std::sync::Mutex;
 
 use tauri::{Emitter, Manager};
 
@@ -32,11 +35,18 @@ use crate::place::{PlaceSnapshot, Places, Publish};
 use crate::watch::{PublishSplit, Split};
 use crate::zoom::Zoom;
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn mobile_run() {
+    if let Err(error) = run() {
+        eprintln!("mango: {error}");
+    }
+}
+
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .register_uri_scheme_protocol(mods::SCHEME, |_context, request| {
-            match mango_transport::default_config_path() {
+            match config::config_path() {
                 Ok(config) => mods::serve(&mods::dir(&config), request.uri().path()),
                 Err(error) => {
                     eprintln!("mods unavailable: {error}");
@@ -49,6 +59,9 @@ pub fn run() -> Result<(), tauri::Error> {
         })
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            #[cfg(target_os = "ios")]
+            config::set_config_dir(app.path().app_config_dir()?);
+            #[cfg(not(target_os = "ios"))]
             local_daemon::ensure_running(&app.path().resolve_external_bin("mango")?);
             let handle = app.handle().clone();
             let publish: Publish = Arc::new(move |snapshot: &PlaceSnapshot| {
@@ -76,21 +89,25 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(Viewers::default());
             app.manage(Transfers::new(publish_transfer));
             let zoom = Zoom::load(app.path().app_config_dir()?.join("zoom"));
+            #[cfg(not(target_os = "ios"))]
             if let Some(window) = app.get_webview_window("main") {
                 window.set_zoom(zoom::factor(zoom.percent()))?;
             }
             app.manage(zoom);
-            let handle = app.handle().clone();
-            let changed = move || {
-                if let Err(error) = handle.emit("mods", ()) {
-                    eprintln!("mods change not delivered: {error}");
+            #[cfg(not(target_os = "ios"))]
+            {
+                let handle = app.handle().clone();
+                let changed = move || {
+                    if let Err(error) = handle.emit("mods", ()) {
+                        eprintln!("mods change not delivered: {error}");
+                    }
+                };
+                match mods::watch(&mango_transport::default_config_path()?, changed) {
+                    Ok(watcher) => {
+                        app.manage(Mutex::new(watcher));
+                    }
+                    Err(error) => eprintln!("mods are not reloaded on save: {error}"),
                 }
-            };
-            match mods::watch(&mango_transport::default_config_path()?, changed) {
-                Ok(watcher) => {
-                    app.manage(Mutex::new(watcher));
-                }
-                Err(error) => eprintln!("mods are not reloaded on save: {error}"),
             }
             Ok(())
         })

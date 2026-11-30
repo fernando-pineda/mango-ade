@@ -1,5 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(not(target_os = "ios"))]
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use tauri::http::{Response, StatusCode, header};
@@ -17,6 +18,7 @@ pub fn dir(config_file: &Path) -> PathBuf {
     config_file.with_file_name("mods")
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn watch(
     config_file: &Path,
     changed: impl Fn() + Send + 'static,
