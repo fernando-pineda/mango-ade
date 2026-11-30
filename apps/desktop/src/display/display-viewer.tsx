@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from "react"
 import { HaloButton } from "@/components/ui/halo-button"
 import {
   controlDisplay,
+  resizeDisplay,
   DISPLAY_DELTA,
   DISPLAY_ENDED,
   DISPLAY_FAILED,
@@ -12,6 +13,7 @@ import {
   sendDisplayInput,
   unwatchDisplay,
   watchDisplay,
+  type DisplaySize,
   type DisplayTarget,
   type OwnerInput,
 } from "@/lib/ipc"
@@ -19,7 +21,7 @@ import { IS_MAC } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { controlStore } from "@/state/display-control"
 
-import { codecOf } from "./h264"
+import { formatOf } from "./h264"
 import { keysymOf } from "./keysyms"
 
 type Phase =
@@ -31,6 +33,7 @@ type Phase =
   | { kind: "unsupported" }
 
 const MAX_DECODE_QUEUE = 2
+const RESIZE_SETTLE_MS = 200
 const FRAME_US = 1_000_000 / 30
 const BUTTONS = ["Left", "Middle", "Right"] as const
 const NOTCH_PX = 100
@@ -52,7 +55,7 @@ function useDocumentVisible(): boolean {
 
 function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase: (phase: Phase) => void) {
   let decoder: VideoDecoder | null = null
-  let codec: string | null = null
+  let sps: string | null = null
   let needKey = true
   let timestamp = 0
   let shown = false
@@ -78,18 +81,18 @@ function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase: (phase
 
   const restart = () => {
     if (decoder?.state === "configured") decoder.reset()
-    codec = null
+    sps = null
     needKey = true
     shown = false
   }
 
   const decode = (key: boolean, data: Uint8Array) => {
     if (key) {
-      const next = codecOf(data)
-      if (next !== null && next !== codec) {
+      const format = formatOf(data)
+      if (format !== null && format.sps !== sps) {
         decoder ??= new VideoDecoder({ output: draw, error: fail })
-        decoder.configure({ codec: next, optimizeForLatency: true })
-        codec = next
+        decoder.configure({ codec: format.codec, optimizeForLatency: true })
+        sps = format.sps
       }
       needKey = false
     } else if (needKey || !decoder || decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
@@ -106,6 +109,11 @@ function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase: (phase
   }
 
   return { decode, restart, close }
+}
+
+function sizeOf(element: HTMLElement | null): DisplaySize | null {
+  if (!element || element.clientWidth === 0 || element.clientHeight === 0) return null
+  return { width: element.clientWidth, height: element.clientHeight }
 }
 
 function displayPoint(event: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } | null {
@@ -196,7 +204,9 @@ export function DisplayViewer({ target, browser }: { target: DisplayTarget; brow
 
 function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; browser: boolean; onStart: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null)
+  const area = useRef<HTMLDivElement>(null)
   const viewer = useRef<number | null>(null)
+  const size = useRef<DisplaySize | null>(null)
   const sender = useRef<ReturnType<typeof inputSender> | null>(null)
   const wheel = useRef({ x: 0, y: 0 })
   const [phase, setPhase] = useState<Phase>(() =>
@@ -218,7 +228,8 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
     }
     sender.current = inputSender(() => viewer.current, release)
     let closed = false
-    watchDisplay(target, browser, (tag, bytes) => {
+    size.current = sizeOf(area.current)
+    watchDisplay(target, browser, size.current, (tag, bytes) => {
       if (tag === DISPLAY_KEY || tag === DISPLAY_DELTA) decoder.decode(tag === DISPLAY_KEY, bytes)
       else if (tag === DISPLAY_LIVE) decoder.restart()
       else if (tag === DISPLAY_LOST) {
@@ -233,8 +244,16 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
       }
     })
       .then((id) => {
-        if (closed) unwatchDisplay(id).catch(report)
-        else viewer.current = id
+        if (closed) {
+          unwatchDisplay(id).catch(report)
+          return
+        }
+        viewer.current = id
+        const now = sizeOf(area.current)
+        if (now && (now.width !== size.current?.width || now.height !== size.current.height)) {
+          size.current = now
+          resizeDisplay(id, now).catch(report)
+        }
       })
       .catch((error: unknown) => {
         setPhase({ kind: "failed", message: String(error) })
@@ -247,6 +266,28 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
       sender.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the parent remounts this stream when the target changes
+  }, [])
+
+  useEffect(() => {
+    const element = area.current
+    if (!element) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const next = sizeOf(element)
+        const id = viewer.current
+        if (!next || id === null) return
+        if (size.current?.width === next.width && size.current.height === next.height) return
+        size.current = next
+        resizeDisplay(id, next).catch(report)
+      }, RESIZE_SETTLE_MS)
+    })
+    observer.observe(element)
+    return () => {
+      clearTimeout(timer)
+      observer.disconnect()
+    }
   }, [])
 
   useEffect(() => {
@@ -315,7 +356,7 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
           {control ? "Release control" : "Take control"}
         </HaloButton>
       </div>
-      <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div ref={area} className="relative min-h-0 flex-1 overflow-hidden">
         <canvas
           ref={canvas}
           className="size-full object-contain object-top outline-none"

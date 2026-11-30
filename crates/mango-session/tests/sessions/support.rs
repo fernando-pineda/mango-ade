@@ -111,6 +111,14 @@ impl Host {
         self.dir.path()
     }
 
+    pub fn lifecycle(&self) -> Vec<String> {
+        std::fs::read_to_string(self.state.join("lifecycle.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub fn spec_of(&self, session: SessionId) -> PathBuf {
         self.state
             .join("sessions")

@@ -9,7 +9,7 @@ use mango_daemon::{Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence
 use mango_files::FilesService;
 use mango_host::{HostService, RunPath};
 use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
-use mango_session::{HolderCommand, SessionConfig, SessionService, SessionServiceError};
+use mango_session::{HolderCommand, Lifecycle, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
     ConfigPathError, QUIC_PORT, SocketPathError, StateRootError, TailscaleCli, UnixError,
     default_config_path, default_socket_path, default_state_root, prepare_private_dir,
@@ -58,7 +58,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
     let root = default_state_root()?;
     prepare_private_dir(&root)?;
     let program = std::env::current_exe().map_err(DaemonCommandError::Executable)?;
-    let (ended, ended_sessions) = mpsc::unbounded_channel();
+    let (lifecycle, lifecycle_events) = mpsc::unbounded_channel();
     let sessions = SessionService::start(SessionConfig {
         state_dir: root.join("session"),
         daemon_socket: socket.clone(),
@@ -71,7 +71,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             args: vec![OsString::from("holder")],
         },
         config_file: default_config_path()?,
-        ended,
+        lifecycle,
     })
     .await?;
     let files_dir = root.join("files");
@@ -101,7 +101,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         displays: displays.clone(),
         sessions,
     });
-    tokio::spawn(clean_up_ended_sessions(files, displays, ended_sessions));
+    tokio::spawn(follow_sessions(files, displays, lifecycle_events));
     let config = DaemonConfig {
         socket,
         quic_port: (!args.local).then_some(QUIC_PORT),
@@ -147,15 +147,20 @@ impl Callers for Identities {
     }
 }
 
-async fn clean_up_ended_sessions(
+async fn follow_sessions(
     files: FilesService,
     displays: Displays,
-    mut ended: mpsc::UnboundedReceiver<SessionId>,
+    mut lifecycle: mpsc::UnboundedReceiver<Lifecycle>,
 ) {
-    while let Some(session) = ended.recv().await {
-        if let Err(error) = files.remove_pastes(session).await {
-            eprintln!("cannot remove the pastes of session {}: {error}", session.0);
+    while let Some(event) = lifecycle.recv().await {
+        match event {
+            Lifecycle::AgentCreated(session) => displays.start_agent(session).await,
+            Lifecycle::Ended(session) => {
+                if let Err(error) = files.remove_pastes(session).await {
+                    eprintln!("cannot remove the pastes of session {}: {error}", session.0);
+                }
+                displays.close(session).await;
+            }
         }
-        displays.close(session).await;
     }
 }

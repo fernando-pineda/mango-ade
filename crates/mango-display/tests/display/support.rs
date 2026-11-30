@@ -23,6 +23,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, MapState};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
@@ -526,6 +527,10 @@ pub fn pointer_mask(state: &Path, target: Target, number: u32) -> u16 {
 }
 
 pub fn chrome_windows(state: &Path, target: Target, number: u32) -> usize {
+    chrome_window_sizes(state, target, number).len()
+}
+
+pub fn chrome_window_sizes(state: &Path, target: Target, number: u32) -> Vec<(u16, u16)> {
     let (conn, root) = connect_display(state, target, number);
     let windows = conn.query_tree(root).unwrap().reply().unwrap().children;
     windows
@@ -544,7 +549,21 @@ pub fn chrome_windows(state: &Path, target: Target, number: u32) -> usize {
                 .unwrap_or_default();
             viewable && class.contains("google-chrome")
         })
-        .count()
+        .filter_map(|window| {
+            let geometry = conn.get_geometry(window).unwrap().reply().ok()?;
+            Some((geometry.width, geometry.height))
+        })
+        .collect()
+}
+
+pub fn randr_mode_count(state: &Path, target: Target, number: u32) -> usize {
+    let (conn, root) = connect_display(state, target, number);
+    conn.randr_get_screen_resources(root)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .modes
+        .len()
 }
 
 fn connect_display(state: &Path, target: Target, number: u32) -> (RustConnection, u32) {

@@ -1,11 +1,11 @@
 use mango_protocol::session::{
-    AgentState, ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionRequest,
-    SessionResponse,
+    AgentState, ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionInfo,
+    SessionRequest, SessionResponse,
 };
 
 use crate::support::{
     Host, Rendered, TEST_BIN, attach, is_alive, next_event, output_until, parent_pid, sh,
-    snapshot_containing, wait_gone,
+    snapshot_containing, wait_gone, wait_until,
 };
 
 #[tokio::test]
@@ -30,6 +30,30 @@ async fn sessions_get_their_identity_in_the_environment() {
         let snapshot = snapshot_containing(&host, info.id, 200, 10, expected.as_bytes()).await;
         assert_eq!(Rendered::new(&snapshot).row(0), expected);
     }
+}
+
+#[tokio::test]
+async fn top_level_sessions_report_created_and_every_session_ended_in_order() {
+    let mut host = Host::start().await;
+    let agent = host.create(None, "agent", "exec cat").await;
+    let child = host.create(Some(agent.id), "worker", "exec cat").await;
+    let quick = host.create(None, "quick", "sleep 0.5").await;
+    let created = |info: &SessionInfo| format!("created {}", info.id.0);
+    let ended = |info: &SessionInfo| format!("ended {}", info.id.0);
+    wait_until(|| host.lifecycle().contains(&ended(&quick))).await;
+
+    host.close(child.id, false).await;
+    wait_until(|| host.lifecycle().contains(&ended(&child))).await;
+
+    assert_eq!(
+        host.lifecycle(),
+        [
+            created(&agent),
+            created(&quick),
+            ended(&quick),
+            ended(&child)
+        ]
+    );
 }
 
 #[tokio::test]

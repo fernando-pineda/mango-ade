@@ -7,7 +7,8 @@ use mango_protocol::RequestError;
 use crate::support::{Harness, IDLE_NEVER, SESSION, agent};
 
 const OWN_DISPLAY_ONLY: &str = "session 7 may use only its own display";
-const OWNER_ONLY: &str = "only the owner may launch apps on, close, watch or control a display";
+const OWNER_ONLY: &str =
+    "only the owner may launch apps on, close, watch, control or resize a display";
 
 fn refusal(result: Result<DisplayResponse, ClientError>) -> String {
     match result {
@@ -48,6 +49,30 @@ async fn session_may_act_only_on_its_own_display() {
                 target: Target::Owner,
             },
             OWN_DISPLAY_ONLY,
+        ),
+        (
+            DisplayRequest::Resize {
+                target: agent(8),
+                width: 800,
+                height: 600,
+            },
+            OWNER_ONLY,
+        ),
+        (
+            DisplayRequest::Resize {
+                target: Target::Owner,
+                width: 800,
+                height: 600,
+            },
+            OWNER_ONLY,
+        ),
+        (
+            DisplayRequest::Resize {
+                target: Target::Agent(SESSION),
+                width: 800,
+                height: 600,
+            },
+            OWNER_ONLY,
         ),
         (
             DisplayRequest::LaunchApp {

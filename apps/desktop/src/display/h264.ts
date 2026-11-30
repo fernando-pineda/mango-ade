@@ -18,8 +18,10 @@ function hex(byte: number | undefined): string {
   return (byte ?? 0).toString(16).padStart(2, "0")
 }
 
-export function codecOf(keyFrame: Uint8Array): string | null {
+export type StreamFormat = { codec: string; sps: string }
+
+export function formatOf(keyFrame: Uint8Array): StreamFormat | null {
   const sps = nalUnits(keyFrame).find((unit) => ((unit[0] ?? 0) & 0x1f) === SPS)
   if (!sps || sps.length < 4) return null
-  return `avc1.${hex(sps[1])}${hex(sps[2])}${hex(sps[3])}`
+  return { codec: `avc1.${hex(sps[1])}${hex(sps[2])}${hex(sps[3])}`, sps: Array.from(sps, hex).join("") }
 }

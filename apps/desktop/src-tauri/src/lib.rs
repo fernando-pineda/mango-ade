@@ -107,6 +107,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::send_input,
             commands::display_watch,
             commands::display_unwatch,
+            commands::display_resize,
             commands::display_control,
             commands::display_input,
             commands::list_entries,

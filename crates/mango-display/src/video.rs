@@ -62,6 +62,7 @@ pub struct Video {
 
 struct State {
     generation: u64,
+    run: u64,
     phase: Phase,
 }
 
@@ -75,7 +76,11 @@ struct Running {
     watchers: usize,
     gop: Vec<SharedFrame>,
     frames: broadcast::Sender<SharedFrame>,
-    encoder: JoinHandle<()>,
+    encoder: Option<EncoderRun>,
+}
+
+struct EncoderRun {
+    task: JoinHandle<()>,
     stop: oneshot::Sender<()>,
 }
 
@@ -96,6 +101,7 @@ impl Video {
         Self {
             state: Arc::new(Mutex::new(State {
                 generation: 0,
+                run: 0,
                 phase: Phase::Idle,
             })),
         }
@@ -104,9 +110,15 @@ impl Video {
     pub fn subscribe(&self, capture: &Capture<'_>) -> Result<Option<Subscription>, DisplayError> {
         let mut state = self.lock();
         if matches!(state.phase, Phase::Idle) {
-            let generation = state.generation + 1;
-            state.phase = Phase::Running(self.start(capture, generation)?);
-            state.generation = generation;
+            let (frames, _) = broadcast::channel(FRAME_BACKLOG);
+            let encoder = self.spawn_encoder(&mut state, capture, frames.clone())?;
+            state.phase = Phase::Running(Running {
+                watchers: 0,
+                gop: Vec::new(),
+                frames,
+                encoder: Some(encoder),
+            });
+            state.generation += 1;
         }
         let generation = state.generation;
         let Phase::Running(running) = &mut state.phase else {
@@ -135,22 +147,64 @@ impl Video {
 
     pub async fn close(&self) {
         let phase = std::mem::replace(&mut self.lock().phase, Phase::Closed);
-        if let Phase::Running(Running { encoder, stop, .. }) = phase {
+        if let Phase::Running(Running {
+            encoder: Some(EncoderRun { task, stop }),
+            ..
+        }) = phase
+        {
             drop(stop);
-            if let Err(error) = encoder.await {
+            if let Err(error) = task.await {
                 eprintln!("video encoder task failed: {error}");
             }
         }
     }
 
-    fn start(&self, capture: &Capture<'_>, generation: u64) -> Result<Running, DisplayError> {
+    pub fn pause(&self) {
+        let mut state = self.lock();
+        state.run += 1;
+        if let Phase::Running(running) = &mut state.phase {
+            running.encoder = None;
+            running.gop.clear();
+        }
+    }
+
+    pub fn resume(&self, capture: &Capture<'_>) -> Result<(), DisplayError> {
+        let mut state = self.lock();
+        let frames = match &state.phase {
+            Phase::Running(Running {
+                frames,
+                encoder: None,
+                ..
+            }) => frames.clone(),
+            _ => return Ok(()),
+        };
+        match self.spawn_encoder(&mut state, capture, frames) {
+            Ok(encoder) => {
+                if let Phase::Running(running) = &mut state.phase {
+                    running.encoder = Some(encoder);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                state.phase = Phase::Idle;
+                Err(error)
+            }
+        }
+    }
+
+    fn spawn_encoder(
+        &self,
+        state: &mut State,
+        capture: &Capture<'_>,
+        frames: broadcast::Sender<SharedFrame>,
+    ) -> Result<EncoderRun, DisplayError> {
         let log_path = capture.dir.join(VIDEO_LOG);
         let log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&log_path)
             .map_err(|error| failed(&log_path, error))?;
-        let run: String = files::random_bytes(RUN_NAME_BYTES)?
+        let run_name: String = files::random_bytes(RUN_NAME_BYTES)?
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -160,7 +214,7 @@ impl Video {
                 &tools::require(FFMPEG)?,
                 capture.number,
                 &xvfb::xauthority(capture.dir),
-                &run,
+                &run_name,
             )?
             .args(CAPTURE)
             .args(["-i", &format!(":{}", capture.number)])
@@ -175,26 +229,20 @@ impl Video {
             .stdout
             .take()
             .ok_or_else(|| DisplayError::Failed("ffmpeg has no stdout".to_owned()))?;
-        let (frames, _) = broadcast::channel(FRAME_BACKLOG);
+        state.run += 1;
         let (stop, stopped) = oneshot::channel();
-        let encoder = tokio::spawn(encode(
+        let task = tokio::spawn(encode(
             Encoder {
                 state: self.state.clone(),
-                generation,
+                run: state.run,
                 child,
-                frames: frames.clone(),
+                frames,
                 log_path,
             },
             stdout,
             stopped,
         ));
-        Ok(Running {
-            watchers: 0,
-            gop: Vec::new(),
-            frames,
-            encoder,
-            stop,
-        })
+        Ok(EncoderRun { task, stop })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -204,7 +252,7 @@ impl Video {
 
 struct Encoder {
     state: Arc<Mutex<State>>,
-    generation: u64,
+    run: u64,
     child: Child,
     frames: broadcast::Sender<SharedFrame>,
     log_path: PathBuf,
@@ -226,7 +274,7 @@ async fn encode(mut encoder: Encoder, stdout: ChildStdout, stopped: oneshot::Rec
         files::log_tail(&encoder.log_path)
     );
     let mut state = lock(&encoder.state);
-    if state.generation == encoder.generation && matches!(state.phase, Phase::Running(_)) {
+    if state.run == encoder.run && matches!(state.phase, Phase::Running(_)) {
         state.phase = Phase::Idle;
     }
 }
@@ -246,7 +294,7 @@ async fn pump(encoder: &Encoder, stdout: ChildStdout) -> DisplayError {
 
 fn publish(encoder: &Encoder, frame: SharedFrame) {
     let mut state = lock(&encoder.state);
-    if state.generation != encoder.generation {
+    if state.run != encoder.run {
         return;
     }
     let Phase::Running(running) = &mut state.phase else {

@@ -73,7 +73,7 @@ One binary, `mango`, with subcommands.
 - The owner may do anything. A session:
   - creates, closes, renames, types into, resizes, attaches to and arranges only itself and its descendants (including descendants that exited and are listed as done);
   - reports status, sends messages and reads its inbox only as itself;
-  - acts, opens URLs and opens the browser only on its own display; launching apps, closing, watching and controlling displays is for the owner;
+  - acts, opens URLs and opens the browser only on its own display; launching apps, closing, watching, controlling and resizing displays is for the owner;
   - fills secrets only into its own display, reveals them only as itself and never edits the vault;
   - never runs programs or installs skills through the daemon (host stats and skill status stay readable);
   - lists and reads every session and its timeline, lists displays and apps, and runs `mango doctor`.
@@ -181,13 +181,13 @@ Paste and links in the terminal
 ## Tabs
 
 - A tab strip sits above the terminal area and belongs to the selected agent. Its first tab is the agent's terminal layout (program icon, name, state indicator); it cannot be closed, and splits, zoom and `mango layout` work inside it as before.
-- A Host agent has a Display tab (its virtual display) and a Browser tab (its own Chrome on that display) from the moment its session exists. The owner never waits for the agent to use its display and runs no command.
-- The active Display or Browser tab has a close button. "View display" in the row menu and the pane menu, and "Open browser" in the pane menu, bring a tab back; for a child session it opens as an extra tab in its agent's strip, labelled with the child's name. Local sessions have no such tabs or entries.
+- An agent on a place that runs displays has one Display tab: its virtual display, with its own Chrome on it. The tab is always there and cannot be closed. The app asks each place whether it runs displays; today only the Host does, and a Local agent shows no Display tab and no text about it.
+- "View display" in the row menu and the pane menu opens the display of a child session as an extra tab in its agent's strip, labelled with the child's name. That tab has a close button while it is active.
 - Clicking a session in the sidebar or the palette shows the terminal tab. An agent arranging the view with `mango layout` does not switch tabs.
-- Tabs are saved with the workspace and survive a restart.
-- A display and its Chrome start when a tab first shows them, not at spawn. Measured on the Host: Xvfb is ready in about 0.1 s, Chrome shows its window in 0.5 to 1.3 s and the first video frame follows in about 0.3 s, so the picture appears in under 2 s. Chrome takes about 450 MB and the display about 100 MB, so ten agents started at spawn would hold about 5 GB. A display closed after 15 minutes idle starts again when its tab is opened, or with Start in the viewer.
-- The viewer is one component for every Display and Browser tab and for the Browser entry: the picture keeps its aspect ratio at any size, reconnects after a network drop and streams only while it is on screen (a hidden tab, another screen or a minimized window stops the video). States: starting, live, reconnecting, closed (with Start), failed with the reason, and a message when the system has no H.264 decoder. The display keeps its fixed size (the display family has no resize request), so the picture is scaled to fill the width of the viewer, or its height when the viewer is wider than the picture, and sits at the top; space it does not cover shows the app background, never black bars. Take control sits in a bar at the top of the viewer, above the picture, so it never covers the remote screen.
-- Take control in the viewer sends the owner's pointer, wheel and keys to the display and pauses the agent's input. Cmd on macOS is sent as Control. While control is held every key goes to the display; the owner releases it with the same button, by switching tab or by leaving the window. A dropped connection releases it. While a Display or Browser tab shows, only the palette and app zoom shortcuts work.
+- Tabs are saved with the workspace and survive a restart. A Browser tab saved by an older app opens as the Display tab of the same session.
+- The display of a Host agent (Xvfb only) starts when the agent's session is created, so the Display tab never waits for it. Chrome starts when the Display tab first shows the display, or on the agent's first `browser` command. Measured on the Host: an idle display (its Xvfb framebuffer is always 2560x1600, the largest size) takes about 45 MB PSS and no CPU; Chrome takes about 390 MB. A display closed after 15 minutes idle starts again when its tab is opened, or with Start in the viewer.
+- The viewer is one component for every Display tab and for the Browser entry: the picture keeps its aspect ratio at any size, reconnects after a network drop and streams only while it is on screen (a hidden tab, another screen or a minimized window stops the video). States: starting, live, reconnecting, closed (with Start), failed with the reason, and a message when the system has no H.264 decoder. The display takes the size of the viewer area: the viewer sends a resize when it connects and 200 ms after its area stops changing, and again on every reconnect. The size is in CSS pixels, at least 320x200 and at most 2560x1600 (a larger area keeps its aspect ratio), rounded down to even numbers. A maximized Chrome window follows the new size. When two viewers show one display, the last resize wins and the other picture is scaled to fit and sits at the top; space it does not cover shows the app background, never black bars. Take control sits in a bar at the top of the viewer, above the picture, so it never covers the remote screen.
+- Take control in the viewer sends the owner's pointer, wheel and keys to the display and pauses the agent's input. Cmd on macOS is sent as Control. While control is held every key goes to the display; the owner releases it with the same button, by switching tab or by leaving the window. A dropped connection releases it. While a Display tab shows, only the palette and app zoom shortcuts work.
 - The Browser entry of the sidebar shows the owner's own display and Chrome with the same viewer.
 
 Notifications and timeline
@@ -210,14 +210,15 @@ A screen, opened from the sidebar, that browses the files of one place at a time
 
 - A display is a virtual X display (Xvfb). No KVM or GPU is needed.
 - The owner has one display, shown in the Browser entry of the sidebar. It is always alive.
-- Each agent gets its own display, created on its first computer use action or when its Display or Browser tab is opened, so an agent never moves the owner's pointer.
+- Each Host agent (top-level session) gets its own display when its session is created; a child session gets one on its first computer use action or when its display is viewed. An agent never moves the owner's pointer.
+- A display starts at 1280x800. Only the owner resizes it (the `Resize` request of the display family); an agent's request is refused. A display keeps its size across a daemon restart.
 - Everything graphical that belongs to an agent runs in its own cgroup (`systemd-run --user --scope`). Closing the agent's session kills the cgroup. An agent display with no action and no viewer for 15 minutes is closed (configurable).
 - Chrome is the normal stable build, with a window, with a persistent profile. Profiles are named resources held by one Chrome at a time; without a named profile an agent gets an empty disposable one. The Chrome sandbox is never disabled silently.
 - Agents act through OS level input (XTest by default), following the Anthropic computer use tool schema, exposed by CLI and MCP.
 - An agent acts only on its own display; the daemon refuses an agent's request for another display (see Caller identity). The owner's display is reached only from the app.
 - Video (H.264) is encoded only while someone is watching. The owner can take control, which pauses the agent's input.
-- `mango doctor` reports what is missing. Without a display stack, the Browser entry and the Display and Browser tabs show the reason instead of a picture; everything else works.
-- Opening a Browser tab starts Chrome on that display when no Chrome window is there. The owner's Chrome uses a fixed profile directory of its own, outside the named profiles; an agent's Chrome uses the profile it holds, else a disposable one. Agents run as the same user and can read that directory, so this only keeps the CLI off it.
+- `mango doctor` reports what is missing. Without a display stack, the Browser entry and the Display tabs show the reason instead of a picture; everything else works.
+- Showing a Display tab starts Chrome on that display when no Chrome window is there. When the last Chrome window of an agent display closes or Chrome exits, the daemon starts Chrome again; if it closes again within 5 seconds of that restart, it is left closed until the next tab or `browser` command. `mango browser open` starts Chrome when it is not running. The owner's Chrome uses a fixed profile directory of its own, outside the named profiles; an agent's Chrome uses the profile it holds, else a disposable one. Agents run as the same user and can read that directory, so this only keeps the CLI off it.
 
 ## Vault
 

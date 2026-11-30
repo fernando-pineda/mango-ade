@@ -83,7 +83,7 @@ pub async fn session_services(
         bin_dir: None,
         login_shell: None,
         config_file: state.join("config.toml"),
-        ended: tokio::sync::mpsc::unbounded_channel().0,
+        lifecycle: tokio::sync::mpsc::unbounded_channel().0,
     })
     .await
     .map_err(|error| error.to_string())?;

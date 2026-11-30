@@ -43,7 +43,13 @@ pub struct SessionConfig {
     pub bin_dir: Option<PathBuf>,
     pub login_shell: Option<PathBuf>,
     pub config_file: PathBuf,
-    pub ended: mpsc::UnboundedSender<SessionId>,
+    pub lifecycle: mpsc::UnboundedSender<Lifecycle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lifecycle {
+    AgentCreated(SessionId),
+    Ended(SessionId),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -517,7 +523,7 @@ impl Shared {
         if let Err(error) = marked {
             eprintln!("cannot mark session {} done: {error}", id.0);
         }
-        let _ = self.config.ended.send(id);
+        let _ = self.config.lifecycle.send(Lifecycle::Ended(id));
     }
 
     fn exit_recorded(&self, id: SessionId) -> bool {
@@ -540,7 +546,7 @@ impl Shared {
         if let Err(error) = std::fs::remove_dir_all(dir.path()) {
             eprintln!("cannot remove {}: {error}", dir.path().display());
         }
-        let _ = self.config.ended.send(id);
+        let _ = self.config.lifecycle.send(Lifecycle::Ended(id));
     }
 
     async fn create(
@@ -593,6 +599,9 @@ impl Shared {
         };
         match started {
             Ok(connection) => {
+                if parent.is_none() {
+                    let _ = self.config.lifecycle.send(Lifecycle::AgentCreated(id));
+                }
                 let live = self.register(id, connection);
                 Ok(SessionResponse::Created(live_info(&stored, &live)))
             }

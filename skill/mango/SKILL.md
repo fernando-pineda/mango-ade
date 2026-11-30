@@ -57,7 +57,7 @@ mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <
 
 ## Display (host only)
 
-Each session gets its own virtual display on its first `browser` or `computer` command, or when the owner opens its tab in the app. It closes when the session ends or after 15 idle minutes. You only ever act on your own display. The owner can watch your display and your Chrome from the app at any time and take control; your input waits while he holds it.
+A top-level session gets its own virtual display when it is created; a child session gets one on its first `browser` or `computer` command, or when the owner views it in the app. The owner may resize your display at any time to fit his window, so take a new `computer screenshot` before you click instead of reusing old coordinates. If you close Chrome, it is started again. It closes when the session ends or after 15 idle minutes. You only ever act on your own display. The owner can watch your display and your Chrome from the app at any time and take control; your input waits while he holds it.
 
 - `browser open` opens the URL in Chrome on your display. `--profile` keeps a named Chrome profile (logins survive); without it the profile is thrown away.
 - `computer screenshot` writes a PNG of your display and prints its size `<width>x<height>`. Look at it before you click.

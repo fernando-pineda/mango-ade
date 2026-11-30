@@ -12,8 +12,9 @@ use crate::tools::{self, XVFB};
 use crate::x11::Screen;
 use crate::xauth;
 
-pub const WIDTH: u16 = 1280;
-pub const HEIGHT: u16 = 800;
+pub const MAX_SIZE: (u16, u16) = (2560, 1600);
+pub const START_SIZE: (u16, u16) = (1280, 800);
+const MIN_SIZE: (u16, u16) = (320, 200);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const XAUTHORITY: &str = "xauthority";
 const LOG: &str = "xvfb.log";
@@ -35,8 +36,8 @@ pub async fn start(slice: &Slice, dir: &Path) -> Result<Started, DisplayError> {
     let log = File::create(&log_path).map_err(|error| failed(&log_path, error))?;
     let mut child = command
         .args(["-displayfd", "1", "-screen", "0"])
-        .arg(format!("{WIDTH}x{HEIGHT}x24"))
-        .args(["-nolisten", "tcp", "-auth"])
+        .arg(format!("{}x{}x24", MAX_SIZE.0, MAX_SIZE.1))
+        .args(["-noreset", "-nolisten", "tcp", "-auth"])
         .arg(xauthority(dir))
         .stdout(Stdio::piped())
         .stderr(log)
@@ -60,13 +61,38 @@ pub async fn start(slice: &Slice, dir: &Path) -> Result<Started, DisplayError> {
             files::log_tail(&log_path)
         )));
     };
-    match connect(number, cookie).await {
+    match connect_at_start_size(number, cookie).await {
         Ok(screen) => Ok(Started { number, screen }),
         Err(error) => {
             slice.stop().await?;
             Err(error)
         }
     }
+}
+
+pub fn fit(width: u16, height: u16) -> (u16, u16) {
+    let scale = [
+        1.0,
+        f64::from(MAX_SIZE.0) / f64::from(width.max(1)),
+        f64::from(MAX_SIZE.1) / f64::from(height.max(1)),
+    ]
+    .into_iter()
+    .fold(f64::INFINITY, f64::min);
+    let side = |size: u16, min: u16| {
+        let scaled = (f64::from(size) * scale).floor() as u16;
+        scaled.max(min) & !1
+    };
+    (side(width, MIN_SIZE.0), side(height, MIN_SIZE.1))
+}
+
+async fn connect_at_start_size(number: u32, cookie: Vec<u8>) -> Result<Screen, DisplayError> {
+    let screen = connect(number, cookie).await?;
+    tokio::task::spawn_blocking(move || {
+        screen.resize(START_SIZE.0, START_SIZE.1)?;
+        Ok(screen)
+    })
+    .await
+    .map_err(|error| DisplayError::Failed(format!("X11 resize task failed: {error}")))?
 }
 
 pub async fn reconnect(number: u32, dir: &Path) -> Result<Screen, DisplayError> {

@@ -8,7 +8,7 @@ describe("place choices", () => {
   it("disables a place that is not connected and names its state", () => {
     const places: PlaceSnapshot[] = [
       { place: "host", label: "vps", status: { kind: "unreachable", reason: "connection refused" }, sessions: [] },
-      { place: "local", label: "mac", status: { kind: "connected", daemonVersion: "1.0.0" }, sessions: [] },
+      { place: "local", label: "mac", status: { kind: "connected", daemonVersion: "1.0.0", display: false }, sessions: [] },
     ]
     expect(placeChoices(places)).toEqual([
       { value: "host", label: "vps · unreachable", disabled: true },

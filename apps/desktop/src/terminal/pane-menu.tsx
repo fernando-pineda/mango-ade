@@ -3,9 +3,8 @@ import type { ReactNode } from "react"
 import { splitFocused } from "@/actions"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { report } from "@/lib/report"
-import { hasDisplay } from "@/layout/tabs"
 import { timelineStore } from "@/notifications/targets"
-import type { SessionKey } from "@/state/places"
+import { hasDisplay, type SessionKey } from "@/state/places"
 import { closePane, focusPane, openTab, toggleZoom } from "@/state/workspace"
 
 export function PaneMenu({
@@ -45,22 +44,13 @@ export function PaneMenu({
           Close pane
         </ContextMenuItem>
         {hasDisplay(session) ? (
-          <>
-            <ContextMenuItem
-              onClick={() => {
-                openTab(agentKey, { kind: "display", session })
-              }}
-            >
-              View display
-            </ContextMenuItem>
-            <ContextMenuItem
-              onClick={() => {
-                openTab(agentKey, { kind: "browser", session })
-              }}
-            >
-              Open browser
-            </ContextMenuItem>
-          </>
+          <ContextMenuItem
+            onClick={() => {
+              openTab(agentKey, { kind: "display", session })
+            }}
+          >
+            View display
+          </ContextMenuItem>
         ) : null}
         <ContextMenuItem
           onClick={() => {

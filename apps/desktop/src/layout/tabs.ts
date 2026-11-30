@@ -2,16 +2,26 @@ import * as v from "valibot"
 
 import type { SessionKey } from "@/layout/tree"
 
-type TabKind = "display" | "browser"
-export type Tab = { kind: TabKind; session: SessionKey }
+export type Tab = { kind: "display"; session: SessionKey }
 export type AgentTabs = { open: readonly Tab[]; active: string }
+export type HasDisplay = (session: SessionKey) => boolean
 
 export const TERMINALS = "terminals"
 
-const agentTabsSchema = v.object({
-  open: v.array(v.object({ kind: v.picklist(["display", "browser"]), session: v.string() })),
-  active: v.string(),
-})
+const savedTabSchema = v.pipe(
+  v.object({ kind: v.picklist(["display", "browser"]), session: v.string() }),
+  v.transform(({ session }): Tab => ({ kind: "display", session })),
+)
+
+const agentTabsSchema = v.pipe(
+  v.object({ open: v.array(savedTabSchema), active: v.string() }),
+  v.transform(
+    ({ open, active }): AgentTabs => ({
+      open: open.filter((tab, at) => open.findIndex((known) => known.session === tab.session) === at),
+      active: active.replace(/^browser:/, "display:"),
+    }),
+  ),
+)
 
 export const savedTabsSchema = v.optional(v.record(v.string(), agentTabsSchema), {})
 
@@ -19,26 +29,18 @@ export function tabId(tab: Tab): string {
   return `${tab.kind}:${tab.session}`
 }
 
-export function hasDisplay(session: SessionKey): boolean {
-  return session.startsWith("host:")
-}
-
 function withActive(open: readonly Tab[], active: string): AgentTabs {
   return { open, active: active === TERMINALS || open.some((tab) => tabId(tab) === active) ? active : TERMINALS }
 }
 
-export function tabsOf(stored: AgentTabs | undefined, agentKey: SessionKey): AgentTabs {
-  if (!stored) {
-    const open: Tab[] = hasDisplay(agentKey)
-      ? [
-          { kind: "display", session: agentKey },
-          { kind: "browser", session: agentKey },
-        ]
-      : []
-    return { open, active: TERMINALS }
-  }
-  const open = stored.open.filter((tab) => hasDisplay(tab.session))
-  return open.length === stored.open.length ? stored : withActive(open, stored.active)
+export function tabsOf(stored: AgentTabs | undefined, agentKey: SessionKey, hasDisplay: HasDisplay): AgentTabs {
+  const own: Tab[] = hasDisplay(agentKey) ? [{ kind: "display", session: agentKey }] : []
+  const others = (stored?.open ?? []).filter((tab) => tab.session !== agentKey && hasDisplay(tab.session))
+  return withActive([...own, ...others], stored?.active ?? TERMINALS)
+}
+
+export function isClosable(tab: Tab, agentKey: SessionKey): boolean {
+  return tab.session !== agentKey
 }
 
 export function selectedTab(tabs: AgentTabs, id: string): AgentTabs {
@@ -46,16 +48,17 @@ export function selectedTab(tabs: AgentTabs, id: string): AgentTabs {
   return withActive(tabs.open, id).active === id ? { ...tabs, active: id } : tabs
 }
 
-export function withTab(tabs: AgentTabs, tab: Tab): AgentTabs {
+export function withTab(tabs: AgentTabs, tab: Tab, hasDisplay: HasDisplay): AgentTabs {
   if (!hasDisplay(tab.session)) return tabs
   const id = tabId(tab)
   const open = tabs.open.some((known) => tabId(known) === id) ? tabs.open : [...tabs.open, tab]
   return open === tabs.open && tabs.active === id ? tabs : { open, active: id }
 }
 
-export function withoutTab(tabs: AgentTabs, id: string): AgentTabs {
+export function withoutTab(tabs: AgentTabs, id: string, agentKey: SessionKey): AgentTabs {
   const index = tabs.open.findIndex((tab) => tabId(tab) === id)
-  if (index === -1) return tabs
+  const tab = tabs.open[index]
+  if (!tab || !isClosable(tab, agentKey)) return tabs
   const open = tabs.open.filter((_, at) => at !== index)
   if (tabs.active !== id) return { open, active: tabs.active }
   const left = tabs.open[index - 1]
@@ -65,4 +68,8 @@ export function withoutTab(tabs: AgentTabs, id: string): AgentTabs {
 export function pruneTabs(tabs: AgentTabs, isGone: (key: SessionKey) => boolean): AgentTabs {
   const open = tabs.open.filter((tab) => !isGone(tab.session))
   return open.length === tabs.open.length ? tabs : withActive(open, tabs.active)
+}
+
+export function sameTabs(a: AgentTabs | undefined, b: AgentTabs): boolean {
+  return a !== undefined && a.active === b.active && a.open.map(tabId).join() === b.open.map(tabId).join()
 }

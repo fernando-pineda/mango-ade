@@ -8,6 +8,7 @@ use mango_display::family::{Display, DisplayRequest, Target};
 
 use crate::support::{
     Harness, IDLE_NEVER, TestPage, agent, cgroup_of, chrome_windows, pids_in, processes_naming,
+    wait_until,
 };
 
 pub const FIELD: Point = Point { x: 640, y: 100 };
@@ -287,6 +288,71 @@ async fn e2e_recipe() {
     assert!(!cgroup.exists());
     assert_eq!(processes_naming(&harness.state), Vec::<String>::new());
     assert!(harness.displays().await.is_empty());
+}
+
+#[tokio::test]
+async fn chrome_that_exits_is_started_again() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let browser = DisplayRequest::Browser { target: agent(1) };
+    assert_eq!(harness.request(browser).await, DisplayResponse::Opened);
+    let number = harness.display(agent(1)).await.number;
+
+    harness.act(agent(1), key("ctrl+shift+w")).await;
+
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 1).await;
+}
+
+#[tokio::test]
+async fn chrome_closed_again_right_after_its_restart_comes_back_on_request() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let browser = DisplayRequest::Browser { target: agent(1) };
+    assert_eq!(
+        harness.request(browser.clone()).await,
+        DisplayResponse::Opened
+    );
+    let number = harness.display(agent(1)).await.number;
+    harness.act(agent(1), key("ctrl+shift+w")).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 1).await;
+
+    harness.act(agent(1), key("ctrl+shift+w")).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(chrome_windows(&harness.state, agent(1), number), 0);
+
+    assert_eq!(harness.request(browser).await, DisplayResponse::Opened);
+    assert_eq!(chrome_windows(&harness.state, agent(1), number), 1);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    harness.act(agent(1), key("ctrl+shift+w")).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 1).await;
+}
+
+#[tokio::test]
+async fn open_url_right_after_chrome_exited_shows_the_page() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    open_page(&mut harness, &mut page).await;
+    let number = harness.display(agent(1)).await.number;
+
+    harness.act(agent(1), key("ctrl+shift+w")).await;
+    wait_until(|| chrome_windows(&harness.state, agent(1), number) == 0).await;
+
+    assert_eq!(
+        harness.open(agent(1), &page.url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie", "").await;
 }
 
 async fn save_artifact(harness: &mut Harness, name: &str) {

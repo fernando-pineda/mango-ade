@@ -4,17 +4,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mango_client::Client;
-use mango_daemon::Services;
 use mango_display::DisplayService;
 use mango_display::family::{
-    Check, Display, DisplayInfo, DisplayRequest, DisplayResponse, OwnerInput, Point, Target,
+    Action, ActionOutput, Check, Display, DisplayInfo, DisplayRequest, DisplayResponse, OwnerInput,
+    Point, Target,
 };
 use mango_protocol::session::SessionId;
 use tokio::sync::mpsc;
 
 use super::{Daemon, Frames, Host, Served, within};
 use crate::config::{PlaceConfig, PlaceId, Target as PlaceTarget};
-use crate::display::{self, ControlOutcome, InputOutcome, ViewTarget, Viewers};
+use crate::display::{self, ControlOutcome, DisplaySize, InputOutcome, ViewTarget, Viewers};
 use crate::place::{CommandError, PlaceSnapshot, Places};
 use crate::watch::Split;
 
@@ -28,15 +28,14 @@ const HOST_SESSION: ViewTarget = ViewTarget::Session {
 const POLL: Duration = Duration::from_millis(50);
 const POINTER: OwnerInput = OwnerInput::PointerMove(Point { x: 10, y: 10 });
 
-pub(super) async fn services(state: &Path) -> Services {
-    let service = DisplayService::new(
+pub(super) async fn service(state: &Path) -> DisplayService {
+    DisplayService::new(
         state.join("displays"),
         IDLE_NEVER,
         mpsc::unbounded_channel().0,
     )
     .await
-    .unwrap();
-    Services::new().with(service).unwrap()
+    .unwrap()
 }
 
 struct SliceCleanup(PathBuf);
@@ -70,9 +69,18 @@ fn host_places(socket: &Path) -> Places {
 }
 
 fn watch(viewers: &Viewers, places: &Places, target: ViewTarget) -> (u64, Frames) {
+    watch_at(viewers, places, target, None)
+}
+
+fn watch_at(
+    viewers: &Viewers,
+    places: &Places,
+    target: ViewTarget,
+    size: Option<DisplaySize>,
+) -> (u64, Frames) {
     let (sender, frames) = mpsc::unbounded_channel();
     let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
-    let viewer = viewers.watch(places, target, false, sink).unwrap();
+    let viewer = viewers.watch(places, target, false, size, sink).unwrap();
     (viewer, Frames(frames))
 }
 
@@ -222,8 +230,70 @@ async fn a_daemon_without_displays_fails_with_the_reason() {
     daemon.stop().await;
 }
 
+async fn screen_size(client: &mut Client) -> (u16, u16) {
+    match request(
+        client,
+        DisplayRequest::Act {
+            target: AGENT,
+            action: Action::Screenshot,
+        },
+    )
+    .await
+    {
+        DisplayResponse::Acted(ActionOutput::Screenshot(shot)) => (shot.width, shot.height),
+        other => panic!("screenshot failed: {other:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_local_session_has_no_display() {
+async fn display_viewer_sizes_the_display_and_keeps_the_size_across_reconnects() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::Display).await;
+    let _cleanup = SliceCleanup(host.state());
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    if !has_video_stack(&mut client).await {
+        return;
+    }
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+
+    let tab = DisplaySize {
+        width: 1000,
+        height: 640,
+    };
+    let (viewer, mut frames) = watch_at(&viewers, &places, HOST_SESSION, Some(tab));
+    assert_eq!(frames.next().await.0, display::LIVE);
+    assert_eq!(screen_size(&mut client).await, (1000, 640));
+
+    let smaller = DisplaySize {
+        width: 800,
+        height: 600,
+    };
+    viewers.resize(viewer, smaller).await.unwrap();
+    assert_eq!(screen_size(&mut client).await, (800, 600));
+
+    let other_viewer = DisplayRequest::Resize {
+        target: AGENT,
+        width: 1200,
+        height: 700,
+    };
+    request(&mut client, other_viewer).await;
+    daemon.stop().await;
+    frames.until_tag(display::LOST).await;
+    let daemon = Daemon::start(&host, Served::Display).await;
+    frames.until_tag(display::LIVE).await;
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    assert_eq!(screen_size(&mut client).await, (800, 600));
+    viewers.unwatch(viewer);
+    assert_eq!(
+        request(&mut client, DisplayRequest::Close { target: AGENT }).await,
+        DisplayResponse::Closed
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_watched_through_its_own_place() {
     let host = Host::new();
     let daemon = Daemon::start(&host, Served::Display).await;
     let places = host_places(&host.socket());
@@ -235,9 +305,12 @@ async fn a_local_session_has_no_display() {
         session: SESSION,
     };
 
-    let watched = viewers.watch(&places, local, false, sink);
+    let watched = viewers.watch(&places, local, false, None, sink);
 
-    assert!(matches!(watched, Err(CommandError::NoDisplay)));
+    assert!(matches!(
+        watched,
+        Err(CommandError::UnknownPlace(PlaceId::Local))
+    ));
     let mut client = Client::connect_unix(&host.socket()).await.unwrap();
     assert!(displays(&mut client).await.is_empty());
     daemon.stop().await;
