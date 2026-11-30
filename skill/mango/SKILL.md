@@ -74,10 +74,19 @@ mango inbox --wait
 mango session close "$child"
 ```
 
-Delegate to another agent: put the reporting rule into the prompt you give it, for example
+Delegate one worker session per task in separate git worktrees (pre-trusting each worktree for `agy`), collect reports via `mango inbox --wait`, send any follow-up fixes to the same worker via `mango send`, and clean up worktrees, branches, and caches afterwards. Never split plan, build, and review of the same task into separate Mango sessions:
 ```
-mango session new --name reviewer -- <agent command> "Review the diff. Run 'mango status working' when you start, 'mango status waiting <question>' when you need input, and 'mango status done <result>' when you finish."
+git worktree add ../wt-a -b feat/a develop
+git worktree add ../wt-b -b feat/b develop
+w1=$(mango session new --name a --cwd /abs/path/wt-a -- agy --model <model> --settings '{"trustedWorkspaces":["/abs/path/wt-a"]}' -i "Read your brief at /abs/path/brief-a.md and start.")
+w2=$(mango session new --name b --cwd /abs/path/wt-b -- agy --model <model> --settings '{"trustedWorkspaces":["/abs/path/wt-b"]}' -i "Read your brief at /abs/path/brief-b.md and start.")
+mango inbox --wait
+mango session close "$w1" && mango session close "$w2"
+git worktree remove ../wt-a && git worktree remove ../wt-b && git worktree prune
+git branch -d feat/a feat/b && rm -rf /abs/path/scratch-or-caches
 ```
+
+Put the reporting rule (`mango status working|waiting|done`, `mango send "$MANGO_PARENT" ...`) and PR/evidence expectations inside each brief file. Each worker owns recon, skills, planning, coding, review, checks, and PR end-to-end inside that single session and may delegate only with native subagents, never nested `mango session new` or external CLI agents.
 
 Answer the session that wrote to you: messages show `from <id>: <text>`; reply with `mango send <id> <text>`.
 
