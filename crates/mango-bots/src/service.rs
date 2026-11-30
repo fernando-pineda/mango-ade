@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
-    Computer, ListedBot, Login, Model, Outcome, Part, Provider, ProviderStatus, Role,
+    Computer, Effort, ListedBot, Login, Model, Outcome, Part, Provider, ProviderStatus, Role,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
@@ -116,6 +116,7 @@ struct Shared<H> {
 struct Probe {
     signed_out: Option<Vec<Login>>,
     models: Vec<Model>,
+    efforts: Vec<Effort>,
 }
 
 #[derive(Default)]
@@ -268,22 +269,23 @@ impl<H: Host> Shared<H> {
         let listed = providers::load(&self.config.providers_file)
             .into_iter()
             .map(|spec| async {
-                let status = match self.status(&spec, &env).await {
+                let (status, efforts) = match self.status(&spec, &env).await {
                     ProviderStatus::Ready => match self.probe(&spec.id).await {
                         Ok(Probe {
                             signed_out: Some(logins),
                             ..
-                        }) => ProviderStatus::NeedsLogin(logins),
-                        Ok(_) => ProviderStatus::Ready,
-                        Err(error) => ProviderStatus::CannotStart(error),
+                        }) => (ProviderStatus::NeedsLogin(logins), Vec::new()),
+                        Ok(Probe { efforts, .. }) => (ProviderStatus::Ready, efforts),
+                        Err(error) => (ProviderStatus::CannotStart(error), Vec::new()),
                     },
-                    status => status,
+                    status => (status, Vec::new()),
                 };
                 Provider {
                     status,
                     id: spec.id,
                     label: spec.label,
                     restricted: spec.restricted,
+                    efforts,
                 }
             });
         futures_util::future::join_all(listed).await
@@ -412,6 +414,7 @@ impl<H: Host> Shared<H> {
             Ok(Probe {
                 signed_out: None,
                 models,
+                ..
             }) => Ok(BotsResponse::Models(models)),
             Ok(Probe {
                 signed_out: Some(_),
@@ -468,6 +471,7 @@ impl<H: Host> Shared<H> {
                 return Ok(Probe {
                     signed_out: Some(logins(&spec, &initialized)),
                     models: Vec::new(),
+                    efforts: Vec::new(),
                 });
             }
         }
@@ -479,6 +483,7 @@ impl<H: Host> Shared<H> {
             Ok(session) => Ok(Probe {
                 signed_out: None,
                 models: context::models(&session),
+                efforts: context::efforts(&session),
             }),
             Err(AcpError::Refused {
                 code: AUTH_REQUIRED,
@@ -486,6 +491,7 @@ impl<H: Host> Shared<H> {
             }) => Ok(Probe {
                 signed_out: Some(logins(&spec, &initialized)),
                 models: Vec::new(),
+                efforts: Vec::new(),
             }),
             Err(error) => Err(agent_error(error)),
         }
@@ -884,8 +890,17 @@ impl<H: Host> Shared<H> {
             .and_then(Value::as_str)
             .ok_or_else(|| BotsError::Agent("the agent returned no session".to_owned()))?
             .to_owned();
+        let mut updated = None;
         if let Some(model) = &bot.spec.model
             && let Some((method, params)) = context::model_choice(&session, &session_id, model)
+        {
+            updated = Some(agent.request(method, params).await.map_err(agent_error)?);
+        }
+        if let Some(effort) = &bot.spec.effort
+            && let Some((method, params)) = updated
+                .as_ref()
+                .and_then(|response| context::effort_choice(response, &session_id, effort))
+                .or_else(|| context::effort_choice(&session, &session_id, effort))
         {
             agent.request(method, params).await.map_err(agent_error)?;
         }

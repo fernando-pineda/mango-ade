@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -28,6 +28,7 @@ pub struct BotSpec {
     pub avatar: Avatar,
     pub provider: String,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub soul: String,
     pub instructions: String,
 }
@@ -50,6 +51,7 @@ pub struct Provider {
     pub label: String,
     pub restricted: bool,
     pub status: ProviderStatus,
+    pub efforts: Vec<Effort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +79,12 @@ pub struct Login {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Effort {
     pub id: String,
     pub name: String,
 }

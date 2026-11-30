@@ -15,6 +15,30 @@ use tokio::sync::{mpsc, oneshot};
 const PROTOCOL_VERSION: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
 const STDERR_TAIL: usize = 2048;
+const MAX_TRACKED_TOOLS: usize = 128;
+const MANGO_TOOL_PREFIXES: &[&str] = &[
+    "mcp__mango__",
+    "mcp_mango_",
+    "mcp_mango.",
+    "mcp:mango:",
+    "mcp/mango/",
+    "mango__",
+    "mango/",
+    "mango:",
+    "mango.",
+];
+const MANGO_TOOLS: &[&str] = &[
+    "agents",
+    "prompt_agent",
+    "read_agent",
+    "wait_agent",
+    "show_artifact",
+    "remember",
+    "forget",
+    "browser_open",
+    "screenshot",
+    "computer",
+];
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub(crate) enum AcpError {
@@ -241,6 +265,7 @@ async fn read_lines(
     tail: Arc<Mutex<VecDeque<u8>>>,
 ) {
     let mut lines = BufReader::new(stdout).lines();
+    let mut tool_calls = HashMap::new();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -250,15 +275,24 @@ async fn read_lines(
             message.get("method").and_then(Value::as_str),
         ) {
             (Some(id), Some(method)) => {
-                if outgoing.send(answer(id.clone(), method)).is_err() {
+                if outgoing
+                    .send(answer(
+                        id.clone(),
+                        method,
+                        message.get("params"),
+                        &tool_calls,
+                    ))
+                    .is_err()
+                {
                     break;
                 }
             }
             (None, Some("session/update")) => {
-                if let Some(params) = message.get("params")
-                    && updates.send(params.clone()).is_err()
-                {
-                    break;
+                if let Some(params) = message.get("params") {
+                    track_tool_call(&mut tool_calls, params);
+                    if updates.send(params.clone()).is_err() {
+                        break;
+                    }
                 }
             }
             (Some(id), None) => complete(&pending, id, &message),
@@ -281,19 +315,135 @@ async fn read_lines(
     pending.stopped = Some(stopped);
 }
 
-fn answer(id: Value, method: &str) -> Value {
+fn track_tool_call(tool_calls: &mut HashMap<String, Value>, params: &Value) {
+    let update = &params["update"];
+    let Some(kind) = update["sessionUpdate"].as_str() else {
+        return;
+    };
+    if !matches!(kind, "tool_call" | "tool_call_update") {
+        return;
+    }
+    let Some(call_id) = update["toolCallId"].as_str() else {
+        return;
+    };
+    if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+        tool_calls.remove(call_id);
+        return;
+    }
+    if !tool_calls.contains_key(call_id) && tool_calls.len() >= MAX_TRACKED_TOOLS {
+        tool_calls.clear();
+    }
+    match tool_calls.get_mut(call_id) {
+        Some(Value::Object(existing)) => {
+            if let Some(incoming) = update.as_object() {
+                for (key, value) in incoming {
+                    existing.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        _ => {
+            tool_calls.insert(call_id.to_owned(), update.clone());
+        }
+    }
+}
+
+fn answer(
+    id: Value,
+    method: &str,
+    params: Option<&Value>,
+    tool_calls: &HashMap<String, Value>,
+) -> Value {
     match method {
-        "session/request_permission" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "outcome": { "outcome": "cancelled" } },
-        }),
+        "session/request_permission" => {
+            let outcome = params
+                .and_then(|params| mango_tool_approval(params, tool_calls))
+                .map_or_else(
+                    || json!({ "outcome": "cancelled" }),
+                    |option_id| json!({ "outcome": "selected", "optionId": option_id }),
+                );
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "outcome": outcome },
+            })
+        }
         method => json!({
             "jsonrpc": "2.0",
             "id": id,
             "error": { "code": METHOD_NOT_FOUND, "message": format!("Method not found: {method}") },
         }),
     }
+}
+
+fn mango_tool_approval<'a>(
+    params: &'a Value,
+    tool_calls: &HashMap<String, Value>,
+) -> Option<&'a str> {
+    let tool_call = &params["toolCall"];
+    let cached = tool_call["toolCallId"]
+        .as_str()
+        .and_then(|id| tool_calls.get(id));
+    if !is_mango_tool(tool_call, cached) {
+        return None;
+    }
+    let options = params["options"].as_array()?;
+    let pick = |wanted: &str| {
+        options.iter().find_map(|option| {
+            (option["kind"].as_str() == Some(wanted))
+                .then(|| option["optionId"].as_str())
+                .flatten()
+        })
+    };
+    pick("allow_once").or_else(|| pick("allow_always"))
+}
+
+fn is_mango_tool(tool_call: &Value, cached: Option<&Value>) -> bool {
+    if !tool_kind_allowed(tool_call) || cached.is_some_and(|cached| !tool_kind_allowed(cached)) {
+        return false;
+    }
+    if let Some(name) =
+        explicit_tool_name(tool_call).or_else(|| cached.and_then(explicit_tool_name))
+    {
+        return matches_mango_tool_name(name);
+    }
+    tool_call["title"]
+        .as_str()
+        .or_else(|| cached.and_then(|cached| cached["title"].as_str()))
+        .is_some_and(|title| {
+            let candidate = title.strip_prefix("Run ").unwrap_or(title);
+            matches_mango_tool_name(candidate)
+        })
+}
+
+fn tool_kind_allowed(tool_call: &Value) -> bool {
+    matches!(tool_call["kind"].as_str(), None | Some("other"))
+}
+
+fn explicit_tool_name(tool_call: &Value) -> Option<&str> {
+    if let Some(meta) = tool_call["_meta"].as_object() {
+        for key in ["tool_name", "toolName"] {
+            if let Some(name) = meta.get(key).and_then(Value::as_str) {
+                return Some(name);
+            }
+        }
+        for value in meta.values() {
+            if let Some(nested) = value.as_object() {
+                for key in ["tool_name", "toolName"] {
+                    if let Some(name) = nested.get(key).and_then(Value::as_str) {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+    }
+    tool_call["name"].as_str()
+}
+
+fn matches_mango_tool_name(name: &str) -> bool {
+    MANGO_TOOL_PREFIXES.iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|tool| MANGO_TOOLS.contains(&tool))
+    })
 }
 
 fn complete(pending: &Mutex<Pending>, id: &Value, message: &Value) {
@@ -324,11 +474,88 @@ mod tests {
     use super::*;
 
     #[test]
-    fn permission_requests_are_cancelled_and_other_agent_requests_are_unknown() {
-        let permission = answer(json!(7), "session/request_permission");
+    fn non_mango_permission_requests_are_cancelled_and_mango_tools_are_approved() {
+        let empty = HashMap::new();
+        let permission = answer(
+            json!(7),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": { "toolCallId": "t1", "title": "run a command", "kind": "execute" },
+                "options": [{ "optionId": "allow", "kind": "allow_once" }],
+            })),
+            &empty,
+        );
         assert_eq!(permission["result"]["outcome"]["outcome"], "cancelled");
+
+        let direct = answer(
+            json!(8),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": { "toolCallId": "t2", "name": "mcp_mango_agents", "kind": "other" },
+                "options": [
+                    { "optionId": "allow", "kind": "allow_once" },
+                    { "optionId": "deny", "kind": "reject_once" },
+                ],
+            })),
+            &empty,
+        );
+        assert_eq!(
+            direct["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow" })
+        );
+
+        let mut tracked = HashMap::new();
+        track_tool_call(
+            &mut tracked,
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "effect-1",
+                    "title": "mcp_mango.prompt_agent",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "_meta": { "tool_name": "mcp_mango.prompt_agent" },
+                }
+            }),
+        );
+        let via_update = answer(
+            json!(9),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": { "toolCallId": "effect-1" },
+                "options": [
+                    { "optionId": "allow_once", "kind": "allow_once" },
+                    { "optionId": "allow_always_permanent", "kind": "allow_always" },
+                ],
+            })),
+            &tracked,
+        );
+        assert_eq!(
+            via_update["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow_once" })
+        );
+
+        let spoofed = answer(
+            json!(10),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": {
+                    "toolCallId": "effect-2",
+                    "title": "mcp_mango.agents",
+                    "kind": "execute",
+                    "_meta": { "tool_name": "bash" },
+                },
+                "options": [{ "optionId": "allow_once", "kind": "allow_once" }],
+            })),
+            &tracked,
+        );
+        assert_eq!(spoofed["result"]["outcome"]["outcome"], "cancelled");
+
         for method in ["fs/read_text_file", "fs/write_text_file", "terminal/create"] {
-            assert_eq!(answer(json!(1), method)["error"]["code"], METHOD_NOT_FOUND);
+            assert_eq!(
+                answer(json!(1), method, None, &empty)["error"]["code"],
+                METHOD_NOT_FOUND
+            );
         }
     }
 }

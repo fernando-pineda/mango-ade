@@ -278,6 +278,10 @@ fn said(events: &[BotEvent]) -> String {
 }
 
 fn spec(model: Option<&str>) -> BotSpec {
+    spec_with_effort(model, None)
+}
+
+fn spec_with_effort(model: Option<&str>, effort: Option<&str>) -> BotSpec {
     BotSpec {
         name: "Pip".to_owned(),
         avatar: Avatar {
@@ -286,6 +290,7 @@ fn spec(model: Option<&str>) -> BotSpec {
         },
         provider: "fake".to_owned(),
         model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
         soul: "cheerful".to_owned(),
         instructions: "be brief".to_owned(),
     }
@@ -310,6 +315,12 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
         .find(|provider| provider.id == "fake")
         .unwrap();
     assert_eq!(fake.status, ProviderStatus::Ready);
+    let effort_ids: Vec<&str> = fake
+        .efforts
+        .iter()
+        .map(|effort| effort.id.as_str())
+        .collect();
+    assert_eq!(effort_ids, ["low", "medium", "high"]);
     assert!(
         providers
             .iter()
@@ -327,11 +338,20 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
     assert_eq!(ids, ["fake-small", "fake-large"]);
 
-    let bot = create(&host, Some("fake-large")).await;
+    let BotsResponse::Bot(created) = host
+        .request(BotsRequest::Create(spec_with_effort(
+            Some("fake-large"),
+            Some("high"),
+        )))
+        .await
+    else {
+        panic!("create failed");
+    };
+    let bot = created.id;
     let first = host.turn(bot, "context").await;
     assert_eq!(
         said(&first),
-        "model=\"fake-large\" system=\"override\" first=false"
+        "model=\"fake-large\" effort=\"high\" system=\"override\" first=false"
     );
     assert_eq!(first.last(), Some(&BotEvent::Finished));
     let echoed = host.turn(bot, "echo hello there").await;
@@ -400,6 +420,10 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
         said(&host.turn(bot, "permission").await),
         "permission: \"cancelled\""
     );
+    assert_eq!(
+        said(&host.turn(bot, "mango-permission").await),
+        "mango-permission: \"selected\"/\"allow_once\" \"selected\"/\"allow\""
+    );
     assert_eq!(said(&host.turn(bot, "fs").await), "fs: -32601");
     let env = said(&host.turn(bot, "env").await);
     assert!(!env.contains(CANARY), "{env}");
@@ -423,7 +447,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-small\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"medium\" system=\"override\" first=true"
     );
 
     host.mango(&["session", "close", &agent.0.to_string()]);
@@ -523,7 +547,7 @@ async fn a_bot_and_its_memory_survive_a_daemon_restart() {
     );
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-small\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"medium\" system=\"override\" first=true"
     );
 }
 
@@ -612,6 +636,44 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
             "{refused:?}"
         );
     }
+
+    let bin = host.dir.join("agent-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake_cli = bin.join("agy");
+    executable(
+        &fake_cli,
+        "#!/bin/sh\necho ready\nwhile IFS= read -r line; do printf 'got:%s\\n' \"$line\"; done\n",
+    );
+    let recognized = host.session(&[
+        "--name",
+        "unreported-agent",
+        "--",
+        fake_cli.to_str().unwrap(),
+    ]);
+    host.wait_for_line(recognized, "ready");
+    let prompted = host
+        .turn(
+            bot,
+            &format!(
+                "tool prompt_agent {{\"agent\":{},\"text\":\"hello recognized\"}}",
+                recognized.0
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&prompted), None, "{prompted:?}");
+    host.wait_for_line(recognized, "got:hello recognized");
+
+    let mut updated = spec_with_effort(Some("fake-small"), Some("low"));
+    updated.name = "Pip".to_owned();
+    assert!(matches!(
+        host.request(BotsRequest::Update { bot, spec: updated })
+            .await,
+        BotsResponse::Bot(_)
+    ));
+    assert_eq!(
+        said(&host.turn(bot, "context").await),
+        "model=\"fake-small\" effort=\"low\" system=\"override\" first=true"
+    );
 
     let demo = host.turn(bot, &format!("demo {}", agent.0)).await;
     assert!(

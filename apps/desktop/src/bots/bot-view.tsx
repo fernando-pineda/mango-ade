@@ -10,9 +10,10 @@ import type { PlaceId } from "@/lib/ipc"
 
 import { BotChat } from "./chat"
 import { historyToUi, type UiHistory } from "./chunks"
-import { botHistory, type Bot, type Provider } from "./ipc"
+import { effortLabel } from "./effort"
+import { botHistory, saveBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
-import { botDeletionStore, botEditorStore, botsStore, chatRevisionStore, clearChat, loadProviders, shownBotStore } from "./store"
+import { botDeletionStore, botEditorStore, botsStore, chatRevisionStore, clearChat, loadProviders, refreshBots, shownBotStore } from "./store"
 
 const WATCH_INTERVAL_MS = 1500
 
@@ -59,9 +60,14 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
   const [screenOpen, setScreenOpen] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [clearFailure, setClearFailure] = useState<string | null>(null)
+  const [savingEffort, setSavingEffort] = useState(false)
+  const [effortFailure, setEffortFailure] = useState<string | null>(null)
   const history = useHistory(place, bot.id, version)
-  const provider = providers?.find((candidate) => candidate.id === bot.spec.provider)?.label ?? bot.spec.provider
-  const subtitle = bot.spec.model === null ? provider : `${provider} · ${bot.spec.model}`
+  const matchedProvider = providers?.find((candidate) => candidate.id === bot.spec.provider)
+  const provider = matchedProvider?.label ?? bot.spec.provider
+  const efforts = matchedProvider?.efforts ?? []
+  const activeEffort = effortLabel(efforts, bot.spec.effort)
+  const subtitle = [provider, bot.spec.model, activeEffort].filter((part): part is string => part !== null).join(" · ")
 
   if (history === null) return <p className="px-4 py-3 text-muted-foreground">Loading…</p>
   if (history.loaded === null) {
@@ -115,10 +121,27 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
         key={`${history.key}-${String(history.revision)}`}
         actions={actions}
         bot={bot}
+        efforts={efforts}
         history={history.loaded.messages}
         place={place}
         replying={history.loaded.replying}
-        subtitle={clearFailure ?? (history.error === null ? subtitle : `Could not refresh: ${history.error}`)}
+        savingEffort={savingEffort}
+        subtitle={clearFailure ?? effortFailure ?? (history.error === null ? subtitle : `Could not refresh: ${history.error}`)}
+        onEffortChange={(nextEffort) => {
+          setSavingEffort(true)
+          setEffortFailure(null)
+          saveBot(place, bot.id, { ...bot.spec, effort: nextEffort })
+            .then(() => refreshBots(place))
+            .then(
+              () => {
+                setSavingEffort(false)
+              },
+              (failure: unknown) => {
+                setSavingEffort(false)
+                setEffortFailure(`Could not update effort: ${String(failure)}`)
+              },
+            )
+        }}
       />
       <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
     </>

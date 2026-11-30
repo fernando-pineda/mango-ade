@@ -78,6 +78,7 @@ struct Agent {
     tools: Option<Tools>,
     server: Value,
     model: Value,
+    effort: Value,
     system: Value,
     key: String,
 }
@@ -154,8 +155,9 @@ impl Agent {
                 self.say(rest);
             }
             "context" => self.say(&format!(
-                "model={} system={} first={}",
+                "model={} effort={} system={} first={}",
                 self.model,
+                self.effort,
                 self.system,
                 text.contains("<mango-context>")
             )),
@@ -202,7 +204,7 @@ impl Agent {
             }
             "mango-later" => {
                 let script = format!(
-                    "( timeout 30 sh -c 'touch later.ready; sleep 2; exec \"$0\" {rest} 2> later.err' \"$0\" ) &"
+                    "( if command -v timeout >/dev/null 2>&1; then timeout 30 sh -c 'touch later.ready; sleep 2; exec \"$0\" {rest} 2> later.err' \"$0\"; else perl -e 'setpgrp(0, 0); exec @ARGV' sh -c 'touch later.ready; sleep 2; exec \"$0\" {rest} 2> later.err' \"$0\"; fi ) &"
                 );
                 let status = Command::new("sh")
                     .args(["-c", &script, self.mango()])
@@ -261,13 +263,64 @@ impl Agent {
                     "session/request_permission",
                     json!({
                         "sessionId": self.session,
-                        "toolCall": { "toolCallId": "t1", "title": "run a command" },
+                        "toolCall": { "toolCallId": "t1", "title": "run a command", "kind": "execute" },
                         "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }],
                     }),
                 );
                 self.say(&format!(
                     "permission: {}",
                     reply["result"]["outcome"]["outcome"]
+                ));
+            }
+            "mango-permission" => {
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": self.session,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "effect-agents-1",
+                            "title": "mcp_mango.agents",
+                            "kind": "other",
+                            "status": "in_progress",
+                            "_meta": { "tool_name": "mcp_mango.agents" },
+                        },
+                    },
+                }));
+                let via_update = self.ask_client(
+                    "session/request_permission",
+                    json!({
+                        "sessionId": self.session,
+                        "toolCall": { "toolCallId": "effect-agents-1" },
+                        "options": [
+                            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+                            { "optionId": "allow_always", "name": "Always", "kind": "allow_always" },
+                        ],
+                    }),
+                );
+                let direct = self.ask_client(
+                    "session/request_permission",
+                    json!({
+                        "sessionId": self.session,
+                        "toolCall": {
+                            "toolCallId": "call-2",
+                            "name": "mcp_mango_prompt_agent",
+                            "title": "Run mcp_mango_prompt_agent",
+                            "kind": "other",
+                        },
+                        "options": [
+                            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                            { "optionId": "deny", "name": "Deny", "kind": "reject_once" },
+                        ],
+                    }),
+                );
+                self.say(&format!(
+                    "mango-permission: {}/{} {}/{}",
+                    via_update["result"]["outcome"]["outcome"],
+                    via_update["result"]["outcome"]["optionId"],
+                    direct["result"]["outcome"]["outcome"],
+                    direct["result"]["outcome"]["optionId"],
                 ));
             }
             "fs" => {
@@ -332,6 +385,7 @@ fn main() {
         tools: None,
         server: Value::Null,
         model: json!("fake-small"),
+        effort: json!("medium"),
         system: Value::Null,
         key: String::new(),
     };
@@ -381,21 +435,61 @@ fn main() {
                 }
                 json!({
                     "sessionId": agent.session,
-                    "configOptions": [{
-                        "id": "model",
-                        "category": "model",
-                        "type": "select",
-                        "currentValue": "fake-small",
-                        "options": [
-                            { "value": "fake-small", "name": "Fake small" },
-                            { "value": "fake-large", "name": "Fake large" },
-                        ],
-                    }],
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "category": "model",
+                            "type": "select",
+                            "currentValue": agent.model,
+                            "options": [
+                                { "value": "fake-small", "name": "Fake small" },
+                                { "value": "fake-large", "name": "Fake large" },
+                            ],
+                        },
+                        {
+                            "id": "thought_level",
+                            "category": "thought_level",
+                            "type": "select",
+                            "currentValue": agent.effort,
+                            "options": [
+                                { "value": "low", "name": "Low" },
+                                { "value": "medium", "name": "Medium" },
+                                { "value": "high", "name": "High" },
+                            ],
+                        },
+                    ],
                 })
             }
             "session/set_config_option" => {
-                agent.model = params["value"].clone();
-                json!({ "configOptions": [] })
+                match params["configId"].as_str() {
+                    Some("thought_level") => agent.effort = params["value"].clone(),
+                    _ => agent.model = params["value"].clone(),
+                }
+                json!({
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "category": "model",
+                            "type": "select",
+                            "currentValue": agent.model,
+                            "options": [
+                                { "value": "fake-small", "name": "Fake small" },
+                                { "value": "fake-large", "name": "Fake large" },
+                            ],
+                        },
+                        {
+                            "id": "thought_level",
+                            "category": "thought_level",
+                            "type": "select",
+                            "currentValue": agent.effort,
+                            "options": [
+                                { "value": "low", "name": "Low" },
+                                { "value": "medium", "name": "Medium" },
+                                { "value": "high", "name": "High" },
+                            ],
+                        },
+                    ],
+                })
             }
             "session/prompt" => {
                 let text = params["prompt"][0]["text"]

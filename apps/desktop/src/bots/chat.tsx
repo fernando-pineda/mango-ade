@@ -7,10 +7,12 @@ import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { Conversation, ConversationContent, ConversationEmptyState, ConversationScrollButton } from "@/components/ai-elements/conversation"
 import { Message, MessageContent } from "@/components/ai-elements/message"
 import { PromptInput, PromptInputFooter, PromptInputSubmit, PromptInputTextarea } from "@/components/ai-elements/prompt-input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import type { PlaceId } from "@/lib/ipc"
 
 import { BotAvatar } from "./bot-avatar"
-import { stopBot, type Bot } from "./ipc"
+import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
+import { stopBot, type Bot, type Effort } from "./ipc"
 import { PartView } from "./parts"
 import { botTransport } from "./transport"
 
@@ -26,17 +28,23 @@ export function avatarState(status: ChatStatus, messages: readonly UIMessage[], 
 export function BotChat({
   place,
   bot,
+  efforts,
   history,
   replying,
+  savingEffort,
   subtitle,
   actions,
+  onEffortChange,
 }: {
   place: PlaceId
   bot: Bot
+  efforts: readonly Effort[]
   history: UIMessage[]
   replying: UIMessage | null
+  savingEffort: boolean
   subtitle: string
   actions: ReactNode
+  onEffortChange: (effort: string | null) => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
   const { messages, sendMessage, status, error, stop } = useChat({
@@ -49,6 +57,9 @@ export function BotChat({
   const watching = replying !== null && !running && status !== "error"
   const state = avatarState(status, messages, watching)
   const busy = running || watching
+  const choices = effortChoices(efforts, bot.spec.effort)
+  const showEffort = efforts.length > 0 || bot.spec.effort !== null
+  const currentEffort = effortLabel(efforts, bot.spec.effort)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-bot-state={state}>
@@ -111,7 +122,30 @@ export function BotChat({
         >
           <PromptInputTextarea placeholder={`Message ${bot.spec.name}`} />
           <PromptInputFooter>
-            <span className="text-[11px] text-muted-foreground">Enter to send, Shift+Enter for a new line</span>
+            <div className="flex items-center gap-2">
+              {showEffort ? (
+                <Select
+                  disabled={busy || savingEffort}
+                  value={bot.spec.effort ?? DEFAULT_EFFORT}
+                  onValueChange={(next) => {
+                    if (typeof next !== "string") return
+                    onEffortChange(next === DEFAULT_EFFORT ? null : next)
+                  }}
+                >
+                  <SelectTrigger aria-label="Effort" className="h-7 w-auto gap-1.5 rounded-md px-2 text-xs">
+                    <SelectValue>{currentEffort === null ? "Effort: Default" : `Effort: ${currentEffort}`}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {choices.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
+              <span className="text-[11px] text-muted-foreground">Enter to send, Shift+Enter for a new line</span>
+            </div>
             <PromptInputSubmit
               status={watching ? "streaming" : status}
               onClick={

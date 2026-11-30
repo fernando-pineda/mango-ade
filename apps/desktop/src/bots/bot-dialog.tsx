@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react"
 
 import { HaloButton } from "@/components/ui/halo-button"
 import { HaloInput, HaloTextarea } from "@/components/ui/halo-input"
+import { HaloSegmented } from "@/components/ui/halo-segmented"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import type { PlaceId } from "@/lib/ipc"
@@ -9,6 +10,7 @@ import { cn } from "@/lib/utils"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
+import { DEFAULT_EFFORT, effortChoices } from "./effort"
 import { botEditorStore, usableProviders } from "./store"
 import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type Provider } from "./ipc"
 
@@ -123,6 +125,7 @@ function BotForm({
   const [color, setColor] = useState(editing?.spec.avatar.color ?? AVATAR_COLORS[0] ?? "")
   const [provider, setProvider] = useState(editing?.spec.provider ?? firstUsable(providers))
   const [model, setModel] = useState(editing?.spec.model ?? DEFAULT_MODEL)
+  const [effort, setEffort] = useState(editing?.spec.effort ?? DEFAULT_EFFORT)
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
   const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
   const [memory, setMemory] = useMemory(place, editing?.id ?? null)
@@ -130,6 +133,9 @@ function BotForm({
   const [error, setError] = useState<string | null>(null)
   const models = useModels(place, provider)
   const chosen = providers.find((candidate) => candidate.id === provider)
+  const efforts = chosen?.efforts ?? []
+  const effortItems = effortChoices(efforts, effort === DEFAULT_EFFORT ? null : effort)
+  const showEffort = efforts.length > 0 || effort !== DEFAULT_EFFORT
   const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
   const ready = name.trim() !== "" && chosen?.status.state === "ready" && !busy
 
@@ -143,6 +149,7 @@ function BotForm({
         avatar: { shape, color },
         provider,
         model: model === DEFAULT_MODEL ? null : model,
+        effort: effort === DEFAULT_EFFORT ? null : effort,
         soul,
         instructions,
       }
@@ -220,6 +227,7 @@ function BotForm({
                 if (typeof next !== "string") return
                 setProvider(next)
                 setModel(DEFAULT_MODEL)
+                setEffort(DEFAULT_EFFORT)
               }}
             >
               <SelectTrigger aria-label="Provider">
@@ -273,6 +281,17 @@ function BotForm({
           </FieldLabel>
         </div>
         {models?.error == null ? null : <p className="text-[12px] break-words text-destructive">{models.error}</p>}
+        {showEffort ? (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-muted-foreground">Effort</span>
+            <HaloSegmented
+              className="self-start"
+              items={effortItems}
+              value={effort}
+              onValueChange={setEffort}
+            />
+          </div>
+        ) : null}
         <FieldLabel label="Soul">
           <HaloTextarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
         </FieldLabel>
