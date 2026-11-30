@@ -3,6 +3,8 @@ import type { Check, Tool } from "./tools.ts";
 import { step } from "./ui.ts";
 
 const MIN_BUN = "1.1.0";
+const REGISTRY_MS = 2000;
+type Package = { name: string; version: string };
 type Adapter = { command: string; label: string; checks: (tools: Tool[]) => Check[] };
 
 export function requirements(tools: Tool[], adapters: Adapter[]): Check[] {
@@ -15,8 +17,14 @@ export function requirements(tools: Tool[], adapters: Adapter[]): Check[] {
   ];
 }
 
-export function doctor(tools: Tool[], adapters: Adapter[], installed: boolean) {
-  const checks = [...requirements(tools, adapters), ...(installed ? [launcher(), ...adapters.flatMap((adapter) => adapter.checks(tools))] : [{ state: "warn", label: "mango-tools", detail: "not installed yet" } as Check]), ...tools.flatMap((tool) => tool.checks?.() ?? [])];
+export async function newer({ name, version }: Package) {
+  const latest = await fetch(`https://registry.npmjs.org/${name}/latest`, { signal: AbortSignal.timeout(REGISTRY_MS) }).then((reply) => reply.json(), () => null);
+  return latest?.version && Bun.semver.order(latest.version, version) > 0 ? `${latest.version} is out; update with \`npx ${name}@latest\`` : null;
+}
+
+export async function doctor(tools: Tool[], adapters: Adapter[], installed: boolean, pack: Package) {
+  const update = await newer(pack);
+  const checks = [{ state: update ? "warn" : "ok", label: "version", detail: update ? `${pack.version}; ${update}` : pack.version } as Check, ...requirements(tools, adapters), ...(installed ? [launcher(), ...adapters.flatMap((adapter) => adapter.checks(tools))] : [{ state: "warn", label: "mango-tools", detail: "not installed yet" } as Check]), ...tools.flatMap((tool) => tool.checks?.() ?? [])];
   for (const check of checks) step(check.state, check.label, check.detail);
   return checks.every((check) => check.state !== "fail");
 }

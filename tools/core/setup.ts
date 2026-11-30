@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctor, requirements } from "./doctor.ts";
+import { doctor, newer, requirements } from "./doctor.ts";
 import { link, unlink } from "./launcher.ts";
 import { header } from "./logo.ts";
 import { CACHE, CONFIG, STATE, readJson, tilde } from "./paths.ts";
@@ -40,7 +40,7 @@ async function apply(remove = false) {
 
 async function check() {
   console.log(`\n ${bold("Doctor")}`);
-  return doctor(isInstalled() ? await active() : await load(NAMES, SOURCE), await adapters(), isInstalled());
+  return doctor(isInstalled() ? await active() : await load(NAMES, SOURCE), await adapters(), isInstalled(), PACKAGE);
 }
 
 function selfTest() {
@@ -60,6 +60,8 @@ function latest(args: string[]): never {
 async function install(args: string[]) {
   if (SOURCE === CONFIG) latest(args);
   await header(VERSION);
+  const update = await newer(PACKAGE);
+  if (update) step("warn", `version ${VERSION}`, update);
   const tools = await load(NAMES, SOURCE);
   const usable = tools.filter(available).map((tool) => tool.name);
   const before = isInstalled() ? selection() : {};
