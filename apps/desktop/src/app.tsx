@@ -1,15 +1,19 @@
 import { useEffect, useState } from "react"
 
+import { DashboardScreen } from "@/dashboard/dashboard-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
 import { CommandPalette } from "@/palette/command-palette"
 import { ConnectionBanner } from "@/shell/connection-banner"
 import { installShortcuts } from "@/install-shortcuts"
 import { AgentsSidebar } from "@/sidebar/agents-sidebar"
+import { viewStore } from "@/state/view"
 import { TerminalArea } from "@/terminal/terminal-area"
+import { VaultScreen } from "@/vault/vault-screen"
 
 export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [newAgentOpen, setNewAgentOpen] = useState(false)
+  const view = viewStore.use((current) => current)
 
   useEffect(
     () =>
@@ -27,7 +31,11 @@ export function App() {
     <div className="flex h-full">
       <AgentsSidebar onNewAgent={openNewAgent} />
       <main className="min-w-0 flex-1">
-        <TerminalArea />
+        <div className={view === "terminals" ? "h-full" : "hidden"}>
+          <TerminalArea />
+        </div>
+        {view === "dashboard" ? <DashboardScreen /> : null}
+        {view === "vault" ? <VaultScreen /> : null}
       </main>
       <ConnectionBanner />
       <CommandPalette open={paletteOpen} onNewAgent={openNewAgent} onOpenChange={setPaletteOpen} />

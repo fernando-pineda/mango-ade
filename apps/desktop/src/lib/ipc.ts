@@ -89,6 +89,19 @@ export async function homeDir(place: PlaceId): Promise<string> {
   return v.parse(v.string(), await invoke("home_dir", { place }))
 }
 
+const hostStatsSchema = v.object({
+  cpuPercent: v.number(),
+  cores: v.number(),
+  ramPercent: v.number(),
+  diskPercent: v.number(),
+})
+
+export type HostStats = v.InferOutput<typeof hostStatsSchema>
+
+export async function hostStats(): Promise<HostStats> {
+  return v.parse(hostStatsSchema, await invoke("host_stats"))
+}
+
 export async function listFolders(place: PlaceId, path: string): Promise<string[]> {
   return v.parse(v.array(v.string()), await invoke("list_folders", { place, path }))
 }

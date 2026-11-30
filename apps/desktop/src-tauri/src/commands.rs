@@ -7,6 +7,7 @@ use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use crate::attach::{Attachments, Size};
 use crate::config::PlaceId;
 use crate::files;
+use crate::host::{self, HostStatsDto};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 
 #[tauri::command]
@@ -44,6 +45,11 @@ pub async fn close_session(
 #[tauri::command]
 pub async fn home_dir(places: State<'_, Places>, place: PlaceId) -> Result<String, CommandError> {
     files::home(&places.connector(place)?).await
+}
+
+#[tauri::command]
+pub async fn host_stats(places: State<'_, Places>) -> Result<HostStatsDto, CommandError> {
+    host::stats(&places.connector(PlaceId::Host)?).await
 }
 
 #[tauri::command]
