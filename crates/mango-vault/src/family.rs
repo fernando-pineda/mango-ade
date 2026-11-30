@@ -8,7 +8,7 @@ pub enum Vault {}
 
 impl Family for Vault {
     const ID: FamilyId = FamilyId::VAULT;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Request = VaultRequest;
     type Response = VaultResponse;
     type Event = NoEvent;
@@ -60,10 +60,19 @@ impl From<&Entry> for EntrySummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryChange {
+    pub name: String,
+    pub user: String,
+    pub password: Option<Password>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VaultRequest {
     List,
     Reveal { name: String },
-    Put(Entry),
+    Add(Entry),
+    Update { name: String, change: EntryChange },
     Delete { name: String },
     Fill { name: String, session: SessionId },
 }
@@ -88,4 +97,6 @@ pub enum VaultError {
     Storage(String),
     #[error("typing into the display of session {} failed", .0.0)]
     Typing(SessionId),
+    #[error("a vault entry named {0:?} already exists")]
+    EntryExists(String),
 }

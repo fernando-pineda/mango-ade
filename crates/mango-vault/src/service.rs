@@ -4,7 +4,9 @@ use mango_daemon::{EventSink, Service};
 use mango_protocol::session::SessionId;
 use tokio::sync::Mutex;
 
-use crate::family::{Entry, EntrySummary, Vault, VaultError, VaultRequest, VaultResponse};
+use crate::family::{
+    Entry, EntryChange, EntrySummary, Vault, VaultError, VaultRequest, VaultResponse,
+};
 use crate::store::Store;
 use crate::typing::{TypingFailed, Typist};
 
@@ -25,7 +27,8 @@ impl<T: Typist> VaultService<T> {
         match request {
             VaultRequest::List => self.list().await,
             VaultRequest::Reveal { name } => Ok(VaultResponse::Entry(self.entry(&name).await?)),
-            VaultRequest::Put(entry) => self.put(entry).await,
+            VaultRequest::Add(entry) => self.add(entry).await,
+            VaultRequest::Update { name, change } => self.update(&name, change).await,
             VaultRequest::Delete { name } => self.delete(&name).await,
             VaultRequest::Fill { name, session } => self.fill(&name, session).await,
         }
@@ -48,12 +51,38 @@ impl<T: Typist> VaultService<T> {
             .ok_or_else(|| VaultError::UnknownEntry(name.to_owned()))
     }
 
-    async fn put(&self, entry: Entry) -> Result<VaultResponse, VaultError> {
+    async fn add(&self, entry: Entry) -> Result<VaultResponse, VaultError> {
         if entry.name.is_empty() {
             return Err(VaultError::EmptyName);
         }
         let store = self.store.lock().await;
         let mut entries = store.load().await?;
+        if entries.contains_key(&entry.name) {
+            return Err(VaultError::EntryExists(entry.name));
+        }
+        entries.insert(entry.name.clone(), entry);
+        store.save(&entries).await?;
+        Ok(VaultResponse::Stored)
+    }
+
+    async fn update(&self, name: &str, change: EntryChange) -> Result<VaultResponse, VaultError> {
+        if change.name.is_empty() {
+            return Err(VaultError::EmptyName);
+        }
+        let store = self.store.lock().await;
+        let mut entries = store.load().await?;
+        if change.name != name && entries.contains_key(&change.name) {
+            return Err(VaultError::EntryExists(change.name));
+        }
+        let previous = entries
+            .remove(name)
+            .ok_or_else(|| VaultError::UnknownEntry(name.to_owned()))?;
+        let entry = Entry {
+            password: change.password.unwrap_or(previous.password),
+            name: change.name,
+            user: change.user,
+            note: change.note,
+        };
         entries.insert(entry.name.clone(), entry);
         store.save(&entries).await?;
         Ok(VaultResponse::Stored)

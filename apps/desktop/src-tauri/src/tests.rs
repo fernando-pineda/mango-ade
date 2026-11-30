@@ -884,3 +884,4 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
 }
 
 mod dashboard_files;
+mod vault;

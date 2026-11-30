@@ -11,8 +11,8 @@ use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
 use mango_protocol::session::SessionId;
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use mango_vault::{
-    Entry, Password, TypingFailed, Typist, Vault, VaultError, VaultRequest, VaultResponse,
-    VaultService,
+    Entry, EntryChange, Password, TypingFailed, Typist, Vault, VaultError, VaultRequest,
+    VaultResponse, VaultService,
 };
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -140,6 +140,15 @@ pub fn entry(name: &str, password: &str) -> Entry {
         name: name.to_owned(),
         user: format!("{name}-user"),
         password: Password::new(password.to_owned()),
+        note: format!("{name}-note"),
+    }
+}
+
+pub fn change(name: &str, password: Option<&str>) -> EntryChange {
+    EntryChange {
+        name: name.to_owned(),
+        user: format!("{name}-user"),
+        password: password.map(|value| Password::new(value.to_owned())),
         note: format!("{name}-note"),
     }
 }

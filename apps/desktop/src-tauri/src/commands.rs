@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 
 use mango_protocol::session::SessionId;
+use mango_vault::{Entry, EntryChange, EntrySummary};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
 use crate::config::PlaceId;
@@ -10,6 +12,7 @@ use crate::dashboard_files::{self, EntryDto, PreviewDto, TransferDto, Transfers}
 use crate::files;
 use crate::host::{self, HostStatsDto};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
+use crate::vault::{self, CopyOutcome};
 
 #[tauri::command]
 pub fn places(places: State<'_, Places>) -> Vec<PlaceSnapshot> {
@@ -199,4 +202,75 @@ pub fn transfers(transfers: State<'_, Transfers>) -> Vec<TransferDto> {
 pub async fn remove_transfer(transfers: State<'_, Transfers>, id: u64) -> Result<(), CommandError> {
     transfers.remove(id);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn vault_entries(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<EntrySummary>, CommandError> {
+    vault::entries(&places.connector(place)?).await
+}
+
+#[tauri::command]
+pub async fn vault_reveal(
+    places: State<'_, Places>,
+    place: PlaceId,
+    name: String,
+) -> Result<String, CommandError> {
+    let password = vault::password(&places.connector(place)?, name).await?;
+    Ok(password.expose().to_owned())
+}
+
+#[tauri::command]
+pub async fn vault_copy_password(
+    app: AppHandle,
+    places: State<'_, Places>,
+    place: PlaceId,
+    name: String,
+) -> Result<(), CommandError> {
+    let password = vault::password(&places.connector(place)?, name).await?;
+    app.clipboard()
+        .write_secret(password.expose())
+        .map_err(|error| CommandError::Refused(format!("the clipboard is unavailable: {error}")))
+}
+
+#[tauri::command]
+pub async fn vault_add(
+    places: State<'_, Places>,
+    place: PlaceId,
+    entry: Entry,
+) -> Result<(), CommandError> {
+    vault::add(&places.connector(place)?, entry).await
+}
+
+#[tauri::command]
+pub async fn vault_update(
+    places: State<'_, Places>,
+    place: PlaceId,
+    name: String,
+    change: EntryChange,
+) -> Result<(), CommandError> {
+    vault::update(&places.connector(place)?, name, change).await
+}
+
+#[tauri::command]
+pub async fn vault_delete(
+    places: State<'_, Places>,
+    place: PlaceId,
+    name: String,
+) -> Result<(), CommandError> {
+    vault::delete(&places.connector(place)?, name).await
+}
+
+#[tauri::command]
+pub async fn vault_copy(
+    places: State<'_, Places>,
+    place: PlaceId,
+    name: String,
+    replace: bool,
+) -> Result<CopyOutcome, CommandError> {
+    let from = places.connector(place)?;
+    let to = places.connector(vault::other(place))?;
+    vault::copy(&from, &to, name, replace).await
 }
