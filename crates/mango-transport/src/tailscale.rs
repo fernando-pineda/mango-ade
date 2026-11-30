@@ -67,6 +67,7 @@ struct UserProfile {
 
 async fn tailscale(args: &[&str]) -> Result<Output, IdentityError> {
     Command::new(PROGRAM)
+        .env("TAILSCALE_BE_CLI", "1")
         .args(args)
         .output()
         .await
