@@ -141,6 +141,13 @@ impl Drop for Host {
         for root in &self.roots {
             self.run(None, &["session", "close", "--tree", root]);
         }
+        let displays = self.dir.join("state/mango/display/displays");
+        for _ in 0..WAIT_STEPS {
+            if std::fs::read_dir(&displays).map_or(true, |mut entries| entries.next().is_none()) {
+                break;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
         self.daemon.kill().unwrap();
         self.daemon.wait().unwrap();
         drop(self.guard.take());
@@ -381,6 +388,8 @@ fn doctor_reports_every_check_as_json() {
             "tailscale",
             "launch aliases",
             "session env",
+            "chrome",
+            "ffmpeg",
         ]
     };
     assert_eq!(names, expected);
@@ -678,9 +687,7 @@ fn mcp_server_answers_the_protocol_and_every_tool_group() {
         "secret_fill",
         "secret_run",
     ];
-    if cfg!(target_os = "linux") {
-        expected.extend(["browser_open", "computer"]);
-    }
+    expected.extend(["browser_open", "computer"]);
     assert_eq!(names, expected);
 
     let created = json(&mcp.call_ok(
@@ -777,13 +784,21 @@ fn mcp_server_answers_the_protocol_and_every_tool_group() {
         ran,
         serde_json::json!({ "exit_code": 3, "stdout": "[secret]", "stderr": "[secret]" })
     );
-    mcp.call_error("secret_fill", serde_json::json!({ "name": "deploy-token" }));
     mcp.call_error(
         "secret_run",
         serde_json::json!({ "env": ["TOKEN"], "command": ["true"] }),
     );
 
-    if cfg!(target_os = "linux") {
+    if cfg!(target_os = "macos") {
+        mcp.call_ok(
+            "browser_open",
+            serde_json::json!({ "url": "data:text/html,<input autofocus>" }),
+        );
+        mcp.call_ok("secret_fill", serde_json::json!({ "name": "deploy-token" }));
+        let shot = mcp.call("computer", serde_json::json!({ "action": "screenshot" }));
+        assert_eq!(shot["content"][0]["type"], "image", "{shot}");
+    } else {
+        mcp.call_error("secret_fill", serde_json::json!({ "name": "deploy-token" }));
         let refused = mcp.call_error(
             "browser_open",
             serde_json::json!({ "url": "https://example.com" }),
@@ -791,15 +806,15 @@ fn mcp_server_answers_the_protocol_and_every_tool_group() {
         assert!(refused.contains("family 3"), "{refused}");
         let refused = mcp.call_error("computer", serde_json::json!({ "action": "screenshot" }));
         assert!(refused.contains("family 3"), "{refused}");
-        mcp.call_error(
-            "computer",
-            serde_json::json!({ "action": "zoom", "region": [0, 0, 1, 1] }),
-        );
-        mcp.call_error(
-            "computer",
-            serde_json::json!({ "action": "wait", "duration": 301 }),
-        );
     }
+    mcp.call_error(
+        "computer",
+        serde_json::json!({ "action": "zoom", "region": [0, 0, 1, 1] }),
+    );
+    mcp.call_error(
+        "computer",
+        serde_json::json!({ "action": "wait", "duration": 301 }),
+    );
 
     assert_eq!(
         mcp.call_ok(
