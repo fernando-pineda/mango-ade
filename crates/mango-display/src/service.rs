@@ -71,6 +71,7 @@ struct Live {
     control: Control,
     chrome_start: Mutex<()>,
     chrome_reopened_at: StdMutex<Option<Instant>>,
+    is_chrome_left_closed: AtomicBool,
     is_chrome_watched: AtomicBool,
 }
 
@@ -167,6 +168,7 @@ impl DisplayService {
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
         let _starting = live.chrome_start.lock().await;
+        live.is_chrome_left_closed.store(false, Ordering::SeqCst);
         let profile_dir = match profile {
             Some(name) => self.inner.hold_profile(name, target).await?,
             None => live.dir.join(DISPOSABLE_PROFILE),
@@ -180,6 +182,7 @@ impl DisplayService {
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
         let _starting = live.chrome_start.lock().await;
+        live.is_chrome_left_closed.store(false, Ordering::SeqCst);
         if on_screen(&live.screen, Screen::chrome_windows).await? > 0 {
             return Ok(());
         }
@@ -532,20 +535,23 @@ impl Inner {
         if on_screen(&live.screen, Screen::chrome_windows).await? > 0 {
             return Ok(());
         }
-        let mut reopened_at = live
+        let last_restart = *live
             .chrome_reopened_at
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(Instant::now());
-        if reopened_at
-            .take()
-            .is_some_and(|at| at.elapsed() < CHROME_REOPEN_GUARD)
+            .unwrap_or_else(PoisonError::into_inner);
+        if live.is_chrome_left_closed.load(Ordering::SeqCst)
+            || last_restart.is_some_and(|at| at.elapsed() < CHROME_REOPEN_GUARD)
         {
+            live.is_chrome_left_closed.store(true, Ordering::SeqCst);
             return Err(DisplayError::Failed(format!(
                 "Chrome closed again within {}s of its restart",
                 CHROME_REOPEN_GUARD.as_secs()
             )));
         }
+        *live
+            .chrome_reopened_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
         let profile_dir = self.chrome_profile(live).await;
         live.open_chrome(&profile_dir, NEW_TAB).await
     }
@@ -770,6 +776,7 @@ impl Live {
             control: Control::new(),
             chrome_start: Mutex::new(()),
             chrome_reopened_at: StdMutex::new(None),
+            is_chrome_left_closed: AtomicBool::new(false),
             is_chrome_watched: AtomicBool::new(false),
         }
     }

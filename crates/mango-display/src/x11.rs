@@ -455,6 +455,17 @@ impl Screen {
         Ok(count)
     }
 
+    pub fn is_chrome_focused(&self) -> Result<bool, DisplayError> {
+        let focus = self
+            .conn
+            .get_input_focus()
+            .map_err(x11)?
+            .reply()
+            .map_err(x11)?
+            .focus;
+        self.is_visible_chrome(focus)
+    }
+
     pub fn watch_top_level_windows(&self) -> Result<(), DisplayError> {
         self.conn
             .change_window_attributes(
