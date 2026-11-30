@@ -24,6 +24,10 @@ pub(crate) struct ProviderSpec {
     #[serde(default)]
     pub vault_env: BTreeMap<String, String>,
     #[serde(default)]
+    pub optional_vault_env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub login: Vec<String>,
+    #[serde(default)]
     pub meta: Option<Value>,
     pub restricted: bool,
     #[serde(default = "enabled_by_default")]
@@ -191,5 +195,45 @@ mod tests {
         for provider in providers {
             assert!(provider.restricted || !provider.enabled, "{}", provider.id);
         }
+    }
+
+    #[test]
+    fn optional_vault_env_and_login_parse_from_toml_and_bundled_providers() {
+        let parsed: ProviderSpec = parse(
+            r#"
+            [[provider]]
+            id = "a"
+            label = "A"
+            command = "a-acp"
+            login = ["a-cli", "login"]
+            restricted = false
+            enabled = false
+
+            [provider.optional_vault_env]
+            A_API_KEY = "a-api-key"
+            "#,
+        )
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+        .try_into()
+        .unwrap();
+        assert_eq!(
+            parsed
+                .optional_vault_env
+                .get("A_API_KEY")
+                .map(String::as_str),
+            Some("a-api-key")
+        );
+        assert_eq!(parsed.login, vec!["a-cli".to_owned(), "login".to_owned()]);
+
+        let bundled = load(Path::new("/nonexistent/providers.toml"));
+        assert!(
+            bundled
+                .iter()
+                .any(|provider| !provider.optional_vault_env.is_empty()
+                    && !provider.login.is_empty())
+        );
     }
 }

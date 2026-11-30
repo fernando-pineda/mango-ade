@@ -398,6 +398,11 @@ impl<H: Host> Shared<H> {
                 })?;
             env.push((variable.clone(), password));
         }
+        for (variable, entry) in &spec.optional_vault_env {
+            if let Some(password) = self.host.password(entry).await.map_err(BotsError::Agent)? {
+                env.push((variable.clone(), password));
+            }
+        }
         Ok(env)
     }
 
@@ -1107,7 +1112,7 @@ fn logins(spec: &ProviderSpec, initialized: &Value) -> Vec<Login> {
     let methods = initialized["authMethods"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
-    methods
+    let terminal: Vec<Login> = methods
         .iter()
         .filter(|method| method["type"] == "terminal")
         .map(|method| {
@@ -1127,7 +1132,28 @@ fn logins(spec: &ProviderSpec, initialized: &Value) -> Vec<Login> {
                 command,
             }
         })
-        .collect()
+        .collect();
+    if !terminal.is_empty() || spec.login.is_empty() {
+        return terminal;
+    }
+    let first = methods.first();
+    let text = |key: &str| {
+        first
+            .and_then(|method| method[key].as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let name = text("name");
+    vec![Login {
+        name: if name.is_empty() {
+            "Log in".to_owned()
+        } else {
+            name
+        },
+        description: text("description"),
+        command: spec.login.clone(),
+    }]
 }
 
 fn agent_error(error: AcpError) -> BotsError {
@@ -1156,4 +1182,58 @@ fn now_ms() -> u64 {
         .ok()
         .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn test_spec(login: Vec<String>) -> ProviderSpec {
+        ProviderSpec {
+            id: "example".to_owned(),
+            label: "Example".to_owned(),
+            command: "example-acp".to_owned(),
+            args: Vec::new(),
+            install: None,
+            env: BTreeMap::new(),
+            vault_env: BTreeMap::new(),
+            optional_vault_env: BTreeMap::new(),
+            login,
+            meta: None,
+            restricted: false,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn logins_fall_back_to_spec_command_when_no_terminal_auth_method_exists() {
+        let spec = test_spec(vec!["example-login".to_owned()]);
+        let browser = json!({
+            "authMethods": [{
+                "id": "browser-auth",
+                "name": "Browser Auth",
+                "description": "Sign in with browser"
+            }]
+        });
+        assert_eq!(
+            logins(&spec, &browser),
+            vec![Login {
+                name: "Browser Auth".to_owned(),
+                description: "Sign in with browser".to_owned(),
+                command: vec!["example-login".to_owned()],
+            }]
+        );
+
+        let empty = json!({ "authMethods": [] });
+        assert_eq!(
+            logins(&spec, &empty),
+            vec![Login {
+                name: "Log in".to_owned(),
+                description: String::new(),
+                command: vec!["example-login".to_owned()],
+            }]
+        );
+    }
 }

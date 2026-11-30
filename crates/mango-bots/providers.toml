@@ -50,8 +50,9 @@ id = "vibe"
 label = "Mistral Vibe"
 command = "vibe-acp"
 install = "curl -LsSf https://mistral.ai/vibe/install.sh | bash"
+login = ["vibe"]
 restricted = false
 enabled = false
 
-[provider.vault_env]
+[provider.optional_vault_env]
 MISTRAL_API_KEY = "mistral-api-key"

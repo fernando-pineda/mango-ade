@@ -1050,3 +1050,71 @@ async fn a_malformed_owner_provider_file_keeps_the_bundled_providers() {
     assert!(!providers.is_empty());
     assert!(providers.iter().all(|provider| provider.id != "fake"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn optional_vault_env_and_fallback_login_command_work_together() {
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"opt\"\nlabel = \"Optional\"\ncommand = \"{}\"\nrestricted = true\n\n[provider.optional_vault_env]\nFAKE_OPTIONAL_TOKEN = \"optional-token\"\n\n[[provider]]\nid = \"browser\"\nlabel = \"Browser\"\ncommand = \"browser-auth-acp\"\nlogin = [\"vibe\"]\nrestricted = false\nenabled = true\n",
+        fake_provider(),
+        fake_agent().display(),
+    );
+    let host = Host::with_login(&providers, "export PATH=\"$HOME/login-bin:$PATH\"\n");
+    let bin = host.dir.join("home/login-bin");
+    std::fs::create_dir(&bin).unwrap();
+    executable(
+        &bin.join("browser-auth-acp"),
+        "#!/bin/sh\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n  case \"$line\" in\n    *'\"initialize\"'*)\n      printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"auth\":{\"status\":{}}},\"authMethods\":[{\"id\":\"browser-auth\",\"name\":\"Browser Auth\",\"description\":\"Sign in with Mistral\"}]}}\\n' \"$id\"\n      ;;\n    *'\"auth/status\"'*)\n      printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"state\":\"unauthenticated\"}}\\n' \"$id\"\n      ;;\n  esac\ndone\n",
+    );
+
+    let BotsResponse::Providers(listed) = host.request(BotsRequest::Providers).await else {
+        panic!("no providers");
+    };
+    let status_of = |id: &str| {
+        listed
+            .iter()
+            .find(|provider| provider.id == id)
+            .map(|provider| provider.status.clone())
+    };
+    assert_eq!(status_of("opt"), Some(ProviderStatus::Ready));
+    assert_eq!(
+        status_of("browser"),
+        Some(ProviderStatus::NeedsLogin(vec![Login {
+            name: "Browser Auth".to_owned(),
+            description: "Sign in with Mistral".to_owned(),
+            command: vec!["vibe".to_owned()],
+        }]))
+    );
+
+    let mut opt_spec = spec(None);
+    opt_spec.provider = "opt".to_owned();
+    let BotsResponse::Bot(without_secret) =
+        host.request(BotsRequest::Create(opt_spec.clone())).await
+    else {
+        panic!("create failed");
+    };
+    let env_without = said(&host.turn(without_secret.id, "env").await);
+    assert!(
+        !env_without.contains("FAKE_OPTIONAL_TOKEN"),
+        "{env_without}"
+    );
+
+    let entry = mango_vault::Entry {
+        name: "optional-token".to_owned(),
+        user: "mistral".to_owned(),
+        password: mango_vault::Password::new("secret-value".to_owned()),
+        note: String::new(),
+    };
+    let stored = host
+        .client()
+        .await
+        .request::<mango_vault::Vault>(mango_vault::VaultRequest::Add(entry))
+        .await
+        .unwrap();
+    assert_eq!(stored, mango_vault::VaultResponse::Stored);
+
+    let BotsResponse::Bot(with_secret) = host.request(BotsRequest::Create(opt_spec)).await else {
+        panic!("create failed");
+    };
+    let env_with = said(&host.turn(with_secret.id, "env").await);
+    assert!(env_with.contains("FAKE_OPTIONAL_TOKEN"), "{env_with}");
+}
