@@ -2,8 +2,8 @@
 name: memory-md
 description: >-
   Per-project memory kept as markdown files outside the repository. Use it when the user states a decision, corrects
-  you or shares a preference, when you learn a project fact the code does not show, and before working on a topic an
-  existing memory covers.
+  you or shares a preference, when you learn a fact the code does not show (a machine, a location, a procedure that
+  worked), and before working on a topic an existing memory covers.
 ---
 
 # memory-md
@@ -36,12 +36,14 @@ Types:
 - `user`: who the user is, their role and what they know.
 - `feedback`: how the user wants the work done, corrections and confirmed choices. Add why and how to apply it.
 - `project`: decisions, constraints, deadlines and facts that the code does not show.
-- `reference`: where things are (dashboards, documents, accounts, channels).
+- `reference`: where things are and how to reach them (machines, services, folders outside the repository,
+  dashboards, documents, accounts, channels) and the procedure that worked.
 
 ## Rules
 
 - Read the memory file before you work on what it covers. The index line is only a pointer.
-- Save in the same turn in which you learned it. Write the file, then add or update its line in `MEMORY.md`.
+- Save in the same turn in which you learned it, without asking the user first. Write the file, then add or update
+  its line in `MEMORY.md`.
 - One memory per topic. Update the existing file instead of adding a second one.
 - Delete or fix a memory that the code, the user or a check proved wrong.
 - Use absolute dates, never "yesterday" or "next week".
