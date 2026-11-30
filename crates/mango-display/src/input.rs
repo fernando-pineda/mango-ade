@@ -4,10 +4,11 @@ use std::time::Duration;
 use xkeysym::{Keysym, key};
 
 use crate::family::{
-    Action, ActionOutput, Click, DisplayError, Point, Screenshot, ScrollDirection,
+    Action, ActionOutput, Click, DisplayError, OwnerInput, Point, PointerButton, Screenshot,
+    ScrollDirection,
 };
 use crate::keys::parse_combo;
-use crate::x11::{Screen, SharedScreen, on_screen};
+use crate::x11::{KeyStroke, Screen, SharedScreen, on_screen};
 
 const MAX_REPEAT: u8 = 100;
 const MAX_DURATION_MS: u32 = 300_000;
@@ -44,17 +45,161 @@ pub async fn perform(screen: &SharedScreen, action: Action) -> Result<ActionOutp
     }
 }
 
-fn validate(action: &Action, width: u16, height: u16) -> Result<(), DisplayError> {
-    let inside = |point: &Point| {
-        if point.x < width && point.y < height {
-            Ok(())
-        } else {
-            Err(DisplayError::InvalidAction(format!(
-                "coordinate ({}, {}) is outside the {width}x{height} display",
-                point.x, point.y
-            )))
+pub fn is_input(action: &Action) -> bool {
+    !matches!(
+        action,
+        Action::Screenshot | Action::CursorPosition | Action::Wait { .. }
+    )
+}
+
+#[derive(Clone, Default)]
+pub struct Pressed {
+    keys: Vec<(u32, KeyStroke)>,
+    buttons: Vec<u8>,
+}
+
+pub async fn owner(
+    screen: &SharedScreen,
+    owner_input: OwnerInput,
+    pressed: Pressed,
+) -> Result<Pressed, DisplayError> {
+    on_screen(screen, move |screen| {
+        owner_now(screen, owner_input, pressed)
+    })
+    .await
+}
+
+pub async fn release_all(screen: &SharedScreen, pressed: Pressed) -> Result<(), DisplayError> {
+    on_screen(screen, move |screen| {
+        for (_, stroke) in pressed.keys.iter().rev() {
+            screen.key(stroke.keycode, false)?;
         }
-    };
+        for button in pressed.buttons {
+            screen.button(button, false)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn owner_now(
+    screen: &Screen,
+    owner_input: OwnerInput,
+    mut pressed: Pressed,
+) -> Result<Pressed, DisplayError> {
+    match owner_input {
+        OwnerInput::PointerMove(point) => {
+            inside(&point, screen.width(), screen.height())?;
+            screen.move_to(point)?;
+        }
+        OwnerInput::Button {
+            button,
+            pressed: down,
+        } => {
+            let button = pointer_button(button);
+            let is_held = pressed.buttons.contains(&button);
+            if down && !is_held {
+                screen.button(button, true)?;
+                pressed.buttons.push(button);
+            } else if !down && is_held {
+                screen.button(button, false)?;
+                pressed.buttons.retain(|held| *held != button);
+            }
+        }
+        OwnerInput::Scroll(direction) => press_button(screen, scroll_button(direction))?,
+        OwnerInput::Key {
+            keysym,
+            pressed: down,
+        } => {
+            let held = pressed.keys.iter().position(|(sym, _)| *sym == keysym);
+            match (down, held) {
+                (true, Some(index)) => {
+                    press_at_level(screen, keysym, pressed.keys[index].1, &pressed)?;
+                }
+                (true, None) => {
+                    let stroke = owner_stroke(screen, keysym)?;
+                    press_at_level(screen, keysym, stroke, &pressed)?;
+                    pressed.keys.push((keysym, stroke));
+                }
+                (false, Some(index)) => {
+                    let (_, stroke) = pressed.keys.remove(index);
+                    screen.key(stroke.keycode, false)?;
+                }
+                (false, None) => {}
+            }
+        }
+    }
+    Ok(pressed)
+}
+
+fn owner_stroke(screen: &Screen, keysym: u32) -> Result<KeyStroke, DisplayError> {
+    let keysym = Keysym::new(keysym);
+    let unknown = || DisplayError::UnknownKey(format!("{keysym:?}"));
+    if keysym == Keysym::NoSymbol {
+        return Err(unknown());
+    }
+    screen.stroke_or_bind(keysym)?.ok_or_else(unknown)
+}
+
+fn press_at_level(
+    screen: &Screen,
+    keysym: u32,
+    stroke: KeyStroke,
+    pressed: &Pressed,
+) -> Result<(), DisplayError> {
+    let held_shifts: Vec<u8> = pressed
+        .keys
+        .iter()
+        .filter(|(held, _)| [key::Shift_L, key::Shift_R].contains(held))
+        .map(|(_, held)| held.keycode)
+        .collect();
+    let is_printable = Keysym::new(keysym)
+        .key_char()
+        .is_some_and(|character| !character.is_control());
+    if stroke.shifted && held_shifts.is_empty() {
+        let shift = shift_keycode(screen)?;
+        screen.key(shift, true)?;
+        screen.key(stroke.keycode, true)?;
+        return screen.key(shift, false);
+    }
+    if !stroke.shifted
+        && is_printable
+        && !held_shifts.is_empty()
+        && screen.is_shift_sensitive(stroke.keycode)
+    {
+        for shift in &held_shifts {
+            screen.key(*shift, false)?;
+        }
+        screen.key(stroke.keycode, true)?;
+        for shift in &held_shifts {
+            screen.key(*shift, true)?;
+        }
+        return Ok(());
+    }
+    screen.key(stroke.keycode, true)
+}
+
+fn pointer_button(button: PointerButton) -> u8 {
+    match button {
+        PointerButton::Left => LEFT,
+        PointerButton::Middle => MIDDLE,
+        PointerButton::Right => RIGHT,
+    }
+}
+
+fn inside(point: &Point, width: u16, height: u16) -> Result<(), DisplayError> {
+    if point.x < width && point.y < height {
+        Ok(())
+    } else {
+        Err(DisplayError::InvalidAction(format!(
+            "coordinate ({}, {}) is outside the {width}x{height} display",
+            point.x, point.y
+        )))
+    }
+}
+
+fn validate(action: &Action, width: u16, height: u16) -> Result<(), DisplayError> {
+    let inside = |point: &Point| inside(point, width, height);
     match action {
         Action::LeftClick(click)
         | Action::RightClick(click)

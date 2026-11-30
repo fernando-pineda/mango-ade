@@ -1,25 +1,29 @@
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
-use mango_daemon::{EventSink, Service};
+use mango_daemon::{EventSink, SendError, Service};
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::Instant;
 
 use crate::apps;
 use crate::chrome::{self, Launch};
+use crate::control::Control;
 use crate::doctor;
 use crate::family::{
-    Action, ActionOutput, Display, DisplayError, DisplayInfo, DisplayRequest, DisplayResponse,
-    DoctorReport, Target,
+    Action, ActionOutput, Display, DisplayError, DisplayEvent, DisplayInfo, DisplayRequest,
+    DisplayResponse, DoctorReport, OwnerInput, Target, VideoFrame, WatchId,
 };
 use crate::files::{self, failed};
 use crate::input;
 use crate::state::{Record, State};
 use crate::systemd::{self, Slice};
 use crate::tools;
+use crate::video::{Capture, SharedFrame, Subscription, Video};
 use crate::x11::{Screen, SharedScreen};
 use crate::xvfb;
 
@@ -38,6 +42,8 @@ struct Inner {
     instance: String,
     idle_timeout: Duration,
     registry: Mutex<Registry>,
+    watches: StdMutex<HashMap<WatchId, Arc<Live>>>,
+    next_watch: AtomicU64,
     doctor: Mutex<()>,
 }
 
@@ -55,6 +61,8 @@ struct Live {
     dir: PathBuf,
     screen: SharedScreen,
     activity: StdMutex<Activity>,
+    video: Video,
+    control: Control,
 }
 
 impl DisplayService {
@@ -66,6 +74,8 @@ impl DisplayService {
             instance: state.instance,
             idle_timeout,
             registry: Mutex::new(Registry::default()),
+            watches: StdMutex::new(HashMap::new()),
+            next_watch: AtomicU64::new(1),
             doctor: Mutex::new(()),
         });
         let mut registry = inner.registry.lock().await;
@@ -106,6 +116,11 @@ impl DisplayService {
     pub async fn act(&self, target: Target, action: Action) -> Result<ActionOutput, DisplayError> {
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
+        let _resumed = if input::is_input(&action) {
+            Some(live.control.agent_input().await)
+        } else {
+            None
+        };
         input::perform(&live.screen, action).await
     }
 
@@ -190,6 +205,48 @@ impl DisplayService {
         displays
     }
 
+    async fn watch(
+        &self,
+        target: Target,
+        events: EventSink<Display>,
+    ) -> Result<WatchId, DisplayError> {
+        let live = self.inner.display(target).await?;
+        let capture = Capture {
+            slice: &live.slice,
+            number: live.number,
+            dir: &live.dir,
+        };
+        let subscription = live
+            .video
+            .subscribe(&capture)?
+            .ok_or(DisplayError::NotOpen(target))?;
+        let watch = WatchId(self.inner.next_watch.fetch_add(1, Ordering::Relaxed));
+        live.control.join(watch);
+        self.inner.watches().insert(watch, live.clone());
+        tokio::spawn(
+            self.inner
+                .clone()
+                .serve_watch(watch, live, subscription, events),
+        );
+        Ok(watch)
+    }
+
+    async fn control(&self, watch: WatchId, take: bool) -> Result<DisplayResponse, DisplayError> {
+        let live = self.inner.watched(watch)?;
+        if take {
+            live.control.take(watch).await?;
+            Ok(DisplayResponse::Controlled)
+        } else {
+            live.control.release(watch, &live.screen).await?;
+            Ok(DisplayResponse::Released)
+        }
+    }
+
+    async fn input(&self, watch: WatchId, owner_input: OwnerInput) -> Result<(), DisplayError> {
+        let live = self.inner.watched(watch)?;
+        live.control.input(watch, &live.screen, owner_input).await
+    }
+
     async fn doctor(&self) -> DoctorReport {
         let _probe = self.inner.doctor.lock().await;
         doctor::report(&self.inner.instance, &self.inner.state_dir.join("doctor")).await
@@ -199,11 +256,7 @@ impl DisplayService {
 impl Service for DisplayService {
     type Family = Display;
 
-    async fn handle(
-        &self,
-        request: DisplayRequest,
-        _events: EventSink<Display>,
-    ) -> DisplayResponse {
+    async fn handle(&self, request: DisplayRequest, events: EventSink<Display>) -> DisplayResponse {
         let result = match request {
             DisplayRequest::Act { target, action } => {
                 self.act(target, action).await.map(DisplayResponse::Acted)
@@ -226,6 +279,15 @@ impl Service for DisplayService {
             }
             DisplayRequest::List => Ok(DisplayResponse::Displays(self.list().await)),
             DisplayRequest::Doctor => Ok(DisplayResponse::Doctor(self.doctor().await)),
+            DisplayRequest::Watch { target } => self
+                .watch(target, events)
+                .await
+                .map(DisplayResponse::Watching),
+            DisplayRequest::Control { watch, take } => self.control(watch, take).await,
+            DisplayRequest::Input { watch, input } => self
+                .input(watch, input)
+                .await
+                .map(|()| DisplayResponse::Delivered),
         };
         result.unwrap_or_else(DisplayResponse::Error)
     }
@@ -248,6 +310,7 @@ impl Inner {
                 slice.unit()
             )));
         }
+        slice.stop_video().await?;
         let dir = self.display_dir(record.target);
         let screen = xvfb::reconnect(record.number, &dir).await?;
         Ok(Arc::new(Live::new(
@@ -318,6 +381,7 @@ impl Inner {
     }
 
     async fn finish_close(&self, live: &Live) -> Result<(), DisplayError> {
+        live.video.close().await;
         let teardown = async {
             if let Err(error) = ask_windows_to_close(live).await {
                 eprintln!("windows of {:?} not asked to close: {error}", live.target);
@@ -333,6 +397,42 @@ impl Inner {
             closed.notify_waiters();
         }
         result.and(self.persist(&registry))
+    }
+
+    fn watches(&self) -> std::sync::MutexGuard<'_, HashMap<WatchId, Arc<Live>>> {
+        self.watches.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn watched(&self, watch: WatchId) -> Result<Arc<Live>, DisplayError> {
+        self.watches()
+            .get(&watch)
+            .cloned()
+            .ok_or(DisplayError::UnknownWatch(watch))
+    }
+
+    async fn serve_watch(
+        self: Arc<Self>,
+        watch: WatchId,
+        live: Arc<Live>,
+        subscription: Subscription,
+        events: EventSink<Display>,
+    ) {
+        let Subscription {
+            generation,
+            gop,
+            mut frames,
+        } = subscription;
+        let busy = live.busy();
+        if let Err(error) = stream_frames(gop, &mut frames, &events).await {
+            eprintln!("video of {:?} not sent: {error}", live.target);
+        }
+        live.video.leave(generation);
+        drop(frames);
+        self.watches().remove(&watch);
+        if let Err(error) = live.control.leave(watch, &live.screen).await {
+            eprintln!("control of {:?} not released: {error}", live.target);
+        }
+        drop(busy);
     }
 
     fn persist(&self, registry: &Registry) -> Result<(), DisplayError> {
@@ -389,6 +489,39 @@ enum Watch {
     Stop,
 }
 
+async fn stream_frames(
+    gop: Vec<SharedFrame>,
+    frames: &mut broadcast::Receiver<SharedFrame>,
+    events: &EventSink<Display>,
+) -> Result<(), SendError> {
+    for frame in gop {
+        send_frame(events, &frame).await?;
+    }
+    let mut is_skipping = false;
+    loop {
+        let received = tokio::select! {
+            () = events.closed() => return Ok(()),
+            received = frames.recv() => received,
+        };
+        match received {
+            Ok(frame) => {
+                is_skipping &= !frame.key;
+                if !is_skipping {
+                    send_frame(events, &frame).await?;
+                }
+            }
+            Err(RecvError::Lagged(_)) => is_skipping = true,
+            Err(RecvError::Closed) => return events.send(DisplayEvent::Ended).await,
+        }
+    }
+}
+
+async fn send_frame(events: &EventSink<Display>, frame: &SharedFrame) -> Result<(), SendError> {
+    events
+        .send(DisplayEvent::Frame(VideoFrame::clone(frame)))
+        .await
+}
+
 async fn close_when_idle(inner: Weak<Inner>, live: Weak<Live>) {
     loop {
         let Some(deadline) = inner
@@ -425,6 +558,8 @@ impl Live {
                 last: Instant::now(),
                 running: 0,
             }),
+            video: Video::new(),
+            control: Control::new(),
         }
     }
 

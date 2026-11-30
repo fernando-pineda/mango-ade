@@ -8,6 +8,7 @@ pub const XVFB: &str = "Xvfb";
 pub const CHROME: &str = "google-chrome";
 pub const SYSTEMD_RUN: &str = "systemd-run";
 pub const SYSTEMCTL: &str = "systemctl";
+pub const FFMPEG: &str = "ffmpeg";
 
 pub fn find(tool: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;

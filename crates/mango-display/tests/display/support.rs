@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::fs::DirBuilder;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::{SocketAddr as UnixSocketAddr, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,8 +13,8 @@ use mango_client::Client;
 use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
 use mango_display::DisplayService;
 use mango_display::family::{
-    Action, ActionOutput, Check, Display, DisplayInfo, DisplayRequest, DisplayResponse,
-    DoctorReport, Point, Target,
+    Action, ActionOutput, Check, Display, DisplayEvent, DisplayInfo, DisplayRequest,
+    DisplayResponse, DoctorReport, Point, Target, VideoFrame, WatchId,
 };
 use mango_protocol::session::SessionId;
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
@@ -20,12 +22,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::ConnectionExt as _;
+use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 pub const IDLE_NEVER: Duration = Duration::from_secs(3600);
 const OWNER: UserId = UserId(1001);
 const FAKE_NODE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
 const WAIT_STEP: Duration = Duration::from_millis(50);
 const EVENT_TIMEOUT: Duration = Duration::from_secs(20);
+const XAUTH_COOKIE_LENGTH: usize = 16;
 
 pub fn agent(id: u64) -> Target {
     Target::Agent(SessionId(id))
@@ -248,6 +254,87 @@ impl Harness {
         eprintln!("skipping, display stack missing on CI: {report:?}");
         false
     }
+
+    pub async fn has_video_stack(&mut self) -> bool {
+        if !self.has_stack(false).await {
+            return false;
+        }
+        let report = self.doctor().await;
+        if report.ffmpeg == Check::Ok {
+            return true;
+        }
+        assert!(
+            std::env::var_os("CI").is_some(),
+            "ffmpeg missing: {report:?}"
+        );
+        eprintln!("skipping, ffmpeg missing on CI: {report:?}");
+        false
+    }
+
+    pub async fn watch(&self, target: Target) -> Watcher {
+        let mut client = self.another_client().await;
+        let (started, watching) = oneshot::channel();
+        let (sender, events) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let (response, mut stream) = client
+                .request_stream::<Display>(DisplayRequest::Watch { target })
+                .await
+                .unwrap();
+            let DisplayResponse::Watching(id) = response else {
+                panic!("watch failed: {response:?}");
+            };
+            started.send(id).unwrap();
+            while let Some(event) = stream.next().await {
+                if sender.send(event.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        Watcher {
+            id: watching.await.unwrap(),
+            events,
+            task,
+        }
+    }
+}
+
+pub struct Watcher {
+    pub id: WatchId,
+    events: mpsc::UnboundedReceiver<DisplayEvent>,
+    task: JoinHandle<()>,
+}
+
+impl Watcher {
+    pub async fn next(&mut self) -> DisplayEvent {
+        tokio::time::timeout(EVENT_TIMEOUT, self.events.recv())
+            .await
+            .expect("no display event in time")
+            .expect("watch stream ended")
+    }
+
+    pub async fn frame(&mut self) -> VideoFrame {
+        match self.next().await {
+            DisplayEvent::Frame(frame) => frame,
+            other => panic!("not a frame: {other:?}"),
+        }
+    }
+
+    pub fn drain_frames(&mut self) -> Vec<VideoFrame> {
+        let mut frames = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                DisplayEvent::Frame(frame) => frames.push(frame),
+                other => panic!("not a frame: {other:?}"),
+            }
+        }
+        frames
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 async fn start_daemon(dir: &Path, state: &Path, idle_timeout: Duration) -> (Client, Daemon) {
@@ -374,6 +461,38 @@ pub fn processes_naming(state: &Path) -> Vec<String> {
         .collect()
 }
 
+pub fn encoders_in(cgroup: &Path) -> Vec<u32> {
+    pids_in(cgroup)
+        .into_iter()
+        .filter(|pid| {
+            is_running(*pid)
+                && std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .is_ok_and(|command| command.trim() == "ffmpeg")
+        })
+        .collect()
+}
+
+pub fn pointer_mask(state: &Path, target: Target, number: u32) -> u16 {
+    let key = match target {
+        Target::Owner => "owner".to_owned(),
+        Target::Agent(session) => format!("s{}", session.0),
+    };
+    let entry = std::fs::read(state.join("displays").join(key).join("xauthority")).unwrap();
+    let cookie = entry[entry.len() - XAUTH_COOKIE_LENGTH..].to_vec();
+    let address = UnixSocketAddr::from_abstract_name(format!("/tmp/.X11-unix/X{number}")).unwrap();
+    let (stream, _) =
+        DefaultStream::from_unix_stream(UnixStream::connect_addr(&address).unwrap()).unwrap();
+    let conn = RustConnection::connect_to_stream_with_auth_info(
+        stream,
+        0,
+        b"MIT-MAGIC-COOKIE-1".to_vec(),
+        cookie,
+    )
+    .unwrap();
+    let root = conn.setup().roots[0].root;
+    u16::from(conn.query_pointer(root).unwrap().reply().unwrap().mask)
+}
+
 pub fn instance(state: &Path) -> String {
     let state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(state.join("state.json")).unwrap()).unwrap();
@@ -413,7 +532,7 @@ addEventListener('click', e => report('click', `${e.screenX},${e.screenY}`));
 addEventListener('dblclick', e => report('dblclick', `${e.screenX},${e.screenY}`));
 addEventListener('mousedown', e => report('mousedown', `${e.screenX},${e.screenY}`));
 addEventListener('mouseup', e => report('mouseup', `${e.screenX},${e.screenY}`));
-addEventListener('keydown', e => report('keydown', e.key));
+addEventListener('keydown', e => report('keydown', (e.shiftKey ? 'shift+' : '') + e.key));
 addEventListener('scroll', () => report('scroll', `${scrollX},${scrollY}`));
 field.addEventListener('input', () => report('input', field.value));
 </script></body></html>"#;
