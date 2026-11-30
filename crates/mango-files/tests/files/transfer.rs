@@ -7,7 +7,7 @@ use mango_files::family::{
 };
 use mango_protocol::session::SessionId;
 
-use crate::support::{Host, read};
+use crate::support::{Host, chunk, read};
 
 const SESSION: SessionId = SessionId(7);
 
@@ -24,12 +24,35 @@ async fn preview_kind(host: &mut Host, name: &str, bytes: &[u8]) -> PreviewKind 
     }
 }
 
-fn paste(name: &str, bytes: &[u8]) -> FilesRequest {
-    FilesRequest::Paste {
-        session: SESSION,
+fn paste_begin(session: SessionId, name: &str, size: usize) -> FilesRequest {
+    FilesRequest::PasteBegin {
+        session,
         name: name.to_owned(),
-        bytes: bytes.to_vec(),
+        size: size as u64,
     }
+}
+
+async fn paste(host: &mut Host, session: SessionId, name: &str, bytes: &[u8]) -> PathBuf {
+    let FilesResponse::Upload(status) = host.call(paste_begin(session, name, bytes.len())).await
+    else {
+        panic!("paste begin failed");
+    };
+    let mut offset = 0;
+    for piece in bytes.chunks(MAX_CHUNK as usize) {
+        let response = host.call(chunk(status.upload, offset, piece)).await;
+        assert!(matches!(response, FilesResponse::Upload(_)), "{response:?}");
+        offset += piece.len() as u64;
+    }
+    let committed = host
+        .call(FilesRequest::UploadCommit {
+            upload: status.upload,
+        })
+        .await;
+    assert!(
+        matches!(committed, FilesResponse::Entry(_)),
+        "{committed:?}"
+    );
+    status.path
 }
 
 fn bmp_header() -> Vec<u8> {
@@ -149,23 +172,25 @@ async fn text_that_starts_like_bmp_or_transport_stream_previews_as_text() {
 }
 
 #[tokio::test]
-async fn paste_stores_bytes_under_the_session_directory_without_collisions() {
+async fn paste_stores_chunked_bytes_under_the_session_directory_without_collisions() {
     let mut host = Host::start().await;
     let state = fs::canonicalize(host.state.path()).unwrap();
     let session_dir = state.join("pastes").join(SESSION.0.to_string());
+    let large = pattern(2 * MAX_CHUNK as usize + 3);
 
-    let FilesResponse::Pasted(first) = host.call(paste("shot.png", b"one")).await else {
-        panic!("paste failed");
-    };
-    let FilesResponse::Pasted(second) = host.call(paste("shot.png", b"two")).await else {
-        panic!("paste failed");
-    };
+    let first = paste(&mut host, SESSION, "shot.png", b"one").await;
+    let second = paste(&mut host, SESSION, "shot.png", &large).await;
 
-    assert_ne!(first, second);
-    for (path, bytes) in [(&first, b"one"), (&second, b"two")] {
+    assert_ne!(first.parent(), second.parent());
+    for (path, bytes) in [(&first, b"one".as_slice()), (&second, large.as_slice())] {
         assert!(path.is_absolute() && path.starts_with(&session_dir));
         assert_eq!(path.file_name().unwrap(), "shot.png");
-        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert!(fs::read(path).unwrap() == bytes);
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["shot.png"]);
     }
 }
 
@@ -175,7 +200,11 @@ async fn paste_refuses_names_that_are_not_one_plain_component() {
     let invalid = FilesResponse::Error(FilesError::InvalidName);
 
     for name in ["", ".", "..", "../escape", "a/b", "/etc/passwd", "dir/"] {
-        assert_eq!(host.call(paste(name, b"x")).await, invalid, "{name}");
+        assert_eq!(
+            host.call(paste_begin(SESSION, name, 1)).await,
+            invalid,
+            "{name}"
+        );
     }
     let pastes: Vec<PathBuf> = fs::read_dir(host.state.join("pastes"))
         .unwrap()
@@ -187,18 +216,11 @@ async fn paste_refuses_names_that_are_not_one_plain_component() {
 #[tokio::test]
 async fn pastes_of_an_ended_session_are_removed() {
     let mut host = Host::start().await;
-    let FilesResponse::Pasted(kept) = host
-        .call(FilesRequest::Paste {
-            session: SessionId(8),
-            name: "kept.png".to_owned(),
-            bytes: b"kept".to_vec(),
-        })
-        .await
+    let kept = paste(&mut host, SessionId(8), "kept.png", b"kept").await;
+    let ended = paste(&mut host, SESSION, "shot.png", b"one").await;
+    let FilesResponse::Upload(unfinished) = host.call(paste_begin(SESSION, "half.png", 10)).await
     else {
-        panic!("paste failed");
-    };
-    let FilesResponse::Pasted(ended) = host.call(paste("shot.png", b"one")).await else {
-        panic!("paste failed");
+        panic!("paste begin failed");
     };
     let service = FilesService::open(host.state.path()).unwrap();
 
@@ -208,5 +230,6 @@ async fn pastes_of_an_ended_session_are_removed() {
     let state = fs::canonicalize(host.state.path()).unwrap();
     assert!(!state.join("pastes").join(SESSION.0.to_string()).exists());
     assert!(!ended.exists());
+    assert!(!unfinished.path.parent().unwrap().exists());
     assert_eq!(fs::read(&kept).unwrap(), b"kept");
 }

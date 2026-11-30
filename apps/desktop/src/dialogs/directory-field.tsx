@@ -24,7 +24,7 @@ const MAX_SUGGESTIONS = 100
 
 const homes = new Map<PlaceId, Promise<string>>()
 
-function placeHome(place: PlaceId): Promise<string> {
+export function placeHome(place: PlaceId): Promise<string> {
   let home = homes.get(place)
   if (!home) {
     home = homeDir(place)

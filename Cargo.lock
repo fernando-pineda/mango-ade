@@ -2336,6 +2336,7 @@ dependencies = [
 name = "mango-desktop"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "mango-bus",
  "mango-client",
  "mango-daemon",
@@ -2345,6 +2346,7 @@ dependencies = [
  "mango-session",
  "mango-transport",
  "mango-vault",
+ "png",
  "rustix",
  "serde",
  "serde_json",

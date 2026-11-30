@@ -73,16 +73,37 @@ pub async fn list(connector: &Connector, path: PathBuf) -> Result<Vec<EntryDto>,
     Ok(entries)
 }
 
-fn entry_dto(entry: Entry) -> Option<EntryDto> {
-    let kind = match entry.kind {
+pub async fn kinds(
+    connector: &Connector,
+    paths: Vec<PathBuf>,
+) -> Result<Vec<Option<EntryKindDto>>, CommandError> {
+    let mut client = connector.connect().await?;
+    let mut kinds = Vec::with_capacity(paths.len());
+    for path in paths {
+        kinds.push(
+            match client.request::<Files>(FilesRequest::Stat { path }).await? {
+                FilesResponse::Entry(entry) => Some(kind_dto(&entry.kind)),
+                FilesResponse::Error(_) => None,
+                _ => return Err(CommandError::Unexpected),
+            },
+        );
+    }
+    Ok(kinds)
+}
+
+fn kind_dto(kind: &EntryKind) -> EntryKindDto {
+    match kind {
         EntryKind::File => EntryKindDto::File,
         EntryKind::Directory => EntryKindDto::Directory,
         EntryKind::Symlink { .. } => EntryKindDto::Symlink,
         EntryKind::Special => EntryKindDto::Special,
-    };
+    }
+}
+
+fn entry_dto(entry: Entry) -> Option<EntryDto> {
     Some(EntryDto {
+        kind: kind_dto(&entry.kind),
         name: entry.name.into_string().ok()?,
-        kind,
         size: entry.size,
         modified_ms: entry.modified_ms,
         readable: entry.readable,

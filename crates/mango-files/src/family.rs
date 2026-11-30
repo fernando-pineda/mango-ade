@@ -13,7 +13,7 @@ pub enum Files {}
 
 impl Family for Files {
     const ID: FamilyId = FamilyId::FILES;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Request = FilesRequest;
     type Response = FilesResponse;
     type Event = NoEvent;
@@ -66,11 +66,10 @@ pub enum FilesRequest {
     UploadAbort {
         upload: UploadId,
     },
-    Paste {
+    PasteBegin {
         session: SessionId,
         name: String,
-        #[serde(with = "serde_bytes")]
-        bytes: Vec<u8>,
+        size: u64,
     },
 }
 
@@ -83,7 +82,6 @@ pub enum FilesResponse {
     Preview(Preview),
     Upload(UploadStatus),
     Aborted,
-    Pasted(#[serde(with = "os_bytes")] PathBuf),
     Error(FilesError),
 }
 

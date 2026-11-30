@@ -5,7 +5,9 @@ mod file_browser;
 mod files;
 mod host;
 mod input;
+mod links;
 mod local_daemon;
+mod paste;
 mod place;
 #[cfg(test)]
 mod test_daemon;
@@ -76,6 +78,10 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::preview_file,
             commands::read_image,
             commands::send_path,
+            commands::path_kinds,
+            commands::open_url,
+            commands::paste_clipboard,
+            commands::paste_files,
             commands::start_uploads,
             commands::start_download,
             commands::transfers,

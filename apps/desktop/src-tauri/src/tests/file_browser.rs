@@ -947,3 +947,38 @@ async fn an_upload_whose_name_was_taken_meanwhile_fails_and_leaves_no_temp() {
     .await;
     daemon.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kinds_tell_files_and_folders_apart_and_paths_that_cannot_be_checked_have_none() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let places = host_places(&host);
+    let dir = folder(&host, "tree");
+    let file = dir.join("main.rs");
+    std::fs::write(&file, b"fn main() {}").unwrap();
+
+    let kinds = file_browser::kinds(
+        &connector(&places),
+        vec![
+            file.clone(),
+            dir.clone(),
+            dir.join("missing.rs"),
+            file.join("inside"),
+            dir.join("x".repeat(300)),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        kinds,
+        [
+            Some(EntryKindDto::File),
+            Some(EntryKindDto::Directory),
+            None,
+            None,
+            None
+        ]
+    );
+    daemon.stop().await;
+}

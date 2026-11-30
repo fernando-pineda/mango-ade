@@ -186,6 +186,44 @@ export async function sendPath(place: PlaceId, session: number, path: string): P
   await invoke("send_path", { place, session, path })
 }
 
+const pasteProgressSchema = v.object({ name: v.string(), sent: v.number(), total: v.number() })
+
+export type PasteProgress = v.InferOutput<typeof pasteProgressSchema>
+export type EntryKind = FileEntry["kind"]
+
+function progressChannel(onProgress: (progress: PasteProgress) => void): Channel {
+  return new Channel((message) => {
+    onProgress(v.parse(pasteProgressSchema, message))
+  })
+}
+
+export async function pasteClipboard(
+  place: PlaceId,
+  session: number,
+  onProgress: (progress: PasteProgress) => void,
+): Promise<string> {
+  const progress = progressChannel(onProgress)
+  return v.parse(v.string(), await invoke("paste_clipboard", { place, session, progress }))
+}
+
+export async function pasteFiles(
+  place: PlaceId,
+  session: number,
+  paths: string[],
+  onProgress: (progress: PasteProgress) => void,
+): Promise<string> {
+  const progress = progressChannel(onProgress)
+  return v.parse(v.string(), await invoke("paste_files", { place, session, paths, progress }))
+}
+
+export async function pathKinds(place: PlaceId, paths: string[]): Promise<(EntryKind | null)[]> {
+  return v.parse(v.array(v.nullable(fileEntrySchema.entries.kind)), await invoke("path_kinds", { place, paths }))
+}
+
+export async function openUrl(url: string): Promise<void> {
+  await invoke("open_url", { url })
+}
+
 export async function startUploads(paths: string[], dir: string): Promise<void> {
   await invoke("start_uploads", { paths, dir })
 }

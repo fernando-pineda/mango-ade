@@ -11,9 +11,11 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use crate::attach::{Attachments, Size};
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings};
-use crate::file_browser::{self, EntryDto, PreviewDto, TransferDto, Transfers};
+use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, SkillCopyDto};
+use crate::links;
+use crate::paste::{self, PasteProgress};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 use crate::vault::{self, CopyOutcome};
 use crate::zoom::{self, Zoom, ZoomChange, ZoomError};
@@ -175,6 +177,67 @@ pub async fn send_path(
     path: String,
 ) -> Result<(), CommandError> {
     file_browser::send_path(&places.connector(place)?, SessionId(session), path).await
+}
+
+#[tauri::command]
+pub async fn path_kinds(
+    places: State<'_, Places>,
+    place: PlaceId,
+    paths: Vec<PathBuf>,
+) -> Result<Vec<Option<EntryKindDto>>, CommandError> {
+    file_browser::kinds(&places.connector(place)?, paths).await
+}
+
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), CommandError> {
+    links::open_url(&url)
+}
+
+#[tauri::command]
+pub async fn paste_clipboard(
+    places: State<'_, Places>,
+    place: PlaceId,
+    session: u64,
+    progress: Channel<PasteProgress>,
+) -> Result<String, CommandError> {
+    let connector = places.connector(place)?;
+    let clipboard = tokio::task::spawn_blocking(paste::read_clipboard)
+        .await
+        .map_err(|error| CommandError::Refused(error.to_string()))??;
+    paste::paste(
+        &connector,
+        place,
+        SessionId(session),
+        clipboard,
+        progress_sender(progress),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn paste_files(
+    places: State<'_, Places>,
+    place: PlaceId,
+    session: u64,
+    paths: Vec<PathBuf>,
+    progress: Channel<PasteProgress>,
+) -> Result<String, CommandError> {
+    paste::paste_files(
+        &places.connector(place)?,
+        place,
+        SessionId(session),
+        paths,
+        progress_sender(progress),
+    )
+    .await
+}
+
+fn progress_sender(progress: Channel<PasteProgress>) -> impl Fn(PasteProgress) + Sync {
+    move |update| {
+        if let Err(error) = progress.send(update) {
+            eprintln!("paste progress not delivered: {error}");
+        }
+    }
 }
 
 #[tauri::command]

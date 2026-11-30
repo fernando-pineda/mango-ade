@@ -5,6 +5,7 @@ import { flushSync } from "react-dom"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { dividers, panes, rects } from "@/layout/tree"
 import { PALETTE_SHORTCUT } from "@/shortcuts"
+import { useFileDrop } from "@/files/use-file-drop"
 import { draggedSession } from "@/state/drag"
 import { placesStore } from "@/state/places"
 import { focusPane, markSeen, workspaceStore, type AgentLayout } from "@/state/workspace"
@@ -14,6 +15,7 @@ import { PaneMenu } from "./pane-menu"
 import { FULL, PANE_BORDER_PX, paneBoxes, type Box } from "./pane-grid"
 import { percent, SplitHandle } from "./split-view"
 import { TerminalPane } from "./terminal-pane"
+import { pasteDropped } from "./warm-terminals"
 
 const PANE_MOTION = { duration: 0.16, ease: "easeOut" } as const
 
@@ -83,6 +85,9 @@ function PaneArea({ active, agent }: { active: string; agent: AgentLayout }) {
   const lastPane = all.length === 1
   const visible = agent.zoomed === null ? all : all.filter((pane) => pane.id === agent.zoomed)
   const structure = all.map((pane) => pane.id).join(" ")
+  const dropSession = useFileDrop("data-pane-session", (paths, key) => {
+    pasteDropped(key, paths)
+  })
   return (
     <div ref={area} className="relative size-full overflow-hidden">
       <AnimatePresence key={active} initial={false}>
@@ -94,7 +99,8 @@ function PaneArea({ active, agent }: { active: string; agent: AgentLayout }) {
           <motion.div
             key={agent.zoomed === pane.id ? `${pane.id}:zoomed` : pane.id}
             animate={{ opacity: 1 }}
-            className="absolute border-transparent data-[focused=true]:border-primary/50"
+            className="absolute border-transparent data-[file-hover=true]:border-primary data-[focused=true]:border-primary/50"
+            data-file-hover={dropSession === pane.session}
             data-focused={focused && !lastPane}
             data-pane={pane.id}
             data-pane-session={pane.session}

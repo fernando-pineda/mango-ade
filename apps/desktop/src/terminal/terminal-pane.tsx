@@ -1,10 +1,56 @@
+import { AnimatePresence, motion } from "motion/react"
 import { useEffect, useLayoutEffect, useRef } from "react"
 
+import { UploadIcon } from "@/components/animate-ui/icons/upload"
+import { HaloPolishedNotification } from "@/components/ui/halo-notification"
+import { HaloProgress } from "@/components/ui/halo-progress"
+import { formatSize } from "@/files/format"
 import type { PlaceId } from "@/lib/ipc"
 import { sessionKey } from "@/state/places"
 
 import { PANE_PADDING_PX, type Box } from "./pane-grid"
+import { pasteStore, type PasteState } from "./paste"
 import { conditions, showTerminal, type WarmTerminal } from "./warm-terminals"
+
+function PasteStatus({ state }: { state: PasteState | undefined }) {
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-3">
+      <AnimatePresence initial={false}>
+        {state?.kind === "uploading" ? (
+          <motion.div
+            key="uploading"
+            animate={{ opacity: 1, y: 0 }}
+            className="flex w-96 max-w-full items-center gap-3 rounded-lg border border-border/80 bg-popover/90 px-3 py-2 shadow-lg backdrop-blur-md"
+            exit={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 12 }}
+            role="status"
+          >
+            <UploadIcon className="shrink-0 text-muted-foreground" size={14} />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <div className="flex min-w-0 items-baseline gap-2">
+                <span className="min-w-0 flex-1 truncate">{state.progress.name}</span>
+                <span className="shrink-0 text-[12px] text-muted-foreground tabular-nums">
+                  {formatSize(state.progress.sent)} of {formatSize(state.progress.total)}
+                </span>
+              </div>
+              <HaloProgress aria-label={`Uploading ${state.progress.name}`} max={Math.max(state.progress.total, 1)} value={state.progress.sent} />
+            </div>
+          </motion.div>
+        ) : state?.kind === "failed" ? (
+          <HaloPolishedNotification
+            key="failed"
+            className="w-96 max-w-full [&_p]:wrap-anywhere"
+            description={state.reason}
+            messageKey={String(state.token)}
+            politeness="alert"
+            rimVariant="destructive"
+            title="Paste failed"
+          />
+        ) : null}
+      </AnimatePresence>
+    </div>
+  )
+}
 
 export function TerminalPane({
   place,
@@ -21,6 +67,7 @@ export function TerminalPane({
   const shown = useRef<WarmTerminal | null>(null)
   const key = sessionKey(place, session)
   const condition = conditions.use((map) => map.get(key) ?? "attaching")
+  const paste = pasteStore.use((map) => map.get(key))
   const width = box?.width
   const height = box?.height
 
@@ -51,6 +98,7 @@ export function TerminalPane({
           {condition === "lost" ? "Reconnecting" : "Session ended"}
         </div>
       ) : null}
+      <PasteStatus state={paste} />
     </div>
   )
 }
