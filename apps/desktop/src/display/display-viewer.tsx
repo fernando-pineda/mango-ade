@@ -138,6 +138,8 @@ function inputSender(viewer: () => number | null, onReleased: () => void) {
       queue = []
       onReleased()
       report(error)
+      const id = viewer()
+      if (id !== null) controlDisplay(id, false).catch(report)
     } finally {
       sending = false
     }
