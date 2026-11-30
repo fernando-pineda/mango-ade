@@ -1,5 +1,3 @@
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc as blocking};
 
@@ -159,7 +157,12 @@ async fn listing_puts_folders_first_in_name_order_and_leaves_out_non_utf8_names(
     std::fs::write(root.join("A.txt"), b"aa").unwrap();
     std::fs::write(root.join(".hidden"), b"").unwrap();
     std::os::unix::fs::symlink("b.txt", root.join("link")).unwrap();
-    std::fs::write(root.join(OsStr::from_bytes(b"bad\xff")), b"").unwrap();
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"bad\xff");
+        std::fs::write(root.join(name), b"").unwrap();
+    }
 
     let entries = file_browser::list(&connector(&places), root).await.unwrap();
 

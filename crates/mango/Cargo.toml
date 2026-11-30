@@ -29,6 +29,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "process", "rt-multi-thread", "sync"] }
 
+[dev-dependencies]
+mango-test-support.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 base64.workspace = true
 mango-display.workspace = true

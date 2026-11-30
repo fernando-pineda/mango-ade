@@ -25,8 +25,8 @@ fn tree(sessions: &[SessionInfo]) -> Vec<SessionInfo> {
 
 fn numbered_lines(log: &[u8]) -> Vec<usize> {
     String::from_utf8_lossy(log)
-        .split("\r\n")
-        .filter_map(|line| line.strip_prefix("line"))
+        .split('\n')
+        .filter_map(|line| line.trim_end_matches('\r').strip_prefix("line"))
         .map(|number| number.parse().unwrap())
         .collect()
 }
@@ -92,7 +92,6 @@ async fn after_a_reboot_the_tree_is_restored_and_every_command_runs_again() {
     for (old, new) in before.iter().zip(&after) {
         assert_ne!(new.pid, old.pid);
         assert!(is_alive(new.pid));
-        host.track(new);
     }
     let marker = format!("boot-{}-{}", child.id.0, agent.id.0);
     snapshot_containing(&host, child.id, 80, 24, marker.as_bytes()).await;
@@ -161,7 +160,6 @@ async fn a_holder_killed_alone_is_replaced_and_the_old_process_ended() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    host.track(&replaced);
     assert!(is_alive(replaced.pid));
     let snapshot = snapshot_containing(&host, agent.id, 80, 24, b"started-").await;
     assert_eq!(
@@ -179,12 +177,14 @@ async fn teardown_spares_a_process_whose_parent_is_not_a_holder() {
         .spawn()
         .unwrap();
 
-    host.kill_session_processes(stray.id());
+    let owned = host.owns(stray.id());
+    host.end_owned();
 
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let alive = stray.try_wait().unwrap().is_none();
+    let alive = matches!(stray.try_wait(), Ok(None));
     stray.kill().unwrap();
     stray.wait().unwrap();
+    assert!(!owned);
     assert!(alive);
 }
 
@@ -193,7 +193,14 @@ async fn teardown_proves_the_holder_and_group_of_its_own_session() {
     let mut host = Host::start().await;
     let agent = host.create(None, "agent", "exec cat").await;
 
-    wait_until(|| host.holder_of(agent.pid).is_some() && host.is_session_group(agent.pid)).await;
+    wait_until(|| host.holder_of(agent.pid).is_some()).await;
+    let holder = host.holder_of(agent.pid).unwrap();
+    assert!(host.owns(holder));
+    assert!(host.owns(agent.pid));
+
+    host.end_owned();
+    assert!(!is_alive(holder));
+    assert!(!is_alive(agent.pid));
 }
 
 fn kill_session_processes_holder_only(holder: u32) {

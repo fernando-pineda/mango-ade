@@ -1,6 +1,4 @@
-use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -16,7 +14,7 @@ use mango_files::family::MAX_PAGE;
 use mango_protocol::session::{
     Session, SessionId, SessionInfo, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
 };
-use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use mango_test_support::{Guard, Owner, is_alive, parent_pid};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::attach::{self, Attachments, Size};
@@ -35,7 +33,8 @@ const SIZE: Size = Size { cols: 80, rows: 24 };
 
 struct Host {
     dir: PathBuf,
-    session_pids: Mutex<Vec<u32>>,
+    owner: Owner,
+    guard: Option<Guard>,
 }
 
 impl Host {
@@ -48,9 +47,11 @@ impl Host {
         );
         let dir = std::env::temp_dir().join(name);
         DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let owner = Owner::new(&dir, &dir.join("mango.sock"), &holder_program());
         Self {
+            guard: Some(Guard::start("tests::teardown_guard", &owner)),
+            owner,
             dir,
-            session_pids: Mutex::new(Vec::new()),
         }
     }
 
@@ -62,28 +63,11 @@ impl Host {
         self.dir.join("state")
     }
 
-    fn track(&self, info: &SessionInfo) {
-        self.session_pids
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(info.pid);
-    }
-
-    async fn track_listed(&self) {
-        let mut client = Client::connect_unix(&self.socket()).await.unwrap();
-        let SessionResponse::Sessions(sessions) = client
-            .request::<Session>(SessionRequest::List)
-            .await
-            .unwrap()
-        else {
-            panic!("list failed");
-        };
-        for info in &sessions {
-            self.track(info);
-        }
-    }
-
     async fn create(&self, line: &str) -> SessionId {
+        self.create_info(line).await.id
+    }
+
+    async fn create_info(&self, line: &str) -> SessionInfo {
         let mut client = Client::connect_unix(&self.socket()).await.unwrap();
         let request = SessionRequest::Create {
             parent: None,
@@ -95,69 +79,21 @@ impl Host {
         else {
             panic!("create failed");
         };
-        self.track(&info);
-        info.id
-    }
-
-    fn kill_session(&self, pid: u32) {
-        if let Some(holder) = self.holder_of(pid) {
-            let _ = kill_process(holder, Signal::KILL);
-        }
-        if self.is_session_group(pid)
-            && let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw)
-        {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
-    }
-
-    fn holder_of(&self, pid: u32) -> Option<Pid> {
-        let parent: u32 = stat_field(pid, 1)?.parse().ok()?;
-        let is_holder = matches!(
-            proc_strings(parent, "cmdline").as_slice(),
-            [_, verb, dir] if verb == "holder" && Path::new(dir).starts_with(self.state())
-        );
-        if !is_holder {
-            return None;
-        }
-        i32::try_from(parent).ok().and_then(Pid::from_raw)
-    }
-
-    fn is_session_group(&self, pid: u32) -> bool {
-        let socket_entry = format!("MANGO_SOCK={}", self.socket().display());
-        stat_field(pid, 2).is_some_and(|group| group == pid.to_string())
-            && proc_strings(pid, "environ")
-                .iter()
-                .any(|entry| *entry == *socket_entry)
+        info
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        let pids = std::mem::take(
-            self.session_pids
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for pid in pids {
-            self.kill_session(pid);
-        }
+        drop(self.guard.take());
         std::fs::remove_dir_all(&self.dir).unwrap();
     }
 }
 
-fn stat_field(pid: u32, index: usize) -> Option<String> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (_, fields) = stat.rsplit_once(") ")?;
-    fields.split(' ').nth(index).map(str::to_owned)
-}
-
-fn proc_strings(pid: u32, file: &str) -> Vec<OsString> {
-    std::fs::read(format!("/proc/{pid}/{file}"))
-        .unwrap_or_default()
-        .split(|&byte| byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| OsStr::from_bytes(entry).to_owned())
-        .collect()
+#[test]
+#[ignore = "teardown guard, started by every Host"]
+fn teardown_guard() {
+    mango_test_support::guard();
 }
 
 fn holder_program() -> PathBuf {
@@ -195,9 +131,9 @@ fn bus_services(state: &Path) -> Result<Services, String> {
 }
 
 struct Daemon {
-    shutdown: oneshot::Sender<()>,
+    shutdown: Option<oneshot::Sender<()>>,
     timeline: TimelineSender,
-    thread: std::thread::JoinHandle<Result<(), DaemonError>>,
+    thread: Option<std::thread::JoinHandle<Result<(), DaemonError>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -273,9 +209,9 @@ impl Daemon {
         })
         .await;
         Self {
-            shutdown,
+            shutdown: Some(shutdown),
             timeline,
-            thread,
+            thread: Some(thread),
         }
     }
 
@@ -287,14 +223,27 @@ impl Daemon {
         Self::start(host, Served::Sessions).await
     }
 
-    async fn stop(self) {
-        self.shutdown.send(()).unwrap();
-        let thread = self.thread;
+    async fn stop(mut self) {
+        self.shutdown.take().unwrap().send(()).unwrap();
+        let thread = self.thread.take().unwrap();
         tokio::task::spawn_blocking(move || thread.join())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            eprintln!("the test daemon panicked");
+        }
     }
 }
 
@@ -394,12 +343,14 @@ fn teardown_spares_a_process_whose_parent_is_not_a_holder() {
         .spawn()
         .unwrap();
 
-    host.kill_session(stray.id());
+    let owned = host.owner.owns(stray.id());
+    host.owner.end_all();
 
     std::thread::sleep(Duration::from_millis(100));
-    let alive = stray.try_wait().unwrap().is_none();
+    let alive = matches!(stray.try_wait(), Ok(None));
     stray.kill().unwrap();
     stray.wait().unwrap();
+    assert!(!owned);
     assert!(alive);
 }
 
@@ -407,16 +358,15 @@ fn teardown_spares_a_process_whose_parent_is_not_a_holder() {
 async fn teardown_proves_the_holder_and_group_of_its_own_session() {
     let host = Host::new();
     let daemon = Daemon::sessions(&host).await;
-    host.create("exec cat").await;
-    let pid = host.session_pids.lock().unwrap()[0];
-
-    within(async {
-        while !(host.holder_of(pid).is_some() && host.is_session_group(pid)) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
+    let pid = host.create_info("exec cat").await.pid;
+    let holder = parent_pid(pid).unwrap();
     daemon.stop().await;
+
+    assert!(host.owner.owns(holder));
+    assert!(host.owner.owns(pid));
+    host.owner.end_all();
+    assert!(!is_alive(holder));
+    assert!(!is_alive(pid));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -552,7 +502,6 @@ async fn created_session_is_listed_before_the_next_poll() {
         )
         .await
         .unwrap();
-    host.track_listed().await;
     let listed = &watch.places.snapshots()[0].sessions;
     assert!(
         listed
@@ -1007,7 +956,6 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
     let first = split_until_delivered(&host.socket(), origin, session, &mut splits).await;
     daemon.stop().await;
     let daemon = Daemon::sessions(&host).await;
-    host.track_listed().await;
     let after_restart = split_until_delivered(&host.socket(), origin, session, &mut splits).await;
 
     assert_eq!(first, expected);

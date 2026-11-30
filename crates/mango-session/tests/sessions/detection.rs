@@ -3,7 +3,7 @@ use std::time::Duration;
 use mango_protocol::session::{AgentState, ReportedStatus, Session, SessionId, SessionRequest};
 use tokio::time::Instant;
 
-use crate::support::{Host, attach, output_until};
+use crate::support::{Host, attach, output_until, snapshot_containing};
 
 const SAMPLE: Duration = Duration::from_millis(50);
 const LIMIT: Duration = Duration::from_secs(15);
@@ -127,9 +127,10 @@ async fn repaints_after_resizing_do_not_read_working() {
         .create(
             None,
             "agent",
-            "trap 'echo repainted' WINCH; while true; do sleep 0.02; done",
+            "trap 'echo repainted' WINCH; echo trapped; while true; do sleep 0.02; done",
         )
         .await;
+    snapshot_containing(&host, info.id, 80, 24, b"trapped").await;
     let mut watcher = host.client().await;
     let (_, mut events) = attach(&mut watcher, info.id, 80, 24).await;
     let mut client = host.client().await;

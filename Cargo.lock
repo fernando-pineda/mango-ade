@@ -2509,6 +2509,7 @@ dependencies = [
  "mango-host",
  "mango-protocol",
  "mango-session",
+ "mango-test-support",
  "mango-transport",
  "mango-vault",
  "serde",
@@ -2571,11 +2572,11 @@ dependencies = [
  "mango-host",
  "mango-protocol",
  "mango-session",
+ "mango-test-support",
  "mango-transport",
  "mango-vault",
  "notify",
  "png",
- "rustix",
  "serde",
  "serde_json",
  "tauri",
@@ -2658,6 +2659,7 @@ dependencies = [
  "mango-client",
  "mango-daemon",
  "mango-protocol",
+ "mango-test-support",
  "mango-transport",
  "postcard",
  "pty-process",
@@ -2671,6 +2673,14 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+]
+
+[[package]]
+name = "mango-test-support"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "sysinfo",
 ]
 
 [[package]]

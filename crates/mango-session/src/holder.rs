@@ -58,6 +58,8 @@ pub enum HolderError {
     Processes(sysinfo::Error),
     #[error("the session command is empty")]
     EmptyCommand,
+    #[error("cannot prepare a short socket path: {0}")]
+    SocketPath(io::Error),
     #[error("the session process ended before its pid was read")]
     NoPid,
     #[error("cannot report readiness: {0}")]
@@ -78,7 +80,9 @@ pub async fn run_holder(dir: &Path) -> Result<(), HolderError> {
     });
     let dir = SessionDir::new(dir.to_owned());
     let spec = read_spec(&dir)?;
-    let server = UnixServer::bind(&dir.socket()).await?;
+    let socket_path = dir.socket_path().map_err(HolderError::SocketPath)?;
+    let server = UnixServer::bind(socket_path.path()).await?;
+    drop(socket_path);
     let scrollback = ScrollbackWriter::open(&dir.scrollback()).map_err(HolderError::Scrollback)?;
     let (pty, mut child) = spawn(&spec)?;
     let pid = child.id().ok_or(HolderError::NoPid)?;

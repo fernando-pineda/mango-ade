@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use mango_protocol::session::{
     AgentState, ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionInfo,
     SessionRequest, SessionResponse,
@@ -54,6 +56,34 @@ async fn top_level_sessions_report_created_and_every_session_ended_in_order() {
             ended(&child)
         ]
     );
+}
+
+#[tokio::test]
+async fn a_session_starts_when_its_holder_socket_path_exceeds_a_socket_address() {
+    let nested = "a-state-directory-nested-deep-enough/".repeat(3);
+    let mut host = Host::start_with_state(Path::new(&nested)).await;
+    let agent = host.create(None, "agent", "echo started; exec cat").await;
+    let socket = host.spec_of(agent.id).with_file_name("holder.sock");
+    assert!(socket.as_os_str().len() > 108, "{}", socket.display());
+
+    snapshot_containing(&host, agent.id, 80, 24, b"started").await;
+    let mut client = host.client().await;
+    let (_, mut events) = attach(&mut client, agent.id, 80, 24).await;
+    host.input(agent.id, b"typed\n").await;
+    output_until(&mut events, b"typed\r\ntyped\r\n").await;
+    let session_dir = socket.parent().unwrap().to_owned();
+    let links_to_session = || {
+        std::fs::read_dir("/tmp").unwrap().any(|entry| {
+            std::fs::read_link(entry.unwrap().path().join("session"))
+                .ok()
+                .as_ref()
+                == Some(&session_dir)
+        })
+    };
+    assert!(!links_to_session());
+
+    assert_eq!(host.close(agent.id, false).await, vec![agent.id]);
+    assert!(!links_to_session());
 }
 
 #[tokio::test]
