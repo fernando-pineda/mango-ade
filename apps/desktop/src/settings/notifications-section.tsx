@@ -4,25 +4,27 @@ import { BellIcon } from "@/components/animate-ui/icons/bell"
 import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
 import { HaloButton } from "@/components/ui/halo-button"
 import { Switch } from "@/components/ui/switch"
-import { IS_MOBILE } from "@/lib/platform"
+import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import {
   notificationPermissionStore,
   notificationsEnabledStore,
   type NotificationPermissionStatus,
 } from "@/notifications/notification-setting"
-import { requestNotificationPermission } from "@/notifications/notifications"
+import { refreshNotificationPermission, requestNotificationPermission } from "@/notifications/notifications"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
 
-function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boolean) {
+function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boolean, mac: boolean) {
   if (permission === "denied") {
     return {
       title: "Notifications are blocked",
       detail: mobile
         ? "Enable notifications for Mango in iOS Settings > Notifications > Mango."
-        : "Allow notifications for Mango in system settings.",
+        : mac
+          ? "Enable notifications for Mango in System Settings > Notifications > Mango."
+          : "Allow notifications for Mango in system settings.",
       action: "Check again",
       loadingText: "Checking…",
       icon: <TriangleAlertIcon className="text-amber-400" size={16} />,
@@ -44,11 +46,12 @@ export function NotificationsSection() {
   const enabled = notificationsEnabledStore.use((value) => value)
   const permission = notificationPermissionStore.use((value) => value)
   const [requesting, setRequesting] = useState(false)
-  const notice = enabled ? permissionRowCopy(permission, IS_MOBILE) : null
+  const notice = enabled ? permissionRowCopy(permission, IS_MOBILE, IS_MAC) : null
 
-  const request = () => {
+  const syncPermission = (mode: "request" | "refresh") => {
     setRequesting(true)
-    requestNotificationPermission()
+    const run = mode === "refresh" && IS_MAC && !IS_MOBILE ? refreshNotificationPermission : requestNotificationPermission
+    run()
       .catch(report)
       .finally(() => {
         setRequesting(false)
@@ -70,7 +73,7 @@ export function NotificationsSection() {
             data-setting="notifications"
             onCheckedChange={(checked) => {
               notificationsEnabledStore.set(checked)
-              if (checked && permission !== "granted") request()
+              if (checked && permission !== "granted") syncPermission(permission === "denied" ? "refresh" : "request")
             }}
           />
         </SettingsRow>
@@ -86,7 +89,9 @@ export function NotificationsSection() {
               isLoading={requesting}
               loadingText={notice.loadingText}
               type="button"
-              onClick={request}
+              onClick={() => {
+                syncPermission(permission === "denied" ? "refresh" : "request")
+              }}
             >
               {notice.action}
             </HaloButton>
