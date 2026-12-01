@@ -129,7 +129,7 @@ describe("notifications runtime", () => {
     notificationPermissionStore.set("unknown")
     quickReplyStore.set(null)
     viewStore.set("terminals")
-    workspaceStore.set({ pinned: [], collapsed: [], seen: {}, layouts: {}, tabs: {}, active: null })
+    workspaceStore.set({ pinned: [], pinnedBots: [], collapsed: [], seen: {}, layouts: {}, tabs: {}, active: null })
     setSessions()
   })
 

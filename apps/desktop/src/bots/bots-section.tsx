@@ -1,13 +1,15 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
+import { cn } from "@/lib/utils"
 import { useDocumentVisible } from "@/lib/visibility"
 import {
   botIndicatorState,
   botSidebarRows,
+  pinnedBotEntries,
   SECTION_HEIGHT,
   type BotEntry,
   type BotSidebarRow,
@@ -17,9 +19,11 @@ import { ROW_GAP, ROW_HEIGHT, ROW_START, rowClass } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
+import { togglePinBot, workspaceStore } from "@/state/workspace"
 
 import { BotStatusAvatar } from "./bot-avatar"
 import { NoReadyProvider } from "./bot-dialog"
+import type { Bot } from "./ipc"
 import {
   BOTS_INTERVAL_MS,
   botActivityStore,
@@ -40,6 +44,7 @@ import {
 } from "./store"
 
 const AVATAR = 18
+const PINNED_AVATAR = 36
 
 function botRowKey(row: BotSidebarRow): string {
   return row.kind === "section" ? `section:${row.section}` : row.entry.key
@@ -67,37 +72,30 @@ function useBotsRefresh(places: readonly PlaceId[]) {
   }, [key, visible])
 }
 
-export function BotRow({
-  entry,
-  selected,
-  entering,
+function BotContextMenu({
+  place,
+  bot,
+  pinned,
+  triggerClassName,
+  children,
 }: {
-  entry: BotEntry
-  selected: boolean
-  entering: boolean
+  place: PlaceId
+  bot: Bot
+  pinned: boolean
+  triggerClassName?: string
+  children: ReactNode
 }) {
-  const { place, listed, avatarState, unseen } = entry
-  const { bot } = listed
   return (
     <ContextMenu>
-      <ContextMenuTrigger className="block h-full">
-        <div
-          className={rowClass(selected, entering)}
-          data-bot={entry.key}
-          data-bot-state={avatarState}
-          data-bot-unseen={unseen ? "true" : undefined}
-          style={{ paddingLeft: ROW_START }}
+      <ContextMenuTrigger className={triggerClassName}>{children}</ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem
           onClick={() => {
-            showBot(place, bot.id)
+            togglePinBot(place, bot.id)
           }}
         >
-          <BotStatusAvatar avatar={bot.spec.avatar} size={AVATAR} state={avatarState} stillWhenIdle />
-          <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
-          <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span>
-          <StateIndicator state={botIndicatorState(avatarState, unseen)} />
-        </div>
-      </ContextMenuTrigger>
-      <ContextMenuContent>
+          {pinned ? "Unpin" : "Pin"}
+        </ContextMenuItem>
         <ContextMenuItem
           onClick={() => {
             botEditorStore.set({ place, bot })
@@ -118,6 +116,71 @@ export function BotRow({
   )
 }
 
+export function BotRow({
+  entry,
+  selected,
+  entering,
+  pinned = false,
+}: {
+  entry: BotEntry
+  selected: boolean
+  entering: boolean
+  pinned?: boolean
+}) {
+  const { place, listed, avatarState, unseen } = entry
+  const { bot } = listed
+  return (
+    <BotContextMenu bot={bot} pinned={pinned} place={place} triggerClassName="block h-full">
+      <div
+        className={rowClass(selected, entering)}
+        data-bot={entry.key}
+        data-bot-state={avatarState}
+        data-bot-unseen={unseen ? "true" : undefined}
+        style={{ paddingLeft: ROW_START }}
+        onClick={() => {
+          showBot(place, bot.id)
+        }}
+      >
+        <BotStatusAvatar avatar={bot.spec.avatar} size={AVATAR} state={avatarState} stillWhenIdle />
+        <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
+        <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span>
+        <StateIndicator state={botIndicatorState(avatarState, unseen)} />
+      </div>
+    </BotContextMenu>
+  )
+}
+
+export function PinnedBotTile({ entry, selected }: { entry: BotEntry; selected: boolean }) {
+  const { place, listed, avatarState, unseen } = entry
+  const { bot } = listed
+  return (
+    <BotContextMenu bot={bot} pinned place={place} triggerClassName="block">
+      <button
+        className={cn(
+          "relative flex w-full cursor-default flex-col items-center gap-1.5 rounded-lg border border-border/60 bg-background/40 px-2 py-2.5 text-center transition-colors duration-100 hover:border-border hover:bg-accent/60 active:bg-accent/80",
+          selected && "border-foreground/25 bg-accent hover:bg-accent",
+        )}
+        data-bot-state={avatarState}
+        data-bot-tile={entry.key}
+        data-bot-unseen={unseen ? "true" : undefined}
+        type="button"
+        onClick={() => {
+          showBot(place, bot.id)
+        }}
+      >
+        <span className="absolute top-1.5 right-1.5">
+          <StateIndicator state={botIndicatorState(avatarState, unseen)} />
+        </span>
+        <BotStatusAvatar avatar={bot.spec.avatar} size={PINNED_AVATAR} state={avatarState} stillWhenIdle />
+        <div className="flex w-full min-w-0 flex-col items-center">
+          <span className="w-full truncate text-[12px] leading-tight font-medium text-foreground">{bot.spec.name}</span>
+          <span className="w-full truncate text-[10px] leading-tight text-muted-foreground">{entry.placeLabel}</span>
+        </div>
+      </button>
+    </BotContextMenu>
+  )
+}
+
 export function BotsSection() {
   const places = placesStore.use((state) => state.places)
   const connected = places.filter(isConnected)
@@ -128,6 +191,7 @@ export function BotsSection() {
   const seenMap = botSeenStore.use((current) => current)
   const shown = shownBotStore.use((current) => current)
   const botsShown = viewStore.use((current) => current === "bots")
+  const pinnedBots = workspaceStore.use((workspace) => workspace.pinnedBots)
   const entries = useMemo<BotEntry[]>(
     () =>
       places.filter(isConnected).flatMap((snapshot) =>
@@ -146,7 +210,9 @@ export function BotsSection() {
       ),
     [places, byPlace, liveMap, activityMap, seenMap, botsShown, shown],
   )
-  const rows = useMemo(() => botSidebarRows(entries), [entries])
+  const pinnedSet = useMemo(() => new Set(pinnedBots), [pinnedBots])
+  const pinnedEntries = useMemo(() => pinnedBotEntries(entries, pinnedBots), [entries, pinnedBots])
+  const rows = useMemo(() => botSidebarRows(entries, pinnedSet), [entries, pinnedSet])
   const rowKeys = useMemo(() => new Set(rows.map(botRowKey)), [rows])
   const [shownKeys, setShownKeys] = useState(rowKeys)
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set())
@@ -155,12 +221,31 @@ export function BotsSection() {
     setShownKeys(rowKeys)
   }
   const scroller = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const [scrollMargin, setScrollMargin] = useState(0)
+  useEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const syncMargin = () => {
+      const top = list.offsetTop || 0
+      setScrollMargin((previous) => (previous === top ? previous : top))
+    }
+    syncMargin()
+    if (typeof ResizeObserver === "undefined" || !pinnedRef.current) return
+    const observer = new ResizeObserver(syncMargin)
+    observer.observe(pinnedRef.current)
+    return () => {
+      observer.disconnect()
+    }
+  }, [pinnedEntries.length, rows.length])
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller.current,
     estimateSize: (index) => (rows[index]?.kind === "section" ? SECTION_HEIGHT : ROW_HEIGHT),
     gap: ROW_GAP,
     overscan: 8,
+    scrollMargin,
   })
   const empty = entries.length === 0
   const placeKey = connected.map((snapshot) => snapshot.place).join(",")
@@ -187,7 +272,7 @@ export function BotsSection() {
           botEditorStore.set({ place: null, bot: null })
         }}
       />
-      <div ref={scroller} className="min-h-0 overflow-y-auto px-1.5 pb-1" data-section="bots">
+      <div ref={scroller} className="relative min-h-0 overflow-y-auto px-1.5 pb-1" data-section="bots">
         {entries.length === 0 && errors.length === 0 ? (
           noReadyProvider ? (
             <NoReadyProvider className="px-2 py-1.5" />
@@ -195,7 +280,23 @@ export function BotsSection() {
             <p className="px-2 py-1.5 text-muted-foreground">No bots yet.</p>
           )
         ) : null}
-        <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+        {pinnedEntries.length > 0 ? (
+          <div ref={pinnedRef} className={cn("@container", rows.length > 0 && "pb-1.5")}>
+            <div
+              className="grid grid-cols-1 gap-1.5 @[210px]:grid-cols-2 @[340px]:grid-cols-3"
+              data-pinned-bots-grid=""
+            >
+              {pinnedEntries.map((entry) => (
+                <PinnedBotTile
+                  key={entry.key}
+                  entry={entry}
+                  selected={botsShown && shown?.place === entry.place && shown.bot === entry.listed.bot.id}
+                />
+              ))}
+            </div>
+          </div>
+        ) : null}
+        <div ref={listRef} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((item) => {
             const row = rows[item.index]
             if (!row) return null
@@ -204,7 +305,10 @@ export function BotsSection() {
               <div
                 key={key}
                 className="absolute inset-x-0 top-0 transition-transform duration-150 ease-out motion-reduce:transition-none"
-                style={{ height: item.size, transform: `translateY(${String(item.start)}px)` }}
+                style={{
+                  height: item.size,
+                  transform: `translateY(${String(item.start - virtualizer.options.scrollMargin)}px)`,
+                }}
               >
                 {row.kind === "section" ? (
                   <div

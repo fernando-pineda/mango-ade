@@ -27,7 +27,7 @@ const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
 const SECTION_HEIGHT = 28
 const EMPTY_HEIGHT = 40
-const AGENTS_SHARE = "60%"
+const AGENTS_SHARE = "45%"
 const DRAG_THRESHOLD_PX = 4
 
 function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
@@ -134,10 +134,12 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
         <span className="pointer-events-none text-[15px] font-semibold">Mango</span>
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
-        <SectionHeader addLabel="New agent" title="Agents" onAdd={onNewAgent} />
+        <BotsSection />
+        <SectionHeader addLabel="New agent" className="border-t" title="Agents" onAdd={onNewAgent} />
         <div
           ref={scroller}
-          className="min-h-0 shrink-[1000] overflow-y-auto px-1.5"
+          className="min-h-0 shrink-[1000] overflow-y-auto px-1.5 pb-1"
+          data-agents-list=""
           style={{ minHeight: `min(${AGENTS_SHARE}, ${String(rows.length === 0 ? EMPTY_HEIGHT : virtualizer.getTotalSize())}px)` }}
         >
           {rows.length === 0 ? <p className="px-2 py-3 text-muted-foreground">No sessions yet.</p> : null}
@@ -231,7 +233,6 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
             })}
           </div>
         </div>
-        <BotsSection />
       </div>
       <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5" style={{ gap: ROW_GAP }}>
         <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />

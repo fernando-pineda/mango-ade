@@ -4,6 +4,7 @@ import * as v from "valibot"
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { viewStore } from "@/state/view"
+import { prunePinnedBots } from "@/state/workspace"
 
 import { appendReport, historyToUi, storedMessageToUi, type UiHistory } from "./chunks"
 import { clearBotDraft } from "./drafts"
@@ -403,7 +404,9 @@ export async function refreshBots(place: PlaceId) {
         bumpBotActivity(place, listed.bot.id)
       }
     }
-    prunePlaceBotTimestamps(place, new Set(bots.map((listed) => listed.bot.id)))
+    const liveIds = new Set(bots.map((listed) => listed.bot.id))
+    prunePlaceBotTimestamps(place, liveIds)
+    prunePinnedBots(place, liveIds)
     update(place, (previousState) => ({ ...previousState, bots, error: null }))
     processBackgroundBotQueues(place)
   } catch (failure) {

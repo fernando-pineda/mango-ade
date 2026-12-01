@@ -1,8 +1,19 @@
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
+import { cn } from "@/lib/utils"
 
-export function SectionHeader({ title, addLabel, onAdd }: { title: string; addLabel: string; onAdd: () => void }) {
+export function SectionHeader({
+  title,
+  addLabel,
+  className,
+  onAdd,
+}: {
+  title: string
+  addLabel: string
+  className?: string
+  onAdd: () => void
+}) {
   return (
-    <header className="flex h-10 shrink-0 items-center justify-between px-3">
+    <header className={cn("flex h-10 shrink-0 items-center justify-between px-3", className)}>
       <span className="font-medium">{title}</span>
       <button
         aria-label={addLabel}
