@@ -1,25 +1,45 @@
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIG, readJson, tilde, writeJson } from "../../core/paths.ts";
-import type { Check, Tool } from "../../core/tools.ts";
+import { configDir, readJson, tilde, writeJson } from "../../core/paths.ts";
+import type { AuthStatus, Check, Tool } from "../../core/tools.ts";
+import { checkAuth, checkSkills, detectAuthStatus, resolveBinary, syncSkills, userHome } from "../shared.ts";
 import { TOOL_KINDS } from "./hooks.ts";
 
-const root = join(homedir(), ".gemini/config");
-const hooksFile = join(root, "hooks.json");
-const record = join(CONFIG, "antigravity.json");
-const skillDir = (name: string) => join(root, "skills", name);
+const rootDir = () => join(userHome(), ".gemini/config");
+const hooksFile = () => join(rootDir(), "hooks.json");
+const skillsRoot = () => join(rootDir(), "skills");
+const authFiles = () => {
+  const geminiHome = process.env.GEMINI_HOME || join(userHome(), ".gemini");
+  return [
+    join(geminiHome, "antigravity-cli", "jetski_state.pbtxt"),
+    join(geminiHome, "antigravity", "antigravity_state.pbtxt"),
+    join(geminiHome, "antigravity", "oauth_creds.json"),
+    join(geminiHome, "oauth_creds.json"),
+    join(geminiHome, "google_accounts.json"),
+  ];
+};
 
+export const id = "antigravity";
 export const command = "agy";
+export const commands = ["agy"] as const;
 export const label = "Antigravity CLI";
 
+export function detect(): boolean {
+  return resolveBinary(commands) !== null;
+}
+
+export function authStatus(): AuthStatus {
+  return detectAuthStatus(commands, authFiles(), ["GEMINI_API_KEY"], false);
+}
+
 export function install(tools: Tool[], installed: boolean) {
-  const hook = { type: "command", command: `bun ${join(CONFIG, "adapters/antigravity/hooks.ts")}`, timeout: 10 };
-  const hooks = readJson(hooksFile, {});
+  const hook = { type: "command", command: `bun ${join(configDir(), "adapters/antigravity/hooks.ts")}`, timeout: 10 };
+  const file = hooksFile();
+  const hooks = readJson(file, {});
   const kinds = new Set(tools.flatMap((tool) => tool.gates ?? []));
   const matcher = Object.keys(TOOL_KINDS).filter((name) => kinds.has(TOOL_KINDS[name])).join("|");
   delete hooks["mango-tools"];
-  if (installed)
+  if (installed) {
     hooks["mango-tools"] = {
       ...(tools.length ? { SessionStart: [hook] } : {}),
       PreInvocation: [hook],
@@ -27,25 +47,24 @@ export function install(tools: Tool[], installed: boolean) {
       PostToolUse: [{ matcher: "*", hooks: [hook] }],
       Stop: [hook],
     };
-  if (Object.keys(hooks).length === 0) rmSync(hooksFile, { force: true });
-  else writeJson(hooksFile, hooks);
-
-  const skills = tools.flatMap((tool) => (tool.skill ? [tool.skill] : []));
-  for (const name of readJson(record, { skills: [] }).skills) rmSync(skillDir(name), { recursive: true, force: true });
-  for (const skill of skills) {
-    mkdirSync(skillDir(skill.name), { recursive: true });
-    cpSync(skill.file, join(skillDir(skill.name), "SKILL.md"));
   }
-  if (installed) writeJson(record, { skills: skills.map((skill) => skill.name) });
+  if (Object.keys(hooks).length === 0) rmSync(file, { force: true });
+  else writeJson(file, hooks);
+
+  syncSkills(skillsRoot(), id, tools, installed);
 }
 
 export function checks(tools: Tool[]): Check[] {
-  const entry = readJson(hooksFile, {})["mango-tools"];
+  const file = hooksFile();
+  const entry = readJson(file, {})["mango-tools"];
   const script = entry?.PreInvocation?.[0]?.command.replace(/^bun /, "");
-  const skills = tools.flatMap((tool) => (tool.skill ? [tool.skill.name] : []));
-  const missing = skills.filter((name) => !existsSync(join(skillDir(name), "SKILL.md")));
   return [
-    !entry ? { state: "fail", label: "Antigravity hooks", detail: `no mango-tools entry in ${tilde(hooksFile)}` } : existsSync(script) ? { state: "ok", label: "Antigravity hooks", detail: tilde(hooksFile) } : { state: "fail", label: "Antigravity hooks", detail: `${tilde(script)} is missing` },
-    missing.length ? { state: "fail", label: "Antigravity skills", detail: `missing: ${missing.join(", ")}` } : { state: "ok", label: "Antigravity skills", detail: `${skills.length} in ${tilde(join(root, "skills"))}` },
+    !entry
+      ? { state: "fail", label: "Antigravity hooks", detail: `no mango-tools entry in ${tilde(file)}` }
+      : existsSync(script)
+        ? { state: "ok", label: "Antigravity hooks", detail: tilde(file) }
+        : { state: "fail", label: "Antigravity hooks", detail: `${tilde(script)} is missing` },
+    checkSkills("Antigravity", skillsRoot(), tools),
+    checkAuth("Antigravity", authStatus(), "agy"),
   ];
 }

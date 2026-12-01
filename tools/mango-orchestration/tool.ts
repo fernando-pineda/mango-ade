@@ -1,8 +1,10 @@
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { canonicalAdapter } from "../adapters/registry.ts";
 import { readJson } from "../core/paths.ts";
 import type { Context, Tool } from "../core/tools.ts";
 
-type Provider = {
+export type ProviderProfile = {
   launch: string;
   worktreeLaunch: string;
   default: string;
@@ -11,22 +13,58 @@ type Provider = {
   advisor: string;
 };
 
-const provider = (harness: string): Provider => readJson(join(import.meta.dir, "providers", `${harness}.json`), null);
+const PROVIDERS_DIR = join(import.meta.dir, "providers");
+
+const FALLBACK_PROFILE: ProviderProfile = {
+  launch: "MANGO_ROLE={role} <agent> '<brief>'",
+  worktreeLaunch: "mango session new --name <task> --cwd <worktree> -- <agent>",
+  default: "default",
+  subagent: "default",
+  levels: {
+    Low: { worker: "default" },
+    Medium: { worker: "default" },
+    Large: { worker: "default" },
+  },
+  advisor: "default",
+};
+
+export function listProviders(): string[] {
+  if (!existsSync(PROVIDERS_DIR)) return [];
+  return readdirSync(PROVIDERS_DIR)
+    .filter((file) => file.endsWith(".json"))
+    .map((file) => file.slice(0, -".json".length))
+    .sort();
+}
+
+export function resolveProvider(harness?: string): { id: string; profile: ProviderProfile } {
+  const requested = canonicalAdapter(harness || process.env.MANGO_PROVIDER || "antigravity");
+  const file = join(PROVIDERS_DIR, `${requested}.json`);
+  if (existsSync(file)) {
+    const parsed = readJson(file, null);
+    if (parsed) return { id: requested, profile: parsed };
+  }
+  const fallbackFile = join(PROVIDERS_DIR, "antigravity.json");
+  if (existsSync(fallbackFile)) {
+    const parsed = readJson(fallbackFile, null);
+    if (parsed) return { id: "antigravity", profile: parsed };
+  }
+  return { id: requested, profile: FALLBACK_PROFILE };
+}
 
 const effectiveRole = (role: string | undefined): string | undefined =>
   role || (process.env.MANGO_PARENT ? "worker" : undefined);
 
-function workerSession(role: string, table: Provider): string {
+function workerSession(role: string, table: ProviderProfile): string {
   return [
     `mango-orchestration: you are the single-session ${role} for this task, working in your own git worktree. Own the entire lifecycle end-to-end: recon, best-practice skill exploration, planning (when Medium/Large), implementation, review, checks, and evidence.`,
-    `- Delegation: use ONLY native subagents (\`invoke_subagent\` on \`${table.subagent}\`) if you need helpers (recon, checks, review). NEVER spawn nested \`mango session new\` sessions or external CLI models (\`agy -p\`, etc.).`,
+    `- Delegation: use ONLY native subagents (\`invoke_subagent\` on \`${table.subagent}\`) if you need helpers (recon, checks, review). NEVER spawn nested \`mango session new\` sessions or external CLI models.`,
     "- Deliverable: inside a git repo (unless the brief explicitly says otherwise), open a PR with Conventional Commits (subject <= 72 chars), zero Claude attribution, and a brief body carrying real `Evidence` tables (UI before/after screenshots via `--attach` or backend request/output) and exact `Checks`. Never merge PRs.",
     "- Hygiene & reporting: before reporting, stop every process you started, delete scratch/temp files and build/cache leftovers you created (keep committed/pushed work), then report via `mango status done` and `mango send \"$MANGO_PARENT\" ...` with the exact report requested.",
   ].join("\n");
 }
 
 function session({ harness, model, role }: Context): string {
-  const table = provider(harness);
+  const { profile: table } = resolveProvider(harness);
   const activeRole = effectiveRole(role);
   if (activeRole) return workerSession(activeRole, table);
   const perWorker = Object.entries(table.levels).map(([level, models]) => `${level} ${models.worker}`).join(", ");
@@ -36,7 +74,7 @@ function session({ harness, model, role }: Context): string {
     "mango-orchestration: classify every task before working and make the first line of your reply `Triage: <Low|Medium|Large>, <reason>`.",
     "- Low: one obvious change in one place. Medium: several files or a behavior change with a clear plan. Large: design decisions, security, data, infrastructure or anything hard to revert. A question or read-only lookup is not a task; answer it yourself.",
     `- You coordinate (your model is ${model}; default ${table.default}). Triage fast and delegate immediately so you stay fast. Launch ONE Mango worker session per task (NEVER separate Mango sessions for plan, build, and review of the same task); parallelize independent tasks in separate git worktrees (never overlap files).`,
-    `- Inside Mango (\`MANGO_SESSION\` set), launch each task's single worker with \`${worktreeLaunch}\` (pre-trusts the folder without prompts), collect via \`mango inbox --wait\`, send follow-up fixes to the SAME worker via \`mango send\`, and close finished sessions. Outside Mango, launch with \`${launch("worker")}\` (report in \`response\` JSON).`,
+    `- Inside Mango (\`MANGO_SESSION\` set), launch each task's single worker with \`${worktreeLaunch}\`, collect via \`mango inbox --wait\`, send follow-up fixes to the SAME worker via \`mango send\`, and close finished sessions. Outside Mango, launch with \`${launch("worker")}\` (report in \`response\` JSON).`,
     `- Worker model by level: ${perWorker}. Advisor: ${table.advisor} (only when a design decision is unclear or after a second failed review). Workers handle recon, skills, planning, coding, review, checks, and PR inside that one session using ONLY native subagents (\`${table.subagent}\`).`,
     "- Brief = goal, owned files, off-limits files, verification, and deliverable (inside a git repo: opened PR with Conventional Commits <= 72 chars, real `Evidence` + `Checks` tables, zero Claude attribution, unless told otherwise).",
     "- Review & verify: inspect the worker's PR diff, checks, and evidence yourself. If fixes are needed, send `file:line: reason` findings back to the same worker session. Never merge PRs by default; leave verified PRs open with URL, checks, and evidence unless the user explicitly asks to merge. Do not block the conversation waiting for background workers.",

@@ -1,0 +1,18 @@
+{
+  "launch": "MANGO_ROLE={role} opencode run '<brief>' --model {model} --format json",
+  "worktreeLaunch": "mango session new --provider opencode --name <task> --cwd <worktree> -- --model {model} \"Read your brief at <path> and start.\"",
+  "default": "anthropic/claude-sonnet-4-5",
+  "subagent": "anthropic/claude-haiku-4-5",
+  "levels": {
+    "Low": {
+      "worker": "anthropic/claude-haiku-4-5"
+    },
+    "Medium": {
+      "worker": "anthropic/claude-sonnet-4-5"
+    },
+    "Large": {
+      "worker": "anthropic/claude-opus-4-5"
+    }
+  },
+  "advisor": "anthropic/claude-opus-4-5"
+}

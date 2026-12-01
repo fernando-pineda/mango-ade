@@ -2,14 +2,17 @@ import { bold, dim, fit, green, orange, width, wrap } from "./ui.ts";
 
 export type Item = { name: string; description: string; checked: boolean; unavailable?: string };
 
-export async function choose(title: string, items: Item[]): Promise<string[] | null> {
+export async function choose(title: string, items: Item[], summaryLabel = "Tools"): Promise<string[] | null> {
   const out = process.stdout;
   const input = process.stdin;
   let cursor = 0;
   let drawn = 0;
-  const clear = () => out.write(drawn ? `\x1b[${drawn}A\x1b[0J` : "");
+  const clear = () => {
+    if (drawn) out.write(`\x1b[${drawn}A\x1b[J`);
+    drawn = 0;
+  };
   const draw = () => {
-    const room = width() - 8;
+    const room = width() - 6;
     const lines = [
       ` ${bold(title)}`,
       ...items.flatMap((item, i) => {
@@ -34,7 +37,8 @@ export async function choose(title: string, items: Item[]): Promise<string[] | n
       if (key === "\r" || key === "\n") {
         const chosen = items.filter((item) => item.checked && !item.unavailable).map((item) => item.name);
         clear();
-        console.log(wrap(chosen.join(", ") || "none", width() - 12).map((line, i) => ` ${i ? " " : green("◆")} ${i ? "       " : bold("Tools  ")}${line}`).join("\n"));
+        const pad = " ".repeat(summaryLabel.length + 2);
+        console.log(wrap(chosen.join(", ") || "none", width() - summaryLabel.length - 7).map((line, i) => ` ${i ? " " : green("◆")} ${i ? pad : bold(`${summaryLabel}  `)}${line}`).join("\n"));
         return chosen;
       }
       if (key === "q" || key === "\x03" || key === "\x1b") {

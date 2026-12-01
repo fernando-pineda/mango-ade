@@ -15,26 +15,42 @@
 
 # @mango-ade/tools
 
-`mango-tools` installs skills, rules, turn reminders, and lifecycle hooks for coding agents in one command. It works independently of the Mango daemon and CLI. Antigravity CLI (`agy`) is the supported harness today; each harness lives in one folder under `adapters/`.
+`mango-tools` installs skills, rules, turn reminders, and lifecycle hooks for coding agent CLIs in one command. It works independently of the Mango daemon and CLI. Each provider adapter lives in its own folder under `adapters/` and is discovered dynamically.
+
+## Supported Providers
+
+| Provider | CLI | Config & Skills Root | Hooks | Auth Check |
+| --- | --- | --- | --- | --- |
+| `antigravity` | `agy` | `~/.gemini/config` | `hooks.json` | OAuth/account file or `GEMINI_API_KEY` |
+| `claude` | `claude` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | `settings.json` | Credentials file or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` |
+| `codex` | `codex` | `$CODEX_HOME` or `~/.codex` | Skills only | `auth.json` or `OPENAI_API_KEY` / `CODEX_API_KEY` |
+| `opencode` | `opencode` | `~/.config/opencode` | Skills only | OpenCode auth/config file or `OPENCODE_API_KEY` |
+| `cursor` | `cursor-agent` / `agent` | `~/.cursor` | Skills only | Auth file or `CURSOR_API_KEY` / `CURSOR_AUTH_TOKEN` |
+| `gemini` | `gemini` | `$GEMINI_CLI_HOME` or `~/.gemini` | `settings.json` | OAuth/account file or `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
+
+Auth detection checks file presence and environment variable presence only and never reads or exposes secret contents.
 
 ## Requirements
 
-- `bun` 1.3.0 or newer on `PATH`
-- `agy` (Antigravity CLI)
-- Tool-specific binaries checked automatically during install and `--doctor`:
+- **`bun` 1.3.0 or newer on `PATH` (required)**: `@mango-ade/tools` runs its installer, hooks, and tools on Bun. Invoking via `npx @mango-ade/tools@latest` still requires `bun` on `PATH` (plain `npx` without Bun installed is not supported). Install Bun from [https://bun.sh](https://bun.sh).
+- **At least one supported coding agent CLI on `PATH`**: `agy` (Antigravity), `claude` (Claude Code), `codex` (Codex), `opencode` (OpenCode), `cursor-agent` or `agent` (Cursor), or `gemini` (Gemini CLI).
+- **Tool-specific binaries** checked automatically during install and `--doctor`:
   - `bun-tools`: `rg`, `diff`, `git`
   - `mango-mem`: `git`
   - `coding-best-practices`: `npx`
 
+On startup, `mango-tools` inspects all prerequisites upfront and reports every missing prerequisite together instead of stopping at the first missing binary.
+
 ## Installation
 
-Run the interactive installer to choose which tools to install, or pass `--all` or `--tools`:
+Install [Bun](https://bun.sh) first, then run the interactive installer to choose which tools to install, or pass `--all`, `--tools`, and optionally `--providers`:
 
 ```bash
-bunx @mango-ade/tools                      # interactive picker
-npx @mango-ade/tools@latest                # interactive picker (always latest)
-npx @mango-ade/tools@latest --all          # install all available tools
-npx @mango-ade/tools@latest --tools bun-tools,mango-mem
+bunx @mango-ade/tools@latest               # interactive picker (recommended)
+bunx @mango-ade/tools@latest --all         # install all tools for all detected providers
+bunx @mango-ade/tools@latest --all --providers claude,codex
+bunx @mango-ade/tools@latest --tools bun-tools,mango-mem
+npx @mango-ade/tools@latest --all          # Node shim (still requires bun >= 1.3.0 on PATH)
 ```
 
 From a local checkout of `mango-ade`, `tools/setup.sh` accepts the same arguments:
@@ -43,7 +59,7 @@ From a local checkout of `mango-ade`, `tools/setup.sh` accepts the same argument
 ./tools/setup.sh --all
 ```
 
-> Use `@mango-ade/tools@latest` with `npx`. Plain `npx @mango-ade/tools` can reuse an older cached copy.
+> Bun is required on `PATH` even when invoking via `npx`. Always pin `@latest` with `npx` or `bunx` so an older cached version is not reused.
 
 The installer copies the selected tools to `~/.config/mango-tools/`, registers harness hooks and skills, runs self-tests for `bun-tools` and `mango-mem`, and writes launchers to `~/.local/bin/mango-tools` (and `~/.local/bin/mango-mem` when `mango-mem` is selected), falling back to `~/.bun/bin` if needed.
 
