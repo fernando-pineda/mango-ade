@@ -1,6 +1,8 @@
+import type { ReactNode } from "react"
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox"
 
-import { HaloInput, type HaloInputProps } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { cn } from "@/lib/utils"
 
 const Combobox = ComboboxPrimitive.Root
@@ -8,8 +10,17 @@ const Combobox = ComboboxPrimitive.Root
 function ComboboxInput({
   leadingSlot,
   ...props
-}: ComboboxPrimitive.Input.Props & Pick<HaloInputProps, "leadingSlot">) {
-  return <ComboboxPrimitive.Input data-slot="combobox-input" render={<HaloInput leadingSlot={leadingSlot} />} {...props} />
+}: ComboboxPrimitive.Input.Props & { leadingSlot?: ReactNode }) {
+  if (leadingSlot !== undefined && leadingSlot !== null && leadingSlot !== false) {
+    return (
+      <InputGroup>
+        <InputGroupAddon align="inline-start">{leadingSlot}</InputGroupAddon>
+        <ComboboxPrimitive.Input render={<InputGroupInput />} {...props} />
+      </InputGroup>
+    )
+  }
+
+  return <ComboboxPrimitive.Input data-slot="combobox-input" render={<Input />} {...props} />
 }
 
 function ComboboxTrigger({ className, ...props }: ComboboxPrimitive.Trigger.Props) {

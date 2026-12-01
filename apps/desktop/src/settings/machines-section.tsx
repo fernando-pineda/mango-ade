@@ -6,7 +6,7 @@ import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { PlaceIcon } from "@/components/place-icon"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { HaloInput } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
 import { saveHost, type PlaceSnapshot, type Settings } from "@/lib/ipc"
 import { placeAddress, placeDot, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
@@ -81,10 +81,10 @@ function HostForm({ settings, onSaved }: { settings: Settings; onSaved: () => vo
           render={<label />}
           title="Address"
         >
-          <HaloInput
+          <Input
+            className="w-64"
             name="address"
             placeholder="100.64.0.7 or 100.64.0.7:4433"
-            shellClassName="w-64"
             value={address}
             onChange={(event) => {
               setAddress(event.target.value)
@@ -92,10 +92,10 @@ function HostForm({ settings, onSaved }: { settings: Settings; onSaved: () => vo
           />
         </SettingsRow>
         <SettingsRow detail="Written to ~/.config/mango/config.toml." icon={<PencilIcon size={16} />} render={<label />} title="Name">
-          <HaloInput
+          <Input
+            className="w-64"
             name="name"
             placeholder="host"
-            shellClassName="w-64"
             value={name}
             onChange={(event) => {
               setName(event.target.value)

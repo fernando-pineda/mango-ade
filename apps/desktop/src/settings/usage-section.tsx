@@ -5,7 +5,7 @@ import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { PlaceSwitch } from "@/components/place-switch"
 import { Button } from "@/components/ui/button"
-import { HaloInput } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { saveUsageCommand, saveUsageShown, type PlaceId } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
@@ -201,9 +201,9 @@ function AddCommandRow() {
             )
           }}
         >
-          <HaloInput aria-label="Name" name="usage-name" placeholder="Name" shellClassName="w-28 shrink-0" value={name} onChange={(event) => { setName(event.target.value) }} />
+          <Input aria-label="Name" className="w-28 shrink-0" name="usage-name" placeholder="Name" value={name} onChange={(event) => { setName(event.target.value) }} />
           <PlaceSwitch places={places} value={place} onValueChange={setChosen} />
-          <HaloInput aria-label="Command" name="usage-command" placeholder="my-usage --json" shellClassName="min-w-48 flex-1" spellCheck={false} value={command} onChange={(event) => { setCommand(event.target.value) }} />
+          <Input aria-label="Command" className="min-w-48 flex-1" name="usage-command" placeholder="my-usage --json" spellCheck={false} value={command} onChange={(event) => { setCommand(event.target.value) }} />
           <Button disabled={!ready} type="submit">
             Add
           </Button>

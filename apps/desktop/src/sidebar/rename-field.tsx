@@ -1,7 +1,7 @@
 import { useState, type Ref } from "react"
 
 import { renameTo } from "@/actions"
-import { HaloInput } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
 import { report } from "@/lib/report"
 import type { SessionEntry } from "@/state/places"
 
@@ -28,15 +28,12 @@ export function RenameField({ entry, ref, onDone }: { entry: SessionEntry; ref: 
   }
 
   return (
-    <HaloInput
+    <Input
       ref={ref}
+      aria-invalid={invalid || undefined}
       aria-label="Session name"
-      className="text-[13px] md:text-[13px]"
+      className="h-6 min-w-0 flex-1 px-2 py-0 text-[13px] md:text-[13px]"
       data-rename={entry.key}
-      innerRowClassName="h-6 min-h-0 px-2 py-0"
-      invalid={invalid}
-      shellClassName="min-w-0 flex-1"
-      translucent={false}
       value={name}
       onBlur={onDone}
       onChange={(event) => {

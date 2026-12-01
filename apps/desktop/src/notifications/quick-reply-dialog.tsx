@@ -2,7 +2,7 @@ import { useState } from "react"
 
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { Button } from "@/components/ui/button"
-import { HaloInput } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { sendInput } from "@/lib/ipc"
 import { placesStore, type SessionEntry } from "@/state/places"
@@ -45,7 +45,7 @@ function ReplyForm({ entry, onDone }: { entry: SessionEntry; onDone: () => void 
           {entry.session.statusText}
         </p>
       ) : null}
-      <HaloInput
+      <Input
         autoFocus
         aria-label="Reply"
         disabled={!running}

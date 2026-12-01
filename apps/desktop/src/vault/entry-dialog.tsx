@@ -4,7 +4,9 @@ import { EyeIcon } from "@/components/animate-ui/icons/eye"
 import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { Button } from "@/components/ui/button"
-import { HaloInput, HaloTextarea } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
+import { Textarea } from "@/components/ui/textarea"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { addVaultEntry, updateVaultEntry, type PlaceId, type VaultEntry } from "@/lib/ipc"
 
@@ -22,7 +24,7 @@ function save(place: PlaceId, editing: VaultEntry | null, fields: VaultEntry, pa
   return updateVaultEntry(place, editing.name, { ...fields, password: password === "" ? null : password })
 }
 
-function EntryForm({
+export function EntryForm({
   place,
   editing,
   initialName,
@@ -64,36 +66,37 @@ function EntryForm({
       }}
     >
       <FieldLabel label="Name">
-        <HaloInput autoFocus name="name" placeholder="github" value={name} onChange={(event) => { setName(event.target.value) }} />
+        <Input autoFocus name="name" placeholder="github" value={name} onChange={(event) => { setName(event.target.value) }} />
       </FieldLabel>
       <FieldLabel label="User">
-        <HaloInput autoComplete="off" name="user" placeholder="octocat" value={user} onChange={(event) => { setUser(event.target.value) }} />
+        <Input autoComplete="off" name="user" placeholder="octocat" value={user} onChange={(event) => { setUser(event.target.value) }} />
       </FieldLabel>
       <FieldLabel label="Password">
-        <HaloInput
-          autoComplete="new-password"
-          name="password"
-          placeholder={editing === null ? "" : "Unchanged"}
-          spellCheck={false}
-          trailingSlot={
-            <button
+        <InputGroup>
+          <InputGroupInput
+            autoComplete="new-password"
+            name="password"
+            placeholder={editing === null ? "" : "Unchanged"}
+            spellCheck={false}
+            type={passwordShown ? "text" : "password"}
+            value={password}
+            onChange={(event) => { setPassword(event.target.value) }}
+          />
+          <InputGroupAddon align="inline-end">
+            <InputGroupButton
               aria-label={passwordShown ? "Hide password" : "Show password"}
-              className="flex size-6 items-center justify-center rounded hover:text-foreground"
-              type="button"
+              size="icon-xs"
               onClick={() => {
                 setPasswordShown((shown) => !shown)
               }}
             >
               {passwordShown ? <EyeOffIcon animateOnHover size={14} /> : <EyeIcon animateOnHover size={14} />}
-            </button>
-          }
-          type={passwordShown ? "text" : "password"}
-          value={password}
-          onChange={(event) => { setPassword(event.target.value) }}
-        />
+            </InputGroupButton>
+          </InputGroupAddon>
+        </InputGroup>
       </FieldLabel>
       <FieldLabel label="Note">
-        <HaloTextarea name="note" rows={3} value={note} onChange={(event) => { setNote(event.target.value) }} />
+        <Textarea name="note" rows={3} value={note} onChange={(event) => { setNote(event.target.value) }} />
       </FieldLabel>
       {error !== null ? <p className="break-words text-destructive" role="alert">{error}</p> : null}
       <div className="flex justify-end gap-2">
