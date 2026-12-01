@@ -2398,6 +2398,182 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cleanup() {
+    use mango_protocol::bots::{BotVideo, BotsError};
+
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"video-native\"\nlabel = \"Video Native\"\ncommand = \"{}\"\nrestricted = true\n[provider.env]\nFAKE_ACP_VIDEO_CAPABLE = \"1\"\n",
+        fake_provider(),
+        fake_agent().display()
+    );
+    let host = Host::with_providers(&providers);
+    let bot = create(&host, None).await;
+    let mp4 = vec![
+        0, 0, 0, 24, b'f', b't', b'y', b'p', b'm', b'p', b'4', b'2', 0, 0, 0, 0,
+    ];
+
+    let mut client = host.client().await;
+    let (response, mut events) = client
+        .request_stream::<Bots>(BotsRequest::SendWithAttachments {
+            bot,
+            text: "inspect clip".to_owned(),
+            images: Vec::new(),
+            videos: vec![BotVideo {
+                mime_type: "video/mp4".to_owned(),
+                name: Some("demo.mp4".to_owned()),
+                data: mp4.clone(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(response, BotsResponse::Accepted);
+    let mut seen = Vec::new();
+    while let Some(event) = events.next().await {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        seen.push(event);
+        if last {
+            break;
+        }
+    }
+    let reply = said(&seen);
+    assert!(reply.contains("fallback_files=1"), "{reply}");
+    assert!(reply.contains("demo.mp4"), "{reply}");
+    assert!(reply.contains("video/mp4"), "{reply}");
+    assert!(!reply.contains("[Attached file:"), "{reply}");
+
+    let mut client2 = host.client().await;
+    let (response2, mut events2) = client2
+        .request_stream::<Bots>(BotsRequest::SendWithAttachments {
+            bot,
+            text: String::new(),
+            images: Vec::new(),
+            videos: vec![BotVideo {
+                mime_type: "video/webm".to_owned(),
+                name: None,
+                data: b"webm-bytes".to_vec(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(response2, BotsResponse::Accepted);
+    while let Some(event) = events2.next().await {
+        if matches!(event.unwrap(), BotEvent::Finished | BotEvent::Failed(_)) {
+            break;
+        }
+    }
+
+    let BotsResponse::History {
+        messages,
+        replying: None,
+    } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    let attachment_id = match &messages[0].parts[..] {
+        [
+            Part::Video {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            },
+            Part::Text(text),
+        ] => {
+            assert_eq!(mime_type, "video/mp4");
+            assert_eq!(name.as_deref(), Some("demo.mp4"));
+            assert_eq!(*size, mp4.len() as u64);
+            assert_eq!(text, "inspect clip");
+            attachment_id.clone()
+        }
+        other => panic!("unexpected parts: {other:?}"),
+    };
+    assert!(matches!(
+        &messages[2].parts[..],
+        [Part::Video {
+            mime_type,
+            name: None,
+            size: 10,
+            ..
+        }] if mime_type == "video/webm"
+    ));
+
+    let fetched = host
+        .request(BotsRequest::Attachment {
+            bot,
+            id: attachment_id.clone(),
+        })
+        .await;
+    assert_eq!(
+        fetched,
+        BotsResponse::Attachment {
+            mime_type: "video/mp4".to_owned(),
+            name: Some(attachment_id.clone()),
+            data: mp4.clone(),
+        }
+    );
+
+    let traversal = host
+        .request(BotsRequest::Attachment {
+            bot,
+            id: "../bots.sqlite3".to_owned(),
+        })
+        .await;
+    assert!(matches!(
+        traversal,
+        BotsResponse::Error(BotsError::Refused(_))
+    ));
+
+    let mut native_spec = spec(None);
+    native_spec.provider = "video-native".to_owned();
+    let BotsResponse::Bot(native_bot) = host.request(BotsRequest::Create(native_spec)).await else {
+        panic!("create video-native failed");
+    };
+    let mut client3 = host.client().await;
+    let (response3, mut events3) = client3
+        .request_stream::<Bots>(BotsRequest::SendWithAttachments {
+            bot: native_bot.id,
+            text: "native check".to_owned(),
+            images: Vec::new(),
+            videos: vec![BotVideo {
+                mime_type: "video/webm".to_owned(),
+                name: Some("native.webm".to_owned()),
+                data: b"native-webm".to_vec(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(response3, BotsResponse::Accepted);
+    let mut seen3 = Vec::new();
+    while let Some(event) = events3.next().await {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        seen3.push(event);
+        if last {
+            break;
+        }
+    }
+    let native_reply = said(&seen3);
+    assert!(
+        native_reply.contains("videos=1 video_mimes=video/webm files=1"),
+        "{native_reply}"
+    );
+
+    assert_eq!(
+        host.request(BotsRequest::Delete(bot)).await,
+        BotsResponse::Accepted
+    );
+    assert!(matches!(
+        host.request(BotsRequest::Attachment {
+            bot,
+            id: attachment_id,
+        })
+        .await,
+        BotsResponse::Error(BotsError::NotFound(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn stop_waits_for_turn_completion_and_kills_unresponsive_agent_cleanly() {
     let host = Host::start();
     let bot = create(&host, None).await;

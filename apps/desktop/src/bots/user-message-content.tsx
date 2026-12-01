@@ -1,22 +1,76 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { FileUIPart } from "ai"
 
+import { formatAttachmentSize } from "@/components/ai-elements/prompt-attachments"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
+import { PlayIcon } from "@/components/animate-ui/icons/play"
 import { XIcon } from "@/components/animate-ui/icons/x"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 
-import type { BotUIMessage } from "./chunks"
+import { parseBotAttachmentUrl, type BotUIMessage } from "./chunks"
 import { CollapsibleText } from "./collapsible-text"
+import { readBotAttachment } from "./ipc"
 
 type PreviewImage = {
   url: string
   alt: string
 }
 
+const MAX_CACHED_VIDEO_URLS = 32
+const videoBlobUrlCache = new Map<string, string>()
+
+function cacheVideoBlobUrl(key: string, url: string): void {
+  if (videoBlobUrlCache.size >= MAX_CACHED_VIDEO_URLS) {
+    const oldest = videoBlobUrlCache.keys().next()
+    if (!oldest.done) {
+      const evicted = videoBlobUrlCache.get(oldest.value)
+      videoBlobUrlCache.delete(oldest.value)
+      if (evicted !== undefined && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(evicted)
+      }
+    }
+  }
+  videoBlobUrlCache.set(key, url)
+}
+
+function estimateDataUrlBytes(url: string): number | null {
+  const marker = ";base64,"
+  const index = url.indexOf(marker)
+  if (index < 0) return null
+  const encoded = url.slice(index + marker.length)
+  if (encoded.length === 0) return 0
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0
+  return Math.max(0, Math.floor((encoded.length * 3) / 4) - padding)
+}
+
+function videoFormatBadge(mimeType: string): string {
+  switch (mimeType.toLowerCase()) {
+    case "video/mp4":
+      return "MP4"
+    case "video/webm":
+      return "WEBM"
+    case "video/quicktime":
+      return "MOV"
+    case "video/x-matroska":
+      return "MKV"
+    case "video/ogg":
+      return "OGG"
+    default:
+      return "VIDEO"
+  }
+}
+
 export function imagePartsOf(message: BotUIMessage): FileUIPart[] {
   return message.parts.filter(
     (part): part is FileUIPart => part.type === "file" && part.mediaType.startsWith("image/"),
+  )
+}
+
+export function videoPartsOf(message: BotUIMessage): FileUIPart[] {
+  return message.parts.filter(
+    (part): part is FileUIPart => part.type === "file" && part.mediaType.startsWith("video/"),
   )
 }
 
@@ -84,6 +138,119 @@ export function ImageLightbox({
   )
 }
 
+function UserVideoAttachment({ part, tone }: { part: FileUIPart; tone: "desktop" | "mobile" }) {
+  const ref = parseBotAttachmentUrl(part.url)
+  const refPlace = ref?.place
+  const refBot = ref?.bot
+  const refAttachmentId = ref?.attachmentId
+  const cacheKey =
+    refPlace !== undefined && refBot !== undefined && refAttachmentId !== undefined
+      ? `${refPlace}:${String(refBot)}:${refAttachmentId}`
+      : null
+  const [loaded, setLoaded] = useState<{ key: string; url: string | null; failed: boolean } | null>(null)
+  const cachedSrc = cacheKey === null ? part.url : (videoBlobUrlCache.get(cacheKey) ?? null)
+  const matchingLoaded = cacheKey !== null && loaded?.key === cacheKey ? loaded : null
+  const resolvedSrc = cachedSrc ?? matchingLoaded?.url ?? null
+  const failed = cachedSrc === null && (matchingLoaded?.failed ?? false)
+
+  useEffect(() => {
+    if (
+      refPlace === undefined ||
+      refBot === undefined ||
+      refAttachmentId === undefined ||
+      cacheKey === null ||
+      videoBlobUrlCache.has(cacheKey)
+    ) {
+      return
+    }
+    let active = true
+    void readBotAttachment(refPlace, refBot, refAttachmentId)
+      .then((buffer) => {
+        if (!active) return
+        const blobUrl = URL.createObjectURL(new Blob([buffer], { type: part.mediaType }))
+        cacheVideoBlobUrl(cacheKey, blobUrl)
+        setLoaded({ key: cacheKey, url: blobUrl, failed: false })
+      })
+      .catch(() => {
+        if (!active) return
+        setLoaded({ key: cacheKey, url: null, failed: true })
+      })
+    return () => {
+      active = false
+    }
+  }, [cacheKey, part.mediaType, refAttachmentId, refBot, refPlace])
+
+  const label = part.filename ?? "Attached video"
+  const sizeBytes = ref !== null ? (ref.size > 0 ? ref.size : null) : estimateDataUrlBytes(part.url)
+  const badge = videoFormatBadge(part.mediaType)
+  const mobile = tone === "mobile"
+
+  return (
+    <div
+      className={cn(
+        "w-full max-w-[300px] overflow-hidden rounded-lg border",
+        mobile ? "border-white/15 bg-black/40" : "border-border/70 bg-background/50",
+      )}
+      data-user-video=""
+    >
+      {resolvedSrc !== null ? (
+        <video
+          aria-label={label}
+          className="block max-h-56 w-full bg-black object-contain"
+          controls
+          playsInline
+          preload="metadata"
+          src={resolvedSrc}
+        />
+      ) : failed ? (
+        <div
+          className={cn(
+            "flex h-28 items-center justify-center gap-2 px-3 text-xs",
+            mobile ? "text-white/60" : "text-muted-foreground",
+          )}
+        >
+          <PlayIcon size={14} />
+          <span>Video preview unavailable</span>
+        </div>
+      ) : (
+        <div
+          className={cn(
+            "flex h-28 items-center justify-center gap-2 px-3 text-xs",
+            mobile ? "text-white/60" : "text-muted-foreground",
+          )}
+        >
+          <LoaderIcon className="animate-spin" size={14} />
+          <span>Loading video...</span>
+        </div>
+      )}
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2 border-t px-2.5 py-1.5 text-[11px]",
+          mobile ? "border-white/10 text-white/80" : "border-border/60 text-muted-foreground",
+        )}
+      >
+        <span
+          className={cn("min-w-0 truncate font-medium", mobile ? "text-white/90" : "text-foreground/90")}
+          title={label}
+        >
+          {label}
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
+          {sizeBytes !== null ? <span>{formatAttachmentSize(sizeBytes)}</span> : null}
+          <span
+            className={cn(
+              "rounded px-1 py-0.5 text-[10px] font-medium tracking-wide",
+              mobile ? "bg-white/10 text-white/75" : "bg-muted text-muted-foreground",
+            )}
+          >
+            {badge}
+          </span>
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export function UserMessageContent({
   message,
   tone = "desktop",
@@ -93,6 +260,7 @@ export function UserMessageContent({
 }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null)
   const images = imagePartsOf(message)
+  const videos = videoPartsOf(message)
   const text = textOfUserMessage(message)
   const single = images.length === 1
 
@@ -125,6 +293,13 @@ export function UserMessageContent({
                 </button>
               )
             })}
+          </div>
+        ) : null}
+        {videos.length > 0 ? (
+          <div className="flex flex-col gap-2">
+            {videos.map((part, index) => (
+              <UserVideoAttachment key={`${message.id}-vid-${String(index)}`} part={part} tone={tone} />
+            ))}
           </div>
         ) : null}
         {text.length > 0 ? (

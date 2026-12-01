@@ -97,7 +97,25 @@ describe("bot persistent FIFO queue", () => {
     expect(second ? reloaded.toBotImageInputs(second.files) : []).toEqual([
       { mimeType: "image/png", name: "shot.png", dataBase64: "AQID" },
     ])
-    expect(reloaded.dequeueBotMessage("local", 1)?.text).toBe("Third task")
+    expect(second ? reloaded.toBotVideoInputs(second.files) : []).toEqual([])
+
+    const video: FileUIPart = {
+      type: "file",
+      mediaType: "video/mp4",
+      filename: "clip.mp4",
+      url: "data:video/mp4;base64,BAUG",
+    }
+    const queuedVideo = reloaded.enqueueBotMessage("local", 1, { text: "Check clip", files: [image, video] })
+    expect(queuedVideo.ok).toBe(true)
+    const dequeuedMixed = reloaded.dequeueBotMessage("local", 1)
+    expect(dequeuedMixed?.text).toBe("Third task")
+    const dequeuedVideo = reloaded.dequeueBotMessage("local", 1)
+    expect(dequeuedVideo ? reloaded.toBotImageInputs(dequeuedVideo.files) : []).toEqual([
+      { mimeType: "image/png", name: "shot.png", dataBase64: "AQID" },
+    ])
+    expect(dequeuedVideo ? reloaded.toBotVideoInputs(dequeuedVideo.files) : []).toEqual([
+      { mimeType: "video/mp4", name: "clip.mp4", dataBase64: "BAUG" },
+    ])
     expect(reloaded.dequeueBotMessage("local", 1)).toBeNull()
   })
 

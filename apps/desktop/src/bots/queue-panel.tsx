@@ -7,11 +7,28 @@ import { cn } from "@/lib/utils"
 
 import type { BotQueueItem, BotQueueState } from "./queue"
 
+function attachmentCountLabel(files: BotQueueItem["files"]): string {
+  let images = 0
+  let videos = 0
+  for (const file of files) {
+    if (file.mediaType.startsWith("video/")) videos += 1
+    else images += 1
+  }
+  if (videos > 0 && images === 0) return videos === 1 ? "1 video" : `${String(videos)} videos`
+  if (images > 0 && videos === 0) return images === 1 ? "1 image" : `${String(images)} images`
+  return `${String(files.length)} attachments`
+}
+
 function queueItemSummary(item: BotQueueItem): string {
   const trimmed = item.text.trim()
   if (trimmed.length > 0) return trimmed
   const count = item.files.length
-  return count === 1 ? "Image attachment" : `${String(count)} image attachments`
+  if (count === 1) {
+    const first = item.files[0]
+    if (first?.filename !== undefined && first.filename.length > 0) return first.filename
+    return first?.mediaType.startsWith("video/") ? "Video attachment" : "Image attachment"
+  }
+  return attachmentCountLabel(item.files)
 }
 
 export function BotQueuePanel({
@@ -87,8 +104,9 @@ export function BotQueuePanel({
       <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
         {queue.items.map((item, index) => {
           const preview = queueItemSummary(item)
-          const imageCount = item.files.length
-          const firstImage = item.files[0]
+          const fileCount = item.files.length
+          const firstFile = item.files[0]
+          const firstIsVideo = firstFile?.mediaType.startsWith("video/") ?? false
           return (
             <div
               key={item.id}
@@ -101,17 +119,23 @@ export function BotQueuePanel({
               <span className={cn("w-4 shrink-0 text-[11px] tabular-nums", mobile ? "text-white/45" : "text-muted-foreground")}>
                 {index + 1}.
               </span>
-              {firstImage !== undefined ? (
-                <img
-                  alt={firstImage.filename ?? "Queued image"}
-                  className="size-4 shrink-0 rounded object-cover"
-                  src={firstImage.url}
-                />
+              {firstFile !== undefined ? (
+                firstIsVideo ? (
+                  <span className="flex size-4 shrink-0 items-center justify-center rounded bg-black/50 text-white">
+                    <PlayIcon size={9} />
+                  </span>
+                ) : (
+                  <img
+                    alt={firstFile.filename ?? "Queued image"}
+                    className="size-4 shrink-0 rounded object-cover"
+                    src={firstFile.url}
+                  />
+                )
               ) : null}
               <span className="min-w-0 flex-1 truncate">{preview}</span>
-              {imageCount > 0 ? (
+              {fileCount > 0 ? (
                 <span className={cn("shrink-0 text-[11px]", mobile ? "text-white/55" : "text-muted-foreground")}>
-                  {imageCount === 1 ? "1 image" : `${String(imageCount)} images`}
+                  {attachmentCountLabel(item.files)}
                 </span>
               ) : null}
               <button

@@ -106,6 +106,16 @@ const partSchema = v.variant("type", [
     name: v.optional(v.string()),
     data: v.string(),
   }),
+  v.object({
+    type: v.literal("video"),
+    mimeType: v.string(),
+    name: v.optional(v.string()),
+    size: v.number(),
+    attachmentId: v.optional(v.string()),
+    data: v.optional(v.string()),
+    place: v.optional(placeIdSchema),
+    bot: v.optional(v.number()),
+  }),
 ])
 
 export type BotImageInput = {
@@ -113,6 +123,8 @@ export type BotImageInput = {
   name?: string
   dataBase64: string
 }
+
+export type BotVideoInput = BotImageInput
 
 const agentOriginSchema = v.object({
   session: v.number(),
@@ -223,8 +235,23 @@ export async function deleteBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("delete_bot", { place, bot })
 }
 
+function withVideoOrigin(parts: StoredMessage["parts"], place: PlaceId, bot: number): StoredMessage["parts"] {
+  return parts.map((part) => (part.type === "video" ? { ...part, place, bot } : part))
+}
+
 export async function botHistory(place: PlaceId, bot: number): Promise<StoredHistory> {
-  return v.parse(historySchema, await invoke("bot_history", { place, bot }))
+  const parsed = v.parse(historySchema, await invoke("bot_history", { place, bot }))
+  return {
+    messages: parsed.messages.map((message) => ({
+      ...message,
+      parts: withVideoOrigin(message.parts, place, bot),
+    })),
+    replying: parsed.replying === null ? null : withVideoOrigin(parsed.replying, place, bot),
+  }
+}
+
+export async function readBotAttachment(place: PlaceId, bot: number, id: string): Promise<ArrayBuffer> {
+  return v.parse(v.instance(ArrayBuffer), await invoke("bot_attachment", { place, bot, id }))
 }
 
 export async function sendToBot(
@@ -233,12 +260,13 @@ export async function sendToBot(
   text: string,
   images: readonly BotImageInput[],
   onChunk: (chunk: BotChunk) => void,
+  videos: readonly BotVideoInput[] = [],
 ): Promise<void> {
   const chunks = new Channel<BotChunk>()
   chunks.onmessage = (chunk) => {
     onChunk(v.parse(chunkSchema, chunk))
   }
-  await invoke("send_to_bot", { place, bot, text, images, chunks })
+  await invoke("send_to_bot", { place, bot, text, images, videos, chunks })
 }
 
 export async function subscribeToBot(place: PlaceId, bot: number, onChunk: (chunk: BotChunk) => void): Promise<boolean> {

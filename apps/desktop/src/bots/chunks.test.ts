@@ -176,6 +176,65 @@ describe("chat events", () => {
     ])
   })
 
+  it("maps stored video parts to attachment URLs and data URLs and parses attachment refs", async () => {
+    const { parseBotAttachmentUrl } = await import("./chunks")
+    const [fromHistory, fromQueue] = storedToUi([
+      {
+        role: "user",
+        sentAtMs: 1_700_000_000_100,
+        parts: [
+          {
+            type: "video",
+            mimeType: "video/mp4",
+            name: "demo.mp4",
+            size: 4096,
+            attachmentId: "1700-0-demo.mp4",
+            place: "host",
+            bot: 9,
+          },
+          { type: "text", text: "Check playback" },
+        ],
+      },
+      {
+        role: "user",
+        sentAtMs: 1_700_000_000_200,
+        parts: [
+          {
+            type: "video",
+            mimeType: "video/webm",
+            name: "queued.webm",
+            size: 3,
+            data: "AQID",
+          },
+        ],
+      },
+    ])
+
+    const videoPart = fromHistory?.parts[0]
+    expect(videoPart).toEqual({
+      type: "file",
+      mediaType: "video/mp4",
+      filename: "demo.mp4",
+      url: "mango-bot-attachment://host/9/1700-0-demo.mp4?size=4096",
+    })
+    if (videoPart?.type === "file") {
+      expect(parseBotAttachmentUrl(videoPart.url)).toEqual({
+        place: "host",
+        bot: 9,
+        attachmentId: "1700-0-demo.mp4",
+        size: 4096,
+      })
+    }
+    expect(fromQueue?.parts).toEqual([
+      {
+        type: "file",
+        mediaType: "video/webm",
+        filename: "queued.webm",
+        url: "data:video/webm;base64,AQID",
+      },
+    ])
+  })
+
   it("maps stored create_agent tool calls for trace rendering", () => {
     const [message] = storedToUi([
       {

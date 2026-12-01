@@ -182,6 +182,15 @@ pub struct BotImage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotVideo {
+    pub mime_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(with = "bytes_or_base64")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Part {
     Text(String),
     Reasoning(String),
@@ -196,6 +205,13 @@ pub enum Part {
         name: Option<String>,
         #[serde(with = "bytes_or_base64")]
         data: Vec<u8>,
+    },
+    Video {
+        mime_type: String,
+        #[serde(default)]
+        name: Option<String>,
+        size: u64,
+        attachment_id: String,
     },
 }
 
@@ -475,6 +491,18 @@ pub enum BotsRequest {
         from_name: String,
         message: String,
     },
+    SendWithAttachments {
+        bot: BotId,
+        text: String,
+        #[serde(default)]
+        images: Vec<BotImage>,
+        #[serde(default)]
+        videos: Vec<BotVideo>,
+    },
+    Attachment {
+        bot: BotId,
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,6 +530,13 @@ pub enum BotsResponse {
         place: String,
         bot: BotId,
         name: String,
+    },
+    Attachment {
+        mime_type: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(with = "bytes_or_base64")]
+        data: Vec<u8>,
     },
 }
 
@@ -571,5 +606,64 @@ mod tests {
         let encoded = postcard::to_stdvec(&delivered).unwrap();
         let decoded: BotsResponse = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, delivered);
+
+        let legacy_send = BotsRequest::Send {
+            bot: BotId(1),
+            text: "hi".to_owned(),
+            images: Vec::new(),
+        };
+        assert_eq!(postcard::to_stdvec(&legacy_send).unwrap()[0], 7);
+
+        let video_send = BotsRequest::SendWithAttachments {
+            bot: BotId(1),
+            text: "check clip".to_owned(),
+            images: Vec::new(),
+            videos: vec![BotVideo {
+                mime_type: "video/mp4".to_owned(),
+                name: Some("clip.mp4".to_owned()),
+                data: vec![0, 0, 0, 24, b'f', b't', b'y', b'p'],
+            }],
+        };
+        let encoded = postcard::to_stdvec(&video_send).unwrap();
+        assert_eq!(encoded[0], 31);
+        let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, video_send);
+
+        let fetch = BotsRequest::Attachment {
+            bot: BotId(1),
+            id: "100-0-clip.mp4".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&fetch).unwrap();
+        assert_eq!(encoded[0], 32);
+        let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, fetch);
+
+        let attachment = BotsResponse::Attachment {
+            mime_type: "video/mp4".to_owned(),
+            name: Some("100-0-clip.mp4".to_owned()),
+            data: vec![1, 2, 3, 4],
+        };
+        let encoded = postcard::to_stdvec(&attachment).unwrap();
+        assert_eq!(encoded[0], 17);
+        let decoded: BotsResponse = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, attachment);
+
+        let image_part = Part::Image {
+            mime_type: "image/png".to_owned(),
+            name: None,
+            data: vec![1, 2],
+        };
+        assert_eq!(postcard::to_stdvec(&image_part).unwrap()[0], 3);
+
+        let video_part = Part::Video {
+            mime_type: "video/mp4".to_owned(),
+            name: Some("clip.mp4".to_owned()),
+            size: 1024,
+            attachment_id: "100-0-clip.mp4".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&video_part).unwrap();
+        assert_eq!(encoded[0], 4);
+        let decoded: Part = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, video_part);
     }
 }

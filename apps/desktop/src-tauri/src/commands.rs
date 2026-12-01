@@ -816,13 +816,26 @@ pub async fn bot_history(
 }
 
 #[tauri::command]
+pub async fn bot_attachment(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    id: String,
+) -> Result<Response, CommandError> {
+    let bytes = bots::attachment(&places.connector(place)?, bot, id).await?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn send_to_bot(
     places: State<'_, Places>,
     keep_alive: State<'_, KeepAlive>,
     place: PlaceId,
     bot: u64,
     text: String,
-    images: Option<Vec<bots::ImageAttachmentInput>>,
+    images: Option<Vec<bots::MediaAttachmentInput>>,
+    videos: Option<Vec<bots::MediaAttachmentInput>>,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
     let _guard = keep_alive.acquire();
@@ -831,6 +844,7 @@ pub async fn send_to_bot(
         bot,
         text,
         images.unwrap_or_default(),
+        videos.unwrap_or_default(),
         chunks,
     )
     .await

@@ -12,9 +12,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
-    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage, BotSpec, Bots,
-    BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer, Effort,
-    ListedBot, Login, Model, Outcome, Part, PeerBot, Provider, ProviderStatus, Role, TaskRunStatus,
+    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage, BotSpec, BotVideo,
+    Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer,
+    Effort, ListedBot, Login, Model, Outcome, Part, PeerBot, Provider, ProviderStatus, Role,
+    TaskRunStatus,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
@@ -46,7 +47,12 @@ const TURN_EVENT_CAPACITY: usize = 4096;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_IMAGES_PER_MESSAGE: usize = 8;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_TOTAL_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+const MAX_VIDEOS_PER_MESSAGE: usize = 4;
+const MAX_VIDEO_BYTES: usize = 12 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES: usize = 12 * 1024 * 1024;
+const MAX_ATTACHMENT_ID_LEN: usize = 128;
+
+static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(0);
 const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 const MAX_ACP_TOOLS: usize = 128;
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
@@ -194,6 +200,22 @@ struct Running {
     primed: bool,
     system_sent: bool,
     supports_image: bool,
+    supports_video: bool,
+}
+
+struct PersistedVideo {
+    mime_type: String,
+    name: Option<String>,
+    size: u64,
+    attachment_id: String,
+    abs_path: PathBuf,
+    data: Vec<u8>,
+}
+
+struct MessageInput {
+    text: String,
+    images: Vec<BotImage>,
+    videos: Vec<PersistedVideo>,
 }
 
 struct TurnLog {
@@ -343,7 +365,7 @@ fn parts_to_events(parts: &[Part]) -> Vec<BotEvent> {
                     });
                 }
             }
-            Part::Image { .. } => {}
+            Part::Image { .. } | Part::Video { .. } => {}
         }
     }
     events
@@ -462,8 +484,15 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::Delete(bot) => shared.delete(bot).await,
             BotsRequest::History(bot) => shared.history(bot),
             BotsRequest::Send { bot, text, images } => {
-                shared.clone().send(bot, text, images, events)
+                shared.clone().send(bot, text, images, Vec::new(), events)
             }
+            BotsRequest::SendWithAttachments {
+                bot,
+                text,
+                images,
+                videos,
+            } => shared.clone().send(bot, text, images, videos, events),
+            BotsRequest::Attachment { bot, id } => shared.read_attachment(bot, &id),
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
             BotsRequest::Clear(bot) => shared.clear(bot),
@@ -844,6 +873,12 @@ impl<H: Host> Shared<H> {
             return Err(BotsError::Busy(bot));
         }
         self.store.clear(bot)?;
+        let attachments = self.workspace(bot).join("attachments");
+        match std::fs::remove_dir_all(&attachments) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("bots cannot remove {}: {error}", attachments.display()),
+        }
         if let Some(state) = self.live().bots.get_mut(&bot) {
             state.unseen_reports.clear();
         }
@@ -1130,9 +1165,10 @@ impl<H: Host> Shared<H> {
         bot: BotId,
         text: String,
         images: Vec<BotImage>,
+        videos: Vec<BotVideo>,
         events: EventSink<Bots>,
     ) -> Result<BotsResponse, BotsError> {
-        validate_message_input(&text, &images)?;
+        validate_message_input(&text, &images, &videos)?;
         let bot = self.store.bot(bot)?;
         let turn = Arc::new(Turn::new());
         let (replay, rx) = turn.subscribe();
@@ -1145,9 +1181,59 @@ impl<H: Host> Shared<H> {
             state.idle += 1;
             state.turn = Some(turn.clone());
         }
+        let persisted_videos = match self.persist_video_attachments(bot.id, videos) {
+            Ok(persisted) => persisted,
+            Err(error) => {
+                let mut live = self.live();
+                if let Some(state) = live.bots.get_mut(&bot.id) {
+                    state.turn = None;
+                }
+                return Err(error);
+            }
+        };
         tokio::spawn(forward_events(events, replay, rx));
-        tokio::spawn(self.run_turn(bot, Some((text, images)), turn));
+        tokio::spawn(self.run_turn(
+            bot,
+            Some(MessageInput {
+                text,
+                images,
+                videos: persisted_videos,
+            }),
+            turn,
+        ));
         Ok(BotsResponse::Accepted)
+    }
+
+    fn read_attachment(&self, bot: BotId, id: &str) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        if !is_valid_attachment_id(id) {
+            return Err(BotsError::Refused("invalid attachment id".to_owned()));
+        }
+        let mime_type = std::path::Path::new(id)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(attachment_mime_from_extension)
+            .ok_or_else(|| BotsError::Refused("unsupported attachment type".to_owned()))?;
+        let path = self.workspace(bot).join("attachments").join(id);
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Err(BotsError::Refused("attachment not found".to_owned())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(BotsError::Refused("attachment not found".to_owned()));
+            }
+            Err(error) => return Err(storage(error)),
+        };
+        if metadata.len() > MAX_VIDEO_BYTES as u64 {
+            return Err(BotsError::Refused(
+                "attachment exceeds size limit".to_owned(),
+            ));
+        }
+        let data = std::fs::read(&path).map_err(storage)?;
+        Ok(BotsResponse::Attachment {
+            mime_type: mime_type.to_owned(),
+            name: Some(id.to_owned()),
+            data,
+        })
     }
 
     fn subscribe(&self, bot: BotId, events: EventSink<Bots>) -> Result<BotsResponse, BotsError> {
@@ -1168,13 +1254,14 @@ impl<H: Host> Shared<H> {
     async fn run_turn(
         self: Arc<Self>,
         bot: Bot,
-        mut input: Option<(String, Vec<BotImage>)>,
+        mut input: Option<MessageInput>,
         mut turn: Arc<Turn>,
     ) {
         loop {
             let recent = self.store.history(bot.id, context::RECENT_MESSAGES);
-            if let Some((text, images)) = &input {
-                let mut user_parts: Vec<Part> = images
+            if let Some(message) = &input {
+                let mut user_parts: Vec<Part> = message
+                    .images
                     .iter()
                     .map(|image| Part::Image {
                         mime_type: image.mime_type.clone(),
@@ -1182,8 +1269,14 @@ impl<H: Host> Shared<H> {
                         data: image.data.clone(),
                     })
                     .collect();
-                if !text.is_empty() {
-                    user_parts.push(Part::Text(text.clone()));
+                user_parts.extend(message.videos.iter().map(|video| Part::Video {
+                    mime_type: video.mime_type.clone(),
+                    name: video.name.clone(),
+                    size: video.size,
+                    attachment_id: video.attachment_id.clone(),
+                }));
+                if !message.text.is_empty() {
+                    user_parts.push(Part::Text(message.text.clone()));
                 }
                 let user = ChatMessage {
                     role: Role::User,
@@ -1203,17 +1296,7 @@ impl<H: Host> Shared<H> {
                 }
             });
             let mut outcome = match recent {
-                Ok(recent) => {
-                    self.reply(
-                        &bot,
-                        input
-                            .as_ref()
-                            .map(|(text, images)| (text.as_str(), images.as_slice())),
-                        &recent,
-                        &turn,
-                    )
-                    .await
-                }
+                Ok(recent) => self.reply(&bot, input.as_ref(), &recent, &turn).await,
                 Err(error) => Err(describe(&error)),
             };
             limit.abort();
@@ -1344,7 +1427,7 @@ impl<H: Host> Shared<H> {
     async fn reply(
         &self,
         bot: &Bot,
-        input: Option<(&str, &[BotImage])>,
+        input: Option<&MessageInput>,
         recent: &[ChatMessage],
         turn: &Turn,
     ) -> Result<(), String> {
@@ -1386,9 +1469,13 @@ impl<H: Host> Shared<H> {
             .get_mut(&bot.id)
             .map(|state| std::mem::take(&mut state.unseen_reports))
             .unwrap_or_default();
-        let (body, images) = match input {
-            Some((text, images)) => (context::with_reports(&unseen, text), images),
-            None => (context::report_prompt(&unseen), &[][..]),
+        let (body, images, videos) = match input {
+            Some(message) => (
+                context::with_reports(&unseen, &message.text),
+                message.images.as_slice(),
+                message.videos.as_slice(),
+            ),
+            None => (context::report_prompt(&unseen), &[][..], &[][..]),
         };
         let prompt_text = if running.primed {
             body
@@ -1401,7 +1488,14 @@ impl<H: Host> Shared<H> {
             let prior_recent = context::without_unseen(recent, &unseen);
             context::first_prompt(system.as_deref(), &memory, &prior_recent, &body)
         };
-        let blocks = self.prompt_blocks(bot.id, running.supports_image, prompt_text, images)?;
+        let blocks = self.prompt_blocks(
+            bot.id,
+            running.supports_image,
+            running.supports_video,
+            prompt_text,
+            images,
+            videos,
+        )?;
         running.primed = true;
         let result = self.prompt(&mut running, blocks, turn).await;
         match result {
@@ -1427,14 +1521,62 @@ impl<H: Host> Shared<H> {
         &self,
         bot: BotId,
         supports_image: bool,
+        supports_video: bool,
         prompt_text: String,
         images: &[BotImage],
+        videos: &[PersistedVideo],
     ) -> Result<Vec<Value>, String> {
-        if supports_image || images.is_empty() {
-            let mut blocks = Vec::new();
-            if !prompt_text.is_empty() || images.is_empty() {
-                blocks.push(json!({ "type": "text", "text": prompt_text }));
-            }
+        let mut notes = Vec::new();
+        if !supports_image && !images.is_empty() {
+            let paths = self.write_workspace_attachments(bot, images)?;
+            notes.push(format!(
+                "Attached image files in your workspace (read these files directly):\n{}",
+                paths
+                    .iter()
+                    .map(|path| format!("- {path}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        if !videos.is_empty() {
+            let lines = videos
+                .iter()
+                .map(|video| {
+                    let display_name = video
+                        .name
+                        .as_deref()
+                        .unwrap_or(video.attachment_id.as_str());
+                    format!(
+                        "- attachments/{} (name: {}, mime: {}, size: {} bytes, path: {})",
+                        video.attachment_id,
+                        display_name,
+                        video.mime_type,
+                        video.size,
+                        video.abs_path.display()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            notes.push(format!(
+                "Attached video files in your workspace (read or inspect these files directly, e.g. with ffprobe/ffmpeg):\n{lines}"
+            ));
+        }
+
+        let combined_text = if notes.is_empty() {
+            prompt_text
+        } else if prompt_text.trim().is_empty() {
+            notes.join("\n\n")
+        } else {
+            format!("{prompt_text}\n\n{}", notes.join("\n\n"))
+        };
+
+        let mut blocks = Vec::new();
+        let has_native_media =
+            (supports_image && !images.is_empty()) || (supports_video && !videos.is_empty());
+        if !combined_text.is_empty() || !has_native_media {
+            blocks.push(json!({ "type": "text", "text": combined_text }));
+        }
+        if supports_image {
             for image in images {
                 blocks.push(json!({
                     "type": "image",
@@ -1442,24 +1584,49 @@ impl<H: Host> Shared<H> {
                     "mimeType": image.mime_type,
                 }));
             }
-            return Ok(blocks);
         }
+        if supports_video {
+            for video in videos {
+                blocks.push(json!({
+                    "type": "video",
+                    "data": STANDARD.encode(&video.data),
+                    "mimeType": video.mime_type,
+                }));
+            }
+        }
+        Ok(blocks)
+    }
 
-        let paths = self.write_workspace_attachments(bot, images)?;
-        let note = format!(
-            "Attached image files in your workspace (read these files directly):\n{}",
-            paths
-                .iter()
-                .map(|path| format!("- {path}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        let combined = if prompt_text.trim().is_empty() {
-            note
-        } else {
-            format!("{prompt_text}\n\n{note}")
-        };
-        Ok(vec![json!({ "type": "text", "text": combined })])
+    fn persist_video_attachments(
+        &self,
+        bot: BotId,
+        videos: Vec<BotVideo>,
+    ) -> Result<Vec<PersistedVideo>, BotsError> {
+        if videos.is_empty() {
+            return Ok(Vec::new());
+        }
+        let dir = self.workspace(bot).join("attachments");
+        private_dir(&dir).map_err(storage)?;
+        let stamp = now_ms();
+        let mut persisted = Vec::with_capacity(videos.len());
+        for video in videos {
+            let ext = video_extension(&video.mime_type).unwrap_or("bin");
+            let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
+            let filename =
+                safe_attachment_filename(stamp, seq, video.name.as_deref(), ext, "video");
+            let abs_path = dir.join(&filename);
+            std::fs::write(&abs_path, &video.data).map_err(storage)?;
+            let size = video.data.len() as u64;
+            persisted.push(PersistedVideo {
+                mime_type: video.mime_type,
+                name: video.name,
+                size,
+                attachment_id: filename,
+                abs_path,
+                data: video.data,
+            });
+        }
+        Ok(persisted)
     }
 
     fn write_workspace_attachments(
@@ -1471,9 +1638,11 @@ impl<H: Host> Shared<H> {
         private_dir(&dir).map_err(|error| error.to_string())?;
         let stamp = now_ms();
         let mut paths = Vec::with_capacity(images.len());
-        for (index, image) in images.iter().enumerate() {
+        for image in images {
+            let ext = image_extension(&image.mime_type).unwrap_or("bin");
+            let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
             let filename =
-                safe_attachment_filename(stamp, index, image.name.as_deref(), &image.mime_type);
+                safe_attachment_filename(stamp, seq, image.name.as_deref(), ext, "image");
             let target = dir.join(&filename);
             std::fs::write(&target, &image.data).map_err(|error| error.to_string())?;
             paths.push(format!("attachments/{filename}"));
@@ -1542,6 +1711,9 @@ impl<H: Host> Shared<H> {
         let supports_image = initialized["agentCapabilities"]["promptCapabilities"]["image"]
             .as_bool()
             .unwrap_or(false);
+        let supports_video = initialized["agentCapabilities"]["promptCapabilities"]["video"]
+            .as_bool()
+            .unwrap_or(false);
         let mode = context::system_prompt_mode(&initialized);
         let mut params = json!({
             "cwd": workspace,
@@ -1596,6 +1768,7 @@ impl<H: Host> Shared<H> {
             primed: false,
             system_sent: mode.is_some(),
             supports_image,
+            supports_video,
         })
     }
 
@@ -2643,17 +2816,53 @@ fn image_extension(mime_type: &str) -> Option<&'static str> {
     }
 }
 
+fn video_extension(mime_type: &str) -> Option<&'static str> {
+    match mime_type {
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/quicktime" => Some("mov"),
+        "video/x-matroska" => Some("mkv"),
+        "video/ogg" => Some("ogv"),
+        _ => None,
+    }
+}
+
+fn attachment_mime_from_extension(ext: &str) -> Option<&'static str> {
+    match ext {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "mp4" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
+        "mkv" => Some("video/x-matroska"),
+        "ogv" | "ogg" => Some("video/ogg"),
+        _ => None,
+    }
+}
+
+fn is_valid_attachment_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ATTACHMENT_ID_LEN
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
 fn safe_attachment_filename(
     stamp: u64,
-    index: usize,
+    seq: u64,
     name: Option<&str>,
-    mime_type: &str,
+    ext: &str,
+    default_stem: &str,
 ) -> String {
-    let ext = image_extension(mime_type).unwrap_or("bin");
     let raw_stem = name
         .and_then(|value| std::path::Path::new(value).file_stem())
         .and_then(|value| value.to_str())
-        .unwrap_or("image");
+        .unwrap_or(default_stem);
     let sanitized: String = raw_stem
         .chars()
         .map(|ch| {
@@ -2666,23 +2875,32 @@ fn safe_attachment_filename(
         .take(40)
         .collect();
     let stem = if sanitized.trim_matches('_').is_empty() {
-        "image"
+        default_stem
     } else {
         sanitized.as_str()
     };
-    format!("{stamp}-{index}-{stem}.{ext}")
+    format!("{stamp}-{seq}-{stem}.{ext}")
 }
 
-fn validate_message_input(text: &str, images: &[BotImage]) -> Result<(), BotsError> {
+fn validate_message_input(
+    text: &str,
+    images: &[BotImage],
+    videos: &[BotVideo],
+) -> Result<(), BotsError> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(BotsError::Refused("the message is too long".to_owned()));
     }
-    if text.trim().is_empty() && images.is_empty() {
+    if text.trim().is_empty() && images.is_empty() && videos.is_empty() {
         return Err(BotsError::Refused("the message is empty".to_owned()));
     }
     if images.len() > MAX_IMAGES_PER_MESSAGE {
         return Err(BotsError::Refused(format!(
             "attach at most {MAX_IMAGES_PER_MESSAGE} images per message"
+        )));
+    }
+    if videos.len() > MAX_VIDEOS_PER_MESSAGE {
+        return Err(BotsError::Refused(format!(
+            "attach at most {MAX_VIDEOS_PER_MESSAGE} videos per message"
         )));
     }
     let mut total = 0usize;
@@ -2702,9 +2920,31 @@ fn validate_message_input(text: &str, images: &[BotImage]) -> Result<(), BotsErr
             ));
         }
         total = total.saturating_add(image.data.len());
-        if total > MAX_TOTAL_IMAGE_BYTES {
+        if total > MAX_TOTAL_ATTACHMENT_BYTES {
             return Err(BotsError::Refused(
-                "the attached images exceed the 12 MiB message limit".to_owned(),
+                "the attached files exceed the 12 MiB message limit".to_owned(),
+            ));
+        }
+    }
+    for video in videos {
+        if video_extension(&video.mime_type).is_none() {
+            return Err(BotsError::Refused(format!(
+                "unsupported video type {}",
+                video.mime_type
+            )));
+        }
+        if video.data.is_empty() {
+            return Err(BotsError::Refused("the attached video is empty".to_owned()));
+        }
+        if video.data.len() > MAX_VIDEO_BYTES {
+            return Err(BotsError::Refused(
+                "an attached video exceeds the 12 MiB limit".to_owned(),
+            ));
+        }
+        total = total.saturating_add(video.data.len());
+        if total > MAX_TOTAL_ATTACHMENT_BYTES {
+            return Err(BotsError::Refused(
+                "the attached files exceed the 12 MiB message limit".to_owned(),
             ));
         }
     }
@@ -2993,38 +3233,101 @@ mod tests {
 
     #[test]
     fn validate_message_input_enforces_mime_count_and_size_limits() {
-        use mango_protocol::bots::BotImage;
+        use mango_protocol::bots::{BotImage, BotVideo};
 
         let ok = BotImage {
             mime_type: "image/png".to_owned(),
             name: Some("a.png".to_owned()),
             data: vec![1, 2, 3],
         };
-        assert!(validate_message_input("", std::slice::from_ref(&ok)).is_ok());
-        assert!(validate_message_input("   ", &[]).is_err());
+        assert!(validate_message_input("", std::slice::from_ref(&ok), &[]).is_ok());
+        assert!(validate_message_input("   ", &[], &[]).is_err());
 
         let bad_mime = BotImage {
             mime_type: "image/svg+xml".to_owned(),
             name: None,
             data: vec![1, 2, 3],
         };
-        assert!(validate_message_input("hi", &[bad_mime]).is_err());
+        assert!(validate_message_input("hi", &[bad_mime], &[]).is_err());
 
         let empty_bytes = BotImage {
             mime_type: "image/png".to_owned(),
             name: None,
             data: Vec::new(),
         };
-        assert!(validate_message_input("hi", &[empty_bytes]).is_err());
+        assert!(validate_message_input("hi", &[empty_bytes], &[]).is_err());
 
         let too_many = vec![ok.clone(); MAX_IMAGES_PER_MESSAGE + 1];
-        assert!(validate_message_input("hi", &too_many).is_err());
+        assert!(validate_message_input("hi", &too_many, &[]).is_err());
 
         let oversized = BotImage {
             mime_type: "image/jpeg".to_owned(),
             name: None,
             data: vec![0; MAX_IMAGE_BYTES + 1],
         };
-        assert!(validate_message_input("hi", &[oversized]).is_err());
+        assert!(validate_message_input("hi", &[oversized], &[]).is_err());
+
+        let ok_video = BotVideo {
+            mime_type: "video/mp4".to_owned(),
+            name: Some("clip.mp4".to_owned()),
+            data: vec![0, 0, 0, 24, b'f', b't', b'y', b'p'],
+        };
+        assert!(validate_message_input("", &[], std::slice::from_ref(&ok_video)).is_ok());
+        for mime in [
+            "video/mp4",
+            "video/webm",
+            "video/quicktime",
+            "video/x-matroska",
+            "video/ogg",
+        ] {
+            let v = BotVideo {
+                mime_type: mime.to_owned(),
+                name: None,
+                data: vec![1, 2, 3],
+            };
+            assert!(validate_message_input("", &[], &[v]).is_ok(), "{mime}");
+        }
+
+        let bad_video_mime = BotVideo {
+            mime_type: "video/x-msvideo".to_owned(),
+            name: Some("clip.avi".to_owned()),
+            data: vec![1, 2, 3],
+        };
+        assert!(validate_message_input("hi", &[], &[bad_video_mime]).is_err());
+
+        let empty_video = BotVideo {
+            mime_type: "video/mp4".to_owned(),
+            name: None,
+            data: Vec::new(),
+        };
+        assert!(validate_message_input("hi", &[], &[empty_video]).is_err());
+
+        let too_many_videos = vec![ok_video.clone(); MAX_VIDEOS_PER_MESSAGE + 1];
+        assert!(validate_message_input("hi", &[], &too_many_videos).is_err());
+
+        let oversized_video = BotVideo {
+            mime_type: "video/webm".to_owned(),
+            name: None,
+            data: vec![0; MAX_VIDEO_BYTES + 1],
+        };
+        assert!(validate_message_input("hi", &[], &[oversized_video]).is_err());
+
+        let combined_img = BotImage {
+            mime_type: "image/png".to_owned(),
+            name: None,
+            data: vec![0; 7 * 1024 * 1024],
+        };
+        let combined_vid = BotVideo {
+            mime_type: "video/mp4".to_owned(),
+            name: None,
+            data: vec![0; 6 * 1024 * 1024],
+        };
+        assert!(validate_message_input("hi", &[combined_img], &[combined_vid]).is_err());
+
+        assert!(is_valid_attachment_id("1700000000000-0-clip.mp4"));
+        assert!(!is_valid_attachment_id("../secret.mp4"));
+        assert!(!is_valid_attachment_id("sub/clip.mp4"));
+        assert!(!is_valid_attachment_id(".hidden.mp4"));
+        assert!(!is_valid_attachment_id(""));
     }
 }
