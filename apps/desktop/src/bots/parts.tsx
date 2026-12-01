@@ -57,6 +57,8 @@ function toolTitle(action: BotAction): string {
   switch (action.name) {
     case "agents":
       return "List agents"
+    case "create_agent":
+      return `Create agent ${action.agent_name} (${action.program})`
     case "prompt_agent":
       return `Delegate to agent ${String(action.agent)}`
     case "read_agent":
@@ -101,6 +103,7 @@ function toolIcon(action: BotAction | null, status: "running" | "error" | undefi
     case "computer":
       return <EyeIcon size={14} />
     case "agents":
+    case "create_agent":
     case "prompt_agent":
     case "read_agent":
     case "wait_agent":

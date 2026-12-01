@@ -171,6 +171,16 @@ impl SessionService {
         self.0.read(session, last).await
     }
 
+    pub async fn create_session(
+        &self,
+        parent: Option<SessionId>,
+        name: String,
+        cwd: Option<String>,
+        command: Vec<String>,
+    ) -> Result<SessionInfo, SessionError> {
+        self.0.create_session(parent, name, cwd, command).await
+    }
+
     pub async fn paste_and_enter(
         &self,
         session: SessionId,
@@ -670,6 +680,18 @@ impl Shared {
         cwd: Option<String>,
         command: Vec<String>,
     ) -> Outcome {
+        self.create_session(parent, name, cwd, command)
+            .await
+            .map(SessionResponse::Created)
+    }
+
+    async fn create_session(
+        self: &Arc<Self>,
+        parent: Option<SessionId>,
+        name: String,
+        cwd: Option<String>,
+        command: Vec<String>,
+    ) -> Result<SessionInfo, SessionError> {
         let name = session_name(&name)?;
         if command.is_empty() {
             return Err(SessionError::EmptyCommand);
@@ -717,7 +739,7 @@ impl Shared {
                     let _ = self.config.lifecycle.send(Lifecycle::AgentCreated(id));
                 }
                 let live = self.register(id, connection);
-                Ok(SessionResponse::Created(live_info(&stored, &live)))
+                Ok(live_info(&stored, &live))
             }
             Err(error) => {
                 self.forget(id, &dir);

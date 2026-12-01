@@ -175,4 +175,46 @@ describe("chat events", () => {
       { type: "text", text: "What is this?", state: "done" },
     ])
   })
+
+  it("maps stored create_agent tool calls for trace rendering", () => {
+    const [message] = storedToUi([
+      {
+        role: "assistant",
+        sentAtMs: 1_700_000_000_001,
+        parts: [
+          {
+            type: "tool",
+            call: 9,
+            action: {
+              name: "create_agent",
+              agent_name: "builder",
+              program: "demo-agent",
+              args: ["--fast"],
+              cwd: "/tmp/repo",
+              parent: null,
+              prompt: "Run tests",
+            },
+            outcome: { type: "text", text: "created agent 12" },
+          },
+        ],
+      },
+    ])
+    expect(message?.parts).toEqual([
+      {
+        type: "dynamic-tool",
+        toolName: "create_agent",
+        toolCallId: "9",
+        input: {
+          agent_name: "builder",
+          program: "demo-agent",
+          args: ["--fast"],
+          cwd: "/tmp/repo",
+          parent: null,
+          prompt: "Run tests",
+        },
+        state: "output-available",
+        output: { type: "text", text: "created agent 12" },
+      },
+    ])
+  })
 })

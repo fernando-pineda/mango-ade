@@ -72,6 +72,15 @@ export const actionSchema = v.variant("name", [
     action: v.string(),
     params_json: v.string(),
   }),
+  v.object({
+    name: v.literal("create_agent"),
+    agent_name: v.string(),
+    program: v.string(),
+    args: v.array(v.string()),
+    cwd: v.nullable(v.string()),
+    parent: v.nullable(v.number()),
+    prompt: v.nullable(v.string()),
+  }),
 ])
 
 export const outcomeSchema = v.variant("type", [

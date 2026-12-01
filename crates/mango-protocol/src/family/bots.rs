@@ -9,7 +9,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -263,6 +263,14 @@ pub enum Action {
         toolkit: String,
         action: String,
         params_json: String,
+    },
+    CreateAgent {
+        name: String,
+        program: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        parent: Option<SessionId>,
+        prompt: Option<String>,
     },
 }
 

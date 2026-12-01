@@ -46,6 +46,7 @@ enum Command {
     Ping(ping::PingArgs),
     #[command(subcommand)]
     Session(session::SessionCommand),
+    SpawnAgent(session::SpawnAgentArgs),
     Status(status::StatusArgs),
     Send(send::SendArgs),
     Report(report::ReportArgs),
@@ -131,6 +132,7 @@ fn run(command: Command) -> Result<(), CliError> {
             Command::Holder { dir } => mango_session::run_holder(&dir).await?,
             Command::Ping(args) => ping::run(args).await?,
             Command::Session(command) => session::run(command).await?,
+            Command::SpawnAgent(args) => session::spawn_agent(args).await?,
             Command::Status(args) => status::run(args).await?,
             Command::Send(args) => send::run(args).await?,
             Command::Report(args) => report::run(args).await?,

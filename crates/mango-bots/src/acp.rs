@@ -29,6 +29,7 @@ const MANGO_TOOL_PREFIXES: &[&str] = &[
 ];
 const MANGO_TOOLS: &[&str] = &[
     "agents",
+    "create_agent",
     "prompt_agent",
     "read_agent",
     "wait_agent",

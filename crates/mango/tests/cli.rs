@@ -1259,3 +1259,68 @@ fn a_detached_process_left_behind_by_an_ended_session_is_refused_under_systemd()
         &format!("belongs to session {left}, which has ended"),
     );
 }
+
+#[test]
+fn spawn_agent_creates_top_level_and_child_sessions_with_prompt_and_json() {
+    let mut host = Host::start();
+    let workdir = host.dir.join("spawn-dir");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let fake_cli = host.fake_program("spawn-cli");
+
+    let json_out = host.ok(
+        None,
+        &[
+            "spawn-agent",
+            "--name",
+            "top-agent",
+            "--program",
+            fake_cli.to_str().unwrap(),
+            "--dir",
+            workdir.to_str().unwrap(),
+            "--prompt",
+            "hello from cli",
+            "--json",
+            "--",
+            "--alpha",
+        ],
+    );
+    let created: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    let top_id = created["id"].as_u64().unwrap().to_string();
+    host.roots.push(top_id.clone());
+    assert!(created["parent"].is_null(), "{created}");
+    assert_eq!(created["name"], "top-agent");
+    assert_eq!(created["cwd"], workdir.to_string_lossy().as_ref());
+    assert_eq!(
+        created["command"],
+        serde_json::json!([fake_cli.to_str().unwrap(), "--alpha"])
+    );
+    host.wait_for_lines(&top_id, &["args=--alpha|", "hello from cli"]);
+
+    let child_id = host
+        .ok(
+            Some(&top_id),
+            &["spawn-agent", "--name", "child-agent", "--program", "cat"],
+        )
+        .trim()
+        .to_owned();
+    let listed: serde_json::Value =
+        serde_json::from_str(&host.ok(None, &["session", "ls", "--json"])).unwrap();
+    let child_entry = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["id"].as_u64() == child_id.parse().ok())
+        .unwrap();
+    assert_eq!(child_entry["parent"].to_string(), top_id);
+
+    let bystander = host.new_root("bystander");
+    let escape_cmd = format!("mango spawn-agent --parent {bystander} --name escape --program cat");
+    let (agent, recorded) = host.run_steps_in_new_session("insider", &[("escape", &escape_cmd)]);
+    let recorded: std::collections::HashMap<String, String> = recorded.into_iter().collect();
+    refused_with(
+        &recorded["escape"],
+        &format!(
+            "session {agent} may act only on itself and its descendants; session {bystander} is not one of them"
+        ),
+    );
+}

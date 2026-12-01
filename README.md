@@ -22,7 +22,7 @@ Mango is a native Agentic Development Environment built with Tauri 2 and Rust fo
 - **Warm instant-switch terminals**: xterm.js panes backed by persistent PTY session holders that survive app restarts, network drops, and host reconnects.
 - **Agent tree sidebar**: Parent/child session hierarchy across local macOS and remote Linux hosts with live `working`, `waiting`, and `done` status indicators, activity timestamps, and host CPU/RAM/disk metrics.
 - **Per-agent isolated Browser & Computer Use display**: Dedicated Xvfb + Chromium + xdotool display per agent on Linux (and headless Chrome on macOS) with live streaming and owner takeover handoff in the desktop app.
-- **ACP Bots**: Persistent Agent Client Protocol bots per host that can inspect agents, prompt sessions, open URLs, take screenshots, manage memory, and render structured artifacts.
+- **ACP Bots**: Persistent Agent Client Protocol bots per host that can inspect agents, spawn new top-level agent sessions (`create_agent`), prompt sessions, open URLs, take screenshots, manage memory, and render structured artifacts.
 - **Built-in encrypted Vault**: Store credentials once on the host and let agents inject them via environment variables (`mango secret run`) or direct display typing (`mango secret fill`) without ever reading secret values.
 - **Remote Files browser**: Browse host directories, preview text and media files, upload or download transfers, and Cmd+hover file paths directly in terminal output.
 - **`@mango-ade/tools`**: Standalone agent tooling package (`tools/`) bundling `bun-tools` batched script execution, `mango-mem` path-scoped markdown memories, coding rules, and harness lifecycle hooks.
@@ -107,6 +107,9 @@ Inside a Mango terminal session, the daemon sets `MANGO_SESSION`, `MANGO_PARENT`
 ```bash
 # Start a child session in a specific directory
 mango session new --name api-worker --cwd ~/work/mango-ade -- zsh
+
+# Spawn a top-level agent session (with optional directory, initial prompt, and extra args)
+mango spawn-agent --name api-worker --program agy --dir ~/work/mango-ade --prompt "Check failing tests"
 
 # List active sessions (human table or JSON)
 mango session ls
