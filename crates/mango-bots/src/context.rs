@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use mango_protocol::bots::{BotSpec, ChatMessage, Model, Part, Role};
+use mango_protocol::bots::{BotSpec, ChatMessage, Effort, Model, Part, Role};
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
 
@@ -101,7 +101,10 @@ fn conversation(recent: &[ChatMessage]) -> String {
 pub(crate) fn models(session: &Value) -> Vec<Model> {
     if let Some(option) = model_option(session) {
         let mut models = Vec::new();
-        collect_options(&option["options"], &mut models);
+        collect_choices(&option["options"], &mut models, |id, name| Model {
+            id,
+            name,
+        });
         return models;
     }
     session["models"]["availableModels"]
@@ -117,6 +120,18 @@ pub(crate) fn models(session: &Value) -> Vec<Model> {
         .collect()
 }
 
+pub(crate) fn efforts(session: &Value) -> Vec<Effort> {
+    let Some(option) = effort_option(session) else {
+        return Vec::new();
+    };
+    let mut efforts = Vec::new();
+    collect_choices(&option["options"], &mut efforts, |id, name| Effort {
+        id,
+        name,
+    });
+    efforts
+}
+
 fn model_option(session: &Value) -> Option<&Value> {
     session["configOptions"]
         .as_array()?
@@ -124,14 +139,41 @@ fn model_option(session: &Value) -> Option<&Value> {
         .find(|option| option["category"] == "model")
 }
 
-fn collect_options(options: &Value, models: &mut Vec<Model>) {
+fn effort_option(session: &Value) -> Option<&Value> {
+    let options = session["configOptions"].as_array()?;
+    let is_effort_key = |value: Option<&str>| {
+        matches!(
+            value,
+            Some("thought_level" | "thinking" | "reasoning_effort" | "effort")
+        )
+    };
+    options
+        .iter()
+        .find(|option| is_effort_key(option["category"].as_str()))
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| is_effort_key(option["id"].as_str()))
+        })
+}
+
+fn collect_choices<T>(
+    options: &Value,
+    into: &mut Vec<T>,
+    mut build: impl FnMut(String, String) -> T,
+) {
+    collect_choices_inner(options, into, &mut build);
+}
+
+fn collect_choices_inner<T>(
+    options: &Value,
+    into: &mut Vec<T>,
+    build: &mut impl FnMut(String, String) -> T,
+) {
     for option in options.as_array().into_iter().flatten() {
         match (option["value"].as_str(), option["name"].as_str()) {
-            (Some(id), Some(name)) => models.push(Model {
-                id: id.to_owned(),
-                name: name.to_owned(),
-            }),
-            _ => collect_options(&option["options"], models),
+            (Some(id), Some(name)) => into.push(build(id.to_owned(), name.to_owned())),
+            _ => collect_choices_inner(&option["options"], into, build),
         }
     }
 }
@@ -153,6 +195,18 @@ pub(crate) fn model_choice(
             json!({ "sessionId": session_id, "modelId": model }),
         )
     })
+}
+
+pub(crate) fn effort_choice(
+    session: &Value,
+    session_id: &str,
+    effort: &str,
+) -> Option<(&'static str, Value)> {
+    let option = effort_option(session)?;
+    Some((
+        "session/set_config_option",
+        json!({ "sessionId": session_id, "configId": option["id"], "value": effort }),
+    ))
 }
 
 pub(crate) fn agents(sessions: &[SessionInfo]) -> String {
@@ -205,6 +259,53 @@ mod tests {
             "session/set_model"
         );
         assert!(model_choice(&json!({}), "s", "m").is_none());
+    }
+
+    #[test]
+    fn efforts_come_from_thought_level_or_thinking_config_options() {
+        let thought = json!({ "configOptions": [
+            { "id": "thought_level", "category": "thought_level", "options": [
+                { "value": "low", "name": "Low" },
+                { "value": "high", "name": "High" },
+            ]},
+        ]});
+        assert_eq!(
+            efforts(&thought),
+            vec![
+                Effort {
+                    id: "low".to_owned(),
+                    name: "Low".to_owned()
+                },
+                Effort {
+                    id: "high".to_owned(),
+                    name: "High".to_owned()
+                },
+            ]
+        );
+        assert_eq!(
+            effort_choice(&thought, "s", "high"),
+            Some((
+                "session/set_config_option",
+                json!({ "sessionId": "s", "configId": "thought_level", "value": "high" }),
+            ))
+        );
+
+        let thinking = json!({ "configOptions": [
+            { "id": "thinking", "category": "thinking", "options": [
+                { "value": "off", "name": "Off" },
+                { "value": "high", "name": "High" },
+            ]},
+        ]});
+        assert_eq!(efforts(&thinking).len(), 2);
+        assert_eq!(
+            effort_choice(&thinking, "s", "off"),
+            Some((
+                "session/set_config_option",
+                json!({ "sessionId": "s", "configId": "thinking", "value": "off" }),
+            ))
+        );
+        assert!(efforts(&json!({})).is_empty());
+        assert!(effort_choice(&json!({}), "s", "high").is_none());
     }
 
     #[test]

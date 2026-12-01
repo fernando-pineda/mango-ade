@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS bots (
     color TEXT NOT NULL,
     provider TEXT NOT NULL,
     model TEXT,
+    effort TEXT,
     soul TEXT NOT NULL,
     instructions TEXT NOT NULL
 );
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS memory (
 );
 ";
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, soul, instructions";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions";
 
 pub(crate) struct Store(Mutex<Connection>);
 
@@ -39,6 +40,7 @@ impl Store {
     pub(crate) fn open(path: &Path) -> rusqlite::Result<Self> {
         let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
+        migrate(&connection)?;
         Ok(Self(Mutex::new(connection)))
     }
 
@@ -67,14 +69,15 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, model, soul, instructions)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     spec.name,
                     spec.avatar.shape,
                     spec.avatar.color,
                     spec.provider,
                     spec.model,
+                    spec.effort,
                     spec.soul,
                     spec.instructions
                 ],
@@ -89,7 +92,7 @@ impl Store {
             .connection()
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
-                 soul = ?7, instructions = ?8 WHERE id = ?1",
+                 effort = ?7, soul = ?8, instructions = ?9 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -97,6 +100,7 @@ impl Store {
                     spec.avatar.color,
                     spec.provider,
                     spec.model,
+                    spec.effort,
                     spec.soul,
                     spec.instructions
                 ],
@@ -204,6 +208,17 @@ impl Store {
     }
 }
 
+fn migrate(connection: &Connection) -> rusqlite::Result<()> {
+    let mut statement = connection.prepare("PRAGMA table_info(bots)")?;
+    let columns: Vec<String> = statement
+        .query_map([], |row| row.get(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !columns.iter().any(|column| column == "effort") {
+        connection.execute("ALTER TABLE bots ADD COLUMN effort TEXT", [])?;
+    }
+    Ok(())
+}
+
 fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
     Ok(Bot {
         id: BotId(row.get(0)?),
@@ -215,8 +230,9 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             },
             provider: row.get(4)?,
             model: row.get(5)?,
-            soul: row.get(6)?,
-            instructions: row.get(7)?,
+            effort: row.get(6)?,
+            soul: row.get(7)?,
+            instructions: row.get(8)?,
         },
     })
 }
@@ -241,6 +257,7 @@ mod tests {
             },
             provider: "p".to_owned(),
             model: None,
+            effort: None,
             soul: String::new(),
             instructions: String::new(),
         }
@@ -300,5 +317,46 @@ mod tests {
             .map(|message| message.sent_at_ms)
             .collect();
         assert_eq!(times, vec![2, 3]);
+    }
+
+    #[test]
+    fn opening_a_legacy_database_adds_the_effort_column() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-store-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE bots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL,
+                        shape TEXT NOT NULL,
+                        color TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        model TEXT,
+                        soul TEXT NOT NULL,
+                        instructions TEXT NOT NULL
+                    );
+                    INSERT INTO bots (name, shape, color, provider, model, soul, instructions)
+                    VALUES ('legacy', 'mug', '#ff6a1a', 'p', 'm', '', '');",
+                )
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let bots = store.bots().unwrap();
+        assert_eq!(bots.len(), 1);
+        assert_eq!(bots[0].spec.name, "legacy");
+        assert_eq!(bots[0].spec.effort, None);
+        let mut updated = bots[0].spec.clone();
+        updated.effort = Some("high".to_owned());
+        store.update(bots[0].id, updated).unwrap();
+        assert_eq!(
+            store.bot(bots[0].id).unwrap().spec.effort.as_deref(),
+            Some("high")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

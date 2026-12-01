@@ -10,6 +10,7 @@ const specSchema = v.object({
   avatar: avatarSchema,
   provider: v.string(),
   model: v.nullable(v.string()),
+  effort: v.nullable(v.string()),
   soul: v.string(),
   instructions: v.string(),
 })
@@ -31,11 +32,14 @@ const providerStatusSchema = v.variant("state", [
   v.object({ state: v.literal("cannot-start"), error: v.string() }),
 ])
 
+const effortSchema = v.object({ id: v.string(), name: v.string() })
+
 const providerSchema = v.object({
   id: v.string(),
   label: v.string(),
   restricted: v.boolean(),
   status: providerStatusSchema,
+  efforts: v.array(effortSchema),
 })
 
 const modelSchema = v.object({ id: v.string(), name: v.string() })
@@ -96,6 +100,7 @@ export type Bot = v.InferOutput<typeof botSchema>
 export type ListedBot = v.InferOutput<typeof listedSchema>
 export type Provider = v.InferOutput<typeof providerSchema>
 export type ProviderStatus = v.InferOutput<typeof providerStatusSchema>
+export type Effort = v.InferOutput<typeof effortSchema>
 export type Model = v.InferOutput<typeof modelSchema>
 export type BotAction = v.InferOutput<typeof actionSchema>
 export type BotOutcome = v.InferOutput<typeof outcomeSchema>

@@ -27,7 +27,7 @@ impl Host for BotHost {
             .map_err(|error| match error {
                 PasteError::Session(error) => describe(error),
                 PasteError::NotReporting => format!(
-                    "session {} has not reported a status with `mango status`; bots prompt only agents that report",
+                    "session {} is not running a recognized agent and has not reported a status with `mango status`; bots prompt only agents",
                     agent.0
                 ),
                 PasteError::Outdated => {

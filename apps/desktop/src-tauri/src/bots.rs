@@ -2,8 +2,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
     Action, ArtifactKind, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest,
-    BotsResponse, ChatMessage, Computer, ListedBot, Model, Outcome, Part, Provider, ProviderStatus,
-    Role, ScrollDirection,
+    BotsResponse, ChatMessage, Computer, Effort, ListedBot, Model, Outcome, Part, Provider,
+    ProviderStatus, Role, ScrollDirection,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -88,6 +88,7 @@ pub struct ProviderDto {
     label: String,
     restricted: bool,
     status: ProviderStatusDto,
+    efforts: Vec<Effort>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,6 +150,7 @@ impl From<Provider> for ProviderDto {
             label: provider.label,
             restricted: provider.restricted,
             status,
+            efforts: provider.efforts,
         }
     }
 }

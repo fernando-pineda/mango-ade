@@ -36,6 +36,21 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const SPLIT_QUEUE: usize = 64;
 const CONNECT_RETRY: Duration = Duration::from_secs(1);
 const PASTE_SETTLE: Duration = Duration::from_millis(300);
+const AGENT_PROGRAMS: &[&str] = &[
+    "agy",
+    "aider",
+    "amp",
+    "claude",
+    "codex",
+    "copilot",
+    "cursor",
+    "cursor-agent",
+    "gemini",
+    "goose",
+    "kiro",
+    "opencode",
+    "vibe",
+];
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -162,13 +177,17 @@ impl SessionService {
         text: String,
     ) -> Result<(), PasteError> {
         let live = self.0.session(session)?;
-        let reported = self
+        let promptable = self
             .0
             .store
             .get(session)
             .map_err(SessionError::from)?
-            .is_some_and(|stored| stored.status.is_some());
-        if !reported {
+            .is_some_and(|stored| {
+                stored.status.is_some()
+                    || live_program(&live.dir, &stored.command)
+                        .is_some_and(|program| is_agent_program(&program))
+            });
+        if !promptable {
             return Err(PasteError::NotReporting);
         }
         if live.wire() < PASTE_WIRE {
@@ -950,6 +969,22 @@ fn live_info(stored: &StoredSession, live: &Live) -> SessionInfo {
             read_program(&live.dir),
         )
     }
+}
+
+fn live_program(dir: &SessionDir, command: &[String]) -> Option<String> {
+    read_program(dir).or_else(|| {
+        command
+            .first()
+            .and_then(|program| Path::new(program).file_name())
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+    })
+}
+
+fn is_agent_program(program: &str) -> bool {
+    AGENT_PROGRAMS
+        .iter()
+        .any(|known| program.eq_ignore_ascii_case(known))
 }
 
 fn info(
