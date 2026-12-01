@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
-    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotSpec, Bots, BotsError,
-    BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer, Effort, ListedBot,
-    Login, Model, Outcome, Part, Provider, ProviderStatus, Role, TaskRunStatus,
+    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage, BotSpec, Bots,
+    BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer, Effort,
+    ListedBot, Login, Model, Outcome, Part, Provider, ProviderStatus, Role, TaskRunStatus,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
@@ -37,10 +39,13 @@ const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
 const NEEDS_LOGIN: &str = "it needs a login; Settings > Providers shows the command to run";
-const STOP_GRACE: Duration = Duration::from_secs(10);
+const STOP_GRACE: Duration = Duration::from_secs(5);
 const HISTORY: u32 = 100;
 const TURN_EVENT_CAPACITY: usize = 4096;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
+const MAX_IMAGES_PER_MESSAGE: usize = 8;
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 const MAX_ACP_TOOLS: usize = 128;
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
@@ -160,6 +165,7 @@ struct Running {
     key: String,
     primed: bool,
     system_sent: bool,
+    supports_image: bool,
 }
 
 struct TurnLog {
@@ -309,6 +315,7 @@ fn parts_to_events(parts: &[Part]) -> Vec<BotEvent> {
                     });
                 }
             }
+            Part::Image { .. } => {}
         }
     }
     events
@@ -426,9 +433,9 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::Update { bot, spec } => shared.update(bot, spec),
             BotsRequest::Delete(bot) => shared.delete(bot).await,
             BotsRequest::History(bot) => shared.history(bot),
-            BotsRequest::Send { bot, text } => shared.clone().send(bot, text, events),
+            BotsRequest::Send { bot, text, images } => shared.clone().send(bot, text, images, events),
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
-            BotsRequest::Stop(bot) => Ok(shared.stop(bot)),
+            BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
             BotsRequest::Clear(bot) => shared.clear(bot),
             BotsRequest::Memory(bot) => shared.memory(bot),
             BotsRequest::SetMemory { bot, memory } => shared.set_memory(bot, &memory),
@@ -799,14 +806,19 @@ impl<H: Host> Shared<H> {
         Ok(BotsResponse::Acted(Outcome::Image { png }))
     }
 
-    fn stop(&self, bot: BotId) -> BotsResponse {
-        if let Some(turn) = self
+    async fn stop(&self, bot: BotId) -> BotsResponse {
+        let turn = self
             .live()
             .bots
             .get(&bot)
-            .and_then(|state| state.turn.clone())
-        {
+            .and_then(|state| state.turn.clone());
+        if let Some(turn) = turn {
             turn.stop.cancel();
+            let _ = tokio::time::timeout(
+                STOP_GRACE + Duration::from_secs(2),
+                turn.ended.cancelled(),
+            )
+            .await;
         }
         BotsResponse::Accepted
     }
@@ -929,11 +941,10 @@ impl<H: Host> Shared<H> {
         self: Arc<Self>,
         bot: BotId,
         text: String,
+        images: Vec<BotImage>,
         events: EventSink<Bots>,
     ) -> Result<BotsResponse, BotsError> {
-        if text.len() > MAX_TEXT_BYTES {
-            return Err(BotsError::Refused("the message is too long".to_owned()));
-        }
+        validate_message_input(&text, &images)?;
         let bot = self.store.bot(bot)?;
         let turn = Arc::new(Turn::new());
         let (replay, rx) = turn.subscribe();
@@ -947,7 +958,7 @@ impl<H: Host> Shared<H> {
             state.turn = Some(turn.clone());
         }
         tokio::spawn(forward_events(events, replay, rx));
-        tokio::spawn(self.turn(bot, text, turn));
+        tokio::spawn(self.turn(bot, text, images, turn));
         Ok(BotsResponse::Accepted)
     }
 
@@ -966,11 +977,22 @@ impl<H: Host> Shared<H> {
         Ok(BotsResponse::Accepted)
     }
 
-    async fn turn(self: Arc<Self>, bot: Bot, text: String, turn: Arc<Turn>) {
+    async fn turn(self: Arc<Self>, bot: Bot, text: String, images: Vec<BotImage>, turn: Arc<Turn>) {
         let recent = self.store.history(bot.id, context::RECENT_MESSAGES);
+        let mut user_parts: Vec<Part> = images
+            .iter()
+            .map(|image| Part::Image {
+                mime_type: image.mime_type.clone(),
+                name: image.name.clone(),
+                data: image.data.clone(),
+            })
+            .collect();
+        if !text.is_empty() {
+            user_parts.push(Part::Text(text.clone()));
+        }
         let user = ChatMessage {
             role: Role::User,
-            parts: vec![Part::Text(text.clone())],
+            parts: user_parts,
             sent_at_ms: now_ms(),
         };
         if let Err(error) = self.store.add_message(bot.id, &user) {
@@ -985,7 +1007,7 @@ impl<H: Host> Shared<H> {
             }
         });
         let mut outcome = match recent {
-            Ok(recent) => self.reply(&bot, &text, &recent, &turn).await,
+            Ok(recent) => self.reply(&bot, &text, &images, &recent, &turn).await,
             Err(error) => Err(describe(&error)),
         };
         limit.abort();
@@ -1091,6 +1113,7 @@ impl<H: Host> Shared<H> {
         &self,
         bot: &Bot,
         text: &str,
+        images: &[BotImage],
         recent: &[ChatMessage],
         turn: &Turn,
     ) -> Result<(), String> {
@@ -1115,13 +1138,24 @@ impl<H: Host> Shared<H> {
                 () = turn.stop.cancelled() => return Ok(()),
             },
         };
+        if turn.stop.is_cancelled() {
+            if !turn.discard.load(Ordering::Relaxed) {
+                let mut live = self.live();
+                if live.keys.contains_key(&running.key) {
+                    live.bots.entry(bot.id).or_default().agent = Some(running);
+                }
+            } else {
+                self.live().keys.remove(&running.key);
+            }
+            return Ok(());
+        }
         let unseen = self
             .live()
             .bots
             .get_mut(&bot.id)
             .map(|state| std::mem::take(&mut state.unseen_reports))
             .unwrap_or_default();
-        let prompt = if running.primed {
+        let prompt_text = if running.primed {
             context::with_reports(&unseen, text)
         } else {
             let memory = self
@@ -1131,8 +1165,9 @@ impl<H: Host> Shared<H> {
             let system = (!running.system_sent).then(|| context::system_prompt(bot));
             context::first_prompt(system.as_deref(), &memory, recent, text)
         };
+        let blocks = self.prompt_blocks(bot.id, running.supports_image, prompt_text, images)?;
         running.primed = true;
-        let result = self.prompt(&mut running, prompt, turn).await;
+        let result = self.prompt(&mut running, blocks, turn).await;
         match result {
             Ok(()) if !turn.discard.load(Ordering::Relaxed) => {
                 let mut live = self.live();
@@ -1152,17 +1187,78 @@ impl<H: Host> Shared<H> {
         }
     }
 
+    fn prompt_blocks(
+        &self,
+        bot: BotId,
+        supports_image: bool,
+        prompt_text: String,
+        images: &[BotImage],
+    ) -> Result<Vec<Value>, String> {
+        if supports_image || images.is_empty() {
+            let mut blocks = Vec::new();
+            if !prompt_text.is_empty() || images.is_empty() {
+                blocks.push(json!({ "type": "text", "text": prompt_text }));
+            }
+            for image in images {
+                blocks.push(json!({
+                    "type": "image",
+                    "data": STANDARD.encode(&image.data),
+                    "mimeType": image.mime_type,
+                }));
+            }
+            return Ok(blocks);
+        }
+
+        let paths = self.write_workspace_attachments(bot, images)?;
+        let note = format!(
+            "Attached image files in your workspace (read these files directly):
+{}",
+            paths
+                .iter()
+                .map(|path| format!("- {path}"))
+                .collect::<Vec<_>>()
+                .join("
+")
+        );
+        let combined = if prompt_text.trim().is_empty() {
+            note
+        } else {
+            format!("{prompt_text}
+
+{note}")
+        };
+        Ok(vec![json!({ "type": "text", "text": combined })])
+    }
+
+    fn write_workspace_attachments(
+        &self,
+        bot: BotId,
+        images: &[BotImage],
+    ) -> Result<Vec<String>, String> {
+        let dir = self.workspace(bot).join("attachments");
+        private_dir(&dir).map_err(|error| error.to_string())?;
+        let stamp = now_ms();
+        let mut paths = Vec::with_capacity(images.len());
+        for (index, image) in images.iter().enumerate() {
+            let filename = safe_attachment_filename(stamp, index, image.name.as_deref(), &image.mime_type);
+            let target = dir.join(&filename);
+            std::fs::write(&target, &image.data).map_err(|error| error.to_string())?;
+            paths.push(format!("attachments/{filename}"));
+        }
+        Ok(paths)
+    }
+
     async fn prompt(
         &self,
         running: &mut Running,
-        prompt: String,
+        blocks: Vec<Value>,
         turn: &Turn,
     ) -> Result<(), AcpError> {
         let request = running.agent.request(
             "session/prompt",
             json!({
                 "sessionId": running.session,
-                "prompt": [{ "type": "text", "text": prompt }],
+                "prompt": blocks,
             }),
         );
         tokio::pin!(request);
@@ -1209,6 +1305,9 @@ impl<H: Host> Shared<H> {
         )
         .map_err(agent_error)?;
         let initialized = agent.initialize().await.map_err(agent_error)?;
+        let supports_image = initialized["agentCapabilities"]["promptCapabilities"]["image"]
+            .as_bool()
+            .unwrap_or(false);
         let mode = context::system_prompt_mode(&initialized);
         let mut params = json!({
             "cwd": workspace,
@@ -1262,6 +1361,7 @@ impl<H: Host> Shared<H> {
             key,
             primed: false,
             system_sent: mode.is_some(),
+            supports_image,
         })
     }
 
@@ -1863,6 +1963,84 @@ fn format_task_chat_summary(
     }
 }
 
+fn image_extension(mime_type: &str) -> Option<&'static str> {
+    match mime_type {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        _ => None,
+    }
+}
+
+fn safe_attachment_filename(
+    stamp: u64,
+    index: usize,
+    name: Option<&str>,
+    mime_type: &str,
+) -> String {
+    let ext = image_extension(mime_type).unwrap_or("bin");
+    let raw_stem = name
+        .and_then(|value| std::path::Path::new(value).file_stem())
+        .and_then(|value| value.to_str())
+        .unwrap_or("image");
+    let sanitized: String = raw_stem
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(40)
+        .collect();
+    let stem = if sanitized.trim_matches('_').is_empty() {
+        "image"
+    } else {
+        sanitized.as_str()
+    };
+    format!("{stamp}-{index}-{stem}.{ext}")
+}
+
+fn validate_message_input(text: &str, images: &[BotImage]) -> Result<(), BotsError> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(BotsError::Refused("the message is too long".to_owned()));
+    }
+    if text.trim().is_empty() && images.is_empty() {
+        return Err(BotsError::Refused("the message is empty".to_owned()));
+    }
+    if images.len() > MAX_IMAGES_PER_MESSAGE {
+        return Err(BotsError::Refused(format!(
+            "attach at most {MAX_IMAGES_PER_MESSAGE} images per message"
+        )));
+    }
+    let mut total = 0usize;
+    for image in images {
+        if image_extension(&image.mime_type).is_none() {
+            return Err(BotsError::Refused(format!(
+                "unsupported image type {}",
+                image.mime_type
+            )));
+        }
+        if image.data.is_empty() {
+            return Err(BotsError::Refused("the attached image is empty".to_owned()));
+        }
+        if image.data.len() > MAX_IMAGE_BYTES {
+            return Err(BotsError::Refused(
+                "an attached image exceeds the 8 MiB limit".to_owned(),
+            ));
+        }
+        total = total.saturating_add(image.data.len());
+        if total > MAX_TOTAL_IMAGE_BYTES {
+            return Err(BotsError::Refused(
+                "the attached images exceed the 12 MiB message limit".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_spec(spec: &BotSpec) -> Result<(), BotsError> {
     if spec.name.trim().is_empty() {
         return Err(BotsError::Refused("a bot needs a name".to_owned()));
@@ -2140,5 +2318,42 @@ mod tests {
                 command: vec!["example-login".to_owned()],
             }]
         );
+    }
+
+    #[test]
+    fn validate_message_input_enforces_mime_count_and_size_limits() {
+        use mango_protocol::bots::BotImage;
+
+        let ok = BotImage {
+            mime_type: "image/png".to_owned(),
+            name: Some("a.png".to_owned()),
+            data: vec![1, 2, 3],
+        };
+        assert!(validate_message_input("", std::slice::from_ref(&ok)).is_ok());
+        assert!(validate_message_input("   ", &[]).is_err());
+
+        let bad_mime = BotImage {
+            mime_type: "image/svg+xml".to_owned(),
+            name: None,
+            data: vec![1, 2, 3],
+        };
+        assert!(validate_message_input("hi", &[bad_mime]).is_err());
+
+        let empty_bytes = BotImage {
+            mime_type: "image/png".to_owned(),
+            name: None,
+            data: Vec::new(),
+        };
+        assert!(validate_message_input("hi", &[empty_bytes]).is_err());
+
+        let too_many = vec![ok.clone(); MAX_IMAGES_PER_MESSAGE + 1];
+        assert!(validate_message_input("hi", &too_many).is_err());
+
+        let oversized = BotImage {
+            mime_type: "image/jpeg".to_owned(),
+            name: None,
+            data: vec![0; MAX_IMAGE_BYTES + 1],
+        };
+        assert!(validate_message_input("hi", &[oversized]).is_err());
     }
 }

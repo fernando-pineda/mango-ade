@@ -830,10 +830,20 @@ export function PromptInputTextarea({
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     onPaste?.(event)
     if (event.defaultPrevented) return
-    const pastedFiles = event.clipboardData.files
-    if (pastedFiles.length > 0) {
+    if (event.clipboardData.files.length > 0) {
       event.preventDefault()
-      addFiles(pastedFiles)
+      addFiles(event.clipboardData.files)
+      return
+    }
+    const itemFiles: File[] = []
+    for (const item of Array.from(event.clipboardData.items)) {
+      if (item.kind !== "file") continue
+      const file = item.getAsFile()
+      if (file !== null) itemFiles.push(file)
+    }
+    if (itemFiles.length > 0) {
+      event.preventDefault()
+      addFiles(itemFiles)
     }
   }
 
@@ -990,6 +1000,20 @@ export type PromptInputSubmitProps = Omit<ComponentProps<typeof Button>, "type">
   sendLabel?: string
 }
 
+export function composeSubmitClick<E extends { preventDefault: () => void }>(
+  showStop: boolean,
+  onStop: (() => void) | undefined,
+  onClick: ((event: E) => void) | undefined,
+): (event: E) => void {
+  return (event) => {
+    onClick?.(event)
+    if (showStop && onStop !== undefined) {
+      event.preventDefault()
+      onStop()
+    }
+  }
+}
+
 export function PromptInputSubmit({
   className,
   status = "ready",
@@ -998,6 +1022,7 @@ export function PromptInputSubmit({
   stopLabel = "Stop",
   sendLabel = "Send",
   disabled: disabledProp,
+  onClick,
   size = "icon-sm",
   variant = "default",
   children,
@@ -1035,8 +1060,8 @@ export function PromptInputSubmit({
       size={layoutVariant === "mobile" ? "icon-lg" : size}
       type={showStop ? "button" : "submit"}
       variant={layoutVariant === "mobile" ? "ghost" : variant}
-      onClick={showStop ? onStop : undefined}
       {...props}
+      onClick={composeSubmitClick(showStop, onStop, onClick)}
     >
       {children ?? (
         <AnimatePresence initial={false} mode="wait">

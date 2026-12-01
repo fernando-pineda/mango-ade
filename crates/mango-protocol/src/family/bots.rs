@@ -1,4 +1,6 @@
-use serde::{Deserialize, Serialize};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::session::SessionId;
 use super::{Family, FamilyId};
@@ -7,7 +9,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 3;
+    const VERSION: u16 = 4;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -109,6 +111,61 @@ pub struct ChatMessage {
     pub sent_at_ms: u64,
 }
 
+mod bytes_or_base64 {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&STANDARD.encode(bytes))
+        } else {
+            serde_bytes::serialize(bytes, serializer)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        if !deserializer.is_human_readable() {
+            return serde_bytes::deserialize(deserializer);
+        }
+        struct BytesOrBase64;
+        impl<'de> serde::de::Visitor<'de> for BytesOrBase64 {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a base64 string or byte sequence")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                STANDARD.decode(value).map_err(E::custom)
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> Result<Self::Value, E> {
+                Ok(value.to_vec())
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(byte) = seq.next_element::<u8>()? {
+                    out.push(byte);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_any(BytesOrBase64)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotImage {
+    pub mime_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(with = "bytes_or_base64")]
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Part {
     Text(String),
@@ -117,6 +174,13 @@ pub enum Part {
         call: u64,
         action: Action,
         outcome: Option<Outcome>,
+    },
+    Image {
+        mime_type: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(with = "bytes_or_base64")]
+        data: Vec<u8>,
     },
 }
 
@@ -310,6 +374,8 @@ pub enum BotsRequest {
     Send {
         bot: BotId,
         text: String,
+        #[serde(default)]
+        images: Vec<BotImage>,
     },
     Subscribe(BotId),
     Stop(BotId),

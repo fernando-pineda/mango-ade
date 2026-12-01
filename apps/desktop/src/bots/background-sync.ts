@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { ChatStatus } from "ai"
 
 import type { PlaceId } from "@/lib/ipc"
@@ -64,11 +64,16 @@ export function useBotBackgroundSync({
   resumeStream,
   stop,
   clearError,
-}: SyncOptions): BotUIMessage | null {
+}: SyncOptions): {
+  activeReplying: BotUIMessage | null
+  stopTurn: (onFailure: (message: string | null) => void) => void
+} {
   const [watchingReplying, setWatchingReplying] = useState<BotUIMessage | null>(initialReplying)
   const statusRef = useRef<ChatStatus>(status)
   const previousStatusRef = useRef<ChatStatus>(status)
   const syncingRef = useRef(false)
+  const stoppingRef = useRef(false)
+  const mountedRef = useRef(true)
   const hiddenRef = useRef(false)
   const actionsRef = useRef({ setMessages, resumeStream, stop, clearError })
 
@@ -86,12 +91,15 @@ export function useBotBackgroundSync({
   }, [place, status])
 
   useEffect(() => {
+    mountedRef.current = true
     const lifecycle = new AbortController()
     const isUnmounted = () => lifecycle.signal.aborted
+    const isStopping = () => stoppingRef.current
 
     const loadFinalHistoryIfIdle = async () => {
+      if (isStopping()) return
       const latest = await botHistory(place, bot)
-      if (isUnmounted()) return
+      if (isUnmounted() || isStopping()) return
       void refreshBots(place)
       if (latest.replying === null) {
         setWatchingReplying(null)
@@ -101,29 +109,29 @@ export function useBotBackgroundSync({
     }
 
     const syncFromDaemon = async (forceReconnect: boolean) => {
-      if (syncingRef.current) return
+      if (syncingRef.current || isStopping()) return
       syncingRef.current = true
       try {
         void refreshBots(place)
         const stored = await botHistory(place, bot)
-        if (isUnmounted()) return
+        if (isUnmounted() || isStopping()) return
         const active = isActiveStatus(statusRef.current)
         if (stored.replying !== null) {
           if (!active || forceReconnect) {
             if (active) await actionsRef.current.stop()
-            if (isUnmounted()) return
+            if (isUnmounted() || isStopping()) return
             actionsRef.current.clearError()
             actionsRef.current.setMessages(storedToUi(stored.messages))
             setWatchingReplying(historyToUi(stored).replying)
             await actionsRef.current.resumeStream()
-            if (isUnmounted()) return
+            if (isUnmounted() || isStopping()) return
             await loadFinalHistoryIfIdle()
           }
           return
         }
         setWatchingReplying(null)
         if (active) await actionsRef.current.stop()
-        if (isUnmounted()) return
+        if (isUnmounted() || isStopping()) return
         actionsRef.current.clearError()
         actionsRef.current.setMessages(storedToUi(stored.messages))
       } catch {
@@ -165,6 +173,7 @@ export function useBotBackgroundSync({
     window.addEventListener("online", onOnline)
 
     return () => {
+      mountedRef.current = false
       lifecycle.abort()
       document.removeEventListener("visibilitychange", onVisibilityChange)
       window.removeEventListener("focus", onFocus)
@@ -172,7 +181,37 @@ export function useBotBackgroundSync({
     }
   }, [place, bot, initialReplying])
 
-  return isActiveStatus(status) ? null : watchingReplying
+  const stopTurn = useCallback(
+    (onFailure: (message: string | null) => void) => {
+      const running = isActiveStatus(statusRef.current)
+      stopBotTurn(place, bot, running, actionsRef.current.stop, onFailure, {
+        onStopping: () => {
+          stoppingRef.current = true
+          setWatchingReplying(null)
+        },
+        onSettled: () => {
+          stoppingRef.current = false
+          if (!mountedRef.current) return
+          void refreshBots(place)
+          void botHistory(place, bot).then(
+            (latest) => {
+              if (!mountedRef.current) return
+              setWatchingReplying(latest.replying === null ? null : historyToUi(latest).replying)
+              actionsRef.current.clearError()
+              actionsRef.current.setMessages(storedToUi(latest.messages))
+            },
+            () => {},
+          )
+        },
+      })
+    },
+    [place, bot],
+  )
+
+  return {
+    activeReplying: isActiveStatus(status) ? null : watchingReplying,
+    stopTurn,
+  }
 }
 
 export function stopBotTurn(
@@ -181,10 +220,19 @@ export function stopBotTurn(
   running: boolean,
   stop: () => Promise<void>,
   onFailure: (message: string | null) => void,
+  options?: {
+    onStopping?: () => void
+    onSettled?: () => void
+  },
 ) {
   onFailure(null)
+  options?.onStopping?.()
   if (running) void stop()
-  stopBot(place, bot).catch((failure: unknown) => {
-    onFailure(`Could not stop the bot: ${String(failure)}`)
-  })
+  stopBot(place, bot)
+    .catch((failure: unknown) => {
+      onFailure(`Could not stop the bot: ${String(failure)}`)
+    })
+    .finally(() => {
+      options?.onSettled?.()
+    })
 }

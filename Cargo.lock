@@ -2606,6 +2606,7 @@ dependencies = [
 name = "mango-bots"
 version = "1.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "getrandom 0.4.3",
  "mango-client",
@@ -2758,6 +2759,7 @@ dependencies = [
 name = "mango-protocol"
 version = "1.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "postcard",
  "serde",

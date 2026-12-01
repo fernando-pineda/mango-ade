@@ -97,6 +97,13 @@ function partsToUi(parts: StoredMessage["parts"], ended: boolean): BotUIMessage[
         return { type: "reasoning", text: part.text, state: "done" }
       case "tool":
         return toolPart(part.call, part.action, part.outcome, ended)
+      case "image":
+        return {
+          type: "file",
+          mediaType: part.mimeType,
+          ...(part.name !== undefined ? { filename: part.name } : {}),
+          url: `data:${part.mimeType};base64,${part.data}`,
+        }
     }
   })
 }

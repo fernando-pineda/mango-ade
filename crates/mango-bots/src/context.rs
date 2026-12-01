@@ -138,15 +138,25 @@ pub(crate) fn compaction_summary(
     truncate_bytes(&summary, COMPACTION_SUMMARY_BYTES)
 }
 
+fn image_label(name: Option<&str>, mime_type: &str) -> String {
+    match name.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(name) => format!("[image: {name} ({mime_type})]"),
+        None => format!("[image ({mime_type})]"),
+    }
+}
+
 fn message_text(message: &ChatMessage) -> String {
-    message
-        .parts
-        .iter()
-        .filter_map(|part| match part {
-            Part::Text(text) => Some(text.as_str()),
-            Part::Reasoning(_) | Part::Tool { .. } => None,
-        })
-        .collect()
+    let mut chunks = Vec::new();
+    for part in &message.parts {
+        match part {
+            Part::Text(text) if !text.is_empty() => chunks.push(text.clone()),
+            Part::Image {
+                name, mime_type, ..
+            } => chunks.push(image_label(name.as_deref(), mime_type)),
+            Part::Text(_) | Part::Reasoning(_) | Part::Tool { .. } => {}
+        }
+    }
+    chunks.join("\n")
 }
 
 fn collapse_whitespace(text: &str) -> String {
@@ -468,5 +478,30 @@ mod tests {
         ));
         assert!(prompt.contains("Owner: follow up"));
         assert!(!prompt.contains("old secret before compaction"));
+    }
+
+    #[test]
+    fn first_prompt_and_compaction_format_image_parts_without_raw_base64() {
+        let raw = b"not-for-raw-dump-png-bytes".to_vec();
+        let recent = vec![ChatMessage {
+            role: Role::User,
+            parts: vec![
+                Part::Image {
+                    mime_type: "image/png".to_owned(),
+                    name: Some("error.png".to_owned()),
+                    data: raw,
+                },
+                Part::Text("Why did this fail?".to_owned()),
+            ],
+            sent_at_ms: 1,
+        }];
+        let prompt = first_prompt(None, &[], &recent, "follow up");
+        assert!(prompt.contains("[image: error.png (image/png)]"));
+        assert!(prompt.contains("Why did this fail?"));
+        assert!(!prompt.contains("bm90LWZvci1yYXctZHVtcA"));
+
+        let summary = compaction_summary(None, &recent);
+        assert!(summary.contains("error.png"));
+        assert!(!summary.contains("bm90LWZvci1yYXctZHVtcA"));
     }
 }

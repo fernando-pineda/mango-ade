@@ -5,7 +5,7 @@ import { motion, useReducedMotion } from "motion/react"
 import type { AvatarState } from "open-bot-avatar"
 
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { formatPromptWithAttachments } from "@/components/ai-elements/prompt-attachments"
+import { prepareBotMessagePayload } from "@/components/ai-elements/prompt-attachments"
 import {
   PromptInput,
   PromptInputAttachButton,
@@ -35,7 +35,8 @@ import type { PlaceId } from "@/lib/ipc"
 import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
 
 import { BotAvatar } from "./bot-avatar"
-import { stopBotTurn, useBotBackgroundSync } from "./background-sync"
+import { useBotBackgroundSync } from "./background-sync"
+import { dispatchPreparedBotMessage, UserMessageContent } from "./user-message-content"
 import { ChatEventNotice } from "./chat-event-notice"
 import { appendReport, type BotUIMessage } from "./chunks"
 import { botSlashCommands } from "./commands"
@@ -91,7 +92,7 @@ export function BotChat({
     messages: history,
     transport,
   })
-  const activeReplying = useBotBackgroundSync({
+  const { activeReplying, stopTurn } = useBotBackgroundSync({
     place,
     bot: bot.id,
     status,
@@ -131,14 +132,19 @@ export function BotChat({
 
   function handleStop() {
     if (!busy) return
-    stopBotTurn(place, bot.id, running, stop, setStopFailure)
+    stopTurn(setStopFailure)
   }
 
   async function handleSubmit({ text, files }: PromptInputMessage) {
-    const payload = await formatPromptWithAttachments(text, files)
-    if (payload.length === 0) return
+    setStopFailure(null)
+    const payload = await prepareBotMessagePayload(text, files)
+    if ("error" in payload) {
+      setStopFailure(payload.error)
+      return
+    }
+    if (payload.text.length === 0 && payload.files.length === 0) return
     clearDraft()
-    void sendMessage({ text: payload })
+    void dispatchPreparedBotMessage(sendMessage, payload)
   }
 
   return (
@@ -183,8 +189,8 @@ export function BotChat({
                           <Message align="end">
                             <MessageContent>
                               <Bubble align="end" variant="muted">
-                                <BubbleContent className="whitespace-pre-wrap">
-                                  {userMessageText(message)}
+                                <BubbleContent>
+                                  <UserMessageContent message={message} />
                                 </BubbleContent>
                               </Bubble>
                             </MessageContent>
