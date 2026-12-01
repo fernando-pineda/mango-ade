@@ -173,10 +173,9 @@ impl MockComposioServer {
                     };
                     let head = String::from_utf8_lossy(&buf[..end]).to_string();
                     let body = String::from_utf8_lossy(&buf[end..end + content_length]).to_string();
-                    let (status, payload) = route_mock(&state, &head, &body);
-                    let response_body = payload.to_string();
+                    let (status, content_type, response_body) = route_mock(&state, &head, &body);
                     let reply = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
                         response_body.len()
                     );
                     let _ = stream.write_all(reply.as_bytes()).await;
@@ -204,30 +203,168 @@ fn route_mock(
     state: &Arc<Mutex<MockComposioState>>,
     head: &str,
     body: &str,
-) -> (&'static str, Value) {
+) -> (&'static str, &'static str, String) {
     let mut lines = head.lines();
     let request_line = lines.next().unwrap_or_default();
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let target = parts.next().unwrap_or_default();
-    let api_key = lines.find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.eq_ignore_ascii_case("x-api-key")
-            .then(|| value.trim().to_owned())
-    });
-    let mut guard = state.lock().unwrap();
-    if api_key.as_deref() != Some(guard.expected_api_key.as_str()) {
-        return ("401 Unauthorized", json!({ "message": "invalid api key" }));
+    let mut api_key = None;
+    let mut consumer_key = None;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("x-api-key") {
+                api_key = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("x-consumer-api-key") {
+                consumer_key = Some(value.trim().to_owned());
+            }
+        }
     }
+    let mut guard = state.lock().unwrap();
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let json_body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if method == "POST" && path == "/mcp" {
+        if consumer_key.as_deref() != Some(guard.expected_api_key.as_str()) {
+            return (
+                "401 Unauthorized",
+                "application/json",
+                json!({
+                    "error": "Authorization required",
+                    "reason": "Bearer token rejected"
+                })
+                .to_string(),
+            );
+        }
+        let tool = json_body
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let inner = match tool {
+            "COMPOSIO_MANAGE_CONNECTIONS" => {
+                let toolkits = json_body
+                    .pointer("/params/arguments/toolkits")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut results = serde_json::Map::new();
+                for item in toolkits {
+                    let slug = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let action = item.get("action").and_then(Value::as_str).unwrap_or("list");
+                    if action == "add" {
+                        let id = format!("ca_{}_{}", slug, guard.accounts.len() + 1);
+                        guard.accounts.push(MockAccount {
+                            id: id.clone(),
+                            user_id: String::new(),
+                            toolkit: slug.clone(),
+                            status: "INITIATED".to_owned(),
+                            auth_config_id: String::new(),
+                        });
+                        results.insert(
+                            slug,
+                            json!({
+                                "toolkit": item.get("name"),
+                                "redirect_url": format!("https://connect.composio.dev/link/{id}"),
+                                "connected_account_id": id,
+                            }),
+                        );
+                    } else {
+                        let accounts: Vec<Value> = guard
+                            .accounts
+                            .iter()
+                            .filter(|account| account.toolkit == slug)
+                            .map(|account| {
+                                json!({
+                                    "id": account.id,
+                                    "status": account.status,
+                                })
+                            })
+                            .collect();
+                        let status = if accounts.iter().any(|a| a["status"] == "ACTIVE") {
+                            "active"
+                        } else {
+                            "initiated"
+                        };
+                        results.insert(
+                            slug.clone(),
+                            json!({
+                                "toolkit": slug,
+                                "status": status,
+                                "accounts": accounts,
+                            }),
+                        );
+                    }
+                }
+                json!({ "successful": true, "data": { "results": results } })
+            }
+            "COMPOSIO_SEARCH_TOOLS" => json!({
+                "successful": true,
+                "data": {
+                    "tool_schemas": {
+                        "GITHUB_LIST_ITEMS": {
+                            "toolkit": "GITHUB",
+                            "tool_slug": "GITHUB_LIST_ITEMS",
+                            "description": "Lists recent items"
+                        }
+                    }
+                }
+            }),
+            "COMPOSIO_MULTI_EXECUTE_TOOL" => {
+                let first_tool = json_body
+                    .pointer("/params/arguments/tools/0")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let slug = first_tool
+                    .get("tool_slug")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                guard.executed.push((slug.clone(), first_tool.clone()));
+                json!({
+                    "successful": true,
+                    "data": {
+                        "results": [{
+                            "successful": true,
+                            "response": {
+                                "action": slug,
+                                "count": 3,
+                                "account": first_tool.get("account")
+                            }
+                        }]
+                    }
+                })
+            }
+            other => json!({ "successful": false, "error": format!("unknown tool {other}") }),
+        };
+        let sse = format!(
+            "event: message\ndata: {}\n\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "content": [{ "type": "text", "text": inner.to_string() }]
+                }
+            })
+        );
+        return ("200 OK", "text/event-stream", sse);
+    }
+    if api_key.as_deref() != Some(guard.expected_api_key.as_str()) {
+        return (
+            "401 Unauthorized",
+            "application/json",
+            json!({ "message": "invalid api key" }).to_string(),
+        );
+    }
     let query_param = |key: &str| {
         query.split('&').find_map(|pair| {
             let (k, v) = pair.split_once('=')?;
             (k == key).then_some(v)
         })
     };
-    let json_body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    match (method, path) {
+    let (status, payload) = match (method, path) {
         ("GET", "/api/v3/connected_accounts") => {
             let user_id = query_param("user_ids").unwrap_or_default();
             let items: Vec<Value> = guard
@@ -375,7 +512,8 @@ fn route_mock(
             "404 Not Found",
             json!({ "message": format!("unhandled {method} {path}") }),
         ),
-    }
+    };
+    (status, "application/json", payload.to_string())
 }
 
 struct TempDir(PathBuf);
@@ -734,6 +872,154 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
     )
     .await;
     assert_eq!(deleted, BotsResponse::Accepted);
+
+    let _ = shutdown.send(());
+    let _ = daemon_task.await;
+}
+
+#[tokio::test]
+async fn composio_connect_consumer_key_flow_and_deduped_401() {
+    let temp = TempDir::new("mbt-ck");
+    let server = MockComposioServer::start("ck_test_consumer_key").await;
+    let host = FakeHost::default();
+    let socket = temp.0.join("mango.sock");
+    let service = BotsService::open(
+        BotsConfig {
+            state_dir: temp.0.join("state"),
+            providers_file: temp.0.join("providers.toml"),
+            mango_program: PathBuf::from("mango"),
+            daemon_socket: socket.clone(),
+            composio_base_url: Some(server.base_url.clone()),
+            mcp_home: Some(temp.0.join("empty-home")),
+            task_poll_interval: None,
+            compact_after: DEFAULT_COMPACT_AFTER,
+            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+        },
+        host.clone(),
+    )
+    .unwrap();
+    let services = Services::new().with(service).unwrap();
+    let (shutdown, stopped) = oneshot::channel();
+    let daemon_task = tokio::spawn(serve_until(
+        DaemonConfig {
+            socket: socket.clone(),
+            quic_port: None,
+        },
+        NoNetwork,
+        services,
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !socket.exists() {
+        assert!(tokio::time::Instant::now() < wait_deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut client = Client::connect_unix(&socket).await.unwrap();
+    let bot = create_bot(&mut client, "ConnectBot").await;
+
+    host.set_secret(COMPOSIO_VAULT_ENTRY, "ck_wrong_key");
+    let rejected = match send(&mut client, BotsRequest::ComposioStatus(bot.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    assert!(rejected.configured);
+    let err = rejected.error.expect("expected 401 error");
+    assert!(err.contains("401 Unauthorized"));
+    assert!(!err.contains(';'));
+
+    host.set_secret(COMPOSIO_VAULT_ENTRY, "  ck_test_consumer_key \n");
+    let initial = match send(&mut client, BotsRequest::ComposioStatus(bot.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    assert!(initial.configured);
+    assert!(initial.error.is_none());
+    let github = initial
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(github.state, ComposioConnectionState::Disconnected);
+
+    let link = match send(
+        &mut client,
+        BotsRequest::ComposioConnect {
+            bot: bot.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioAuthLink(link) => link,
+        other => panic!("expected ComposioAuthLink, got {other:?}"),
+    };
+    let account_id = link.connected_account_id.expect("account id");
+    server.activate_account(&account_id);
+
+    let connected = match send(&mut client, BotsRequest::ComposioStatus(bot.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    let github_connected = connected
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(github_connected.state, ComposioConnectionState::Connected);
+
+    let actions = match send(
+        &mut client,
+        BotsRequest::ComposioActions {
+            bot: bot.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioActions(actions) => actions,
+        other => panic!("expected ComposioActions, got {other:?}"),
+    };
+    assert_eq!(actions[0].slug, "GITHUB_LIST_ITEMS");
+
+    let task = match send(
+        &mut client,
+        BotsRequest::CreateTask {
+            bot: bot.id,
+            spec: AutomatedTaskSpec {
+                name: "Connect sync".to_owned(),
+                toolkit: "github".to_owned(),
+                action: "GITHUB_LIST_ITEMS".to_owned(),
+                params_json: "{}".to_owned(),
+                schedule_secs: 0,
+                enabled: false,
+            },
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+
+    let ran = match send(
+        &mut client,
+        BotsRequest::RunTask {
+            bot: bot.id,
+            task: task.id,
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    assert_eq!(ran.last_status, TaskRunStatus::Succeeded);
+    let executed_calls = server.state.lock().unwrap().executed.clone();
+    assert_eq!(executed_calls.len(), 1);
+    assert_eq!(executed_calls[0].1["account"], Value::String(account_id));
 
     let _ = shutdown.send(());
     let _ = daemon_task.await;

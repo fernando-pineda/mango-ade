@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 
 import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
+import { LayersIcon } from "@/components/animate-ui/icons/layers"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
@@ -14,6 +15,7 @@ import { effortLabel } from "./effort"
 import { ComposioDialog } from "./composio-dialog"
 import { saveBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
+import { TasksDialog } from "./tasks-dialog"
 import {
   botDeletionStore,
   botEditorStore,
@@ -25,10 +27,63 @@ import {
 } from "./store"
 
 
+export function BotHeaderActions({
+  onOpenConnectMcps,
+  onOpenTasks,
+  onOpenScreen,
+  onEditBot,
+  onDeleteBot,
+}: {
+  onOpenConnectMcps: () => void
+  onOpenTasks: () => void
+  onOpenScreen: () => void
+  onEditBot: () => void
+  onDeleteBot: () => void
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <Button
+        aria-label="Connect MCPs"
+        data-connect-mcps=""
+        size="sm"
+        title="Connect MCPs"
+        type="button"
+        variant="outline"
+        onClick={onOpenConnectMcps}
+      >
+        <BlocksIcon animateOnHover size={14} />
+        Connect MCPs
+      </Button>
+      <Button
+        aria-label="Automated tasks"
+        data-automated-tasks=""
+        size="sm"
+        title="Automated tasks"
+        type="button"
+        variant="outline"
+        onClick={onOpenTasks}
+      >
+        <LayersIcon animateOnHover size={14} />
+        Automated tasks
+      </Button>
+      <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={onOpenScreen}>
+        <MaximizeIcon animateOnHover size={14} />
+      </Button>
+      <Button aria-label="Edit bot" size="icon-sm" title="Edit bot" type="button" variant="ghost" onClick={onEditBot}>
+        <PencilIcon animateOnHover size={14} />
+      </Button>
+      <Button aria-label="Delete bot" size="icon-sm" title="Delete bot" type="button" variant="ghost" onClick={onDeleteBot}>
+        <Trash2Icon animateOnHover size={14} />
+      </Button>
+    </div>
+  )
+}
+
 function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; providers: readonly Provider[] | null }) {
   const version = chatRevisionStore.use((current) => current)
   const [screenOpen, setScreenOpen] = useState(false)
   const [composioOpen, setComposioOpen] = useState(false)
+  const [tasksOpen, setTasksOpen] = useState(false)
   const [savingEffort, setSavingEffort] = useState(false)
   const [effortFailure, setEffortFailure] = useState<string | null>(null)
   const history = useBotHistory(place, bot.id, version)
@@ -48,31 +103,13 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
   }
 
   const actions = (
-    <div className="flex shrink-0 items-center gap-1">
-      <Button
-        aria-label="Connect MCPs"
-        data-connect-mcps=""
-        size="sm"
-        title="Connect MCPs and automated tasks"
-        type="button"
-        variant="outline"
-        onClick={() => {
-          setComposioOpen(true)
-        }}
-      >
-        <BlocksIcon animateOnHover size={14} />
-        Connect MCPs
-      </Button>
-      <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={() => { setScreenOpen(true) }}>
-        <MaximizeIcon animateOnHover size={14} />
-      </Button>
-      <Button aria-label="Edit bot" size="icon-sm" title="Edit bot" type="button" variant="ghost" onClick={() => { botEditorStore.set({ place, bot }) }}>
-        <PencilIcon animateOnHover size={14} />
-      </Button>
-      <Button aria-label="Delete bot" size="icon-sm" title="Delete bot" type="button" variant="ghost" onClick={() => { botDeletionStore.set({ place, bot }) }}>
-        <Trash2Icon animateOnHover size={14} />
-      </Button>
-    </div>
+    <BotHeaderActions
+      onDeleteBot={() => { botDeletionStore.set({ place, bot }) }}
+      onEditBot={() => { botEditorStore.set({ place, bot }) }}
+      onOpenConnectMcps={() => { setComposioOpen(true) }}
+      onOpenScreen={() => { setScreenOpen(true) }}
+      onOpenTasks={() => { setTasksOpen(true) }}
+    />
   )
 
   return (
@@ -105,6 +142,7 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
       />
       <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
       <ComposioDialog bot={bot} open={composioOpen} place={place} onOpenChange={setComposioOpen} />
+      <TasksDialog bot={bot} open={tasksOpen} place={place} onOpenChange={setTasksOpen} />
     </>
   )
 }

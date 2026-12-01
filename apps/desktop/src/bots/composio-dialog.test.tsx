@@ -1,8 +1,24 @@
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
+const invokeMock = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}))
+
+import { Dialog } from "@/components/ui/dialog"
+
+import { ComposioDialogBody, mcpEmptyMessage } from "./composio-dialog"
+import {
+  formatSchedule,
+  saveComposioVaultKey,
+  sortIntegrations,
+  validateParamsJson,
+  type ComposioIntegration,
+  type ComposioOverview,
+} from "./composio-tasks"
 import { historyToUi } from "./chunks"
-import { formatSchedule, sortIntegrations, validateParamsJson, type ComposioIntegration } from "./composio-tasks"
 import type { StoredHistory } from "./ipc"
 import { AssistantParts } from "./parts"
 import { ProviderIcon } from "./provider-icon"
@@ -20,7 +36,14 @@ function makeIntegration(overrides: Partial<ComposioIntegration> & { toolkit: st
   }
 }
 
+const noop = () => {}
+const noopSave = async () => {}
+
 describe("composio task helpers", () => {
+  beforeEach(() => {
+    invokeMock.mockReset()
+  })
+
   it("formats schedule intervals in readable labels", () => {
     expect(formatSchedule(0)).toBe("Manual")
     expect(formatSchedule(300)).toBe("Every 5 min")
@@ -53,6 +76,168 @@ describe("composio task helpers", () => {
       "asana",
       "zendesk",
     ])
+  })
+
+  it("adds or updates the composio Vault entry cleanly with trimmed keys", async () => {
+    invokeMock.mockResolvedValueOnce([])
+    invokeMock.mockResolvedValueOnce(undefined)
+    await saveComposioVaultKey("local", "composio", "  ck_new_key  ")
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "vault_entries", { place: "local" })
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "vault_add", {
+      place: "local",
+      entry: {
+        name: "composio",
+        user: "composio",
+        note: "Composio API key for bot automated tasks",
+        password: "ck_new_key",
+      },
+    })
+
+    invokeMock.mockReset()
+    invokeMock.mockResolvedValueOnce([
+      { name: "composio", user: "composio", note: "Existing note", changedAtMs: 1 },
+    ])
+    invokeMock.mockResolvedValueOnce(undefined)
+    await saveComposioVaultKey("local", "composio", " ak_updated_key ")
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "vault_update", {
+      place: "local",
+      name: "composio",
+      change: {
+        name: "composio",
+        user: "composio",
+        note: "Existing note",
+        password: "ak_updated_key",
+      },
+    })
+  })
+})
+
+describe("ComposioDialogBody", () => {
+  it("renders only MCPs without an Automated tasks tab and shows ak_/ck_ placeholder when unconfigured", () => {
+    const overview: ComposioOverview = {
+      configured: false,
+      vaultEntry: "composio",
+      detectedMcps: [],
+      integrations: [],
+      error: null,
+    }
+    const html = renderToStaticMarkup(
+      <Dialog open>
+        <ComposioDialogBody
+          actionError={null}
+          botName="OpsBot"
+          connectingToolkit={null}
+          filter="all"
+          loadError={null}
+          loading={false}
+          overview={overview}
+          page={1}
+          pollingToolkit={null}
+          search=""
+          showKeyForm={false}
+          onCancelKeyForm={noop}
+          onConnect={noop}
+          onFilterChange={noop}
+          onPageChange={noop}
+          onRefresh={noop}
+          onSaveKey={noopSave}
+          onSearchChange={noop}
+          onShowKeyForm={noop}
+          onToggleKeyForm={noop}
+        />
+      </Dialog>,
+    )
+    expect(html).toContain("Connect MCPs")
+    expect(html).not.toContain("Automated tasks")
+    expect(html).not.toContain('data-slot="tasks-table"')
+    expect(html).toContain('placeholder="ak_... or ck_..."')
+    expect(html).toContain("Add your Composio API key to load the MCP catalog.")
+  })
+
+  it("shows error banner, Update API key button, and catalog-error empty state when configured key fails", () => {
+    const overview: ComposioOverview = {
+      configured: true,
+      vaultEntry: "composio",
+      detectedMcps: [],
+      integrations: [],
+      error: "Composio authentication failed (401 Unauthorized): Bearer token rejected.",
+    }
+    const html = renderToStaticMarkup(
+      <Dialog open>
+        <ComposioDialogBody
+          actionError={null}
+          botName="OpsBot"
+          connectingToolkit={null}
+          filter="all"
+          loadError={null}
+          loading={false}
+          overview={overview}
+          page={1}
+          pollingToolkit={null}
+          search=""
+          showKeyForm={false}
+          onCancelKeyForm={noop}
+          onConnect={noop}
+          onFilterChange={noop}
+          onPageChange={noop}
+          onRefresh={noop}
+          onSaveKey={noopSave}
+          onSearchChange={noop}
+          onShowKeyForm={noop}
+          onToggleKeyForm={noop}
+        />
+      </Dialog>,
+    )
+    expect(html).toContain("Composio authentication failed (401 Unauthorized)")
+    expect(html).toContain("Update API key")
+    expect(html).toContain("Could not load MCP catalog with the current API key.")
+    expect(html).not.toContain("Add your Composio API key to load the MCP catalog.")
+    expect(mcpEmptyMessage({ search: "", filter: "all", overview })).toBe(
+      "Could not load MCP catalog with the current API key.",
+    )
+  })
+
+  it("renders connected MCPs first with provider icons and pagination", () => {
+    const overview: ComposioOverview = {
+      configured: true,
+      vaultEntry: "composio",
+      detectedMcps: [],
+      integrations: [
+        makeIntegration({ toolkit: "notion", label: "Notion", category: "Productivity" }),
+        makeIntegration({ toolkit: "github", label: "GitHub", state: "connected", category: "Developer Tools" }),
+      ],
+      error: null,
+    }
+    const html = renderToStaticMarkup(
+      <Dialog open>
+        <ComposioDialogBody
+          actionError={null}
+          botName="OpsBot"
+          connectingToolkit={null}
+          filter="all"
+          loadError={null}
+          loading={false}
+          overview={overview}
+          page={1}
+          pollingToolkit={null}
+          search=""
+          showKeyForm={false}
+          onCancelKeyForm={noop}
+          onConnect={noop}
+          onFilterChange={noop}
+          onPageChange={noop}
+          onRefresh={noop}
+          onSaveKey={noopSave}
+          onSearchChange={noop}
+          onShowKeyForm={noop}
+          onToggleKeyForm={noop}
+        />
+      </Dialog>,
+    )
+    expect(html.indexOf('data-toolkit="github"')).toBeLessThan(html.indexOf('data-toolkit="notion"'))
+    expect(html).toContain("Reconnect")
+    expect(html).toContain("Connect")
+    expect(html).toContain('data-slot="mcps-pagination"')
   })
 })
 

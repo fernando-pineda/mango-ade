@@ -705,10 +705,18 @@ pub async fn send_to_bot(
     place: PlaceId,
     bot: u64,
     text: String,
+    images: Option<Vec<bots::ImageAttachmentInput>>,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
     let _guard = keep_alive.acquire();
-    bots::send(&places.connector(place)?, bot, text, chunks).await
+    bots::send(
+        &places.connector(place)?,
+        bot,
+        text,
+        images.unwrap_or_default(),
+        chunks,
+    )
+    .await
 }
 
 #[tauri::command]

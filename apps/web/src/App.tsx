@@ -9,12 +9,19 @@ import { HeroSection } from "@/components/sections/hero-section"
 import { LogoStrip } from "@/components/sections/logo-strip"
 import { SiteFooter } from "@/components/sections/site-footer"
 import { SiteHeader } from "@/components/sections/site-header"
-import type { HeroTabId } from "@/data/homepage"
+import { ScreenshotLightbox } from "@/components/ui/device-frames"
+import type { HeroTabId, ScreenshotAsset } from "@/data/homepage"
 import { useTheme } from "@/hooks/use-theme"
+
+interface LightboxState {
+  readonly items: readonly ScreenshotAsset[]
+  readonly index: number
+}
 
 export function App() {
   const { theme, setTheme } = useTheme()
   const [activeTab, setActiveTab] = useState<HeroTabId>("agents")
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null)
 
   const handleInspectTab = useCallback((tab: HeroTabId) => {
     setActiveTab(tab)
@@ -24,23 +31,76 @@ export function App() {
     }
   }, [])
 
+  const handleInspectScreenshots = useCallback(
+    (items: readonly ScreenshotAsset[], index = 0) => {
+      setLightbox({ items, index })
+    },
+    [],
+  )
+
+  const handleCloseLightbox = useCallback(() => {
+    setLightbox(null)
+  }, [])
+
+  const handlePrevLightbox = useCallback(() => {
+    setLightbox((prev) => {
+      if (!prev || prev.items.length <= 1) return prev
+      return {
+        ...prev,
+        index: (prev.index - 1 + prev.items.length) % prev.items.length,
+      }
+    })
+  }, [])
+
+  const handleNextLightbox = useCallback(() => {
+    setLightbox((prev) => {
+      if (!prev || prev.items.length <= 1) return prev
+      return {
+        ...prev,
+        index: (prev.index + 1) % prev.items.length,
+      }
+    })
+  }, [])
+
+  const activeLightboxAsset = lightbox ? (lightbox.items[lightbox.index] ?? null) : null
+  const hasMultipleLightbox = (lightbox?.items.length ?? 0) > 1
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="flex min-h-screen flex-col bg-background text-foreground">
         <SiteHeader />
         <main className="flex-1">
           <div className="flex flex-col">
-            <HeroSection activeTab={activeTab} onSelectTab={setActiveTab} />
+            <HeroSection
+              activeTab={activeTab}
+              onSelectTab={setActiveTab}
+              onInspect={handleInspectScreenshots}
+            />
             <LogoStrip />
-            <FeatureWorkspace onInspectTab={handleInspectTab} />
-            <FeatureDisplays onInspectTab={handleInspectTab} />
-            <FeatureSecurity onInspectTab={handleInspectTab} />
+            <FeatureWorkspace
+              onInspectTab={handleInspectTab}
+              onInspect={handleInspectScreenshots}
+            />
+            <FeatureDisplays
+              onInspectTab={handleInspectTab}
+              onInspect={handleInspectScreenshots}
+            />
+            <FeatureSecurity
+              onInspectTab={handleInspectTab}
+              onInspect={handleInspectScreenshots}
+            />
             <FaqSection />
             <div className="h-16 sm:h-24" />
             <CtaSection />
           </div>
         </main>
         <SiteFooter theme={theme} onThemeChange={setTheme} />
+        <ScreenshotLightbox
+          asset={activeLightboxAsset}
+          onClose={handleCloseLightbox}
+          onPrev={hasMultipleLightbox ? handlePrevLightbox : undefined}
+          onNext={hasMultipleLightbox ? handleNextLightbox : undefined}
+        />
       </div>
     </MotionConfig>
   )
