@@ -1519,7 +1519,11 @@ fn providers_command_lists_detected_cli_providers_and_launches_with_provider_fla
 
     let dir = Host::new_dir();
     let fake_cli = dir.join("bin").join("codex");
-    std::fs::write(&fake_cli, "#!/bin/sh\necho provider-started\nsleep 5\n").unwrap();
+    std::fs::write(
+        &fake_cli,
+        "#!/bin/sh\necho provider-started\nwhile IFS= read -r _; do :; done\n",
+    )
+    .unwrap();
     let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&fake_cli, perms).unwrap();
