@@ -4,6 +4,7 @@ mod foreground;
 mod identity;
 mod layout;
 mod lifecycle;
+mod mobile_handoff;
 mod restart;
 mod support;
 mod terminal;

@@ -1,10 +1,14 @@
-import { useEffect, useLayoutEffect, useRef } from "react"
+import { AnimatePresence, motion } from "motion/react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
+import { SmartphoneIcon } from "@/components/animate-ui/icons/smartphone"
+import { Button } from "@/components/ui/button"
 import { sendInput, type PlaceId } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { sessionKey } from "@/state/places"
-import { conditions, showTerminal, type WarmTerminal } from "@/terminal/warm-terminals"
+import { conditions, disposeTerminal, showTerminal, type WarmTerminal } from "@/terminal/warm-terminals"
 
+import { useMobileForeground } from "./mobile-lifecycle"
 import { createMobileFitScheduler, type MobileFitScheduler } from "./mobile-terminal-fit"
 import { attachMobileTerminalTouch, type MouseEncoding } from "./mobile-terminal-touch"
 
@@ -40,6 +44,8 @@ export function MobileTerminal({
   const shownRef = useRef<WarmTerminal | null>(null)
   const schedulerRef = useRef<MobileFitScheduler | null>(null)
   const pausedRef = useRef(paused)
+  const [resumeToken, setResumeToken] = useState(0)
+  const foreground = useMobileForeground()
   const key = sessionKey(place, session)
   const condition = conditions.use((map) => map.get(key) ?? "attaching")
 
@@ -48,10 +54,18 @@ export function MobileTerminal({
     schedulerRef.current?.setPaused(paused)
   }, [paused])
 
+  useEffect(() => {
+    return () => {
+      disposeTerminal(key)
+    }
+  }, [key])
+
   useLayoutEffect(() => {
     const slot = slotRef.current
-    if (!slot) return
-    const terminal = showTerminal(slot, place, session)
+    if (!slot || !foreground) return
+    if (conditions.get().get(key) === "taken-over") return
+
+    const terminal = showTerminal(slot, place, session, { mobile: true })
     terminal.term.options.theme = MOBILE_TERMINAL_THEME
     terminal.term.options.fontSize = MOBILE_FONT_SIZE
     shownRef.current = terminal
@@ -72,9 +86,9 @@ export function MobileTerminal({
       scheduler.dispose()
       schedulerRef.current = null
       shownRef.current = null
-      if (terminal.host.parentElement === slot) terminal.host.remove()
+      if (conditions.get().get(key) !== "taken-over") disposeTerminal(key)
     }
-  }, [place, session])
+  }, [place, session, key, foreground, resumeToken])
 
   useEffect(() => {
     const container = containerRef.current
@@ -132,6 +146,11 @@ export function MobileTerminal({
     })
   }, [place, session])
 
+  const resumeOnMobile = () => {
+    disposeTerminal(key)
+    setResumeToken((token) => token + 1)
+  }
+
   return (
     <div
       ref={containerRef}
@@ -144,6 +163,32 @@ export function MobileTerminal({
           {condition === "lost" ? "Reconnecting…" : "Session ended"}
         </div>
       ) : null}
+      <AnimatePresence>
+        {condition === "taken-over" ? (
+          <motion.div
+            key="taken-over"
+            animate={{ opacity: 1 }}
+            className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 p-5 backdrop-blur-sm"
+            data-mobile-taken-over="true"
+            exit={{ opacity: 0 }}
+            initial={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: "easeOut" }}
+          >
+            <div className="flex w-full max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/10 bg-[#111114] p-5 text-center shadow-2xl">
+              <div className="flex size-10 items-center justify-center rounded-xl bg-primary/15 text-primary ring-1 ring-primary/30">
+                <SmartphoneIcon size={18} />
+              </div>
+              <div className="space-y-1">
+                <p className="text-[15px] font-medium text-white">Switched to desktop</p>
+                <p className="text-[13px] text-white/60">This session is now active on your desktop.</p>
+              </div>
+              <Button className="mt-1 w-full rounded-xl" onClick={resumeOnMobile}>
+                Resume on mobile
+              </Button>
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }

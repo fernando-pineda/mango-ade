@@ -124,6 +124,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::attach,
             commands::detach,
             commands::resize,
+            commands::takeover_session,
             commands::send_input,
             commands::display_watch,
             commands::display_unwatch,

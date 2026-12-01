@@ -22,6 +22,7 @@ export type SidebarRow =
       guides: readonly boolean[]
       hasChildren: boolean
       collapsed: boolean
+      mobileViewing: boolean
     }
 
 export function sectionOf(session: Session, pinned: boolean): Section {
@@ -49,6 +50,11 @@ export function sidebarRows(
   for (const agent of agents) {
     bySection.get(sectionOf(agent.session, pinned.has(agent.key)))?.push(agent)
   }
+  const hasMobileDescendant = (key: SessionKey): boolean => {
+    const nested = children.get(key)
+    if (!nested) return false
+    return nested.some((child) => child.session.mobileViewing || hasMobileDescendant(child.key))
+  }
   const rows: SidebarRow[] = []
   const addTree = (entry: SessionEntry, guides: readonly boolean[]) => {
     const nested = children.get(entry.key) ?? []
@@ -60,6 +66,7 @@ export function sidebarRows(
       guides,
       hasChildren: nested.length > 0,
       collapsed: isCollapsed,
+      mobileViewing: entry.session.mobileViewing || (isCollapsed && hasMobileDescendant(entry.key)),
     })
     if (isCollapsed) return
     nested.forEach((child, index) => {
