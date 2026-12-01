@@ -4,7 +4,7 @@
      ▄██▀██████▄
    ▄█▀ ▄█████████▄
    ██ ████████████▄
-   █  █████████████       mango-tools 0.3.2
+   █  █████████████       mango-tools 0.4.0
    ████████████████       skills, rules and hooks for coding agents
    ███████████████▀       github.com/fernando-pineda/mango-ade
    ██████████████▀
@@ -19,13 +19,14 @@ Mango is a native Agentic Development Environment built with Tauri 2 and Rust fo
 
 ## What Mango Includes
 
-- **Warm instant-switch terminals**: xterm.js panes backed by persistent PTY session holders that survive app restarts, network drops, and host reconnects.
-- **Agent tree sidebar**: Parent/child session hierarchy across local macOS and remote Linux hosts with live `working`, `waiting`, and `done` status indicators, activity timestamps, and host CPU/RAM/disk metrics.
+- **Warm instant-switch terminals**: xterm.js panes backed by persistent PTY session holders that survive app restarts, network drops, and host reconnects, with mobile and desktop viewer presence handoff.
+- **Agent tree sidebar**: Parent/child session hierarchy across local macOS and remote Linux hosts with live `working`, `waiting`, and `done` status indicators, activity timestamps, native macOS/iOS notifications, and host CPU/RAM/disk metrics.
+- **Multi-provider CLI support**: Discover installed coding agent CLIs (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`) with `mango providers` and launch sessions via `mango session new --provider <id>`.
 - **Per-agent isolated Browser & Computer Use display**: Dedicated Xvfb + Chromium + xdotool display per agent on Linux (and headless Chrome on macOS) with live streaming and owner takeover handoff in the desktop app.
-- **ACP Bots**: Persistent Agent Client Protocol bots per host that can inspect agents, spawn new top-level agent sessions (`create_agent`), prompt sessions, open URLs, take screenshots, manage memory, and render structured artifacts.
+- **ACP Bots**: Persistent Agent Client Protocol bots per host featuring a Gemini-style pill composer, stale-while-revalidate history caching, web search and fetch (`web_search`, `web_fetch`), Composio MCP integrations and scheduled tasks, top-level agent spawning (`create_agent`), proactive replies to worker `mango report` updates, memory, displays, and structured artifacts (`show_artifact`).
 - **Built-in encrypted Vault**: Store credentials once on the host and let agents inject them via environment variables (`mango secret run`) or direct display typing (`mango secret fill`) without ever reading secret values.
 - **Remote Files browser**: Browse host directories, preview text and media files, upload or download transfers, and Cmd+hover file paths directly in terminal output.
-- **`@mango-ade/tools`**: Standalone agent tooling package (`tools/`) bundling `bun-tools` batched script execution, `mango-mem` path-scoped markdown memories, coding rules, and harness lifecycle hooks.
+- **`@mango-ade/tools`**: Standalone agent tooling package (`tools/`) bundling `bun-tools` batched script execution, `mango-mem` path-scoped markdown memories, coding rules, and multi-provider lifecycle hooks (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`).
 
 ## Screenshots
 
@@ -51,18 +52,18 @@ Truecolor installer banner with `mango-tools --doctor` checks and batched script
 
 ## Installation
 
-### CLI and Daemon (`install.sh`)
+### CLI, Daemon, and macOS App (`install.sh`)
 
-Install the `mango` binary (`~/.local/bin/mango`), the agent skill (`~/.claude/skills/mango/SKILL.md`), and on Linux the `mango.service` user systemd unit:
+Install the `mango` binary (`~/.local/bin/mango`), the agent skill (`~/.claude/skills/mango/SKILL.md`), `Mango.app` in `~/Applications` with local daemon startup on macOS, and the `mango.service` user systemd unit on Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh
 ```
 
-Pass `--no-service` to skip systemd unit registration on Linux, or `--from <url>` to install from a custom release URL:
+Supported installer flags: `--no-service` (skip systemd unit / local daemon startup), `--no-app` (skip `Mango.app` on macOS), `--app-dir <dir>` (override `~/Applications`), and `--from <url>` (install from a custom release URL):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh -s -- --no-service
+curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh -s -- --no-app --no-service
 ```
 
 ### GitHub Releases (macOS App and Prebuilt Binaries)
@@ -91,8 +92,9 @@ pnpm --dir apps/desktop ios:testflight   # sign and upload to TestFlight via app
 Install skills, rules, `mango-tools run`, and `mango-mem` independently of the Mango daemon:
 
 ```bash
-bunx @mango-ade/tools                    # interactive tool picker
-npx @mango-ade/tools@latest --all        # install all tools (always latest)
+bunx @mango-ade/tools@latest             # interactive tool picker (always latest)
+npx @mango-ade/tools@latest --all        # install all tools for detected providers
+bunx @mango-ade/tools@latest --all --providers claude,codex
 ./tools/setup.sh --all                   # install from a local checkout
 ```
 
@@ -105,7 +107,12 @@ Inside a Mango terminal session, the daemon sets `MANGO_SESSION`, `MANGO_PARENT`
 ### Sessions, Status, Messaging, and Layout
 
 ```bash
-# Start a child session in a specific directory
+# Inspect available coding agent CLIs and auth state
+mango providers
+mango providers --json
+
+# Start a child session using a detected provider or an explicit command
+mango session new --name api-worker --cwd ~/work/mango-ade --provider claude
 mango session new --name api-worker --cwd ~/work/mango-ade -- zsh
 
 # Spawn a top-level agent session (with optional directory, initial prompt, and extra args)
@@ -124,9 +131,10 @@ mango status working "Running workspace checks"
 mango status waiting "Need approval before deploy"
 mango status done "All workspace checks green"
 
-# Exchange stored inbox messages between sessions
+# Exchange stored inbox messages between sessions or report back to a bot
 mango send 11 "Run cargo test --workspace --locked and report"
 mango send --tree 10 "Rebase onto origin/develop"
+mango report <bot-id> "Checks green; PR ready for review"
 mango inbox                              # print unread messages and mark read
 mango inbox --wait                       # block until a message arrives
 mango inbox --last 10 --json             # inspect recent sent/received history
@@ -210,6 +218,8 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 | Path | Description |
 | --- | --- |
 | `apps/desktop` | Tauri 2 + React 19 + TypeScript app for macOS desktop and iOS companion (`src/` frontend, `src-tauri/` Rust host bridge, `scripts/` bundle and TestFlight scripts). |
+| `apps/web` | Mango ADE homepage built with Vite, React, and TypeScript. |
+| `apps/launch-video` | Remotion 4K 60fps launch video project. |
 | `crates/mango` | `mango` CLI, daemon entrypoint, MCP server, doctor, updater, and bot host launcher. |
 | `crates/mango-daemon` | Host daemon wiring sessions, message bus, displays, vault, files, bots, and QUIC/Unix listeners. |
 | `crates/mango-session` | Persistent PTY session holders, process-group cleanup, and terminal replay snapshots. |
@@ -224,6 +234,8 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 | `crates/mango-host` | Host system metrics, login-shell environment probing, and OS utilities. |
 | `crates/mango-test-support` | Shared integration test fixtures and harnesses. |
 | `tools/` | Standalone `@mango-ade/tools` npm/Bun package (`bun-tools`, `mango-mem`, rules, skills, adapters, and hooks). See [tools/README.md](tools/README.md). |
+| `docs/` | Release checklist ([docs/release.md](docs/release.md)) and README media assets. |
+| `scripts/` | Repository verification (`scripts/check`) and release gate (`scripts/release-check`). |
 | `skill/` | Agent skill definition (`skill/mango/SKILL.md`) distributed with releases. |
 | `SPEC.md` | Full architecture, security model, caller identity, transport, display, vault, and bot specification. |
 | `install.sh` | Cross-platform release installer for macOS (`aarch64`) and Linux (`x86_64`). |
@@ -239,9 +251,17 @@ pnpm --dir apps/desktop check
 cargo fmt --all --check
 cargo test --workspace --locked
 
-# Run the combined repository check script
+# Run @mango-ade/tools unit tests
+bun test tools/tests
+
+# Run the combined repository check and release manifest/README gate
 ./scripts/check
+./scripts/release-check
 ```
+
+## Releases
+
+Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md).
 
 ## License
 

@@ -4,7 +4,7 @@
      ▄██▀██████▄
    ▄█▀ ▄█████████▄
    ██ ████████████▄
-   █  █████████████       mango-tools 0.3.2
+   █  █████████████       mango-tools 0.4.0
    ████████████████       skills, rules and hooks for coding agents
    ███████████████▀       github.com/fernando-pineda/mango-ade
    ██████████████▀
@@ -220,7 +220,7 @@ All installed code, memories, recipes, history, and metrics stay outside your re
 
 | Path | Contents |
 | --- | --- |
-| `~/.config/mango-tools/` | Installed tools, `recipes/`, `memory/<project>/`, `packs/<project>/`, `tools.json` |
+| `~/.config/mango-tools/` | Installed tools, `recipes/`, `memory/<project>/`, `packs/<project>/`, `tools.json`, `providers.json` |
 | `~/.cache/mango-tools/history/` | `bun-tools` edit snapshots for undo (kept 7 days) |
 | `~/.local/state/mango-tools/` | Per-conversation measurements used by `mango-tools --stats` |
 | `~/.local/bin/mango-tools` | Launcher script (`~/.bun/bin/mango-tools` fallback) |
@@ -228,7 +228,15 @@ All installed code, memories, recipes, history, and metrics stay outside your re
 
 ## Architecture
 
-One hook process (`adapters/antigravity/hooks.ts`) runs per harness event and dispatches into `core/dispatch.ts`. Each tool is a self-contained folder with a `tool.ts` exporting its `session` rule, `reminder` line, optional `gates` / `gate` / `after` / `stop` hooks, binary `needs`, doctor `checks`, and optional `SKILL.md`.
+Provider adapters live under `adapters/` and are discovered dynamically via `adapters/registry.ts`. Hook-capable providers run per-event hook entrypoints (`adapters/antigravity/hooks.ts`, `adapters/claude/hooks.ts`, `adapters/gemini/hooks.ts`) that dispatch into `core/dispatch.ts`. Each tool is a self-contained folder with a `tool.ts` exporting its `session` rule, `reminder` line, optional `gates` / `gate` / `after` / `stop` hooks, binary `needs`, doctor `checks`, and optional `SKILL.md`.
+
+## Development and Releases
+
+```bash
+bun test
+```
+
+Every `@mango-ade/tools` version bump or npm publish must update `tools/README.md` and the root `README.md` before publishing. See [../docs/release.md](../docs/release.md).
 
 ## License
 

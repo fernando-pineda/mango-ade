@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+against=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --against)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "usage: $0 [--against <git-ref>]" >&2
+        exit 2
+      fi
+      against="$2"
+      shift 2
+      ;;
+    *)
+      echo "usage: $0 [--against <git-ref>]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+python3 - "$against" <<'PY'
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+against = sys.argv[1]
+root = pathlib.Path(".")
+
+required_docs = ["README.md", "tools/README.md", "docs/release.md"]
+for rel in required_docs:
+    path = root / rel
+    if not path.is_file() or not path.read_text(encoding="utf-8").strip():
+        raise SystemExit(f"release-check: missing or empty required doc: {rel}")
+
+cargo_text = (root / "Cargo.toml").read_text(encoding="utf-8")
+workspace_section = re.search(r"(?ms)^\[workspace\.package\]\n(.*?)(?=^\[|\Z)", cargo_text)
+if not workspace_section:
+    raise SystemExit("release-check: missing [workspace.package] in Cargo.toml")
+version_match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', workspace_section.group(1))
+if not version_match:
+    raise SystemExit("release-check: missing version in [workspace.package] in Cargo.toml")
+cargo_version = version_match.group(1)
+
+json_manifests = {
+    "apps/desktop/package.json": json.loads((root / "apps/desktop/package.json").read_text(encoding="utf-8"))["version"],
+    "apps/desktop/src-tauri/tauri.conf.json": json.loads((root / "apps/desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"],
+    "apps/desktop/src-tauri/tauri.ios.conf.json": json.loads((root / "apps/desktop/src-tauri/tauri.ios.conf.json").read_text(encoding="utf-8"))["version"],
+}
+
+mismatches = [f"{path}={ver}" for path, ver in json_manifests.items() if ver != cargo_version]
+if mismatches:
+    raise SystemExit(
+        f"release-check: app version mismatch (Cargo.toml={cargo_version}): {', '.join(mismatches)}"
+    )
+
+tools_version = json.loads((root / "tools/package.json").read_text(encoding="utf-8"))["version"]
+for readme_rel in ("README.md", "tools/README.md"):
+    text = (root / readme_rel).read_text(encoding="utf-8")
+    banner = re.search(r"mango-tools\s+([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)", text)
+    if not banner:
+        raise SystemExit(f"release-check: missing mango-tools banner version in {readme_rel}")
+    if banner.group(1) != tools_version:
+        raise SystemExit(
+            f"release-check: {readme_rel} banner has mango-tools {banner.group(1)}, expected {tools_version} from tools/package.json"
+        )
+
+if against:
+    diff_committed = subprocess.check_output(
+        ["git", "diff", "--name-only", f"{against}...HEAD"],
+        text=True,
+    ).splitlines()
+    diff_working = subprocess.check_output(
+        ["git", "diff", "--name-only", against],
+        text=True,
+    ).splitlines()
+    changed = set(diff_committed) | set(diff_working)
+
+    app_manifests = {
+        "Cargo.toml",
+        "apps/desktop/package.json",
+        "apps/desktop/src-tauri/tauri.conf.json",
+        "apps/desktop/src-tauri/tauri.ios.conf.json",
+    }
+    if changed & app_manifests and "README.md" not in changed:
+        raise SystemExit(
+            "release-check: release version manifest changed without updating README.md"
+        )
+    if "tools/package.json" in changed:
+        missing = [doc for doc in ("tools/README.md", "README.md") if doc not in changed]
+        if missing:
+            raise SystemExit(
+                f"release-check: tools/package.json changed without updating {', '.join(missing)}"
+            )
+    if "apps/launch-video/package.json" in changed and "apps/launch-video/README.md" not in changed:
+        raise SystemExit(
+            "release-check: apps/launch-video/package.json changed without updating apps/launch-video/README.md"
+        )
+
+print(
+    f"release-check ok: mango={cargo_version}, @mango-ade/tools={tools_version}"
+    + (f" (against {against})" if against else "")
+)
+PY
