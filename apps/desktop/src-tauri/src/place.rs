@@ -13,6 +13,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::attach::Attachments;
+use crate::bots::{self, PublishBotReport};
 use crate::config::{self, ConfigError, PlaceConfig, PlaceId, Target, UsageCommand};
 use crate::input::{self, InputChunk};
 use crate::watch::{self, PublishSplit};
@@ -213,18 +214,24 @@ struct Place {
 
 struct Running {
     place: Arc<Place>,
-    tasks: [JoinHandle<()>; 3],
+    tasks: [JoinHandle<()>; 4],
 }
 
 pub struct Places {
     live: Mutex<HashMap<PlaceId, Running>>,
     board: Board,
     publish_split: PublishSplit,
+    publish_bot_report: PublishBotReport,
     config_writes: tokio::sync::Mutex<()>,
 }
 
 impl Places {
-    pub fn start(configs: Vec<PlaceConfig>, publish: Publish, publish_split: PublishSplit) -> Self {
+    pub fn start(
+        configs: Vec<PlaceConfig>,
+        publish: Publish,
+        publish_split: PublishSplit,
+        publish_bot_report: PublishBotReport,
+    ) -> Self {
         let places = Self {
             live: Mutex::default(),
             board: Board {
@@ -232,6 +239,7 @@ impl Places {
                 publish,
             },
             publish_split,
+            publish_bot_report,
             config_writes: tokio::sync::Mutex::new(()),
         };
         for config in configs {
@@ -329,6 +337,11 @@ impl Places {
             self.publish_split.clone(),
             publish_mobile_viewing,
         );
+        let watching_reports = bots::watch_reports(
+            config.id,
+            connector.clone(),
+            self.publish_bot_report.clone(),
+        );
         let place = Arc::new(Place {
             connector,
             commands,
@@ -338,7 +351,7 @@ impl Places {
             config.id,
             Running {
                 place,
-                tasks: [supervising, delivering, watching],
+                tasks: [supervising, delivering, watching, watching_reports],
             },
         );
     }

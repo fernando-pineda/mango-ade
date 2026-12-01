@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 
 import { splitBeside } from "@/actions"
 import { App } from "@/app"
+import { startBotReports } from "@/bots/store"
 import "@/index.css"
 import { onSplit } from "@/lib/ipc"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
@@ -33,6 +34,10 @@ startPlaces().catch((error: unknown) => {
 })
 
 onSplit(splitBeside).catch((error: unknown) => {
+  console.error(error)
+})
+
+startBotReports().catch((error: unknown) => {
   console.error(error)
 })
 

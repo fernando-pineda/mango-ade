@@ -1,17 +1,17 @@
-import type { ChatTransport, UIMessage, UIMessageChunk } from "ai"
+import type { ChatTransport, UIMessageChunk } from "ai"
 
 import type { PlaceId } from "@/lib/ipc"
 
-import { chunkConverter, isLast } from "./chunks"
+import { chunkConverter, isLast, type BotUIMessage } from "./chunks"
 import { sendToBot, stopBot } from "./ipc"
 
-function lastUserText(messages: readonly UIMessage[]): string {
+function lastUserText(messages: readonly BotUIMessage[]): string {
   const last = messages.at(-1)
   if (last?.role !== "user") throw new Error("there is no new message to send")
   return last.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
 }
 
-export function botTransport(place: PlaceId, bot: number): ChatTransport<UIMessage> {
+export function botTransport(place: PlaceId, bot: number): ChatTransport<BotUIMessage> {
   return {
     sendMessages: ({ messages, abortSignal }) => {
       const text = lastUserText(messages)

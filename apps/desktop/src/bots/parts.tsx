@@ -57,7 +57,7 @@ function toolTitle(action: BotAction): string {
     case "agents":
       return "List agents"
     case "prompt_agent":
-      return `Prompt agent ${String(action.agent)}`
+      return `Delegate to agent ${String(action.agent)}`
     case "read_agent":
       return `Read agent ${String(action.agent)}`
     case "wait_agent":

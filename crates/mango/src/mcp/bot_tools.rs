@@ -28,7 +28,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "prompt_agent",
-            description: "Type a prompt into a top-level agent's terminal and press Enter, as the owner would.",
+            description: "Delegate a task or prompt to a top-level agent's terminal and press Enter. Returns immediately without blocking so you stay free; the agent is automatically authorized and instructed to report critical outcomes (failures, opened PR, blockers) back via `mango report`.",
             input_schema: || {
                 object(
                     json!({

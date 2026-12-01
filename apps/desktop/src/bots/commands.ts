@@ -1,7 +1,7 @@
 import type { PromptInputCommand } from "@/components/ai-elements/prompt-input"
 
-export function botSlashCommands(onClear?: () => void): PromptInputCommand[] {
-  const commands: PromptInputCommand[] = [
+export function botSlashCommands(): PromptInputCommand[] {
+  return [
     {
       id: "agents",
       name: "agents",
@@ -27,13 +27,4 @@ export function botSlashCommands(onClear?: () => void): PromptInputCommand[] {
       insert: "What tools and actions can you help me with?",
     },
   ]
-  if (onClear !== undefined) {
-    commands.push({
-      id: "clear",
-      name: "clear",
-      description: "Clear conversation history",
-      onSelect: onClear,
-    })
-  }
-  return commands
 }

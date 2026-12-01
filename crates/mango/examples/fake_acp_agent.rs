@@ -154,6 +154,7 @@ impl Agent {
                 self.say("echo: ");
                 self.say(rest);
             }
+            "raw" => self.say(text),
             "context" => self.say(&format!(
                 "model={} effort={} system={} first={}",
                 self.model,

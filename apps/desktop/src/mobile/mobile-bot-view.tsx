@@ -1,12 +1,12 @@
 import { useChat } from "@ai-sdk/react"
-import type { UIMessage } from "ai"
 import { useEffect, useMemo, useState } from "react"
 
 import { BotAvatar } from "@/bots/bot-avatar"
 import { avatarState, userMessageText } from "@/bots/chat"
+import { ChatEventNotice } from "@/bots/chat-event-notice"
+import { appendReport, historyToUi, type BotUIMessage, type UiHistory } from "@/bots/chunks"
 import { botSlashCommands } from "@/bots/commands"
 import { formatPromptWithAttachments } from "@/components/ai-elements/prompt-attachments"
-import { historyToUi, type UiHistory } from "@/bots/chunks"
 import { botHistory, stopBot, type Bot, type Provider } from "@/bots/ipc"
 import { AssistantParts } from "@/bots/parts"
 import { ScreenDialog } from "@/bots/screen-dialog"
@@ -14,10 +14,9 @@ import {
   botDeletionStore,
   botEditorStore,
   botsStore,
-  chatRevisionStore,
-  clearChat,
   loadProviders,
   shownBotStore,
+  subscribeBotReport,
 } from "@/bots/store"
 import { botTransport } from "@/bots/transport"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -33,7 +32,6 @@ import {
 } from "@/components/ui/message-scroller"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { BrushIcon } from "@/components/animate-ui/icons/brush"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
@@ -46,8 +44,8 @@ const WATCH_INTERVAL_MS = 1500
 
 type LoadedHistory = { key: string; loaded: UiHistory | null; revision: number; error: string | null }
 
-function useBotHistory(place: PlaceId, bot: number, version: number): LoadedHistory | null {
-  const key = `${place}-${String(bot)}-${String(version)}`
+function useBotHistory(place: PlaceId, bot: number): LoadedHistory | null {
+  const key = `${place}-${String(bot)}`
   const [history, setHistory] = useState<LoadedHistory | null>(null)
   const [tick, setTick] = useState(0)
   const replying = history?.key === key && history.loaded?.replying != null
@@ -102,17 +100,24 @@ function MobileBotChat({
 }: {
   place: PlaceId
   bot: Bot
-  history: UIMessage[]
-  replying: UIMessage | null
+  history: BotUIMessage[]
+  replying: BotUIMessage | null
   subtitle: string
   onOpenDrawer: () => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
-  const { messages, sendMessage, status, error, stop } = useChat({
+  const { messages, setMessages, sendMessage, status, error, stop } = useChat<BotUIMessage>({
     id: `mobile-${place}-${String(bot.id)}`,
     messages: history,
     transport,
   })
+  useEffect(
+    () =>
+      subscribeBotReport(place, bot.id, (report) => {
+        setMessages((current) => appendReport(current, report))
+      }),
+    [place, bot.id, setMessages],
+  )
   const [screenOpen, setScreenOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const running = status === "submitted" || status === "streaming"
@@ -127,17 +132,6 @@ function MobileBotChat({
       icon: <MaximizeIcon size={14} />,
       onSelect: () => {
         setScreenOpen(true)
-      },
-    },
-    {
-      id: "clear",
-      label: "Clear chat",
-      icon: <BrushIcon size={14} />,
-      onSelect: () => {
-        setActionError(null)
-        clearChat(place, bot.id).catch((failure: unknown) => {
-          setActionError(`Could not clear: ${String(failure)}`)
-        })
       },
     },
     {
@@ -160,16 +154,7 @@ function MobileBotChat({
   ]
 
   const showEmpty = messages.length === 0 && !watching && actionError === null && error === undefined
-  const botCommands = useMemo(
-    () =>
-      botSlashCommands(() => {
-        setActionError(null)
-        clearChat(place, bot.id).catch((failure: unknown) => {
-          setActionError(`Could not clear: ${String(failure)}`)
-        })
-      }),
-    [bot.id, place],
-  )
+  const botCommands = useMemo(() => botSlashCommands(), [])
   const initialHistory = useMemo(
     () =>
       history
@@ -220,6 +205,10 @@ function MobileBotChat({
                               </Bubble>
                             </MessageContent>
                           </Message>
+                        </MessageScrollerItem>
+                      ) : message.role === "system" ? (
+                        <MessageScrollerItem key={message.id} messageId={message.id}>
+                          <ChatEventNotice message={message} tone="mobile" />
                         </MessageScrollerItem>
                       ) : (
                         <MessageScrollerItem key={message.id} messageId={message.id}>
@@ -301,8 +290,7 @@ function LoadedBotPane({
   providers: readonly Provider[] | null
   onOpenDrawer: () => void
 }) {
-  const version = chatRevisionStore.use((current) => current)
-  const history = useBotHistory(place, bot.id, version)
+  const history = useBotHistory(place, bot.id)
   const provider = providers?.find((candidate) => candidate.id === bot.spec.provider)?.label ?? bot.spec.provider
   const subtitle = bot.spec.model === null ? provider : `${provider} · ${bot.spec.model}`
 
@@ -328,7 +316,7 @@ function LoadedBotPane({
 
   return (
     <MobileBotChat
-      key={`${place}-${String(bot.id)}-${String(version)}-${String(history.revision)}`}
+      key={`${place}-${String(bot.id)}-${String(history.revision)}`}
       bot={bot}
       history={history.loaded.messages}
       place={place}

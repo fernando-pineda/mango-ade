@@ -1,6 +1,6 @@
-import { useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useChat } from "@ai-sdk/react"
-import type { ChatStatus, UIMessage } from "ai"
+import type { ChatStatus } from "ai"
 import { motion, useReducedMotion } from "motion/react"
 import type { AvatarState } from "open-bot-avatar"
 
@@ -35,16 +35,19 @@ import type { PlaceId } from "@/lib/ipc"
 import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
 
 import { BotAvatar } from "./bot-avatar"
+import { ChatEventNotice } from "./chat-event-notice"
+import { appendReport, type BotUIMessage } from "./chunks"
 import { botSlashCommands } from "./commands"
 import { useBotDraft } from "./drafts"
 import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
 import { stopBot, type Bot, type Effort } from "./ipc"
 import { AssistantParts } from "./parts"
+import { subscribeBotReport } from "./store"
 import { botTransport } from "./transport"
 
 const MotionMessageScrollerItem = motion.create(MessageScrollerItem)
 
-export function avatarState(status: ChatStatus, messages: readonly UIMessage[], replying: boolean): AvatarState {
+export function avatarState(status: ChatStatus, messages: readonly BotUIMessage[], replying: boolean): AvatarState {
   if (status === "error") return "blocked"
   if (replying && status === "ready") return "working"
   if (status === "submitted") return "thinking"
@@ -53,7 +56,7 @@ export function avatarState(status: ChatStatus, messages: readonly UIMessage[], 
   return last?.type === "reasoning" ? "thinking" : "working"
 }
 
-export function userMessageText(message: UIMessage): string {
+export function userMessageText(message: BotUIMessage): string {
   return message.parts
     .filter((part) => part.type === "text")
     .map((part) => part.text)
@@ -70,25 +73,30 @@ export function BotChat({
   subtitle,
   actions,
   onEffortChange,
-  onClear,
 }: {
   place: PlaceId
   bot: Bot
   efforts: readonly Effort[]
-  history: UIMessage[]
-  replying: UIMessage | null
+  history: BotUIMessage[]
+  replying: BotUIMessage | null
   savingEffort: boolean
   subtitle: string
   actions: ReactNode
   onEffortChange: (effort: string | null) => void
-  onClear?: () => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
-  const { messages, sendMessage, status, error, stop } = useChat({
+  const { messages, setMessages, sendMessage, status, error, stop } = useChat<BotUIMessage>({
     id: `${place}-${String(bot.id)}`,
     messages: history,
     transport,
   })
+  useEffect(
+    () =>
+      subscribeBotReport(place, bot.id, (report) => {
+        setMessages((current) => appendReport(current, report))
+      }),
+    [place, bot.id, setMessages],
+  )
   const { text: draft, clear: clearDraft, updateText, textareaRef, syncSelection } = useBotDraft(place, bot.id)
   const [stopFailure, setStopFailure] = useState<string | null>(null)
   const shouldReduceMotion = useReducedMotion()
@@ -100,7 +108,7 @@ export function BotChat({
   const showEffort = efforts.length > 0 || bot.spec.effort !== null
   const currentEffort = effortLabel(efforts, bot.spec.effort)
   const showEmpty = messages.length === 0 && !watching && stopFailure === null && error === undefined
-  const commands = useMemo(() => botSlashCommands(onClear), [onClear])
+  const commands = useMemo(() => botSlashCommands(), [])
   const initialHistory = useMemo(
     () =>
       history
@@ -177,6 +185,16 @@ export function BotChat({
                               </Bubble>
                             </MessageContent>
                           </Message>
+                        </MotionMessageScrollerItem>
+                      ) : message.role === "system" ? (
+                        <MotionMessageScrollerItem
+                          key={message.id}
+                          animate="animate"
+                          initial={shouldReduceMotion ? false : "initial"}
+                          messageId={message.id}
+                          variants={MESSAGE_ANIMATIONS["slide-up"].variants}
+                        >
+                          <ChatEventNotice message={message} />
                         </MotionMessageScrollerItem>
                       ) : (
                         <MessageScrollerItem key={message.id} messageId={message.id}>

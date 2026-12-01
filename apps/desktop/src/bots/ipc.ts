@@ -1,7 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core"
+import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import * as v from "valibot"
 
-import type { PlaceId } from "@/lib/ipc"
+import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 
 const avatarSchema = v.object({ shape: v.string(), color: v.string() })
 
@@ -78,10 +79,26 @@ const partSchema = v.variant("type", [
   v.object({ type: v.literal("tool"), call: v.number(), action: actionSchema, outcome: v.nullable(outcomeSchema) }),
 ])
 
+const agentOriginSchema = v.object({
+  session: v.number(),
+  name: v.string(),
+  program: v.nullable(v.string()),
+})
+
+const eventKindSchema = v.picklist(["agent-report", "compaction"])
+
 const messageSchema = v.object({
-  role: v.picklist(["user", "assistant"]),
+  role: v.picklist(["user", "assistant", "system"]),
   parts: v.array(partSchema),
   sentAtMs: v.number(),
+  agent: v.optional(agentOriginSchema),
+  kind: v.optional(eventKindSchema),
+})
+
+const botReportSchema = v.object({
+  place: placeIdSchema,
+  bot: v.number(),
+  message: messageSchema,
 })
 
 const historySchema = v.object({
@@ -107,9 +124,18 @@ export type Effort = v.InferOutput<typeof effortSchema>
 export type Model = v.InferOutput<typeof modelSchema>
 export type BotAction = v.InferOutput<typeof actionSchema>
 export type BotOutcome = v.InferOutput<typeof outcomeSchema>
+export type AgentOrigin = v.InferOutput<typeof agentOriginSchema>
+export type BotEventKind = v.InferOutput<typeof eventKindSchema>
 export type StoredMessage = v.InferOutput<typeof messageSchema>
 export type StoredHistory = v.InferOutput<typeof historySchema>
 export type BotChunk = v.InferOutput<typeof chunkSchema>
+export type BotReportEvent = v.InferOutput<typeof botReportSchema>
+
+export function onBotReport(handler: (report: BotReportEvent) => void): Promise<UnlistenFn> {
+  return listen("bot-report", (event) => {
+    handler(v.parse(botReportSchema, event.payload))
+  })
+}
 
 export async function listBots(place: PlaceId): Promise<ListedBot[]> {
   return v.parse(v.array(listedSchema), await invoke("bots", { place }))
@@ -153,10 +179,6 @@ export async function sendToBot(place: PlaceId, bot: number, text: string, onChu
 
 export async function stopBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("stop_bot", { place, bot })
-}
-
-export async function clearBot(place: PlaceId, bot: number): Promise<void> {
-  await invoke("clear_bot", { place, bot })
 }
 
 export async function botMemory(place: PlaceId, bot: number): Promise<string[]> {

@@ -2,16 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const STORAGE_KEY = "mango.bot-drafts.v1"
 
-const mockClearBot = vi.fn<() => Promise<void>>()
 const mockDeleteBot = vi.fn<() => Promise<void>>()
 const mockListBots = vi.fn<() => Promise<unknown[]>>()
 
 vi.mock("./ipc", () => ({
   botProviders: vi.fn(),
   checkBotProviders: vi.fn(),
-  clearBot: mockClearBot,
   deleteBot: mockDeleteBot,
   listBots: mockListBots,
+  onBotReport: vi.fn(),
   setBotProviderEnabled: vi.fn(),
 }))
 
@@ -23,7 +22,6 @@ async function loadDraftsModule() {
 describe("bot drafts store", () => {
   beforeEach(() => {
     localStorage.removeItem(STORAGE_KEY)
-    mockClearBot.mockReset().mockResolvedValue(undefined)
     mockDeleteBot.mockReset().mockResolvedValue(undefined)
     mockListBots.mockReset().mockResolvedValue([])
   })
@@ -129,19 +127,16 @@ describe("bot drafts store", () => {
     expect(setSelectionRange).not.toHaveBeenCalled()
   })
 
-  it("clears persisted draft on clearChat and removeBot in bots store", async () => {
+  it("clears persisted draft on removeBot in bots store", async () => {
     vi.resetModules()
     const drafts = await import("./drafts")
     const store = await import("./store")
 
-    drafts.setBotDraft("local", 1, { text: "Keep until clear", selectionStart: 4, selectionEnd: 4 })
+    drafts.setBotDraft("local", 1, { text: "Keep for bot A", selectionStart: 4, selectionEnd: 4 })
     drafts.setBotDraft("local", 2, { text: "Keep for bot B", selectionStart: 3, selectionEnd: 3 })
 
-    await store.clearChat("local", 1)
-    expect(drafts.getBotDraft("local", 1)).toEqual({ text: "" })
-    expect(drafts.getBotDraft("local", 2)).toEqual({ text: "Keep for bot B", selectionStart: 3, selectionEnd: 3 })
-
     await store.removeBot("local", 2)
+    expect(drafts.getBotDraft("local", 1)).toEqual({ text: "Keep for bot A", selectionStart: 4, selectionEnd: 4 })
     expect(drafts.getBotDraft("local", 2)).toEqual({ text: "" })
   })
 })

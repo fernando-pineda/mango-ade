@@ -1,8 +1,8 @@
-import type { UIMessage } from "ai"
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { BotChat } from "./chat"
+import type { BotUIMessage } from "./chunks"
 import { BOT_DRAFTS_STORAGE_KEY, clearBotDraft, getBotDraft, setBotDraft } from "./drafts"
 import type { Bot, Effort } from "./ipc"
 
@@ -65,7 +65,7 @@ describe("BotChat", () => {
   })
 
   it("renders user bubbles, Trace steps, artifacts, and markdown replies", () => {
-    const history: UIMessage[] = [
+    const history: BotUIMessage[] = [
       {
         id: "u1",
         role: "user",
@@ -126,7 +126,7 @@ describe("BotChat", () => {
   })
 
   it("renders running trace and Stop button while watching an in-progress reply", () => {
-    const replying: UIMessage = {
+    const replying: BotUIMessage = {
       id: "replying",
       role: "assistant",
       parts: [
@@ -156,6 +156,73 @@ describe("BotChat", () => {
     expect(html).toContain('data-status="running"')
     expect(html).toContain("List agents")
     expect(html).toContain('aria-label="Stop"')
+  })
+
+  it("renders centered agent report and compaction notices without delegate or clear buttons", () => {
+    const history: BotUIMessage[] = [
+      {
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Delegate auth tests to worker-auth" }],
+      },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "dynamic-tool",
+            toolCallId: "1",
+            toolName: "prompt_agent",
+            input: { agent: 12, text: "Run auth tests and open a PR if green." },
+            state: "output-available",
+            output: { type: "text", text: "delegated to agent 12" },
+          },
+          { type: "text", text: "Delegated to worker-auth (#12). I am free for anything else." },
+        ],
+      },
+      {
+        id: "r1",
+        role: "system",
+        metadata: {
+          sentAtMs: Date.UTC(2026, 10, 30, 15, 45),
+          kind: "agent-report",
+          agent: { session: 12, name: "worker-auth", program: "shell" },
+        },
+        parts: [{ type: "text", text: "PR #88 opened after fixing token refresh race." }],
+      },
+      {
+        id: "c1",
+        role: "system",
+        metadata: { sentAtMs: Date.UTC(2026, 10, 30, 16, 20), kind: "compaction" },
+        parts: [{ type: "text", text: "Compacted 6 messages after inactivity: Owner: Delegate auth tests" }],
+      },
+    ]
+
+    const html = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={history}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(html).not.toContain('aria-label="Delegate to agent"')
+    expect(html).not.toContain('aria-label="Clear conversation"')
+    expect(html).toContain("Delegate to agent 12")
+    expect(html).toContain('data-slot="chat-event"')
+    expect(html).toContain('data-event-kind="agent-report"')
+    expect(html).toContain('data-agent-session="12"')
+    expect(html).toContain('data-program="shell"')
+    expect(html).toContain("worker-auth sent a message")
+    expect(html).toContain('title="PR #88 opened after fixing token refresh race."')
+    expect(html).toContain('data-event-kind="compaction"')
+    expect(html).toContain("Chat auto-compacted")
+    expect(html).toContain('title="Compacted 6 messages after inactivity: Owner: Delegate auth tests"')
   })
 
   it("restores per-bot persisted draft when switching bots and after reloading from localStorage", async () => {
@@ -242,7 +309,7 @@ describe("BotChat", () => {
   })
 
   it("renders web_search, web_fetch, and real tool_call traces", () => {
-    const history: UIMessage[] = [
+    const history: BotUIMessage[] = [
       {
         id: "u2",
         role: "user",
