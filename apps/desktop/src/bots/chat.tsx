@@ -36,6 +36,7 @@ import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
 
 import { BotAvatar } from "./bot-avatar"
 import { botSlashCommands } from "./commands"
+import { useBotDraft } from "./drafts"
 import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
 import { stopBot, type Bot, type Effort } from "./ipc"
 import { AssistantParts } from "./parts"
@@ -88,6 +89,7 @@ export function BotChat({
     messages: history,
     transport,
   })
+  const { text: draft, clear: clearDraft, updateText, textareaRef, syncSelection } = useBotDraft(place, bot.id)
   const [stopFailure, setStopFailure] = useState<string | null>(null)
   const shouldReduceMotion = useReducedMotion()
   const running = status === "submitted" || status === "streaming"
@@ -123,6 +125,7 @@ export function BotChat({
   async function handleSubmit({ text, files }: PromptInputMessage) {
     const payload = await formatPromptWithAttachments(text, files)
     if (payload.length === 0) return
+    clearDraft()
     void sendMessage({ text: payload })
   }
 
@@ -219,13 +222,19 @@ export function BotChat({
               busy={busy}
               commands={commands}
               initialHistory={initialHistory}
+              value={draft}
               onSubmit={handleSubmit}
+              onValueChange={updateText}
             >
               <PromptInputBody>
                 <PromptInputAttachments />
                 <PromptInputTextarea
+                  ref={textareaRef}
                   aria-label={`Message ${bot.spec.name}`}
                   placeholder={`Message ${bot.spec.name} (type / for commands)`}
+                  onKeyUp={syncSelection}
+                  onMouseUp={syncSelection}
+                  onSelect={syncSelection}
                 />
               </PromptInputBody>
               <PromptInputToolbar>

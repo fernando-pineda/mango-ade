@@ -2,6 +2,7 @@ import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { viewStore } from "@/state/view"
 
+import { clearBotDraft } from "./drafts"
 import { botProviders, checkBotProviders, clearBot, deleteBot, listBots, setBotProviderEnabled, type Bot, type ListedBot, type Provider } from "./ipc"
 
 export const BOTS_INTERVAL_MS = 1500
@@ -92,11 +93,13 @@ export function showBot(place: PlaceId, bot: number) {
 
 export async function clearChat(place: PlaceId, bot: number) {
   await clearBot(place, bot)
+  clearBotDraft(place, bot)
   chatRevisionStore.set(chatRevisionStore.get() + 1)
 }
 
 export async function removeBot(place: PlaceId, bot: number) {
   await deleteBot(place, bot)
+  clearBotDraft(place, bot)
   if (isShown(place, bot)) viewStore.set("terminals")
   await refreshBots(place)
 }

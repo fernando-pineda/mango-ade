@@ -1,8 +1,9 @@
 import type { UIMessage } from "ai"
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { BotChat } from "./chat"
+import { BOT_DRAFTS_STORAGE_KEY, clearBotDraft, getBotDraft, setBotDraft } from "./drafts"
 import type { Bot, Effort } from "./ipc"
 
 const TEST_BOT: Bot = {
@@ -18,6 +19,12 @@ const TEST_BOT: Bot = {
   },
 }
 
+const SECOND_BOT: Bot = {
+  ...TEST_BOT,
+  id: 2,
+  spec: { ...TEST_BOT.spec, name: "Planner" },
+}
+
 const TEST_EFFORTS: readonly Effort[] = [
   { id: "low", name: "Low" },
   { id: "medium", name: "Medium" },
@@ -25,6 +32,12 @@ const TEST_EFFORTS: readonly Effort[] = [
 ]
 
 describe("BotChat", () => {
+  beforeEach(() => {
+    clearBotDraft("local", TEST_BOT.id)
+    clearBotDraft("local", SECOND_BOT.id)
+    localStorage.removeItem(BOT_DRAFTS_STORAGE_KEY)
+  })
+
   it("renders empty state, effort selector, and PromptInput composer when history is empty", () => {
     const html = renderToStaticMarkup(
       <BotChat
@@ -143,5 +156,88 @@ describe("BotChat", () => {
     expect(html).toContain('data-status="running"')
     expect(html).toContain("List agents")
     expect(html).toContain('aria-label="Stop"')
+  })
+
+  it("restores per-bot persisted draft when switching bots and after reloading from localStorage", async () => {
+    setBotDraft("local", TEST_BOT.id, { text: "Draft for Helper", selectionStart: 6, selectionEnd: 9 })
+
+    const botAFirst = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(botAFirst).toContain(">Draft for Helper</textarea>")
+
+    const botB = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={SECOND_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(botB).not.toContain("Draft for Helper")
+    expect(botB).toContain("></textarea>")
+
+    const botABack = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(botABack).toContain(">Draft for Helper</textarea>")
+    expect(getBotDraft("local", TEST_BOT.id)).toEqual({ text: "Draft for Helper", selectionStart: 6, selectionEnd: 9 })
+
+    vi.resetModules()
+    const reloadedChat = await import("./chat")
+    const reloadedDrafts = await import("./drafts")
+    const afterReload = renderToStaticMarkup(
+      <reloadedChat.BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(afterReload).toContain(">Draft for Helper</textarea>")
+    expect(reloadedDrafts.getBotDraft("local", TEST_BOT.id)).toEqual({
+      text: "Draft for Helper",
+      selectionStart: 6,
+      selectionEnd: 9,
+    })
+
+    reloadedDrafts.setBotDraft("local", SECOND_BOT.id, { text: "Draft for Planner", selectionStart: 4, selectionEnd: 4 })
+    reloadedDrafts.clearBotDraft("local", TEST_BOT.id)
+    expect(reloadedDrafts.getBotDraft("local", TEST_BOT.id)).toEqual({ text: "" })
+    expect(reloadedDrafts.getBotDraft("local", SECOND_BOT.id)).toEqual({
+      text: "Draft for Planner",
+      selectionStart: 4,
+      selectionEnd: 4,
+    })
   })
 })
