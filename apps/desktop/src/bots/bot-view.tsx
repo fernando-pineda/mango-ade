@@ -1,11 +1,7 @@
 import { useEffect, useState } from "react"
 
-import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { LayersIcon } from "@/components/animate-ui/icons/layers"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
-import { PencilIcon } from "@/components/animate-ui/icons/pencil"
-import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import { Button } from "@/components/ui/button"
 import type { PlaceId } from "@/lib/ipc"
 import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
@@ -13,6 +9,7 @@ import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
 import { useBotHistory } from "./background-sync"
 import { BotChat } from "./chat"
 import { effortLabel } from "./effort"
+import { BotHeaderMenu } from "./header-menu"
 import { ComposioDialog } from "./composio-dialog"
 import { saveBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
@@ -45,40 +42,16 @@ export function BotHeaderActions({
   onDeleteBot: () => void
 }) {
   return (
-    <div className="flex shrink-0 items-center gap-1">
-      <Button
-        aria-label="Connect MCPs"
-        data-connect-mcps=""
-        size="sm"
-        title="Connect MCPs"
-        type="button"
-        variant="outline"
-        onClick={onOpenConnectMcps}
-      >
-        <BlocksIcon animateOnHover size={14} />
-        Connect MCPs
-      </Button>
-      <Button
-        aria-label="Automated tasks"
-        data-automated-tasks=""
-        size="sm"
-        title="Automated tasks"
-        type="button"
-        variant="outline"
-        onClick={onOpenTasks}
-      >
-        <LayersIcon animateOnHover size={14} />
-        Automated tasks
-      </Button>
+    <div className="flex shrink-0 items-center gap-1.5">
       <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={onOpenScreen}>
         <MaximizeIcon animateOnHover size={14} />
       </Button>
-      <Button aria-label="Edit bot" size="icon-sm" title="Edit bot" type="button" variant="ghost" onClick={onEditBot}>
-        <PencilIcon animateOnHover size={14} />
-      </Button>
-      <Button aria-label="Delete bot" size="icon-sm" title="Delete bot" type="button" variant="ghost" onClick={onDeleteBot}>
-        <Trash2Icon animateOnHover size={14} />
-      </Button>
+      <BotHeaderMenu
+        onDeleteBot={onDeleteBot}
+        onEditBot={onEditBot}
+        onOpenConnectMcps={onOpenConnectMcps}
+        onOpenTasks={onOpenTasks}
+      />
     </div>
   )
 }
