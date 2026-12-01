@@ -32,6 +32,7 @@ function entry(
       lastActivityMs: 0,
       program: null,
       running: true,
+      mobileViewing: false,
       ...sessionOverrides,
     },
   }

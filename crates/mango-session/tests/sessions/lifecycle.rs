@@ -298,6 +298,7 @@ async fn an_exited_session_that_reported_stays_done_until_closed() {
             session: reporter.id,
             cols: 80,
             rows: 24,
+            mobile: false,
         })
         .await
         .unwrap();

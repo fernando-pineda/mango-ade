@@ -1,13 +1,15 @@
 import { AnimatePresence, motion } from "motion/react"
-import { useEffect, useLayoutEffect, useRef } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
 import { UploadIcon } from "@/components/animate-ui/icons/upload"
 import { HaloPolishedNotification } from "@/components/ui/halo-notification"
 import { HaloProgress } from "@/components/ui/halo-progress"
 import { formatSize } from "@/files/format"
-import type { PlaceId } from "@/lib/ipc"
-import { sessionKey } from "@/state/places"
+import { takeoverSession, type PlaceId } from "@/lib/ipc"
+import { report } from "@/lib/report"
+import { placesStore, sessionKey } from "@/state/places"
 
+import { MobileHandoffOverlay } from "./mobile-handoff-overlay"
 import { PANE_PADDING_PX, type Box } from "./pane-grid"
 import { pasteStore, type PasteState } from "./paste"
 import { conditions, showTerminal, type WarmTerminal } from "./warm-terminals"
@@ -66,15 +68,24 @@ export function TerminalPane({
   const slot = useRef<HTMLDivElement>(null)
   const shown = useRef<WarmTerminal | null>(null)
   const key = sessionKey(place, session)
+  const entry = placesStore.use((state) => state.sessions.get(key))
+  const mobileViewing = entry?.session.mobileViewing ?? false
+  const mobileViewingRef = useRef(mobileViewing)
+  const wasMobileViewing = useRef(mobileViewing)
+  const [takingOver, setTakingOver] = useState(false)
   const condition = conditions.use((map) => map.get(key) ?? "attaching")
   const paste = pasteStore.use((map) => map.get(key))
   const width = box?.width
   const height = box?.height
 
   useLayoutEffect(() => {
+    mobileViewingRef.current = mobileViewing
+  }, [mobileViewing])
+
+  useLayoutEffect(() => {
     const element = slot.current
     if (!element) return
-    const terminal = showTerminal(element, place, session)
+    const terminal = showTerminal(element, place, session, { suppressResize: mobileViewingRef.current })
     shown.current = terminal
     return () => {
       shown.current = null
@@ -83,12 +94,32 @@ export function TerminalPane({
   }, [place, session])
 
   useLayoutEffect(() => {
-    if (width !== undefined && height !== undefined) shown.current?.fit({ width, height })
-  }, [width, height, place, session])
+    const resumedFromMobile = wasMobileViewing.current && !mobileViewing
+    wasMobileViewing.current = mobileViewing
+    if (width !== undefined && height !== undefined) {
+      shown.current?.fit({ width, height }, { suppressResize: mobileViewing, forceResize: resumedFromMobile || !mobileViewing })
+    } else if (resumedFromMobile) {
+      shown.current?.syncSize()
+    }
+  }, [width, height, place, session, mobileViewing])
 
   useEffect(() => {
-    if (focused) shown.current?.term.focus()
-  }, [focused, place, session])
+    if (focused && !mobileViewing) shown.current?.term.focus()
+  }, [focused, place, session, mobileViewing])
+
+  const handleTakeover = () => {
+    if (takingOver) return
+    setTakingOver(true)
+    const grid = shown.current?.gridForBox(width !== undefined && height !== undefined ? { width, height } : undefined) ?? {
+      cols: 80,
+      rows: 24,
+    }
+    void takeoverSession(place, session, grid)
+      .catch(report)
+      .finally(() => {
+        setTakingOver(false)
+      })
+  }
 
   return (
     <div className="relative size-full bg-[#1c1c1c]" style={{ padding: PANE_PADDING_PX }}>
@@ -98,6 +129,12 @@ export function TerminalPane({
           {condition === "lost" ? "Reconnecting" : "Session ended"}
         </div>
       ) : null}
+      <MobileHandoffOverlay
+        open={mobileViewing}
+        sessionName={entry?.session.name}
+        takingOver={takingOver}
+        onTakeover={handleTakeover}
+      />
       <PasteStatus state={paste} />
     </div>
   )

@@ -16,6 +16,7 @@ pub const SNAPSHOT: u8 = 0;
 pub const OUTPUT: u8 = 1;
 pub const LOST: u8 = 2;
 pub const ENDED: u8 = 3;
+pub const TAKEN_OVER: u8 = 4;
 
 const HISTORY_BYTES: u32 = 256 * 1024;
 const FULL_RESET: &[u8] = b"\x1bc";
@@ -50,11 +51,12 @@ impl Attachments {
         connector: Connector,
         session: SessionId,
         size: Size,
+        mobile: bool,
         sink: FrameSink,
     ) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (size, watched) = watch::channel(size);
-        let task = tokio::spawn(stream(connector, session, watched, sink.clone()));
+        let task = tokio::spawn(stream(connector, session, watched, mobile, sink.clone()));
         self.lock().insert(
             id,
             Attachment {
@@ -98,6 +100,14 @@ impl Attachments {
         Ok((attachment.place, attachment.session))
     }
 
+    pub fn update_session_size(&self, place: PlaceId, session: SessionId, size: Size) {
+        for attachment in self.lock().values() {
+            if attachment.place == place && attachment.session == session {
+                attachment.size.send_replace(size);
+            }
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<u64, Attachment>> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -115,6 +125,7 @@ enum Stop {
     Ended,
     SinkGone,
     Detached,
+    TakenOver,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -129,13 +140,18 @@ async fn stream(
     connector: Connector,
     session: SessionId,
     size: watch::Receiver<Size>,
+    mobile: bool,
     sink: FrameSink,
 ) {
     let mut lost = false;
     loop {
-        match follow(&connector, session, &size, &sink, &mut lost).await {
+        match follow(&connector, session, &size, mobile, &sink, &mut lost).await {
             Ok(Stop::Ended) => {
                 sink(frame(ENDED, &[]));
+                return;
+            }
+            Ok(Stop::TakenOver) => {
+                sink(frame(TAKEN_OVER, &[]));
                 return;
             }
             Ok(Stop::SinkGone) => return,
@@ -158,6 +174,7 @@ async fn follow(
     connector: &Connector,
     session: SessionId,
     size: &watch::Receiver<Size>,
+    mobile: bool,
     sink: &FrameSink,
     lost: &mut bool,
 ) -> Result<Stop, Broken> {
@@ -167,6 +184,7 @@ async fn follow(
         session,
         cols,
         rows,
+        mobile,
     };
     let (response, mut events) = client.request_stream::<Session>(request).await?;
     let snapshot = match response {
@@ -189,7 +207,10 @@ async fn follow(
             }
             SessionEvent::Ended { .. } => return Ok(Stop::Ended),
             SessionEvent::Detached { .. } => return Ok(Stop::Detached),
-            SessionEvent::Split { .. } => return Err(ClientError::UnexpectedFrame.into()),
+            SessionEvent::TakenOver { .. } => return Ok(Stop::TakenOver),
+            SessionEvent::MobileViewing { .. } | SessionEvent::Split { .. } => {
+                return Err(ClientError::UnexpectedFrame.into());
+            }
         }
     }
     Err(ClientError::Closed.into())

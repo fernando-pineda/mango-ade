@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from "react"
 
 import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
+import { SmartphoneIcon } from "@/components/animate-ui/icons/smartphone"
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { age } from "@/lib/age"
 import { cn } from "@/lib/utils"
@@ -21,6 +22,7 @@ type RowProps = {
   guides: readonly boolean[]
   hasChildren: boolean
   collapsed: boolean
+  mobileViewing: boolean
   unseen: boolean
   selected: boolean
   entering: boolean
@@ -86,6 +88,7 @@ export function SessionRow({
   guides,
   hasChildren,
   collapsed,
+  mobileViewing,
   unseen,
   selected,
   entering,
@@ -120,6 +123,16 @@ export function SessionRow({
         >
           <ChevronRightIcon size={12} />
         </CollapsibleTrigger>
+      ) : null}
+      {mobileViewing ? (
+        <span
+          aria-label="Viewing on mobile"
+          className="flex shrink-0 items-center justify-center text-primary"
+          data-mobile-viewing="true"
+          title="Viewing on mobile"
+        >
+          <SmartphoneIcon size={12} />
+        </span>
       ) : null}
       <span className="w-6 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
         {age(session.lastActivityMs, now)}

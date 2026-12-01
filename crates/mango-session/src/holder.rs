@@ -490,14 +490,15 @@ impl Holder {
     }
 
     fn resize(&mut self, cols: u16, rows: u16) {
+        let size = Size { cols, rows };
+        if size == self.screen.size() {
+            return;
+        }
         if let Err(error) = self.writer.resize(PtySize::new(rows, cols)) {
             eprintln!("pty resize failed: {error}");
             return;
         }
-        let size = Size { cols, rows };
-        if size != self.screen.size() {
-            self.detector.client(Instant::now());
-        }
+        self.detector.client(Instant::now());
         self.screen.resize(size);
     }
 }

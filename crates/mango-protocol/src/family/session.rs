@@ -6,7 +6,7 @@ pub enum Session {}
 
 impl Family for Session {
     const ID: FamilyId = FamilyId::SESSION;
-    const VERSION: u16 = 5;
+    const VERSION: u16 = 6;
     type Request = SessionRequest;
     type Response = SessionResponse;
     type Event = SessionEvent;
@@ -59,6 +59,7 @@ pub struct SessionInfo {
     pub last_activity_ms: u64,
     pub pid: u32,
     pub program: Option<String>,
+    pub mobile_viewing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +89,12 @@ pub enum SessionRequest {
         name: String,
     },
     Attach {
+        session: SessionId,
+        cols: u16,
+        rows: u16,
+        mobile: bool,
+    },
+    Takeover {
         session: SessionId,
         cols: u16,
         rows: u16,
@@ -164,6 +171,13 @@ pub enum SessionEvent {
     },
     Detached {
         session: SessionId,
+    },
+    TakenOver {
+        session: SessionId,
+    },
+    MobileViewing {
+        session: SessionId,
+        viewing: bool,
     },
     Split {
         origin: SessionId,

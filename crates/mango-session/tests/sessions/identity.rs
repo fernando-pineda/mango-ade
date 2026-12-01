@@ -193,6 +193,12 @@ async fn session_acts_only_on_itself_and_its_descendants() {
             session: other.id,
             cols: 40,
             rows: 10,
+            mobile: false,
+        },
+        SessionRequest::Takeover {
+            session: other.id,
+            cols: 40,
+            rows: 10,
         },
         SessionRequest::Rename {
             session: other.id,
@@ -233,26 +239,26 @@ async fn session_acts_only_on_itself_and_its_descendants() {
     assert_eq!(caller.id, caller_id);
 
     let outputs = run_caller(host.dir(), "tree", requests.len()).await;
-    for output in &outputs[..5] {
+    for output in &outputs[..6] {
         refused(output, &not_in_tree(caller.id, other.id));
     }
     refused(
-        &outputs[5],
+        &outputs[6],
         &format!(
             "session {} may arrange the view only from itself",
             caller.id.0
         ),
     );
     refused(
-        &outputs[6],
+        &outputs[7],
         &format!(
             "session {} may create sessions only under itself or its descendants",
             caller.id.0
         ),
     );
-    accepted(&outputs[7]);
     accepted(&outputs[8]);
-    assert!(outputs[9].starts_with("{\"Timeline\":"), "{}", outputs[9]);
+    accepted(&outputs[9]);
+    assert!(outputs[10].starts_with("{\"Timeline\":"), "{}", outputs[10]);
     let names: Vec<String> = host
         .list()
         .await

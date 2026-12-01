@@ -26,6 +26,7 @@ function makeSession(overrides: Partial<Session> & { id: number; name: string })
     lastActivityMs: 1_000,
     program: "claude",
     running: true,
+    mobileViewing: false,
     ...overrides,
   }
 }

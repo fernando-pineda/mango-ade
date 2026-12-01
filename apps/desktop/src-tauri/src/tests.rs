@@ -286,7 +286,7 @@ impl Watch {
         let (sender, frames) = mpsc::unbounded_channel();
         let connector = self.places.connector(PlaceId::Local).unwrap();
         let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
-        attachments.attach(PlaceId::Local, connector, session, SIZE, sink);
+        attachments.attach(PlaceId::Local, connector, session, SIZE, false, sink);
         Frames(frames)
     }
 }
@@ -836,7 +836,7 @@ async fn attachment_that_falls_behind_reattaches_without_reporting_lost() {
     };
     let mut received = scrollback_total(&host.socket(), session).await;
     let connector = watch.places.connector(PlaceId::Local).unwrap();
-    attachments.attach(PlaceId::Local, connector, session, SIZE, sink);
+    attachments.attach(PlaceId::Local, connector, session, SIZE, false, sink);
     let mut frames = Frames(frames);
     assert_eq!(frames.next().await.0, attach::SNAPSHOT);
     let mut behind = FIRST_BEHIND;
@@ -989,6 +989,7 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
         Arc::new(move |split: &Split| {
             let _ = sender.send(split.clone());
         }),
+        Arc::new(|_, _| {}),
     );
     let expected = Split {
         place: PlaceId::Local,
@@ -1094,4 +1095,69 @@ fn saved_zoom_outside_the_limits_or_unreadable_loads_within_them() {
             "saved {saved:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mobile_attach_presence_and_desktop_takeover_flow_through_places() {
+    let host = Host::new();
+    let _daemon = Daemon::sessions(&host).await;
+    let session = host.create("exec cat").await;
+    let mut watch = Watch::local(&host.socket());
+    watch
+        .until(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .any(|entry| entry.id == session.0 && !entry.mobile_viewing)
+        })
+        .await;
+
+    let attachments = Attachments::default();
+    let (sender, frames) = mpsc::unbounded_channel();
+    let connector = watch.places.connector(PlaceId::Local).unwrap();
+    let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
+    let mobile_attachment = attachments.attach(
+        PlaceId::Local,
+        connector,
+        session,
+        Size { cols: 44, rows: 30 },
+        true,
+        sink,
+    );
+    let mut mobile_frames = Frames(frames);
+    assert_eq!(mobile_frames.next().await.0, attach::SNAPSHOT);
+
+    watch
+        .until(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .any(|entry| entry.id == session.0 && entry.mobile_viewing)
+        })
+        .await;
+
+    watch
+        .places
+        .takeover(PlaceId::Local, session, 120, 40)
+        .await
+        .unwrap();
+
+    watch
+        .until(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .any(|entry| entry.id == session.0 && !entry.mobile_viewing)
+        })
+        .await;
+
+    loop {
+        let (tag, _) = mobile_frames.next().await;
+        if tag == attach::TAKEN_OVER {
+            break;
+        }
+        assert_eq!(tag, attach::OUTPUT);
+    }
+
+    attachments.detach(mobile_attachment);
 }

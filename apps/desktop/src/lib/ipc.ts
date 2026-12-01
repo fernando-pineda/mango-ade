@@ -16,6 +16,7 @@ const sessionSchema = v.object({
   lastActivityMs: v.number(),
   program: v.nullable(v.string()),
   running: v.boolean(),
+  mobileViewing: v.boolean(),
 })
 
 const statusSchema = v.variant("kind", [
@@ -56,6 +57,7 @@ export const FRAME_SNAPSHOT = 0
 export const FRAME_OUTPUT = 1
 export const FRAME_LOST = 2
 export const FRAME_ENDED = 3
+export const FRAME_TAKEN_OVER = 4
 
 export async function loadPlaces(): Promise<PlaceSnapshot[]> {
   return v.parse(v.array(placeSnapshotSchema), await invoke("places"))
@@ -119,12 +121,23 @@ export async function attach(
   session: number,
   size: { cols: number; rows: number },
   onFrame: (tag: number, bytes: Uint8Array) => void,
+  options?: { mobile?: boolean },
 ): Promise<number> {
   const output = new Channel<ArrayBuffer>((buffer) => {
     const frame = new Uint8Array(buffer)
     onFrame(frame[0] ?? FRAME_ENDED, frame.subarray(1))
   })
-  return v.parse(v.number(), await invoke("attach", { place, session, cols: size.cols, rows: size.rows, output }))
+  return v.parse(
+    v.number(),
+    await invoke("attach", {
+      place,
+      session,
+      cols: size.cols,
+      rows: size.rows,
+      mobile: options?.mobile ?? false,
+      output,
+    }),
+  )
 }
 
 export async function detach(attachment: number): Promise<void> {
@@ -133,6 +146,14 @@ export async function detach(attachment: number): Promise<void> {
 
 export async function resize(attachment: number, size: { cols: number; rows: number }): Promise<void> {
   await invoke("resize", { attachment, cols: size.cols, rows: size.rows })
+}
+
+export async function takeoverSession(
+  place: PlaceId,
+  session: number,
+  size: { cols: number; rows: number },
+): Promise<void> {
+  await invoke("takeover_session", { place, session, cols: size.cols, rows: size.rows })
 }
 
 export async function sendInput(place: PlaceId, session: number, bytes: Uint8Array): Promise<void> {
