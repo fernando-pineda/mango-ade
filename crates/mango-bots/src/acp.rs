@@ -40,6 +40,8 @@ const MANGO_TOOLS: &[&str] = &[
     "computer",
     "web_search",
     "web_fetch",
+    "composio_list",
+    "composio_execute",
 ];
 const SAFE_WEB_SEARCH_TOOLS: &[&str] =
     &["websearch", "searchweb", "internetsearch", "googlesearch"];

@@ -1,0 +1,23 @@
+[[source]]
+label = "Agent MCP config"
+path = ".gemini/config/mcp_config.json"
+
+[[source]]
+label = "Workspace MCP config"
+path = ".gemini/antigravity/mcp_config.json"
+
+[[source]]
+label = "CLI MCP config"
+path = ".claude.json"
+
+[[source]]
+label = "CLI settings MCP config"
+path = ".claude/settings.json"
+
+[[source]]
+label = "Editor MCP config"
+path = ".cursor/mcp.json"
+
+[[source]]
+label = "Mango MCP config"
+path = ".config/mango/mcp.json"

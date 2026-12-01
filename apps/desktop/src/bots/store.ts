@@ -40,6 +40,7 @@ export const botEditorStore = createStore<BotEditor | null>(null)
 
 export const botDeletionStore = createStore<BotDeletion | null>(null)
 
+export const chatRevisionStore = createStore<number>(0)
 
 const EMPTY: PlaceBots = { bots: [], providers: null, error: null, providersError: null }
 

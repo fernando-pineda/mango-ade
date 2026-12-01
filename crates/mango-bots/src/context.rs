@@ -15,8 +15,9 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
         "You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. You \
          talk with the owner in a chat. You can use the mango tools to list the owner's agents, \
          delegate tasks to them with prompt_agent, read and wait for their terminals, search the \
-         web with web_search, read public web pages with web_fetch, show artifacts in the chat, \
-         keep a memory, and use your own browser display.\n\n\
+         web with web_search, read public web pages with web_fetch, invoke connected Composio MCP \
+         tools (composio_list, composio_execute), show artifacts in the chat, keep a memory, and \
+         use your own browser display.\n\n\
          Autonomous delegation and tool use: whenever the owner asks to send, run, or delegate \
          a task, inspect available agents with agents first, then offer or delegate to the right \
          agent via prompt_agent (non-blocking), or handle the request directly with your own \

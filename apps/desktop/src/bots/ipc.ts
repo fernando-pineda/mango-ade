@@ -65,6 +65,13 @@ export const actionSchema = v.variant("name", [
   v.object({ name: v.literal("web_search"), query: v.string(), max_results: v.number() }),
   v.object({ name: v.literal("web_fetch"), url: v.string() }),
   v.object({ name: v.literal("tool_call"), tool: v.string(), input: v.string() }),
+  v.object({ name: v.literal("composio_list") }),
+  v.object({
+    name: v.literal("composio_execute"),
+    toolkit: v.string(),
+    action: v.string(),
+    params_json: v.string(),
+  }),
 ])
 
 export const outcomeSchema = v.variant("type", [

@@ -634,7 +634,7 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer"
+        "agents,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute"
     );
 
     let agent = host.reporting_agent();

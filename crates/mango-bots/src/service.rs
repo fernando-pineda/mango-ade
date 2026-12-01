@@ -5,13 +5,14 @@ use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
-    Action, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
-    Computer, Effort, ListedBot, Login, Model, Outcome, Part, Provider, ProviderStatus, Role,
+    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotSpec, Bots, BotsError,
+    BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer, Effort, ListedBot,
+    Login, Model, Outcome, Part, Provider, ProviderStatus, Role, TaskRunStatus,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
@@ -21,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::{self, AcpError, Agent, Launch};
 use crate::address::public_web_address;
+use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
@@ -46,6 +48,9 @@ const WAIT_LINES: u32 = 80;
 const MAX_WAIT_SECONDS: u32 = 300;
 const WAIT_QUIET: Duration = Duration::from_secs(5);
 const WAIT_POLL: Duration = Duration::from_secs(1);
+const DEFAULT_TASK_POLL: Duration = Duration::from_secs(15);
+const MAX_TASK_PARAMS_BYTES: usize = 64 * 1024;
+const MAX_TASK_OUTPUT_BYTES: usize = 4096;
 const REPORT_BROADCAST_CAPACITY: usize = 64;
 const INHERITED_ENV: [&str; 11] = [
     "PATH",
@@ -95,6 +100,9 @@ pub struct BotsConfig {
     pub providers_file: PathBuf,
     pub mango_program: PathBuf,
     pub daemon_socket: PathBuf,
+    pub composio_base_url: Option<String>,
+    pub mcp_home: Option<PathBuf>,
+    pub task_poll_interval: Option<Duration>,
     pub compact_after: Duration,
     pub compact_min_messages: usize,
 }
@@ -115,8 +123,10 @@ struct Shared<H> {
     config: BotsConfig,
     host: H,
     store: Store,
+    composio: ComposioClient,
     live: Mutex<Live>,
     probes: Mutex<HashMap<String, Result<Probe, String>>>,
+    running_tasks: Mutex<HashSet<u64>>,
     runners: Runners,
     reports: broadcast::Sender<(BotId, ChatMessage)>,
 }
@@ -212,17 +222,23 @@ impl<H: Host> BotsService<H> {
             source,
         })?;
         let store = Store::open(&config.state_dir.join(DATABASE))?;
-        Ok(Self {
-            shared: Arc::new(Shared {
-                config,
-                host,
-                store,
-                live: Mutex::new(Live::default()),
-                probes: Mutex::new(HashMap::new()),
-                runners: Runners::default(),
-                reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
-            }),
-        })
+        let composio = ComposioClient::new(config.composio_base_url.clone());
+        let poll_interval = config.task_poll_interval.unwrap_or(DEFAULT_TASK_POLL);
+        let shared = Arc::new(Shared {
+            config,
+            host,
+            store,
+            composio,
+            live: Mutex::new(Live::default()),
+            probes: Mutex::new(HashMap::new()),
+            running_tasks: Mutex::new(HashSet::new()),
+            runners: Runners::default(),
+            reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
+        });
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(run_task_scheduler(Arc::downgrade(&shared), poll_interval));
+        }
+        Ok(Self { shared })
     }
 
     pub fn runners(&self) -> Runners {
@@ -281,6 +297,18 @@ impl<H: Host> Service for BotsService<H> {
                 shared.set_provider_enabled(&provider, enabled).await
             }
             BotsRequest::CheckProviders => Ok(shared.check_providers().await),
+            BotsRequest::ComposioStatus(bot) => shared.composio_status(bot).await,
+            BotsRequest::ComposioConnect { bot, toolkit } => {
+                shared.composio_connect(bot, &toolkit).await
+            }
+            BotsRequest::ComposioActions { bot, toolkit } => {
+                shared.composio_actions(bot, &toolkit).await
+            }
+            BotsRequest::ListTasks(bot) => shared.list_tasks(bot),
+            BotsRequest::CreateTask { bot, spec } => shared.create_task(bot, spec),
+            BotsRequest::UpdateTask { bot, task, spec } => shared.update_task(bot, task, spec),
+            BotsRequest::DeleteTask { bot, task } => shared.delete_task(bot, task),
+            BotsRequest::RunTask { bot, task } => shared.run_task(bot, task).await,
             BotsRequest::Report {
                 bot,
                 session,
@@ -1307,6 +1335,276 @@ impl<H: Host> Shared<H> {
             Action::ToolCall { .. } => {
                 Err("external tool calls cannot be invoked through mango".to_owned())
             }
+            Action::ComposioList => {
+                let summary = self.composio_tool_list(bot).await?;
+                Ok(Outcome::Text(summary))
+            }
+            Action::ComposioExecute {
+                toolkit,
+                action,
+                params_json,
+            } => {
+                let output = self
+                    .execute_composio_action(bot, &toolkit, &action, &params_json)
+                    .await?;
+                Ok(Outcome::Text(output))
+            }
+        }
+    }
+
+    async fn composio_api_key(&self) -> Result<Option<String>, BotsError> {
+        self.host
+            .password(COMPOSIO_VAULT_ENTRY)
+            .await
+            .map_err(BotsError::Storage)
+    }
+
+    async fn require_composio_key(&self) -> Result<String, BotsError> {
+        self.composio_api_key().await?.ok_or_else(|| {
+            BotsError::Refused(format!(
+                "add the Composio API key to Vault under \"{COMPOSIO_VAULT_ENTRY}\" first"
+            ))
+        })
+    }
+
+    async fn composio_status(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let detected = composio::discover_mcps(self.config.mcp_home.as_deref());
+        let api_key = match self.composio_api_key().await {
+            Ok(key) => key,
+            Err(error) => {
+                let mut overview = self.composio.overview(None, bot, detected).await;
+                overview.error = Some(describe(&error));
+                return Ok(BotsResponse::ComposioStatus(overview));
+            }
+        };
+        let overview = self
+            .composio
+            .overview(api_key.as_deref(), bot, detected)
+            .await;
+        Ok(BotsResponse::ComposioStatus(overview))
+    }
+
+    async fn composio_connect(&self, bot: BotId, toolkit: &str) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let api_key = self.require_composio_key().await?;
+        let link = self
+            .composio
+            .initiate_connection(&api_key, bot, toolkit)
+            .await
+            .map_err(BotsError::Agent)?;
+        Ok(BotsResponse::ComposioAuthLink(link))
+    }
+
+    async fn composio_actions(&self, bot: BotId, toolkit: &str) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let api_key = self.require_composio_key().await?;
+        let actions = self
+            .composio
+            .list_actions(&api_key, toolkit)
+            .await
+            .map_err(BotsError::Agent)?;
+        Ok(BotsResponse::ComposioActions(actions))
+    }
+
+    fn list_tasks(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        Ok(BotsResponse::Tasks(self.store.tasks(bot)?))
+    }
+
+    fn create_task(&self, bot: BotId, spec: AutomatedTaskSpec) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let spec = normalize_task_spec(spec)?;
+        Ok(BotsResponse::Task(self.store.create_task(bot, spec)?))
+    }
+
+    fn update_task(
+        &self,
+        bot: BotId,
+        task_id: u64,
+        spec: AutomatedTaskSpec,
+    ) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let spec = normalize_task_spec(spec)?;
+        Ok(BotsResponse::Task(
+            self.store.update_task(bot, task_id, spec)?,
+        ))
+    }
+
+    fn delete_task(&self, bot: BotId, task_id: u64) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        self.store.delete_task(bot, task_id)?;
+        Ok(BotsResponse::Accepted)
+    }
+
+    async fn run_task(&self, bot: BotId, task_id: u64) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let task = self.store.task(bot, task_id)?;
+        let updated = self.execute_automated_task(task).await?;
+        Ok(BotsResponse::Task(updated))
+    }
+
+    async fn composio_tool_list(&self, bot: BotId) -> Result<String, String> {
+        let Some(api_key) = self
+            .composio_api_key()
+            .await
+            .map_err(|error| describe(&error))?
+        else {
+            return Ok(
+                "Composio is not configured yet. Ask the owner to click \"Connect MCPs\" to add the Composio Vault key and authorize MCP integrations."
+                    .to_owned(),
+            );
+        };
+        let user_id = ComposioClient::user_id(bot);
+        let accounts = self
+            .composio
+            .list_connected_accounts(&api_key, &user_id)
+            .await?;
+        let connected: Vec<_> = accounts
+            .into_iter()
+            .filter(|account| account.state == ComposioConnectionState::Connected)
+            .collect();
+        if connected.is_empty() {
+            return Ok(
+                "No Composio MCP accounts are connected for this bot yet. Ask the owner to authorize one in \"Connect MCPs\"."
+                    .to_owned(),
+            );
+        }
+        let mut entries = Vec::new();
+        for account in connected {
+            let actions = self
+                .composio
+                .list_actions(&api_key, &account.toolkit)
+                .await
+                .unwrap_or_default();
+            let action_slugs: Vec<String> =
+                actions.into_iter().take(20).map(|item| item.slug).collect();
+            entries.push(json!({
+                "toolkit": account.toolkit,
+                "connectedAccountId": account.id,
+                "actions": action_slugs,
+            }));
+        }
+        Ok(Value::Array(entries).to_string())
+    }
+
+    async fn execute_composio_action(
+        &self,
+        bot: BotId,
+        toolkit: &str,
+        action: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
+        let api_key = self
+            .require_composio_key()
+            .await
+            .map_err(|error| describe(&error))?;
+        let arguments = parse_params_json(params_json)?;
+        self.composio
+            .execute_action(&api_key, bot, toolkit, action, arguments)
+            .await
+    }
+
+    async fn execute_automated_task(
+        &self,
+        task: AutomatedTask,
+    ) -> Result<AutomatedTask, BotsError> {
+        let Some(_guard) = TaskRunGuard::acquire(&self.running_tasks, task.id) else {
+            return Err(BotsError::Refused(format!(
+                "automated task \"{}\" is already running",
+                task.spec.name
+            )));
+        };
+        let _ = self
+            .store
+            .record_task_run(task.bot, task.id, None, TaskRunStatus::Running, None);
+        let started_ms = now_ms();
+        let execution = self
+            .execute_composio_action(
+                task.bot,
+                &task.spec.toolkit,
+                &task.spec.action,
+                &task.spec.params_json,
+            )
+            .await;
+        let (status, output, outcome) = match execution {
+            Ok(result) => {
+                let trimmed = composio::truncate_output(&result, MAX_TASK_OUTPUT_BYTES);
+                (
+                    TaskRunStatus::Succeeded,
+                    trimmed.clone(),
+                    Outcome::Text(trimmed),
+                )
+            }
+            Err(error) => {
+                let trimmed = composio::truncate_output(&error, MAX_TASK_OUTPUT_BYTES);
+                (
+                    TaskRunStatus::Failed,
+                    trimmed.clone(),
+                    Outcome::Failed(trimmed),
+                )
+            }
+        };
+        let updated = self.store.record_task_run(
+            task.bot,
+            task.id,
+            Some(started_ms),
+            status,
+            Some(&output),
+        )?;
+        let action = Action::ComposioExecute {
+            toolkit: task.spec.toolkit.clone(),
+            action: task.spec.action.clone(),
+            params_json: task.spec.params_json.clone(),
+        };
+        let summary_text = format_task_chat_summary(&task.spec, status, &output);
+        let message = ChatMessage {
+            role: Role::Bot,
+            parts: vec![
+                Part::Tool {
+                    call: 1,
+                    action: action.clone(),
+                    outcome: Some(outcome.clone()),
+                },
+                Part::Text(summary_text.clone()),
+            ],
+            sent_at_ms: now_ms(),
+        };
+        if let Err(error) = self.store.add_message(task.bot, &message) {
+            eprintln!(
+                "bots cannot store automated task summary for bot {}: {error:?}",
+                task.bot.0
+            );
+        }
+        let active_turn = self
+            .live()
+            .bots
+            .get(&task.bot)
+            .and_then(|state| state.turn.clone());
+        if let Some(turn) = active_turn {
+            let call = turn.next_call.fetch_add(1, Ordering::Relaxed);
+            turn.emit(BotEvent::ToolStarted { call, action }).await;
+            turn.emit(BotEvent::ToolEnded { call, outcome }).await;
+            turn.emit(BotEvent::Text(format!("\n\n{summary_text}")))
+                .await;
+        }
+        Ok(updated)
+    }
+
+    async fn run_due_tasks(&self) {
+        let due = match self.store.due_tasks(now_ms()) {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("bots cannot query due automated tasks: {error:?}");
+                return;
+            }
+        };
+        for task in due {
+            if let Err(error) = self.execute_automated_task(task).await
+                && !matches!(error, BotsError::Refused(_))
+            {
+                eprintln!("bots automated task failed: {error:?}");
+            }
         }
     }
 
@@ -1347,6 +1645,102 @@ impl<H: Host> Shared<H> {
             .state_dir
             .join("workspace")
             .join(bot.0.to_string())
+    }
+}
+
+struct TaskRunGuard<'a> {
+    running: &'a Mutex<HashSet<u64>>,
+    id: u64,
+}
+
+impl<'a> TaskRunGuard<'a> {
+    fn acquire(running: &'a Mutex<HashSet<u64>>, id: u64) -> Option<Self> {
+        let mut set = lock(running);
+        set.insert(id).then_some(Self { running, id })
+    }
+}
+
+impl Drop for TaskRunGuard<'_> {
+    fn drop(&mut self) {
+        lock(self.running).remove(&self.id);
+    }
+}
+
+async fn run_task_scheduler<H: Host>(shared: Weak<Shared<H>>, interval: Duration) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let Some(service) = shared.upgrade() else {
+            break;
+        };
+        service.run_due_tasks().await;
+    }
+}
+
+fn normalize_task_spec(mut spec: AutomatedTaskSpec) -> Result<AutomatedTaskSpec, BotsError> {
+    spec.name = spec.name.trim().to_owned();
+    spec.toolkit = composio::normalize_toolkit(&spec.toolkit);
+    spec.action = spec.action.trim().to_owned();
+    spec.params_json = if spec.params_json.trim().is_empty() {
+        "{}".to_owned()
+    } else {
+        spec.params_json.trim().to_owned()
+    };
+    if spec.name.is_empty() {
+        return Err(BotsError::Refused("a task needs a name".to_owned()));
+    }
+    if spec.toolkit.is_empty() {
+        return Err(BotsError::Refused("a task needs an MCP toolkit".to_owned()));
+    }
+    if spec.action.is_empty() {
+        return Err(BotsError::Refused("a task needs an MCP action".to_owned()));
+    }
+    if spec.name.len() > 256 || spec.params_json.len() > MAX_TASK_PARAMS_BYTES {
+        return Err(BotsError::Refused("a task field is too long".to_owned()));
+    }
+    parse_params_json(&spec.params_json).map_err(BotsError::Refused)?;
+    Ok(spec)
+}
+
+fn parse_params_json(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(json!({}));
+    }
+    let parsed: Value =
+        serde_json::from_str(trimmed).map_err(|error| format!("invalid JSON params: {error}"))?;
+    if !parsed.is_object() {
+        return Err("task params must be a JSON object".to_owned());
+    }
+    Ok(parsed)
+}
+
+fn format_task_chat_summary(
+    spec: &AutomatedTaskSpec,
+    status: TaskRunStatus,
+    output: &str,
+) -> String {
+    let state_label = match status {
+        TaskRunStatus::Succeeded => "completed",
+        TaskRunStatus::Failed => "failed",
+        TaskRunStatus::Running => "running",
+        TaskRunStatus::Idle => "idle",
+    };
+    if output.trim().is_empty() {
+        format!(
+            "Automated task **{}** (`{}` · `{}`) {state_label}.",
+            spec.name, spec.toolkit, spec.action
+        )
+    } else {
+        format!(
+            "Automated task **{}** (`{}` · `{}`) {state_label}:\n\n{}",
+            spec.name,
+            spec.toolkit,
+            spec.action,
+            composio::truncate_output(output.trim(), 1200)
+        )
     }
 }
 

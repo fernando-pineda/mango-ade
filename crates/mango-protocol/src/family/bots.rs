@@ -165,18 +165,122 @@ pub enum Computer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     Agents,
-    Prompt { agent: SessionId, text: String },
-    Read { agent: SessionId, lines: u32 },
-    Wait { agent: SessionId, seconds: u32 },
+    Prompt {
+        agent: SessionId,
+        text: String,
+    },
+    Read {
+        agent: SessionId,
+        lines: u32,
+    },
+    Wait {
+        agent: SessionId,
+        seconds: u32,
+    },
     Show(Artifact),
     Remember(String),
     Forget(u32),
     Browse(String),
     Screenshot,
     Computer(Computer),
-    WebSearch { query: String, max_results: u32 },
-    WebFetch { url: String },
-    ToolCall { name: String, input: String },
+    WebSearch {
+        query: String,
+        max_results: u32,
+    },
+    WebFetch {
+        url: String,
+    },
+    ToolCall {
+        name: String,
+        input: String,
+    },
+    ComposioList,
+    ComposioExecute {
+        toolkit: String,
+        action: String,
+        params_json: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredMcp {
+    pub name: String,
+    pub toolkit: String,
+    pub source: String,
+    pub transport: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComposioConnectionState {
+    Connected,
+    Pending,
+    Disconnected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposioIntegration {
+    pub toolkit: String,
+    pub label: String,
+    pub logo: Option<String>,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    pub detected_from: Vec<String>,
+    pub state: ComposioConnectionState,
+    pub connected_account_id: Option<String>,
+    pub auth_config_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposioActionInfo {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub toolkit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposioOverview {
+    pub configured: bool,
+    pub vault_entry: String,
+    pub detected_mcps: Vec<DiscoveredMcp>,
+    pub integrations: Vec<ComposioIntegration>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposioAuthLink {
+    pub toolkit: String,
+    pub redirect_url: String,
+    pub connected_account_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskRunStatus {
+    Idle,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomatedTaskSpec {
+    pub name: String,
+    pub toolkit: String,
+    pub action: String,
+    pub params_json: String,
+    pub schedule_secs: u64,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomatedTask {
+    pub id: u64,
+    pub bot: BotId,
+    pub spec: AutomatedTaskSpec,
+    pub last_run_ms: Option<u64>,
+    pub last_status: TaskRunStatus,
+    pub last_output: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +328,33 @@ pub enum BotsRequest {
         enabled: bool,
     },
     CheckProviders,
+    ComposioStatus(BotId),
+    ComposioConnect {
+        bot: BotId,
+        toolkit: String,
+    },
+    ComposioActions {
+        bot: BotId,
+        toolkit: String,
+    },
+    ListTasks(BotId),
+    CreateTask {
+        bot: BotId,
+        spec: AutomatedTaskSpec,
+    },
+    UpdateTask {
+        bot: BotId,
+        task: u64,
+        spec: AutomatedTaskSpec,
+    },
+    DeleteTask {
+        bot: BotId,
+        task: u64,
+    },
+    RunTask {
+        bot: BotId,
+        task: u64,
+    },
     Report {
         bot: BotId,
         session: SessionId,
@@ -245,6 +376,11 @@ pub enum BotsResponse {
     },
     Memory(Vec<String>),
     Acted(Outcome),
+    ComposioStatus(ComposioOverview),
+    ComposioAuthLink(ComposioAuthLink),
+    ComposioActions(Vec<ComposioActionInfo>),
+    Tasks(Vec<AutomatedTask>),
+    Task(AutomatedTask),
     Error(BotsError),
 }
 

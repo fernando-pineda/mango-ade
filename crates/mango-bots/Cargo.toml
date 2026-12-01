@@ -27,3 +27,7 @@ tokio-util.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 url = "2.5.9"
+
+[dev-dependencies]
+mango-client.workspace = true
+mango-transport.workspace = true

@@ -740,3 +740,89 @@ pub async fn bot_screen(
 ) -> Result<String, CommandError> {
     bots::screen(&places.connector(place)?, bot).await
 }
+
+#[tauri::command]
+pub async fn bot_composio_status(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<bots::ComposioOverviewDto, CommandError> {
+    bots::composio_status(&places.connector(place)?, bot).await
+}
+
+#[tauri::command]
+pub async fn bot_composio_connect(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    toolkit: String,
+) -> Result<bots::ComposioAuthLinkDto, CommandError> {
+    bots::composio_connect(&places.connector(place)?, bot, toolkit).await
+}
+
+#[tauri::command]
+pub async fn bot_composio_actions(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    toolkit: String,
+) -> Result<Vec<bots::ComposioActionInfoDto>, CommandError> {
+    bots::composio_actions(&places.connector(place)?, bot, toolkit).await
+}
+
+#[tauri::command]
+pub async fn bot_tasks(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<Vec<bots::AutomatedTaskDto>, CommandError> {
+    bots::list_tasks(&places.connector(place)?, bot).await
+}
+
+#[tauri::command]
+pub async fn bot_create_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    spec: bots::AutomatedTaskSpecInput,
+) -> Result<bots::AutomatedTaskDto, CommandError> {
+    bots::create_task(&places.connector(place)?, bot, spec).await
+}
+
+#[tauri::command]
+pub async fn bot_update_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    task: u64,
+    spec: bots::AutomatedTaskSpecInput,
+) -> Result<bots::AutomatedTaskDto, CommandError> {
+    bots::update_task(&places.connector(place)?, bot, task, spec).await
+}
+
+#[tauri::command]
+pub async fn bot_delete_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    task: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place)?,
+        BotsRequest::DeleteTask {
+            bot: BotId(bot),
+            task,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn bot_run_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    task: u64,
+) -> Result<bots::AutomatedTaskDto, CommandError> {
+    bots::run_task(&places.connector(place)?, bot, task).await
+}
