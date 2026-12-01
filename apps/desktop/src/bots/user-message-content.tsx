@@ -7,6 +7,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { cn } from "@/lib/utils"
 
 import type { BotUIMessage } from "./chunks"
+import { CollapsibleText } from "./collapsible-text"
 
 type PreviewImage = {
   url: string
@@ -126,7 +127,11 @@ export function UserMessageContent({
             })}
           </div>
         ) : null}
-        {text.length > 0 ? <span className="whitespace-pre-wrap">{text}</span> : null}
+        {text.length > 0 ? (
+          <CollapsibleText fadeClassName="from-muted" text={text}>
+            <span className="block whitespace-pre-wrap">{text}</span>
+          </CollapsibleText>
+        ) : null}
       </div>
       <ImageLightbox
         image={preview}
