@@ -92,7 +92,7 @@ function TimelineList({ entry }: { entry: SessionEntry }) {
       {entries.length === 0 ? <p className="text-muted-foreground">Nothing recorded yet.</p> : null}
       <div
         ref={scroller}
-        className="max-h-[60vh] overflow-y-auto"
+        className="max-h-[min(60vh,calc(var(--mobile-vv-height,100vh)-8rem))] overflow-y-auto"
         onScroll={(event) => {
           const element = event.currentTarget
           pinnedToEnd.current = element.scrollHeight - element.scrollTop - element.clientHeight < ROW_ESTIMATE
@@ -106,15 +106,17 @@ function TimelineList({ entry }: { entry: SessionEntry }) {
               <li
                 key={virtual.key}
                 ref={virtualizer.measureElement}
-                className="absolute inset-x-0 top-0 grid grid-cols-[6.5rem_5rem_1fr] gap-x-3 border-b border-border/50 py-2"
+                className="absolute inset-x-0 top-0 flex flex-col gap-1 border-b border-border/50 py-2.5 sm:grid sm:grid-cols-[6.5rem_5rem_1fr] sm:gap-x-3 sm:py-2"
                 data-index={virtual.index}
                 data-timeline-kind={row.kind}
                 style={{ transform: `translateY(${String(virtual.start)}px)` }}
               >
-                <time className="whitespace-nowrap text-muted-foreground tabular-nums" dateTime={new Date(row.atMs).toISOString()}>
-                  {new Date(row.atMs).toLocaleTimeString()}
-                </time>
-                <span className="text-muted-foreground">{KIND_LABEL[row.kind]}</span>
+                <div className="flex items-center gap-2 text-[11px] text-muted-foreground sm:contents sm:text-[13px]">
+                  <time className="whitespace-nowrap tabular-nums" dateTime={new Date(row.atMs).toISOString()}>
+                    {new Date(row.atMs).toLocaleTimeString()}
+                  </time>
+                  <span>{KIND_LABEL[row.kind]}</span>
+                </div>
                 <span className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{describe(row, name)}</span>
               </li>
             )

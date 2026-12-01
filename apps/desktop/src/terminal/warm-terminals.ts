@@ -23,7 +23,7 @@ import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 
-import { linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink } from "./links"
+import { findLinks, linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink } from "./links"
 import { linkHint, type LinkHint, type MediaPreviewSource } from "./link-hint"
 import { createMediaPreviewCache, extractMediaTargets, mediaInfoForPath } from "./media-preview-cache"
 import { gridFor, type Box, type Grid } from "./pane-grid"
@@ -35,6 +35,8 @@ export type WarmTerminal = {
   host: HTMLDivElement
   term: Terminal
   fit: (box: Box) => void
+  cellSize: () => Box | null
+  openLinkAt: (col: number, viewportRow: number) => boolean
   pasteDropped: (paths: string[]) => void
   hideLinkHint: () => void
   dispose: () => void
@@ -323,6 +325,36 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     void runPaste(key, (onProgress) => pasteFiles(place, session, paths, onProgress), insert)
   }
 
+  const openLinkAt = (col: number, viewportRow: number): boolean => {
+    const bufferRow = term.buffer.active.viewportY + viewportRow - 1
+    if (bufferRow < 0 || bufferRow >= term.buffer.active.length) return false
+    const row1 = bufferRow + 1
+    const line = readLogicalLine((y) => term.buffer.active.getLine(y), bufferRow)
+    for (const candidate of findLinks(line.text)) {
+      const start = line.positions[candidate.start]
+      const end = line.positions[candidate.end - 1]
+      if (!start || !end) continue
+      const afterStart = row1 > start.y || (row1 === start.y && col >= start.x)
+      const beforeEnd = row1 < end.y || (row1 === end.y && col <= end.x)
+      if (!afterStart || !beforeEnd) continue
+      if (candidate.kind === "url") {
+        openUrl(candidate.target).catch(report)
+        return true
+      }
+      void pathResolver(place, key)
+        .then((resolve) => {
+          if (!resolve) return
+          const resolved = resolve(candidate.target)
+          return pathKinds(place, [resolved]).then(([kind]) => {
+            if (kind) revealInFiles(place, resolved, kind)
+          })
+        })
+        .catch(report)
+      return true
+    }
+    return false
+  }
+
   let scanTimer: ReturnType<typeof setTimeout> | null = null
   const scanOutputMedia = () => {
     scanTimer = null
@@ -367,7 +399,7 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     term.dispose()
     host.remove()
   }
-  return { host, term, fit, pasteDropped, hideLinkHint: hint.hide, dispose }
+  return { host, term, fit, cellSize: () => cellOf(term), openLinkAt, pasteDropped, hideLinkHint: hint.hide, dispose }
 }
 
 export function showTerminal(slot: HTMLElement, place: PlaceId, session: number): WarmTerminal {

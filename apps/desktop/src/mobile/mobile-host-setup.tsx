@@ -51,8 +51,8 @@ export function MobileHostSetup({
   }
 
   return (
-    <div className="mobile-scroll flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto bg-black px-5 py-8" data-screen="mobile-host-setup">
-      <div className="w-full max-w-sm rounded-3xl border border-white/[0.11] bg-[#111114] p-6 shadow-2xl">
+    <div className="mobile-scroll flex min-h-0 flex-1 flex-col items-center overflow-y-auto bg-black px-5 py-8" data-screen="mobile-host-setup">
+      <div className="my-auto w-full max-w-sm rounded-3xl border border-white/[0.11] bg-[#111114] p-6 shadow-2xl">
         <div className="mb-5 flex items-center gap-3">
           <div className="flex size-10 items-center justify-center rounded-2xl bg-white/[0.08]">
             <MangoLogo className="size-6 text-white" />
