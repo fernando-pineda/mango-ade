@@ -28,6 +28,7 @@ import {
   TraceCollapsible,
   TraceCollapsibleContent,
   TraceCollapsibleTrigger,
+  TraceDescription,
   TraceIcon,
   TraceLine,
   TraceTitle,
@@ -121,7 +122,27 @@ function toolIcon(action: BotAction | null, status: "running" | "error" | undefi
   }
 }
 
-function formatInput(action: BotAction | null, input: unknown): string | null {
+const summaryFieldsSchema = v.object({
+  command: v.optional(v.string()),
+  cmd: v.optional(v.string()),
+  path: v.optional(v.string()),
+  file: v.optional(v.string()),
+  query: v.optional(v.string()),
+  url: v.optional(v.string()),
+  pattern: v.optional(v.string()),
+})
+
+function toolLabel(part: DynamicToolUIPart, action: BotAction | null): string {
+  return action === null ? `Unknown tool ${part.toolName}` : toolTitle(action)
+}
+
+function toolGroupKey(part: DynamicToolUIPart, action: BotAction | null): string | null {
+  const outcome = asOutcome(part)
+  if (part.state !== "output-available" || outcome?.type === "failed") return null
+  return `${part.toolName}\0${toolLabel(part, action)}`
+}
+
+function formatInput(action: BotAction | null, input: DynamicToolUIPart["input"]): string | null {
   if (action?.name === "tool_call") {
     const raw = action.input.trim()
     if (raw.length === 0) return null
@@ -134,6 +155,32 @@ function formatInput(action: BotAction | null, input: unknown): string | null {
   if (input === undefined || input === null) return null
   if (typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0) return null
   return JSON.stringify(input, null, 2)
+}
+
+function compactInputSummary(action: BotAction | null, input: DynamicToolUIPart["input"]): string | null {
+  if (action?.name === "tool_call") {
+    const raw = action.input.trim()
+    if (raw.length === 0) return null
+    try {
+      const parsed = v.safeParse(summaryFieldsSchema, JSON.parse(raw))
+      if (parsed.success) {
+        const picked =
+          parsed.output.command ??
+          parsed.output.cmd ??
+          parsed.output.path ??
+          parsed.output.file ??
+          parsed.output.query ??
+          parsed.output.url ??
+          parsed.output.pattern
+        if (picked !== undefined && picked.trim().length > 0) return picked.replace(/\s+/g, " ").trim()
+      }
+    } catch {
+      return raw.replace(/\s+/g, " ")
+    }
+    return raw.replace(/\s+/g, " ")
+  }
+  const formatted = formatInput(action, input)
+  return formatted === null ? null : formatted.replace(/\s+/g, " ").trim()
 }
 
 function screenshotSource(data: string): string {
@@ -193,21 +240,38 @@ function ReasoningRow({ text, running }: { text: string; running: boolean }) {
   )
 }
 
-function ToolRow({ part, streaming }: { part: DynamicToolUIPart; streaming: boolean }) {
+function ToolRow({
+  part,
+  streaming,
+  showSummary = false,
+}: {
+  part: DynamicToolUIPart
+  streaming: boolean
+  showSummary?: boolean
+}) {
   const action = asAction(part)
   const outcome = asOutcome(part)
-  const failed = part.state === "output-error" || part.state === "output-denied"
-  const done = part.state === "output-available"
+  const failed = part.state === "output-error" || part.state === "output-denied" || outcome?.type === "failed"
+  const done = part.state === "output-available" && !failed
   const status = failed ? "error" : done ? undefined : streaming ? "running" : "error"
-  const title = action === null ? `Unknown tool ${part.toolName}` : toolTitle(action)
+  const title = toolLabel(part, action)
+  const summary = showSummary ? compactInputSummary(action, part.input) : null
   const inputText = formatInput(action, part.input)
-  const errorText = part.state === "output-error" ? part.errorText : part.state === "output-denied" ? "Tool call denied." : null
+  const errorText =
+    part.state === "output-error"
+      ? part.errorText
+      : part.state === "output-denied"
+        ? "Tool call denied."
+        : outcome?.type === "failed"
+          ? outcome.reason
+          : null
   const hasDetails = inputText !== null || errorText !== null || outcome !== null
 
   const line = (
     <TraceLine status={status}>
       <TraceIcon>{toolIcon(action, status)}</TraceIcon>
       <TraceTitle>{title}</TraceTitle>
+      {summary === null ? null : <TraceDescription className="min-w-0 shrink truncate">{summary}</TraceDescription>}
     </TraceLine>
   )
 
@@ -264,15 +328,95 @@ function ToolRow({ part, streaming }: { part: DynamicToolUIPart; streaming: bool
   )
 }
 
-function StepRow({ part, streaming }: { part: StepPart; streaming: boolean }) {
-  if (part.type === "reasoning") {
-    return <ReasoningRow running={part.state === "streaming"} text={part.text} />
+export function ToolGroupRow({
+  parts,
+  streaming,
+  defaultOpen = false,
+}: {
+  parts: readonly DynamicToolUIPart[]
+  streaming: boolean
+  defaultOpen?: boolean
+}) {
+  const first = parts[0]
+  if (first === undefined) return null
+  const action = asAction(first)
+  const title = toolLabel(first, action)
+
+  return (
+    <TraceCollapsible defaultOpen={defaultOpen}>
+      <TraceCollapsibleTrigger>
+        <TraceLine>
+          <TraceIcon>{toolIcon(action, undefined)}</TraceIcon>
+          <TraceTitle>{title}</TraceTitle>
+          <TraceDescription>{`×${String(parts.length)}`}</TraceDescription>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <Trace>
+          {parts.map((part, index) => (
+            <ToolRow key={`${part.toolCallId}-${String(index)}`} part={part} showSummary streaming={streaming} />
+          ))}
+        </Trace>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  )
+}
+
+type TraceStep =
+  | { kind: "single"; part: StepPart }
+  | { kind: "tool-group"; parts: DynamicToolUIPart[] }
+
+function groupTraceSteps(steps: readonly StepPart[]): TraceStep[] {
+  const grouped: TraceStep[] = []
+  let pending: { key: string; parts: DynamicToolUIPart[] } | null = null
+
+  const flush = () => {
+    if (pending === null) return
+    const [first] = pending.parts
+    if (pending.parts.length === 1 && first !== undefined) {
+      grouped.push({ kind: "single", part: first })
+    } else {
+      grouped.push({ kind: "tool-group", parts: pending.parts })
+    }
+    pending = null
   }
-  return <ToolRow part={part} streaming={streaming} />
+
+  for (const step of steps) {
+    if (step.type === "reasoning") {
+      flush()
+      grouped.push({ kind: "single", part: step })
+      continue
+    }
+    const key = toolGroupKey(step, asAction(step))
+    if (key === null) {
+      flush()
+      grouped.push({ kind: "single", part: step })
+      continue
+    }
+    if (pending !== null && pending.key === key) {
+      pending.parts.push(step)
+    } else {
+      flush()
+      pending = { key, parts: [step] }
+    }
+  }
+
+  flush()
+  return grouped
+}
+
+function StepRow({ step, streaming }: { step: TraceStep; streaming: boolean }) {
+  if (step.kind === "tool-group") {
+    return <ToolGroupRow parts={step.parts} streaming={streaming} />
+  }
+  if (step.part.type === "reasoning") {
+    return <ReasoningRow running={step.part.state === "streaming"} text={step.part.text} />
+  }
+  return <ToolRow part={step.part} streaming={streaming} />
 }
 
 type Segment =
-  | { kind: "trace"; steps: StepPart[] }
+  | { kind: "trace"; steps: TraceStep[] }
   | { kind: "artifact"; action: ArtifactAction }
   | { kind: "text"; text: string; isLast: boolean }
 
@@ -281,7 +425,7 @@ function groupParts(parts: readonly Part[]): Segment[] {
   let steps: StepPart[] = []
   const flush = () => {
     if (steps.length === 0) return
-    segments.push({ kind: "trace", steps })
+    segments.push({ kind: "trace", steps: groupTraceSteps(steps) })
     steps = []
   }
 
@@ -321,7 +465,7 @@ export function AssistantParts({ parts, streaming }: { parts: readonly Part[]; s
             return (
               <Trace key={`trace-${String(index)}`}>
                 {segment.steps.map((step, stepIndex) => (
-                  <StepRow key={`step-${String(stepIndex)}`} part={step} streaming={streaming} />
+                  <StepRow key={`step-${String(stepIndex)}`} step={step} streaming={streaming} />
                 ))}
               </Trace>
             )
