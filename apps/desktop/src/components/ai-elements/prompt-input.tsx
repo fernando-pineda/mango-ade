@@ -215,6 +215,7 @@ export function PromptInput({
   const draftBackupRef = useRef("")
   const dragDepthRef = useRef(0)
   const filesRef = useRef<PromptInputAttachmentFile[]>(files)
+  const formRef = useRef<HTMLFormElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const menuId = useId()
@@ -258,13 +259,35 @@ export function PromptInput({
     [disabled, maxFiles],
   )
 
-  const removeFile = useCallback((id: string) => {
-    setFiles((current) => {
-      const target = current.find((item) => item.id === id)
-      if (target !== undefined) revokeAttachmentUrl(target)
-      return current.filter((item) => item.id !== id)
-    })
-  }, [])
+  const restoreFocus = useCallback(() => {
+    if (variant === "mobile" || typeof document === "undefined") return
+    const focusIfSafe = () => {
+      const el = textareaRef.current
+      if (el === null || !el.isConnected || el.disabled) return
+      const active = document.activeElement
+      if (active === el) return
+      if (active === null || active === document.body || formRef.current?.contains(active)) {
+        el.focus({ preventScroll: true })
+      }
+    }
+    focusIfSafe()
+    queueMicrotask(focusIfSafe)
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(focusIfSafe)
+    }
+  }, [variant])
+
+  const removeFile = useCallback(
+    (id: string) => {
+      setFiles((current) => {
+        const target = current.find((item) => item.id === id)
+        if (target !== undefined) revokeAttachmentUrl(target)
+        return current.filter((item) => item.id !== id)
+      })
+      restoreFocus()
+    },
+    [restoreFocus],
+  )
 
   const clearFiles = useCallback(() => {
     setFiles((current) => {
@@ -309,10 +332,11 @@ export function PromptInput({
     if (!isControlled) setUncontrolledText("")
     onValueChange?.("")
     setFiles([])
+    restoreFocus()
     void Promise.resolve(onSubmit({ text: trimmed, files: outgoingFiles })).finally(() => {
       for (const item of outgoingFiles) revokeAttachmentUrl(item)
     })
-  }, [allowSubmitWhileBusy, busy, disabled, files, isControlled, onSubmit, onValueChange, text])
+  }, [allowSubmitWhileBusy, busy, disabled, files, isControlled, onSubmit, onValueChange, restoreFocus, text])
 
   const selectCommand = useCallback(
     (command: PromptInputCommand) => {
@@ -431,7 +455,10 @@ export function PromptInput({
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     const selected = event.currentTarget.files
-    if (selected !== null && selected.length > 0) addFiles(selected)
+    if (selected !== null && selected.length > 0) {
+      addFiles(selected)
+      restoreFocus()
+    }
     event.currentTarget.value = ""
   }
 
@@ -494,6 +521,7 @@ export function PromptInput({
         {beforeForm}
         <PromptInputSlashMenu />
         <form
+          ref={formRef}
           className={cn(
             "relative flex w-full flex-col overflow-hidden transition-colors",
             variant === "mobile"
@@ -793,7 +821,7 @@ export function PromptInputTextarea({
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     onKeyDown?.(event)
     if (event.defaultPrevented) return
-    if (event.nativeEvent.isComposing) return
+    if (event.nativeEvent.isComposing || event.key === "Process") return
 
     if (slashOpen) {
       if (event.key === "ArrowDown") {
@@ -808,7 +836,7 @@ export function PromptInputTextarea({
         )
         return
       }
-      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+      if (event.key === "Tab" || shouldSubmitOnPromptKeyDown(event)) {
         const chosen = filteredCommands[activeCommandIndex]
         if (chosen !== undefined) {
           event.preventDefault()
@@ -839,7 +867,7 @@ export function PromptInputTextarea({
       }
     }
 
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (shouldSubmitOnPromptKeyDown(event)) {
       event.preventDefault()
       submit()
     }
@@ -1035,7 +1063,9 @@ export function PromptInputQueueButton({
         "shrink-0 transition-all duration-150 active:scale-95",
         layoutVariant === "mobile"
           ? "h-9 gap-1 rounded-full bg-white px-3 text-xs font-medium text-black hover:bg-white/90"
-          : "h-7 gap-1 rounded-lg px-2.5 text-xs font-medium",
+          : layoutVariant === "pill"
+            ? "h-8 gap-1.5 rounded-full px-3 text-xs font-medium"
+            : "h-7 gap-1 rounded-lg px-2.5 text-xs font-medium",
         className,
       )}
       data-composer-queue=""
@@ -1061,6 +1091,19 @@ export type PromptInputSubmitProps = Omit<ComponentProps<typeof Button>, "type">
   onStop?: () => void
   stopLabel?: string
   sendLabel?: string
+}
+
+export function shouldSubmitOnPromptKeyDown(event: {
+  key: string
+  shiftKey: boolean
+  altKey: boolean
+  isComposing?: boolean
+  nativeEvent?: { isComposing?: boolean }
+}): boolean {
+  if (event.isComposing === true || event.nativeEvent?.isComposing === true || event.key === "Process") {
+    return false
+  }
+  return event.key === "Enter" && !event.shiftKey && !event.altKey
 }
 
 export function composeSubmitClick<E extends { preventDefault: () => void }>(
@@ -1095,12 +1138,15 @@ export function PromptInputSubmit({
     usePromptInputContext()
   const isBusy = busyProp ?? (contextBusy || status === "submitted" || status === "streaming")
   const showStop = isBusy && onStop !== undefined
-  const isDisabled = showStop ? false : (disabledProp ?? (contextDisabled || !canSubmit))
+  const isDisabled = showStop
+    ? (disabledProp ?? contextDisabled)
+    : (disabledProp ?? (contextDisabled || !canSubmit))
 
   const stateKey = status === "submitted" ? "submitted" : showStop ? "stop" : "send"
 
   return (
     <Button
+      aria-busy={status === "submitted" ? true : undefined}
       aria-label={showStop ? stopLabel : sendLabel}
       className={cn(
         "shrink-0 transition-all duration-150 active:scale-95",

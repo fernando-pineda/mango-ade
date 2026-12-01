@@ -35,6 +35,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import type { PlaceId } from "@/lib/ipc"
 import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
+import { cn } from "@/lib/utils"
 
 import { BotStatusAvatar } from "./bot-avatar"
 import { useBotBackgroundSync, useBotChatLifecycle } from "./background-sync"
@@ -50,7 +51,8 @@ import { BotQueuePanel } from "./queue-panel"
 import { ThinkingLevelMenu } from "./thinking-menu"
 import { botTransport } from "./transport"
 
-const MotionMessageScrollerItem = motion.create(MessageScrollerItem)
+export const BOT_MESSAGE_SELECTION_CLASS =
+  "select-text [&_button]:select-none [&_[data-slot=badge]]:select-none [&_[data-slot=chat-event]]:select-none [&_[data-slot=code-block-header]]:select-none [&_[data-slot=trace-collapsible-trigger]]:select-none [&_[data-slot=trace-line]]:select-none"
 
 function ComposerActionSlot({
   busy,
@@ -196,6 +198,7 @@ export function BotChat({
     if (!busy) return
     pauseBeforeStop()
     stopTurn(setStopFailure)
+    textareaRef.current?.focus({ preventScroll: true })
   }
 
   return (
@@ -227,42 +230,42 @@ export function BotChat({
               <MessageScroller>
                 <MessageScrollerAutoEnd />
                 <MessageScrollerViewport>
-                  <MessageScrollerContent aria-busy={busy} className="gap-6 px-4 py-4">
-                    {messages.map((message) => {
+                  <MessageScrollerContent aria-busy={busy} className={cn("gap-6 px-4 py-4", BOT_MESSAGE_SELECTION_CLASS)}>
+                    {messages.map((message, index) => {
                       const skipInitialAnimation = Boolean(shouldReduceMotion) || initialMessageIds.has(message.id)
+                      const itemKey = `${message.role}-${String(index)}`
                       return message.role === "user" ? (
-                        <MotionMessageScrollerItem
-                          key={message.id}
-                          animate="animate"
-                          initial={skipInitialAnimation ? false : "initial"}
-                          messageId={message.id}
-                          scrollAnchor
-                          variants={MESSAGE_ANIMATIONS["slide-up"].variants}
-                        >
-                          <Message align="end">
-                            <MessageContent>
-                              <Bubble align="end" variant="muted">
-                                <BubbleContent>
-                                  <UserMessageContent message={message} />
-                                </BubbleContent>
-                              </Bubble>
-                            </MessageContent>
-                          </Message>
-                        </MotionMessageScrollerItem>
+                        <MessageScrollerItem key={itemKey} messageId={message.id} scrollAnchor>
+                          <motion.div
+                            animate="animate"
+                            initial={skipInitialAnimation ? false : "initial"}
+                            variants={MESSAGE_ANIMATIONS["slide-up"].variants}
+                          >
+                            <Message align="end">
+                              <MessageContent>
+                                <Bubble align="end" variant="muted">
+                                  <BubbleContent className="select-text">
+                                    <UserMessageContent message={message} />
+                                  </BubbleContent>
+                                </Bubble>
+                              </MessageContent>
+                            </Message>
+                          </motion.div>
+                        </MessageScrollerItem>
                       ) : message.role === "system" ? (
-                        <MotionMessageScrollerItem
-                          key={message.id}
-                          animate="animate"
-                          initial={skipInitialAnimation ? false : "initial"}
-                          messageId={message.id}
-                          variants={MESSAGE_ANIMATIONS["slide-up"].variants}
-                        >
-                          <ChatEventNotice message={message} />
-                        </MotionMessageScrollerItem>
+                        <MessageScrollerItem key={itemKey} messageId={message.id}>
+                          <motion.div
+                            animate="animate"
+                            initial={skipInitialAnimation ? false : "initial"}
+                            variants={MESSAGE_ANIMATIONS["slide-up"].variants}
+                          >
+                            <ChatEventNotice message={message} />
+                          </motion.div>
+                        </MessageScrollerItem>
                       ) : (
-                        <MessageScrollerItem key={message.id} messageId={message.id}>
+                        <MessageScrollerItem key={itemKey} messageId={message.id}>
                           <Message>
-                            <MessageContent className="gap-3">
+                            <MessageContent className="gap-3 select-text">
                               <AssistantParts parts={message.parts} streaming={busy && message === messages.at(-1)} />
                             </MessageContent>
                           </Message>
@@ -272,7 +275,7 @@ export function BotChat({
                     {watching ? (
                       <MessageScrollerItem key={activeReplying.id} messageId={activeReplying.id}>
                         <Message>
-                          <MessageContent className="gap-3">
+                          <MessageContent className="gap-3 select-text">
                             <AssistantParts parts={activeReplying.parts} streaming />
                           </MessageContent>
                         </Message>
@@ -280,14 +283,14 @@ export function BotChat({
                     ) : null}
                     {stopFailure === null ? null : (
                       <MessageScrollerItem messageId="stop-failure">
-                        <p className="text-sm break-words text-destructive" role="alert">
+                        <p className="text-sm break-words text-destructive select-text" role="alert">
                           {stopFailure}
                         </p>
                       </MessageScrollerItem>
                     )}
                     {error === undefined ? null : (
                       <MessageScrollerItem messageId="chat-error">
-                        <p className="text-sm break-words text-destructive" role="alert">
+                        <p className="text-sm break-words text-destructive select-text" role="alert">
                           {error.message}
                         </p>
                       </MessageScrollerItem>
