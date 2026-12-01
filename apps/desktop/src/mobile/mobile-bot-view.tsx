@@ -159,7 +159,7 @@ function MobileBotChat({
 
   return (
     <TooltipProvider>
-      <MessageScrollerProvider autoScroll>
+      <MessageScrollerProvider key={`${place}-${String(bot.id)}`} autoScroll>
         <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">
           <MobileHeader
             leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} />}
