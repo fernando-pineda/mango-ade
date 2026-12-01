@@ -240,4 +240,63 @@ describe("BotChat", () => {
       selectionEnd: 4,
     })
   })
+
+  it("renders web_search, web_fetch, and real tool_call traces", () => {
+    const history: UIMessage[] = [
+      {
+        id: "u2",
+        role: "user",
+        parts: [{ type: "text", text: "Find Rust docs" }],
+      },
+      {
+        id: "a2",
+        role: "assistant",
+        parts: [
+          {
+            type: "dynamic-tool",
+            toolCallId: "10",
+            toolName: "web_search",
+            input: { query: "Rust programming language", max_results: 5 },
+            state: "output-available",
+            output: { type: "text", text: "1. Rust Programming Language\n   https://rust-lang.org/" },
+          },
+          {
+            type: "dynamic-tool",
+            toolCallId: "11",
+            toolName: "web_fetch",
+            input: { url: "https://rust-lang.org/" },
+            state: "output-available",
+            output: { type: "text", text: "Title: Rust Programming Language" },
+          },
+          {
+            type: "dynamic-tool",
+            toolCallId: "12",
+            toolName: "tool_call",
+            input: { tool: "custom_docs", input: "{\"topic\":\"ownership\"}" },
+            state: "output-available",
+            output: { type: "text", text: "Ownership rules summary" },
+          },
+          { type: "text", text: "Found the official Rust documentation." },
+        ],
+      },
+    ]
+
+    const html = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={history}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(html).toContain('Search &quot;Rust programming language&quot;')
+    expect(html).toContain("Fetch https://rust-lang.org/")
+    expect(html).toContain("custom_docs")
+    expect(html).toContain("Found the official Rust documentation.")
+  })
 })
