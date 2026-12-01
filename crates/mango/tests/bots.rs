@@ -1776,8 +1776,10 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
     }
     assert_eq!(said(&seen2), "images=1 mimes=image/png text=");
 
-    let BotsResponse::History { messages, replying: None } =
-        host.request(BotsRequest::History(vision_bot)).await
+    let BotsResponse::History {
+        messages,
+        replying: None,
+    } = host.request(BotsRequest::History(vision_bot)).await
     else {
         panic!("no history");
     };
@@ -1851,5 +1853,8 @@ async fn stop_waits_for_turn_completion_and_kills_unresponsive_agent_cleanly() {
         matches!(stopped.last(), Some(BotEvent::Failed(_))),
         "{stopped:?}"
     );
-    assert_eq!(said(&host.turn(bot, "echo recovered").await), "echo: recovered");
+    assert_eq!(
+        said(&host.turn(bot, "echo recovered").await),
+        "echo: recovered"
+    );
 }

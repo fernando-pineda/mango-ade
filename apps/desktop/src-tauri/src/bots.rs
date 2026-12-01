@@ -4,11 +4,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::bots::{
-    Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage, BotSpec, Bots,
-    BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioActionInfo, ComposioAuthLink,
-    ComposioConnectionState, ComposioIntegration, ComposioOverview, Computer, DiscoveredMcp,
-    Effort, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role, ScrollDirection,
-    TaskRunStatus,
+    Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage,
+    BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioActionInfo,
+    ComposioAuthLink, ComposioConnectionState, ComposioIntegration, ComposioOverview, Computer,
+    DiscoveredMcp, Effort, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role,
+    ScrollDirection, TaskRunStatus,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
