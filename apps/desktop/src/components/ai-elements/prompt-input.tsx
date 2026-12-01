@@ -129,7 +129,7 @@ type PromptInputContextValue = {
   cycleHistoryUp: (selectionStart: number) => boolean
   cycleHistoryDown: (selectionEnd: number) => boolean
   menuId: string
-  variant: "default" | "mobile"
+  variant: "default" | "pill" | "mobile"
 }
 
 const PromptInputContext = createContext<PromptInputContextValue | null>(null)
@@ -153,6 +153,16 @@ export function usePromptInputAttachments() {
   }
 }
 
+export function usePromptInputState() {
+  const { text, files, canSubmit, busy, disabled } = usePromptInputContext()
+  return {
+    hasContent: text.trim().length > 0 || files.length > 0,
+    canSubmit,
+    busy,
+    disabled,
+  }
+}
+
 export type PromptInputProps = Omit<ComponentProps<"form">, "onSubmit"> & {
   onSubmit: (message: PromptInputMessage) => void | Promise<void>
   value?: string
@@ -166,7 +176,7 @@ export type PromptInputProps = Omit<ComponentProps<"form">, "onSubmit"> & {
   maxFiles?: number
   commands?: readonly PromptInputCommand[]
   initialHistory?: readonly string[]
-  variant?: "default" | "mobile"
+  variant?: "default" | "pill" | "mobile"
   beforeForm?: ReactNode
 }
 
@@ -488,11 +498,15 @@ export function PromptInput({
             "relative flex w-full flex-col overflow-hidden transition-colors",
             variant === "mobile"
               ? "rounded-[24px] border border-white/[0.13] bg-[#141417] shadow-[0_8px_28px_rgba(0,0,0,0.65)] focus-within:border-white/[0.24]"
-              : "rounded-xl border border-input bg-card/85 shadow-sm focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
+              : variant === "pill"
+                ? "rounded-[28px] border border-white/[0.1] bg-[#1e1f22] shadow-[0_4px_24px_rgba(0,0,0,0.35)] focus-within:border-white/[0.18]"
+                : "rounded-xl border border-input bg-card/85 shadow-sm focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
             isDragging &&
               (variant === "mobile"
                 ? "border-primary/80 bg-[#1a1915]"
-                : "border-primary bg-primary/[0.06] ring-2 ring-primary/35"),
+                : variant === "pill"
+                  ? "border-primary/80 bg-[#252420] ring-2 ring-primary/30"
+                  : "border-primary bg-primary/[0.06] ring-2 ring-primary/35"),
             disabled && "opacity-60",
             className,
           )}
@@ -559,7 +573,9 @@ function PromptInputSlashMenu() {
             "absolute right-0 bottom-full left-0 z-30 mb-2 overflow-hidden rounded-xl border p-1.5 shadow-2xl backdrop-blur-md",
             variant === "mobile"
               ? "border-white/[0.12] bg-[#121215]/95 text-white"
-              : "border-border bg-popover/95 text-popover-foreground",
+              : variant === "pill"
+                ? "rounded-2xl border-white/[0.1] bg-[#25262a]/98 text-popover-foreground"
+                : "border-border bg-popover/95 text-popover-foreground",
           )}
           data-slot="prompt-input-slash-menu"
           exit={{ opacity: 0, y: 8, scale: 0.98 }}
@@ -863,7 +879,9 @@ export function PromptInputTextarea({
         "block w-full shrink-0 resize-none overflow-y-auto bg-transparent outline-none select-text disabled:cursor-not-allowed disabled:opacity-45",
         variant === "mobile"
           ? "max-h-32 min-h-9 py-2 text-[15px] leading-5 text-white placeholder:text-white/40"
-          : "max-h-48 min-h-12 px-3.5 pt-3 pb-1.5 text-[13.5px] leading-5 text-foreground placeholder:text-muted-foreground",
+          : variant === "pill"
+            ? "max-h-48 min-h-9 px-2 py-1.5 text-[14px] leading-6 text-foreground placeholder:text-muted-foreground"
+            : "max-h-48 min-h-12 px-3.5 pt-3 pb-1.5 text-[13.5px] leading-5 text-foreground placeholder:text-muted-foreground",
         className,
       )}
       data-slot="prompt-input-textarea"
@@ -888,7 +906,7 @@ export function PromptInputToolbar({ className, children }: { className?: string
       animate={{ opacity: 1, y: 0 }}
       className={cn(
         "flex items-center justify-between gap-2",
-        variant === "mobile" ? "px-2 pb-1.5" : "px-2.5 pt-1 pb-2.5",
+        variant === "mobile" ? "px-2 pb-1.5" : variant === "pill" ? "gap-1.5 p-0" : "px-2.5 pt-1 pb-2.5",
         className,
       )}
       data-slot="prompt-input-toolbar"
@@ -941,9 +959,10 @@ export function PromptInputButton({
 
 export function PromptInputAttachButton({
   className,
+  icon,
   size = "icon-sm",
   ...props
-}: Omit<PromptInputButtonProps, "onClick">) {
+}: Omit<PromptInputButtonProps, "onClick"> & { icon?: ReactNode }) {
   const { openFileDialog, disabled, files } = usePromptInputContext()
   return (
     <PromptInputButton
@@ -957,7 +976,7 @@ export function PromptInputAttachButton({
       onClick={openFileDialog}
       {...props}
     >
-      <PaperclipIcon animateOnHover size={14} />
+      {icon ?? <PaperclipIcon animateOnHover size={14} />}
     </PromptInputButton>
   )
 }
@@ -1091,9 +1110,13 @@ export function PromptInputSubmit({
             : canSubmit
               ? "size-9 rounded-full bg-white text-black hover:bg-white/90"
               : "size-9 rounded-full bg-white/[0.1] text-white/30"
-          : showStop
-            ? "rounded-lg bg-destructive text-white hover:bg-destructive/90"
-            : "rounded-lg",
+          : layoutVariant === "pill"
+            ? showStop
+              ? "size-9 rounded-full bg-white/[0.14] text-foreground hover:bg-destructive hover:text-white"
+              : "size-9 rounded-full bg-foreground text-background hover:bg-foreground/90"
+            : showStop
+              ? "rounded-lg bg-destructive text-white hover:bg-destructive/90"
+              : "rounded-lg",
         className,
       )}
       data-composer-send={showStop ? undefined : ""}
@@ -1101,9 +1124,9 @@ export function PromptInputSubmit({
       data-slot="prompt-input-submit"
       data-status={status}
       disabled={isDisabled}
-      size={layoutVariant === "mobile" ? "icon-lg" : size}
+      size={layoutVariant === "mobile" || layoutVariant === "pill" ? "icon-lg" : size}
       type={showStop ? "button" : "submit"}
-      variant={layoutVariant === "mobile" ? "ghost" : variant}
+      variant={layoutVariant === "mobile" || layoutVariant === "pill" ? "ghost" : variant}
       {...props}
       onClick={composeSubmitClick(showStop, onStop, onClick)}
     >
@@ -1118,11 +1141,11 @@ export function PromptInputSubmit({
             transition={BUTTON_MORPH_TRANSITION}
           >
             {status === "submitted" ? (
-              <LoaderIcon animate loop size={layoutVariant === "mobile" ? 16 : 14} />
+              <LoaderIcon animate loop size={layoutVariant === "mobile" || layoutVariant === "pill" ? 16 : 14} />
             ) : showStop ? (
-              <SquareIcon size={layoutVariant === "mobile" ? 13 : 12} />
+              <SquareIcon size={layoutVariant === "mobile" || layoutVariant === "pill" ? 13 : 12} />
             ) : (
-              <ArrowUpIcon animateOnHover size={layoutVariant === "mobile" ? 17 : 14} />
+              <ArrowUpIcon animateOnHover size={layoutVariant === "mobile" || layoutVariant === "pill" ? 17 : 14} />
             )}
           </motion.span>
         </AnimatePresence>
