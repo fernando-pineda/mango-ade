@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/trace"
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 
+import { CollapsibleText } from "./collapsible-text"
 import { actionSchema, outcomeSchema, type BotAction, type BotOutcome } from "./ipc"
 
 type Part = UIMessage["parts"][number]
@@ -223,6 +224,36 @@ function ArtifactView({ action }: { action: ArtifactAction }) {
   )
 }
 
+function ToolDetailCodeBlock({
+  title,
+  value,
+  variant = "default",
+}: {
+  title: string
+  value: string
+  variant?: "default" | "destructive"
+}) {
+  const destructive = variant === "destructive"
+  return (
+    <CodeBlock className={destructive ? undefined : "bg-card dark:bg-card"} size="sm" variant={variant}>
+      <CodeBlockHeader>
+        <CodeBlockTitle>{title}</CodeBlockTitle>
+        <CodeBlockActions>
+          <CodeBlockCopyButton value={value} />
+        </CodeBlockActions>
+      </CodeBlockHeader>
+      <CollapsibleText
+        buttonContainerClassName="mx-2 mb-2"
+        collapsedMaxHeightClass="max-h-44"
+        fadeClassName={destructive ? "from-background" : "from-card"}
+        text={value}
+      >
+        <CodeBlockContent wrap>{value}</CodeBlockContent>
+      </CollapsibleText>
+    </CodeBlock>
+  )
+}
+
 function ReasoningRow({ text, running }: { text: string; running: boolean }) {
   const [open, setOpen] = useState<boolean>()
   return (
@@ -235,7 +266,11 @@ function ReasoningRow({ text, running }: { text: string; running: boolean }) {
           <TraceTitle>{running ? "Thinking" : "Thought"}</TraceTitle>
         </TraceLine>
       </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent className="whitespace-pre-wrap">{text}</TraceCollapsibleContent>
+      <TraceCollapsibleContent>
+        <CollapsibleText fadeClassName="from-background" text={text}>
+          <span className="block whitespace-pre-wrap">{text}</span>
+        </CollapsibleText>
+      </TraceCollapsibleContent>
     </TraceCollapsible>
   )
 }
@@ -281,45 +316,9 @@ function ToolRow({
     <TraceCollapsible defaultOpen={outcome?.type === "image"}>
       <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
       <TraceCollapsibleContent className="flex flex-col gap-2">
-        {inputText === null ? null : (
-          <CodeBlock size="sm">
-            <CodeBlockHeader>
-              <CodeBlockTitle>Parameters</CodeBlockTitle>
-              <CodeBlockActions>
-                <CodeBlockCopyButton value={inputText} />
-              </CodeBlockActions>
-            </CodeBlockHeader>
-            <CodeBlockContent className="max-h-48" wrap>
-              {inputText}
-            </CodeBlockContent>
-          </CodeBlock>
-        )}
-        {errorText === null ? null : (
-          <CodeBlock size="sm" variant="destructive">
-            <CodeBlockHeader>
-              <CodeBlockTitle>Error</CodeBlockTitle>
-              <CodeBlockActions>
-                <CodeBlockCopyButton value={errorText} />
-              </CodeBlockActions>
-            </CodeBlockHeader>
-            <CodeBlockContent className="max-h-64" wrap>
-              {errorText}
-            </CodeBlockContent>
-          </CodeBlock>
-        )}
-        {outcome?.type === "text" ? (
-          <CodeBlock size="sm">
-            <CodeBlockHeader>
-              <CodeBlockTitle>Result</CodeBlockTitle>
-              <CodeBlockActions>
-                <CodeBlockCopyButton value={outcome.text} />
-              </CodeBlockActions>
-            </CodeBlockHeader>
-            <CodeBlockContent className="max-h-64" wrap>
-              {outcome.text}
-            </CodeBlockContent>
-          </CodeBlock>
-        ) : null}
+        {inputText === null ? null : <ToolDetailCodeBlock title="Parameters" value={inputText} />}
+        {errorText === null ? null : <ToolDetailCodeBlock title="Error" value={errorText} variant="destructive" />}
+        {outcome?.type === "text" ? <ToolDetailCodeBlock title="Result" value={outcome.text} /> : null}
         {outcome?.type === "image" ? (
           <img alt="What the bot's screen showed" className="max-h-96 max-w-full self-start rounded-md border" src={screenshotSource(outcome.data)} />
         ) : null}
@@ -473,9 +472,11 @@ export function AssistantParts({ parts, streaming }: { parts: readonly Part[]; s
             return <ArtifactView key={`artifact-${String(index)}`} action={segment.action} />
           case "text":
             return (
-              <Markdown key={`text-${String(index)}`} isAnimating={streaming && segment.isLast}>
-                {segment.text}
-              </Markdown>
+              <CollapsibleText key={`text-${String(index)}`} fadeClassName="from-background" text={segment.text}>
+                <Markdown isAnimating={streaming && segment.isLast}>
+                  {segment.text}
+                </Markdown>
+              </CollapsibleText>
             )
         }
       })}
