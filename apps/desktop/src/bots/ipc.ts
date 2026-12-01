@@ -79,13 +79,17 @@ const partSchema = v.variant("type", [
 const agentOriginSchema = v.object({
   session: v.number(),
   name: v.string(),
+  program: v.nullable(v.string()),
 })
+
+const eventKindSchema = v.picklist(["agent-report", "compaction"])
 
 const messageSchema = v.object({
   role: v.picklist(["user", "assistant", "system"]),
   parts: v.array(partSchema),
   sentAtMs: v.number(),
   agent: v.optional(agentOriginSchema),
+  kind: v.optional(eventKindSchema),
 })
 
 const botReportSchema = v.object({
@@ -118,6 +122,7 @@ export type Model = v.InferOutput<typeof modelSchema>
 export type BotAction = v.InferOutput<typeof actionSchema>
 export type BotOutcome = v.InferOutput<typeof outcomeSchema>
 export type AgentOrigin = v.InferOutput<typeof agentOriginSchema>
+export type BotEventKind = v.InferOutput<typeof eventKindSchema>
 export type StoredMessage = v.InferOutput<typeof messageSchema>
 export type StoredHistory = v.InferOutput<typeof historySchema>
 export type BotChunk = v.InferOutput<typeof chunkSchema>
@@ -171,10 +176,6 @@ export async function sendToBot(place: PlaceId, bot: number, text: string, onChu
 
 export async function stopBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("stop_bot", { place, bot })
-}
-
-export async function clearBot(place: PlaceId, bot: number): Promise<void> {
-  await invoke("clear_bot", { place, bot })
 }
 
 export async function botMemory(place: PlaceId, bot: number): Promise<string[]> {

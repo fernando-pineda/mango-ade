@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS messages (
     parts TEXT NOT NULL,
     sent_at_ms INTEGER NOT NULL,
     agent_session INTEGER,
-    agent_name TEXT
+    agent_name TEXT,
+    agent_program TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_by_bot ON messages (bot, id);
 CREATE TABLE IF NOT EXISTS memory (
@@ -137,60 +138,91 @@ impl Store {
         let connection = self.connection();
         let mut statement = connection
             .prepare(
-                "SELECT role, parts, sent_at_ms, agent_session, agent_name FROM messages WHERE bot = ?1
-                 ORDER BY id DESC LIMIT ?2",
+                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program FROM messages
+                 WHERE bot = ?1 ORDER BY id DESC LIMIT ?2",
             )
             .map_err(storage)?;
         let rows = statement
-            .query_map(params![id.0, last], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, u64>(2)?,
-                    row.get::<_, Option<u64>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            })
+            .query_map(params![id.0, last], message_row)
             .map_err(storage)?;
         let mut messages = Vec::new();
         for row in rows {
-            let (role, parts, sent_at_ms, agent_session, agent_name) = row.map_err(storage)?;
-            let role = match role {
-                0 => Role::User,
-                2 => Role::Agent {
-                    session: SessionId(agent_session.unwrap_or_default()),
-                    name: agent_name.unwrap_or_default(),
-                },
-                _ => Role::Bot,
-            };
-            messages.push(ChatMessage {
-                role,
-                parts: serde_json::from_str(&parts).map_err(storage)?,
-                sent_at_ms,
-            });
+            messages.push(decode_message(row.map_err(storage)?)?);
         }
         messages.reverse();
         Ok(messages)
     }
 
+    pub(crate) fn uncompacted(
+        &self,
+        id: BotId,
+    ) -> Result<(Option<ChatMessage>, Vec<ChatMessage>), BotsError> {
+        let connection = self.connection();
+        let latest_compaction = connection
+            .query_row(
+                "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program
+                 FROM messages WHERE bot = ?1 AND role = 3 ORDER BY id DESC LIMIT 1",
+                [id.0],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        (
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, u64>(3)?,
+                            row.get::<_, Option<u64>>(4)?,
+                            row.get::<_, Option<String>>(5)?,
+                            row.get::<_, Option<String>>(6)?,
+                        ),
+                    ))
+                },
+            )
+            .optional()
+            .map_err(storage)?;
+        let (after_id, previous) = match latest_compaction {
+            Some((row_id, row)) => (row_id, Some(decode_message(row)?)),
+            None => (0, None),
+        };
+        let mut statement = connection
+            .prepare(
+                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program FROM messages
+                 WHERE bot = ?1 AND id > ?2 ORDER BY id ASC",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(params![id.0, after_id], message_row)
+            .map_err(storage)?;
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(decode_message(row.map_err(storage)?)?);
+        }
+        Ok((previous, messages))
+    }
+
     pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<(), BotsError> {
-        let (role, agent_session, agent_name) = match &message.role {
-            Role::User => (0, None, None),
-            Role::Bot => (1, None, None),
-            Role::Agent { session, name } => (2, Some(session.0), Some(name.as_str())),
+        let (role, agent_session, agent_name, agent_program) = match &message.role {
+            Role::User => (0, None, None, None),
+            Role::Bot => (1, None, None, None),
+            Role::Agent {
+                session,
+                name,
+                program,
+            } => (2, Some(session.0), Some(name.as_str()), program.as_deref()),
+            Role::Compaction => (3, None, None, None),
         };
         let parts = serde_json::to_string(&message.parts).map_err(storage)?;
         self.connection()
             .execute(
-                "INSERT INTO messages (bot, role, parts, sent_at_ms, agent_session, agent_name)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO messages (bot, role, parts, sent_at_ms, agent_session, agent_name, agent_program)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     id.0,
                     role,
                     parts,
                     message.sent_at_ms,
                     agent_session,
-                    agent_name
+                    agent_name,
+                    agent_program
                 ],
             )
             .map_err(storage)?;
@@ -279,7 +311,47 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "effort", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
+    add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
     Ok(())
+}
+
+type MessageRow = (
+    i64,
+    String,
+    u64,
+    Option<u64>,
+    Option<String>,
+    Option<String>,
+);
+
+fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+    ))
+}
+
+fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
+    let (role, parts, sent_at_ms, agent_session, agent_name, agent_program) = row;
+    let role = match role {
+        0 => Role::User,
+        2 => Role::Agent {
+            session: SessionId(agent_session.unwrap_or_default()),
+            name: agent_name.unwrap_or_default(),
+            program: agent_program,
+        },
+        3 => Role::Compaction,
+        _ => Role::Bot,
+    };
+    Ok(ChatMessage {
+        role,
+        parts: serde_json::from_str(&parts).map_err(storage)?,
+        sent_at_ms,
+    })
 }
 
 fn add_column_if_missing(
@@ -394,6 +466,7 @@ mod tests {
             role: Role::Agent {
                 session: child,
                 name: "sub-worker".to_owned(),
+                program: Some("shell".to_owned()),
             },
             parts: vec![Part::Text("PR #7 opened".to_owned())],
             sent_at_ms: 2000,

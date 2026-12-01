@@ -28,6 +28,8 @@ use crate::store::Store;
 
 const DATABASE: &str = "bots.sqlite3";
 const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
+pub const DEFAULT_COMPACT_AFTER: Duration = Duration::from_secs(30 * 60);
+pub const DEFAULT_COMPACT_MIN_MESSAGES: usize = 4;
 const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
@@ -90,6 +92,8 @@ pub struct BotsConfig {
     pub providers_file: PathBuf,
     pub mango_program: PathBuf,
     pub daemon_socket: PathBuf,
+    pub compact_after: Duration,
+    pub compact_min_messages: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -271,7 +275,7 @@ impl<H: Host> Service for BotsService<H> {
                 bot,
                 session,
                 message,
-            } => shared.report(bot, session, &message).await,
+            } => shared.clone().report(bot, session, &message).await,
             BotsRequest::Watch => Ok(shared.watch(events)),
         };
         outcome.unwrap_or_else(BotsResponse::Error)
@@ -628,7 +632,7 @@ impl<H: Host> Shared<H> {
     }
 
     async fn report(
-        &self,
+        self: Arc<Self>,
         bot: BotId,
         session: SessionId,
         message: &str,
@@ -659,18 +663,27 @@ impl<H: Host> Shared<H> {
             role: Role::Agent {
                 session,
                 name: caller.name.clone(),
+                program: caller.program.clone(),
             },
             parts: vec![Part::Text(trimmed.to_owned())],
             sent_at_ms: now_ms(),
         };
         self.store.add_message(bot, &entry)?;
-        self.live()
-            .bots
-            .entry(bot)
-            .or_default()
-            .unseen_reports
-            .push(entry.clone());
+        let idle = {
+            let mut live = self.live();
+            let state = live.bots.entry(bot).or_default();
+            state.unseen_reports.push(entry.clone());
+            if state.turn.is_none() {
+                state.idle += 1;
+                Some(state.idle)
+            } else {
+                None
+            }
+        };
         let _ = self.reports.send((bot, entry));
+        if let Some(idle) = idle {
+            tokio::spawn(self.compact_when_idle(bot, idle));
+        }
         Ok(BotsResponse::Accepted)
     }
 
@@ -757,6 +770,7 @@ impl<H: Host> Shared<H> {
             if state.turn.is_some() {
                 return Err(BotsError::Busy(bot.id));
             }
+            state.idle += 1;
             state.turn = Some(turn.clone());
         }
         tokio::spawn(self.turn(bot, text, turn));
@@ -818,7 +832,8 @@ impl<H: Host> Shared<H> {
         });
         turn.ended.cancel();
         if let Some(idle) = idle {
-            tokio::spawn(self.stop_when_idle(bot.id, idle));
+            tokio::spawn(self.clone().stop_when_idle(bot.id, idle));
+            tokio::spawn(self.compact_when_idle(bot.id, idle));
         }
     }
 
@@ -832,6 +847,56 @@ impl<H: Host> Shared<H> {
         if still_idle {
             self.discard_idle_agent(bot);
         }
+    }
+
+    async fn compact_when_idle(self: Arc<Self>, bot: BotId, idle: u64) {
+        if self.config.compact_min_messages == 0 {
+            return;
+        }
+        tokio::time::sleep(self.config.compact_after).await;
+        self.compact_if_idle(bot, idle);
+    }
+
+    fn compact_if_idle(&self, bot: BotId, idle: u64) {
+        let compacted = {
+            let mut live = self.live();
+            let still_idle = live
+                .bots
+                .get(&bot)
+                .is_some_and(|state| state.idle == idle && state.turn.is_none());
+            if !still_idle {
+                return;
+            }
+            let Ok((previous, uncompacted)) = self.store.uncompacted(bot) else {
+                return;
+            };
+            if uncompacted.len() < self.config.compact_min_messages {
+                return;
+            }
+            let summary = context::compaction_summary(previous.as_ref(), &uncompacted);
+            let entry = ChatMessage {
+                role: Role::Compaction,
+                parts: vec![Part::Text(summary)],
+                sent_at_ms: now_ms(),
+            };
+            if let Err(error) = self.store.add_message(bot, &entry) {
+                eprintln!("bots cannot store compaction for bot {}: {error:?}", bot.0);
+                return;
+            }
+            let mut dropped_key = None;
+            if let Some(state) = live.bots.get_mut(&bot) {
+                state.idle += 1;
+                state.unseen_reports.clear();
+                if let Some(running) = state.agent.take() {
+                    dropped_key = Some(running.key);
+                }
+            }
+            if let Some(key) = dropped_key {
+                live.keys.remove(&key);
+            }
+            entry
+        };
+        let _ = self.reports.send((bot, compacted));
     }
 
     async fn reply(

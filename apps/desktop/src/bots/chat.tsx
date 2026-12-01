@@ -25,10 +25,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import type { PlaceId } from "@/lib/ipc"
 import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
 
-import { AgentReportCard } from "./agent-report-card"
 import { BotAvatar } from "./bot-avatar"
+import { ChatEventNotice } from "./chat-event-notice"
 import { appendReport, type BotUIMessage } from "./chunks"
-import { DelegateAgentButton } from "./delegate-agent-dialog"
 import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
 import { stopBot, type Bot, type Effort } from "./ipc"
 import { AssistantParts } from "./parts"
@@ -123,13 +122,6 @@ export function BotChat({
               <p className="truncate font-medium">{bot.spec.name}</p>
               <p className="truncate text-[12px] text-muted-foreground">{subtitle}</p>
             </div>
-            <DelegateAgentButton
-              busy={busy}
-              place={place}
-              onDelegate={(text) => {
-                void sendMessage({ text })
-              }}
-            />
             {actions}
           </div>
           <div className="min-h-0 flex-1">
@@ -177,7 +169,7 @@ export function BotChat({
                           messageId={message.id}
                           variants={MESSAGE_ANIMATIONS["slide-up"].variants}
                         >
-                          <AgentReportCard message={message} />
+                          <ChatEventNotice message={message} />
                         </MotionMessageScrollerItem>
                       ) : (
                         <MessageScrollerItem key={message.id} messageId={message.id}>

@@ -1,10 +1,11 @@
 import type { DynamicToolUIPart, UIMessage, UIMessageChunk } from "ai"
 
-import type { AgentOrigin, BotAction, BotChunk, BotOutcome, StoredHistory, StoredMessage } from "./ipc"
+import type { AgentOrigin, BotAction, BotChunk, BotEventKind, BotOutcome, StoredHistory, StoredMessage } from "./ipc"
 
 export type BotMessageMetadata = {
   sentAtMs: number
   agent?: AgentOrigin
+  kind?: BotEventKind
 }
 
 export type BotUIMessage = UIMessage<BotMessageMetadata>
@@ -101,10 +102,13 @@ function partsToUi(parts: StoredMessage["parts"], ended: boolean): BotUIMessage[
 }
 
 export function storedMessageToUi(message: StoredMessage, id: string): BotUIMessage {
+  const metadata: BotMessageMetadata = { sentAtMs: message.sentAtMs }
+  if (message.agent !== undefined) metadata.agent = message.agent
+  if (message.kind !== undefined) metadata.kind = message.kind
   return {
     id,
     role: message.role,
-    metadata: message.agent === undefined ? { sentAtMs: message.sentAtMs } : { sentAtMs: message.sentAtMs, agent: message.agent },
+    metadata,
     parts: partsToUi(message.parts, true),
   }
 }
@@ -123,13 +127,14 @@ function messageText(parts: readonly BotUIMessage["parts"][number][]): string {
 export function appendReport(messages: readonly BotUIMessage[], report: StoredMessage): BotUIMessage[] {
   const next = storedMessageToUi(
     report,
-    `report-${String(report.sentAtMs)}-${String(report.agent?.session ?? 0)}-${String(messages.length)}`,
+    `event-${String(report.sentAtMs)}-${report.kind ?? "system"}-${String(report.agent?.session ?? 0)}-${String(messages.length)}`,
   )
   const nextText = messageText(next.parts)
   const duplicate = messages.some(
     (existing) =>
       existing.role === "system" &&
       existing.metadata?.sentAtMs === report.sentAtMs &&
+      existing.metadata.kind === report.kind &&
       existing.metadata.agent?.session === report.agent?.session &&
       messageText(existing.parts) === nextText,
   )

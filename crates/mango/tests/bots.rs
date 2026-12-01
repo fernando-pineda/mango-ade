@@ -24,6 +24,7 @@ struct Host {
     dir: PathBuf,
     daemon: Child,
     guard: Option<Guard>,
+    extra_env: Vec<(String, String)>,
 }
 
 impl Host {
@@ -31,11 +32,19 @@ impl Host {
         Self::with_providers(&fake_provider())
     }
 
+    fn with_env(extra_env: &[(&str, &str)]) -> Self {
+        Self::with_options(&fake_provider(), "", extra_env)
+    }
+
     fn with_providers(providers: &str) -> Self {
-        Self::with_login(providers, "")
+        Self::with_options(providers, "", &[])
     }
 
     fn with_login(providers: &str, login_profile: &str) -> Self {
+        Self::with_options(providers, login_profile, &[])
+    }
+
+    fn with_options(providers: &str, login_profile: &str, extra_env: &[(&str, &str)]) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "mango-bots-test-{}-{}",
@@ -52,18 +61,23 @@ impl Host {
             "teardown_guard",
             &Owner::new(&dir, &dir.join("mango.sock"), Path::new(MANGO)),
         );
-        let daemon = daemon(&dir, &mut guard);
+        let extra_env: Vec<(String, String)> = extra_env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let daemon = daemon(&dir, &mut guard, &extra_env);
         Self {
             dir,
             daemon,
             guard: Some(guard),
+            extra_env,
         }
     }
 
     fn restart(&mut self) {
         self.daemon.kill().unwrap();
         self.daemon.wait().unwrap();
-        self.daemon = daemon(&self.dir, self.guard.as_mut().unwrap());
+        self.daemon = daemon(&self.dir, self.guard.as_mut().unwrap(), &self.extra_env);
     }
 
     async fn client(&self) -> Client {
@@ -198,11 +212,16 @@ fn teardown_guard() {
     mango_test_support::guard();
 }
 
-fn daemon(dir: &Path, guard: &mut Guard) -> Child {
-    let mut daemon = mango(dir)
+fn daemon(dir: &Path, guard: &mut Guard, extra_env: &[(String, String)]) -> Child {
+    let mut command = mango(dir);
+    command
         .env(CANARY, "visible")
         .env("SHELL", "/bin/bash")
-        .env("HOME", dir.join("home"))
+        .env("HOME", dir.join("home"));
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let mut daemon = command
         .args(["daemon", "--local"])
         .stdout(Stdio::null())
         .stderr(
@@ -1308,20 +1327,32 @@ async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to
         .expect("timed out waiting for live report event")
         .expect("watch stream ended")
         .expect("watch event error");
-    assert!(matches!(
-        live_event,
+    let reported_program = match live_event {
         BotEvent::Report {
             bot: reported_bot,
-            message: mango_protocol::bots::ChatMessage {
-                role: Role::Agent { session, name },
+            message:
+                mango_protocol::bots::ChatMessage {
+                    role:
+                        Role::Agent {
+                            session,
+                            name,
+                            program,
+                        },
+                    parts,
+                    ..
+                },
+        } => {
+            assert_eq!(reported_bot, bot);
+            assert_eq!(session, child);
+            assert_eq!(name, "sub-worker");
+            assert_eq!(
                 parts,
-                ..
-            }
-        } if reported_bot == bot
-            && session == child
-            && name == "sub-worker"
-            && parts == vec![Part::Text("PR #42 opened: auth fix".to_owned())]
-    ));
+                vec![Part::Text("PR #42 opened: auth fix".to_owned())]
+            );
+            program
+        }
+        other => panic!("unexpected live event: {other:?}"),
+    };
 
     let warm_reply = said(&host.turn(bot, "raw").await);
     assert!(
@@ -1334,8 +1365,11 @@ async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to
         panic!("no history");
     };
     assert!(messages.iter().any(|message| {
-        matches!(&message.role, Role::Agent { session, name } if *session == child && name == "sub-worker")
-            && message.parts == vec![Part::Text("PR #42 opened: auth fix".to_owned())]
+        matches!(
+            &message.role,
+            Role::Agent { session, name, program }
+                if *session == child && name == "sub-worker" && *program == reported_program
+        ) && message.parts == vec![Part::Text("PR #42 opened: auth fix".to_owned())]
     }));
 
     host.restart();
@@ -1347,7 +1381,69 @@ async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to
         panic!("no history after restart");
     };
     assert!(persisted.iter().any(|message| {
-        matches!(&message.role, Role::Agent { session, name } if *session == child && name == "sub-worker")
-            && message.parts == vec![Part::Text("PR #42 opened: auth fix".to_owned())]
+        matches!(
+            &message.role,
+            Role::Agent { session, name, program }
+                if *session == child && name == "sub-worker" && *program == reported_program
+        ) && message.parts == vec![Part::Text("PR #42 opened: auth fix".to_owned())]
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_auto_compaction_summarizes_persists_broadcasts_and_restarts_context() {
+    let mut host = Host::with_env(&[("MANGO_BOT_COMPACT_AFTER_MS", "200")]);
+    let bot = create(&host, None).await;
+
+    let mut watch_client = host.client().await;
+    let (watch_response, mut watch_events) = watch_client
+        .request_stream::<Bots>(BotsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(watch_response, BotsResponse::Accepted);
+
+    host.turn(bot, "echo alpha-one").await;
+    host.turn(bot, "echo beta-two").await;
+
+    let compaction_event = tokio::time::timeout(Duration::from_secs(5), watch_events.next())
+        .await
+        .expect("timed out waiting for idle compaction event")
+        .expect("watch stream ended")
+        .expect("watch event error");
+    let summary = match compaction_event {
+        BotEvent::Report {
+            bot: compacted_bot,
+            message,
+        } => {
+            assert_eq!(compacted_bot, bot);
+            assert_eq!(message.role, Role::Compaction);
+            match message.parts.as_slice() {
+                [Part::Text(text)] => text.clone(),
+                other => panic!("unexpected compaction parts: {other:?}"),
+            }
+        }
+        other => panic!("unexpected watch event: {other:?}"),
+    };
+    assert!(
+        summary.starts_with("Compacted 4 messages after inactivity:")
+            && summary.contains("alpha-one")
+            && summary.contains("beta-two"),
+        "{summary}"
+    );
+
+    let next_raw = said(&host.turn(bot, "raw").await);
+    assert!(
+        next_raw.contains("Previous conversation summary: Compacted 4 messages after inactivity:")
+            && !next_raw.contains("\nOwner: echo alpha-one")
+            && !next_raw.contains("\nYou: echo: alpha-one"),
+        "{next_raw}"
+    );
+
+    host.restart();
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history after restart");
+    };
+    assert!(messages.iter().any(|message| {
+        message.role == Role::Compaction && message.parts == vec![Part::Text(summary.clone())]
     }));
 }

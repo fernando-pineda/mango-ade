@@ -165,6 +165,7 @@ impl From<Provider> for ProviderDto {
 pub struct AgentOriginDto {
     session: u64,
     name: String,
+    program: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -175,6 +176,8 @@ pub struct MessageDto {
     sent_at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     agent: Option<AgentOriginDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -298,22 +301,30 @@ impl From<Part> for PartDto {
 
 impl From<ChatMessage> for MessageDto {
     fn from(message: ChatMessage) -> Self {
-        let (role, agent) = match message.role {
-            Role::User => ("user", None),
-            Role::Bot => ("assistant", None),
-            Role::Agent { session, name } => (
+        let (role, agent, kind) = match message.role {
+            Role::User => ("user", None, None),
+            Role::Bot => ("assistant", None, None),
+            Role::Agent {
+                session,
+                name,
+                program,
+            } => (
                 "system",
                 Some(AgentOriginDto {
                     session: session.0,
                     name,
+                    program,
                 }),
+                Some("agent-report"),
             ),
+            Role::Compaction => ("system", None, Some("compaction")),
         };
         Self {
             role,
             parts: message.parts.into_iter().map(PartDto::from).collect(),
             sent_at_ms: message.sent_at_ms,
             agent,
+            kind,
         }
     }
 }

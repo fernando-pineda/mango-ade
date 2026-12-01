@@ -181,7 +181,6 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::bot_history,
             commands::send_to_bot,
             commands::stop_bot,
-            commands::clear_bot,
             commands::bot_memory,
             commands::set_bot_memory,
             commands::bot_screen,

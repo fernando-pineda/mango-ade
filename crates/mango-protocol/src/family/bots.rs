@@ -93,7 +93,13 @@ pub struct Effort {
 pub enum Role {
     User,
     Bot,
-    Agent { session: SessionId, name: String },
+    Agent {
+        session: SessionId,
+        name: String,
+        #[serde(default)]
+        program: Option<String>,
+    },
+    Compaction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

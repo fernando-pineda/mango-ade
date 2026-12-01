@@ -1,8 +1,8 @@
 import { useChat } from "@ai-sdk/react"
 import { useEffect, useMemo, useState } from "react"
 
-import { AgentReportCard } from "@/bots/agent-report-card"
 import { BotAvatar } from "@/bots/bot-avatar"
+import { ChatEventNotice } from "@/bots/chat-event-notice"
 import { avatarState } from "@/bots/chat"
 import { appendReport, historyToUi, type BotUIMessage, type UiHistory } from "@/bots/chunks"
 import { botHistory, stopBot, type Bot, type Provider } from "@/bots/ipc"
@@ -12,8 +12,6 @@ import {
   botDeletionStore,
   botEditorStore,
   botsStore,
-  chatRevisionStore,
-  clearChat,
   loadProviders,
   shownBotStore,
   subscribeBotReport,
@@ -32,7 +30,6 @@ import {
 } from "@/components/ui/message-scroller"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { BrushIcon } from "@/components/animate-ui/icons/brush"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
@@ -45,8 +42,8 @@ const WATCH_INTERVAL_MS = 1500
 
 type LoadedHistory = { key: string; loaded: UiHistory | null; revision: number; error: string | null }
 
-function useBotHistory(place: PlaceId, bot: number, version: number): LoadedHistory | null {
-  const key = `${place}-${String(bot)}-${String(version)}`
+function useBotHistory(place: PlaceId, bot: number): LoadedHistory | null {
+  const key = `${place}-${String(bot)}`
   const [history, setHistory] = useState<LoadedHistory | null>(null)
   const [tick, setTick] = useState(0)
   const replying = history?.key === key && history.loaded?.replying != null
@@ -136,17 +133,6 @@ function MobileBotChat({
       },
     },
     {
-      id: "clear",
-      label: "Clear chat",
-      icon: <BrushIcon size={14} />,
-      onSelect: () => {
-        setActionError(null)
-        clearChat(place, bot.id).catch((failure: unknown) => {
-          setActionError(`Could not clear: ${String(failure)}`)
-        })
-      },
-    },
-    {
       id: "edit",
       label: "Edit bot",
       icon: <PencilIcon size={14} />,
@@ -211,7 +197,7 @@ function MobileBotChat({
                         </MessageScrollerItem>
                       ) : message.role === "system" ? (
                         <MessageScrollerItem key={message.id} messageId={message.id}>
-                          <AgentReportCard message={message} tone="mobile" />
+                          <ChatEventNotice message={message} tone="mobile" />
                         </MessageScrollerItem>
                       ) : (
                         <MessageScrollerItem key={message.id} messageId={message.id}>
@@ -288,8 +274,7 @@ function LoadedBotPane({
   providers: readonly Provider[] | null
   onOpenDrawer: () => void
 }) {
-  const version = chatRevisionStore.use((current) => current)
-  const history = useBotHistory(place, bot.id, version)
+  const history = useBotHistory(place, bot.id)
   const provider = providers?.find((candidate) => candidate.id === bot.spec.provider)?.label ?? bot.spec.provider
   const subtitle = bot.spec.model === null ? provider : `${provider} · ${bot.spec.model}`
 
@@ -315,7 +300,7 @@ function LoadedBotPane({
 
   return (
     <MobileBotChat
-      key={`${place}-${String(bot.id)}-${String(version)}-${String(history.revision)}`}
+      key={`${place}-${String(bot.id)}-${String(history.revision)}`}
       bot={bot}
       history={history.loaded.messages}
       place={place}

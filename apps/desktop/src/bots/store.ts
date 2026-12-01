@@ -5,7 +5,6 @@ import { viewStore } from "@/state/view"
 import {
   botProviders,
   checkBotProviders,
-  clearBot,
   deleteBot,
   listBots,
   onBotReport,
@@ -40,7 +39,6 @@ export const botEditorStore = createStore<BotEditor | null>(null)
 
 export const botDeletionStore = createStore<BotDeletion | null>(null)
 
-export const chatRevisionStore = createStore(0)
 
 const EMPTY: PlaceBots = { bots: [], providers: null, error: null, providersError: null }
 
@@ -101,11 +99,6 @@ function isShown(place: PlaceId, bot: number): boolean {
 export function showBot(place: PlaceId, bot: number) {
   shownBotStore.set({ place, bot })
   viewStore.set("bots")
-}
-
-export async function clearChat(place: PlaceId, bot: number) {
-  await clearBot(place, bot)
-  chatRevisionStore.set(chatRevisionStore.get() + 1)
 }
 
 export async function removeBot(place: PlaceId, bot: number) {

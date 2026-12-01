@@ -141,7 +141,7 @@ describe("BotChat", () => {
     expect(html).toContain('aria-label="Stop"')
   })
 
-  it("renders incoming agent report cards distinctly with session id, agent name, and delegate button", () => {
+  it("renders centered agent report and compaction notices without delegate or clear buttons", () => {
     const history: BotUIMessage[] = [
       {
         id: "u1",
@@ -166,8 +166,18 @@ describe("BotChat", () => {
       {
         id: "r1",
         role: "system",
-        metadata: { sentAtMs: Date.UTC(2026, 10, 30, 15, 45), agent: { session: 12, name: "worker-auth" } },
+        metadata: {
+          sentAtMs: Date.UTC(2026, 10, 30, 15, 45),
+          kind: "agent-report",
+          agent: { session: 12, name: "worker-auth", program: "shell" },
+        },
         parts: [{ type: "text", text: "PR #88 opened after fixing token refresh race." }],
+      },
+      {
+        id: "c1",
+        role: "system",
+        metadata: { sentAtMs: Date.UTC(2026, 10, 30, 16, 20), kind: "compaction" },
+        parts: [{ type: "text", text: "Compacted 6 messages after inactivity: Owner: Delegate auth tests" }],
       },
     ]
 
@@ -184,13 +194,17 @@ describe("BotChat", () => {
         onEffortChange={() => {}}
       />,
     )
-    expect(html).toContain('aria-label="Delegate to agent"')
+    expect(html).not.toContain('aria-label="Delegate to agent"')
+    expect(html).not.toContain('aria-label="Clear conversation"')
     expect(html).toContain("Delegate to agent 12")
-    expect(html).toContain('data-slot="agent-report"')
+    expect(html).toContain('data-slot="chat-event"')
+    expect(html).toContain('data-event-kind="agent-report"')
     expect(html).toContain('data-agent-session="12"')
-    expect(html).toContain("worker-auth")
-    expect(html).toContain("#12")
-    expect(html).toContain("Agent report")
-    expect(html).toContain("PR #88 opened after fixing token refresh race.")
+    expect(html).toContain('data-program="shell"')
+    expect(html).toContain("worker-auth sent a message")
+    expect(html).toContain('title="PR #88 opened after fixing token refresh race."')
+    expect(html).toContain('data-event-kind="compaction"')
+    expect(html).toContain("Chat auto-compacted")
+    expect(html).toContain('title="Compacted 6 messages after inactivity: Owner: Delegate auth tests"')
   })
 })
