@@ -242,15 +242,55 @@ fn route_mock(
                 .collect();
             ("200 OK", json!({ "items": items }))
         }
-        ("GET", "/api/v3/toolkits") => (
-            "200 OK",
-            json!({
-                "items": [
-                    { "slug": "github", "name": "GitHub" },
-                    { "slug": "linear", "name": "Linear" }
-                ]
-            }),
-        ),
+        ("GET", "/api/v3/toolkits") => match query_param("cursor") {
+            Some("page2") => (
+                "200 OK",
+                json!({
+                    "data": [
+                        {
+                            "slug": "notion",
+                            "name": "Notion",
+                            "logo": "https://logos.composio.dev/api/notion",
+                            "description": "Manage docs and databases",
+                            "categories": ["Productivity"]
+                        },
+                        {
+                            "slug": "asana",
+                            "name": "Asana",
+                            "meta": {
+                                "logo": "https://logos.composio.dev/api/asana",
+                                "description": "Track team projects",
+                                "categories": [{ "name": "Project Management" }]
+                            }
+                        }
+                    ],
+                    "next_cursor": null
+                }),
+            ),
+            _ => (
+                "200 OK",
+                json!({
+                    "items": [
+                        {
+                            "slug": "github",
+                            "name": "GitHub",
+                            "meta": {
+                                "logo": "https://logos.composio.dev/api/github",
+                                "description": "Repositories and pull requests",
+                                "categories": ["Developer Tools"]
+                            }
+                        },
+                        {
+                            "slug": "linear",
+                            "name": "Linear",
+                            "logo": "https://logos.composio.dev/api/linear",
+                            "category": "Issue Tracking"
+                        }
+                    ],
+                    "next_cursor": "page2"
+                }),
+            ),
+        },
         ("GET", "/api/v3/auth_configs") => {
             let toolkit = query_param("toolkit_slug").unwrap_or_default();
             let items: Vec<Value> = guard
@@ -507,6 +547,51 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
         github_connected.connected_account_id.as_deref(),
         Some(account_id.as_str())
     );
+    assert_eq!(
+        github_connected.logo.as_deref(),
+        Some("https://logos.composio.dev/api/github")
+    );
+    assert_eq!(
+        github_connected.category.as_deref(),
+        Some("Developer Tools")
+    );
+    assert_eq!(connected.integrations.len(), 5);
+    assert_eq!(connected.integrations[0].toolkit, "github");
+    assert_eq!(connected.integrations[1].toolkit, "slack");
+    assert_eq!(connected.integrations[2].toolkit, "asana");
+    assert_eq!(connected.integrations[3].toolkit, "linear");
+    assert_eq!(connected.integrations[4].toolkit, "notion");
+    assert_eq!(
+        connected.integrations[4].logo.as_deref(),
+        Some("https://logos.composio.dev/api/notion")
+    );
+
+    let notion_link = match send(
+        &mut client,
+        BotsRequest::ComposioConnect {
+            bot: bot.id,
+            toolkit: "notion".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioAuthLink(link) => link,
+        other => panic!("expected ComposioAuthLink for notion, got {other:?}"),
+    };
+    let with_pending = match send(&mut client, BotsRequest::ComposioStatus(bot.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    let ordered: Vec<&str> = with_pending
+        .integrations
+        .iter()
+        .map(|item| item.toolkit.as_str())
+        .collect();
+    assert_eq!(
+        ordered,
+        vec!["github", "notion", "slack", "asana", "linear"]
+    );
+    let _ = notion_link;
 
     let actions = match send(
         &mut client,

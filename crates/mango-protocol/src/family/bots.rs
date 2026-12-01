@@ -204,6 +204,9 @@ pub enum ComposioConnectionState {
 pub struct ComposioIntegration {
     pub toolkit: String,
     pub label: String,
+    pub logo: Option<String>,
+    pub description: Option<String>,
+    pub category: Option<String>,
     pub detected_from: Vec<String>,
     pub state: ComposioConnectionState,
     pub connected_account_id: Option<String>,

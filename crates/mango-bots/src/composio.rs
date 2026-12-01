@@ -15,6 +15,8 @@ pub const COMPOSIO_VAULT_ENTRY: &str = "composio";
 pub const DEFAULT_BASE_URL: &str = "https://backend.composio.dev/api/v3";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_OUTPUT_BYTES: usize = 4096;
+const TOOLKIT_PAGE_LIMIT: &str = "1000";
+const MAX_PAGINATION_PAGES: usize = 20;
 const SOURCES_TOML: &str = include_str!("../mcp_sources.toml");
 
 static INSTALL_TLS: Once = Once::new();
@@ -43,6 +45,9 @@ pub(crate) struct ConnectedAccount {
 pub(crate) struct ToolkitEntry {
     pub slug: String,
     pub label: String,
+    pub logo: Option<String>,
+    pub description: Option<String>,
+    pub category: Option<String>,
 }
 
 #[derive(Clone)]
@@ -124,17 +129,14 @@ impl ComposioClient {
         api_key: &str,
         user_id: &str,
     ) -> Result<Vec<ConnectedAccount>, String> {
-        let url = format!("{}/connected_accounts", self.base_url);
-        let response = self
-            .http
-            .get(&url)
-            .header("x-api-key", api_key)
-            .query(&[("user_ids", user_id)])
-            .send()
-            .await
-            .map_err(|error| format!("Composio request failed: {error}"))?;
-        let body = parse_json_response(response, "list connected accounts").await?;
-        let items = extract_items(&body);
+        let items = self
+            .get_paginated(
+                api_key,
+                "connected_accounts",
+                &[("user_ids", user_id), ("limit", "200")],
+                "list connected accounts",
+            )
+            .await?;
         Ok(items
             .iter()
             .filter_map(|item| {
@@ -164,30 +166,79 @@ impl ComposioClient {
     }
 
     pub(crate) async fn list_toolkits(&self, api_key: &str) -> Result<Vec<ToolkitEntry>, String> {
-        let url = format!("{}/toolkits", self.base_url);
-        let response = self
-            .http
-            .get(&url)
-            .header("x-api-key", api_key)
-            .query(&[("limit", "50")])
-            .send()
-            .await
-            .map_err(|error| format!("Composio request failed: {error}"))?;
-        let body = parse_json_response(response, "list toolkits").await?;
-        let items = extract_items(&body);
-        Ok(items
-            .iter()
-            .filter_map(|item| {
-                let slug = normalize_toolkit(first_str(item, &["slug", "key", "name"])?);
-                if slug.is_empty() {
-                    return None;
-                }
-                let label = first_str(item, &["name", "display_name"])
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| title_case(&slug));
-                Some(ToolkitEntry { slug, label })
-            })
-            .collect())
+        let items = self
+            .get_paginated(
+                api_key,
+                "toolkits",
+                &[("limit", TOOLKIT_PAGE_LIMIT)],
+                "list toolkits",
+            )
+            .await?;
+        let mut by_slug: BTreeMap<String, ToolkitEntry> = BTreeMap::new();
+        for item in &items {
+            let Some(raw_slug) = first_str(item, &["slug", "key", "name"]) else {
+                continue;
+            };
+            let slug = normalize_toolkit(raw_slug);
+            if slug.is_empty() {
+                continue;
+            }
+            let label = first_str(item, &["name", "display_name"])
+                .map(str::to_owned)
+                .unwrap_or_else(|| title_case(&slug));
+            let logo = extract_logo(item);
+            let description = extract_description(item);
+            let category = extract_category(item);
+            by_slug.entry(slug.clone()).or_insert(ToolkitEntry {
+                slug,
+                label,
+                logo,
+                description,
+                category,
+            });
+        }
+        Ok(by_slug.into_values().collect())
+    }
+
+    async fn get_paginated(
+        &self,
+        api_key: &str,
+        path: &str,
+        base_query: &[(&str, &str)],
+        operation: &str,
+    ) -> Result<Vec<Value>, String> {
+        let url = format!("{}/{path}", self.base_url);
+        let mut collected = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = BTreeSet::new();
+        for _ in 0..MAX_PAGINATION_PAGES {
+            let mut query: Vec<(&str, &str)> = base_query.to_vec();
+            if let Some(ref token) = cursor {
+                query.push(("cursor", token.as_str()));
+            }
+            let response = self
+                .http
+                .get(&url)
+                .header("x-api-key", api_key)
+                .query(&query)
+                .send()
+                .await
+                .map_err(|error| format!("Composio request failed: {error}"))?;
+            let body = parse_json_response(response, operation).await?;
+            let page_items = extract_items(&body);
+            if page_items.is_empty() {
+                break;
+            }
+            collected.extend(page_items.iter().cloned());
+            let Some(next) = extract_next_cursor(&body) else {
+                break;
+            };
+            if !seen_cursors.insert(next.clone()) {
+                break;
+            }
+            cursor = Some(next);
+        }
+        Ok(collected)
     }
 
     pub(crate) async fn initiate_connection(
@@ -509,6 +560,9 @@ fn merge_integrations(
             ComposioIntegration {
                 toolkit: toolkit.slug.clone(),
                 label: toolkit.label.clone(),
+                logo: toolkit.logo.clone(),
+                description: toolkit.description.clone(),
+                category: toolkit.category.clone(),
                 detected_from: Vec::new(),
                 state: ComposioConnectionState::Disconnected,
                 connected_account_id: None,
@@ -522,6 +576,9 @@ fn merge_integrations(
             .or_insert_with(|| ComposioIntegration {
                 toolkit: mcp.toolkit.clone(),
                 label: title_case(&mcp.toolkit),
+                logo: None,
+                description: None,
+                category: None,
                 detected_from: Vec::new(),
                 state: ComposioConnectionState::Disconnected,
                 connected_account_id: None,
@@ -538,6 +595,9 @@ fn merge_integrations(
             .or_insert_with(|| ComposioIntegration {
                 toolkit: account.toolkit.clone(),
                 label: title_case(&account.toolkit),
+                logo: None,
+                description: None,
+                category: None,
                 detected_from: Vec::new(),
                 state: ComposioConnectionState::Disconnected,
                 connected_account_id: None,
@@ -554,14 +614,16 @@ fn merge_integrations(
     let mut list: Vec<ComposioIntegration> = by_slug.into_values().collect();
     list.sort_by(|left, right| {
         let left_key = (
-            left.detected_from.is_empty(),
             std::cmp::Reverse(state_rank(left.state)),
+            left.detected_from.is_empty(),
             left.label.to_lowercase(),
+            left.toolkit.as_str(),
         );
         let right_key = (
-            right.detected_from.is_empty(),
             std::cmp::Reverse(state_rank(right.state)),
+            right.detected_from.is_empty(),
             right.label.to_lowercase(),
+            right.toolkit.as_str(),
         );
         left_key.cmp(&right_key)
     });
@@ -609,13 +671,56 @@ async fn parse_json_response(
 }
 
 fn extract_items(body: &Value) -> &[Value] {
-    if let Some(items) = body.get("items").and_then(Value::as_array) {
-        return items.as_slice();
+    for key in ["items", "data"] {
+        if let Some(items) = body.get(key).and_then(Value::as_array) {
+            return items.as_slice();
+        }
     }
     if let Some(items) = body.as_array() {
         return items.as_slice();
     }
     &[]
+}
+
+fn extract_next_cursor(body: &Value) -> Option<String> {
+    first_str(body, &["next_cursor", "nextCursor"]).map(str::to_owned)
+}
+
+fn extract_logo(item: &Value) -> Option<String> {
+    first_str(item, &["logo", "logo_url", "icon"])
+        .or_else(|| item.pointer("/meta/logo").and_then(Value::as_str))
+        .or_else(|| item.pointer("/meta/logo_url").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        .map(str::to_owned)
+}
+
+fn extract_description(item: &Value) -> Option<String> {
+    first_str(item, &["description"])
+        .or_else(|| item.pointer("/meta/description").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn extract_category(item: &Value) -> Option<String> {
+    if let Some(direct) = first_str(item, &["category"])
+        .or_else(|| item.pointer("/meta/category").and_then(Value::as_str))
+    {
+        return Some(direct.trim().to_owned());
+    }
+    let list = item
+        .get("categories")
+        .and_then(Value::as_array)
+        .or_else(|| item.pointer("/meta/categories").and_then(Value::as_array))?;
+    list.iter().find_map(|entry| {
+        entry
+            .as_str()
+            .or_else(|| first_str(entry, &["name", "slug"]))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    })
 }
 
 fn first_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {

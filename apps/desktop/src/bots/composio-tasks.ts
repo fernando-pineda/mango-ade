@@ -16,6 +16,9 @@ const connectionStateSchema = v.picklist(["connected", "pending", "disconnected"
 const integrationSchema = v.object({
   toolkit: v.string(),
   label: v.string(),
+  logo: v.nullable(v.string()),
+  description: v.nullable(v.string()),
+  category: v.nullable(v.string()),
   detectedFrom: v.array(v.string()),
   state: connectionStateSchema,
   connectedAccountId: v.nullable(v.string()),
@@ -110,6 +113,28 @@ export function formatRunTimestamp(ms: number | null): string {
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+  })
+}
+
+export function sortIntegrations(items: readonly ComposioIntegration[]): ComposioIntegration[] {
+  const rank = (state: ComposioConnectionState): number => {
+    switch (state) {
+      case "connected":
+        return 2
+      case "pending":
+        return 1
+      case "disconnected":
+        return 0
+    }
+  }
+  return [...items].sort((left, right) => {
+    const stateDiff = rank(right.state) - rank(left.state)
+    if (stateDiff !== 0) return stateDiff
+    const detectedDiff = Number(left.detectedFrom.length === 0) - Number(right.detectedFrom.length === 0)
+    if (detectedDiff !== 0) return detectedDiff
+    const labelDiff = left.label.toLowerCase().localeCompare(right.label.toLowerCase())
+    if (labelDiff !== 0) return labelDiff
+    return left.toolkit.localeCompare(right.toolkit)
   })
 }
 

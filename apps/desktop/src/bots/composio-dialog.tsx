@@ -1,28 +1,15 @@
-import { AnimatePresence, motion } from "motion/react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
-import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
-import { CircleCheckIcon } from "@/components/animate-ui/icons/circle-check"
-import { CircleXIcon } from "@/components/animate-ui/icons/circle-x"
-import { GlobeIcon } from "@/components/animate-ui/icons/globe"
-import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
-import { SearchIcon } from "@/components/animate-ui/icons/search"
-import { SendIcon } from "@/components/animate-ui/icons/send"
-import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
-import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
 import { XIcon } from "@/components/animate-ui/icons/x"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { HaloSegmented } from "@/components/ui/halo-segmented"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { openUrl, type PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
@@ -40,6 +27,7 @@ import {
   formatRunTimestamp,
   formatSchedule,
   saveComposioVaultKey,
+  sortIntegrations,
   validateParamsJson,
   type AutomatedTask,
   type ComposioActionInfo,
@@ -49,77 +37,84 @@ import {
   type TaskRunStatus,
 } from "./composio-tasks"
 import type { Bot } from "./ipc"
+import { ProviderIcon } from "./provider-icon"
 import { chatRevisionStore } from "./store"
 
 const OAUTH_POLL_INTERVAL_MS = 3000
+const PAGE_SIZE = 12
 
 type DialogTab = "mcps" | "tasks"
+type McpFilter = "all" | "connected"
 
-function connectionBadge(state: ComposioConnectionState) {
+function ConnectionStatus({ state }: { state: ComposioConnectionState }) {
   switch (state) {
     case "connected":
       return (
-        <Badge className="border-emerald-500/30 bg-emerald-500/15 text-emerald-400" variant="outline">
-          <CircleCheckIcon size={12} />
+        <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
+          <span className="size-1.5 rounded-full bg-emerald-500" />
           Conectado
-        </Badge>
+        </span>
       )
     case "pending":
       return (
-        <Badge className="border-amber-500/30 bg-amber-500/15 text-amber-400" variant="outline">
-          <LoaderIcon animate loop size={12} />
+        <span className="inline-flex items-center gap-1.5 text-xs text-amber-400">
+          <LoaderIcon animate loop size={11} />
           Pendiente
-        </Badge>
+        </span>
       )
     case "disconnected":
       return (
-        <Badge className="text-muted-foreground" variant="outline">
-          Sin conectar
-        </Badge>
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="size-1.5 rounded-full bg-muted-foreground/40" />
+          Disponible
+        </span>
       )
   }
 }
 
-function taskStatusBadge(status: TaskRunStatus) {
+function TaskStatus({ status }: { status: TaskRunStatus }) {
   switch (status) {
     case "succeeded":
       return (
-        <Badge className="border-emerald-500/30 bg-emerald-500/15 text-emerald-400" variant="outline">
-          <CircleCheckIcon size={12} />
+        <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
+          <span className="size-1.5 rounded-full bg-emerald-500" />
           Completada
-        </Badge>
+        </span>
       )
     case "failed":
       return (
-        <Badge variant="destructive">
-          <CircleXIcon size={12} />
+        <span className="inline-flex items-center gap-1.5 text-xs text-destructive">
+          <span className="size-1.5 rounded-full bg-destructive" />
           Error
-        </Badge>
+        </span>
       )
     case "running":
       return (
-        <Badge className="border-sky-500/30 bg-sky-500/15 text-sky-400" variant="outline">
-          <LoaderIcon animate loop size={12} />
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <LoaderIcon animate loop size={11} />
           Ejecutando
-        </Badge>
+        </span>
       )
     case "idle":
       return (
-        <Badge className="text-muted-foreground" variant="outline">
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="size-1.5 rounded-full bg-muted-foreground/40" />
           Sin ejecutar
-        </Badge>
+        </span>
       )
   }
 }
 
-function VaultKeyBanner({
+function InlineVaultKeyForm({
   entryName,
   configured,
   onSave,
+  onCancel,
 }: {
   entryName: string
   configured: boolean
   onSave: (apiKey: string) => Promise<void>
+  onCancel?: () => void
 }) {
   const [apiKey, setApiKey] = useState("")
   const [saving, setSaving] = useState(false)
@@ -147,217 +142,57 @@ function VaultKeyBanner({
   }
 
   return (
-    <motion.form
-      animate={{ opacity: 1, y: 0 }}
-      className="flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-3.5"
+    <form
+      className="flex flex-col gap-2 rounded-lg border border-border bg-muted/25 px-3 py-2.5"
       data-slot="composio-vault-setup"
-      exit={{ opacity: 0, y: -6 }}
-      initial={{ opacity: 0, y: -6 }}
-      transition={{ duration: 0.18 }}
       onSubmit={handleSubmit}
     >
-      <div className="flex items-start gap-2.5">
-        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400">
-          <KeyIcon size={15} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-medium text-foreground">
-            {configured ? "Actualizar API key de Composio en Vault" : "Configura tu API key de Composio"}
-          </p>
-          <p className="mt-0.5 text-[12px] text-muted-foreground">
-            {configured
-              ? `Se guardará de forma segura en Mango Vault bajo "${entryName}".`
-              : `No encontramos la entrada "${entryName}" en Mango Vault. Guárdala aquí para autorizar MCPs por OAuth y ejecutar tareas automatizadas.`}
-          </p>
-        </div>
-      </div>
-
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <Input
-          aria-label="Composio API key"
-          autoComplete="off"
-          disabled={saving}
-          placeholder="ak_..."
-          type="password"
-          value={apiKey}
-          onChange={(event) => {
-            setApiKey(event.target.value)
-          }}
-        />
-        <Button
-          className="shrink-0"
-          disabled={saving || apiKey.trim() === ""}
-          size="sm"
-          type="submit"
-        >
-          {saving ? <LoaderIcon animate loop size={13} /> : <KeyIcon size={13} />}
-          Guardar en Vault
-        </Button>
-      </div>
-
-      {error !== null ? (
-        <p className="text-[12px] text-destructive" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </motion.form>
-  )
-}
-
-function IntegrationRow({
-  integration,
-  configured,
-  connecting,
-  polling,
-  onConnect,
-  onCreateTask,
-}: {
-  integration: ComposioIntegration
-  configured: boolean
-  connecting: boolean
-  polling: boolean
-  onConnect: (toolkit: string) => void
-  onCreateTask: (toolkit: string) => void
-}) {
-  const connected = integration.state === "connected"
-  return (
-    <motion.div
-      animate={{ opacity: 1, y: 0 }}
-      className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-card/60 p-3 transition-colors hover:border-border sm:flex-row sm:items-center sm:justify-between"
-      data-integration={integration.toolkit}
-      initial={{ opacity: 0, y: 4 }}
-      transition={{ duration: 0.16 }}
-    >
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[13px] font-medium text-foreground">{integration.label}</span>
-          <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{integration.toolkit}</code>
-          {connectionBadge(polling ? "pending" : integration.state)}
-        </div>
-        {integration.detectedFrom.length > 0 ? (
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {integration.detectedFrom.map((origin) => (
-              <Badge key={origin} className="bg-primary/10 text-[11px] text-primary" variant="secondary">
-                Detectado: {origin}
-              </Badge>
-            ))}
-          </div>
-        ) : null}
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1.5">
-        {connected ? (
-          <Button
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              onCreateTask(integration.toolkit)
-            }}
-          >
-            <PlusIcon size={13} />
-            Crear tarea
-          </Button>
-        ) : null}
-        <Button
-          disabled={!configured || connecting}
-          size="sm"
-          type="button"
-          variant={connected ? "outline" : "default"}
-          onClick={() => {
-            onConnect(integration.toolkit)
-          }}
-        >
-          {connecting ? <LoaderIcon animate loop size={13} /> : <GlobeIcon size={13} />}
-          {connected ? "Reconectar" : "Conectar"}
-        </Button>
-      </div>
-    </motion.div>
-  )
-}
-
-function TaskRow({
-  task,
-  busy,
-  onToggle,
-  onRun,
-  onDelete,
-}: {
-  task: AutomatedTask
-  busy: boolean
-  onToggle: (task: AutomatedTask, enabled: boolean) => void
-  onRun: (task: AutomatedTask) => void
-  onDelete: (task: AutomatedTask) => void
-}) {
-  return (
-    <motion.div
-      animate={{ opacity: 1, y: 0 }}
-      className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-card/60 p-3"
-      data-task-id={String(task.id)}
-      initial={{ opacity: 0, y: 4 }}
-      transition={{ duration: 0.16 }}
-    >
-      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="truncate text-[13px] font-medium text-foreground">{task.name}</span>
-            {taskStatusBadge(busy ? "running" : task.lastStatus)}
-            <Badge className="text-[11px]" variant="secondary">
-              {formatSchedule(task.scheduleSecs)}
-            </Badge>
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-            <code className="rounded bg-muted px-1.5 py-0.5 text-foreground/80">{task.toolkit}</code>
-            <span>·</span>
-            <code className="rounded bg-muted px-1.5 py-0.5 text-foreground/80">{task.action}</code>
-            <span>·</span>
-            <span>Última ejecución: {formatRunTimestamp(task.lastRunMs)}</span>
-          </div>
+          <p className="text-xs font-medium text-foreground">
+            {configured ? "Actualizar API key de Composio" : "API key de Composio"}
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            Se guarda en Mango Vault bajo <span className="font-mono text-foreground/80">{entryName}</span>.
+          </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <Switch
-            aria-label={`Activar ${task.name}`}
-            checked={task.enabled}
-            disabled={busy}
-            onCheckedChange={(checked) => {
-              onToggle(task, checked)
+        <div className="flex min-w-0 items-center gap-1.5 sm:w-72">
+          <Input
+            aria-label="Composio API key"
+            autoComplete="off"
+            className="h-8 text-xs"
+            disabled={saving}
+            placeholder="ak_..."
+            type="password"
+            value={apiKey}
+            onChange={(event) => {
+              setApiKey(event.target.value)
             }}
           />
           <Button
-            disabled={busy}
+            className="shrink-0"
+            disabled={saving || apiKey.trim() === ""}
             size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              onRun(task)
-            }}
+            type="submit"
           >
-            {busy ? <LoaderIcon animate loop size={13} /> : <SendIcon size={13} />}
-            Ejecutar ahora
+            {saving ? <LoaderIcon animate loop size={12} /> : null}
+            Guardar
           </Button>
-          <Button
-            aria-label={`Eliminar ${task.name}`}
-            disabled={busy}
-            size="icon-sm"
-            title="Eliminar tarea"
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              onDelete(task)
-            }}
-          >
-            <Trash2Icon size={14} />
-          </Button>
+          {onCancel !== undefined ? (
+            <Button className="shrink-0" size="sm" type="button" variant="ghost" onClick={onCancel}>
+              Cancelar
+            </Button>
+          ) : null}
         </div>
       </div>
 
-      {task.lastOutput !== null && task.lastOutput.trim() !== "" ? (
-        <pre className="max-h-28 overflow-auto rounded-lg border border-border/60 bg-background/70 px-2.5 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
-          {task.lastOutput}
-        </pre>
+      {error !== null ? (
+        <p className="text-xs text-destructive" role="alert">
+          {error}
+        </p>
       ) : null}
-    </motion.div>
+    </form>
   )
 }
 
@@ -376,7 +211,10 @@ function CreateTaskForm({
   onCreated: (task: AutomatedTask) => void
   onCancel: () => void
 }) {
-  const defaultToolkit = initialToolkit !== "" ? initialToolkit : (integrations.find((item) => item.state === "connected")?.toolkit ?? integrations[0]?.toolkit ?? "")
+  const defaultToolkit =
+    initialToolkit !== ""
+      ? initialToolkit
+      : (integrations.find((item) => item.state === "connected")?.toolkit ?? integrations[0]?.toolkit ?? "")
   const [name, setName] = useState("")
   const [toolkit, setToolkit] = useState(defaultToolkit)
   const [action, setAction] = useState("")
@@ -398,7 +236,7 @@ function CreateTaskForm({
       (loaded) => {
         if (!current) return
         setLoadedActions({ toolkit: trimmedToolkit, items: loaded })
-        setAction((previous) => (previous.trim() !== "" ? previous : (loaded[0]?.slug ?? "")))
+        setAction((previous) => (previous.trim() === "" ? (loaded[0]?.slug ?? "") : previous))
       },
       () => {
         if (!current) return
@@ -410,23 +248,44 @@ function CreateTaskForm({
     }
   }, [place, botId, trimmedToolkit])
 
+  const selectableIntegrations = useMemo(() => {
+    const selected = integrations.find((item) => item.toolkit === toolkit)
+    const connected = integrations.filter((item) => item.state === "connected")
+    const base = connected.length > 0 ? connected : integrations.slice(0, 50)
+    if (selected !== undefined && !base.some((item) => item.toolkit === selected.toolkit)) {
+      return [selected, ...base]
+    }
+    return base
+  }, [integrations, toolkit])
+
   const handleSubmit = (event: React.SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault()
+    const cleanName = name.trim()
+    const cleanToolkit = toolkit.trim().toLowerCase()
+    const cleanAction = action.trim()
+    if (cleanName === "") {
+      setError("Escribe un nombre para la tarea.")
+      return
+    }
+    if (cleanToolkit === "") {
+      setError("Selecciona o escribe un MCP.")
+      return
+    }
+    if (cleanAction === "") {
+      setError("Selecciona o escribe la acción MCP.")
+      return
+    }
     const paramsError = validateParamsJson(paramsJson)
     if (paramsError !== null) {
       setError(paramsError)
       return
     }
-    if (name.trim() === "" || toolkit.trim() === "" || action.trim() === "") {
-      setError("Completa nombre, MCP y acción.")
-      return
-    }
     setSubmitting(true)
     setError(null)
     botCreateTask(place, botId, {
-      name: name.trim(),
-      toolkit: toolkit.trim(),
-      action: action.trim(),
+      name: cleanName,
+      toolkit: cleanToolkit,
+      action: cleanAction,
       paramsJson: paramsJson.trim() === "" ? "{}" : paramsJson.trim(),
       scheduleSecs: Number.parseInt(scheduleSecs, 10) || 0,
       enabled,
@@ -442,28 +301,27 @@ function CreateTaskForm({
     )
   }
 
+  const selectedIntegration = integrations.find((item) => item.toolkit === toolkit)
+
   return (
-    <motion.form
-      animate={{ opacity: 1, y: 0 }}
-      className="flex flex-col gap-3 rounded-xl border border-border bg-card/80 p-3.5"
+    <form
+      className="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
       data-slot="create-task-form"
-      exit={{ opacity: 0, y: -6 }}
-      initial={{ opacity: 0, y: -6 }}
-      transition={{ duration: 0.18 }}
       onSubmit={handleSubmit}
     >
-      <div className="flex items-center justify-between">
-        <span className="text-[13px] font-medium">Nueva tarea automatizada</span>
-        <Button size="icon-sm" type="button" variant="ghost" onClick={onCancel}>
-          <XIcon size={14} />
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">Nueva tarea automatizada</span>
+        <Button size="xs" type="button" variant="ghost" onClick={onCancel}>
+          Cancelar
         </Button>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
           <span className="text-[11px] text-muted-foreground">Nombre</span>
           <Input
-            placeholder="Revisar PRs abiertos"
+            className="h-8 text-xs"
+            placeholder="Revisar issues abiertos"
             value={name}
             onChange={(event) => {
               setName(event.target.value)
@@ -479,8 +337,10 @@ function CreateTaskForm({
               if (typeof next === "string") setScheduleSecs(next)
             }}
           >
-            <SelectTrigger>
-              <SelectValue>{SCHEDULE_PRESETS.find((preset) => preset.value === scheduleSecs)?.label ?? scheduleSecs}</SelectValue>
+            <SelectTrigger className="h-8 text-xs">
+              <SelectValue>
+                {SCHEDULE_PRESETS.find((preset) => preset.value === scheduleSecs)?.label ?? scheduleSecs}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               {SCHEDULE_PRESETS.map((preset) => (
@@ -493,10 +353,10 @@ function CreateTaskForm({
         </label>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">MCP / Toolkit</span>
-          {integrations.length > 0 ? (
+          <span className="text-[11px] text-muted-foreground">MCP</span>
+          {selectableIntegrations.length > 0 ? (
             <Select
               value={toolkit}
               onValueChange={(next) => {
@@ -506,24 +366,37 @@ function CreateTaskForm({
                 }
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger className="h-8 text-xs">
                 <SelectValue placeholder="Selecciona un MCP">
-                  {(() => {
-                    const selected = integrations.find((item) => item.toolkit === toolkit)
-                    return selected === undefined ? toolkit : `${selected.label} (${selected.state === "connected" ? "Conectado" : selected.toolkit})`
-                  })()}
+                  {selectedIntegration !== undefined ? (
+                    <span className="inline-flex min-w-0 items-center gap-2">
+                      <ProviderIcon
+                        label={selectedIntegration.label}
+                        logo={selectedIntegration.logo}
+                        size={16}
+                        toolkit={selectedIntegration.toolkit}
+                      />
+                      <span className="truncate">{selectedIntegration.label}</span>
+                    </span>
+                  ) : (
+                    toolkit
+                  )}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {integrations.map((item) => (
+                {selectableIntegrations.map((item) => (
                   <SelectItem key={item.toolkit} value={item.toolkit}>
-                    {item.label} ({item.state === "connected" ? "Conectado" : item.toolkit})
+                    <span className="inline-flex min-w-0 items-center gap-2">
+                      <ProviderIcon label={item.label} logo={item.logo} size={16} toolkit={item.toolkit} />
+                      <span className="truncate">{item.label}</span>
+                    </span>
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           ) : (
             <Input
+              className="h-8 text-xs"
               placeholder="github"
               value={toolkit}
               onChange={(event) => {
@@ -545,7 +418,7 @@ function CreateTaskForm({
                 if (typeof next === "string") setAction(next)
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger className="h-8 text-xs">
                 <SelectValue placeholder="Selecciona una acción" />
               </SelectTrigger>
               <SelectContent>
@@ -558,6 +431,7 @@ function CreateTaskForm({
             </Select>
           ) : (
             <Input
+              className="h-8 text-xs"
               placeholder="GITHUB_LIST_ISSUES"
               value={action}
               onChange={(event) => {
@@ -571,9 +445,9 @@ function CreateTaskForm({
       <label className="flex flex-col gap-1">
         <span className="text-[11px] text-muted-foreground">Parámetros (JSON)</span>
         <Textarea
-          className="font-mono text-[12px]"
+          className="font-mono text-xs"
           placeholder='{"owner": "org", "repo": "app"}'
-          rows={3}
+          rows={2}
           value={paramsJson}
           onChange={(event) => {
             setParamsJson(event.target.value)
@@ -581,28 +455,28 @@ function CreateTaskForm({
         />
       </label>
 
-      <div className="flex items-center justify-between pt-1">
-        <label className="flex items-center gap-2 text-[12px] text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
           <Switch checked={enabled} onCheckedChange={setEnabled} />
           Activar programación automática
         </label>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <Button size="sm" type="button" variant="ghost" onClick={onCancel}>
             Cancelar
           </Button>
           <Button disabled={submitting} size="sm" type="submit">
-            {submitting ? <LoaderIcon animate loop size={13} /> : <PlusIcon size={13} />}
+            {submitting ? <LoaderIcon animate loop size={12} /> : null}
             Crear tarea
           </Button>
         </div>
       </div>
 
       {error !== null ? (
-        <p className="text-[12px] text-destructive" role="alert">
+        <p className="text-xs text-destructive" role="alert">
           {error}
         </p>
       ) : null}
-    </motion.form>
+    </form>
   )
 }
 
@@ -624,7 +498,8 @@ export function ComposioDialog({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [search, setSearch] = useState("")
-  const [customToolkit, setCustomToolkit] = useState("")
+  const [filter, setFilter] = useState<McpFilter>("all")
+  const [page, setPage] = useState(1)
   const [showKeyForm, setShowKeyForm] = useState(false)
   const [connectingToolkit, setConnectingToolkit] = useState<string | null>(null)
   const [pollingToolkit, setPollingToolkit] = useState<string | null>(null)
@@ -685,21 +560,46 @@ export function ComposioDialog({
     }
   }, [open, pollingToolkit, refresh])
 
+  const sortedIntegrations = useMemo(
+    () => sortIntegrations(overview?.integrations ?? []),
+    [overview],
+  )
+
+  const integrationBySlug = useMemo(() => {
+    const map = new Map<string, ComposioIntegration>()
+    for (const item of sortedIntegrations) {
+      map.set(item.toolkit, item)
+    }
+    return map
+  }, [sortedIntegrations])
+
+  const connectedCount = useMemo(
+    () => sortedIntegrations.filter((item) => item.state === "connected").length,
+    [sortedIntegrations],
+  )
+
   const filteredIntegrations = useMemo(() => {
-    const items = overview?.integrations ?? []
+    const byFilter =
+      filter === "connected"
+        ? sortedIntegrations.filter((item) => item.state === "connected" || item.state === "pending")
+        : sortedIntegrations
     const query = search.trim().toLowerCase()
-    if (query === "") return items
-    return items.filter(
+    if (query === "") return byFilter
+    return byFilter.filter(
       (item) =>
         item.label.toLowerCase().includes(query) ||
         item.toolkit.toLowerCase().includes(query) ||
+        (item.category?.toLowerCase().includes(query) ?? false) ||
         item.detectedFrom.some((origin) => origin.toLowerCase().includes(query)),
     )
-  }, [overview, search])
+  }, [sortedIntegrations, filter, search])
 
-  const connectedCount = useMemo(
-    () => (overview?.integrations ?? []).filter((item) => item.state === "connected").length,
-    [overview],
+  const totalPages = Math.max(1, Math.ceil(filteredIntegrations.length / PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const pageStart = (safePage - 1) * PAGE_SIZE
+  const visibleIntegrations = useMemo(
+    () => filteredIntegrations.slice(pageStart, pageStart + PAGE_SIZE),
+    [filteredIntegrations, pageStart],
   )
 
   const handleSaveKey = async (apiKey: string) => {
@@ -720,7 +620,6 @@ export function ComposioDialog({
         (link) => {
           setConnectingToolkit(null)
           setPollingToolkit(link.toolkit)
-          setCustomToolkit("")
           void refresh()
         },
         (failure: unknown) => {
@@ -798,55 +697,52 @@ export function ComposioDialog({
     setTab("tasks")
   }
 
+  const trimmedSearchSlug = search
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="flex max-h-[85vh] max-w-2xl flex-col overflow-hidden p-0"
+        className="flex max-h-[88vh] w-[calc(100%-1.5rem)] max-w-3xl flex-col overflow-hidden p-0"
         data-composio-dialog=""
       >
-        <div className="flex items-center justify-between gap-3 border-b border-border/80 px-5 py-4">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
-              <BlocksIcon size={17} />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <DialogTitle className="truncate text-[15px]">Conectar MCPs</DialogTitle>
-                <Badge variant="secondary">{bot.spec.name}</Badge>
-              </div>
-              <p className="truncate text-[12px] text-muted-foreground">
-                Autoriza integraciones por OAuth en Composio y programa tareas automatizadas.
-              </p>
-            </div>
+        <div className="flex items-center justify-between gap-3 border-b border-border px-3.5 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <DialogTitle className="truncate text-sm font-semibold text-foreground">
+              MCPs
+            </DialogTitle>
+            <Badge className="font-normal" variant="secondary">
+              {bot.spec.name}
+            </Badge>
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
             {overview?.configured ? (
               <Button
-                aria-label="Configurar API key de Composio"
-                size="icon-sm"
-                title="Actualizar API key de Composio"
+                size="xs"
                 type="button"
                 variant="ghost"
                 onClick={() => {
                   setShowKeyForm((current) => !current)
                 }}
               >
-                <KeyIcon size={14} />
+                API key
               </Button>
             ) : null}
             <Button
-              aria-label="Actualizar estado"
               disabled={loading}
-              size="icon-sm"
-              title="Actualizar"
+              size="xs"
               type="button"
               variant="ghost"
               onClick={() => {
                 void refresh()
               }}
             >
-              <RefreshCwIcon animate={loading} size={14} />
+              {loading ? <LoaderIcon animate loop size={12} /> : null}
+              Actualizar
             </Button>
             <DialogClose
               render={
@@ -858,262 +754,454 @@ export function ComposioDialog({
           </div>
         </div>
 
-        <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <HaloSegmented
-              items={[
-                { value: "mcps", label: `MCPs y OAuth (${String(connectedCount)})` },
-                { value: "tasks", label: `Tareas automatizadas (${String(tasks.length)})` },
-              ]}
-              value={tab}
-              onValueChange={(next) => {
-                if (next === "mcps" || next === "tasks") setTab(next)
-              }}
-            />
+        <Tabs
+          className="flex min-h-0 flex-1 flex-col gap-0"
+          orientation="horizontal"
+          value={tab}
+          onValueChange={(next: unknown) => {
+            if (next === "mcps" || next === "tasks") setTab(next)
+          }}
+        >
+          <div className="flex flex-col gap-2.5 border-b border-border px-3.5 py-2.5 sm:px-5 sm:py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <TabsList className="inline-flex h-8 w-fit flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
+                <TabsTrigger
+                  className="h-7 w-auto rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-transparent data-active:bg-background data-active:text-foreground data-active:shadow-xs"
+                  value="mcps"
+                >
+                  MCPs
+                  <span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
+                    {connectedCount > 0 ? `${String(connectedCount)}/${String(sortedIntegrations.length)}` : String(sortedIntegrations.length)}
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger
+                  className="h-7 w-auto rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-transparent data-active:bg-background data-active:text-foreground data-active:shadow-xs"
+                  value="tasks"
+                >
+                  Tareas
+                  <span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
+                    {String(tasks.length)}
+                  </span>
+                </TabsTrigger>
+              </TabsList>
 
-            {tab === "tasks" && !creatingTask ? (
-              <Button
-                disabled={!(overview?.configured ?? false)}
-                size="sm"
-                type="button"
-                onClick={() => {
-                  setTaskDraftToolkit("")
-                  setCreatingTask(true)
-                }}
-              >
-                <PlusIcon size={13} />
-                Nueva tarea
-              </Button>
-            ) : null}
-          </div>
+              {tab === "tasks" && !creatingTask ? (
+                <Button
+                  disabled={!(overview?.configured ?? false)}
+                  size="sm"
+                  type="button"
+                  onClick={() => {
+                    setTaskDraftToolkit("")
+                    setCreatingTask(true)
+                  }}
+                >
+                  Nueva tarea
+                </Button>
+              ) : null}
+            </div>
 
-          <AnimatePresence>
             {overview !== null && (!overview.configured || showKeyForm) ? (
-              <VaultKeyBanner
+              <InlineVaultKeyForm
                 configured={overview.configured}
                 entryName={overview.vaultEntry}
+                onCancel={overview.configured ? () => { setShowKeyForm(false) } : undefined}
                 onSave={handleSaveKey}
               />
             ) : null}
-          </AnimatePresence>
 
-          <AnimatePresence>
             {pollingToolkit !== null ? (
-              <motion.div
-                animate={{ opacity: 1, y: 0 }}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/[0.08] px-3.5 py-2.5 text-[12px]"
-                data-slot="composio-oauth-polling"
-                exit={{ opacity: 0, y: -4 }}
-                initial={{ opacity: 0, y: -4 }}
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+                data-slot="oauth-polling"
               >
-                <div className="flex items-center gap-2 text-sky-300">
-                  <LoaderIcon animate loop size={14} />
+                <span className="flex items-center gap-2">
+                  <LoaderIcon animate loop size={12} />
                   <span>
-                    Autoriza <strong>{pollingToolkit}</strong> en tu navegador. Verificando conexión…
+                    Esperando autorización OAuth para{" "}
+                    <span className="font-mono text-foreground">{pollingToolkit}</span>
                   </span>
+                </span>
+                <Button
+                  size="xs"
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    void refresh()
+                  }}
+                >
+                  Verificar
+                </Button>
+              </div>
+            ) : null}
+
+            {loadError !== null || actionError !== null || (overview?.error ?? null) !== null ? (
+              <p
+                className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                role="alert"
+              >
+                {actionError ?? loadError ?? overview?.error}
+              </p>
+            ) : null}
+          </div>
+
+          <TabsContent className="flex min-h-0 flex-1 flex-col overflow-hidden" value="mcps">
+            <div className="flex flex-wrap items-center gap-2 px-3.5 pt-2.5 pb-2 sm:px-5 sm:pt-3 sm:pb-2.5">
+              <Input
+                aria-label="Buscar MCP"
+                className="h-8 min-w-[180px] flex-1 text-xs"
+                placeholder="Buscar MCP por nombre, slug o categoría..."
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value)
+                  setPage(1)
+                }}
+              />
+              <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border p-0.5">
+                <Button
+                  className={cn("h-6 px-2 text-xs", filter === "all" ? "bg-muted text-foreground" : "text-muted-foreground")}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setFilter("all")
+                    setPage(1)
+                  }}
+                >
+                  Todos ({sortedIntegrations.length})
+                </Button>
+                <Button
+                  className={cn("h-6 px-2 text-xs", filter === "connected" ? "bg-muted text-foreground" : "text-muted-foreground")}
+                  size="xs"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setFilter("connected")
+                    setPage(1)
+                  }}
+                >
+                  Conectados ({connectedCount})
+                </Button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-3 sm:px-5">
+              {overview === null && loadError === null ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+                  <LoaderIcon animate loop size={13} />
+                  Cargando catálogo de MCPs...
                 </div>
+              ) : (
+                <div className="overflow-hidden rounded-lg border border-border">
+                  <Table className="table-fixed" data-slot="mcps-table">
+                    <TableHeader>
+                      <TableRow className="bg-muted/30 hover:bg-muted/30">
+                        <TableHead className="w-[62%] sm:w-[52%]">Proveedor</TableHead>
+                        <TableHead className="hidden sm:table-cell sm:w-[20%]">Estado</TableHead>
+                        <TableHead className="w-[38%] text-right sm:w-[28%]">Acción</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {visibleIntegrations.length === 0 ? (
+                        <TableRow className="hover:bg-transparent">
+                          <TableCell className="py-8 text-center whitespace-normal" colSpan={3}>
+                            <div className="flex flex-col items-center gap-2.5 text-xs text-muted-foreground">
+                              <span>
+                                {search.trim() !== ""
+                                  ? `Sin resultados para "${search.trim()}".`
+                                  : filter === "connected"
+                                    ? "Este bot aún no tiene MCPs conectados."
+                                    : "Configura tu API key de Composio para cargar el catálogo de MCPs."}
+                              </span>
+                              {trimmedSearchSlug !== "" && (overview?.configured ?? false) ? (
+                                <Button
+                                  disabled={connectingToolkit === trimmedSearchSlug}
+                                  size="xs"
+                                  type="button"
+                                  variant="outline"
+                                  onClick={() => {
+                                    handleConnect(trimmedSearchSlug)
+                                  }}
+                                >
+                                  Conectar "{trimmedSearchSlug}" por OAuth
+                                </Button>
+                              ) : null}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        visibleIntegrations.map((integration) => {
+                          const isConnecting = connectingToolkit === integration.toolkit
+                          const secondaryMeta = integration.category ?? integration.toolkit
+                          return (
+                            <TableRow
+                              key={integration.toolkit}
+                              data-state={integration.state === "connected" ? "selected" : undefined}
+                              data-toolkit={integration.toolkit}
+                            >
+                              <TableCell className="whitespace-normal">
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <ProviderIcon
+                                    label={integration.label}
+                                    logo={integration.logo}
+                                    size={22}
+                                    toolkit={integration.toolkit}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate text-xs font-medium text-foreground">
+                                        {integration.label}
+                                      </span>
+                                      {integration.detectedFrom.length > 0 ? (
+                                        <span className="shrink-0 rounded border border-border px-1 py-0 text-[10px] text-muted-foreground">
+                                          Local
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                                      <span className="truncate">{secondaryMeta}</span>
+                                      {integration.state !== "disconnected" ? (
+                                        <span className="shrink-0 sm:hidden">
+                                          · {integration.state === "connected" ? "Conectado" : "Pendiente"}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  </div>
+                                </div>
+                              </TableCell>
+                              <TableCell className="hidden sm:table-cell">
+                                <ConnectionStatus state={integration.state} />
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {integration.state === "connected" ? (
+                                    <>
+                                      <Button
+                                        className="hidden sm:inline-flex"
+                                        size="xs"
+                                        type="button"
+                                        variant="ghost"
+                                        onClick={() => {
+                                          openTaskCreatorFor(integration.toolkit)
+                                        }}
+                                      >
+                                        Tarea
+                                      </Button>
+                                      <Button
+                                        disabled={!(overview?.configured ?? false) || isConnecting}
+                                        size="xs"
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => {
+                                          handleConnect(integration.toolkit)
+                                        }}
+                                      >
+                                        {isConnecting ? <LoaderIcon animate loop size={11} /> : null}
+                                        Reconectar
+                                      </Button>
+                                    </>
+                                  ) : (
+                                    <Button
+                                      disabled={!(overview?.configured ?? false) || isConnecting}
+                                      size="xs"
+                                      type="button"
+                                      variant={integration.state === "pending" ? "secondary" : "outline"}
+                                      onClick={() => {
+                                        handleConnect(integration.toolkit)
+                                      }}
+                                    >
+                                      {isConnecting ? <LoaderIcon animate loop size={11} /> : null}
+                                      {integration.state === "pending" ? "Reabrir" : "Conectar"}
+                                    </Button>
+                                  )}
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </div>
+
+            {filteredIntegrations.length > 0 ? (
+              <div
+                className="flex items-center justify-between gap-2 border-t border-border px-3.5 py-2.5 text-xs text-muted-foreground sm:px-5"
+                data-slot="mcps-pagination"
+              >
+                <span className="tabular-nums">
+                  {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filteredIntegrations.length)} de{" "}
+                  {filteredIntegrations.length}
+                </span>
                 <div className="flex items-center gap-1.5">
                   <Button
+                    disabled={safePage <= 1}
                     size="xs"
                     type="button"
-                    variant="secondary"
+                    variant="outline"
                     onClick={() => {
-                      void refresh()
+                      setPage((current) => Math.max(1, current - 1))
                     }}
                   >
-                    Verificar ahora
+                    Anterior
                   </Button>
+                  <span className="px-1.5 tabular-nums text-foreground">
+                    {safePage} / {totalPages}
+                  </span>
                   <Button
+                    disabled={safePage >= totalPages}
                     size="xs"
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     onClick={() => {
-                      setPollingToolkit(null)
+                      setPage((current) => Math.min(totalPages, current + 1))
                     }}
                   >
-                    Detener
+                    Siguiente
                   </Button>
                 </div>
-              </motion.div>
+              </div>
             ) : null}
-          </AnimatePresence>
+          </TabsContent>
 
-          {loadError !== null || actionError !== null || overview?.error ? (
-            <div
-              className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12px] text-destructive"
-              role="alert"
-            >
-              <TriangleAlertIcon className="mt-0.5 shrink-0" size={14} />
-              <span className="min-w-0 flex-1 break-words">
-                {actionError ?? loadError ?? overview?.error}
-              </span>
+          <TabsContent className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3 sm:px-5" value="tasks">
+            {creatingTask ? (
+              <CreateTaskForm
+                botId={bot.id}
+                initialToolkit={taskDraftToolkit}
+                integrations={sortedIntegrations}
+                place={place}
+                onCancel={() => {
+                  setCreatingTask(false)
+                }}
+                onCreated={(created) => {
+                  setTasks((previous) => [created, ...previous])
+                  setCreatingTask(false)
+                }}
+              />
+            ) : null}
+
+            <div className="overflow-hidden rounded-lg border border-border">
+              <Table className="table-fixed" data-slot="tasks-table">
+                <TableHeader>
+                  <TableRow className="bg-muted/30 hover:bg-muted/30">
+                    <TableHead className="w-[46%] sm:w-[30%]">Tarea</TableHead>
+                    <TableHead className="hidden sm:table-cell sm:w-[22%]">MCP</TableHead>
+                    <TableHead className="hidden md:table-cell md:w-[15%]">Frecuencia</TableHead>
+                    <TableHead className="w-[24%] sm:w-[13%]">Estado</TableHead>
+                    <TableHead className="w-[30%] text-right sm:w-[20%]">Acciones</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {tasks.length === 0 ? (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell className="py-10 text-center text-xs whitespace-normal text-muted-foreground" colSpan={5}>
+                        Sin tareas automatizadas. Crea una para ejecutar acciones MCP en horario o manualmente.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    tasks.map((task) => {
+                      const busy = busyTaskIds.has(task.id)
+                      const matched = integrationBySlug.get(task.toolkit)
+                      const providerLabel = matched?.label ?? task.toolkit
+                      return (
+                        <TableRow key={task.id} data-task-id={String(task.id)}>
+                          <TableCell className="whitespace-normal">
+                            <div className="flex min-w-0 flex-col gap-1">
+                              <span className="truncate text-xs font-medium text-foreground">{task.name}</span>
+                              <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground sm:hidden">
+                                <ProviderIcon
+                                  label={providerLabel}
+                                  logo={matched?.logo}
+                                  size={14}
+                                  toolkit={task.toolkit}
+                                />
+                                <span className="truncate">{providerLabel}</span>
+                                <span>·</span>
+                                <span className="shrink-0">{formatSchedule(task.scheduleSecs)}</span>
+                              </div>
+                              {task.lastOutput !== null && task.lastOutput.trim() !== "" ? (
+                                <p className="line-clamp-2 font-mono text-[11px] text-muted-foreground">
+                                  {task.lastOutput}
+                                </p>
+                              ) : null}
+                            </div>
+                          </TableCell>
+                          <TableCell className="hidden sm:table-cell">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <ProviderIcon
+                                label={providerLabel}
+                                logo={matched?.logo}
+                                size={18}
+                                toolkit={task.toolkit}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs text-foreground">{providerLabel}</p>
+                                <p className="truncate font-mono text-[10px] text-muted-foreground" title={task.action}>
+                                  {task.action}
+                                </p>
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell className="hidden md:table-cell">
+                            <div className="flex min-w-0 flex-col">
+                              <span className="truncate text-xs text-foreground">{formatSchedule(task.scheduleSecs)}</span>
+                              <span className="truncate text-[11px] text-muted-foreground">
+                                {formatRunTimestamp(task.lastRunMs)}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <TaskStatus status={busy ? "running" : task.lastStatus} />
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <Switch
+                                aria-label={`Activar ${task.name}`}
+                                checked={task.enabled}
+                                disabled={busy}
+                                onCheckedChange={(checked) => {
+                                  handleToggleTask(task, checked)
+                                }}
+                              />
+                              <Button
+                                className="px-2"
+                                disabled={busy}
+                                size="xs"
+                                type="button"
+                                variant="outline"
+                                onClick={() => {
+                                  handleRunTask(task)
+                                }}
+                              >
+                                {busy ? <LoaderIcon animate loop size={11} /> : null}
+                                Ejecutar
+                              </Button>
+                              <Button
+                                aria-label={`Eliminar ${task.name}`}
+                                className="px-1.5 text-muted-foreground hover:text-destructive"
+                                disabled={busy}
+                                size="xs"
+                                type="button"
+                                variant="ghost"
+                                onClick={() => {
+                                  handleDeleteTask(task)
+                                }}
+                              >
+                                ×
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })
+                  )}
+                </TableBody>
+              </Table>
             </div>
-          ) : null}
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <AnimatePresence mode="wait">
-            {tab === "mcps" ? (
-              <motion.div
-                key="mcps"
-                animate={{ opacity: 1, x: 0 }}
-                className="flex flex-col gap-3"
-                exit={{ opacity: 0, x: -8 }}
-                initial={{ opacity: 0, x: -8 }}
-                transition={{ duration: 0.16 }}
-              >
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <div className="relative flex-1">
-                    <SearchIcon
-                      className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
-                      size={14}
-                    />
-                    <Input
-                      aria-label="Filtrar MCPs"
-                      className="pl-8"
-                      placeholder="Buscar MCP o toolkit (github, slack, linear…)"
-                      value={search}
-                      onChange={(event) => {
-                        setSearch(event.target.value)
-                      }}
-                    />
-                  </div>
-                  <form
-                    className="flex items-center gap-1.5"
-                    onSubmit={(event) => {
-                      event.preventDefault()
-                      handleConnect(customToolkit)
-                    }}
-                  >
-                    <Input
-                      aria-label="Conectar otro toolkit por slug"
-                      className="w-40"
-                      disabled={!(overview?.configured ?? false)}
-                      placeholder="Otro slug…"
-                      value={customToolkit}
-                      onChange={(event) => {
-                        setCustomToolkit(event.target.value)
-                      }}
-                    />
-                    <Button
-                      disabled={!(overview?.configured ?? false) || customToolkit.trim() === "" || connectingToolkit !== null}
-                      size="sm"
-                      type="submit"
-                      variant="outline"
-                    >
-                      Conectar
-                    </Button>
-                  </form>
-                </div>
-
-                {loading && overview === null ? (
-                  <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-muted-foreground">
-                    <LoaderIcon animate loop size={16} />
-                    <span>Detectando MCPs configurados…</span>
-                  </div>
-                ) : filteredIntegrations.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border py-10 text-center text-muted-foreground">
-                    <BlocksIcon size={24} />
-                    <p className="text-[13px]">
-                      {overview?.detectedMcps.length === 0
-                        ? "No se encontraron integraciones que coincidan. Escribe un toolkit slug arriba para conectarlo con Composio."
-                        : "Sin resultados para este filtro."}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    {filteredIntegrations.map((integration) => (
-                      <IntegrationRow
-                        key={integration.toolkit}
-                        configured={overview?.configured ?? false}
-                        connecting={connectingToolkit === integration.toolkit}
-                        integration={integration}
-                        polling={pollingToolkit === integration.toolkit}
-                        onConnect={handleConnect}
-                        onCreateTask={openTaskCreatorFor}
-                      />
-                    ))}
-                  </div>
-                )}
-              </motion.div>
-            ) : (
-              <motion.div
-                key="tasks"
-                animate={{ opacity: 1, x: 0 }}
-                className="flex flex-col gap-3"
-                exit={{ opacity: 0, x: 8 }}
-                initial={{ opacity: 0, x: 8 }}
-                transition={{ duration: 0.16 }}
-              >
-                <AnimatePresence>
-                  {creatingTask ? (
-                    <CreateTaskForm
-                      botId={bot.id}
-                      initialToolkit={taskDraftToolkit}
-                      integrations={overview?.integrations ?? []}
-                      place={place}
-                      onCancel={() => {
-                        setCreatingTask(false)
-                      }}
-                      onCreated={(created) => {
-                        setTasks((previous) => [...previous, created])
-                        setCreatingTask(false)
-                      }}
-                    />
-                  ) : null}
-                </AnimatePresence>
-
-                {tasks.length === 0 && !creatingTask ? (
-                  <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border py-10 text-center text-muted-foreground">
-                    <SparklesIcon size={24} />
-                    <div>
-                      <p className="text-[13px] font-medium text-foreground">Sin tareas automatizadas</p>
-                      <p className="mt-0.5 text-[12px]">
-                        Crea una tarea para que {bot.spec.name} ejecute acciones MCP automáticamente sin pedirlo cada vez.
-                      </p>
-                    </div>
-                    <Button
-                      className={cn(!(overview?.configured ?? false) && "opacity-60")}
-                      disabled={!(overview?.configured ?? false)}
-                      size="sm"
-                      type="button"
-                      onClick={() => {
-                        setTaskDraftToolkit("")
-                        setCreatingTask(true)
-                      }}
-                    >
-                      <PlusIcon size={13} />
-                      Crear primera tarea
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-2.5">
-                    {tasks.map((task) => (
-                      <TaskRow
-                        key={task.id}
-                        busy={busyTaskIds.has(task.id)}
-                        task={task}
-                        onDelete={handleDeleteTask}
-                        onRun={handleRunTask}
-                        onToggle={handleToggleTask}
-                      />
-                    ))}
-                  </div>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
-        <Separator />
-        <div className="flex items-center justify-between px-5 py-2.5 text-[11px] text-muted-foreground">
-          <span>
-            {overview === null
-              ? "Composio MCP"
-              : `${String(overview.detectedMcps.length)} MCP(s) detectados · ${String(connectedCount)} conectados`}
-          </span>
-          <span>Los resultados de tareas se guardan en el chat del bot.</span>
-        </div>
+          </TabsContent>
+        </Tabs>
       </DialogContent>
     </Dialog>
   )

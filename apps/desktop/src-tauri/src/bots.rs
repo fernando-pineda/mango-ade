@@ -245,6 +245,9 @@ impl From<DiscoveredMcp> for DiscoveredMcpDto {
 pub struct ComposioIntegrationDto {
     toolkit: String,
     label: String,
+    logo: Option<String>,
+    description: Option<String>,
+    category: Option<String>,
     detected_from: Vec<String>,
     state: &'static str,
     connected_account_id: Option<String>,
@@ -256,6 +259,9 @@ impl From<ComposioIntegration> for ComposioIntegrationDto {
         Self {
             toolkit: item.toolkit,
             label: item.label,
+            logo: item.logo,
+            description: item.description,
+            category: item.category,
             detected_from: item.detected_from,
             state: match item.state {
                 ComposioConnectionState::Connected => "connected",

@@ -2,9 +2,23 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import { historyToUi } from "./chunks"
-import { formatSchedule, validateParamsJson } from "./composio-tasks"
+import { formatSchedule, sortIntegrations, validateParamsJson, type ComposioIntegration } from "./composio-tasks"
 import type { StoredHistory } from "./ipc"
 import { AssistantParts } from "./parts"
+import { ProviderIcon } from "./provider-icon"
+
+function makeIntegration(overrides: Partial<ComposioIntegration> & { toolkit: string; label: string }): ComposioIntegration {
+  return {
+    logo: null,
+    description: null,
+    category: null,
+    detectedFrom: [],
+    state: "disconnected",
+    connectedAccountId: null,
+    authConfigId: null,
+    ...overrides,
+  }
+}
 
 describe("composio task helpers", () => {
   it("formats schedule intervals in readable labels", () => {
@@ -20,6 +34,44 @@ describe("composio task helpers", () => {
     expect(validateParamsJson('{"owner":"mango"}')).toBeNull()
     expect(validateParamsJson("[1,2]")).toContain("objeto JSON")
     expect(validateParamsJson("{broken")).toContain("JSON inválido")
+  })
+
+  it("sorts connected first, then pending, then host-detected, then alphabetically", () => {
+    const sorted = sortIntegrations([
+      makeIntegration({ toolkit: "zendesk", label: "Zendesk" }),
+      makeIntegration({ toolkit: "slack", label: "Slack", detectedFrom: ["slack (Local)"] }),
+      makeIntegration({ toolkit: "notion", label: "Notion", state: "connected" }),
+      makeIntegration({ toolkit: "asana", label: "Asana" }),
+      makeIntegration({ toolkit: "linear", label: "Linear", state: "pending" }),
+      makeIntegration({ toolkit: "github", label: "GitHub", state: "connected", detectedFrom: ["github (Local)"] }),
+    ])
+    expect(sorted.map((item) => item.toolkit)).toEqual([
+      "github",
+      "notion",
+      "linear",
+      "slack",
+      "asana",
+      "zendesk",
+    ])
+  })
+})
+
+describe("provider icon rendering", () => {
+  it("renders curated SVGs for top providers, remote img logos for catalog providers, and initials fallback", () => {
+    const curated = renderToStaticMarkup(<ProviderIcon label="GitHub" toolkit="github" />)
+    expect(curated).toContain('data-icon-source="curated"')
+    expect(curated).toContain("<svg")
+
+    const remote = renderToStaticMarkup(
+      <ProviderIcon label="Custom CRM" logo="https://logos.composio.dev/api/customcrm" toolkit="customcrm" />,
+    )
+    expect(remote).toContain('data-icon-source="remote"')
+    expect(remote).toContain('src="https://logos.composio.dev/api/customcrm"')
+    expect(remote).toContain('loading="lazy"')
+
+    const fallback = renderToStaticMarkup(<ProviderIcon label="Acme Cloud" toolkit="acme_cloud" />)
+    expect(fallback).toContain('data-icon-source="fallback"')
+    expect(fallback).toContain(">AC<")
   })
 })
 
