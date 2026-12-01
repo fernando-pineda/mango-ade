@@ -1,10 +1,11 @@
 import { useState } from "react"
 
 import { GlobeIcon } from "@/components/animate-ui/icons/globe"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { Badge } from "@/components/ui/badge"
-import { HaloButton } from "@/components/ui/halo-button"
+import { Button } from "@/components/ui/button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { saveHost, type PlaceSnapshot, type Settings } from "@/lib/ipc"
 import { placeDot, placeText } from "@/lib/place-status"
@@ -129,9 +130,10 @@ export function MobileHostSetup({
           ) : null}
 
           <div className="mt-1 flex justify-end">
-            <HaloButton disabled={!ready} isLoading={busy} loadingText="Connecting…" type="submit">
-              Save &amp; Connect
-            </HaloButton>
+            <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
+              {busy ? <LoaderIcon animate loop size={13} /> : null}
+              {busy ? "Connecting…" : "Save & Connect"}
+            </Button>
           </div>
         </form>
       </div>

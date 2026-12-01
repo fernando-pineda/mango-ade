@@ -6,10 +6,11 @@ import { botsStore, checkProviders, loadProviders, setProviderEnabled } from "@/
 import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { CheckIcon } from "@/components/animate-ui/icons/check"
 import { CopyIcon } from "@/components/animate-ui/icons/copy"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { HaloButton } from "@/components/ui/halo-button"
+import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import { placeIdSchema, type PlaceId, type PlaceSnapshot } from "@/lib/ipc"
@@ -156,16 +157,18 @@ function ProviderRow({
     >
       <span className="flex items-center gap-3">
         {status.state === "needs-vault-entry" ? (
-          <HaloButton
+          <Button
             data-provider-vault={status.entry}
+            size="sm"
             type="button"
+            variant="outline"
             onClick={() => {
               vaultRequestStore.set({ place, name: status.entry })
               viewStore.set("vault")
             }}
           >
             Open Vault
-          </HaloButton>
+          </Button>
         ) : null}
         <Switch
           aria-label={`Turn on ${provider.label}`}
@@ -223,10 +226,10 @@ export function ProvidersSection() {
       <SectionTitle detail="The agent programs bots run on. Each machine is checked for the program, its login and its vault entries." title="Providers" />
       <SettingsGroup title="Machines">
         <SettingsRow detail="Looks for each provider again on every connected machine." icon={<RefreshCwIcon size={16} />} title="Check again">
-          <HaloButton
+          <Button
+            aria-busy={checking || undefined}
             disabled={checking}
-            isLoading={checking}
-            loadingText="Checking…"
+            size="sm"
             type="button"
             onClick={() => {
               setChecking(true)
@@ -235,8 +238,9 @@ export function ProvidersSection() {
               })
             }}
           >
-            Check again
-          </HaloButton>
+            {checking ? <LoaderIcon animate loop size={13} /> : null}
+            {checking ? "Checking…" : "Check again"}
+          </Button>
         </SettingsRow>
       </SettingsGroup>
       {connected.length === 0 ? <p className="text-muted-foreground">No machine is connected.</p> : null}

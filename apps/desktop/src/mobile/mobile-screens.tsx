@@ -9,6 +9,7 @@ import { EyeIcon } from "@/components/animate-ui/icons/eye"
 import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
 import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { SearchIcon } from "@/components/animate-ui/icons/search"
@@ -20,7 +21,7 @@ import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
 import { childOf, parentOf } from "@/dialogs/directory-path"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { HaloButton } from "@/components/ui/halo-button"
+import { Button } from "@/components/ui/button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { FileList, opensAsFolder } from "@/files/file-list"
 import { FilePreview } from "@/files/file-preview"
@@ -140,9 +141,10 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
             <DialogClose className="rounded-full px-4 text-[13px] text-white/60 transition-colors hover:text-white">
               Cancel
             </DialogClose>
-            <HaloButton disabled={!ready} isLoading={busy} loadingText="Starting…" type="submit">
-              Start agent
-            </HaloButton>
+            <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
+              {busy ? <LoaderIcon animate loop size={13} /> : null}
+              {busy ? "Starting…" : "Start agent"}
+            </Button>
           </div>
         </form>
       </DialogContent>

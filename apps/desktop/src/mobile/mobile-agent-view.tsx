@@ -4,7 +4,7 @@ import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
-import { HaloButton } from "@/components/ui/halo-button"
+import { Button } from "@/components/ui/button"
 import {
   formatTerminalFallbackAttachments,
   splitNativeAttachmentPaths,
@@ -96,9 +96,13 @@ export function MobileAgentView({
             </p>
           </div>
           {hostConnected ? (
-            <HaloButton onClick={onNewAgent}>Start agent</HaloButton>
+            <Button type="button" onClick={onNewAgent}>
+              Start agent
+            </Button>
           ) : (
-            <HaloButton onClick={onOpenSettings}>Host settings</HaloButton>
+            <Button type="button" onClick={onOpenSettings}>
+              Host settings
+            </Button>
           )}
         </div>
       </div>

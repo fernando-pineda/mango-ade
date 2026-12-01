@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react"
 
 import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { PlaceSwitch } from "@/components/place-switch"
-import { HaloButton } from "@/components/ui/halo-button"
+import { Button } from "@/components/ui/button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { Switch } from "@/components/ui/switch"
 import { saveUsageCommand, saveUsageShown, type PlaceId } from "@/lib/ipc"
@@ -108,16 +109,18 @@ function KnownRow({ id, kind, toggle }: { id: string; kind: Kind; toggle: (id: s
     case "vault":
       return row(
         { text: `add the vault entry ${status.entry} on ${label(status.place)}`, tone: "muted" },
-        <HaloButton
+        <Button
           data-usage-vault={status.entry}
+          size="sm"
           type="button"
+          variant="outline"
           onClick={() => {
             vaultRequestStore.set({ place: status.place, name: status.entry })
             viewStore.set("vault")
           }}
         >
           Open Vault
-        </HaloButton>,
+        </Button>,
       )
     case "ready": {
       const line = shownLine(settings.hidden.includes(id), sources.get(id) ?? status.places[0], reading, label)
@@ -128,15 +131,17 @@ function KnownRow({ id, kind, toggle }: { id: string; kind: Kind; toggle: (id: s
 
 function RemoveCommand({ id }: { id: string }) {
   return (
-    <HaloButton
+    <Button
+      size="sm"
       type="button"
+      variant="destructive"
       onClick={() => {
         forgetReading(id)
         saveUsageCommand(id, null).catch(report)
       }}
     >
       Remove
-    </HaloButton>
+    </Button>
   )
 }
 
@@ -199,9 +204,9 @@ function AddCommandRow() {
           <HaloInput aria-label="Name" name="usage-name" placeholder="Name" shellClassName="w-28 shrink-0" value={name} onChange={(event) => { setName(event.target.value) }} />
           <PlaceSwitch places={places} value={place} onValueChange={setChosen} />
           <HaloInput aria-label="Command" name="usage-command" placeholder="my-usage --json" shellClassName="min-w-48 flex-1" spellCheck={false} value={command} onChange={(event) => { setCommand(event.target.value) }} />
-          <HaloButton disabled={!ready} type="submit">
+          <Button disabled={!ready} type="submit">
             Add
-          </HaloButton>
+          </Button>
         </form>
       }
       icon={<GaugeIcon size={16} />}
@@ -243,18 +248,19 @@ export function UsageSection() {
           icon={<RefreshCwIcon size={16} />}
           title="Check again"
         >
-          <HaloButton
+          <Button
+            aria-busy={checking || undefined}
             disabled={checking}
-            isLoading={checking}
-            loadingText="Checking…"
+            size="sm"
             type="button"
             onClick={() => {
               readingsStore.set(new Map())
               void checkAgain()
             }}
           >
-            Check again
-          </HaloButton>
+            {checking ? <LoaderIcon animate loop size={13} /> : null}
+            {checking ? "Checking…" : "Check again"}
+          </Button>
         </SettingsRow>
       </SettingsGroup>
       <SettingsGroup title="Providers">

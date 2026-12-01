@@ -1,6 +1,7 @@
 import { useState } from "react"
 
-import { HaloButton } from "@/components/ui/halo-button"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
+import { Button } from "@/components/ui/button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { sendInput } from "@/lib/ipc"
@@ -62,9 +63,10 @@ function ReplyForm({ entry, onDone }: { entry: SessionEntry; onDone: () => void 
       ) : null}
       <div className="flex justify-end gap-2">
         <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
-        <HaloButton disabled={!ready} isLoading={busy} loadingText="Sending…" type="submit">
-          Send
-        </HaloButton>
+        <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
+          {busy ? <LoaderIcon animate loop size={13} /> : null}
+          {busy ? "Sending…" : "Send"}
+        </Button>
       </div>
     </form>
   )

@@ -1,9 +1,9 @@
 import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { PlaceIcon } from "@/components/place-icon"
 import { Button } from "@/components/ui/button"
-import { HaloButton } from "@/components/ui/halo-button"
 import { openUrl, type Settings } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
 import { report } from "@/lib/report"
@@ -73,16 +73,18 @@ export function UpdatesSection({ settings }: { settings: Settings }) {
               View release
             </Button>
           ) : null}
-          <HaloButton
-            isLoading={busy}
-            loadingText="Checking…"
+          <Button
+            aria-busy={busy || undefined}
+            disabled={busy}
+            size="xs"
             type="button"
             onClick={() => {
               checkForUpdates().catch(report)
             }}
           >
-            Check
-          </HaloButton>
+            {busy ? <LoaderIcon animate loop size={12} /> : null}
+            {busy ? "Checking…" : "Check"}
+          </Button>
         </SettingsRow>
       </SettingsGroup>
     </div>
