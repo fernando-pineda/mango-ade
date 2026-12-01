@@ -1,10 +1,14 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use mango_daemon::random_hex;
 use mango_protocol::bots::{
-    AutomatedTask, AutomatedTaskSpec, Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage, Role,
-    TaskRunStatus,
+    Action, AutomatedTask, AutomatedTaskSpec, Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage,
+    Part, Role, TaskRunStatus,
 };
+
+use crate::composio;
 use mango_protocol::session::SessionId;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -58,9 +62,34 @@ CREATE TABLE IF NOT EXISTS delegations (
     PRIMARY KEY (bot, session)
 );
 CREATE INDEX IF NOT EXISTS delegations_by_session ON delegations (session, bot);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS composio_connections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    toolkit TEXT NOT NULL,
+    account_id TEXT,
+    alias TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS composio_connections_by_bot_toolkit
+    ON composio_connections (bot, toolkit, updated_at_ms DESC, id DESC);
 ";
 
 const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions";
+const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BotComposioBinding {
+    pub id: i64,
+    pub bot: BotId,
+    pub toolkit: String,
+    pub account_id: Option<String>,
+    pub alias: Option<String>,
+    pub updated_at_ms: u64,
+}
 const TASK_COLUMNS: &str = "id, bot, name, toolkit, action, params_json, schedule_secs, enabled, last_run_ms, last_status, last_output";
 
 pub(crate) struct Store(Mutex<Connection>);
@@ -456,9 +485,314 @@ impl Store {
         self.task(bot, id)
     }
 
+    pub(crate) fn composio_scope_id(&self) -> Result<String, BotsError> {
+        let connection = self.connection();
+        if let Some(existing) = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [COMPOSIO_SCOPE_META_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(storage)?
+        {
+            return Ok(existing);
+        }
+        let generated = random_hex::<4>().map_err(storage)?;
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
+                params![COMPOSIO_SCOPE_META_KEY, generated],
+            )
+            .map_err(storage)?;
+        connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [COMPOSIO_SCOPE_META_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(storage)
+    }
+
+    pub(crate) fn composio_bindings(
+        &self,
+        bot: BotId,
+    ) -> Result<Vec<BotComposioBinding>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT id, bot, toolkit, account_id, alias, updated_at_ms
+                 FROM composio_connections
+                 WHERE bot = ?1
+                 ORDER BY updated_at_ms DESC, id DESC",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map([bot.0], composio_binding)
+            .map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn composio_bindings_for_toolkit(
+        &self,
+        bot: BotId,
+        toolkit: &str,
+    ) -> Result<Vec<BotComposioBinding>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT id, bot, toolkit, account_id, alias, updated_at_ms
+                 FROM composio_connections
+                 WHERE bot = ?1 AND toolkit = ?2
+                 ORDER BY updated_at_ms DESC, id DESC",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(params![bot.0, toolkit], composio_binding)
+            .map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn record_composio_binding(
+        &self,
+        bot: BotId,
+        toolkit: &str,
+        account_id: Option<&str>,
+        alias: Option<&str>,
+        updated_at_ms: u64,
+    ) -> Result<(), BotsError> {
+        let connection = self.connection();
+        if let Some(account_id) = account_id {
+            let updated = connection
+                .execute(
+                    "UPDATE composio_connections
+                     SET alias = COALESCE(?4, alias), updated_at_ms = ?5
+                     WHERE bot = ?1 AND toolkit = ?2 AND account_id = ?3",
+                    params![bot.0, toolkit, account_id, alias, updated_at_ms],
+                )
+                .map_err(storage)?;
+            if updated > 0 {
+                return Ok(());
+            }
+        }
+        if let Some(alias) = alias {
+            let updated = connection
+                .execute(
+                    "UPDATE composio_connections
+                     SET account_id = COALESCE(?4, account_id), updated_at_ms = ?5
+                     WHERE bot = ?1 AND toolkit = ?2 AND alias = ?3",
+                    params![bot.0, toolkit, alias, account_id, updated_at_ms],
+                )
+                .map_err(storage)?;
+            if updated > 0 {
+                return Ok(());
+            }
+        }
+        connection
+            .execute(
+                "INSERT INTO composio_connections (bot, toolkit, account_id, alias, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![bot.0, toolkit, account_id, alias, updated_at_ms],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn backfill_composio_account_id(
+        &self,
+        binding_id: i64,
+        account_id: &str,
+        updated_at_ms: u64,
+    ) -> Result<(), BotsError> {
+        self.connection()
+            .execute(
+                "UPDATE composio_connections
+                 SET account_id = ?2, updated_at_ms = ?3
+                 WHERE id = ?1",
+                params![binding_id, account_id, updated_at_ms],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn promote_composio_binding(
+        &self,
+        bot: BotId,
+        toolkit: &str,
+        keep_binding_id: i64,
+    ) -> Result<(), BotsError> {
+        self.connection()
+            .execute(
+                "DELETE FROM composio_connections
+                 WHERE bot = ?1 AND toolkit = ?2 AND id < ?3",
+                params![bot.0, toolkit, keep_binding_id],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_composio_bindings(
+        &self,
+        bot: BotId,
+        toolkit: &str,
+    ) -> Result<Vec<BotComposioBinding>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT id, bot, toolkit, account_id, alias, updated_at_ms
+                 FROM composio_connections
+                 WHERE bot = ?1 AND toolkit = ?2
+                 ORDER BY updated_at_ms DESC, id DESC",
+            )
+            .map_err(storage)?;
+        let deleted: Vec<BotComposioBinding> = statement
+            .query_map(params![bot.0, toolkit], composio_binding)
+            .map_err(storage)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(storage)?;
+        drop(statement);
+        connection
+            .execute(
+                "DELETE FROM composio_connections WHERE bot = ?1 AND toolkit = ?2",
+                params![bot.0, toolkit],
+            )
+            .map_err(storage)?;
+        Ok(deleted)
+    }
+
+    pub(crate) fn other_bots_using_account(
+        &self,
+        exclude_bot: BotId,
+        account_id: &str,
+    ) -> Result<bool, BotsError> {
+        let count: i64 = self
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM composio_connections
+                 WHERE bot != ?1 AND account_id = ?2",
+                params![exclude_bot.0, account_id],
+                |row| row.get(0),
+            )
+            .map_err(storage)?;
+        Ok(count > 0)
+    }
+
+    pub(crate) fn mark_legacy_toolkit_migrated(&self, toolkit: &str) -> Result<(), BotsError> {
+        let key = format!("composio_legacy_migrated:{toolkit}");
+        self.connection()
+            .execute(
+                "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
+                [key],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn maybe_adopt_legacy_toolkit(
+        &self,
+        toolkit: &str,
+        account_id: &str,
+        updated_at_ms: u64,
+    ) -> Result<Option<BotId>, BotsError> {
+        let key = format!("composio_legacy_migrated:{toolkit}");
+        let connection = self.connection();
+        let migrated: Option<String> = connection
+            .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(storage)?;
+        if migrated.is_some() {
+            return Ok(None);
+        }
+        let existing_bindings: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM composio_connections WHERE toolkit = ?1",
+                [toolkit],
+                |row| row.get(0),
+            )
+            .map_err(storage)?;
+        if existing_bindings > 0 {
+            connection
+                .execute(
+                    "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
+                    [&key],
+                )
+                .map_err(storage)?;
+            return Ok(None);
+        }
+        let mut owners = BTreeSet::new();
+        {
+            let mut task_stmt = connection
+                .prepare("SELECT DISTINCT bot FROM automated_tasks WHERE toolkit = ?1")
+                .map_err(storage)?;
+            let task_bots = task_stmt
+                .query_map([toolkit], |row| row.get::<_, u64>(0))
+                .map_err(storage)?;
+            for row in task_bots {
+                owners.insert(row.map_err(storage)?);
+            }
+        }
+        {
+            let mut msg_stmt = connection
+                .prepare("SELECT bot, parts FROM messages WHERE parts LIKE '%ComposioExecute%'")
+                .map_err(storage)?;
+            let rows = msg_stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(storage)?;
+            for row in rows {
+                let (bot_id, parts_json) = row.map_err(storage)?;
+                if let Ok(parts) = serde_json::from_str::<Vec<Part>>(&parts_json)
+                    && parts.iter().any(|part| {
+                        matches!(
+                            part,
+                            Part::Tool {
+                                action: Action::ComposioExecute { toolkit: used, .. },
+                                ..
+                            } if composio::normalize_toolkit(used) == toolkit
+                        )
+                    })
+                {
+                    owners.insert(bot_id);
+                }
+            }
+        }
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
+                [&key],
+            )
+            .map_err(storage)?;
+        if owners.len() != 1 {
+            return Ok(None);
+        }
+        let owner = BotId(*owners.iter().next().unwrap());
+        connection
+            .execute(
+                "INSERT INTO composio_connections (bot, toolkit, account_id, alias, updated_at_ms)
+                 VALUES (?1, ?2, ?3, NULL, ?4)",
+                params![owner.0, toolkit, account_id, updated_at_ms],
+            )
+            .map_err(storage)?;
+        Ok(Some(owner))
+    }
+
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn composio_binding(row: &Row<'_>) -> rusqlite::Result<BotComposioBinding> {
+    Ok(BotComposioBinding {
+        id: row.get(0)?,
+        bot: BotId(row.get(1)?),
+        toolkit: row.get(2)?,
+        account_id: row.get(3)?,
+        alias: row.get(4)?,
+        updated_at_ms: row.get(5)?,
+    })
 }
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {

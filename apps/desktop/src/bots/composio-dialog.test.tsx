@@ -11,6 +11,7 @@ import { Dialog } from "@/components/ui/dialog"
 
 import { ComposioDialogBody, mcpEmptyMessage } from "./composio-dialog"
 import {
+  botComposioDisconnect,
   formatSchedule,
   saveComposioVaultKey,
   sortIntegrations,
@@ -110,6 +111,16 @@ describe("composio task helpers", () => {
       },
     })
   })
+
+  it("invokes per-bot composio disconnect with place, bot, and toolkit", async () => {
+    invokeMock.mockResolvedValueOnce(undefined)
+    await botComposioDisconnect("local", 42, "github")
+    expect(invokeMock).toHaveBeenCalledWith("bot_composio_disconnect", {
+      place: "local",
+      bot: 42,
+      toolkit: "github",
+    })
+  })
 })
 
 describe("ComposioDialogBody", () => {
@@ -127,6 +138,7 @@ describe("ComposioDialogBody", () => {
           actionError={null}
           botName="OpsBot"
           connectingToolkit={null}
+          disconnectingToolkit={null}
           filter="all"
           loadError={null}
           loading={false}
@@ -137,6 +149,7 @@ describe("ComposioDialogBody", () => {
           showKeyForm={false}
           onCancelKeyForm={noop}
           onConnect={noop}
+          onDisconnect={noop}
           onFilterChange={noop}
           onPageChange={noop}
           onRefresh={noop}
@@ -168,6 +181,7 @@ describe("ComposioDialogBody", () => {
           actionError={null}
           botName="OpsBot"
           connectingToolkit={null}
+          disconnectingToolkit={null}
           filter="all"
           loadError={null}
           loading={false}
@@ -178,6 +192,7 @@ describe("ComposioDialogBody", () => {
           showKeyForm={false}
           onCancelKeyForm={noop}
           onConnect={noop}
+          onDisconnect={noop}
           onFilterChange={noop}
           onPageChange={noop}
           onRefresh={noop}
@@ -214,6 +229,7 @@ describe("ComposioDialogBody", () => {
           actionError={null}
           botName="OpsBot"
           connectingToolkit={null}
+          disconnectingToolkit={null}
           filter="all"
           loadError={null}
           loading={false}
@@ -224,6 +240,7 @@ describe("ComposioDialogBody", () => {
           showKeyForm={false}
           onCancelKeyForm={noop}
           onConnect={noop}
+          onDisconnect={noop}
           onFilterChange={noop}
           onPageChange={noop}
           onRefresh={noop}
@@ -235,9 +252,56 @@ describe("ComposioDialogBody", () => {
       </Dialog>,
     )
     expect(html.indexOf('data-toolkit="github"')).toBeLessThan(html.indexOf('data-toolkit="notion"'))
+    expect(html).toContain("Connected (1)")
     expect(html).toContain("Reconnect")
+    expect(html).toContain("Disconnect")
     expect(html).toContain("Connect")
     expect(html).toContain('data-slot="mcps-pagination"')
+  })
+
+  it("shows Connected (0) and hides Disconnect when a bot has no connected MCPs", () => {
+    const overview: ComposioOverview = {
+      configured: true,
+      vaultEntry: "composio",
+      detectedMcps: [],
+      integrations: [
+        makeIntegration({ toolkit: "github", label: "GitHub", state: "disconnected", category: "Developer Tools" }),
+      ],
+      error: null,
+    }
+    const html = renderToStaticMarkup(
+      <Dialog open>
+        <ComposioDialogBody
+          actionError={null}
+          botName="Mango"
+          connectingToolkit={null}
+          disconnectingToolkit={null}
+          filter="all"
+          loadError={null}
+          loading={false}
+          overview={overview}
+          page={1}
+          pollingToolkit={null}
+          search=""
+          showKeyForm={false}
+          onCancelKeyForm={noop}
+          onConnect={noop}
+          onDisconnect={noop}
+          onFilterChange={noop}
+          onPageChange={noop}
+          onRefresh={noop}
+          onSaveKey={noopSave}
+          onSearchChange={noop}
+          onShowKeyForm={noop}
+          onToggleKeyForm={noop}
+        />
+      </Dialog>,
+    )
+    expect(html).toContain("Mango")
+    expect(html).toContain("Connected (0)")
+    expect(html).toContain("Connect")
+    expect(html).not.toContain("Disconnect")
+    expect(html).not.toContain("Reconnect")
   })
 })
 

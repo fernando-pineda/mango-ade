@@ -160,6 +160,10 @@ export async function botComposioConnect(place: PlaceId, bot: number, toolkit: s
   return v.parse(authLinkSchema, await invoke("bot_composio_connect", { place, bot, toolkit }))
 }
 
+export async function botComposioDisconnect(place: PlaceId, bot: number, toolkit: string): Promise<void> {
+  await invoke("bot_composio_disconnect", { place, bot, toolkit })
+}
+
 export async function botComposioActions(place: PlaceId, bot: number, toolkit: string): Promise<ComposioActionInfo[]> {
   return v.parse(v.array(actionInfoSchema), await invoke("bot_composio_actions", { place, bot, toolkit }))
 }

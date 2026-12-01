@@ -436,6 +436,10 @@ pub enum BotsRequest {
         message: String,
     },
     Watch,
+    ComposioDisconnect {
+        bot: BotId,
+        toolkit: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

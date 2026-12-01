@@ -110,6 +110,7 @@ struct MockComposioState {
     auth_configs: HashMap<String, String>,
     accounts: Vec<MockAccount>,
     executed: Vec<(String, Value)>,
+    removed: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -119,6 +120,7 @@ struct MockAccount {
     toolkit: String,
     status: String,
     auth_config_id: String,
+    alias: Option<String>,
 }
 
 struct MockComposioServer {
@@ -207,6 +209,18 @@ impl MockComposioServer {
             }
         }
     }
+
+    fn seed_legacy_connect_account(&self, id: &str, toolkit: &str) {
+        let mut guard = self.state.lock().unwrap();
+        guard.accounts.push(MockAccount {
+            id: id.to_owned(),
+            user_id: String::new(),
+            toolkit: toolkit.to_owned(),
+            status: "ACTIVE".to_owned(),
+            auth_config_id: String::new(),
+            alias: None,
+        });
+    }
 }
 
 fn route_mock(
@@ -266,12 +280,14 @@ fn route_mock(
                     let action = item.get("action").and_then(Value::as_str).unwrap_or("list");
                     if action == "add" {
                         let id = format!("ca_{}_{}", slug, guard.accounts.len() + 1);
+                        let alias = item.get("alias").and_then(Value::as_str).map(str::to_owned);
                         guard.accounts.push(MockAccount {
                             id: id.clone(),
                             user_id: String::new(),
                             toolkit: slug.clone(),
                             status: "INITIATED".to_owned(),
                             auth_config_id: String::new(),
+                            alias,
                         });
                         results.insert(
                             slug,
@@ -281,16 +297,29 @@ fn route_mock(
                                 "connected_account_id": id,
                             }),
                         );
+                    } else if action == "remove" {
+                        let account_id = item
+                            .get("account_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        guard.accounts.retain(|account| account.id != account_id);
+                        guard.removed.push(account_id);
+                        results.insert(slug, json!({ "successful": true }));
                     } else {
                         let accounts: Vec<Value> = guard
                             .accounts
                             .iter()
                             .filter(|account| account.toolkit == slug)
                             .map(|account| {
-                                json!({
+                                let mut entry = json!({
                                     "id": account.id,
                                     "status": account.status,
-                                })
+                                });
+                                if let Some(ref alias) = account.alias {
+                                    entry["alias"] = Value::String(alias.clone());
+                                }
+                                entry
                             })
                             .collect();
                         let status = if accounts.iter().any(|a| a["status"] == "ACTIVE") {
@@ -478,6 +507,7 @@ fn route_mock(
                 toolkit: toolkit.clone(),
                 status: "INITIATED".to_owned(),
                 auth_config_id,
+                alias: None,
             });
             (
                 "200 OK",
@@ -502,6 +532,14 @@ fn route_mock(
                     ]
                 }),
             )
+        }
+        ("DELETE", path) if path.starts_with("/api/v3/connected_accounts/") => {
+            let account_id = path
+                .trim_start_matches("/api/v3/connected_accounts/")
+                .to_owned();
+            guard.accounts.retain(|account| account.id != account_id);
+            guard.removed.push(account_id);
+            ("200 OK", json!({ "deleted": true }))
         }
         ("POST", path) if path.starts_with("/api/v3/tools/execute/") => {
             let slug = path.trim_start_matches("/api/v3/tools/execute/").to_owned();
@@ -1033,4 +1071,543 @@ async fn composio_connect_consumer_key_flow_and_deduped_401() {
 
     let _ = shutdown.send(());
     let _ = daemon_task.await;
+}
+
+struct TestDaemon {
+    _dir: TempDir,
+    shutdown: oneshot::Sender<()>,
+    daemon_task: tokio::task::JoinHandle<Result<(), mango_daemon::DaemonError>>,
+}
+
+impl TestDaemon {
+    async fn start(prefix: &str, api_key: &str) -> (Self, MockComposioServer, Client) {
+        let dir = TempDir::new(prefix);
+        let socket = dir.0.join("mango.sock");
+        let server = MockComposioServer::start(api_key).await;
+        let host = FakeHost::default();
+        host.set_secret(COMPOSIO_VAULT_ENTRY, api_key);
+        let service = BotsService::open(
+            BotsConfig {
+                state_dir: dir.0.join("state"),
+                providers_file: dir.0.join("providers.toml"),
+                mango_program: PathBuf::from("mango"),
+                daemon_socket: socket.clone(),
+                composio_base_url: Some(server.base_url.clone()),
+                mcp_home: Some(dir.0.join("empty-home")),
+                task_poll_interval: None,
+                compact_after: DEFAULT_COMPACT_AFTER,
+                compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            },
+            host,
+        )
+        .unwrap();
+        let services = Services::new().with(service).unwrap();
+        let (shutdown, stopped) = oneshot::channel();
+        let daemon_task = tokio::spawn(serve_until(
+            DaemonConfig {
+                socket: socket.clone(),
+                quic_port: None,
+            },
+            NoNetwork,
+            services,
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !socket.exists() {
+            assert!(tokio::time::Instant::now() < wait_deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let client = Client::connect_unix(&socket).await.unwrap();
+        (
+            Self {
+                _dir: dir,
+                shutdown,
+                daemon_task,
+            },
+            server,
+            client,
+        )
+    }
+
+    async fn stop(self) {
+        let _ = self.shutdown.send(());
+        let _ = self.daemon_task.await;
+    }
+}
+
+#[tokio::test]
+async fn composio_connect_isolates_bots_supports_multi_account_reconnect_and_disconnect() {
+    let (daemon, server, mut client) =
+        TestDaemon::start("mbt-per-bot-ck", "ck_shared_consumer_key").await;
+    server.seed_legacy_connect_account("github_violer-chagan", "github");
+    let bot_lydia = create_bot(&mut client, "Lydia").await;
+    let bot_mango = create_bot(&mut client, "Mango").await;
+
+    for bot in [&bot_lydia, &bot_mango] {
+        let overview = match send(&mut client, BotsRequest::ComposioStatus(bot.id)).await {
+            BotsResponse::ComposioStatus(overview) => overview,
+            other => panic!("expected ComposioStatus, got {other:?}"),
+        };
+        let github = overview
+            .integrations
+            .iter()
+            .find(|item| item.toolkit == "github")
+            .unwrap();
+        assert_eq!(github.state, ComposioConnectionState::Disconnected);
+        assert!(github.connected_account_id.is_none());
+    }
+
+    let mango_task = match send(
+        &mut client,
+        BotsRequest::CreateTask {
+            bot: bot_mango.id,
+            spec: AutomatedTaskSpec {
+                name: "Mango github check".to_owned(),
+                toolkit: "github".to_owned(),
+                action: "GITHUB_LIST_ITEMS".to_owned(),
+                params_json: "{}".to_owned(),
+                schedule_secs: 0,
+                enabled: false,
+            },
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    let failed_mango_run = match send(
+        &mut client,
+        BotsRequest::RunTask {
+            bot: bot_mango.id,
+            task: mango_task.id,
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    assert_eq!(failed_mango_run.last_status, TaskRunStatus::Failed);
+    assert!(
+        failed_mango_run
+            .last_output
+            .as_deref()
+            .unwrap_or_default()
+            .contains("No connected Composio account")
+    );
+    assert!(server.state.lock().unwrap().executed.is_empty());
+
+    let lydia_link = match send(
+        &mut client,
+        BotsRequest::ComposioConnect {
+            bot: bot_lydia.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioAuthLink(link) => link,
+        other => panic!("expected ComposioAuthLink, got {other:?}"),
+    };
+    let lydia_acc = lydia_link.connected_account_id.expect("lydia account id");
+    server.activate_account(&lydia_acc);
+
+    let lydia_status = match send(&mut client, BotsRequest::ComposioStatus(bot_lydia.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    let lydia_gh = lydia_status
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(lydia_gh.state, ComposioConnectionState::Connected);
+    assert_eq!(
+        lydia_gh.connected_account_id.as_deref(),
+        Some(lydia_acc.as_str())
+    );
+
+    let mango_status = match send(&mut client, BotsRequest::ComposioStatus(bot_mango.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    let mango_gh = mango_status
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(mango_gh.state, ComposioConnectionState::Disconnected);
+    assert!(mango_gh.connected_account_id.is_none());
+
+    let mango_link = match send(
+        &mut client,
+        BotsRequest::ComposioConnect {
+            bot: bot_mango.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioAuthLink(link) => link,
+        other => panic!("expected ComposioAuthLink, got {other:?}"),
+    };
+    let mango_acc = mango_link.connected_account_id.expect("mango account id");
+    assert_ne!(mango_acc, lydia_acc);
+    server.activate_account(&mango_acc);
+
+    let lydia_task = match send(
+        &mut client,
+        BotsRequest::CreateTask {
+            bot: bot_lydia.id,
+            spec: AutomatedTaskSpec {
+                name: "Lydia github check".to_owned(),
+                toolkit: "github".to_owned(),
+                action: "GITHUB_LIST_ITEMS".to_owned(),
+                params_json: "{}".to_owned(),
+                schedule_secs: 0,
+                enabled: false,
+            },
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    let ran_lydia = match send(
+        &mut client,
+        BotsRequest::RunTask {
+            bot: bot_lydia.id,
+            task: lydia_task.id,
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    assert_eq!(ran_lydia.last_status, TaskRunStatus::Succeeded);
+
+    let ran_mango = match send(
+        &mut client,
+        BotsRequest::RunTask {
+            bot: bot_mango.id,
+            task: mango_task.id,
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    assert_eq!(ran_mango.last_status, TaskRunStatus::Succeeded);
+    {
+        let executed = server.state.lock().unwrap().executed.clone();
+        assert_eq!(executed.len(), 2);
+        assert_eq!(executed[0].1["account"], Value::String(lydia_acc.clone()));
+        assert_eq!(executed[1].1["account"], Value::String(mango_acc.clone()));
+    }
+
+    let reconnect_link = match send(
+        &mut client,
+        BotsRequest::ComposioConnect {
+            bot: bot_lydia.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioAuthLink(link) => link,
+        other => panic!("expected ComposioAuthLink, got {other:?}"),
+    };
+    let lydia_acc_v2 = reconnect_link
+        .connected_account_id
+        .expect("reconnected account id");
+    assert_ne!(lydia_acc_v2, lydia_acc);
+
+    let while_reconnecting =
+        match send(&mut client, BotsRequest::ComposioStatus(bot_lydia.id)).await {
+            BotsResponse::ComposioStatus(overview) => overview,
+            other => panic!("expected ComposioStatus, got {other:?}"),
+        };
+    let while_gh = while_reconnecting
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(while_gh.state, ComposioConnectionState::Connected);
+    assert_eq!(
+        while_gh.connected_account_id.as_deref(),
+        Some(lydia_acc.as_str())
+    );
+
+    server.activate_account(&lydia_acc_v2);
+    let after_reconnect = match send(&mut client, BotsRequest::ComposioStatus(bot_lydia.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    let reconnected_gh = after_reconnect
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(reconnected_gh.state, ComposioConnectionState::Connected);
+    assert_eq!(
+        reconnected_gh.connected_account_id.as_deref(),
+        Some(lydia_acc_v2.as_str())
+    );
+
+    let disconnect_reply = send(
+        &mut client,
+        BotsRequest::ComposioDisconnect {
+            bot: bot_lydia.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(disconnect_reply, BotsResponse::Accepted);
+    assert!(server.state.lock().unwrap().removed.contains(&lydia_acc_v2));
+
+    let lydia_after_disconnect =
+        match send(&mut client, BotsRequest::ComposioStatus(bot_lydia.id)).await {
+            BotsResponse::ComposioStatus(overview) => overview,
+            other => panic!("expected ComposioStatus, got {other:?}"),
+        };
+    assert_eq!(
+        lydia_after_disconnect
+            .integrations
+            .iter()
+            .find(|item| item.toolkit == "github")
+            .unwrap()
+            .state,
+        ComposioConnectionState::Disconnected
+    );
+
+    let mango_after_lydia_disconnect =
+        match send(&mut client, BotsRequest::ComposioStatus(bot_mango.id)).await {
+            BotsResponse::ComposioStatus(overview) => overview,
+            other => panic!("expected ComposioStatus, got {other:?}"),
+        };
+    let mango_still = mango_after_lydia_disconnect
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(mango_still.state, ComposioConnectionState::Connected);
+    assert_eq!(
+        mango_still.connected_account_id.as_deref(),
+        Some(mango_acc.as_str())
+    );
+
+    let mango_run_after = match send(
+        &mut client,
+        BotsRequest::RunTask {
+            bot: bot_mango.id,
+            task: mango_task.id,
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    assert_eq!(mango_run_after.last_status, TaskRunStatus::Succeeded);
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn composio_connect_migrates_unique_legacy_owner_without_leaking_to_other_bots() {
+    let (daemon, server, mut client) = TestDaemon::start("mbt-legacy-ck", "ck_legacy_key").await;
+    server.seed_legacy_connect_account("github_legacy_owner", "github");
+    let bot_owner = create_bot(&mut client, "LegacyOwner").await;
+    let bot_other = create_bot(&mut client, "OtherBot").await;
+
+    let legacy_task = match send(
+        &mut client,
+        BotsRequest::CreateTask {
+            bot: bot_owner.id,
+            spec: AutomatedTaskSpec {
+                name: "Existing github sync".to_owned(),
+                toolkit: "github".to_owned(),
+                action: "GITHUB_LIST_ITEMS".to_owned(),
+                params_json: "{}".to_owned(),
+                schedule_secs: 0,
+                enabled: false,
+            },
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+
+    let other_status = match send(&mut client, BotsRequest::ComposioStatus(bot_other.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    assert_eq!(
+        other_status
+            .integrations
+            .iter()
+            .find(|item| item.toolkit == "github")
+            .unwrap()
+            .state,
+        ComposioConnectionState::Disconnected
+    );
+
+    let owner_status = match send(&mut client, BotsRequest::ComposioStatus(bot_owner.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    let owner_gh = owner_status
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(owner_gh.state, ComposioConnectionState::Connected);
+    assert_eq!(
+        owner_gh.connected_account_id.as_deref(),
+        Some("github_legacy_owner")
+    );
+
+    let ran_legacy = match send(
+        &mut client,
+        BotsRequest::RunTask {
+            bot: bot_owner.id,
+            task: legacy_task.id,
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    assert_eq!(ran_legacy.last_status, TaskRunStatus::Succeeded);
+
+    assert_eq!(
+        send(
+            &mut client,
+            BotsRequest::ComposioDisconnect {
+                bot: bot_owner.id,
+                toolkit: "github".to_owned(),
+            },
+        )
+        .await,
+        BotsResponse::Accepted
+    );
+    let owner_after = match send(&mut client, BotsRequest::ComposioStatus(bot_owner.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    assert_eq!(
+        owner_after
+            .integrations
+            .iter()
+            .find(|item| item.toolkit == "github")
+            .unwrap()
+            .state,
+        ComposioConnectionState::Disconnected
+    );
+
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn composio_platform_isolates_bots_and_disconnects_per_bot() {
+    let (daemon, server, mut client) =
+        TestDaemon::start("mbt-platform-per-bot", "ak_platform_key").await;
+    let bot_a = create_bot(&mut client, "PlatformA").await;
+    let bot_b = create_bot(&mut client, "PlatformB").await;
+
+    let link_a = match send(
+        &mut client,
+        BotsRequest::ComposioConnect {
+            bot: bot_a.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioAuthLink(link) => link,
+        other => panic!("expected ComposioAuthLink, got {other:?}"),
+    };
+    let acc_a = link_a.connected_account_id.expect("acc_a");
+    server.activate_account(&acc_a);
+
+    let status_b = match send(&mut client, BotsRequest::ComposioStatus(bot_b.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    assert_eq!(
+        status_b
+            .integrations
+            .iter()
+            .find(|item| item.toolkit == "github")
+            .unwrap()
+            .state,
+        ComposioConnectionState::Disconnected
+    );
+
+    let link_b = match send(
+        &mut client,
+        BotsRequest::ComposioConnect {
+            bot: bot_b.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioAuthLink(link) => link,
+        other => panic!("expected ComposioAuthLink, got {other:?}"),
+    };
+    let acc_b = link_b.connected_account_id.expect("acc_b");
+    server.activate_account(&acc_b);
+
+    assert_eq!(
+        send(
+            &mut client,
+            BotsRequest::ComposioDisconnect {
+                bot: bot_a.id,
+                toolkit: "github".to_owned(),
+            },
+        )
+        .await,
+        BotsResponse::Accepted
+    );
+    assert!(server.state.lock().unwrap().removed.contains(&acc_a));
+
+    let status_a_after = match send(&mut client, BotsRequest::ComposioStatus(bot_a.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    assert_eq!(
+        status_a_after
+            .integrations
+            .iter()
+            .find(|item| item.toolkit == "github")
+            .unwrap()
+            .state,
+        ComposioConnectionState::Disconnected
+    );
+
+    let status_b_after = match send(&mut client, BotsRequest::ComposioStatus(bot_b.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    assert_eq!(
+        status_b_after
+            .integrations
+            .iter()
+            .find(|item| item.toolkit == "github")
+            .unwrap()
+            .state,
+        ComposioConnectionState::Connected
+    );
+
+    daemon.stop().await;
 }

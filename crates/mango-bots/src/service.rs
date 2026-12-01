@@ -28,7 +28,7 @@ use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
-use crate::store::Store;
+use crate::store::{BotComposioBinding, Store};
 use crate::web_search;
 
 const DATABASE: &str = "bots.sqlite3";
@@ -474,6 +474,9 @@ impl<H: Host> Service for BotsService<H> {
                 message,
             } => shared.clone().report(bot, session, &message).await,
             BotsRequest::Watch => Ok(shared.watch(events)),
+            BotsRequest::ComposioDisconnect { bot, toolkit } => {
+                shared.composio_disconnect(bot, &toolkit).await
+            }
         };
         outcome.unwrap_or_else(BotsResponse::Error)
     }
@@ -1672,27 +1675,141 @@ impl<H: Host> Shared<H> {
         let api_key = match self.composio_api_key().await {
             Ok(key) => key,
             Err(error) => {
-                let mut overview = self.composio.overview(None, bot, detected).await;
-                overview.error = Some(describe(&error));
+                let overview =
+                    composio::build_overview(false, detected, &[], &[], vec![describe(&error)]);
                 return Ok(BotsResponse::ComposioStatus(overview));
             }
         };
-        let overview = self
-            .composio
-            .overview(api_key.as_deref(), bot, detected)
-            .await;
+        let Some(api_key) = api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+        else {
+            let overview = composio::build_overview(false, detected, &[], &[], Vec::new());
+            return Ok(BotsResponse::ComposioStatus(overview));
+        };
+        let bound_toolkits: Vec<String> = self
+            .store
+            .composio_bindings(bot)?
+            .into_iter()
+            .map(|binding| binding.toolkit)
+            .collect();
+        let slugs = composio::connect_catalog_slugs(&detected, &bound_toolkits);
+        let (accounts_result, toolkits_result) = tokio::join!(
+            self.resolve_bot_accounts(api_key, bot, &slugs),
+            self.composio.list_toolkits(api_key)
+        );
+        let mut errors = Vec::new();
+        let accounts = match accounts_result {
+            Ok(items) => items,
+            Err(error) => {
+                errors.push(error);
+                Vec::new()
+            }
+        };
+        let toolkits = match toolkits_result {
+            Ok(items) => items,
+            Err(error) => {
+                errors.push(error);
+                Vec::new()
+            }
+        };
+        let overview = composio::build_overview(true, detected, &accounts, &toolkits, errors);
         Ok(BotsResponse::ComposioStatus(overview))
     }
 
     async fn composio_connect(&self, bot: BotId, toolkit: &str) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
+        let slug = composio::validate_slug(toolkit, "toolkit").map_err(BotsError::Refused)?;
         let api_key = self.require_composio_key().await?;
+        let alias = if composio::is_connect_key(&api_key) {
+            let scope_id = self.store.composio_scope_id()?;
+            let nonce = random_hex::<4>().map_err(|error| BotsError::Storage(error.to_string()))?;
+            Some(format!("mango-{scope_id}-bot-{}-{nonce}", bot.0))
+        } else {
+            None
+        };
         let link = self
             .composio
-            .initiate_connection(&api_key, bot, toolkit)
+            .initiate_connection(&api_key, bot, &slug, alias.as_deref())
             .await
             .map_err(BotsError::Agent)?;
+        self.store.mark_legacy_toolkit_migrated(&slug)?;
+        self.store.record_composio_binding(
+            bot,
+            &slug,
+            link.connected_account_id.as_deref(),
+            alias.as_deref(),
+            now_ms(),
+        )?;
         Ok(BotsResponse::ComposioAuthLink(link))
+    }
+
+    async fn composio_disconnect(
+        &self,
+        bot: BotId,
+        toolkit: &str,
+    ) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let slug = composio::validate_slug(toolkit, "toolkit").map_err(BotsError::Refused)?;
+        let api_key = self.require_composio_key().await?;
+        self.store.mark_legacy_toolkit_migrated(&slug)?;
+        let bindings = self.store.composio_bindings_for_toolkit(bot, &slug)?;
+        let mut account_ids = Vec::new();
+        if composio::is_connect_key(&api_key) {
+            let needs_remote_lookup = bindings.iter().any(|binding| binding.account_id.is_none());
+            let remote = if needs_remote_lookup {
+                self.composio
+                    .list_remote_accounts(&api_key, bot, std::slice::from_ref(&slug))
+                    .await
+                    .map_err(BotsError::Agent)?
+            } else {
+                Vec::new()
+            };
+            for binding in &bindings {
+                let resolved_id = binding.account_id.clone().or_else(|| {
+                    binding.alias.as_deref().and_then(|alias| {
+                        remote
+                            .iter()
+                            .find(|acc| acc.toolkit == slug && acc.alias.as_deref() == Some(alias))
+                            .map(|acc| acc.id.clone())
+                    })
+                });
+                if let Some(id) = resolved_id
+                    && !account_ids.contains(&id)
+                {
+                    account_ids.push(id);
+                }
+            }
+        } else {
+            let remote = self
+                .composio
+                .list_remote_accounts(&api_key, bot, &[])
+                .await
+                .map_err(BotsError::Agent)?;
+            for account in remote {
+                if account.toolkit == slug && !account_ids.contains(&account.id) {
+                    account_ids.push(account.id);
+                }
+            }
+            for binding in &bindings {
+                if let Some(ref id) = binding.account_id
+                    && !account_ids.contains(id)
+                {
+                    account_ids.push(id.clone());
+                }
+            }
+        }
+        for account_id in &account_ids {
+            if !self.store.other_bots_using_account(bot, account_id)? {
+                self.composio
+                    .disconnect_account(&api_key, &slug, account_id)
+                    .await
+                    .map_err(BotsError::Agent)?;
+            }
+        }
+        let _ = self.store.delete_composio_bindings(bot, &slug)?;
+        Ok(BotsResponse::Accepted)
     }
 
     async fn composio_actions(&self, bot: BotId, toolkit: &str) -> Result<BotsResponse, BotsError> {
@@ -1704,6 +1821,127 @@ impl<H: Host> Shared<H> {
             .await
             .map_err(BotsError::Agent)?;
         Ok(BotsResponse::ComposioActions(actions))
+    }
+
+    async fn resolve_bot_accounts(
+        &self,
+        api_key: &str,
+        bot: BotId,
+        connect_slugs: &[String],
+    ) -> Result<Vec<composio::ConnectedAccount>, String> {
+        let remote = self
+            .composio
+            .list_remote_accounts(api_key, bot, connect_slugs)
+            .await?;
+        let now = now_ms();
+        if composio::is_connect_key(api_key) {
+            let mut seen_toolkits = HashSet::new();
+            for account in &remote {
+                if account.state != ComposioConnectionState::Connected
+                    || account.alias.is_some()
+                    || !seen_toolkits.insert(account.toolkit.clone())
+                {
+                    continue;
+                }
+                let unaliased_count = remote
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.toolkit == account.toolkit
+                            && candidate.state == ComposioConnectionState::Connected
+                            && candidate.alias.is_none()
+                    })
+                    .count();
+                if unaliased_count == 1 {
+                    let _ =
+                        self.store
+                            .maybe_adopt_legacy_toolkit(&account.toolkit, &account.id, now);
+                }
+            }
+            let bindings = self
+                .store
+                .composio_bindings(bot)
+                .map_err(|error| describe(&error))?;
+            return Ok(self.select_bound_accounts(bot, &bindings, &remote, now));
+        }
+        let bindings = self
+            .store
+            .composio_bindings(bot)
+            .map_err(|error| describe(&error))?;
+        let mut resolved = self.select_bound_accounts(bot, &bindings, &remote, now);
+        let mut by_toolkit: HashMap<String, usize> = resolved
+            .iter()
+            .enumerate()
+            .map(|(index, account)| (account.toolkit.clone(), index))
+            .collect();
+        for account in &remote {
+            match by_toolkit.get(&account.toolkit).copied() {
+                Some(index) => {
+                    if resolved[index].state != ComposioConnectionState::Connected
+                        && account.state == ComposioConnectionState::Connected
+                    {
+                        resolved[index] = account.clone();
+                    }
+                }
+                None => {
+                    by_toolkit.insert(account.toolkit.clone(), resolved.len());
+                    resolved.push(account.clone());
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    fn select_bound_accounts(
+        &self,
+        bot: BotId,
+        bindings: &[BotComposioBinding],
+        remote: &[composio::ConnectedAccount],
+        now: u64,
+    ) -> Vec<composio::ConnectedAccount> {
+        let mut by_toolkit: HashMap<String, Vec<&BotComposioBinding>> = HashMap::new();
+        for binding in bindings {
+            by_toolkit
+                .entry(binding.toolkit.clone())
+                .or_default()
+                .push(binding);
+        }
+        let mut selected = Vec::new();
+        for (toolkit, toolkit_bindings) in by_toolkit {
+            let mut best_connected: Option<(i64, composio::ConnectedAccount)> = None;
+            let mut best_pending: Option<composio::ConnectedAccount> = None;
+            for binding in toolkit_bindings {
+                let matched = match_binding_account(binding, remote);
+                let Some(account) = matched else {
+                    continue;
+                };
+                if binding.account_id.as_deref() != Some(account.id.as_str()) {
+                    let _ = self
+                        .store
+                        .backfill_composio_account_id(binding.id, &account.id, now);
+                }
+                match account.state {
+                    ComposioConnectionState::Connected => {
+                        best_connected = Some((binding.id, account.clone()));
+                        break;
+                    }
+                    ComposioConnectionState::Pending => {
+                        if best_pending.is_none() {
+                            best_pending = Some(account.clone());
+                        }
+                    }
+                    ComposioConnectionState::Disconnected => {}
+                }
+            }
+            if let Some((winner_id, account)) = best_connected {
+                let _ = self
+                    .store
+                    .promote_composio_binding(bot, &toolkit, winner_id);
+                selected.push(account);
+            } else if let Some(account) = best_pending {
+                selected.push(account);
+            }
+        }
+        selected
     }
 
     fn list_tasks(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
@@ -1754,11 +1992,15 @@ impl<H: Host> Shared<H> {
                     .to_owned(),
             );
         };
-        let user_id = ComposioClient::user_id(bot);
-        let accounts = self
-            .composio
-            .list_connected_accounts(&api_key, &user_id)
-            .await?;
+        let bound_toolkits: Vec<String> = self
+            .store
+            .composio_bindings(bot)
+            .map_err(|error| describe(&error))?
+            .into_iter()
+            .map(|binding| binding.toolkit)
+            .collect();
+        let slugs = composio::connect_catalog_slugs(&[], &bound_toolkits);
+        let accounts = self.resolve_bot_accounts(&api_key, bot, &slugs).await?;
         let connected: Vec<_> = accounts
             .into_iter()
             .filter(|account| account.state == ComposioConnectionState::Connected)
@@ -1794,13 +2036,35 @@ impl<H: Host> Shared<H> {
         action: &str,
         params_json: &str,
     ) -> Result<String, String> {
+        let toolkit_slug = composio::validate_slug(toolkit, "toolkit")?;
         let api_key = self
             .require_composio_key()
             .await
             .map_err(|error| describe(&error))?;
         let arguments = parse_params_json(params_json)?;
+        let accounts = self
+            .resolve_bot_accounts(&api_key, bot, std::slice::from_ref(&toolkit_slug))
+            .await?;
+        let connected = accounts
+            .into_iter()
+            .find(|account| {
+                account.toolkit == toolkit_slug
+                    && account.state == ComposioConnectionState::Connected
+            })
+            .ok_or_else(|| {
+                format!(
+                    "No connected Composio account for toolkit \"{toolkit_slug}\" on this bot. Ask the owner to authorize it in \"Connect MCPs\"."
+                )
+            })?;
         self.composio
-            .execute_action(&api_key, bot, toolkit, action, arguments)
+            .execute_action(
+                &api_key,
+                bot,
+                &toolkit_slug,
+                action,
+                arguments,
+                &connected.id,
+            )
             .await
     }
 
@@ -2081,6 +2345,27 @@ struct NewAgent<'a> {
 
 fn is_agent_not_ready(error: &str) -> bool {
     error.contains("not reading its input") || error.contains("has not reported a status")
+}
+
+fn match_binding_account<'a>(
+    binding: &BotComposioBinding,
+    remote: &'a [composio::ConnectedAccount],
+) -> Option<&'a composio::ConnectedAccount> {
+    if let Some(ref account_id) = binding.account_id
+        && let Some(found) = remote
+            .iter()
+            .find(|account| account.toolkit == binding.toolkit && account.id == *account_id)
+    {
+        return Some(found);
+    }
+    if let Some(ref alias) = binding.alias
+        && let Some(found) = remote.iter().find(|account| {
+            account.toolkit == binding.toolkit && account.alias.as_deref() == Some(alias.as_str())
+        })
+    {
+        return Some(found);
+    }
+    None
 }
 
 fn normalize_task_spec(mut spec: AutomatedTaskSpec) -> Result<AutomatedTaskSpec, BotsError> {

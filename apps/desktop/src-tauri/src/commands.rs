@@ -862,6 +862,16 @@ pub async fn bot_composio_connect(
 }
 
 #[tauri::command]
+pub async fn bot_composio_disconnect(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    toolkit: String,
+) -> Result<(), CommandError> {
+    bots::composio_disconnect(&places.connector(place)?, bot, toolkit).await
+}
+
+#[tauri::command]
 pub async fn bot_composio_actions(
     places: State<'_, Places>,
     place: PlaceId,
