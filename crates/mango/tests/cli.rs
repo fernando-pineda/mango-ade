@@ -1512,3 +1512,69 @@ fn spawn_agent_creates_top_level_and_child_sessions_with_prompt_and_json() {
         ),
     );
 }
+
+#[test]
+fn providers_command_lists_detected_cli_providers_and_launches_with_provider_flag() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Host::new_dir();
+    let fake_cli = dir.join("bin").join("codex");
+    std::fs::write(&fake_cli, "#!/bin/sh\necho provider-started\nsleep 5\n").unwrap();
+    let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&fake_cli, perms).unwrap();
+
+    let codex_home = dir.join("home").join(".codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::write(codex_home.join("auth.json"), "{\"ok\":true}").unwrap();
+
+    let mut host = Host::start_in(dir.clone(), None, |daemon| {
+        daemon
+            .env("HOME", dir.join("home"))
+            .env("PATH", dir.join("bin"))
+            .env("CODEX_HOME", &codex_home);
+    });
+
+    let raw = host.ok(None, &["providers", "--json"]);
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let list = parsed.as_array().unwrap();
+    assert_eq!(list.len(), 7);
+    let codex = list.iter().find(|entry| entry["id"] == "codex").unwrap();
+    assert_eq!(codex["installed"], true);
+    assert_eq!(codex["auth_status"], "signed_in");
+    assert_eq!(codex["binary_path"], fake_cli.display().to_string());
+
+    let table = host.ok(None, &["providers"]);
+    assert!(table.contains("codex\tCodex\tinstalled\tsigned_in\t"));
+
+    let session_id = host
+        .ok(
+            None,
+            &[
+                "session",
+                "new",
+                "--provider",
+                "codex",
+                "--name",
+                "via-provider",
+            ],
+        )
+        .trim()
+        .to_owned();
+    host.roots.push(session_id);
+
+    let missing = host.run(
+        None,
+        &[
+            "session",
+            "new",
+            "--provider",
+            "gemini",
+            "--name",
+            "no-gemini",
+        ],
+    );
+    assert!(!missing.status.success());
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(stderr.contains("is not installed"), "{stderr}");
+}

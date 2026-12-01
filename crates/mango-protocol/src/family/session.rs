@@ -6,10 +6,40 @@ pub enum Session {}
 
 impl Family for Session {
     const ID: FamilyId = FamilyId::SESSION;
-    const VERSION: u16 = 6;
+    const VERSION: u16 = 7;
     type Request = SessionRequest;
     type Response = SessionResponse;
     type Event = SessionEvent;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAuthStatus {
+    SignedIn,
+    SignedOut,
+    Unknown,
+    NotInstalled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderTransport {
+    Acp,
+    Direct,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentProviderInfo {
+    pub id: String,
+    pub label: String,
+    pub program: String,
+    pub binary_path: Option<String>,
+    pub installed: bool,
+    pub auth_status: ProviderAuthStatus,
+    pub default_command: Vec<String>,
+    pub login_hint: Option<String>,
+    pub install_hint: Option<String>,
+    pub transports: Vec<ProviderTransport>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -133,6 +163,7 @@ pub enum SessionRequest {
         session: SessionId,
         last: u32,
     },
+    Providers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +187,7 @@ pub enum SessionResponse {
         total: u64,
     },
     Timeline(Vec<TimelineEntry>),
+    Providers(Vec<AgentProviderInfo>),
     Error(SessionError),
 }
 

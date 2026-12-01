@@ -10,6 +10,7 @@ mod launch_alias;
 mod live;
 mod login_env;
 mod program_status;
+pub mod providers;
 mod screen;
 mod scrollback;
 mod sequence;

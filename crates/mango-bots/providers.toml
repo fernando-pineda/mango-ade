@@ -1,8 +1,9 @@
 [[provider]]
 id = "claude"
-label = "Claude"
+label = "Claude Code"
 command = "claude-agent-acp"
 install = "npm install -g @agentclientprotocol/claude-agent-acp"
+transport = "acp"
 restricted = true
 
 [provider.env]
@@ -20,6 +21,7 @@ id = "zai"
 label = "Z.ai GLM"
 command = "claude-agent-acp"
 install = "npm install -g @agentclientprotocol/claude-agent-acp"
+transport = "acp"
 restricted = true
 
 [provider.env]
@@ -42,6 +44,7 @@ label = "Antigravity"
 command = "agy"
 args = ["acp"]
 install = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+transport = "acp"
 restricted = false
 enabled = false
 
@@ -51,8 +54,52 @@ label = "Mistral Vibe"
 command = "vibe-acp"
 install = "curl -LsSf https://mistral.ai/vibe/install.sh | bash"
 login = ["vibe"]
+transport = "acp"
 restricted = false
 enabled = false
 
 [provider.optional_vault_env]
 MISTRAL_API_KEY = "mistral-api-key"
+
+[[provider]]
+id = "codex"
+label = "Codex"
+command = "codex-acp"
+install = "npm install -g @zed-industries/codex-acp"
+login = ["codex", "login"]
+transport = "acp"
+restricted = false
+enabled = false
+
+[[provider]]
+id = "opencode"
+label = "OpenCode"
+command = "opencode"
+args = ["acp"]
+install = "curl -fsSL https://opencode.ai/install | bash"
+login = ["opencode", "auth", "login"]
+transport = "acp"
+restricted = false
+enabled = false
+
+[[provider]]
+id = "cursor-agent"
+label = "Cursor"
+command = "cursor-agent"
+args = ["acp"]
+install = "curl https://cursor.com/install -fsS | bash"
+login = ["cursor-agent", "login"]
+transport = "acp"
+restricted = false
+enabled = false
+
+[[provider]]
+id = "gemini"
+label = "Gemini CLI"
+command = "gemini"
+args = ["--experimental-acp"]
+install = "npm install -g @google/gemini-cli"
+login = ["gemini"]
+transport = "acp"
+restricted = false
+enabled = false

@@ -47,6 +47,7 @@ enum Command {
     #[command(subcommand)]
     Session(session::SessionCommand),
     SpawnAgent(session::SpawnAgentArgs),
+    Providers(session::ProvidersArgs),
     Status(status::StatusArgs),
     Send(send::SendArgs),
     Report(report::ReportArgs),
@@ -133,6 +134,7 @@ fn run(command: Command) -> Result<(), CliError> {
             Command::Ping(args) => ping::run(args).await?,
             Command::Session(command) => session::run(command).await?,
             Command::SpawnAgent(args) => session::spawn_agent(args).await?,
+            Command::Providers(args) => session::run_providers(args).await?,
             Command::Status(args) => status::run(args).await?,
             Command::Send(args) => send::run(args).await?,
             Command::Report(args) => report::run(args).await?,

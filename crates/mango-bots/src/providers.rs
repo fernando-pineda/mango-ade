@@ -9,6 +9,23 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, value};
 
 const BUNDLED: &str = include_str!("../providers.toml");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransportKind {
+    #[default]
+    Acp,
+    Direct,
+}
+
+impl std::fmt::Display for TransportKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Acp => f.write_str("acp"),
+            Self::Direct => f.write_str("direct"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderSpec {
@@ -19,6 +36,8 @@ pub(crate) struct ProviderSpec {
     pub args: Vec<String>,
     #[serde(default)]
     pub install: Option<String>,
+    #[serde(default)]
+    pub transport: TransportKind,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
@@ -235,5 +254,39 @@ mod tests {
                 .any(|provider| !provider.optional_vault_env.is_empty()
                     && !provider.login.is_empty())
         );
+        assert!(bundled.len() >= 8);
+        assert!(
+            bundled
+                .iter()
+                .all(|provider| provider.transport == TransportKind::Acp)
+        );
+    }
+
+    #[test]
+    fn transport_kind_defaults_to_acp_and_accepts_direct() {
+        let parsed: Vec<ProviderSpec> = parse(
+            r#"
+            [[provider]]
+            id = "a"
+            label = "A"
+            command = "a-bin"
+            restricted = false
+            enabled = false
+
+            [[provider]]
+            id = "b"
+            label = "B"
+            command = "b-bin"
+            transport = "direct"
+            restricted = false
+            enabled = false
+            "#,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|table| table.try_into().unwrap())
+        .collect();
+        assert_eq!(parsed[0].transport, TransportKind::Acp);
+        assert_eq!(parsed[1].transport, TransportKind::Direct);
     }
 }

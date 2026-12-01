@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::{self, AcpError, Agent, Launch};
+use crate::acp::{self, AcpError, AgentDriver, Launch};
 use crate::address::public_web_address;
 use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
@@ -168,7 +168,7 @@ struct BotState {
 }
 
 struct Running {
-    agent: Agent,
+    agent: Box<dyn AgentDriver>,
     updates: mpsc::UnboundedReceiver<Value>,
     session: String,
     key: String,
@@ -666,7 +666,8 @@ impl<H: Host> Shared<H> {
         let Usable { spec, program, env } = self.usable_provider(provider).await?;
         let probe = self.config.state_dir.join("probe");
         private_dir(&probe).map_err(storage)?;
-        let (agent, _updates) = Agent::spawn(
+        let (agent, _updates) = acp::spawn_driver(
+            spec.transport,
             Launch {
                 mango: &self.config.mango_program,
                 program: &program,
@@ -1347,7 +1348,8 @@ impl<H: Host> Shared<H> {
         let workspace = self.workspace(bot.id);
         private_dir(&workspace).map_err(storage)?;
         let key = random_key()?;
-        let (agent, updates) = Agent::spawn(
+        let (agent, updates) = acp::spawn_driver(
+            spec.transport,
             Launch {
                 mango: &self.config.mango_program,
                 program: &program,
@@ -2463,6 +2465,7 @@ mod tests {
             command: "example-acp".to_owned(),
             args: Vec::new(),
             install: None,
+            transport: crate::providers::TransportKind::Acp,
             env: BTreeMap::new(),
             vault_env: BTreeMap::new(),
             optional_vault_env: BTreeMap::new(),
