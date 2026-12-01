@@ -5,7 +5,7 @@ import { stopBotTurn, useBotBackgroundSync, useBotHistory } from "@/bots/backgro
 import { BotAvatar } from "@/bots/bot-avatar"
 import { avatarState, userMessageText } from "@/bots/chat"
 import { ChatEventNotice } from "@/bots/chat-event-notice"
-import { appendReport, type BotUIMessage } from "@/bots/chunks"
+import type { BotUIMessage } from "@/bots/chunks"
 import { botSlashCommands } from "@/bots/commands"
 import type { Bot, Provider } from "@/bots/ipc"
 import { formatPromptWithAttachments } from "@/components/ai-elements/prompt-attachments"
@@ -19,7 +19,6 @@ import {
   chatRevisionStore,
   loadProviders,
   shownBotStore,
-  subscribeBotReport,
 } from "@/bots/store"
 import { botTransport } from "@/bots/transport"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -76,13 +75,6 @@ function MobileBotChat({
     stop,
     clearError,
   })
-  useEffect(
-    () =>
-      subscribeBotReport(place, bot.id, (report) => {
-        setMessages((current) => appendReport(current, report))
-      }),
-    [place, bot.id, setMessages],
-  )
   const [screenOpen, setScreenOpen] = useState(false)
   const [composioOpen, setComposioOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)

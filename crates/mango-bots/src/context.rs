@@ -52,12 +52,30 @@ pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
     )
 }
 
+const REPORT_INSTRUCTION: &str = "A delegated agent sent the report above. Give the owner a \
+    concise update in chat and take follow-up action only if needed. Do not re-delegate the \
+    same task or create an unnecessary loop.";
+
 pub(crate) fn with_reports(reports: &[ChatMessage], text: &str) -> String {
     let formatted = conversation(reports);
     if formatted.is_empty() {
         return text.to_owned();
     }
     format!("<mango-reports>\n{formatted}\n</mango-reports>\n\n{text}")
+}
+
+pub(crate) fn report_prompt(reports: &[ChatMessage]) -> String {
+    with_reports(reports, REPORT_INSTRUCTION)
+}
+
+pub(crate) fn without_unseen(recent: &[ChatMessage], unseen: &[ChatMessage]) -> Vec<ChatMessage> {
+    let mut filtered = recent.to_vec();
+    for report in unseen {
+        if let Some(pos) = filtered.iter().rposition(|message| message == report) {
+            filtered.remove(pos);
+        }
+    }
+    filtered
 }
 
 pub(crate) fn system_prompt_mode(initialized: &Value) -> Option<&'static str> {
@@ -468,5 +486,35 @@ mod tests {
         ));
         assert!(prompt.contains("Owner: follow up"));
         assert!(!prompt.contains("old secret before compaction"));
+    }
+
+    #[test]
+    fn report_prompt_and_without_unseen_format_cleanly_without_duplication() {
+        let older = ChatMessage {
+            role: Role::User,
+            parts: vec![Part::Text("Delegate auth".to_owned())],
+            sent_at_ms: 1,
+        };
+        let report = ChatMessage {
+            role: Role::Agent {
+                session: mango_protocol::session::SessionId(12),
+                name: "worker".to_owned(),
+                program: None,
+            },
+            parts: vec![Part::Text("PR #42 opened".to_owned())],
+            sent_at_ms: 2,
+        };
+        let recent = vec![older.clone(), report.clone()];
+        let unseen = vec![report.clone()];
+        let prior = without_unseen(&recent, &unseen);
+        assert_eq!(prior, vec![older]);
+
+        let prompt = first_prompt(None, &[], &prior, &report_prompt(&unseen));
+        assert!(prompt.contains("Owner: Delegate auth"));
+        assert!(prompt.contains(
+            "<mango-reports>\nAgent worker (#12) reported: PR #42 opened\n</mango-reports>"
+        ));
+        assert!(prompt.contains("concise update"));
+        assert_eq!(prompt.matches("PR #42 opened").count(), 1);
     }
 }

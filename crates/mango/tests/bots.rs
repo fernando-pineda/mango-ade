@@ -1517,16 +1517,48 @@ async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to
         other => panic!("unexpected live event: {other:?}"),
     };
 
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while host.replying(bot).await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "proactive report turn did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
     let warm_reply = said(&host.turn(bot, "raw").await);
     assert!(
-        warm_reply.contains("<mango-reports>") && warm_reply.contains("PR #42 opened: auth fix"),
-        "{warm_reply}"
+        !warm_reply.contains("<mango-reports>"),
+        "report was not consumed by proactive report turn: {warm_reply}"
     );
 
     let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
     else {
         panic!("no history");
     };
+    let report_pos = messages
+        .iter()
+        .position(|message| {
+            matches!(
+                &message.role,
+                Role::Agent { session, name, program }
+                    if *session == child && name == "sub-worker" && *program == reported_program
+            ) && message.parts == vec![Part::Text("PR #42 opened: auth fix".to_owned())]
+        })
+        .expect("missing agent report message");
+    assert_eq!(
+        messages.get(report_pos + 1).map(|m| &m.role),
+        Some(&Role::Bot)
+    );
+    assert!(
+        !messages.iter().any(|m| {
+            m.role == Role::User
+                && m.parts
+                    .iter()
+                    .any(|p| matches!(p, Part::Text(t) if t.contains("PR #42")))
+        }),
+        "unexpected fake user message in {messages:?}"
+    );
     assert!(messages.iter().any(|message| {
         matches!(
             &message.role,
@@ -1707,4 +1739,538 @@ async fn web_tools_ssrf_and_external_tool_traces_persist_in_history() {
             ..
         } if name == "custom_fetch" && text == "fetched 42 lines"
     )));
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_report_acp_agent(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    let script = r#"#!/usr/bin/env python3
+import json, os, queue, re, subprocess, sys, threading
+
+incoming = queue.Queue()
+
+def reader():
+    for line in sys.stdin:
+        line = line.strip()
+        if line:
+            incoming.put(json.loads(line))
+
+threading.Thread(target=reader, daemon=True).start()
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def say(session, text):
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": session,
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            },
+        },
+    })
+
+def call_mcp(server, tool_name, arguments):
+    env = os.environ.copy()
+    for var in server.get("env", []):
+        env[var["name"]] = var["value"]
+    proc = subprocess.Popen(
+        [server["command"], *server.get("args", [])],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}) + "\n")
+        proc.stdin.flush()
+        proc.stdout.readline()
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool_name, "arguments": arguments}}) + "\n")
+        proc.stdin.flush()
+        return json.loads(proc.stdout.readline())
+    finally:
+        proc.kill()
+        proc.wait()
+
+def wait_for_gate_or_cancel(gate_path):
+    while not os.path.exists(gate_path):
+        try:
+            msg = incoming.get(timeout=0.02)
+            if msg.get("method") == "session/cancel":
+                return True
+        except queue.Empty:
+            pass
+    return False
+
+def wait_for_cancel():
+    while True:
+        msg = incoming.get()
+        if msg.get("method") == "session/cancel":
+            return True
+
+server = None
+session_id = "py-session"
+
+while True:
+    try:
+        msg = incoming.get(timeout=60)
+    except queue.Empty:
+        break
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params", {})
+    if method == "initialize":
+        result = {
+            "protocolVersion": 1,
+            "agentCapabilities": {"sessionCapabilities": {"systemPrompt": {"mode": {"override": {}}}}},
+        }
+    elif method == "session/new":
+        servers = params.get("mcpServers", [])
+        server = servers[0] if servers else None
+        result = {"sessionId": session_id}
+    elif method == "session/prompt":
+        text = params.get("prompt", [{}])[0].get("text", "")
+        log_path = os.environ.get("REPORT_PROMPT_LOG")
+        if log_path:
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"prompt": text}) + "\n")
+        last_line = text.splitlines()[-1] if text.splitlines() else ""
+        if last_line.startswith("delegate "):
+            _, rest = last_line.split(" ", 1)
+            agent_str, task_text = rest.split(" ", 1)
+            reply = call_mcp(server, "prompt_agent", {"agent": int(agent_str), "text": task_text})
+            say(session_id, f"delegated: {reply.get('result', {})}")
+            result = {"stopReason": "end_turn"}
+        elif last_line.startswith("gate "):
+            gate_path = last_line[5:]
+            say(session_id, "gated-start ")
+            cancelled = wait_for_gate_or_cancel(gate_path)
+            if not cancelled:
+                say(session_id, "gated-done")
+                result = {"stopReason": "end_turn"}
+            else:
+                result = {"stopReason": "cancelled"}
+        elif "<mango-reports>" in text:
+            hang_path = os.environ.get("REPORT_HANG")
+            gate_path = os.environ.get("REPORT_GATE")
+            if hang_path and os.path.exists(hang_path):
+                say(session_id, "working on report")
+                wait_for_cancel()
+                result = {"stopReason": "cancelled"}
+            else:
+                cancelled = False
+                if gate_path and not os.path.exists(gate_path):
+                    say(session_id, "checking report: ")
+                    cancelled = wait_for_gate_or_cancel(gate_path)
+                if not cancelled:
+                    m = re.search(r"<mango-reports>\n(.*?)\n</mango-reports>", text, re.S)
+                    summary = " | ".join(line.strip() for line in (m.group(1).splitlines() if m else []) if line.strip())
+                    say(session_id, f"update: {summary}")
+                    result = {"stopReason": "end_turn"}
+                else:
+                    result = {"stopReason": "cancelled"}
+        else:
+            say(session_id, f"echo: {last_line}")
+            result = {"stopReason": "end_turn"}
+    else:
+        continue
+    if msg_id is not None:
+        send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+"#;
+    executable(&path, script);
+    path
+}
+
+fn report_provider(
+    script: &Path,
+    prompt_log: &Path,
+    report_gate: Option<&Path>,
+    report_hang: Option<&Path>,
+) -> String {
+    let mut cfg = format!(
+        "[[provider]]\nid = \"fake\"\nlabel = \"Fake\"\ncommand = \"{}\"\nrestricted = true\n\n[provider.env]\nREPORT_PROMPT_LOG = \"{}\"\n",
+        script.display(),
+        prompt_log.display(),
+    );
+    if let Some(gate) = report_gate {
+        cfg.push_str(&format!("REPORT_GATE = \"{}\"\n", gate.display()));
+    }
+    if let Some(hang) = report_hang {
+        cfg.push_str(&format!("REPORT_HANG = \"{}\"\n", hang.display()));
+    }
+    cfg
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn report_wakes_idle_bot_and_streams_proactive_reply_without_fake_user_message() {
+    let helper_dir = std::env::temp_dir().join(format!("mango-rep-wake-{}", std::process::id()));
+    let _cleanup = TempDirGuard(helper_dir.clone());
+    std::fs::create_dir_all(&helper_dir).unwrap();
+    let script = write_report_acp_agent(&helper_dir, "acp.py");
+    let prompt_log = helper_dir.join("prompts.jsonl");
+    let report_gate = helper_dir.join("report.gate");
+
+    let mut host = Host::with_providers(&report_provider(
+        &script,
+        &prompt_log,
+        Some(&report_gate),
+        None,
+    ));
+    let bot = create(&host, None).await;
+    let agent = host.reporting_agent();
+
+    host.turn(bot, &format!("delegate {} Fix auth race", agent.0))
+        .await;
+    assert!(!host.replying(bot).await);
+
+    let report_out = std::process::Command::new(MANGO)
+        .args(["report", &bot.0.to_string(), "PR #42 opened: auth fix"])
+        .env("MANGO_SOCK", host.dir.join("mango.sock"))
+        .env("MANGO_SESSION", agent.0.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        report_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report_out.stderr)
+    );
+
+    let mut sub_client = host.client().await;
+    let (sub_resp, mut sub_events) = sub_client
+        .request_stream::<Bots>(BotsRequest::Subscribe(bot))
+        .await
+        .unwrap();
+    assert_eq!(sub_resp, BotsResponse::Accepted);
+    assert!(host.replying(bot).await);
+
+    let BotsResponse::History {
+        messages: live_messages,
+        replying,
+    } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    assert!(replying.is_some(), "expected active replying parts");
+    assert_eq!(
+        live_messages
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .count(),
+        1,
+        "report must not insert a synthetic User message: {live_messages:?}"
+    );
+
+    let mut saw_initial = false;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(5), sub_events.next())
+        .await
+        .expect("timed out waiting for replayed report chunk")
+    {
+        let event = event.unwrap();
+        if matches!(&event, BotEvent::Text(text) if text.contains("checking report:")) {
+            saw_initial = true;
+            break;
+        }
+    }
+    assert!(saw_initial);
+
+    std::fs::write(&report_gate, "go").unwrap();
+
+    let mut rest = Vec::new();
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(5), sub_events.next())
+        .await
+        .expect("timed out waiting for report turn finish")
+    {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        rest.push(event);
+        if last {
+            break;
+        }
+    }
+    assert_eq!(rest.last(), Some(&BotEvent::Finished));
+    assert!(said(&rest).contains("PR #42 opened: auth fix"), "{rest:?}");
+
+    let BotsResponse::History { messages, replying } =
+        host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    assert_eq!(replying, None);
+    assert_eq!(
+        messages.iter().filter(|m| m.role == Role::User).count(),
+        1,
+        "must not insert fake user message: {messages:?}"
+    );
+    let last_reply = messages.last().unwrap();
+    assert_eq!(last_reply.role, Role::Bot);
+    let reply_text: String = last_reply
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reply_text.contains("PR #42 opened: auth fix"),
+        "{reply_text}"
+    );
+
+    host.restart();
+    let report_out_2 = std::process::Command::new(MANGO)
+        .args(["report", &bot.0.to_string(), "Blocker: staging DB locked"])
+        .env("MANGO_SOCK", host.dir.join("mango.sock"))
+        .env("MANGO_SESSION", agent.0.to_string())
+        .output()
+        .unwrap();
+    assert!(report_out_2.status.success());
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let BotsResponse::History { messages, replying } =
+            host.request(BotsRequest::History(bot)).await
+        else {
+            panic!("no history");
+        };
+        if replying.is_none()
+            && messages.last().is_some_and(|m| {
+                m.role == Role::Bot
+                    && m.parts.iter().any(
+                        |p| matches!(p, Part::Text(t) if t.contains("Blocker: staging DB locked")),
+                    )
+            })
+        {
+            assert_eq!(messages.iter().filter(|m| m.role == Role::User).count(), 1);
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "cold-start proactive report turn did not finish: {messages:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let log_lines: Vec<serde_json::Value> = std::fs::read_to_string(&prompt_log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let cold_prompt = log_lines.last().unwrap()["prompt"].as_str().unwrap();
+    assert!(cold_prompt.contains("<mango-context>"), "{cold_prompt}");
+    assert!(cold_prompt.contains("<mango-reports>"), "{cold_prompt}");
+    assert_eq!(
+        cold_prompt.matches("Blocker: staging DB locked").count(),
+        1,
+        "cold prompt duplicated report: {cold_prompt}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn report_while_turn_in_flight_is_queued_and_triggers_followup_reply() {
+    let helper_dir = std::env::temp_dir().join(format!("mango-rep-queue-{}", std::process::id()));
+    let _cleanup = TempDirGuard(helper_dir.clone());
+    std::fs::create_dir_all(&helper_dir).unwrap();
+    let script = write_report_acp_agent(&helper_dir, "acp.py");
+    let prompt_log = helper_dir.join("prompts.jsonl");
+    let turn_gate = helper_dir.join("turn.gate");
+
+    let host = Host::with_providers(&report_provider(&script, &prompt_log, None, None));
+    let bot = create(&host, None).await;
+    let agent = host.reporting_agent();
+
+    host.turn(bot, &format!("delegate {} Run CI", agent.0))
+        .await;
+
+    let mut client = host.client().await;
+    let (resp, mut events) = client
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot,
+            text: format!("gate {}", turn_gate.display()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(resp, BotsResponse::Accepted);
+
+    while let Some(event) = events.next().await {
+        let event = event.unwrap();
+        if matches!(&event, BotEvent::Text(text) if text.contains("gated-start")) {
+            break;
+        }
+    }
+
+    let report_out = std::process::Command::new(MANGO)
+        .args(["report", &bot.0.to_string(), "CI failed on lint"])
+        .env("MANGO_SOCK", host.dir.join("mango.sock"))
+        .env("MANGO_SESSION", agent.0.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        report_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report_out.stderr)
+    );
+    assert!(host.replying(bot).await);
+
+    std::fs::write(&turn_gate, "go").unwrap();
+
+    while let Some(event) = events.next().await {
+        let event = event.unwrap();
+        if matches!(event, BotEvent::Finished | BotEvent::Failed(_)) {
+            break;
+        }
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let BotsResponse::History { messages, replying } =
+            host.request(BotsRequest::History(bot)).await
+        else {
+            panic!("no history");
+        };
+        if replying.is_none()
+            && messages.last().is_some_and(|m| {
+                m.role == Role::Bot
+                    && m.parts
+                        .iter()
+                        .any(|p| matches!(p, Part::Text(t) if t.contains("CI failed on lint")))
+            })
+        {
+            assert_eq!(
+                messages.iter().filter(|m| m.role == Role::User).count(),
+                2,
+                "{messages:?}"
+            );
+            let bot_replies: Vec<String> = messages
+                .iter()
+                .filter(|m| m.role == Role::Bot)
+                .map(|m| {
+                    m.parts
+                        .iter()
+                        .filter_map(|p| match p {
+                            Part::Text(t) => Some(t.as_str()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .collect();
+            assert_eq!(bot_replies.len(), 3, "{bot_replies:?}");
+            assert_eq!(bot_replies[1], "gated-start gated-done");
+            assert!(
+                bot_replies[2].contains("CI failed on lint"),
+                "{bot_replies:?}"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "queued follow-up report turn did not finish: {messages:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_cancels_report_triggered_turn_cleanly_without_looping() {
+    let helper_dir = std::env::temp_dir().join(format!("mango-rep-stop-{}", std::process::id()));
+    let _cleanup = TempDirGuard(helper_dir.clone());
+    std::fs::create_dir_all(&helper_dir).unwrap();
+    let script = write_report_acp_agent(&helper_dir, "acp.py");
+    let prompt_log = helper_dir.join("prompts.jsonl");
+    let report_hang = helper_dir.join("report.hang");
+
+    let host = Host::with_providers(&report_provider(
+        &script,
+        &prompt_log,
+        None,
+        Some(&report_hang),
+    ));
+    let bot = create(&host, None).await;
+    let agent = host.reporting_agent();
+
+    host.turn(bot, &format!("delegate {} Build arm64", agent.0))
+        .await;
+    std::fs::write(&report_hang, "1").unwrap();
+
+    let report_out = std::process::Command::new(MANGO)
+        .args(["report", &bot.0.to_string(), "Build broken on arm64"])
+        .env("MANGO_SOCK", host.dir.join("mango.sock"))
+        .env("MANGO_SESSION", agent.0.to_string())
+        .output()
+        .unwrap();
+    assert!(report_out.status.success());
+
+    let mut sub_client = host.client().await;
+    let (sub_resp, mut sub_events) = sub_client
+        .request_stream::<Bots>(BotsRequest::Subscribe(bot))
+        .await
+        .unwrap();
+    assert_eq!(sub_resp, BotsResponse::Accepted);
+
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(5), sub_events.next())
+        .await
+        .expect("timed out waiting for report turn start")
+    {
+        let event = event.unwrap();
+        if matches!(&event, BotEvent::Text(text) if text.contains("working on report")) {
+            break;
+        }
+    }
+
+    assert_eq!(
+        host.request(BotsRequest::Stop(bot)).await,
+        BotsResponse::Accepted
+    );
+
+    let mut stopped = Vec::new();
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(5), sub_events.next())
+        .await
+        .expect("timed out waiting for report stop finish")
+    {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        stopped.push(event);
+        if last {
+            break;
+        }
+    }
+    assert_eq!(stopped.last(), Some(&BotEvent::Finished));
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!host.replying(bot).await);
+
+    let prompts: Vec<serde_json::Value> = std::fs::read_to_string(&prompt_log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        prompts.len(),
+        2,
+        "report turn must not loop after Stop: {prompts:?}"
+    );
+
+    let BotsResponse::History { messages, replying } =
+        host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    assert_eq!(replying, None);
+    assert_eq!(
+        messages.last().map(|m| (&m.role, &m.parts)),
+        Some((
+            &Role::Bot,
+            &vec![Part::Text("working on report".to_owned())]
+        ))
+    );
 }
