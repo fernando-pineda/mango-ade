@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage, BotSpec, Bots,
     BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer, Effort,
@@ -433,7 +433,9 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::Update { bot, spec } => shared.update(bot, spec),
             BotsRequest::Delete(bot) => shared.delete(bot).await,
             BotsRequest::History(bot) => shared.history(bot),
-            BotsRequest::Send { bot, text, images } => shared.clone().send(bot, text, images, events),
+            BotsRequest::Send { bot, text, images } => {
+                shared.clone().send(bot, text, images, events)
+            }
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
             BotsRequest::Clear(bot) => shared.clear(bot),
@@ -814,11 +816,9 @@ impl<H: Host> Shared<H> {
             .and_then(|state| state.turn.clone());
         if let Some(turn) = turn {
             turn.stop.cancel();
-            let _ = tokio::time::timeout(
-                STOP_GRACE + Duration::from_secs(2),
-                turn.ended.cancelled(),
-            )
-            .await;
+            let _ =
+                tokio::time::timeout(STOP_GRACE + Duration::from_secs(2), turn.ended.cancelled())
+                    .await;
         }
         BotsResponse::Accepted
     }
@@ -1211,21 +1211,17 @@ impl<H: Host> Shared<H> {
 
         let paths = self.write_workspace_attachments(bot, images)?;
         let note = format!(
-            "Attached image files in your workspace (read these files directly):
-{}",
+            "Attached image files in your workspace (read these files directly):\n{}",
             paths
                 .iter()
                 .map(|path| format!("- {path}"))
                 .collect::<Vec<_>>()
-                .join("
-")
+                .join("\n")
         );
         let combined = if prompt_text.trim().is_empty() {
             note
         } else {
-            format!("{prompt_text}
-
-{note}")
+            format!("{prompt_text}\n\n{note}")
         };
         Ok(vec![json!({ "type": "text", "text": combined })])
     }
@@ -1240,7 +1236,8 @@ impl<H: Host> Shared<H> {
         let stamp = now_ms();
         let mut paths = Vec::with_capacity(images.len());
         for (index, image) in images.iter().enumerate() {
-            let filename = safe_attachment_filename(stamp, index, image.name.as_deref(), &image.mime_type);
+            let filename =
+                safe_attachment_filename(stamp, index, image.name.as_deref(), &image.mime_type);
             let target = dir.join(&filename);
             std::fs::write(&target, &image.data).map_err(|error| error.to_string())?;
             paths.push(format!("attachments/{filename}"));
