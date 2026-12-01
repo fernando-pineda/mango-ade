@@ -1,5 +1,9 @@
 use std::io;
 use std::os::unix::fs::PermissionsExt;
+#[cfg(any(not(target_os = "linux"), test))]
+use std::path::Path;
+#[cfg(not(target_os = "linux"))]
+use std::path::PathBuf;
 
 use clap::Args;
 use mango_client::ClientError;
@@ -14,17 +18,56 @@ use crate::command::{CommandError, connect, print_json};
 use crate::ping;
 
 #[cfg(target_os = "linux")]
-const START_DAEMON: &str = "systemctl --user enable --now mango.service";
-#[cfg(target_os = "linux")]
-const RESTART_DAEMON: &str = "systemctl --user restart mango.service";
-#[cfg(target_os = "linux")]
 const START_TAILSCALE: &str = "sudo tailscale up";
 #[cfg(not(target_os = "linux"))]
-const START_DAEMON: &str = "open -a Mango";
-#[cfg(not(target_os = "linux"))]
-const RESTART_DAEMON: &str = "pkill -f 'mango daemon --local'; open -a Mango";
-#[cfg(not(target_os = "linux"))]
 const START_TAILSCALE: &str = "open -a Tailscale";
+#[cfg(any(not(target_os = "linux"), test))]
+const MACOS_INSTALL_FIX: &str = "curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh (or download Mango-macos-aarch64.app.zip from https://github.com/fernando-pineda/mango-ade/releases/latest)";
+
+#[cfg(target_os = "linux")]
+fn start_daemon_fix() -> &'static str {
+    "systemctl --user enable --now mango.service"
+}
+
+#[cfg(target_os = "linux")]
+fn restart_daemon_fix() -> &'static str {
+    "systemctl --user restart mango.service"
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_daemon_fix() -> &'static str {
+    macos_fixes().0
+}
+
+#[cfg(not(target_os = "linux"))]
+fn restart_daemon_fix() -> &'static str {
+    macos_fixes().1
+}
+
+#[cfg(not(target_os = "linux"))]
+fn macos_fixes() -> (&'static str, &'static str) {
+    let user_app = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join("Applications/Mango.app"));
+    macos_daemon_fixes(Path::new("/Applications/Mango.app"), user_app.as_deref())
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn macos_daemon_fixes(system_app: &Path, user_app: Option<&Path>) -> (&'static str, &'static str) {
+    if system_app.is_dir() {
+        (
+            "open -a Mango",
+            "pkill -f 'mango daemon --local'; open -a Mango",
+        )
+    } else if user_app.is_some_and(Path::is_dir) {
+        (
+            "open -a ~/Applications/Mango.app",
+            "pkill -f 'mango daemon --local'; open -a ~/Applications/Mango.app",
+        )
+    } else {
+        (MACOS_INSTALL_FIX, MACOS_INSTALL_FIX)
+    }
+}
 
 #[derive(Args)]
 pub struct DoctorArgs {
@@ -124,12 +167,12 @@ async fn daemon() -> Check {
             NAME,
             true,
             format!("daemon {daemon} differs from cli {cli}"),
-            Some(RESTART_DAEMON),
+            Some(restart_daemon_fix()),
         ),
         Err(CommandError::Client(error @ ClientError::Handshake(_))) => {
             Check::missing(NAME, true, error.to_string(), Some("mango update"))
         }
-        Err(error) => Check::missing(NAME, true, error.to_string(), Some(START_DAEMON)),
+        Err(error) => Check::missing(NAME, true, error.to_string(), Some(start_daemon_fix())),
     }
 }
 
@@ -161,7 +204,7 @@ fn state() -> Check {
             NAME,
             true,
             format!("{} does not exist yet", root.display()),
-            Some(START_DAEMON),
+            Some(start_daemon_fix()),
         ),
         Err(error) => Check::missing(
             NAME,
@@ -216,7 +259,7 @@ fn session_env() -> Check {
             NAME,
             false,
             "the daemon has not read the login shell yet".to_owned(),
-            Some(START_DAEMON),
+            Some(start_daemon_fix()),
         ),
         Err(error) => Check::missing(NAME, false, error, None),
     }
@@ -252,7 +295,7 @@ mod linux {
 
     use tokio::process::Command;
 
-    use super::{Check, START_DAEMON};
+    use super::{Check, start_daemon_fix};
     use crate::command::capture;
 
     const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh";
@@ -298,7 +341,7 @@ mod linux {
         if property("ActiveState") == "active" && property("UnitFileState") == "enabled" {
             Check::ok(NAME, false, detail)
         } else {
-            Check::missing(NAME, false, detail, Some(START_DAEMON))
+            Check::missing(NAME, false, detail, Some(start_daemon_fix()))
         }
     }
 
@@ -353,5 +396,58 @@ mod display {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MACOS_INSTALL_FIX, macos_daemon_fixes};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "mango-doctor-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn macos_fixes_require_an_installed_app_bundle() {
+        let dir = TempDir::new();
+        let system_app = dir.0.join("SystemApplications/Mango.app");
+        let user_app = dir.0.join("UserApplications/Mango.app");
+
+        let (start, restart) = macos_daemon_fixes(&system_app, Some(&user_app));
+        assert_eq!(start, MACOS_INSTALL_FIX);
+        assert_eq!(restart, MACOS_INSTALL_FIX);
+        assert!(!start.contains("open -a Mango"));
+
+        std::fs::create_dir_all(&user_app).unwrap();
+        let (start, restart) = macos_daemon_fixes(&system_app, Some(&user_app));
+        assert_eq!(start, "open -a ~/Applications/Mango.app");
+        assert_eq!(
+            restart,
+            "pkill -f 'mango daemon --local'; open -a ~/Applications/Mango.app"
+        );
+
+        std::fs::create_dir_all(&system_app).unwrap();
+        let (start, restart) = macos_daemon_fixes(&system_app, Some(&user_app));
+        assert_eq!(start, "open -a Mango");
+        assert_eq!(restart, "pkill -f 'mango daemon --local'; open -a Mango");
     }
 }

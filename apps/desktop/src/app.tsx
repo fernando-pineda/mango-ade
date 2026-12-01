@@ -10,6 +10,7 @@ import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
 import { ModsFooter } from "@/mods/footer"
 import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
 import { CommandPalette } from "@/palette/command-palette"
+import { DaemonStartupBanner } from "@/components/daemon-startup-banner"
 import { ConnectionBanner } from "@/shell/connection-banner"
 import { ZoomToast } from "@/shell/zoom-toast"
 import { installShortcuts } from "@/install-shortcuts"
@@ -46,6 +47,7 @@ function DesktopApp() {
     <div className="flex h-full">
       <AgentsSidebar onNewAgent={openNewAgent} />
       <main className="flex min-w-0 flex-1 flex-col">
+        <DaemonStartupBanner />
         <div className="min-h-0 flex-1">
           <div className={view === "terminals" ? "flex h-full flex-col" : "hidden"}>
             <AgentTabStrip />
