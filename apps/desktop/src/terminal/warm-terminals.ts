@@ -24,7 +24,8 @@ import { createStore } from "@/lib/store"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 
 import { linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink } from "./links"
-import { linkHint, type LinkHint } from "./link-hint"
+import { linkHint, type LinkHint, type MediaPreviewSource } from "./link-hint"
+import { createMediaPreviewCache, extractMediaTargets, mediaInfoForPath } from "./media-preview-cache"
 import { gridFor, type Box, type Grid } from "./pane-grid"
 import { runPaste } from "./paste"
 
@@ -59,6 +60,9 @@ const HOLDER_ANSWERED_QUERIES = [
 ]
 
 const warm = new Map<SessionKey, WarmTerminal>()
+const mediaPreviews = createMediaPreviewCache()
+const MEDIA_SCAN_DEBOUNCE_MS = 120
+const MEDIA_SCAN_BACKLOG_ROWS = 40
 
 export const conditions = createStore<ReadonlyMap<SessionKey, Condition>>(new Map())
 
@@ -134,6 +138,25 @@ async function pathResolver(place: PlaceId, key: SessionKey): Promise<((target: 
   return (target) => resolvePath(target, cwd, home)
 }
 
+function mediaSourceFor(place: PlaceId, path: string): MediaPreviewSource | undefined {
+  if (mediaInfoForPath(path) === null) return undefined
+  return {
+    getCached: () => mediaPreviews.getCached(place, path),
+    load: () => mediaPreviews.load(place, path),
+  }
+}
+
+function collectMediaRange(term: Terminal, startRow: number, endRow: number, candidates: Set<string>) {
+  const buffer = term.buffer.active
+  const clampedStart = Math.max(0, startRow)
+  const clampedEnd = Math.min(buffer.length - 1, endRow)
+  for (let row = clampedStart; row <= clampedEnd; row += 1) {
+    if (row > clampedStart && buffer.getLine(row)?.isWrapped) continue
+    const line = readLogicalLine((y) => buffer.getLine(y), row)
+    for (const target of extractMediaTargets(line.text)) candidates.add(target)
+  }
+}
+
 function linkProvider(term: Terminal, place: PlaceId, key: SessionKey, hint: LinkHint): ILinkProvider {
   return {
     provideLinks(row, callback) {
@@ -142,20 +165,29 @@ function linkProvider(term: Terminal, place: PlaceId, key: SessionKey, hint: Lin
         .then((resolve) => linksForLine(line, row, resolve, (paths) => pathKinds(place, paths)))
         .then(
           (links) => {
+            for (const link of links) {
+              if ((link.kind === "file" || link.kind === "symlink") && mediaInfoForPath(link.target) !== null) {
+                void mediaPreviews.preload(place, link.target)
+              }
+            }
             callback(
-              links.map((link) => ({
-                range: link.range,
-                text: link.text,
-                activate: (event) => {
-                  if (!opensLink(event)) return
-                  hint.hide()
-                  openLink(place, link)
-                },
-                hover: () => {
-                  hint.show(link.range, linkAction(link))
-                },
-                leave: hint.hide,
-              })),
+              links.map((link) => {
+                const media =
+                  link.kind === "file" || link.kind === "symlink" ? mediaSourceFor(place, link.target) : undefined
+                return {
+                  range: link.range,
+                  text: link.text,
+                  activate: (event) => {
+                    if (!opensLink(event)) return
+                    hint.hide()
+                    openLink(place, link)
+                  },
+                  hover: (event) => {
+                    hint.show(link.range, linkAction(link), { modifier: opensLink(event), media })
+                  },
+                  leave: hint.hide,
+                }
+              }),
             )
           },
           (error: unknown) => {
@@ -189,8 +221,11 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
       if (/^https?:/i.test(uri)) openUrl(uri).catch(report)
       else revealFileUri(place, uri)
     },
-    hover: (_event, uri, range) => {
-      hint.show(range, uri)
+    hover: (event, uri, range) => {
+      const filePath = parseFileUri(uri)
+      const media = filePath !== null ? mediaSourceFor(place, filePath) : undefined
+      if (filePath !== null && media !== undefined) void mediaPreviews.preload(place, filePath)
+      hint.show(range, uri, { modifier: opensLink(event), media })
     },
     leave: hint.hide,
   }
@@ -288,6 +323,27 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     void runPaste(key, (onProgress) => pasteFiles(place, session, paths, onProgress), insert)
   }
 
+  let scanTimer: ReturnType<typeof setTimeout> | null = null
+  const scanOutputMedia = () => {
+    scanTimer = null
+    if (disposed) return
+    const buffer = term.buffer.active
+    const candidates = new Set<string>()
+    collectMediaRange(term, buffer.baseY - MEDIA_SCAN_BACKLOG_ROWS, buffer.length - 1, candidates)
+    if (buffer.viewportY < buffer.baseY) {
+      collectMediaRange(term, buffer.viewportY, buffer.viewportY + term.rows - 1, candidates)
+    }
+    if (candidates.size === 0) return
+    void pathResolver(place, key).then((resolve) => {
+      if (disposed || resolve === null) return
+      for (const target of candidates) void mediaPreviews.preload(place, resolve(target))
+    })
+  }
+  const writeParsed = term.onWriteParsed(() => {
+    if (scanTimer !== null) clearTimeout(scanTimer)
+    scanTimer = setTimeout(scanOutputMedia, MEDIA_SCAN_DEBOUNCE_MS)
+  })
+
   const rendered = term.onRender(() => {
     const cell = cellOf(term)
     if (fittedBox && cell && (cell.width !== fittedCell?.width || cell.height !== fittedCell.height)) fit(fittedBox)
@@ -295,11 +351,17 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
 
   const dispose = () => {
     disposed = true
+    if (scanTimer !== null) {
+      clearTimeout(scanTimer)
+      scanTimer = null
+    }
+    writeParsed.dispose()
     typed.dispose()
     binary.dispose()
     resized.dispose()
     rendered.dispose()
     links.dispose()
+    hint.dispose()
     host.removeEventListener("paste", onNativePaste, true)
     if (attachment !== null) detach(attachment).catch(report)
     term.dispose()
@@ -334,5 +396,6 @@ export function disposeGone(isGone: (key: SessionKey) => boolean) {
     warm.delete(key)
     remaining.delete(key)
   }
+  if (warm.size === 0) mediaPreviews.clear()
   conditions.set(remaining)
 }
