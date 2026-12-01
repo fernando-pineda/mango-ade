@@ -1,5 +1,5 @@
 import React from "react";
-import { u, MANGO } from "../theme";
+import { u } from "../theme";
 
 export const MangoLogo: React.FC<{ size: number; color?: string }> = ({
   size,
@@ -39,95 +39,6 @@ export const MangoAppIcon: React.FC<{ size: number }> = ({ size }) => (
   </div>
 );
 
-export type AgentState = "working" | "waiting" | "unseen" | "done" | "idle";
-
-export const StateIndicator: React.FC<{
-  state: AgentState;
-  frame: number;
-  size?: number;
-}> = ({ state, frame, size = u(15) }) => {
-  const angle = (frame * 7) % 360;
-  return (
-    <div
-      style={{
-        width: size,
-        height: size,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-      }}
-    >
-      {state === "working" ? (
-        <div
-          style={{
-            width: size * 0.68,
-            height: size * 0.68,
-            borderRadius: "50%",
-            border: `${u(1.6)}px solid ${MANGO.amber}`,
-            borderTopColor: "transparent",
-            transform: `rotate(${angle}deg)`,
-          }}
-        />
-      ) : (
-        <div
-          style={{
-            width: size * 0.54,
-            height: size * 0.54,
-            borderRadius: "50%",
-            backgroundColor:
-              state === "waiting"
-                ? MANGO.amber
-                : state === "unseen"
-                  ? MANGO.sky
-                  : "transparent",
-            border:
-              state === "done"
-                ? `${u(1.6)}px solid rgba(52, 211, 153, 0.85)`
-                : state === "idle"
-                  ? `${u(1.6)}px solid rgba(149, 149, 157, 0.6)`
-                  : "none",
-          }}
-        />
-      )}
-    </div>
-  );
-};
-
-export const BotAvatarGraphic: React.FC<{
-  color: string;
-  size: number;
-  frame?: number;
-}> = ({ color, size, frame = 0 }) => {
-  const blink = frame % 180 > 173;
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 40 40"
-      style={{ display: "block", flexShrink: 0 }}
-    >
-      <defs>
-        <radialGradient id={`bot-${color.replace("#", "")}`} cx="35%" cy="30%" r="70%">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.45" />
-          <stop offset="35%" stopColor={color} stopOpacity="1" />
-          <stop offset="100%" stopColor={color} stopOpacity="0.72" />
-        </radialGradient>
-      </defs>
-      <circle cx="20" cy="20" r="18" fill={`url(#bot-${color.replace("#", "")})`} />
-      <circle cx="20" cy="20" r="17.5" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
-      <ellipse cx="14.5" cy="18.5" rx="2.1" ry={blink ? 0.5 : 2.8} fill="#141416" />
-      <ellipse cx="25.5" cy="18.5" rx="2.1" ry={blink ? 0.5 : 2.8} fill="#141416" />
-      {!blink && (
-        <>
-          <circle cx="15.3" cy="17.4" r="0.8" fill="#FFFFFF" />
-          <circle cx="26.3" cy="17.4" r="0.8" fill="#FFFFFF" />
-        </>
-      )}
-    </svg>
-  );
-};
-
 export const MacCursor: React.FC<{
   x: number;
   y: number;
@@ -150,7 +61,7 @@ export const MacCursor: React.FC<{
         transformOrigin: "2px 2px",
       }}
     >
-      {ripple > 0 && ripple < 1 && (
+      {ripple > 0 && ripple < 1 ? (
         <div
           style={{
             position: "absolute",
@@ -159,19 +70,19 @@ export const MacCursor: React.FC<{
             width: u(28),
             height: u(28),
             borderRadius: "50%",
-            border: `${u(2)}px solid rgba(245, 176, 65, ${(1 - ripple) * 0.8})`,
-            backgroundColor: `rgba(245, 176, 65, ${(1 - ripple) * 0.22})`,
-            transform: `scale(${0.4 + ripple * 1.3})`,
+            border: `${u(2)}px solid rgba(245, 176, 65, ${(1 - ripple) * 0.85})`,
+            backgroundColor: `rgba(245, 176, 65, ${(1 - ripple) * 0.24})`,
+            transform: `scale(${0.4 + ripple * 1.35})`,
           }}
         />
-      )}
+      ) : null}
       <svg
         width={u(24)}
         height={u(28)}
         viewBox="0 0 24 28"
         style={{
           display: "block",
-          filter: `drop-shadow(0 ${u(2.5)}px ${u(4)}px rgba(0,0,0,0.35))`,
+          filter: `drop-shadow(0 ${u(2.5)}px ${u(4)}px rgba(0,0,0,0.4))`,
         }}
       >
         <path
@@ -204,7 +115,7 @@ export const TouchIndicator: React.FC<{
         height: u(44),
         borderRadius: "50%",
         backgroundColor: `rgba(255, 255, 255, ${opacity * 0.28})`,
-        border: `${u(1.8)}px solid rgba(255, 255, 255, ${opacity * 0.65})`,
+        border: `${u(2)}px solid rgba(255, 255, 255, ${opacity * 0.72})`,
         transform: `scale(${scale})`,
         pointerEvents: "none",
         zIndex: 80,

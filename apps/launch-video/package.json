@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "capture": "node scripts/capture-real-app.mjs",
     "studio": "remotion studio",
     "typecheck": "tsc --noEmit",
     "build": "remotion bundle src/index.ts",
