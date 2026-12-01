@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+archive_only=0
+no_upload=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --archive-only)
+      archive_only=1
+      no_upload=1
+      shift
+      ;;
+    --no-upload)
+      no_upload=1
+      shift
+      ;;
+    *)
+      echo "usage: $0 [--archive-only] [--no-upload]" >&2
+      exit 1
+      ;;
+  esac
+done
+
+build_number="${IOS_BUILD_NUMBER:-1}"
+asc_key_id="${ASC_KEY_ID:-}"
+asc_issuer_id="${ASC_ISSUER_ID:-}"
+asc_key_path="${ASC_KEY_PATH:-}"
+if [[ -z "$asc_key_path" && -n "$asc_key_id" ]]; then
+  asc_key_path="$HOME/.appstoreconnect/private_keys/AuthKey_${asc_key_id}.p8"
+fi
+
+configure_asc_env() {
+  if [[ -n "$asc_key_id" || -n "$asc_issuer_id" || -n "$asc_key_path" ]]; then
+    if [[ -z "$asc_key_id" || -z "$asc_issuer_id" || ! -f "$asc_key_path" ]]; then
+      echo "ASC_KEY_ID, ASC_ISSUER_ID, and an existing ASC_KEY_PATH (.p8) must all be set" >&2
+      exit 1
+    fi
+    export APPLE_API_KEY="$asc_key_id"
+    export APPLE_API_ISSUER="$asc_issuer_id"
+    export APPLE_API_KEY_PATH="$asc_key_path"
+  elif [[ "$no_upload" -eq 0 ]]; then
+    echo "ASC_KEY_ID and ASC_ISSUER_ID are required for TestFlight upload" >&2
+    exit 1
+  fi
+}
+
+ensure_ios_project() {
+  if [[ ! -d "src-tauri/gen/apple" ]]; then
+    pnpm ios:init
+  fi
+}
+
+apply_opaque_icons() {
+  local source_icon="src-tauri/icons/ios-icon-1024.png"
+  local iconset_dir="src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset"
+  if [[ ! -f "$source_icon" ]]; then
+    echo "missing opaque iOS icon: $source_icon" >&2
+    exit 1
+  fi
+  python3 - "$source_icon" "$iconset_dir" <<'PY'
+import json, pathlib, subprocess, sys
+
+src = pathlib.Path(sys.argv[1]).resolve()
+iconset = pathlib.Path(sys.argv[2]).resolve()
+contents = json.loads((iconset / "Contents.json").read_text())
+
+seen = set()
+for entry in contents.get("images", []):
+    filename = entry.get("filename")
+    if not filename or filename in seen:
+        continue
+    seen.add(filename)
+    w_pt = float(entry["size"].split("x")[0])
+    scale = float(entry["scale"].rstrip("x"))
+    px = int(round(w_pt * scale))
+    dst = iconset / filename
+    subprocess.run(
+        ["sips", "-z", str(px), str(px), str(src), "--out", str(dst)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    alpha = subprocess.check_output(
+        ["sips", "-g", "hasAlpha", str(dst)], text=True
+    )
+    if "hasAlpha: no" not in alpha:
+        raise SystemExit(f"icon has alpha channel: {dst}")
+PY
+}
+
+apply_dark_launch_screen() {
+  local storyboard="src-tauri/gen/apple/LaunchScreen.storyboard"
+  python3 - "$storyboard" <<'PY'
+import pathlib, re, sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+replacement = '<color key="backgroundColor" red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>'
+updated = re.sub(r'<color key="backgroundColor"[^/]*/>', replacement, text)
+path.write_text(updated)
+PY
+}
+
+build_config_override() {
+  python3 - "$build_number" "${APPLE_DEVELOPMENT_TEAM:-}" <<'PY'
+import json, sys
+
+ios = {"bundleVersion": sys.argv[1]}
+if sys.argv[2]:
+    ios["developmentTeam"] = sys.argv[2]
+print(json.dumps({"bundle": {"iOS": ios}}))
+PY
+}
+
+apply_build_number() {
+  local plist="src-tauri/gen/apple/mango-desktop_iOS/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$plist"
+}
+
+verify_built_plist() {
+  local plist="$1"
+  python3 - "$plist" "$build_number" <<'PY'
+import plistlib, sys
+
+with open(sys.argv[1], "rb") as fh:
+    data = plistlib.load(fh)
+
+expected = {
+    "CFBundleIdentifier": "app.mango.ios",
+    "CFBundleShortVersionString": "1.0.0",
+    "CFBundleVersion": sys.argv[2],
+    "CFBundleDisplayName": "Mango",
+    "ITSAppUsesNonExemptEncryption": False,
+    "UIStatusBarStyle": "UIStatusBarStyleLightContent",
+}
+for key, val in expected.items():
+    if data.get(key) != val:
+        raise SystemExit(f"Info.plist mismatch for {key}: got {data.get(key)!r}, expected {val!r}")
+if not data.get("NSLocalNetworkUsageDescription"):
+    raise SystemExit("Info.plist missing NSLocalNetworkUsageDescription")
+PY
+}
+
+find_ipa() {
+  find src-tauri/gen/apple/build -name '*.ipa' -type f | head -n 1
+}
+
+find_archive_plist() {
+  find src-tauri/gen/apple/build -path '*.xcarchive/Products/Applications/*.app/Info.plist' -type f | head -n 1
+}
+
+configure_asc_env
+ensure_ios_project
+apply_opaque_icons
+apply_dark_launch_screen
+apply_build_number
+
+config_override="$(build_config_override)"
+build_args=(tauri ios build --ci --target aarch64 --export-method app-store-connect --config "$config_override")
+if [[ "$archive_only" -eq 1 ]]; then
+  build_args+=(--archive-only)
+fi
+
+pnpm "${build_args[@]}"
+
+archive_plist="$(find_archive_plist)"
+if [[ -n "$archive_plist" ]]; then
+  verify_built_plist "$archive_plist"
+fi
+
+if [[ "$archive_only" -eq 1 ]]; then
+  exit 0
+fi
+
+ipa_path="$(find_ipa)"
+if [[ -z "$ipa_path" ]]; then
+  echo "expected exported .ipa under src-tauri/gen/apple/build" >&2
+  exit 1
+fi
+
+if [[ "$no_upload" -eq 1 ]]; then
+  echo "built IPA: $ipa_path"
+  exit 0
+fi
+
+xcrun altool --upload-app \
+  -f "$ipa_path" \
+  --api-key "$asc_key_id" \
+  --api-issuer "$asc_issuer_id" \
+  --p8-file-path "$asc_key_path" \
+  --show-progress

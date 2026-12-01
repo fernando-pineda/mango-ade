@@ -1,5 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "version": "1.0.0",
   "identifier": "app.mango.ios",
   "app": {
     "windows": [
@@ -12,6 +13,8 @@
   "bundle": {
     "active": true,
     "iOS": {
+      "developmentTeam": "JV42856K58",
+      "bundleVersion": "1",
       "minimumSystemVersion": "15.0"
     }
   }
