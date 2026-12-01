@@ -132,6 +132,18 @@ describe("focused session", () => {
   it("is nobody without an active agent", () => {
     expect(focusedSession({ active: null, layouts: {}, tabs: {} }, "terminals", true)).toBeNull()
   })
+
+  it("falls back to workspace.active on mobile when no desktop layout exists and ignores desktop tabs", () => {
+    expect(focusedSession({ active: "host:1", layouts: {}, tabs: {} }, "terminals", true, true)).toBe("host:1")
+    const withBrowserTab = {
+      active: "host:1",
+      layouts: {},
+      tabs: { "host:1": { open: [{ kind: "browser" as const, session: "host:1" }], active: "browser:host:1" } },
+    }
+    expect(focusedSession(withBrowserTab, "terminals", true, true)).toBe("host:1")
+    expect(focusedSession({ active: "host:1", layouts: {}, tabs: {} }, "terminals", false, true)).toBeNull()
+    expect(focusedSession({ active: "host:1", layouts: {}, tabs: {} }, "bots", true, true)).toBeNull()
+  })
 })
 
 describe("focus and notifications together", () => {
