@@ -1,28 +1,28 @@
-import { useMemo, useState, type ReactNode } from "react"
+import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { useChat } from "@ai-sdk/react"
-import type { ChatStatus } from "ai"
+import type { ChatStatus, FileUIPart } from "ai"
 import { motion, useReducedMotion } from "motion/react"
 import type { AvatarState } from "open-bot-avatar"
 
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { prepareBotMessagePayload } from "@/components/ai-elements/prompt-attachments"
 import {
   PromptInput,
   PromptInputAttachButton,
   PromptInputAttachments,
   PromptInputBody,
+  PromptInputQueueButton,
   PromptInputSlashButton,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputToolbar,
   PromptInputTools,
-  type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Message, MessageContent } from "@/components/ui/message"
 import {
   MessageScroller,
+  MessageScrollerAutoEnd,
   MessageScrollerButton,
   MessageScrollerContent,
   MessageScrollerItem,
@@ -34,8 +34,8 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import type { PlaceId } from "@/lib/ipc"
 import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
 
-import { BotAvatar } from "./bot-avatar"
-import { useBotBackgroundSync } from "./background-sync"
+import { BotStatusAvatar } from "./bot-avatar"
+import { useBotBackgroundSync, useBotChatLifecycle } from "./background-sync"
 import { dispatchPreparedBotMessage, UserMessageContent } from "./user-message-content"
 import { ChatEventNotice } from "./chat-event-notice"
 import type { BotUIMessage } from "./chunks"
@@ -44,6 +44,7 @@ import { useBotDraft } from "./drafts"
 import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
 import type { Bot, Effort } from "./ipc"
 import { AssistantParts } from "./parts"
+import { BotQueuePanel } from "./queue-panel"
 import { botTransport } from "./transport"
 
 const MotionMessageScrollerItem = motion.create(MessageScrollerItem)
@@ -70,6 +71,8 @@ export function BotChat({
   efforts,
   history,
   replying,
+  revalidated = true,
+  listedReplying = false,
   savingEffort,
   subtitle,
   actions,
@@ -80,6 +83,8 @@ export function BotChat({
   efforts: readonly Effort[]
   history: BotUIMessage[]
   replying: BotUIMessage | null
+  revalidated?: boolean
+  listedReplying?: boolean
   savingEffort: boolean
   subtitle: string
   actions: ReactNode
@@ -95,6 +100,9 @@ export function BotChat({
     place,
     bot: bot.id,
     status,
+    messages,
+    revalidatedHistory: history,
+    revalidatedReplying: replying,
     initialReplying: replying,
     setMessages,
     resumeStream,
@@ -104,10 +112,29 @@ export function BotChat({
   const { text: draft, clear: clearDraft, updateText, textareaRef, syncSelection } = useBotDraft(place, bot.id)
   const [stopFailure, setStopFailure] = useState<string | null>(null)
   const shouldReduceMotion = useReducedMotion()
+  const [initialMessageIds] = useState<ReadonlySet<string>>(() => new Set(history.map((item) => item.id)))
   const running = status === "submitted" || status === "streaming"
   const watching = activeReplying !== null && !running && status !== "error"
-  const state = avatarState(status, messages, watching)
-  const busy = running || watching
+  const pendingSyncBusy = !revalidated && listedReplying && !running && status !== "error"
+  const state = avatarState(status, messages, watching || pendingSyncBusy)
+  const busy = running || watching || pendingSyncBusy
+  const sendPrepared = useCallback(
+    (payload: { text: string; files: FileUIPart[] }) => dispatchPreparedBotMessage(sendMessage, payload),
+    [sendMessage],
+  )
+  const { queue, submitMessage, pauseBeforeStop, pauseQueue, resumeQueue, clearQueue, removeQueuedItem } =
+    useBotChatLifecycle({
+      place,
+      bot: bot.id,
+      busy,
+      status,
+      state,
+      revalidated,
+      listedReplying,
+      sendPrepared,
+      clearDraft,
+      onError: setStopFailure,
+    })
   const choices = effortChoices(efforts, bot.spec.effort)
   const showEffort = efforts.length > 0 || bot.spec.effort !== null
   const currentEffort = effortLabel(efforts, bot.spec.effort)
@@ -124,19 +151,8 @@ export function BotChat({
 
   function handleStop() {
     if (!busy) return
+    pauseBeforeStop()
     stopTurn(setStopFailure)
-  }
-
-  async function handleSubmit({ text, files }: PromptInputMessage) {
-    setStopFailure(null)
-    const payload = await prepareBotMessagePayload(text, files)
-    if ("error" in payload) {
-      setStopFailure(payload.error)
-      return
-    }
-    if (payload.text.length === 0 && payload.files.length === 0) return
-    clearDraft()
-    void dispatchPreparedBotMessage(sendMessage, payload)
   }
 
   return (
@@ -144,7 +160,7 @@ export function BotChat({
       <MessageScrollerProvider autoScroll>
         <div className="flex min-h-0 flex-1 flex-col" data-bot-state={state}>
           <div className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
-            <BotAvatar avatar={bot.spec.avatar} size={40} state={state} />
+            <BotStatusAvatar avatar={bot.spec.avatar} size={40} state={state} />
             <div className="min-w-0 flex-1">
               <p className="truncate font-medium">{bot.spec.name}</p>
               <p className="truncate text-[12px] text-muted-foreground">{subtitle}</p>
@@ -166,14 +182,16 @@ export function BotChat({
               </Empty>
             ) : (
               <MessageScroller>
+                <MessageScrollerAutoEnd />
                 <MessageScrollerViewport>
                   <MessageScrollerContent aria-busy={busy} className="gap-6 px-4 py-4">
-                    {messages.map((message) =>
-                      message.role === "user" ? (
+                    {messages.map((message) => {
+                      const skipInitialAnimation = Boolean(shouldReduceMotion) || initialMessageIds.has(message.id)
+                      return message.role === "user" ? (
                         <MotionMessageScrollerItem
                           key={message.id}
                           animate="animate"
-                          initial={shouldReduceMotion ? false : "initial"}
+                          initial={skipInitialAnimation ? false : "initial"}
                           messageId={message.id}
                           scrollAnchor
                           variants={MESSAGE_ANIMATIONS["slide-up"].variants}
@@ -192,7 +210,7 @@ export function BotChat({
                         <MotionMessageScrollerItem
                           key={message.id}
                           animate="animate"
-                          initial={shouldReduceMotion ? false : "initial"}
+                          initial={skipInitialAnimation ? false : "initial"}
                           messageId={message.id}
                           variants={MESSAGE_ANIMATIONS["slide-up"].variants}
                         >
@@ -206,8 +224,8 @@ export function BotChat({
                             </MessageContent>
                           </Message>
                         </MessageScrollerItem>
-                      ),
-                    )}
+                      )
+                    })}
                     {watching ? (
                       <MessageScrollerItem key={activeReplying.id} messageId={activeReplying.id}>
                         <Message>
@@ -237,13 +255,21 @@ export function BotChat({
               </MessageScroller>
             )}
           </div>
+          <BotQueuePanel
+            queue={queue}
+            onClear={clearQueue}
+            onPause={pauseQueue}
+            onRemoveItem={removeQueuedItem}
+            onResume={resumeQueue}
+          />
           <div className="shrink-0 p-3">
             <PromptInput
+              allowSubmitWhileBusy
               busy={busy}
               commands={commands}
               initialHistory={initialHistory}
               value={draft}
-              onSubmit={handleSubmit}
+              onSubmit={submitMessage}
               onValueChange={updateText}
             >
               <PromptInputBody>
@@ -283,25 +309,28 @@ export function BotChat({
                     </Select>
                   ) : null}
                   <span className="hidden truncate text-[11px] text-muted-foreground sm:inline">
-                    Enter to send · Shift+Enter newline · ↑/↓ history
+                    {busy ? "Enter to queue · Shift+Enter newline · ↑/↓ history" : "Enter to send · Shift+Enter newline · ↑/↓ history"}
                   </span>
                 </PromptInputTools>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <PromptInputSubmit
-                        busy={busy}
-                        sendLabel="Send"
-                        status={status}
-                        stopLabel="Stop"
-                        onStop={handleStop}
-                      />
-                    }
-                  />
-                  <TooltipContent>
-                    <p>{busy ? "Stop" : "Send"}</p>
-                  </TooltipContent>
-                </Tooltip>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <PromptInputQueueButton />
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <PromptInputSubmit
+                          busy={busy}
+                          sendLabel="Send"
+                          status={status}
+                          stopLabel="Stop"
+                          onStop={handleStop}
+                        />
+                      }
+                    />
+                    <TooltipContent>
+                      <p>{busy ? "Stop" : "Send"}</p>
+                    </TooltipContent>
+                  </Tooltip>
+                </div>
               </PromptInputToolbar>
             </PromptInput>
           </div>

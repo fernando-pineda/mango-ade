@@ -79,7 +79,17 @@ export function BotHeaderActions({
   )
 }
 
-function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; providers: readonly Provider[] | null }) {
+function ChatPane({
+  place,
+  bot,
+  listedReplying,
+  providers,
+}: {
+  place: PlaceId
+  bot: Bot
+  listedReplying: boolean
+  providers: readonly Provider[] | null
+}) {
   const version = chatRevisionStore.use((current) => current)
   const [screenOpen, setScreenOpen] = useState(false)
   const [composioOpen, setComposioOpen] = useState(false)
@@ -120,7 +130,9 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
         bot={bot}
         efforts={efforts}
         history={history.loaded.messages}
+        listedReplying={listedReplying}
         place={place}
+        revalidated={history.revalidated}
         replying={history.loaded.replying}
         savingEffort={savingEffort}
         subtitle={effortFailure ?? (history.error === null ? subtitle : `Could not refresh: ${history.error}`)}
@@ -150,7 +162,8 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
 export function BotView() {
   const shown = shownBotStore.use((current) => current)
   const placeBots = botsStore.use((current) => (shown === null ? undefined : current.get(shown.place)))
-  const bot = placeBots?.bots.find((listed) => listed.bot.id === shown?.bot)?.bot
+  const listedBot = placeBots?.bots.find((listed) => listed.bot.id === shown?.bot)
+  const bot = listedBot?.bot
   const needsProviders = shown !== null && placeBots !== undefined && placeBots.providers === null
   useEffect(() => {
     if (needsProviders) void loadProviders(shown.place)
@@ -164,7 +177,13 @@ export function BotView() {
           <p>Choose a bot in the sidebar, or add one with +.</p>
         </div>
       ) : (
-        <ChatPane key={`${shown.place}-${String(bot.id)}`} bot={bot} place={shown.place} providers={placeBots?.providers ?? null} />
+        <ChatPane
+          key={`${shown.place}-${String(bot.id)}`}
+          bot={bot}
+          listedReplying={listedBot?.replying ?? false}
+          place={shown.place}
+          providers={placeBots?.providers ?? null}
+        />
       )}
     </section>
   )

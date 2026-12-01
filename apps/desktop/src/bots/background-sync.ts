@@ -1,50 +1,86 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import type { ChatStatus } from "ai"
+import type { ChatStatus, FileUIPart } from "ai"
+import type { AvatarState } from "open-bot-avatar"
 
+import { prepareBotMessagePayload, type PromptInputAttachmentFile } from "@/components/ai-elements/prompt-attachments"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 
 import { appendReport, historyToUi, storedToUi, type BotUIMessage, type UiHistory } from "./chunks"
 import { botHistory, stopBot, type StoredHistory, type StoredMessage } from "./ipc"
-import { refreshBots, subscribeBotReport } from "./store"
+import {
+  claimBotDispatch,
+  clearBotQueue,
+  dequeueBotMessage,
+  enqueueBotMessage,
+  getBotQueue,
+  pauseBotQueue,
+  registerActiveBotChat,
+  releaseBotDispatch,
+  removeBotQueueItem,
+  resumeBotQueue,
+  useBotDispatching,
+  useBotQueue,
+  type BotQueueState,
+} from "./queue"
+import {
+  chatRevisionStore,
+  getCachedBotHistory,
+  refreshBots,
+  setCachedBotHistory,
+  setLiveBotAvatarState,
+  subscribeBotReport,
+} from "./store"
 
 export type LoadedBotHistory = {
   key: string
   loaded: UiHistory | null
   error: string | null
+  revalidated: boolean
 }
 
 export function useBotHistory(place: PlaceId, bot: number, version: number): LoadedBotHistory | null {
   const key = `${place}-${String(bot)}-${String(version)}`
-  const [history, setHistory] = useState<LoadedBotHistory | null>(null)
+  const [history, setHistory] = useState<LoadedBotHistory | null>(() => {
+    const cached = getCachedBotHistory(place, bot, version)
+    return cached === null ? null : { key, loaded: cached, error: null, revalidated: false }
+  })
 
   useEffect(() => {
     let active = true
     botHistory(place, bot).then(
       (stored) => {
-        if (active) setHistory({ key, loaded: historyToUi(stored), error: null })
+        if (!active) return
+        const loaded = historyToUi(stored)
+        setCachedBotHistory(place, bot, version, loaded)
+        setHistory({ key, loaded, error: null, revalidated: true })
       },
       (failure: unknown) => {
         if (!active) return
-        setHistory((previous) =>
-          previous?.key === key && previous.loaded !== null
-            ? { ...previous, error: String(failure) }
-            : { key, loaded: null, error: String(failure) },
-        )
+        const cached = getCachedBotHistory(place, bot, version)
+        setHistory((previous) => {
+          const preserved = previous?.key === key && previous.loaded !== null ? previous.loaded : cached
+          return { key, loaded: preserved, error: String(failure), revalidated: true }
+        })
       },
     )
     return () => {
       active = false
     }
-  }, [place, bot, key])
+  }, [place, bot, version, key])
 
-  return history?.key === key ? history : null
+  if (history?.key === key) return history
+  const cached = getCachedBotHistory(place, bot, version)
+  return cached === null ? null : { key, loaded: cached, error: null, revalidated: false }
 }
 
 type SyncOptions = {
   place: PlaceId
   bot: number
   status: ChatStatus
+  messages: BotUIMessage[]
+  revalidatedHistory: BotUIMessage[]
+  revalidatedReplying: BotUIMessage | null
   initialReplying: BotUIMessage | null
   setMessages: (messages: BotUIMessage[] | ((messages: BotUIMessage[]) => BotUIMessage[])) => void
   resumeStream: () => Promise<void>
@@ -230,6 +266,7 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
     onStatusChange,
     onVisibilityChange,
     onPlaceStatusChange,
+    isSyncing: () => syncing,
   }
 }
 
@@ -237,6 +274,9 @@ export function useBotBackgroundSync({
   place,
   bot,
   status,
+  messages,
+  revalidatedHistory,
+  revalidatedReplying,
   initialReplying,
   setMessages,
   resumeStream,
@@ -250,6 +290,12 @@ export function useBotBackgroundSync({
   const statusRef = useRef<ChatStatus>(status)
   const stoppingRef = useRef(false)
   const mountedRef = useRef(true)
+  const hasLocalActivityRef = useRef(false)
+  const initialReplyingRef = useRef(initialReplying)
+  const lastRevalidatedRef = useRef<{ history: BotUIMessage[]; replying: BotUIMessage | null }>({
+    history: revalidatedHistory,
+    replying: revalidatedReplying,
+  })
   const actionsRef = useRef({ setMessages, resumeStream, stop, clearError })
   const controllerRef = useRef<ReturnType<typeof createBotSyncController> | null>(null)
 
@@ -258,19 +304,45 @@ export function useBotBackgroundSync({
   }, [setMessages, resumeStream, stop, clearError])
 
   useEffect(() => {
+    if (isActiveStatus(status)) hasLocalActivityRef.current = true
     statusRef.current = status
     controllerRef.current?.onStatusChange(status)
   }, [status])
 
   useEffect(() => {
+    setCachedBotHistory(place, bot, chatRevisionStore.get(), {
+      messages,
+      replying: isActiveStatus(status) ? null : watchingReplying,
+    })
+  }, [place, bot, messages, status, watchingReplying])
+
+  useEffect(() => {
+    const previous = lastRevalidatedRef.current
+    if (previous.history === revalidatedHistory && previous.replying === revalidatedReplying) return
+    lastRevalidatedRef.current = { history: revalidatedHistory, replying: revalidatedReplying }
+    if (
+      hasLocalActivityRef.current ||
+      isActiveStatus(statusRef.current) ||
+      stoppingRef.current ||
+      controllerRef.current?.isSyncing()
+    ) {
+      return
+    }
+    actionsRef.current.setMessages(revalidatedHistory)
+    setWatchingReplying(revalidatedReplying)
+    if (revalidatedReplying !== null) void controllerRef.current?.attachInitial()
+  }, [revalidatedHistory, revalidatedReplying])
+
+  useEffect(() => {
     mountedRef.current = true
+    hasLocalActivityRef.current = false
     const lifecycle = new AbortController()
     const controller = createBotSyncController(place, bot, {
       getStatus: () => statusRef.current,
       isUnmounted: () => lifecycle.signal.aborted,
       isStopping: () => stoppingRef.current,
-      setMessages: (messages) => {
-        actionsRef.current.setMessages(messages)
+      setMessages: (next) => {
+        actionsRef.current.setMessages(next)
       },
       setWatchingReplying,
       resumeStream: () => actionsRef.current.resumeStream(),
@@ -283,8 +355,11 @@ export function useBotBackgroundSync({
     })
     controllerRef.current = controller
 
-    const unsubReport = subscribeBotReport(place, bot, controller.onReport)
-    if (initialReplying !== null && !isActiveStatus(statusRef.current)) {
+    const unsubReport = subscribeBotReport(place, bot, (report) => {
+      hasLocalActivityRef.current = true
+      controller.onReport(report)
+    })
+    if (initialReplyingRef.current !== null && !isActiveStatus(statusRef.current)) {
       void controller.attachInitial()
     }
 
@@ -317,7 +392,7 @@ export function useBotBackgroundSync({
       window.removeEventListener("focus", onFocus)
       window.removeEventListener("online", onOnline)
     }
-  }, [place, bot, initialReplying])
+  }, [place, bot])
 
   const stopTurn = useCallback(
     (onFailure: (message: string | null) => void) => {
@@ -373,4 +448,145 @@ export function stopBotTurn(
     .finally(() => {
       options?.onSettled?.()
     })
+}
+
+export function useBotChatLifecycle({
+  place,
+  bot,
+  busy,
+  status,
+  state,
+  revalidated,
+  listedReplying,
+  sendPrepared,
+  clearDraft,
+  onError,
+}: {
+  place: PlaceId
+  bot: number
+  busy: boolean
+  status: ChatStatus
+  state: AvatarState
+  revalidated: boolean
+  listedReplying: boolean
+  sendPrepared: (payload: { text: string; files: FileUIPart[] }) => Promise<void>
+  clearDraft: () => void
+  onError: (message: string | null) => void
+}): {
+  queue: BotQueueState
+  submitMessage: (message: { text: string; files: readonly PromptInputAttachmentFile[] }) => Promise<void>
+  pauseBeforeStop: () => void
+  pauseQueue: () => void
+  resumeQueue: () => void
+  clearQueue: () => void
+  removeQueuedItem: (id: string) => void
+} {
+  const queue = useBotQueue(place, bot)
+  const dispatching = useBotDispatching(place, bot)
+  const busyRef = useRef(busy)
+  const dispatchingRef = useRef(dispatching)
+  const actionsRef = useRef({ sendPrepared, clearDraft, onError })
+
+  useEffect(() => {
+    busyRef.current = busy
+  }, [busy])
+
+  useEffect(() => {
+    dispatchingRef.current = dispatching
+  }, [dispatching])
+
+  useEffect(() => {
+    actionsRef.current = { sendPrepared, clearDraft, onError }
+  }, [sendPrepared, clearDraft, onError])
+
+  useEffect(() => {
+    const unregister = registerActiveBotChat(place, bot)
+    return () => {
+      unregister()
+      setLiveBotAvatarState(place, bot, null)
+      if (busyRef.current || getBotQueue(place, bot).items.length > 0) {
+        void refreshBots(place)
+      }
+    }
+  }, [place, bot])
+
+  useEffect(() => {
+    setLiveBotAvatarState(place, bot, state)
+  }, [place, bot, state])
+
+  useEffect(() => {
+    if (busy || status === "error" || dispatching || queue.paused || queue.items.length === 0) return
+    if (!revalidated && listedReplying) return
+    if (!claimBotDispatch(place, bot)) return
+
+    const next = dequeueBotMessage(place, bot)
+    if (next === null) {
+      releaseBotDispatch(place, bot)
+      return
+    }
+
+    void actionsRef.current
+      .sendPrepared(next)
+      .catch((failure: unknown) => {
+        pauseBotQueue(place, bot)
+        actionsRef.current.onError(String(failure))
+      })
+      .finally(() => {
+        releaseBotDispatch(place, bot)
+      })
+  }, [bot, busy, dispatching, listedReplying, place, queue.items.length, queue.paused, revalidated, status])
+
+  const submitMessage = useCallback(
+    async ({ text, files }: { text: string; files: readonly PromptInputAttachmentFile[] }) => {
+      actionsRef.current.onError(null)
+      const payload = await prepareBotMessagePayload(text, files)
+      if ("error" in payload) {
+        actionsRef.current.onError(payload.error)
+        return
+      }
+      if (payload.text.length === 0 && payload.files.length === 0) return
+      actionsRef.current.clearDraft()
+      const current = getBotQueue(place, bot)
+      if (busyRef.current || dispatchingRef.current || current.items.length > 0 || current.paused) {
+        const queued = enqueueBotMessage(place, bot, payload)
+        if (!queued.ok) actionsRef.current.onError(queued.error)
+        return
+      }
+      void actionsRef.current.sendPrepared(payload)
+    },
+    [bot, place],
+  )
+
+  const pauseBeforeStop = useCallback(() => {
+    if (getBotQueue(place, bot).items.length > 0) pauseBotQueue(place, bot)
+  }, [place, bot])
+
+  const pauseQueue = useCallback(() => {
+    pauseBotQueue(place, bot)
+  }, [place, bot])
+
+  const resumeQueue = useCallback(() => {
+    resumeBotQueue(place, bot)
+  }, [place, bot])
+
+  const clearQueue = useCallback(() => {
+    clearBotQueue(place, bot)
+  }, [place, bot])
+
+  const removeQueuedItem = useCallback(
+    (id: string) => {
+      removeBotQueueItem(place, bot, id)
+    },
+    [place, bot],
+  )
+
+  return {
+    queue,
+    submitMessage,
+    pauseBeforeStop,
+    pauseQueue,
+    resumeQueue,
+    clearQueue,
+    removeQueuedItem,
+  }
 }

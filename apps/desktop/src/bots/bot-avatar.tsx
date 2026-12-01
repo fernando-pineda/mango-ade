@@ -4,6 +4,7 @@ import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom"
 import { fluffy } from "open-bot-avatar/materials/fluffy"
 
 import { cn } from "@/lib/utils"
+import type { IndicatorState } from "@/sidebar/state-indicator"
 
 import type { BotSpec } from "./ipc"
 
@@ -51,4 +52,48 @@ export function BotAvatar({
   }, [avatar.shape, avatar.color, state, still])
 
   return <div ref={host} aria-hidden className={cn("shrink-0", className)} style={{ width: size, height: size }} />
+}
+
+export function isBotActiveAvatarState(state: AvatarState): boolean {
+  return state === "working" || state === "thinking"
+}
+
+export function avatarToIndicatorState(state: AvatarState): IndicatorState {
+  if (isBotActiveAvatarState(state)) return "working"
+  if (state === "waiting" || state === "blocked") return "waiting"
+  if (state === "done") return "done"
+  return "idle"
+}
+
+export function BotStatusAvatar({
+  avatar,
+  state = "idle",
+  stillWhenIdle = false,
+  size,
+  className,
+}: {
+  avatar: BotSpec["avatar"]
+  state?: AvatarState
+  stillWhenIdle?: boolean
+  size: number
+  className?: string
+}) {
+  const active = isBotActiveAvatarState(state)
+  const still = stillWhenIdle && state === "idle"
+
+  return (
+    <span
+      className={cn("relative inline-flex shrink-0 items-center justify-center rounded-full", className)}
+      data-bot-avatar-state={state}
+    >
+      {active ? (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute -inset-0.5 animate-pulse rounded-full ring-2 ring-amber-400/60 motion-reduce:animate-none"
+          data-bot-working-ring=""
+        />
+      ) : null}
+      <BotAvatar avatar={avatar} size={size} state={state} still={still} />
+    </span>
+  )
 }

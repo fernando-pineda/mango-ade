@@ -8,6 +8,7 @@ import {
   PromptInputAttachments,
   PromptInputBody,
   PromptInputButton,
+  PromptInputQueueButton,
   PromptInputSlashButton,
   PromptInputSubmit,
   PromptInputTextarea,
@@ -34,6 +35,7 @@ export function MobileComposer({
   placeholder,
   disabled = false,
   busy = false,
+  allowSubmitWhileBusy = false,
   status = "ready",
   showTouchKeys = false,
   defaultSheetOpen = false,
@@ -47,6 +49,7 @@ export function MobileComposer({
   placeholder: string
   disabled?: boolean
   busy?: boolean
+  allowSubmitWhileBusy?: boolean
   status?: PromptInputStatus
   showTouchKeys?: boolean
   defaultSheetOpen?: boolean
@@ -137,6 +140,7 @@ export function MobileComposer({
       style={{ paddingBottom }}
     >
       <PromptInput
+        allowSubmitWhileBusy={allowSubmitWhileBusy}
         beforeForm={floatingSheet}
         busy={busy}
         commands={commands}
@@ -187,13 +191,16 @@ export function MobileComposer({
               size="icon"
             />
           </PromptInputTools>
-          <PromptInputSubmit
-            busy={busy}
-            sendLabel="Send message"
-            status={status}
-            stopLabel="Stop response"
-            onStop={onStop}
-          />
+          <div className="flex shrink-0 items-center gap-1.5">
+            <PromptInputQueueButton />
+            <PromptInputSubmit
+              busy={busy}
+              sendLabel="Send message"
+              status={status}
+              stopLabel="Stop response"
+              onStop={onStop}
+            />
+          </div>
         </PromptInputToolbar>
       </PromptInput>
     </div>

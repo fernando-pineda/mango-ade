@@ -160,6 +160,7 @@ export type PromptInputProps = Omit<ComponentProps<"form">, "onSubmit"> & {
   onValueChange?: (value: string) => void
   disabled?: boolean
   busy?: boolean
+  allowSubmitWhileBusy?: boolean
   accept?: string
   multiple?: boolean
   maxFiles?: number
@@ -176,6 +177,7 @@ export function PromptInput({
   onValueChange,
   disabled = false,
   busy = false,
+  allowSubmitWhileBusy = false,
   accept,
   multiple = true,
   maxFiles,
@@ -276,10 +278,10 @@ export function PromptInput({
   const clampedActiveIndex =
     filteredCommands.length === 0 ? 0 : Math.min(activeCommandIndex, filteredCommands.length - 1)
 
-  const canSubmit = !disabled && !busy && (text.trim().length > 0 || files.length > 0)
+  const canSubmit = !disabled && (!busy || allowSubmitWhileBusy) && (text.trim().length > 0 || files.length > 0)
 
   const submit = useCallback(() => {
-    if (disabled || busy) return
+    if (disabled || (busy && !allowSubmitWhileBusy)) return
     const trimmed = text.trim()
     if (trimmed.length === 0 && files.length === 0) return
 
@@ -300,7 +302,7 @@ export function PromptInput({
     void Promise.resolve(onSubmit({ text: trimmed, files: outgoingFiles })).finally(() => {
       for (const item of outgoingFiles) revokeAttachmentUrl(item)
     })
-  }, [busy, disabled, files, isControlled, onSubmit, onValueChange, text])
+  }, [allowSubmitWhileBusy, busy, disabled, files, isControlled, onSubmit, onValueChange, text])
 
   const selectCommand = useCallback(
     (command: PromptInputCommand) => {
@@ -989,6 +991,48 @@ export function PromptInputSlashButton({
     >
       <SlashIcon animateOnHover size={14} />
     </PromptInputButton>
+  )
+}
+
+export type PromptInputQueueButtonProps = Omit<ComponentProps<typeof Button>, "type"> & {
+  queueLabel?: string
+}
+
+export function PromptInputQueueButton({
+  className,
+  queueLabel = "Queue",
+  size = "sm",
+  variant = "secondary",
+  onClick,
+  ...props
+}: PromptInputQueueButtonProps) {
+  const { busy, canSubmit, disabled, submit, variant: layoutVariant } = usePromptInputContext()
+  if (!busy || !canSubmit || disabled) return null
+
+  return (
+    <Button
+      aria-label={queueLabel}
+      className={cn(
+        "shrink-0 transition-all duration-150 active:scale-95",
+        layoutVariant === "mobile"
+          ? "h-9 gap-1 rounded-full bg-white px-3 text-xs font-medium text-black hover:bg-white/90"
+          : "h-7 gap-1 rounded-lg px-2.5 text-xs font-medium",
+        className,
+      )}
+      data-composer-queue=""
+      data-slot="prompt-input-queue"
+      size={layoutVariant === "mobile" ? "sm" : size}
+      type="button"
+      variant={layoutVariant === "mobile" ? "ghost" : variant}
+      onClick={(event) => {
+        onClick?.(event)
+        if (!event.defaultPrevented) submit()
+      }}
+      {...props}
+    >
+      <ArrowUpIcon animateOnHover size={layoutVariant === "mobile" ? 14 : 12} />
+      <span>{queueLabel}</span>
+    </Button>
   )
 }
 

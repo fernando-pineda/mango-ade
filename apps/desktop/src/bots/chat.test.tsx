@@ -1,10 +1,20 @@
 import { renderToStaticMarkup } from "react-dom/server"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { BotStatusAvatar, avatarToIndicatorState } from "./bot-avatar"
 import { BotChat } from "./chat"
 import type { BotUIMessage } from "./chunks"
 import { BOT_DRAFTS_STORAGE_KEY, clearBotDraft, getBotDraft, setBotDraft } from "./drafts"
 import type { Bot, Effort } from "./ipc"
+import { BotQueuePanel } from "./queue-panel"
+import {
+  clearCachedBotHistory,
+  dispatchBotReport,
+  getCachedBotHistory,
+  resolveBotAvatarState,
+  setCachedBotHistory,
+  setLiveBotAvatarState,
+} from "./store"
 
 const TEST_BOT: Bot = {
   id: 1,
@@ -31,11 +41,42 @@ const TEST_EFFORTS: readonly Effort[] = [
   { id: "high", name: "High" },
 ]
 
+function createMemoryStorage(): Storage {
+  const data = new Map<string, string>()
+  return {
+    get length() {
+      return data.size
+    },
+    clear() {
+      data.clear()
+    },
+    getItem(key: string) {
+      return data.get(key) ?? null
+    },
+    key(index: number) {
+      return [...data.keys()][index] ?? null
+    },
+    removeItem(key: string) {
+      data.delete(key)
+    },
+    setItem(key: string, value: string) {
+      data.set(key, value)
+    },
+  }
+}
+
 describe("BotChat", () => {
   beforeEach(() => {
+    vi.stubGlobal("localStorage", createMemoryStorage())
     clearBotDraft("local", TEST_BOT.id)
     clearBotDraft("local", SECOND_BOT.id)
+    clearCachedBotHistory("local", TEST_BOT.id)
+    setLiveBotAvatarState("local", TEST_BOT.id, null)
     localStorage.removeItem(BOT_DRAFTS_STORAGE_KEY)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
   })
 
   it("renders empty state, effort selector, and PromptInput composer when history is empty", () => {
@@ -522,5 +563,128 @@ describe("BotChat", () => {
       />,
     )
     expect(html).toContain("Create agent api-worker (demo-agent)")
+  })
+
+  it("renders MessageScrollerItem without content-visibility auto so initial bottom scroll height is exact", () => {
+    const history: BotUIMessage[] = Array.from({ length: 30 }, (_, index) => ({
+      id: `m-${String(index)}`,
+      role: index % 2 === 0 ? "user" : "assistant",
+      parts: [{ type: "text", text: `Message ${String(index + 1)}` }],
+    }))
+
+    const html = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={history}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(html).toContain('data-slot="message-scroller-item"')
+    expect(html).not.toContain("[content-visibility:auto]")
+    expect(html).not.toContain("[contain-intrinsic-size:auto_10rem]")
+  })
+
+  it("caches per-bot history across version and updates cache on bot-report", () => {
+    const initial: BotUIMessage[] = [{ id: "u1", role: "user", parts: [{ type: "text", text: "Hi" }] }]
+    setCachedBotHistory("local", TEST_BOT.id, 0, { messages: initial, replying: null })
+    expect(getCachedBotHistory("local", TEST_BOT.id, 0)?.messages).toHaveLength(1)
+    expect(getCachedBotHistory("local", TEST_BOT.id, 1)).toBeNull()
+
+    dispatchBotReport({
+      place: "local",
+      bot: TEST_BOT.id,
+      message: {
+        role: "system",
+        kind: "agent-report",
+        agent: { session: 5, name: "worker-1", program: "shell" },
+        parts: [{ type: "text", text: "Done" }],
+        sentAtMs: 5000,
+      },
+    })
+    const updated = getCachedBotHistory("local", TEST_BOT.id, 0)
+    expect(updated?.messages).toHaveLength(2)
+    expect(updated?.messages[1]?.role).toBe("system")
+  })
+
+  it("renders BotQueuePanel with FIFO items, Pause/Resume, Clear all, and Queue button while busy", async () => {
+    const { PromptInput, PromptInputQueueButton, PromptInputSubmit } = await import(
+      "@/components/ai-elements/prompt-input"
+    )
+    const activeHtml = renderToStaticMarkup(
+      <BotQueuePanel
+        queue={{
+          paused: false,
+          items: [
+            { id: "q1", text: "First queued", files: [], queuedAtMs: 1 },
+            {
+              id: "q2",
+              text: "Second queued",
+              files: [{ type: "file", mediaType: "image/png", filename: "img.png", url: "data:image/png;base64,AQID" }],
+              queuedAtMs: 2,
+            },
+          ],
+        }}
+        onClear={() => {}}
+        onPause={() => {}}
+        onRemoveItem={() => {}}
+        onResume={() => {}}
+      />,
+    )
+    expect(activeHtml).toContain("Queued (2)")
+    expect(activeHtml).toContain("Pause")
+    expect(activeHtml).toContain("Clear all")
+    expect(activeHtml).toContain("First queued")
+    expect(activeHtml).toContain("Second queued")
+    expect(activeHtml).toContain("1 image")
+
+    const pausedHtml = renderToStaticMarkup(
+      <BotQueuePanel
+        queue={{ paused: true, items: [{ id: "q1", text: "Paused msg", files: [], queuedAtMs: 1 }] }}
+        onClear={() => {}}
+        onPause={() => {}}
+        onRemoveItem={() => {}}
+        onResume={() => {}}
+      />,
+    )
+    expect(pausedHtml).toContain("Paused")
+    expect(pausedHtml).toContain("Resume")
+
+    const busyComposerHtml = renderToStaticMarkup(
+      <PromptInput allowSubmitWhileBusy busy commands={[]} value="Next follow-up" onSubmit={() => {}} onValueChange={() => {}}>
+        <PromptInputQueueButton />
+        <PromptInputSubmit busy status="streaming" onStop={() => {}} />
+      </PromptInput>,
+    )
+    expect(busyComposerHtml).toContain('data-composer-queue=""')
+    expect(busyComposerHtml).toContain("Queue")
+    expect(busyComposerHtml).toContain('data-composer-stop=""')
+    expect(busyComposerHtml).toContain('aria-label="Stop"')
+  })
+
+  it("shares working avatar state between chat top bar and sidebar indicator", () => {
+    expect(resolveBotAvatarState("local", TEST_BOT.id, false)).toBe("idle")
+    setLiveBotAvatarState("local", TEST_BOT.id, "thinking")
+    expect(resolveBotAvatarState("local", TEST_BOT.id, false)).toBe("thinking")
+    expect(avatarToIndicatorState("thinking")).toBe("working")
+
+    const workingHtml = renderToStaticMarkup(
+      <BotStatusAvatar avatar={TEST_BOT.spec.avatar} size={18} state="thinking" stillWhenIdle />,
+    )
+    expect(workingHtml).toContain('data-bot-avatar-state="thinking"')
+    expect(workingHtml).toContain('data-bot-working-ring=""')
+
+    setLiveBotAvatarState("local", TEST_BOT.id, null)
+    expect(resolveBotAvatarState("local", TEST_BOT.id, false)).toBe("idle")
+    const idleHtml = renderToStaticMarkup(
+      <BotStatusAvatar avatar={TEST_BOT.spec.avatar} size={18} state="idle" stillWhenIdle />,
+    )
+    expect(idleHtml).toContain('data-bot-avatar-state="idle"')
+    expect(idleHtml).not.toContain('data-bot-working-ring=""')
   })
 })
