@@ -550,14 +550,20 @@ impl Shared {
                 eprintln!("cannot reach session {}: {error}", session.id.0);
                 return;
             }
-            Err(ConnectError::Holder(_)) => match self.start_holder(session).await {
-                Ok(connection) => connection,
-                Err(error) => {
-                    eprintln!("cannot relaunch session {}: {error}", session.id.0);
-                    self.forget(session.id, &dir);
+            Err(ConnectError::Holder(_)) => {
+                if self.exit_recorded(session.id) {
+                    self.exited(session.id, &dir);
                     return;
                 }
-            },
+                match self.start_holder(session).await {
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        eprintln!("cannot relaunch session {}: {error}", session.id.0);
+                        self.forget(session.id, &dir);
+                        return;
+                    }
+                }
+            }
         };
         self.register(session.id, connection);
     }
@@ -566,7 +572,15 @@ impl Shared {
         loop {
             supervisor.relay().await;
             match self.recover(supervisor.live()).await {
-                Some(connection) => supervisor.resume(connection),
+                Some(connection) => {
+                    supervisor.resume(connection);
+                    if supervisor.live().is_closing() {
+                        let live = supervisor.live().clone();
+                        tokio::spawn(async move {
+                            live.close().await;
+                        });
+                    }
+                }
                 None => break,
             }
         }
@@ -598,6 +612,9 @@ impl Shared {
             return None;
         }
         live.signal_group(Signal::KILL);
+        if live.is_closing() {
+            return None;
+        }
         let session = match self.store.get(live.id) {
             Ok(Some(session)) => session,
             Ok(None) => return None,
@@ -776,18 +793,20 @@ impl Shared {
     }
 
     async fn close(&self, session: SessionId, tree: bool) -> Outcome {
-        if !self.is_exited(session) {
-            self.session(session)?;
+        if !self.is_listed(session) {
+            return Err(SessionError::NotFound(session));
         }
         let ids = if tree {
             subtree(&self.store.all()?, session)
         } else {
             vec![session]
         };
-        let closing: Vec<Arc<Live>> = ids
-            .iter()
-            .filter_map(|id| self.sessions().get(id).cloned())
-            .collect();
+        let closing: Vec<Arc<Live>> = {
+            let sessions = self.sessions();
+            ids.iter()
+                .filter_map(|id| sessions.get(id).cloned())
+                .collect()
+        };
         for live in &closing {
             live.start_closing();
         }
@@ -802,8 +821,15 @@ impl Shared {
             }
             join_all(closing.iter().map(|live| live.wait_ended())).await;
         }
-        for id in ids.iter().filter(|id| self.is_exited(**id)) {
-            self.forget(*id, &self.session_dir(*id));
+        for &id in &ids {
+            if self.sessions().contains_key(&id) {
+                continue;
+            }
+            let dir = self.session_dir(id);
+            let stored = matches!(self.store.get(id), Ok(Some(_)));
+            if stored || dir.path().exists() {
+                self.forget(id, &dir);
+            }
         }
         Ok(SessionResponse::Closed(ids))
     }

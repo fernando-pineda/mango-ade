@@ -14,6 +14,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio_util::bytes::Bytes;
 
 use crate::clock::now_ms;
@@ -74,6 +75,7 @@ struct HolderLink {
 
 pub(crate) struct Connection {
     frames: Frames,
+    writer: JoinHandle<()>,
     link: HolderLink,
     pid: u32,
     last_output_ms: u64,
@@ -109,9 +111,10 @@ pub(crate) async fn connect(dir: &SessionDir) -> Result<Connection, ConnectError
         _ => return Err(io::Error::other("the holder did not start with a welcome").into()),
     };
     let (outbox, queue) = mpsc::channel(HOLDER_QUEUE);
-    tokio::spawn(write_requests(sink, queue));
+    let writer = tokio::spawn(write_requests(sink, queue));
     Ok(Connection {
         frames,
+        writer,
         link: HolderLink {
             outbox,
             pending: Arc::new(Mutex::new(Some(HashMap::new()))),
@@ -327,15 +330,21 @@ impl Live {
         pending: Pending,
     ) -> Result<(), LinkLost> {
         let id = self.next_request.fetch_add(1, Ordering::SeqCst);
-        let outbox = {
+        let (outbox, pending_replies) = {
             let link = self.link();
             lock(&link.pending)
                 .as_mut()
                 .ok_or(LinkLost)?
                 .insert(id, pending);
-            link.outbox.clone()
+            (link.outbox.clone(), link.pending.clone())
         };
-        outbox.send(request(id)).await.map_err(|_| LinkLost)
+        if outbox.send(request(id)).await.is_err() {
+            if let Some(map) = lock(&pending_replies).as_mut() {
+                map.remove(&id);
+            }
+            return Err(LinkLost);
+        }
+        Ok(())
     }
 }
 
@@ -413,6 +422,7 @@ impl Subscriber {
 pub(crate) struct Supervisor {
     live: Arc<Live>,
     frames: Frames,
+    writer: JoinHandle<()>,
     pending: PendingReplies,
     subscribers: Vec<Subscriber>,
 }
@@ -423,6 +433,7 @@ impl Supervisor {
             live,
             pending: connection.link.pending,
             frames: connection.frames,
+            writer: connection.writer,
             subscribers: Vec::new(),
         }
     }
@@ -432,7 +443,14 @@ impl Supervisor {
     }
 
     pub(crate) async fn relay(&mut self) {
-        while let Some(frame) = self.frames.next().await {
+        loop {
+            let frame = tokio::select! {
+                frame = self.frames.next() => match frame {
+                    Some(frame) => frame,
+                    None => break,
+                },
+                _ = &mut self.writer => break,
+            };
             let message = match frame
                 .and_then(|frame| decode::<FromHolder>(&frame).map_err(io::Error::other))
             {
@@ -444,6 +462,7 @@ impl Supervisor {
             };
             self.handle(message);
         }
+        self.writer.abort();
         lock(&self.pending).take();
     }
 
@@ -504,9 +523,11 @@ impl Supervisor {
 
     pub(crate) fn resume(&mut self, connection: Connection) {
         self.detach_all();
+        self.writer.abort();
         self.live.install(&connection);
         self.pending = connection.link.pending;
         self.frames = connection.frames;
+        self.writer = connection.writer;
     }
 
     fn detach_all(&mut self) {
@@ -517,10 +538,86 @@ impl Supervisor {
     }
 
     pub(crate) fn end(mut self) -> Arc<Live> {
+        self.writer.abort();
         let session = self.live.id;
         for subscriber in self.subscribers.drain(..) {
             subscriber.finish(SessionEvent::Ended { session });
         }
         self.live
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use futures_util::SinkExt;
+    use mango_protocol::channel;
+    use tokio::net::UnixStream;
+    use tokio::sync::{broadcast, oneshot};
+
+    use super::*;
+    use crate::wire::HOLDER_WIRE;
+
+    #[tokio::test]
+    async fn relay_exits_promptly_when_writer_fails_and_request_cleans_pending() {
+        let (daemon_side, holder_side) = UnixStream::pair().unwrap();
+        let (mut holder_sink, holder_frames) = channel(holder_side).split();
+        let ready = encode(&FromHolder::Ready {
+            pid: 4242,
+            last_output_ms: 1,
+            wire: HOLDER_WIRE,
+        })
+        .unwrap();
+        holder_sink.send(ready).await.unwrap();
+
+        let (sink, mut frames) = channel(daemon_side).split();
+        let first = frames.next().await.unwrap().unwrap();
+        let FromHolder::Ready {
+            pid,
+            last_output_ms,
+            wire,
+        } = decode(&first).unwrap()
+        else {
+            panic!("expected ready frame");
+        };
+        let (outbox, queue) = mpsc::channel(HOLDER_QUEUE);
+        let writer = tokio::spawn(write_requests(sink, queue));
+        let connection = Connection {
+            frames,
+            writer,
+            link: HolderLink {
+                outbox,
+                pending: Arc::new(Mutex::new(Some(HashMap::new()))),
+            },
+            pid,
+            last_output_ms,
+            wire,
+        };
+        let (watch, _) = broadcast::channel(8);
+        let live = Arc::new(Live::new(
+            SessionId(60),
+            SessionDir::new(PathBuf::from("/tmp/mango-live-unit")),
+            &connection,
+            watch,
+        ));
+        let mut supervisor = Supervisor::new(live.clone(), connection);
+        let pending_ref = live.link().pending.clone();
+
+        drop(holder_frames);
+        drop(holder_sink);
+
+        let _ = live.send(ToHolder::Close { id: 1 }).await;
+        tokio::time::timeout(Duration::from_secs(2), supervisor.relay())
+            .await
+            .expect("relay should exit when holder writer closes");
+
+        let (tx, _rx) = oneshot::channel();
+        let err = live
+            .request(|id| ToHolder::Close { id }, Pending::Closing(tx))
+            .await;
+        assert!(err.is_err());
+        assert!(lock(&pending_ref).is_none());
     }
 }

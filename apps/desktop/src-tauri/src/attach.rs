@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use mango_client::ClientError;
 use mango_protocol::session::{
@@ -41,7 +41,7 @@ struct Attachment {
 #[derive(Default)]
 pub struct Attachments {
     next: AtomicU64,
-    live: Mutex<HashMap<u64, Attachment>>,
+    live: Arc<Mutex<HashMap<u64, Attachment>>>,
 }
 
 impl Attachments {
@@ -56,8 +56,17 @@ impl Attachments {
     ) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (size, watched) = watch::channel(size);
-        let task = tokio::spawn(stream(connector, session, watched, mobile, sink.clone()));
-        self.lock().insert(
+        let mut live = self.lock();
+        let task = tokio::spawn(stream(
+            id,
+            Arc::downgrade(&self.live),
+            connector,
+            session,
+            watched,
+            mobile,
+            sink.clone(),
+        ));
+        live.insert(
             id,
             Attachment {
                 place,
@@ -68,6 +77,11 @@ impl Attachments {
             },
         );
         id
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.lock().len()
     }
 
     pub fn detach(&self, id: u64) {
@@ -137,6 +151,8 @@ enum Broken {
 }
 
 async fn stream(
+    id: u64,
+    live: Weak<Mutex<HashMap<u64, Attachment>>>,
     connector: Connector,
     session: SessionId,
     size: watch::Receiver<Size>,
@@ -148,25 +164,30 @@ async fn stream(
         match follow(&connector, session, &size, mobile, &sink, &mut lost).await {
             Ok(Stop::Ended) => {
                 sink(frame(ENDED, &[]));
-                return;
+                break;
             }
             Ok(Stop::TakenOver) => {
                 sink(frame(TAKEN_OVER, &[]));
-                return;
+                break;
             }
-            Ok(Stop::SinkGone) => return,
+            Ok(Stop::SinkGone) => break,
             Ok(Stop::Detached) => {}
             Err(error) => {
                 if !lost {
                     eprintln!("attachment to session {} lost: {error}", session.0);
                     if !sink(frame(LOST, &[])) {
-                        return;
+                        break;
                     }
                     lost = true;
                 }
                 tokio::time::sleep(RETRY).await;
             }
         }
+    }
+    if let Some(live) = live.upgrade() {
+        live.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
     }
 }
 

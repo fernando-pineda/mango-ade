@@ -205,4 +205,29 @@ describe("bot background sync report auto-attach", () => {
     expect(ctx.getMessages()[1]?.parts[0]).toEqual({ type: "text", text: "Second report", state: "done" })
     expect(ctx.getMessages()[2]?.parts[0]).toEqual({ type: "text", text: "Handled both reports.", state: "done" })
   })
+
+  it("resyncs from the daemon when the place reconnects after losing connection", async () => {
+    const ctx = setup("ready")
+    const reply = botMessage("Finished while offline.", 4000)
+    ctx.fetchHistory.mockResolvedValue({ messages: [reply], replying: null })
+
+    ctx.controller.onPlaceStatusChange("connected")
+    await flush()
+    expect(ctx.fetchHistory).not.toHaveBeenCalled()
+
+    ctx.controller.onPlaceStatusChange("lost")
+    await flush()
+    expect(ctx.fetchHistory).not.toHaveBeenCalled()
+
+    ctx.controller.onPlaceStatusChange("connected")
+    await flush()
+    expect(ctx.fetchHistory).toHaveBeenCalledTimes(1)
+    expect(ctx.refreshBots).toHaveBeenCalledWith("local")
+    expect(ctx.getMessages()).toHaveLength(1)
+    expect(ctx.getMessages()[0]?.parts[0]).toEqual({
+      type: "text",
+      text: "Finished while offline.",
+      state: "done",
+    })
+  })
 })
