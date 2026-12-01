@@ -2,6 +2,7 @@ import { AnimatePresence } from "motion/react"
 
 import { HaloPolishedNotification } from "@/components/ui/halo-notification"
 import type { PlaceSnapshot } from "@/lib/ipc"
+import { BotNotificationToasts } from "@/notifications/bot-toast"
 import { UpdateToast } from "@/shell/update-toast"
 import { placesStore } from "@/state/places"
 
@@ -34,22 +35,25 @@ export function ConnectionBanner() {
     return text ? [{ place: snapshot.place, kind: snapshot.status.kind, ...text }] : []
   })
   return (
-    <div className="pointer-events-none fixed right-4 bottom-4 z-30 flex w-96 flex-col gap-2">
-      <AnimatePresence initial={false}>
-        {shown.map((item) => (
-          <HaloPolishedNotification
-            key={item.place}
-            className="pointer-events-auto"
-            data-banner={item.place}
-            description={item.description}
-            messageKey={`${item.kind}:${item.title}`}
-            politeness={item.kind === "lost" ? "status" : "alert"}
-            rimVariant={item.kind === "lost" || item.kind === "unreachable" ? "default" : "destructive"}
-            title={item.title}
-          />
-        ))}
-      </AnimatePresence>
-      <UpdateToast />
-    </div>
+    <>
+      <BotNotificationToasts className="fixed top-16 right-4 z-30 w-96" />
+      <div className="pointer-events-none fixed right-4 bottom-4 z-30 flex w-96 flex-col gap-2">
+        <AnimatePresence initial={false}>
+          {shown.map((item) => (
+            <HaloPolishedNotification
+              key={item.place}
+              className="pointer-events-auto"
+              data-banner={item.place}
+              description={item.description}
+              messageKey={`${item.kind}:${item.title}`}
+              politeness={item.kind === "lost" ? "status" : "alert"}
+              rimVariant={item.kind === "lost" || item.kind === "unreachable" ? "default" : "destructive"}
+              title={item.title}
+            />
+          ))}
+        </AnimatePresence>
+        <UpdateToast />
+      </div>
+    </>
   )
 }

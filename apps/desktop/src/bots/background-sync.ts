@@ -27,6 +27,7 @@ import {
   botHistoryStore,
   botKey,
   currentBotHistorySeq,
+  emitBotFailure,
   nextBotHistorySeq,
   refreshBots,
   setCachedBotHistory,
@@ -346,9 +347,13 @@ export function useBotBackgroundSync({
     controllerRef.current?.onStatusChange(status)
     const previous = prevCommittedStatusRef.current
     prevCommittedStatusRef.current = status
-    if (!isActiveStatus(status) && isActiveStatus(previous) && status !== "error") {
-      lastAppliedHistoryRef.current = messages
-      setCachedBotHistory(place, bot, { messages, replying: null })
+    if (!isActiveStatus(status) && isActiveStatus(previous)) {
+      if (status === "error") {
+        emitBotFailure(place, bot, "The bot turn failed.")
+      } else {
+        lastAppliedHistoryRef.current = messages
+        setCachedBotHistory(place, bot, { messages, replying: null })
+      }
     }
   }, [place, bot, status, messages])
 

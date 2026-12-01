@@ -25,7 +25,9 @@ import {
 } from "./background-sync"
 import { historyToUi, type BotUIMessage } from "./chunks"
 import { botHistory, deleteBot, listBots, type StoredHistory, type StoredMessage } from "./ipc"
+import { PRELOAD_CONCURRENCY, resetBotPreloadQueue, startBotHistoryPreload } from "./history-cache"
 import {
+  botsStore,
   chatRevisionStore,
   dispatchBotReport,
   getCachedBotHistory,
@@ -33,7 +35,9 @@ import {
   removeBot,
   resetBotHistoryCache,
   setCachedBotHistory,
+  shownBotStore,
 } from "./store"
+import { viewStore } from "@/state/view"
 
 function reportMessage(text: string, sentAtMs = 1000): StoredMessage {
   return {
@@ -672,5 +676,157 @@ describe("useBotHistory stale-while-revalidate cache", () => {
       root.unmount()
       await Promise.resolve()
     })
+  })
+})
+
+describe("eager background preload of bot chats", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    resetBotPreloadQueue()
+    resetBotHistoryCache()
+    botsStore.set(new Map())
+    shownBotStore.set(null)
+    viewStore.set("terminals")
+    vi.mocked(botHistory).mockResolvedValue({ messages: [], replying: null })
+  })
+
+  afterEach(() => {
+    resetBotPreloadQueue()
+    resetBotHistoryCache()
+    vi.unstubAllGlobals()
+  })
+
+  it("eagerly preloads listed bots with bounded concurrency and paints immediately on first enter", async () => {
+    const pendingByBot = new Map<number, ReturnType<typeof deferred<StoredHistory>>>()
+    let activeCalls = 0
+    let maxConcurrent = 0
+
+    vi.mocked(botHistory).mockImplementation((_place, botId) => {
+      activeCalls += 1
+      maxConcurrent = Math.max(maxConcurrent, activeCalls)
+      const entry = deferred<StoredHistory>()
+      pendingByBot.set(botId, entry)
+      return entry.promise.finally(() => {
+        activeCalls -= 1
+      })
+    })
+
+    const stopPreload = startBotHistoryPreload()
+    const makeTestBot = (id: number) => ({
+      id,
+      spec: {
+        name: `Bot ${String(id)}`,
+        avatar: { shape: "circle", color: "#ff6a1a" },
+        provider: "demo",
+        model: null,
+        effort: null,
+        soul: "",
+        instructions: "",
+      },
+    })
+
+    botsStore.set(
+      new Map([
+        [
+          "local",
+          {
+            bots: [1, 2, 3, 4, 5].map((id) => ({ bot: makeTestBot(id), replying: false })),
+            providers: null,
+            error: null,
+            providersError: null,
+          },
+        ],
+      ]),
+    )
+
+    expect(maxConcurrent).toBeLessThanOrEqual(PRELOAD_CONCURRENCY)
+    expect(botHistory).toHaveBeenCalledTimes(PRELOAD_CONCURRENCY)
+
+    for (let id = 1; id <= 5; id += 1) {
+      await vi.waitFor(() => {
+        expect(pendingByBot.has(id)).toBe(true)
+      })
+      pendingByBot.get(id)?.resolve({
+        messages: [userMessage(`Prompt ${String(id)}`), botMessage(`Preloaded reply ${String(id)}`)],
+        replying: null,
+      })
+      await flush()
+    }
+
+    expect(maxConcurrent).toBe(PRELOAD_CONCURRENCY)
+    expect(getCachedBotHistory("local", 4)?.messages).toHaveLength(2)
+
+    const secondFetch = deferred<StoredHistory>()
+    vi.mocked(botHistory).mockReturnValueOnce(secondFetch.promise)
+    const probe = mountHistoryProbe()
+    await probe.render("local", 4, 0)
+
+    expect(probe.snapshots[0]).not.toBeNull()
+    expect(probe.snapshots[0]?.loaded?.messages[1]?.parts[0]).toEqual({
+      type: "text",
+      text: "Preloaded reply 4",
+      state: "done",
+    })
+
+    await act(async () => {
+      secondFetch.resolve({
+        messages: [userMessage("Prompt 4"), botMessage("Preloaded reply 4")],
+        replying: null,
+      })
+      await flush()
+    })
+
+    await probe.unmount()
+    stopPreload()
+  })
+
+  it("refreshes cached history in background when an unfocused bot finishes replying", async () => {
+    const stopPreload = startBotHistoryPreload()
+    const bot = {
+      id: 9,
+      spec: {
+        name: "WorkerBot",
+        avatar: { shape: "circle", color: "#38bdf8" },
+        provider: "demo",
+        model: null,
+        effort: null,
+        soul: "",
+        instructions: "",
+      },
+    }
+
+    vi.mocked(botHistory).mockResolvedValueOnce({
+      messages: [userMessage("Check build")],
+      replying: [{ type: "text", text: "Working..." }],
+    })
+    botsStore.set(
+      new Map([
+        ["local", { bots: [{ bot, replying: true }], providers: null, error: null, providersError: null }],
+      ]),
+    )
+    await flush()
+    expect(getCachedBotHistory("local", 9)?.replying).not.toBeNull()
+
+    vi.mocked(botHistory).mockResolvedValueOnce({
+      messages: [userMessage("Check build"), botMessage("Build succeeded!")],
+      replying: null,
+    })
+    botsStore.set(
+      new Map([
+        ["local", { bots: [{ bot, replying: false }], providers: null, error: null, providersError: null }],
+      ]),
+    )
+    await flush()
+
+    const cached = getCachedBotHistory("local", 9)
+    expect(cached?.replying).toBeNull()
+    expect(cached?.messages).toHaveLength(2)
+    expect(cached?.messages[1]?.parts[0]).toEqual({
+      type: "text",
+      text: "Build succeeded!",
+      state: "done",
+    })
+
+    stopPreload()
   })
 })

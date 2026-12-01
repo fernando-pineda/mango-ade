@@ -29,10 +29,14 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: mocks.getCurrentWindow,
 }))
 
-vi.mock("@/lib/ipc", () => ({
-  notificationPermissionStatus: mocks.notificationPermissionStatus,
-  requestNativeNotificationPermission: mocks.requestNativeNotificationPermission,
-}))
+vi.mock("@/lib/ipc", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/ipc")>()
+  return {
+    ...actual,
+    notificationPermissionStatus: mocks.notificationPermissionStatus,
+    requestNativeNotificationPermission: mocks.requestNativeNotificationPermission,
+  }
+})
 
 import { AGENT_ACTIONS } from "./agent-changes"
 import {
