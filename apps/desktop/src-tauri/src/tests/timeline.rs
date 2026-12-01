@@ -21,7 +21,12 @@ fn places(host: &Host, place: PlaceId) -> Places {
         label: "test".to_owned(),
         target: Ok(Target::Unix(host.socket())),
     };
-    Places::start(vec![config], Arc::new(|_: &_| {}), Arc::new(|_: &_| {}))
+    Places::start(
+        vec![config],
+        Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
+    )
 }
 
 async fn report(client: &mut Client, session: SessionId, state: AgentState, text: Option<&str>) {

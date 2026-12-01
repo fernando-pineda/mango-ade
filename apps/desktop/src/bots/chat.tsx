@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useChat } from "@ai-sdk/react"
-import type { ChatStatus, UIMessage } from "ai"
+import type { ChatStatus } from "ai"
 import { motion, useReducedMotion } from "motion/react"
 import type { AvatarState } from "open-bot-avatar"
 
@@ -25,15 +25,19 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import type { PlaceId } from "@/lib/ipc"
 import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
 
+import { AgentReportCard } from "./agent-report-card"
 import { BotAvatar } from "./bot-avatar"
+import { appendReport, type BotUIMessage } from "./chunks"
+import { DelegateAgentButton } from "./delegate-agent-dialog"
 import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
 import { stopBot, type Bot, type Effort } from "./ipc"
 import { AssistantParts } from "./parts"
+import { subscribeBotReport } from "./store"
 import { botTransport } from "./transport"
 
 const MotionMessageScrollerItem = motion.create(MessageScrollerItem)
 
-export function avatarState(status: ChatStatus, messages: readonly UIMessage[], replying: boolean): AvatarState {
+export function avatarState(status: ChatStatus, messages: readonly BotUIMessage[], replying: boolean): AvatarState {
   if (status === "error") return "blocked"
   if (replying && status === "ready") return "working"
   if (status === "submitted") return "thinking"
@@ -42,7 +46,7 @@ export function avatarState(status: ChatStatus, messages: readonly UIMessage[], 
   return last?.type === "reasoning" ? "thinking" : "working"
 }
 
-function userMessageText(message: UIMessage): string {
+function userMessageText(message: BotUIMessage): string {
   return message.parts
     .filter((part) => part.type === "text")
     .map((part) => part.text)
@@ -63,19 +67,26 @@ export function BotChat({
   place: PlaceId
   bot: Bot
   efforts: readonly Effort[]
-  history: UIMessage[]
-  replying: UIMessage | null
+  history: BotUIMessage[]
+  replying: BotUIMessage | null
   savingEffort: boolean
   subtitle: string
   actions: ReactNode
   onEffortChange: (effort: string | null) => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
-  const { messages, sendMessage, status, error, stop } = useChat({
+  const { messages, setMessages, sendMessage, status, error, stop } = useChat<BotUIMessage>({
     id: `${place}-${String(bot.id)}`,
     messages: history,
     transport,
   })
+  useEffect(
+    () =>
+      subscribeBotReport(place, bot.id, (report) => {
+        setMessages((current) => appendReport(current, report))
+      }),
+    [place, bot.id, setMessages],
+  )
   const [draft, setDraft] = useState("")
   const [stopFailure, setStopFailure] = useState<string | null>(null)
   const formRef = useRef<HTMLFormElement>(null)
@@ -112,6 +123,13 @@ export function BotChat({
               <p className="truncate font-medium">{bot.spec.name}</p>
               <p className="truncate text-[12px] text-muted-foreground">{subtitle}</p>
             </div>
+            <DelegateAgentButton
+              busy={busy}
+              place={place}
+              onDelegate={(text) => {
+                void sendMessage({ text })
+              }}
+            />
             {actions}
           </div>
           <div className="min-h-0 flex-1">
@@ -150,6 +168,16 @@ export function BotChat({
                               </Bubble>
                             </MessageContent>
                           </Message>
+                        </MotionMessageScrollerItem>
+                      ) : message.role === "system" ? (
+                        <MotionMessageScrollerItem
+                          key={message.id}
+                          animate="animate"
+                          initial={shouldReduceMotion ? false : "initial"}
+                          messageId={message.id}
+                          variants={MESSAGE_ANIMATIONS["slide-up"].variants}
+                        >
+                          <AgentReportCard message={message} />
                         </MotionMessageScrollerItem>
                       ) : (
                         <MessageScrollerItem key={message.id} messageId={message.id}>

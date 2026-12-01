@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mango_protocol::bots::{Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage, Role};
+use mango_protocol::session::SessionId;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const SCHEMA: &str = "
@@ -22,7 +23,9 @@ CREATE TABLE IF NOT EXISTS messages (
     bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     role INTEGER NOT NULL,
     parts TEXT NOT NULL,
-    sent_at_ms INTEGER NOT NULL
+    sent_at_ms INTEGER NOT NULL,
+    agent_session INTEGER,
+    agent_name TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_by_bot ON messages (bot, id);
 CREATE TABLE IF NOT EXISTS memory (
@@ -30,6 +33,13 @@ CREATE TABLE IF NOT EXISTS memory (
     bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS delegations (
+    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    session INTEGER NOT NULL,
+    delegated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (bot, session)
+);
+CREATE INDEX IF NOT EXISTS delegations_by_session ON delegations (session, bot);
 ";
 
 const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions";
@@ -127,7 +137,7 @@ impl Store {
         let connection = self.connection();
         let mut statement = connection
             .prepare(
-                "SELECT role, parts, sent_at_ms FROM messages WHERE bot = ?1
+                "SELECT role, parts, sent_at_ms, agent_session, agent_name FROM messages WHERE bot = ?1
                  ORDER BY id DESC LIMIT ?2",
             )
             .map_err(storage)?;
@@ -137,14 +147,24 @@ impl Store {
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, u64>(2)?,
+                    row.get::<_, Option<u64>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })
             .map_err(storage)?;
         let mut messages = Vec::new();
         for row in rows {
-            let (role, parts, sent_at_ms) = row.map_err(storage)?;
+            let (role, parts, sent_at_ms, agent_session, agent_name) = row.map_err(storage)?;
+            let role = match role {
+                0 => Role::User,
+                2 => Role::Agent {
+                    session: SessionId(agent_session.unwrap_or_default()),
+                    name: agent_name.unwrap_or_default(),
+                },
+                _ => Role::Bot,
+            };
             messages.push(ChatMessage {
-                role: if role == 0 { Role::User } else { Role::Bot },
+                role,
                 parts: serde_json::from_str(&parts).map_err(storage)?,
                 sent_at_ms,
             });
@@ -154,18 +174,65 @@ impl Store {
     }
 
     pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<(), BotsError> {
-        let role = match message.role {
-            Role::User => 0,
-            Role::Bot => 1,
+        let (role, agent_session, agent_name) = match &message.role {
+            Role::User => (0, None, None),
+            Role::Bot => (1, None, None),
+            Role::Agent { session, name } => (2, Some(session.0), Some(name.as_str())),
         };
         let parts = serde_json::to_string(&message.parts).map_err(storage)?;
         self.connection()
             .execute(
-                "INSERT INTO messages (bot, role, parts, sent_at_ms) VALUES (?1, ?2, ?3, ?4)",
-                params![id.0, role, parts, message.sent_at_ms],
+                "INSERT INTO messages (bot, role, parts, sent_at_ms, agent_session, agent_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id.0,
+                    role,
+                    parts,
+                    message.sent_at_ms,
+                    agent_session,
+                    agent_name
+                ],
             )
             .map_err(storage)?;
         Ok(())
+    }
+
+    pub(crate) fn record_delegation(
+        &self,
+        bot: BotId,
+        session: SessionId,
+        delegated_at_ms: u64,
+    ) -> Result<(), BotsError> {
+        self.connection()
+            .execute(
+                "INSERT INTO delegations (bot, session, delegated_at_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(bot, session) DO UPDATE SET delegated_at_ms = excluded.delegated_at_ms",
+                params![bot.0, session.0, delegated_at_ms],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn has_delegation(
+        &self,
+        bot: BotId,
+        sessions: &[SessionId],
+    ) -> Result<bool, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT 1 FROM delegations WHERE bot = ?1 AND session = ?2 LIMIT 1")
+            .map_err(storage)?;
+        for session in sessions {
+            if statement
+                .query_row(params![bot.0, session.0], |_| Ok(()))
+                .optional()
+                .map_err(storage)?
+                .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn clear(&self, id: BotId) -> Result<(), BotsError> {
@@ -209,12 +276,27 @@ impl Store {
 }
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
-    let mut statement = connection.prepare("PRAGMA table_info(bots)")?;
+    add_column_if_missing(connection, "bots", "effort", "TEXT")?;
+    add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
+    add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
+    Ok(())
+}
+
+fn add_column_if_missing(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> rusqlite::Result<()> {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
     let columns: Vec<String> = statement
         .query_map([], |row| row.get(1))?
         .collect::<rusqlite::Result<_>>()?;
-    if !columns.iter().any(|column| column == "effort") {
-        connection.execute("ALTER TABLE bots ADD COLUMN effort TEXT", [])?;
+    if !columns.iter().any(|existing| existing == column) {
+        connection.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+            [],
+        )?;
     }
     Ok(())
 }
@@ -292,6 +374,35 @@ mod tests {
             )
             .unwrap();
         assert_eq!(orphans, 0);
+    }
+
+    #[test]
+    fn delegations_and_agent_reports_persist_and_cascade_on_delete() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("coordinator")).unwrap();
+        let other = store.create(spec("other")).unwrap();
+        let agent = SessionId(42);
+        let child = SessionId(43);
+
+        store.record_delegation(bot.id, agent, 1000).unwrap();
+        assert!(store.has_delegation(bot.id, &[agent]).unwrap());
+        assert!(store.has_delegation(bot.id, &[child, agent]).unwrap());
+        assert!(!store.has_delegation(bot.id, &[child]).unwrap());
+        assert!(!store.has_delegation(other.id, &[agent]).unwrap());
+
+        let report = ChatMessage {
+            role: Role::Agent {
+                session: child,
+                name: "sub-worker".to_owned(),
+            },
+            parts: vec![Part::Text("PR #7 opened".to_owned())],
+            sent_at_ms: 2000,
+        };
+        store.add_message(bot.id, &report).unwrap();
+        assert_eq!(store.history(bot.id, 10).unwrap(), vec![report]);
+
+        store.delete(bot.id).unwrap();
+        assert!(!store.has_delegation(bot.id, &[agent]).unwrap());
     }
 
     #[test]

@@ -2,7 +2,20 @@ import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { viewStore } from "@/state/view"
 
-import { botProviders, checkBotProviders, clearBot, deleteBot, listBots, setBotProviderEnabled, type Bot, type ListedBot, type Provider } from "./ipc"
+import {
+  botProviders,
+  checkBotProviders,
+  clearBot,
+  deleteBot,
+  listBots,
+  onBotReport,
+  setBotProviderEnabled,
+  type Bot,
+  type BotReportEvent,
+  type ListedBot,
+  type Provider,
+  type StoredMessage,
+} from "./ipc"
 
 export const BOTS_INTERVAL_MS = 1500
 
@@ -99,4 +112,38 @@ export async function removeBot(place: PlaceId, bot: number) {
   await deleteBot(place, bot)
   if (isShown(place, bot)) viewStore.set("terminals")
   await refreshBots(place)
+}
+
+type ReportSubscriber = (message: StoredMessage) => void
+
+const reportSubscribers = new Map<string, Set<ReportSubscriber>>()
+
+function reportKey(place: PlaceId, bot: number): string {
+  return `${place}:${String(bot)}`
+}
+
+export function dispatchBotReport(report: BotReportEvent) {
+  const listeners = reportSubscribers.get(reportKey(report.place, report.bot))
+  if (!listeners) return
+  for (const listener of listeners) listener(report.message)
+}
+
+export function subscribeBotReport(place: PlaceId, bot: number, listener: ReportSubscriber): () => void {
+  const key = reportKey(place, bot)
+  let set = reportSubscribers.get(key)
+  if (!set) {
+    set = new Set()
+    reportSubscribers.set(key, set)
+  }
+  set.add(listener)
+  return () => {
+    const current = reportSubscribers.get(key)
+    if (!current) return
+    current.delete(listener)
+    if (current.size === 0) reportSubscribers.delete(key)
+  }
+}
+
+export async function startBotReports(): Promise<void> {
+  await onBotReport(dispatchBotReport)
 }

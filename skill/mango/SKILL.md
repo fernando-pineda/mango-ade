@@ -26,6 +26,7 @@ mango session close [--tree] <s>
 mango session rename <s> <name>
 mango status working|waiting|done [text]
 mango send [--tree] <s> <text>
+mango report <bot_id> "<message>"
 mango inbox [--wait] [--last <n>] [--json]
 mango read <s> --last <n>
 mango layout split right|down <s>
@@ -47,7 +48,8 @@ mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <
 - `session close --tree` closes the session and every session below it. It prints the closed ids. You can close only yourself and sessions below you.
 - `session rename` changes the name shown in the sidebar and prints nothing. You can rename only yourself and sessions below you. The name is trimmed and needs visible text, at most 128 characters and no control or text direction characters; the same rule applies to `session new --name`. The MCP tool is `session_rename`.
 - Mango reads your state from your terminal: your program's OSC 7501 reports, otherwise output activity (working while you print, idle when quiet). `status` wins until your terminal shows you moved on, and it is the only way to attach a text or, for a program without OSC 7501, to say `waiting` or `done`. Report `waiting` when you need the owner's input and `done` with a short result when you finish. When a session that reported exits, it shows as done until it is closed.
-- `send` delivers a stored message to a session's inbox; `--tree` delivers it to the session and all its descendants. Never type into another session's terminal to talk to it. Once you have reported with `status`, the owner's bots may type a prompt into your terminal; treat it like the owner typing.
+- `send` delivers a stored message to a session's inbox; `--tree` delivers it to the session and all its descendants. Never type into another session's terminal to talk to it. Once you have reported with `status`, the owner's bots may delegate tasks to your terminal; treat them like the owner typing.
+- `report <bot_id> "<message>"` sends a critical report back to a bot that delegated work to your session (or an ancestor session). Unsolicited reports to bots that did not delegate to your session tree are refused with exit code 1. Use `mango report` ONLY for critical events: failures, an opened PR, or blockers. Never send intermediate progress updates or chatter.
 - `inbox` prints your unread messages once and marks them read. `--wait` blocks until at least one arrives. `--last <n>` prints the last n messages you sent (`to <id>: <text>`) or received, read or not, without marking anything.
 - `read` prints the last n lines of another session's terminal.
 - `layout split` asks the desktop app to open session `<s>` next to your own pane (right or down). It does nothing when your pane is not on screen.
@@ -108,7 +110,7 @@ mango computer key Return
 
 - 0: done.
 - 1: the daemon refused the request (unknown session, missing secret, version mismatch, a session outside yours). The message says why.
-- 2: wrong usage, or a command that needs a session (`status`, `inbox`, `layout`, `browser`, `computer`, `secret fill`) ran outside one.
+- 2: wrong usage, or a command that needs a session (`status`, `report`, `inbox`, `layout`, `browser`, `computer`, `secret fill`) ran outside one.
 - 3: the daemon is not reachable or the connection dropped.
 - `secret run` exits with the command's own code (126 or 127 when it cannot start).
 

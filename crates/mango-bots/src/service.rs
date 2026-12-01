@@ -15,7 +15,7 @@ use mango_protocol::bots::{
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -41,6 +41,7 @@ const WAIT_LINES: u32 = 80;
 const MAX_WAIT_SECONDS: u32 = 300;
 const WAIT_QUIET: Duration = Duration::from_secs(5);
 const WAIT_POLL: Duration = Duration::from_secs(1);
+const REPORT_BROADCAST_CAPACITY: usize = 64;
 const INHERITED_ENV: [&str; 11] = [
     "PATH",
     "HOME",
@@ -110,6 +111,7 @@ struct Shared<H> {
     live: Mutex<Live>,
     probes: Mutex<HashMap<String, Result<Probe, String>>>,
     runners: Runners,
+    reports: broadcast::Sender<(BotId, ChatMessage)>,
 }
 
 #[derive(Clone)]
@@ -130,6 +132,7 @@ struct BotState {
     agent: Option<Running>,
     turn: Option<Arc<Turn>>,
     idle: u64,
+    unseen_reports: Vec<ChatMessage>,
 }
 
 struct Running {
@@ -203,6 +206,7 @@ impl<H: Host> BotsService<H> {
                 live: Mutex::new(Live::default()),
                 probes: Mutex::new(HashMap::new()),
                 runners: Runners::default(),
+                reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
             }),
         })
     }
@@ -229,6 +233,15 @@ impl<H: Host> Service for BotsService<H> {
                 Ok(())
             }
             (Caller::Bot(_), _) => Err(BOT_TOOLS_ONLY.to_owned()),
+            (Caller::Session(caller_session), BotsRequest::Report { session, .. })
+                if *session == caller_session =>
+            {
+                Ok(())
+            }
+            (Caller::Session(caller_session), BotsRequest::Report { .. }) => Err(format!(
+                "session {} may report only as itself",
+                caller_session.0
+            )),
             (Caller::Session(_), _) => Err("only the owner may manage or talk to bots".to_owned()),
         }
     }
@@ -254,6 +267,12 @@ impl<H: Host> Service for BotsService<H> {
                 shared.set_provider_enabled(&provider, enabled).await
             }
             BotsRequest::CheckProviders => Ok(shared.check_providers().await),
+            BotsRequest::Report {
+                bot,
+                session,
+                message,
+            } => shared.report(bot, session, &message).await,
+            BotsRequest::Watch => Ok(shared.watch(events)),
         };
         outcome.unwrap_or_else(BotsResponse::Error)
     }
@@ -578,6 +597,9 @@ impl<H: Host> Shared<H> {
             return Err(BotsError::Busy(bot));
         }
         self.store.clear(bot)?;
+        if let Some(state) = self.live().bots.get_mut(&bot) {
+            state.unseen_reports.clear();
+        }
         self.discard_idle_agent(bot);
         Ok(BotsResponse::Accepted)
     }
@@ -602,6 +624,74 @@ impl<H: Host> Shared<H> {
         {
             turn.stop.cancel();
         }
+        BotsResponse::Accepted
+    }
+
+    async fn report(
+        &self,
+        bot: BotId,
+        session: SessionId,
+        message: &str,
+    ) -> Result<BotsResponse, BotsError> {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return Err(BotsError::Refused("the report message is empty".to_owned()));
+        }
+        if message.len() > MAX_TEXT_BYTES {
+            return Err(BotsError::Refused(
+                "the report message is too long".to_owned(),
+            ));
+        }
+        self.store.bot(bot)?;
+        let agents = self.host.agents().await.map_err(BotsError::Agent)?;
+        let caller = agents
+            .iter()
+            .find(|info| info.id == session)
+            .ok_or_else(|| BotsError::Refused(format!("unknown session {}", session.0)))?;
+        let chain = ancestors(&agents, session);
+        if !self.store.has_delegation(bot, &chain)? {
+            return Err(BotsError::Refused(format!(
+                "session {} was not delegated work by bot {}",
+                session.0, bot.0
+            )));
+        }
+        let entry = ChatMessage {
+            role: Role::Agent {
+                session,
+                name: caller.name.clone(),
+            },
+            parts: vec![Part::Text(trimmed.to_owned())],
+            sent_at_ms: now_ms(),
+        };
+        self.store.add_message(bot, &entry)?;
+        self.live()
+            .bots
+            .entry(bot)
+            .or_default()
+            .unseen_reports
+            .push(entry.clone());
+        let _ = self.reports.send((bot, entry));
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn watch(&self, events: EventSink<Bots>) -> BotsResponse {
+        let mut receiver = self.reports.subscribe();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = events.closed() => break,
+                    received = receiver.recv() => match received {
+                        Ok((bot, message)) => {
+                            if events.send(BotEvent::Report { bot, message }).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                }
+            }
+        });
         BotsResponse::Accepted
     }
 
@@ -772,14 +862,20 @@ impl<H: Host> Shared<H> {
                 () = turn.stop.cancelled() => return Ok(()),
             },
         };
+        let unseen = self
+            .live()
+            .bots
+            .get_mut(&bot.id)
+            .map(|state| std::mem::take(&mut state.unseen_reports))
+            .unwrap_or_default();
         let prompt = if running.primed {
-            text.to_owned()
+            context::with_reports(&unseen, text)
         } else {
             let memory = self
                 .store
                 .memory(bot.id)
                 .map_err(|error| describe(&error))?;
-            let system = (!running.system_sent).then(|| context::system_prompt(&bot.spec));
+            let system = (!running.system_sent).then(|| context::system_prompt(bot));
             context::first_prompt(system.as_deref(), &memory, recent, text)
         };
         running.primed = true;
@@ -875,7 +971,7 @@ impl<H: Host> Shared<H> {
         if let Some(mode) = mode {
             params["systemPrompt"] = json!({
                 "mode": mode,
-                "content": [{ "type": "text", "text": context::system_prompt(&bot.spec) }],
+                "content": [{ "type": "text", "text": context::system_prompt(bot) }],
             });
         }
         if let Some(meta) = &spec.meta {
@@ -991,8 +1087,16 @@ impl<H: Host> Shared<H> {
                     }
                     Some(_) => {}
                 }
-                self.host.prompt(agent, &text).await?;
-                done("typed into the agent and pressed Enter")
+                let record = self.store.bot(bot).map_err(|error| describe(&error))?;
+                let delivered = context::delegation_prompt(&record, &text);
+                self.host.prompt(agent, &delivered).await?;
+                self.store
+                    .record_delegation(bot, agent, now_ms())
+                    .map_err(|error| describe(&error))?;
+                done(&format!(
+                    "delegated to agent {}; you are free now and it will report back via `mango report {} \"<message>\"` only on critical events (failure, PR opened, blocker)",
+                    agent.0, bot.0
+                ))
             }
             Action::Read { agent, lines } => Ok(Outcome::Text(
                 self.host
@@ -1189,6 +1293,22 @@ fn describe(error: &BotsError) -> String {
             reason.clone()
         }
     }
+}
+
+fn ancestors(agents: &[SessionInfo], session: SessionId) -> Vec<SessionId> {
+    let mut chain = Vec::new();
+    let mut cursor = Some(session);
+    while let Some(id) = cursor {
+        if chain.contains(&id) {
+            break;
+        }
+        chain.push(id);
+        cursor = agents
+            .iter()
+            .find(|info| info.id == id)
+            .and_then(|info| info.parent);
+    }
+    chain
 }
 
 fn now_ms() -> u64 {

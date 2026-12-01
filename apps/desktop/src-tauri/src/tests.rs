@@ -266,6 +266,7 @@ impl Watch {
                 let _ = sender.send(snapshot.clone());
             }),
             Arc::new(|_: &Split| {}),
+            Arc::new(|_: &_| {}),
         );
         Self { places, updates }
     }

@@ -1,10 +1,10 @@
 import { useChat } from "@ai-sdk/react"
-import type { UIMessage } from "ai"
 import { useEffect, useMemo, useState } from "react"
 
+import { AgentReportCard } from "@/bots/agent-report-card"
 import { BotAvatar } from "@/bots/bot-avatar"
 import { avatarState } from "@/bots/chat"
-import { historyToUi, type UiHistory } from "@/bots/chunks"
+import { appendReport, historyToUi, type BotUIMessage, type UiHistory } from "@/bots/chunks"
 import { botHistory, stopBot, type Bot, type Provider } from "@/bots/ipc"
 import { AssistantParts } from "@/bots/parts"
 import { ScreenDialog } from "@/bots/screen-dialog"
@@ -16,6 +16,7 @@ import {
   clearChat,
   loadProviders,
   shownBotStore,
+  subscribeBotReport,
 } from "@/bots/store"
 import { botTransport } from "@/bots/transport"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -100,17 +101,24 @@ function MobileBotChat({
 }: {
   place: PlaceId
   bot: Bot
-  history: UIMessage[]
-  replying: UIMessage | null
+  history: BotUIMessage[]
+  replying: BotUIMessage | null
   subtitle: string
   onOpenDrawer: () => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
-  const { messages, sendMessage, status, error, stop } = useChat({
+  const { messages, setMessages, sendMessage, status, error, stop } = useChat<BotUIMessage>({
     id: `mobile-${place}-${String(bot.id)}`,
     messages: history,
     transport,
   })
+  useEffect(
+    () =>
+      subscribeBotReport(place, bot.id, (report) => {
+        setMessages((current) => appendReport(current, report))
+      }),
+    [place, bot.id, setMessages],
+  )
   const [screenOpen, setScreenOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const running = status === "submitted" || status === "streaming"
@@ -200,6 +208,10 @@ function MobileBotChat({
                               </Bubble>
                             </MessageContent>
                           </Message>
+                        </MessageScrollerItem>
+                      ) : message.role === "system" ? (
+                        <MessageScrollerItem key={message.id} messageId={message.id}>
+                          <AgentReportCard message={message} tone="mobile" />
                         </MessageScrollerItem>
                       ) : (
                         <MessageScrollerItem key={message.id} messageId={message.id}>

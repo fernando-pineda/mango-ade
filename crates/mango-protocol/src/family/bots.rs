@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -89,10 +89,11 @@ pub struct Effort {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     User,
     Bot,
+    Agent { session: SessionId, name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,20 +184,43 @@ pub enum Outcome {
 pub enum BotsRequest {
     List,
     Providers,
-    Models { provider: String },
+    Models {
+        provider: String,
+    },
     Create(BotSpec),
-    Update { bot: BotId, spec: BotSpec },
+    Update {
+        bot: BotId,
+        spec: BotSpec,
+    },
     Delete(BotId),
     History(BotId),
-    Send { bot: BotId, text: String },
+    Send {
+        bot: BotId,
+        text: String,
+    },
     Stop(BotId),
     Clear(BotId),
     Memory(BotId),
-    SetMemory { bot: BotId, memory: Vec<String> },
+    SetMemory {
+        bot: BotId,
+        memory: Vec<String>,
+    },
     Screen(BotId),
-    Act { key: String, action: Action },
-    SetProviderEnabled { provider: String, enabled: bool },
+    Act {
+        key: String,
+        action: Action,
+    },
+    SetProviderEnabled {
+        provider: String,
+        enabled: bool,
+    },
     CheckProviders,
+    Report {
+        bot: BotId,
+        session: SessionId,
+        message: String,
+    },
+    Watch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +247,7 @@ pub enum BotEvent {
     ToolEnded { call: u64, outcome: Outcome },
     Finished,
     Failed(String),
+    Report { bot: BotId, message: ChatMessage },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,19 +1,26 @@
 use std::fmt::Write;
 
-use mango_protocol::bots::{BotSpec, ChatMessage, Effort, Model, Part, Role};
+use mango_protocol::bots::{Bot, ChatMessage, Effort, Model, Part, Role};
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
 
 pub(crate) const RECENT_MESSAGES: u32 = 20;
 const RECENT_BYTES: usize = 8 * 1024;
 
-pub(crate) fn system_prompt(spec: &BotSpec) -> String {
+pub(crate) fn system_prompt(bot: &Bot) -> String {
+    let spec = &bot.spec;
     let mut prompt = format!(
-        "You are {}, a bot in mango, the owner's workspace for coding agents. You talk with the \
-         owner in a chat. You act only through the mango tools: list the owner's agents, prompt \
-         them, read and wait for their terminals, show artifacts in the chat, keep a memory, and \
-         use your own browser display. You have no shell and no file access.",
-        spec.name
+        "You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. You \
+         talk with the owner in a chat. You act only through the mango tools: list the owner's \
+         agents, delegate tasks to them with prompt_agent, read and wait for their terminals, \
+         show artifacts in the chat, keep a memory, and use your own browser display. You have \
+         no shell and no file access.\n\n\
+         Non-blocking delegation: prompt_agent sends the task and returns immediately so you \
+         stay free to assist the owner. Do not call wait_agent after delegating unless the owner \
+         explicitly asks you to wait. Delegated agents are automatically instructed to report \
+         back via `mango report {} \"<message>\"` only on critical events (failures, an opened \
+         PR, or blockers), never intermediate progress updates.",
+        spec.name, bot.id.0, bot.id.0
     );
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
@@ -27,6 +34,24 @@ pub(crate) fn system_prompt(spec: &BotSpec) -> String {
         .ok();
     }
     prompt
+}
+
+pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
+    format!(
+        "{text}\n\n\
+         [Delegated by Mango bot \"{}\" (id: {}). Report back ONLY on critical events \
+         (failure, PR opened, or blocker; never send intermediate progress updates) using: \
+         mango report {} \"<message>\"]",
+        bot.spec.name, bot.id.0, bot.id.0
+    )
+}
+
+pub(crate) fn with_reports(reports: &[ChatMessage], text: &str) -> String {
+    let formatted = conversation(reports);
+    if formatted.is_empty() {
+        return text.to_owned();
+    }
+    format!("<mango-reports>\n{formatted}\n</mango-reports>\n\n{text}")
 }
 
 pub(crate) fn system_prompt_mode(initialized: &Value) -> Option<&'static str> {
@@ -83,11 +108,13 @@ fn conversation(recent: &[ChatMessage]) -> String {
         if said.trim().is_empty() {
             continue;
         }
-        let speaker = match message.role {
-            Role::User => "Owner",
-            Role::Bot => "You",
+        let line = match &message.role {
+            Role::User => format!("Owner: {}", said.trim()),
+            Role::Bot => format!("You: {}", said.trim()),
+            Role::Agent { session, name } => {
+                format!("Agent {name} (#{}) reported: {}", session.0, said.trim())
+            }
         };
-        let line = format!("{speaker}: {}", said.trim());
         used += line.len();
         if used > RECENT_BYTES {
             break;

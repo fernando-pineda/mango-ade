@@ -1,8 +1,8 @@
-import type { UIMessage } from "ai"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import { BotChat } from "./chat"
+import type { BotUIMessage } from "./chunks"
 import type { Bot, Effort } from "./ipc"
 
 const TEST_BOT: Bot = {
@@ -48,7 +48,7 @@ describe("BotChat", () => {
   })
 
   it("renders user bubbles, Trace steps, artifacts, and markdown replies", () => {
-    const history: UIMessage[] = [
+    const history: BotUIMessage[] = [
       {
         id: "u1",
         role: "user",
@@ -109,7 +109,7 @@ describe("BotChat", () => {
   })
 
   it("renders running trace and Stop button while watching an in-progress reply", () => {
-    const replying: UIMessage = {
+    const replying: BotUIMessage = {
       id: "replying",
       role: "assistant",
       parts: [
@@ -139,5 +139,58 @@ describe("BotChat", () => {
     expect(html).toContain('data-status="running"')
     expect(html).toContain("List agents")
     expect(html).toContain('aria-label="Stop"')
+  })
+
+  it("renders incoming agent report cards distinctly with session id, agent name, and delegate button", () => {
+    const history: BotUIMessage[] = [
+      {
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Delegate auth tests to worker-auth" }],
+      },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "dynamic-tool",
+            toolCallId: "1",
+            toolName: "prompt_agent",
+            input: { agent: 12, text: "Run auth tests and open a PR if green." },
+            state: "output-available",
+            output: { type: "text", text: "delegated to agent 12" },
+          },
+          { type: "text", text: "Delegated to worker-auth (#12). I am free for anything else." },
+        ],
+      },
+      {
+        id: "r1",
+        role: "system",
+        metadata: { sentAtMs: Date.UTC(2026, 10, 30, 15, 45), agent: { session: 12, name: "worker-auth" } },
+        parts: [{ type: "text", text: "PR #88 opened after fixing token refresh race." }],
+      },
+    ]
+
+    const html = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={history}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(html).toContain('aria-label="Delegate to agent"')
+    expect(html).toContain("Delegate to agent 12")
+    expect(html).toContain('data-slot="agent-report"')
+    expect(html).toContain('data-agent-session="12"')
+    expect(html).toContain("worker-auth")
+    expect(html).toContain("#12")
+    expect(html).toContain("Agent report")
+    expect(html).toContain("PR #88 opened after fixing token refresh race.")
   })
 })
