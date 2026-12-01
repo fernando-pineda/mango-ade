@@ -15,8 +15,8 @@ use mango_host::{HostService, RunPath};
 use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
 use mango_session::{HolderCommand, Lifecycle, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
-    ConfigPathError, QUIC_PORT, SocketPathError, StateRootError, TailscaleCli, UnixError,
-    default_config_path, default_socket_path, default_state_root, prepare_private_dir,
+    ConfigPathError, HostCredentialPaths, QUIC_PORT, SocketPathError, StateRootError, TailscaleCli,
+    UnixError, default_config_path, default_socket_path, default_state_root, prepare_private_dir,
 };
 use mango_vault::VaultService;
 use tokio::sync::mpsc;
@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 use crate::bot_host::BotHost;
 use crate::directory::SessionTree;
 use crate::displays::{Displays, NoDisplay};
+use crate::peers::PeerDirectory;
 
 #[derive(Args)]
 pub struct DaemonArgs {
@@ -80,7 +81,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             program,
             args: vec![OsString::from("holder")],
         },
-        config_file,
+        config_file: config_file.clone(),
         lifecycle,
     })
     .await?;
@@ -135,6 +136,11 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             sessions: sessions.clone(),
             displays: displays.clone(),
             vault_dir,
+            peers: Arc::new(PeerDirectory::new(
+                Arc::new(TailscaleCli),
+                config_file,
+                HostCredentialPaths::beside(&socket),
+            )),
         },
     )?;
     let identities = Identities {

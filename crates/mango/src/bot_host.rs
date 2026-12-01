@@ -1,21 +1,25 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use mango_bots::Host;
-use mango_protocol::bots::{BotId, Computer};
+use mango_protocol::bots::{BotId, Computer, PeerBot};
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{SessionId, SessionInfo};
 use mango_session::{PasteError, SessionService};
+use mango_transport::{IdentitySource, TailscaleCli};
 
 use crate::command::CommandError;
 use crate::displays::Displays;
+use crate::peers::PeerDirectory;
 
-pub struct BotHost {
+pub struct BotHost<I = TailscaleCli> {
     pub sessions: SessionService,
     pub displays: Displays,
     pub vault_dir: PathBuf,
+    pub peers: Arc<PeerDirectory<I>>,
 }
 
-impl Host for BotHost {
+impl<I: IdentitySource> Host for BotHost<I> {
     async fn agents(&self) -> Result<Vec<SessionInfo>, String> {
         self.sessions.infos().map_err(describe)
     }
@@ -93,6 +97,28 @@ impl Host for BotHost {
             .await
             .map(|password| password.map(|password| password.expose().to_owned()))
             .map_err(|error| error.to_string())
+    }
+
+    async fn place_name(&self) -> String {
+        self.peers.place_name()
+    }
+
+    async fn peer_bots(&self) -> Vec<PeerBot> {
+        self.peers.peer_bots().await
+    }
+
+    async fn send_peer_bot_message(
+        &self,
+        place: &str,
+        bot: BotId,
+        from_place: &str,
+        from_bot: BotId,
+        from_name: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        self.peers
+            .send_peer_bot_message(place, bot, from_place, from_bot, from_name, message)
+            .await
     }
 }
 

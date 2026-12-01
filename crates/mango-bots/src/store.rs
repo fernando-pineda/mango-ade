@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS messages (
     sent_at_ms INTEGER NOT NULL,
     agent_session INTEGER,
     agent_name TEXT,
-    agent_program TEXT
+    agent_program TEXT,
+    peer_place TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_by_bot ON messages (bot, id);
 CREATE TABLE IF NOT EXISTS memory (
@@ -185,7 +186,7 @@ impl Store {
         let connection = self.connection();
         let mut statement = connection
             .prepare(
-                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program FROM messages
+                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place FROM messages
                  WHERE bot = ?1 ORDER BY id DESC LIMIT ?2",
             )
             .map_err(storage)?;
@@ -207,7 +208,7 @@ impl Store {
         let connection = self.connection();
         let latest_compaction = connection
             .query_row(
-                "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program
+                "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place
                  FROM messages WHERE bot = ?1 AND role = 3 ORDER BY id DESC LIMIT 1",
                 [id.0],
                 |row| {
@@ -220,6 +221,7 @@ impl Store {
                             row.get::<_, Option<u64>>(4)?,
                             row.get::<_, Option<String>>(5)?,
                             row.get::<_, Option<String>>(6)?,
+                            row.get::<_, Option<String>>(7)?,
                         ),
                     ))
                 },
@@ -232,7 +234,7 @@ impl Store {
         };
         let mut statement = connection
             .prepare(
-                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program FROM messages
+                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place FROM messages
                  WHERE bot = ?1 AND id > ?2 ORDER BY id ASC",
             )
             .map_err(storage)?;
@@ -247,21 +249,34 @@ impl Store {
     }
 
     pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<(), BotsError> {
-        let (role, agent_session, agent_name, agent_program) = match &message.role {
-            Role::User => (0, None, None, None),
-            Role::Bot => (1, None, None, None),
+        let (role, agent_session, agent_name, agent_program, peer_place) = match &message.role {
+            Role::User => (0, None, None, None, None),
+            Role::Bot => (1, None, None, None, None),
             Role::Agent {
                 session,
                 name,
                 program,
-            } => (2, Some(session.0), Some(name.as_str()), program.as_deref()),
-            Role::Compaction => (3, None, None, None),
+            } => (
+                2,
+                Some(session.0),
+                Some(name.as_str()),
+                program.as_deref(),
+                None,
+            ),
+            Role::Compaction => (3, None, None, None, None),
+            Role::PeerBot { place, bot, name } => (
+                4,
+                Some(bot.0),
+                Some(name.as_str()),
+                None,
+                Some(place.as_str()),
+            ),
         };
         let parts = serde_json::to_string(&message.parts).map_err(storage)?;
         self.connection()
             .execute(
-                "INSERT INTO messages (bot, role, parts, sent_at_ms, agent_session, agent_name, agent_program)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO messages (bot, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id.0,
                     role,
@@ -269,7 +284,8 @@ impl Store {
                     message.sent_at_ms,
                     agent_session,
                     agent_name,
-                    agent_program
+                    agent_program,
+                    peer_place
                 ],
             )
             .map_err(storage)?;
@@ -800,6 +816,7 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
+    add_column_if_missing(connection, "messages", "peer_place", "TEXT")?;
     Ok(())
 }
 
@@ -808,6 +825,7 @@ type MessageRow = (
     String,
     u64,
     Option<u64>,
+    Option<String>,
     Option<String>,
     Option<String>,
 );
@@ -820,11 +838,12 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
         row.get(3)?,
         row.get(4)?,
         row.get(5)?,
+        row.get(6)?,
     ))
 }
 
 fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
-    let (role, parts, sent_at_ms, agent_session, agent_name, agent_program) = row;
+    let (role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place) = row;
     let role = match role {
         0 => Role::User,
         2 => Role::Agent {
@@ -833,6 +852,11 @@ fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
             program: agent_program,
         },
         3 => Role::Compaction,
+        4 => Role::PeerBot {
+            place: peer_place.unwrap_or_default(),
+            bot: BotId(agent_session.unwrap_or_default()),
+            name: agent_name.unwrap_or_default(),
+        },
         _ => Role::Bot,
     };
     Ok(ChatMessage {

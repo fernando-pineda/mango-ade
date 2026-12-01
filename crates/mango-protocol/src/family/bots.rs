@@ -48,6 +48,16 @@ pub struct ListedBot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerBot {
+    pub place: String,
+    pub bot: BotId,
+    pub name: String,
+    pub provider: String,
+    pub replying: bool,
+    pub local: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub label: String,
@@ -102,6 +112,11 @@ pub enum Role {
         program: Option<String>,
     },
     Compaction,
+    PeerBot {
+        place: String,
+        bot: BotId,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +287,11 @@ pub enum Action {
         parent: Option<SessionId>,
         prompt: Option<String>,
     },
+    Bots,
+    MessageBot {
+        target: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,6 +460,21 @@ pub enum BotsRequest {
         bot: BotId,
         toolkit: String,
     },
+    ListPeers,
+    ReceivePeerMessage {
+        bot: BotId,
+        from_place: String,
+        from_bot: BotId,
+        from_name: String,
+        message: String,
+    },
+    MessagePeerBot {
+        target: String,
+        from_place: String,
+        from_bot: Option<BotId>,
+        from_name: String,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,6 +497,12 @@ pub enum BotsResponse {
     Tasks(Vec<AutomatedTask>),
     Task(AutomatedTask),
     Error(BotsError),
+    PeerBots(Vec<PeerBot>),
+    PeerBotDelivered {
+        place: String,
+        bot: BotId,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,4 +525,51 @@ pub enum BotsError {
     Agent(String),
     Refused(String),
     Storage(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postcard_discriminants_remain_backwards_compatible() {
+        assert_eq!(postcard::to_stdvec(&BotsRequest::List).unwrap(), vec![0]);
+        assert_eq!(postcard::to_stdvec(&BotsRequest::Watch).unwrap(), vec![26]);
+        assert_eq!(
+            postcard::to_stdvec(&BotsRequest::ComposioDisconnect {
+                bot: BotId(1),
+                toolkit: "github".to_owned(),
+            })
+            .unwrap()[0],
+            27
+        );
+        assert_eq!(
+            postcard::to_stdvec(&BotsRequest::ListPeers).unwrap(),
+            vec![28]
+        );
+        assert_eq!(postcard::to_stdvec(&Role::User).unwrap(), vec![0]);
+        assert_eq!(postcard::to_stdvec(&Role::Compaction).unwrap(), vec![3]);
+        assert_eq!(postcard::to_stdvec(&Action::Agents).unwrap(), vec![0]);
+        assert_eq!(postcard::to_stdvec(&Action::Bots).unwrap(), vec![16]);
+
+        let incoming = BotsRequest::ReceivePeerMessage {
+            bot: BotId(2),
+            from_place: "mac".to_owned(),
+            from_bot: BotId(1),
+            from_name: "Alpha".to_owned(),
+            message: "ping from mac".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&incoming).unwrap();
+        let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, incoming);
+
+        let delivered = BotsResponse::PeerBotDelivered {
+            place: "vps".to_owned(),
+            bot: BotId(3),
+            name: "Beta".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&delivered).unwrap();
+        let decoded: BotsResponse = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, delivered);
+    }
 }

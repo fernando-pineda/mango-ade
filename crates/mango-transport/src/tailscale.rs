@@ -1,10 +1,11 @@
-use std::net::{IpAddr, SocketAddr};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::Output;
 
 use serde::Deserialize;
 use tokio::process::Command;
 
-use crate::identity::{IdentityError, IdentitySource, LocalNode, UserId};
+use crate::identity::{IdentityError, IdentitySource, LocalNode, PeerNode, UserId};
 
 #[cfg(target_os = "macos")]
 const PROGRAM: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
@@ -25,6 +26,11 @@ impl IdentitySource for TailscaleCli {
         let output = tailscale(&["whois", "--json", &peer.to_string()]).await?;
         read_whois(&output)
     }
+
+    async fn peers(&self) -> Result<Vec<PeerNode>, IdentityError> {
+        let output = tailscale(&["status", "--json"]).await?;
+        read_peers(&output)
+    }
 }
 
 #[derive(Deserialize)]
@@ -33,6 +39,8 @@ struct Status {
     backend_state: String,
     #[serde(rename = "Self")]
     node: StatusNode,
+    #[serde(rename = "Peer", default)]
+    peers: HashMap<String, PeerStatus>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +49,22 @@ struct StatusNode {
     user_id: u64,
     #[serde(rename = "TailscaleIPs")]
     tailscale_ips: Vec<IpAddr>,
+    #[serde(rename = "Tags")]
+    tags: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct PeerStatus {
+    #[serde(rename = "UserID")]
+    user_id: u64,
+    #[serde(rename = "HostName", default)]
+    host_name: String,
+    #[serde(rename = "DNSName", default)]
+    dns_name: String,
+    #[serde(rename = "TailscaleIPs", default)]
+    tailscale_ips: Vec<IpAddr>,
+    #[serde(rename = "Online", default)]
+    online: bool,
     #[serde(rename = "Tags")]
     tags: Option<Vec<String>>,
 }
@@ -111,6 +135,56 @@ fn read_status(output: &Output) -> Result<LocalNode, IdentityError> {
     })
 }
 
+fn first_ipv4(ips: &[IpAddr]) -> Option<Ipv4Addr> {
+    ips.iter().find_map(|ip| match ip {
+        IpAddr::V4(ipv4) => Some(*ipv4),
+        IpAddr::V6(_) => None,
+    })
+}
+
+fn peer_label(dns_name: &str, host_name: &str, ipv4: Ipv4Addr) -> String {
+    let from_dns = dns_name
+        .trim_end_matches('.')
+        .split('.')
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let from_host = Some(host_name.trim()).filter(|value| !value.is_empty());
+    from_dns
+        .or(from_host)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| ipv4.to_string())
+}
+
+fn read_peers(output: &Output) -> Result<Vec<PeerNode>, IdentityError> {
+    if !output.status.success() {
+        return Err(command_error("status", output));
+    }
+    let status: Status = serde_json::from_slice(&output.stdout)?;
+    if status.backend_state != RUNNING {
+        return Err(IdentityError::NotRunning(status.backend_state));
+    }
+    if is_tagged(status.node.tags.as_deref()) {
+        return Err(IdentityError::TaggedNode);
+    }
+    let owner = status.node.user_id;
+    let mut peers: Vec<PeerNode> = status
+        .peers
+        .into_values()
+        .filter(|peer| peer.user_id == owner && !is_tagged(peer.tags.as_deref()) && peer.online)
+        .filter_map(|peer| {
+            let ipv4 = first_ipv4(&peer.tailscale_ips)?;
+            Some(PeerNode {
+                name: peer_label(&peer.dns_name, &peer.host_name, ipv4),
+                ipv4,
+                online: peer.online,
+            })
+        })
+        .collect();
+    peers.sort_by(|left, right| left.name.cmp(&right.name).then(left.ipv4.cmp(&right.ipv4)));
+    Ok(peers)
+}
+
 fn read_whois(output: &Output) -> Result<Option<UserId>, IdentityError> {
     if !output.status.success() {
         if String::from_utf8_lossy(&output.stderr).trim() == PEER_NOT_FOUND {
@@ -131,8 +205,8 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::{ExitStatus, Output};
 
-    use super::{read_status, read_whois};
-    use crate::identity::{IdentityError, LocalNode, UserId};
+    use super::{read_peers, read_status, read_whois};
+    use crate::identity::{IdentityError, LocalNode, PeerNode, UserId};
 
     const OWNER: u64 = 1001;
     const EXIT_ONE: i32 = 1 << 8;
@@ -208,5 +282,34 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn peers_include_only_online_untagged_owner_devices() {
+        let json = format!(
+            r#"{{"BackendState":"Running","Self":{{"UserID":{OWNER},"TailscaleIPs":["100.64.0.1"]}},"Peer":{{
+                "p1":{{"UserID":{OWNER},"HostName":"VPS","DNSName":"vps.tail123.ts.net.","TailscaleIPs":["fd7a::2","100.64.0.2"],"Online":true}},
+                "p2":{{"UserID":{OWNER},"HostName":"OfflineMac","DNSName":"","TailscaleIPs":["100.64.0.3"],"Online":false}},
+                "p3":{{"UserID":9999,"HostName":"Other","DNSName":"other.ts.net.","TailscaleIPs":["100.64.0.4"],"Online":true}},
+                "p4":{{"UserID":{OWNER},"HostName":"Tagged","DNSName":"tagged.ts.net.","TailscaleIPs":["100.64.0.5"],"Online":true,"Tags":["tag:ci"]}},
+                "p5":{{"UserID":{OWNER},"HostName":"BackupBox","DNSName":"","TailscaleIPs":["100.64.0.6"],"Online":true}}
+            }}}}"#
+        );
+        let peers = read_peers(&output(0, &json, "")).unwrap();
+        assert_eq!(
+            peers,
+            vec![
+                PeerNode {
+                    name: "backupbox".to_owned(),
+                    ipv4: Ipv4Addr::new(100, 64, 0, 6),
+                    online: true,
+                },
+                PeerNode {
+                    name: "vps".to_owned(),
+                    ipv4: Ipv4Addr::new(100, 64, 0, 2),
+                    online: true,
+                },
+            ]
+        );
     }
 }

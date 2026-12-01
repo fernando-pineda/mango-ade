@@ -17,8 +17,9 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
          spawn new agent sessions on demand with create_agent, delegate tasks to them with \
          prompt_agent, read and wait for their terminals, search the web with web_search, read \
          public web pages with web_fetch, invoke connected Composio MCP tools (composio_list, \
-         composio_execute), show artifacts in the chat, keep a memory, and use your own browser \
-         display.\n\n\
+         composio_execute), discover and message other bots across this machine and connected peer \
+         machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
+         browser display.\n\n\
          Autonomous delegation and tool use: whenever the owner asks to send, run, or delegate \
          a task, inspect available agents with agents first, then delegate to the right agent \
          via prompt_agent (non-blocking) or spawn a new top-level agent with create_agent when \
@@ -58,6 +59,10 @@ const REPORT_INSTRUCTION: &str = "A delegated agent sent the report above. Give 
     concise update in chat and take follow-up action only if needed. Do not re-delegate the \
     same task or create an unnecessary loop.";
 
+const PEER_BOT_INSTRUCTION: &str = "Another bot sent the message above. Handle the request or \
+    give the owner a concise update in chat, and reply via message_bot only when a reply is \
+    needed so you do not create a loop.";
+
 pub(crate) fn with_reports(reports: &[ChatMessage], text: &str) -> String {
     let formatted = conversation(reports);
     if formatted.is_empty() {
@@ -67,7 +72,15 @@ pub(crate) fn with_reports(reports: &[ChatMessage], text: &str) -> String {
 }
 
 pub(crate) fn report_prompt(reports: &[ChatMessage]) -> String {
-    with_reports(reports, REPORT_INSTRUCTION)
+    let has_peer_bot = reports
+        .iter()
+        .any(|message| matches!(message.role, Role::PeerBot { .. }));
+    let instruction = if has_peer_bot {
+        PEER_BOT_INSTRUCTION
+    } else {
+        REPORT_INSTRUCTION
+    };
+    with_reports(reports, instruction)
 }
 
 pub(crate) fn without_unseen(recent: &[ChatMessage], unseen: &[ChatMessage]) -> Vec<ChatMessage> {
@@ -134,6 +147,7 @@ pub(crate) fn compaction_summary(
             Role::User => format!("Owner: {excerpt}"),
             Role::Bot => format!("Bot: {excerpt}"),
             Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
+            Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
             Role::Compaction => continue,
         };
         snippets.push(item);
@@ -220,6 +234,9 @@ fn conversation(recent: &[ChatMessage]) -> String {
             Role::Bot => format!("You: {trimmed}"),
             Role::Agent { session, name, .. } => {
                 format!("Agent {name} (#{}) reported: {trimmed}", session.0)
+            }
+            Role::PeerBot { place, bot, name } => {
+                format!("Bot {name} ({place}:{}) sent: {trimmed}", bot.0)
             }
             Role::Compaction => format!("Previous conversation summary: {trimmed}"),
         };
