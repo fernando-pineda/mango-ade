@@ -13,6 +13,7 @@ mod layout;
 mod mcp;
 mod ping;
 mod read;
+mod report;
 mod secret;
 mod send;
 mod session;
@@ -47,6 +48,7 @@ enum Command {
     Session(session::SessionCommand),
     Status(status::StatusArgs),
     Send(send::SendArgs),
+    Report(report::ReportArgs),
     Inbox(inbox::InboxArgs),
     Read(read::ReadArgs),
     #[command(subcommand)]
@@ -131,6 +133,7 @@ fn run(command: Command) -> Result<(), CliError> {
             Command::Session(command) => session::run(command).await?,
             Command::Status(args) => status::run(args).await?,
             Command::Send(args) => send::run(args).await?,
+            Command::Report(args) => report::run(args).await?,
             Command::Inbox(args) => inbox::run(args).await?,
             Command::Read(args) => read::run(args).await?,
             Command::Layout(command) => layout::run(command).await?,

@@ -1,5 +1,31 @@
 import { useEffect, useState } from "react"
 
+export const LEFT_EDGE_SWIPE_PX = 28
+
+const SWIPE_THRESHOLD_PX = 48
+
+type VisualViewportMetrics = {
+  top: number
+  height: number
+  keyboardInset: number
+}
+
+export function computeVisualViewportMetrics(
+  viewport: { readonly height: number; readonly offsetTop: number } | null | undefined,
+  innerHeight: number,
+): VisualViewportMetrics {
+  if (!viewport) return { top: 0, height: innerHeight, keyboardInset: 0 }
+  const height = Math.max(0, Math.round(viewport.height))
+  const top = Math.max(0, Math.round(viewport.offsetTop))
+  const keyboardInset = Math.max(0, Math.round(innerHeight - viewport.height))
+  return { top, height, keyboardInset }
+}
+
+function readWindowViewportMetrics(): VisualViewportMetrics {
+  if (typeof window === "undefined") return { top: 0, height: 0, keyboardInset: 0 }
+  return computeVisualViewportMetrics(window.visualViewport, window.innerHeight)
+}
+
 export function useKeyboardInset(): number {
   const [inset, setInset] = useState(0)
 
@@ -7,8 +33,7 @@ export function useKeyboardInset(): number {
     const viewport = window.visualViewport
     if (!viewport) return
     const update = () => {
-      const keyboardHeight = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop))
-      setInset(keyboardHeight)
+      setInset(readWindowViewportMetrics().keyboardInset)
     }
     update()
     viewport.addEventListener("resize", update)
@@ -22,8 +47,36 @@ export function useKeyboardInset(): number {
   return inset
 }
 
-const EDGE_WIDTH_PX = 28
-const SWIPE_THRESHOLD_PX = 48
+export function useMobileViewportLock(): void {
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.mobileShell = "true"
+
+    const sync = () => {
+      if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0)
+      const { top, height } = readWindowViewportMetrics()
+      root.style.setProperty("--mobile-vv-top", `${String(top)}px`)
+      if (height > 0) root.style.setProperty("--mobile-vv-height", `${String(height)}px`)
+    }
+
+    sync()
+    const viewport = window.visualViewport
+    viewport?.addEventListener("resize", sync)
+    viewport?.addEventListener("scroll", sync)
+    window.addEventListener("resize", sync)
+    window.addEventListener("scroll", sync)
+
+    return () => {
+      viewport?.removeEventListener("resize", sync)
+      viewport?.removeEventListener("scroll", sync)
+      window.removeEventListener("resize", sync)
+      window.removeEventListener("scroll", sync)
+      delete root.dataset.mobileShell
+      root.style.removeProperty("--mobile-vv-top")
+      root.style.removeProperty("--mobile-vv-height")
+    }
+  }, [])
+}
 
 export function useLeftEdgeSwipe(enabled: boolean, onOpen: () => void) {
   useEffect(() => {
@@ -34,7 +87,7 @@ export function useLeftEdgeSwipe(enabled: boolean, onOpen: () => void) {
 
     const onTouchStart = (event: TouchEvent) => {
       const touch = event.touches[0]
-      if (!touch || touch.clientX > EDGE_WIDTH_PX) return
+      if (!touch || touch.clientX > LEFT_EDGE_SWIPE_PX) return
       startX = touch.clientX
       startY = touch.clientY
       tracking = true

@@ -28,7 +28,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "prompt_agent",
-            description: "Type a prompt into a top-level agent's terminal and press Enter, as the owner would.",
+            description: "Delegate a task or prompt to a top-level agent's terminal and press Enter. Returns immediately without blocking so you stay free; the agent is automatically authorized and instructed to report critical outcomes (failures, opened PR, blockers) back via `mango report`.",
             input_schema: || {
                 object(
                     json!({
@@ -169,6 +169,50 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || object(json!({}), &[]),
             annotations: READS,
             call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::Screenshot)),
+        },
+        Tool {
+            name: "web_search",
+            description: "Search the public web and return titles, URLs, and snippets.",
+            input_schema: || {
+                object(
+                    json!({
+                        "query": { "type": "string", "minLength": 1 },
+                        "max_results": { "type": "integer", "minimum": 1, "maximum": 10 },
+                    }),
+                    &["query"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| {
+                act_with(arguments, |search: WebSearch| {
+                    Ok(Action::WebSearch {
+                        query: search.query,
+                        max_results: search.max_results.unwrap_or(5),
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "web_fetch",
+            description: "Fetch a public http or https web page and return its readable text.",
+            input_schema: || {
+                object(
+                    json!({ "url": { "type": "string", "minLength": 1 } }),
+                    &["url"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| {
+                act_with(arguments, |fetch: WebFetch| {
+                    Ok(Action::WebFetch { url: fetch.url })
+                })
+            },
         },
         Tool {
             name: "computer",
@@ -324,6 +368,19 @@ struct Forget {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserOpen {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebSearch {
+    query: String,
+    max_results: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebFetch {
     url: String,
 }
 

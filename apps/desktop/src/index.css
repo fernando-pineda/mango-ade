@@ -110,6 +110,52 @@
   -webkit-overflow-scrolling: touch;
 }
 
+html[data-mobile-shell="true"],
+html[data-mobile-shell="true"] body,
+html[data-mobile-shell="true"] #root {
+  overscroll-behavior: none;
+  overflow: hidden;
+  height: 100%;
+  width: 100%;
+}
+
+html[data-mobile-shell="true"] [data-mobile-app] {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--mobile-vv-top, 0px);
+  height: var(--mobile-vv-height, 100dvh);
+  overscroll-behavior: none;
+}
+
+html[data-mobile-shell="true"] [data-slot="dialog-overlay"] {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--mobile-vv-top, 0px);
+  height: var(--mobile-vv-height, 100dvh);
+}
+
+html[data-mobile-shell="true"] [data-slot="dialog-content"] {
+  top: calc(
+    var(--mobile-vv-top, 0px) + env(safe-area-inset-top, 0px) +
+      (var(--mobile-vv-height, 100dvh) - env(safe-area-inset-top, 0px)) / 2
+  );
+  max-height: calc(var(--mobile-vv-height, 100dvh) - env(safe-area-inset-top, 0px) - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mobile-terminal-surface,
+.mobile-terminal-surface .xterm,
+.mobile-terminal-surface .xterm-viewport,
+.mobile-terminal-surface .xterm-screen,
+.mobile-terminal-surface canvas {
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

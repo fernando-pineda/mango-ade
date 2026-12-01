@@ -12,6 +12,7 @@ mod links;
 mod local_daemon;
 mod mods;
 mod paste;
+mod permissions;
 mod place;
 #[cfg(test)]
 mod test_daemon;
@@ -29,6 +30,7 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 use crate::attach::Attachments;
+use crate::bots::{BotReportDto, PublishBotReport};
 use crate::display::Viewers;
 use crate::file_browser::{PublishTransfer, TransferDto, Transfers};
 use crate::place::{PlaceSnapshot, Places, Publish};
@@ -76,8 +78,14 @@ pub fn run() -> Result<(), tauri::Error> {
                     eprintln!("layout split not delivered: {error}");
                 }
             });
+            let handle = app.handle().clone();
+            let publish_bot_report: PublishBotReport = Arc::new(move |report: &BotReportDto| {
+                if let Err(error) = handle.emit("bot-report", report) {
+                    eprintln!("bot report not delivered: {error}");
+                }
+            });
             let places = tauri::async_runtime::block_on(async {
-                Places::start(config::load(), publish, publish_split)
+                Places::start(config::load(), publish, publish_split, publish_bot_report)
             });
             let handle = app.handle().clone();
             let publish_transfer: PublishTransfer = Arc::new(move |transfer: &TransferDto| {
@@ -123,6 +131,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::attach,
             commands::detach,
             commands::resize,
+            commands::takeover_session,
             commands::send_input,
             commands::display_watch,
             commands::display_unwatch,
@@ -154,6 +163,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::zoom,
             commands::zoom_level,
             commands::settings,
+            commands::notification_permission_status,
+            commands::request_notification_permission,
             commands::save_host,
             commands::save_skill_folders,
             commands::save_usage_shown,
@@ -174,7 +185,6 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::bot_history,
             commands::send_to_bot,
             commands::stop_bot,
-            commands::clear_bot,
             commands::bot_memory,
             commands::set_bot_memory,
             commands::bot_screen,

@@ -89,10 +89,17 @@ pub struct Effort {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     User,
     Bot,
+    Agent {
+        session: SessionId,
+        name: String,
+        #[serde(default)]
+        program: Option<String>,
+    },
+    Compaction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +183,17 @@ pub enum Action {
     Browse(String),
     Screenshot,
     Computer(Computer),
+    WebSearch {
+        query: String,
+        max_results: u32,
+    },
+    WebFetch {
+        url: String,
+    },
+    ToolCall {
+        name: String,
+        input: String,
+    },
     ComposioList,
     ComposioExecute {
         toolkit: String,
@@ -337,6 +355,12 @@ pub enum BotsRequest {
         bot: BotId,
         task: u64,
     },
+    Report {
+        bot: BotId,
+        session: SessionId,
+        message: String,
+    },
+    Watch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,6 +392,7 @@ pub enum BotEvent {
     ToolEnded { call: u64, outcome: Outcome },
     Finished,
     Failed(String),
+    Report { bot: BotId, message: ChatMessage },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,5 +1,7 @@
+import { findPane } from "@/layout/tree"
 import type { PlaceSnapshot, Settings } from "@/lib/ipc"
 import type { SessionEntry, SessionKey } from "@/state/places"
+import type { AgentLayout } from "@/state/workspace"
 
 export type TouchKey = {
   id: string
@@ -46,6 +48,16 @@ export function needsHostSetup(places: readonly PlaceSnapshot[], settings: Setti
   if (hostPlace(places) !== undefined) return false
   if (settings === null) return false
   return settings.host === null
+}
+
+export function workspaceSelectedKey(workspace: {
+  active: SessionKey | null
+  layouts: Readonly<Record<SessionKey, AgentLayout>>
+}): SessionKey | null {
+  if (workspace.active === null) return null
+  const agent = workspace.layouts[workspace.active]
+  if (!agent) return workspace.active
+  return findPane(agent.layout, agent.focused)?.session ?? workspace.active
 }
 
 export function resolveActiveMobileSession(

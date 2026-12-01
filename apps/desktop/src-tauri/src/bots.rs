@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use mango_client::ClientError;
 use mango_protocol::bots::{
     Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotSpec, Bots,
     BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioActionInfo, ComposioAuthLink,
@@ -9,8 +12,10 @@ use mango_protocol::bots::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
+use tokio::task::JoinHandle;
 
-use crate::place::{CommandError, Connector};
+use crate::config::PlaceId;
+use crate::place::{CommandError, Connector, RETRY};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -57,6 +62,17 @@ pub enum ActionDto {
     Screenshot,
     Computer {
         summary: String,
+    },
+    WebSearch {
+        query: String,
+        max_results: u32,
+    },
+    WebFetch {
+        url: String,
+    },
+    ToolCall {
+        tool: String,
+        input: String,
     },
     ComposioList,
     ComposioExecute {
@@ -165,11 +181,33 @@ impl From<Provider> for ProviderDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentOriginDto {
+    session: u64,
+    name: String,
+    program: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageDto {
     role: &'static str,
     parts: Vec<PartDto>,
     sent_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<AgentOriginDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotReportDto {
+    pub place: PlaceId,
+    pub bot: u64,
+    pub message: MessageDto,
+}
+
+pub type PublishBotReport = Arc<dyn Fn(&BotReportDto) + Send + Sync>;
 
 impl From<Action> for ActionDto {
     fn from(action: Action) -> Self {
@@ -204,6 +242,9 @@ impl From<Action> for ActionDto {
             Action::Computer(computer) => Self::Computer {
                 summary: summary(&computer),
             },
+            Action::WebSearch { query, max_results } => Self::WebSearch { query, max_results },
+            Action::WebFetch { url } => Self::WebFetch { url },
+            Action::ToolCall { name, input } => Self::ToolCall { tool: name, input },
             Action::ComposioList => Self::ComposioList,
             Action::ComposioExecute {
                 toolkit,
@@ -427,23 +468,22 @@ impl From<Outcome> for OutcomeDto {
     }
 }
 
-impl From<BotEvent> for ChunkDto {
-    fn from(event: BotEvent) -> Self {
-        match event {
-            BotEvent::Text(delta) => Self::Text { delta },
-            BotEvent::Reasoning(delta) => Self::Reasoning { delta },
-            BotEvent::ToolStarted { call, action } => Self::ToolStarted {
-                call,
-                action: action.into(),
-            },
-            BotEvent::ToolEnded { call, outcome } => Self::ToolEnded {
-                call,
-                outcome: outcome.into(),
-            },
-            BotEvent::Finished => Self::Finished,
-            BotEvent::Failed(message) => Self::Failed { message },
-        }
-    }
+fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
+    Some(match event {
+        BotEvent::Text(delta) => ChunkDto::Text { delta },
+        BotEvent::Reasoning(delta) => ChunkDto::Reasoning { delta },
+        BotEvent::ToolStarted { call, action } => ChunkDto::ToolStarted {
+            call,
+            action: action.into(),
+        },
+        BotEvent::ToolEnded { call, outcome } => ChunkDto::ToolEnded {
+            call,
+            outcome: outcome.into(),
+        },
+        BotEvent::Finished => ChunkDto::Finished,
+        BotEvent::Failed(message) => ChunkDto::Failed { message },
+        BotEvent::Report { .. } => return None,
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -472,13 +512,30 @@ impl From<Part> for PartDto {
 
 impl From<ChatMessage> for MessageDto {
     fn from(message: ChatMessage) -> Self {
+        let (role, agent, kind) = match message.role {
+            Role::User => ("user", None, None),
+            Role::Bot => ("assistant", None, None),
+            Role::Agent {
+                session,
+                name,
+                program,
+            } => (
+                "system",
+                Some(AgentOriginDto {
+                    session: session.0,
+                    name,
+                    program,
+                }),
+                Some("agent-report"),
+            ),
+            Role::Compaction => ("system", None, Some("compaction")),
+        };
         Self {
-            role: match message.role {
-                Role::User => "user",
-                Role::Bot => "assistant",
-            },
+            role,
             parts: message.parts.into_iter().map(PartDto::from).collect(),
             sent_at_ms: message.sent_at_ms,
+            agent,
+            kind,
         }
     }
 }
@@ -707,7 +764,9 @@ pub async fn send(
         .await?;
     refuse(response)?;
     while let Some(event) = events.next().await {
-        let chunk = ChunkDto::from(event?);
+        let Some(chunk) = event_chunk(event?) else {
+            continue;
+        };
         let last = matches!(chunk, ChunkDto::Finished | ChunkDto::Failed { .. });
         chunks
             .send(chunk)
@@ -719,6 +778,53 @@ pub async fn send(
     Err(CommandError::Refused(
         "the daemon closed the reply".to_owned(),
     ))
+}
+
+pub fn watch_reports(
+    place: PlaceId,
+    connector: Connector,
+    publish: PublishBotReport,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last_reason = String::new();
+        loop {
+            let reason = follow_reports(place, &connector, &publish)
+                .await
+                .to_string();
+            if reason != last_reason {
+                eprintln!("bot reports from {place:?} stopped: {reason}");
+                last_reason = reason;
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+    })
+}
+
+async fn follow_reports(
+    place: PlaceId,
+    connector: &Connector,
+    publish: &PublishBotReport,
+) -> ClientError {
+    let mut client = match connector.connect().await {
+        Ok(client) => client,
+        Err(error) => return error,
+    };
+    let mut events = match client.request_stream::<Bots>(BotsRequest::Watch).await {
+        Ok((_, events)) => events,
+        Err(error) => return error,
+    };
+    loop {
+        match events.next().await {
+            Some(Ok(BotEvent::Report { bot, message })) => publish(&BotReportDto {
+                place,
+                bot: bot.0,
+                message: message.into(),
+            }),
+            Some(Ok(_)) => return ClientError::UnexpectedFrame,
+            Some(Err(error)) => return error,
+            None => return ClientError::Closed,
+        }
+    }
 }
 
 async fn request(connector: &Connector, body: BotsRequest) -> Result<BotsResponse, CommandError> {

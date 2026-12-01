@@ -13,6 +13,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::attach::Attachments;
+use crate::bots::{self, PublishBotReport};
 use crate::config::{self, ConfigError, PlaceConfig, PlaceId, Target, UsageCommand};
 use crate::input::{self, InputChunk};
 use crate::watch::{self, PublishSplit};
@@ -77,6 +78,7 @@ pub struct SessionDto {
     pub last_activity_ms: u64,
     pub program: Option<String>,
     pub running: bool,
+    pub mobile_viewing: bool,
 }
 
 impl From<AgentState> for SessionState {
@@ -105,6 +107,7 @@ impl From<SessionInfo> for SessionDto {
             status_text,
             last_activity_ms: info.last_activity_ms,
             program: info.program,
+            mobile_viewing: info.mobile_viewing,
         }
     }
 }
@@ -195,6 +198,12 @@ enum Command {
         cols: u16,
         rows: u16,
     },
+    Takeover {
+        session: SessionId,
+        cols: u16,
+        rows: u16,
+        reply: oneshot::Sender<Result<(), CommandError>>,
+    },
 }
 
 struct Place {
@@ -205,18 +214,24 @@ struct Place {
 
 struct Running {
     place: Arc<Place>,
-    tasks: [JoinHandle<()>; 3],
+    tasks: [JoinHandle<()>; 4],
 }
 
 pub struct Places {
     live: Mutex<HashMap<PlaceId, Running>>,
     board: Board,
     publish_split: PublishSplit,
+    publish_bot_report: PublishBotReport,
     config_writes: tokio::sync::Mutex<()>,
 }
 
 impl Places {
-    pub fn start(configs: Vec<PlaceConfig>, publish: Publish, publish_split: PublishSplit) -> Self {
+    pub fn start(
+        configs: Vec<PlaceConfig>,
+        publish: Publish,
+        publish_split: PublishSplit,
+        publish_bot_report: PublishBotReport,
+    ) -> Self {
         let places = Self {
             live: Mutex::default(),
             board: Board {
@@ -224,6 +239,7 @@ impl Places {
                 publish,
             },
             publish_split,
+            publish_bot_report,
             config_writes: tokio::sync::Mutex::new(()),
         };
         for config in configs {
@@ -309,7 +325,23 @@ impl Places {
             queued,
             self.board.clone(),
         ));
-        let watching = watch::start(config.id, connector.clone(), self.publish_split.clone());
+        let board = self.board.clone();
+        let place_id = config.id;
+        let publish_mobile_viewing: watch::PublishMobileViewing =
+            Arc::new(move |session, viewing| {
+                board.set_mobile_viewing(place_id, session, viewing);
+            });
+        let watching = watch::start(
+            config.id,
+            connector.clone(),
+            self.publish_split.clone(),
+            publish_mobile_viewing,
+        );
+        let watching_reports = bots::watch_reports(
+            config.id,
+            connector.clone(),
+            self.publish_bot_report.clone(),
+        );
         let place = Arc::new(Place {
             connector,
             commands,
@@ -319,7 +351,7 @@ impl Places {
             config.id,
             Running {
                 place,
-                tasks: [supervising, delivering, watching],
+                tasks: [supervising, delivering, watching, watching_reports],
             },
         );
     }
@@ -397,6 +429,29 @@ impl Places {
         .await
     }
 
+    pub async fn takeover(
+        &self,
+        place: PlaceId,
+        session: SessionId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), CommandError> {
+        let (reply, replied) = oneshot::channel();
+        self.send(
+            place,
+            Command::Takeover {
+                session,
+                cols,
+                rows,
+                reply,
+            },
+        )
+        .await?;
+        replied
+            .await
+            .map_err(|_| CommandError::NotConnected(place))?
+    }
+
     pub async fn input(
         &self,
         place: PlaceId,
@@ -471,6 +526,18 @@ impl Board {
 
     fn set_sessions(&self, place: PlaceId, sessions: Vec<SessionDto>) {
         self.update(place, |snapshot| snapshot.sessions = sessions);
+    }
+
+    fn set_mobile_viewing(&self, place: PlaceId, session: SessionId, viewing: bool) {
+        self.update(place, |snapshot| {
+            if let Some(entry) = snapshot
+                .sessions
+                .iter_mut()
+                .find(|entry| entry.id == session.0)
+            {
+                entry.mobile_viewing = viewing;
+            }
+        });
     }
 }
 
@@ -632,6 +699,22 @@ async fn run(
                 _ => Err(ClientError::UnexpectedFrame),
             }
         }
+        Command::Takeover {
+            session,
+            cols,
+            rows,
+            reply,
+        } => {
+            let request = SessionRequest::Takeover {
+                session,
+                cols,
+                rows,
+            };
+            request_then_refresh(place, client, board, request, reply, |response| {
+                (response == SessionResponse::Accepted).then_some(())
+            })
+            .await
+        }
     }
 }
 
@@ -677,7 +760,11 @@ async fn refuse_commands_for(
                 Some(Command::Create { reply, .. }) => {
                     let _ = reply.send(Err(CommandError::NotConnected(place)));
                 }
-                Some(Command::Close { reply, .. } | Command::Rename { reply, .. }) => {
+                Some(
+                    Command::Close { reply, .. }
+                    | Command::Rename { reply, .. }
+                    | Command::Takeover { reply, .. },
+                ) => {
                     let _ = reply.send(Err(CommandError::NotConnected(place)));
                 }
                 Some(Command::Resize { .. }) => {}

@@ -24,6 +24,7 @@ struct Host {
     dir: PathBuf,
     daemon: Child,
     guard: Option<Guard>,
+    extra_env: Vec<(String, String)>,
 }
 
 impl Host {
@@ -31,11 +32,19 @@ impl Host {
         Self::with_providers(&fake_provider())
     }
 
+    fn with_env(extra_env: &[(&str, &str)]) -> Self {
+        Self::with_options(&fake_provider(), "", extra_env)
+    }
+
     fn with_providers(providers: &str) -> Self {
-        Self::with_login(providers, "")
+        Self::with_options(providers, "", &[])
     }
 
     fn with_login(providers: &str, login_profile: &str) -> Self {
+        Self::with_options(providers, login_profile, &[])
+    }
+
+    fn with_options(providers: &str, login_profile: &str, extra_env: &[(&str, &str)]) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "mango-bots-test-{}-{}",
@@ -52,18 +61,23 @@ impl Host {
             "teardown_guard",
             &Owner::new(&dir, &dir.join("mango.sock"), Path::new(MANGO)),
         );
-        let daemon = daemon(&dir, &mut guard);
+        let extra_env: Vec<(String, String)> = extra_env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let daemon = daemon(&dir, &mut guard, &extra_env);
         Self {
             dir,
             daemon,
             guard: Some(guard),
+            extra_env,
         }
     }
 
     fn restart(&mut self) {
         self.daemon.kill().unwrap();
         self.daemon.wait().unwrap();
-        self.daemon = daemon(&self.dir, self.guard.as_mut().unwrap());
+        self.daemon = daemon(&self.dir, self.guard.as_mut().unwrap(), &self.extra_env);
     }
 
     async fn client(&self) -> Client {
@@ -156,6 +170,19 @@ impl Host {
         panic!("session {session} never showed a line starting with {prefix:?}");
     }
 
+    fn wait_for_text(&self, session: SessionId, expected: &str) {
+        let session = session.0.to_string();
+        let mut text = String::new();
+        for _ in 0..WAIT_STEPS {
+            text = self.mango(&["read", &session, "--last", "20"]);
+            if text.contains(expected) {
+                return;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        panic!("session {session} never contained {expected:?}:\n{text}");
+    }
+
     fn wait_for_line(&self, session: SessionId, expected: &str) {
         let session = session.0.to_string();
         let mut text = String::new();
@@ -185,11 +212,16 @@ fn teardown_guard() {
     mango_test_support::guard();
 }
 
-fn daemon(dir: &Path, guard: &mut Guard) -> Child {
-    let mut daemon = mango(dir)
+fn daemon(dir: &Path, guard: &mut Guard, extra_env: &[(String, String)]) -> Child {
+    let mut command = mango(dir);
+    command
         .env(CANARY, "visible")
         .env("SHELL", "/bin/bash")
-        .env("HOME", dir.join("home"))
+        .env("HOME", dir.join("home"));
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let mut daemon = command
         .args(["daemon", "--local"])
         .stdout(Stdio::null())
         .stderr(
@@ -221,6 +253,7 @@ fn mango(dir: &Path) -> Command {
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env_remove("MANGO_SESSION")
+        .env_remove(SessionKey::VARIABLE)
         .env_remove("INVOCATION_ID");
     command
 }
@@ -393,7 +426,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
             ..
         }
     ));
-    host.wait_for_line(agent, "^[[200~hello agent^[[201~");
+    host.wait_for_line(agent, "^[[200~hello agent");
 
     let remembered = host
         .turn(bot, "tool remember {\"text\":\"likes tea\"}")
@@ -601,7 +634,7 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,computer,composio_list,composio_execute"
+        "agents,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute"
     );
 
     let agent = host.reporting_agent();
@@ -661,7 +694,7 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
         )
         .await;
     assert_eq!(failed_tool(&prompted), None, "{prompted:?}");
-    host.wait_for_line(recognized, "got:hello recognized");
+    host.wait_for_text(recognized, "got:hello recognized");
 
     let mut updated = spec_with_effort(Some("fake-small"), Some("low"));
     updated.name = "Pip".to_owned();
@@ -685,10 +718,7 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
         BotEvent::ToolStarted { action: Action::Show(artifact), .. } if artifact.title == "Test plan"
     )));
     assert_eq!(failed_tool(&demo), None, "{demo:?}");
-    host.wait_for_line(
-        agent,
-        "^[[200~Run the test suite and report what fails.^[[201~",
-    );
+    host.wait_for_line(agent, "^[[200~Run the test suite and report what fails.");
 
     let read = said(
         &host
@@ -1179,4 +1209,339 @@ async fn optional_vault_env_and_fallback_login_command_work_together() {
     };
     let env_with = said(&host.turn(with_secret.id, "env").await);
     assert!(env_with.contains("FAKE_OPTIONAL_TOKEN"), "{env_with}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to_end() {
+    let mut host = Host::start();
+    let bot = create(&host, None).await;
+    let other_bot = create(&host, None).await;
+
+    let mut watch_client = host.client().await;
+    let (watch_response, mut watch_events) = watch_client
+        .request_stream::<Bots>(BotsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(watch_response, BotsResponse::Accepted);
+
+    let delegated = host.reporting_agent();
+    let bystander_script =
+        format!("until {MANGO} status working; do sleep 0.05; done; echo ready; exec sleep 60");
+    let bystander = host.session(&["--name", "bystander", "--", "sh", "-c", &bystander_script]);
+    host.wait_for_line(bystander, "ready");
+
+    let delegated_turn = host
+        .turn(
+            bot,
+            &format!(
+                "tool prompt_agent {{\"agent\":{},\"text\":\"Fix auth race and open PR\"}}",
+                delegated.0
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&delegated_turn), None, "{delegated_turn:?}");
+    assert!(!host.replying(bot).await);
+    host.wait_for_line(delegated, "^[[200~Fix auth race and open PR");
+    let delivered = host.mango(&["read", &delegated.0.to_string(), "--last", "10"]);
+    assert!(
+        delivered.contains(&format!("mango report {} \"<message>\"", bot.0)),
+        "{delivered}"
+    );
+
+    let outside = mango(&host.dir)
+        .args(["report", &bot.0.to_string(), "outside session"])
+        .output()
+        .unwrap();
+    assert_eq!(outside.status.code(), Some(2));
+
+    let run_in_child = |parent: SessionId, name: &str, cmd: &str| -> (SessionId, String) {
+        let script = format!(
+            "{cmd} > /tmp/mango-rep-$$.out 2>&1; code=$?; printf 'EXIT:%s:%s\\n' \"$code\" \"$(tr '\\n' ' ' < /tmp/mango-rep-$$.out)\"; rm -f /tmp/mango-rep-$$.out; exec sleep 60"
+        );
+        let child = host.session(&[
+            "--parent",
+            &parent.0.to_string(),
+            "--name",
+            name,
+            "--",
+            "sh",
+            "-c",
+            &script,
+        ]);
+        let line = host.line_starting(child, "EXIT:");
+        (child, line)
+    };
+
+    let (_, unsolicited) = run_in_child(
+        bystander,
+        "unsolicited-child",
+        &format!("{MANGO} report {} \"unsolicited update\"", bot.0),
+    );
+    assert!(
+        unsolicited.starts_with("1:") && unsolicited.contains("was not delegated work"),
+        "{unsolicited}"
+    );
+
+    let (_, wrong_bot) = run_in_child(
+        delegated,
+        "wrong-bot-child",
+        &format!("{MANGO} report {} \"wrong bot\"", other_bot.0),
+    );
+    assert!(
+        wrong_bot.starts_with("1:") && wrong_bot.contains("was not delegated work"),
+        "{wrong_bot}"
+    );
+
+    let (_, empty_msg) = run_in_child(
+        delegated,
+        "empty-msg-child",
+        &format!("{MANGO} report {} \"   \"", bot.0),
+    );
+    assert!(
+        empty_msg.starts_with("1:") && empty_msg.contains("empty"),
+        "{empty_msg}"
+    );
+
+    let (_, spoofed) = run_in_child(
+        bystander,
+        "spoof-child",
+        &format!(
+            "MANGO_SESSION={} {MANGO} report {} \"spoofed\"",
+            delegated.0, bot.0
+        ),
+    );
+    assert!(
+        spoofed.starts_with("1:") && spoofed.contains("may report only as itself"),
+        "{spoofed}"
+    );
+
+    let (child, child_ok) = run_in_child(
+        delegated,
+        "sub-worker",
+        &format!("{MANGO} report {} \"PR #42 opened: auth fix\"", bot.0),
+    );
+    assert!(child_ok.starts_with("0:"), "{child_ok}");
+
+    let live_event = tokio::time::timeout(Duration::from_secs(5), watch_events.next())
+        .await
+        .expect("timed out waiting for live report event")
+        .expect("watch stream ended")
+        .expect("watch event error");
+    let reported_program = match live_event {
+        BotEvent::Report {
+            bot: reported_bot,
+            message:
+                mango_protocol::bots::ChatMessage {
+                    role:
+                        Role::Agent {
+                            session,
+                            name,
+                            program,
+                        },
+                    parts,
+                    ..
+                },
+        } => {
+            assert_eq!(reported_bot, bot);
+            assert_eq!(session, child);
+            assert_eq!(name, "sub-worker");
+            assert_eq!(
+                parts,
+                vec![Part::Text("PR #42 opened: auth fix".to_owned())]
+            );
+            program
+        }
+        other => panic!("unexpected live event: {other:?}"),
+    };
+
+    let warm_reply = said(&host.turn(bot, "raw").await);
+    assert!(
+        warm_reply.contains("<mango-reports>") && warm_reply.contains("PR #42 opened: auth fix"),
+        "{warm_reply}"
+    );
+
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    assert!(messages.iter().any(|message| {
+        matches!(
+            &message.role,
+            Role::Agent { session, name, program }
+                if *session == child && name == "sub-worker" && *program == reported_program
+        ) && message.parts == vec![Part::Text("PR #42 opened: auth fix".to_owned())]
+    }));
+
+    host.restart();
+    let BotsResponse::History {
+        messages: persisted,
+        ..
+    } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history after restart");
+    };
+    assert!(persisted.iter().any(|message| {
+        matches!(
+            &message.role,
+            Role::Agent { session, name, program }
+                if *session == child && name == "sub-worker" && *program == reported_program
+        ) && message.parts == vec![Part::Text("PR #42 opened: auth fix".to_owned())]
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_auto_compaction_summarizes_persists_broadcasts_and_restarts_context() {
+    let mut host = Host::with_env(&[("MANGO_BOT_COMPACT_AFTER_MS", "200")]);
+    let bot = create(&host, None).await;
+
+    let mut watch_client = host.client().await;
+    let (watch_response, mut watch_events) = watch_client
+        .request_stream::<Bots>(BotsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(watch_response, BotsResponse::Accepted);
+
+    host.turn(bot, "echo alpha-one").await;
+    host.turn(bot, "echo beta-two").await;
+
+    let compaction_event = tokio::time::timeout(Duration::from_secs(5), watch_events.next())
+        .await
+        .expect("timed out waiting for idle compaction event")
+        .expect("watch stream ended")
+        .expect("watch event error");
+    let summary = match compaction_event {
+        BotEvent::Report {
+            bot: compacted_bot,
+            message,
+        } => {
+            assert_eq!(compacted_bot, bot);
+            assert_eq!(message.role, Role::Compaction);
+            match message.parts.as_slice() {
+                [Part::Text(text)] => text.clone(),
+                other => panic!("unexpected compaction parts: {other:?}"),
+            }
+        }
+        other => panic!("unexpected watch event: {other:?}"),
+    };
+    assert!(
+        summary.starts_with("Compacted 4 messages after inactivity:")
+            && summary.contains("alpha-one")
+            && summary.contains("beta-two"),
+        "{summary}"
+    );
+
+    let next_raw = said(&host.turn(bot, "raw").await);
+    assert!(
+        next_raw.contains("Previous conversation summary: Compacted 4 messages after inactivity:")
+            && !next_raw.contains("\nOwner: echo alpha-one")
+            && !next_raw.contains("\nYou: echo: alpha-one"),
+        "{next_raw}"
+    );
+
+    host.restart();
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history after restart");
+    };
+    assert!(messages.iter().any(|message| {
+        message.role == Role::Compaction && message.parts == vec![Part::Text(summary.clone())]
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn web_tools_ssrf_and_external_tool_traces_persist_in_history() {
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"open\"\nlabel = \"Open\"\ncommand = \"{}\"\nrestricted = false\nenabled = true\n",
+        fake_provider(),
+        fake_agent().display(),
+    );
+    let host = Host::with_providers(&providers);
+    let restricted_bot = create(&host, None).await;
+
+    let listed = said(&host.turn(restricted_bot, "list-tools").await);
+    assert!(listed.contains("web_search"), "{listed}");
+    assert!(listed.contains("web_fetch"), "{listed}");
+
+    for blocked in [
+        "http://127.0.0.1:8080/",
+        "http://169.254.169.254/latest/meta-data/",
+    ] {
+        let events = host
+            .turn(
+                restricted_bot,
+                &format!("tool web_fetch {{\"url\":\"{blocked}\"}}"),
+            )
+            .await;
+        assert!(matches!(
+            &events[0],
+            BotEvent::ToolStarted { action: Action::WebFetch { url }, .. } if url == blocked
+        ));
+        assert!(matches!(
+            &events[1],
+            BotEvent::ToolEnded { outcome: Outcome::Failed(reason), .. }
+                if reason.contains("cannot be opened")
+        ));
+    }
+
+    let empty_search = host
+        .turn(restricted_bot, "tool web_search {\"query\":\"   \"}")
+        .await;
+    assert!(matches!(
+        &empty_search[0],
+        BotEvent::ToolStarted {
+            action: Action::WebSearch { max_results: 5, .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        &empty_search[1],
+        BotEvent::ToolEnded {
+            outcome: Outcome::Failed(reason),
+            ..
+        } if reason.contains("cannot be empty")
+    ));
+
+    let mut open_spec = spec(None);
+    open_spec.provider = "open".to_owned();
+    let BotsResponse::Bot(open_bot) = host.request(BotsRequest::Create(open_spec)).await else {
+        panic!("create open bot failed");
+    };
+    let events = host.turn(open_bot.id, "external-tool").await;
+    assert_eq!(
+        said(&events),
+        "external-tool: \"selected\"/\"allow_once\" \"selected\"/\"allow_once\""
+    );
+    let started_calls: Vec<&Action> = events
+        .iter()
+        .filter_map(|event| match event {
+            BotEvent::ToolStarted { action, .. } => Some(action),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started_calls.len(), 1, "{events:?}");
+    assert!(matches!(
+        started_calls[0],
+        Action::ToolCall { name, input }
+            if name == "custom_fetch" && input.contains("https://example.com")
+    ));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BotEvent::ToolEnded { outcome: Outcome::Text(text), .. } if text == "fetched 42 lines"
+    )));
+
+    let BotsResponse::History { messages, .. } =
+        host.request(BotsRequest::History(open_bot.id)).await
+    else {
+        panic!("no history");
+    };
+    let bot_reply = messages.last().unwrap();
+    assert_eq!(bot_reply.role, Role::Bot);
+    assert!(bot_reply.parts.iter().any(|part| matches!(
+        part,
+        Part::Tool {
+            action: Action::ToolCall { name, .. },
+            outcome: Some(Outcome::Text(text)),
+            ..
+        } if name == "custom_fetch" && text == "fetched 42 lines"
+    )));
 }

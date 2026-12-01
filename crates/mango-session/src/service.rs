@@ -86,7 +86,7 @@ struct Shared {
     store: Store,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
     ended_roots: Mutex<HashMap<u32, SessionId>>,
-    splits: broadcast::Sender<SessionEvent>,
+    watch: broadcast::Sender<SessionEvent>,
 }
 
 impl SessionService {
@@ -112,7 +112,7 @@ impl SessionService {
             store,
             live: Mutex::new(HashMap::new()),
             ended_roots: Mutex::new(HashMap::new()),
-            splits: broadcast::channel(SPLIT_QUEUE).0,
+            watch: broadcast::channel(SPLIT_QUEUE).0,
         });
         for session in stored {
             shared.restore(&session).await;
@@ -238,7 +238,13 @@ impl Service for SessionService {
                 session,
                 cols,
                 rows,
-            } => shared.attach(session, cols, rows, events).await,
+                mobile,
+            } => shared.attach(session, cols, rows, mobile, events).await,
+            SessionRequest::Takeover {
+                session,
+                cols,
+                rows,
+            } => shared.takeover(session, cols, rows).await,
             SessionRequest::Input { session, bytes } => {
                 shared.forward(session, ToHolder::Input(bytes)).await
             }
@@ -346,6 +352,7 @@ impl Shared {
             SessionRequest::Close { session, .. }
             | SessionRequest::Rename { session, .. }
             | SessionRequest::Attach { session, .. }
+            | SessionRequest::Takeover { session, .. }
             | SessionRequest::Input { session, .. }
             | SessionRequest::Resize { session, .. } => self.require_tree(caller, *session),
             SessionRequest::Status { session, .. } if *session != caller => Err(format!(
@@ -507,7 +514,12 @@ impl Shared {
     }
 
     fn register(self: &Arc<Self>, id: SessionId, connection: Connection) -> Arc<Live> {
-        let live = Arc::new(Live::new(id, self.session_dir(id), &connection));
+        let live = Arc::new(Live::new(
+            id,
+            self.session_dir(id),
+            &connection,
+            self.watch.clone(),
+        ));
         self.sessions().insert(id, live.clone());
         tokio::spawn(
             self.clone()
@@ -779,15 +791,36 @@ impl Shared {
         session: SessionId,
         cols: u16,
         rows: u16,
+        mobile: bool,
         events: EventSink<Session>,
     ) -> Outcome {
         let live = self.session(session)?;
         check_size(cols, rows)?;
-        self.store.set_size(session, cols, rows)?;
+        let (snapshot_cols, snapshot_rows, mobile_viewer) = if mobile {
+            self.store.set_size(session, cols, rows)?;
+            (cols, rows, Some(live.attach_mobile()))
+        } else if live.is_mobile_viewing() {
+            let (current_cols, current_rows) = self
+                .store
+                .get(session)?
+                .map_or((cols, rows), |stored| (stored.cols, stored.rows));
+            (current_cols, current_rows, None)
+        } else {
+            self.store.set_size(session, cols, rows)?;
+            (cols, rows, None)
+        };
         let (reply, snapshot) = oneshot::channel();
         live.request(
-            |id| ToHolder::Snapshot { id, cols, rows },
-            Pending::Snapshot { reply, events },
+            |id| ToHolder::Snapshot {
+                id,
+                cols: snapshot_cols,
+                rows: snapshot_rows,
+            },
+            Pending::Snapshot {
+                reply,
+                events,
+                mobile: mobile_viewer,
+            },
         )
         .await
         .map_err(|_| SessionError::Interrupted(session))?;
@@ -795,6 +828,14 @@ impl Shared {
             .await
             .map_err(|_| SessionError::Interrupted(session))?;
         Ok(SessionResponse::Attached(snapshot))
+    }
+
+    async fn takeover(&self, session: SessionId, cols: u16, rows: u16) -> Outcome {
+        let live = self.session(session)?;
+        check_size(cols, rows)?;
+        live.takeover_mobile();
+        self.store.set_size(session, cols, rows)?;
+        self.forward(session, ToHolder::Resize { cols, rows }).await
     }
 
     async fn forward(&self, session: SessionId, request: ToHolder) -> Outcome {
@@ -857,19 +898,19 @@ impl Shared {
     }
 
     fn watch(&self, events: EventSink<Session>) -> SessionResponse {
-        let mut splits = self.splits.subscribe();
+        let mut updates = self.watch.subscribe();
         tokio::spawn(async move {
             loop {
                 let received = tokio::select! {
                     () = events.closed() => return,
-                    received = splits.recv() => received,
+                    received = updates.recv() => received,
                 };
-                let split = match received {
-                    Ok(split) => split,
+                let event = match received {
+                    Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
-                if events.send(split).await.is_err() {
+                if events.send(event).await.is_err() {
                     return;
                 }
             }
@@ -880,7 +921,7 @@ impl Shared {
     fn layout(&self, origin: SessionId, session: SessionId, direction: SplitDirection) -> Outcome {
         self.session(origin)?;
         self.session(session)?;
-        let _ = self.splits.send(SessionEvent::Split {
+        let _ = self.watch.send(SessionEvent::Split {
             origin,
             session,
             direction,
@@ -962,6 +1003,7 @@ fn live_info(stored: &StoredSession, live: &Live) -> SessionInfo {
             stored.status_at_ms,
             read_detected(&live.dir),
         ),
+        mobile_viewing: live.is_mobile_viewing(),
         ..info(
             stored,
             live.pid(),
@@ -1003,6 +1045,7 @@ fn info(
         last_activity_ms,
         pid,
         program,
+        mobile_viewing: false,
     }
 }
 

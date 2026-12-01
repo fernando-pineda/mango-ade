@@ -43,16 +43,18 @@ function notificationBody(entry: SessionEntry): string {
   return detail === null ? summary : `${summary}\n${detail}`
 }
 
-export function focusedSession(workspace: Focus, view: View, windowFocused: boolean): SessionKey | null {
+export function focusedSession(workspace: Focus, view: View, windowFocused: boolean, mobile = false): SessionKey | null {
   if (!windowFocused || view !== "terminals" || workspace.active === null) return null
-  const tabs = tabsOf(workspace.tabs[workspace.active], () => true)
-  if (tabs.active !== TERMINALS) {
-    const tab = tabs.open.find((known) => tabId(known) === tabs.active)
-    return tab?.kind === "terminal" ? tab.session : null
+  if (!mobile) {
+    const tabs = tabsOf(workspace.tabs[workspace.active], () => true)
+    if (tabs.active !== TERMINALS) {
+      const tab = tabs.open.find((known) => tabId(known) === tabs.active)
+      return tab?.kind === "terminal" ? tab.session : null
+    }
   }
   const agent = workspace.layouts[workspace.active]
-  if (!agent) return null
-  return findPane(agent.layout, agent.focused)?.session ?? null
+  if (!agent) return mobile ? workspace.active : null
+  return findPane(agent.layout, agent.focused)?.session ?? (mobile ? workspace.active : null)
 }
 
 export function agentsToNotify(

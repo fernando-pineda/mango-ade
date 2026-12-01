@@ -16,9 +16,14 @@ fn connector(host: &Host, place: PlaceId) -> Connector {
         label: "test".to_owned(),
         target: Ok(Target::Unix(host.socket())),
     };
-    Places::start(vec![config], Arc::new(|_: &_| {}), Arc::new(|_: &_| {}))
-        .connector(place)
-        .unwrap()
+    Places::start(
+        vec![config],
+        Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
+    )
+    .connector(place)
+    .unwrap()
 }
 
 fn session_pastes(host: &Host, session: SessionId) -> PathBuf {

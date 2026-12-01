@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mango_client::ClientError;
-use mango_protocol::session::{Session, SessionEvent, SessionRequest, SplitDirection};
+use mango_protocol::session::{Session, SessionEvent, SessionId, SessionRequest, SplitDirection};
 use serde::Serialize;
 use tokio::task::JoinHandle;
 
@@ -9,6 +9,7 @@ use crate::config::PlaceId;
 use crate::place::{Connector, RETRY};
 
 pub type PublishSplit = Arc<dyn Fn(&Split) + Send + Sync>;
+pub type PublishMobileViewing = Arc<dyn Fn(SessionId, bool) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Split {
@@ -25,11 +26,18 @@ pub enum Edge {
     Down,
 }
 
-pub fn start(place: PlaceId, connector: Connector, publish: PublishSplit) -> JoinHandle<()> {
+pub fn start(
+    place: PlaceId,
+    connector: Connector,
+    publish: PublishSplit,
+    publish_mobile_viewing: PublishMobileViewing,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_reason = String::new();
         loop {
-            let reason = follow(place, &connector, &publish).await.to_string();
+            let reason = follow(place, &connector, &publish, &publish_mobile_viewing)
+                .await
+                .to_string();
             if reason != last_reason {
                 eprintln!("layout events from {place:?} stopped: {reason}");
                 last_reason = reason;
@@ -39,7 +47,12 @@ pub fn start(place: PlaceId, connector: Connector, publish: PublishSplit) -> Joi
     })
 }
 
-async fn follow(place: PlaceId, connector: &Connector, publish: &PublishSplit) -> ClientError {
+async fn follow(
+    place: PlaceId,
+    connector: &Connector,
+    publish: &PublishSplit,
+    publish_mobile_viewing: &PublishMobileViewing,
+) -> ClientError {
     let mut client = match connector.connect().await {
         Ok(client) => client,
         Err(error) => return error,
@@ -66,6 +79,9 @@ async fn follow(place: PlaceId, connector: &Connector, publish: &PublishSplit) -
                     SplitDirection::Down => Edge::Down,
                 },
             }),
+            Some(Ok(SessionEvent::MobileViewing { session, viewing })) => {
+                publish_mobile_viewing(session, viewing);
+            }
             Some(Ok(_)) => return ClientError::UnexpectedFrame,
             Some(Err(error)) => return error,
             None => return ClientError::Closed,

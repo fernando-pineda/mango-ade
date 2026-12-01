@@ -67,6 +67,7 @@ fn host_places(socket: &Path) -> Places {
         vec![config],
         Arc::new(|_: &PlaceSnapshot| {}),
         Arc::new(|_: &Split| {}),
+        Arc::new(|_: &_| {}),
     )
 }
 

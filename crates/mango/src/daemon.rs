@@ -2,9 +2,12 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Args;
-use mango_bots::{BotsConfig, BotsService, Runners};
+use mango_bots::{
+    BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES, Runners,
+};
 use mango_bus::BusService;
 use mango_daemon::{Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence, Services};
 use mango_files::FilesService;
@@ -111,6 +114,11 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         )
         .await?
     };
+    let compact_after = std::env::var("MANGO_BOT_COMPACT_AFTER_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_COMPACT_AFTER);
     let bots = BotsService::open(
         BotsConfig {
             state_dir: root.join("bots"),
@@ -120,6 +128,8 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             composio_base_url: None,
             mcp_home: None,
             task_poll_interval: None,
+            compact_after,
+            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
         },
         BotHost {
             sessions: sessions.clone(),

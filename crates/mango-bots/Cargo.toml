@@ -15,8 +15,8 @@ getrandom.workspace = true
 mango-daemon.workspace = true
 mango-protocol.workspace = true
 reqwest.workspace = true
-rustls.workspace = true
 rusqlite.workspace = true
+rustls.workspace = true
 rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true

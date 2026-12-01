@@ -20,7 +20,12 @@ fn host_places(host: &Host) -> Places {
         label: "host".to_owned(),
         target: Ok(Target::Unix(host.socket())),
     };
-    Places::start(vec![config], Arc::new(|_: &_| {}), Arc::new(|_: &_| {}))
+    Places::start(
+        vec![config],
+        Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
+    )
 }
 
 fn folder(host: &Host, name: &str) -> PathBuf {
@@ -232,6 +237,7 @@ async fn each_place_lists_through_its_own_daemon_and_local_outlives_the_host() {
             place(PlaceId::Host, "host", &host),
             place(PlaceId::Local, "mac", &local),
         ],
+        Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
     );

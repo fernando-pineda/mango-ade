@@ -38,9 +38,13 @@ const MANGO_TOOLS: &[&str] = &[
     "browser_open",
     "screenshot",
     "computer",
+    "web_search",
+    "web_fetch",
     "composio_list",
     "composio_execute",
 ];
+const SAFE_WEB_SEARCH_TOOLS: &[&str] =
+    &["websearch", "searchweb", "internetsearch", "googlesearch"];
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub(crate) enum AcpError {
@@ -63,6 +67,7 @@ pub(crate) struct Launch<'a> {
     pub env: Vec<(String, String)>,
     pub cwd: &'a Path,
     pub runner: Runner,
+    pub restricted: bool,
 }
 
 struct Registration {
@@ -147,6 +152,7 @@ impl Agent {
             updates,
             pending.clone(),
             tail,
+            launch.restricted,
         ));
         Ok((
             Self {
@@ -265,6 +271,7 @@ async fn read_lines(
     updates: mpsc::UnboundedSender<Value>,
     pending: Arc<Mutex<Pending>>,
     tail: Arc<Mutex<VecDeque<u8>>>,
+    restricted: bool,
 ) {
     let mut lines = BufReader::new(stdout).lines();
     let mut tool_calls = HashMap::new();
@@ -283,6 +290,7 @@ async fn read_lines(
                         method,
                         message.get("params"),
                         &tool_calls,
+                        restricted,
                     ))
                     .is_err()
                 {
@@ -354,11 +362,12 @@ fn answer(
     method: &str,
     params: Option<&Value>,
     tool_calls: &HashMap<String, Value>,
+    restricted: bool,
 ) -> Value {
     match method {
         "session/request_permission" => {
             let outcome = params
-                .and_then(|params| mango_tool_approval(params, tool_calls))
+                .and_then(|params| tool_approval(params, tool_calls, restricted))
                 .map_or_else(
                     || json!({ "outcome": "cancelled" }),
                     |option_id| json!({ "outcome": "selected", "optionId": option_id }),
@@ -377,15 +386,19 @@ fn answer(
     }
 }
 
-fn mango_tool_approval<'a>(
+fn tool_approval<'a>(
     params: &'a Value,
     tool_calls: &HashMap<String, Value>,
+    restricted: bool,
 ) -> Option<&'a str> {
     let tool_call = &params["toolCall"];
     let cached = tool_call["toolCallId"]
         .as_str()
         .and_then(|id| tool_calls.get(id));
-    if !is_mango_tool(tool_call, cached) {
+    let allowed = is_mango_tool(tool_call, cached)
+        || !restricted
+        || is_safe_web_search_tool(tool_call, cached);
+    if !allowed {
         return None;
     }
     let options = params["options"].as_array()?;
@@ -397,6 +410,10 @@ fn mango_tool_approval<'a>(
         })
     };
     pick("allow_once").or_else(|| pick("allow_always"))
+}
+
+pub(crate) fn is_mango_tool_update(update: &Value) -> bool {
+    is_mango_tool(update, None)
 }
 
 fn is_mango_tool(tool_call: &Value, cached: Option<&Value>) -> bool {
@@ -417,11 +434,36 @@ fn is_mango_tool(tool_call: &Value, cached: Option<&Value>) -> bool {
         })
 }
 
-fn tool_kind_allowed(tool_call: &Value) -> bool {
-    matches!(tool_call["kind"].as_str(), None | Some("other"))
+fn is_safe_web_search_tool(tool_call: &Value, cached: Option<&Value>) -> bool {
+    let kind = tool_call["kind"]
+        .as_str()
+        .or_else(|| cached.and_then(|cached| cached["kind"].as_str()));
+    if kind != Some("search") {
+        return false;
+    }
+    if !tool_kind_allowed(tool_call) || cached.is_some_and(|cached| !tool_kind_allowed(cached)) {
+        return false;
+    }
+    let Some(name) = explicit_tool_name(tool_call).or_else(|| cached.and_then(explicit_tool_name))
+    else {
+        return false;
+    };
+    let normalized: String = name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    SAFE_WEB_SEARCH_TOOLS.contains(&normalized.as_str())
 }
 
-fn explicit_tool_name(tool_call: &Value) -> Option<&str> {
+fn tool_kind_allowed(tool_call: &Value) -> bool {
+    matches!(
+        tool_call["kind"].as_str(),
+        None | Some("other" | "search" | "fetch")
+    )
+}
+
+pub(crate) fn explicit_tool_name(tool_call: &Value) -> Option<&str> {
     if let Some(meta) = tool_call["_meta"].as_object() {
         for key in ["tool_name", "toolName"] {
             if let Some(name) = meta.get(key).and_then(Value::as_str) {
@@ -486,6 +528,7 @@ mod tests {
                 "options": [{ "optionId": "allow", "kind": "allow_once" }],
             })),
             &empty,
+            true,
         );
         assert_eq!(permission["result"]["outcome"]["outcome"], "cancelled");
 
@@ -500,9 +543,74 @@ mod tests {
                 ],
             })),
             &empty,
+            true,
         );
         assert_eq!(
             direct["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow" })
+        );
+
+        let web_search = answer(
+            json!(81),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": { "toolCallId": "t3", "name": "mcp__mango__web_search", "kind": "search" },
+                "options": [{ "optionId": "allow", "kind": "allow_once" }],
+            })),
+            &empty,
+            true,
+        );
+        assert_eq!(
+            web_search["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow" })
+        );
+
+        let web_fetch = answer(
+            json!(82),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": { "toolCallId": "t4", "name": "mcp_mango.web_fetch", "kind": "fetch" },
+                "options": [{ "optionId": "allow", "kind": "allow_once" }],
+            })),
+            &empty,
+            true,
+        );
+        assert_eq!(
+            web_fetch["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow" })
+        );
+
+        let native_search = answer(
+            json!(83),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": {
+                    "toolCallId": "t5",
+                    "name": "web_search",
+                    "kind": "search",
+                },
+                "options": [{ "optionId": "allow_once", "kind": "allow_once" }],
+            })),
+            &empty,
+            true,
+        );
+        assert_eq!(
+            native_search["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow_once" })
+        );
+
+        let unrestricted = answer(
+            json!(84),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": { "toolCallId": "t6", "name": "fetch_docs", "kind": "fetch" },
+                "options": [{ "optionId": "allow", "kind": "allow_once" }],
+            })),
+            &empty,
+            false,
+        );
+        assert_eq!(
+            unrestricted["result"]["outcome"],
             json!({ "outcome": "selected", "optionId": "allow" })
         );
 
@@ -531,6 +639,7 @@ mod tests {
                 ],
             })),
             &tracked,
+            true,
         );
         assert_eq!(
             via_update["result"]["outcome"],
@@ -550,12 +659,13 @@ mod tests {
                 "options": [{ "optionId": "allow_once", "kind": "allow_once" }],
             })),
             &tracked,
+            true,
         );
         assert_eq!(spoofed["result"]["outcome"]["outcome"], "cancelled");
 
         for method in ["fs/read_text_file", "fs/write_text_file", "terminal/create"] {
             assert_eq!(
-                answer(json!(1), method, None, &empty)["error"]["code"],
+                answer(json!(1), method, None, &empty, true)["error"]["code"],
                 METHOD_NOT_FOUND
             );
         }

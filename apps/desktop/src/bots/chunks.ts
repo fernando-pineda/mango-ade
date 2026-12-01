@@ -1,6 +1,14 @@
 import type { DynamicToolUIPart, UIMessage, UIMessageChunk } from "ai"
 
-import type { BotAction, BotChunk, BotOutcome, StoredHistory, StoredMessage } from "./ipc"
+import type { AgentOrigin, BotAction, BotChunk, BotEventKind, BotOutcome, StoredHistory, StoredMessage } from "./ipc"
+
+export type BotMessageMetadata = {
+  sentAtMs: number
+  agent?: AgentOrigin
+  kind?: BotEventKind
+}
+
+export type BotUIMessage = UIMessage<BotMessageMetadata>
 
 function toolInput(action: BotAction): Record<string, unknown> {
   return Object.fromEntries(Object.entries(action).filter(([key]) => key !== "name"))
@@ -80,7 +88,7 @@ function toolPart(call: number, action: BotAction, outcome: BotOutcome | null, e
   return { ...base, state: "output-available", output: outcome }
 }
 
-function partsToUi(parts: StoredMessage["parts"], ended: boolean): UIMessage["parts"] {
+function partsToUi(parts: StoredMessage["parts"], ended: boolean): BotUIMessage["parts"] {
   return parts.map((part) => {
     switch (part.type) {
       case "text":
@@ -93,15 +101,48 @@ function partsToUi(parts: StoredMessage["parts"], ended: boolean): UIMessage["pa
   })
 }
 
-export function storedToUi(messages: readonly StoredMessage[]): UIMessage[] {
-  return messages.map((message, index) => ({
-    id: `stored-${String(index)}`,
+export function storedMessageToUi(message: StoredMessage, id: string): BotUIMessage {
+  const metadata: BotMessageMetadata = { sentAtMs: message.sentAtMs }
+  if (message.agent !== undefined) metadata.agent = message.agent
+  if (message.kind !== undefined) metadata.kind = message.kind
+  return {
+    id,
     role: message.role,
+    metadata,
     parts: partsToUi(message.parts, true),
-  }))
+  }
 }
 
-export type UiHistory = { messages: UIMessage[]; replying: UIMessage | null }
+export function storedToUi(messages: readonly StoredMessage[]): BotUIMessage[] {
+  return messages.map((message, index) => storedMessageToUi(message, `stored-${String(index)}`))
+}
+
+function messageText(parts: readonly BotUIMessage["parts"][number][]): string {
+  return parts
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n")
+}
+
+export function appendReport(messages: readonly BotUIMessage[], report: StoredMessage): BotUIMessage[] {
+  const next = storedMessageToUi(
+    report,
+    `event-${String(report.sentAtMs)}-${report.kind ?? "system"}-${String(report.agent?.session ?? 0)}-${String(messages.length)}`,
+  )
+  const nextText = messageText(next.parts)
+  const duplicate = messages.some(
+    (existing) =>
+      existing.role === "system" &&
+      existing.metadata?.sentAtMs === report.sentAtMs &&
+      existing.metadata.kind === report.kind &&
+      existing.metadata.agent?.session === report.agent?.session &&
+      messageText(existing.parts) === nextText,
+  )
+  if (duplicate) return [...messages]
+  return [...messages, next]
+}
+
+export type UiHistory = { messages: BotUIMessage[]; replying: BotUIMessage | null }
 
 export function historyToUi(history: StoredHistory): UiHistory {
   return {

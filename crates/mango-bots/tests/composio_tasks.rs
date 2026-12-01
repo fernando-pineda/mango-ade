@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mango_bots::{BotsConfig, BotsService, COMPOSIO_VAULT_ENTRY, Host};
+use mango_bots::{
+    BotsConfig, BotsService, COMPOSIO_VAULT_ENTRY, DEFAULT_COMPACT_AFTER,
+    DEFAULT_COMPACT_MIN_MESSAGES, Host,
+};
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
@@ -448,6 +451,8 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
             composio_base_url: Some(server.base_url.clone()),
             mcp_home: Some(home),
             task_poll_interval: Some(Duration::from_millis(80)),
+            compact_after: DEFAULT_COMPACT_AFTER,
+            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
         },
         host.clone(),
     )

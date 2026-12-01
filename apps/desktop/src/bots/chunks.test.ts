@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
-import { chunkConverter, historyToUi, storedToUi } from "./chunks"
+import { appendReport, chunkConverter, historyToUi, storedToUi } from "./chunks"
+import { dispatchBotReport, subscribeBotReport } from "./store"
 
 describe("chunkConverter", () => {
   it("opens a new part when the reply switches between reasoning, text and tools", () => {
@@ -55,5 +56,106 @@ describe("historyToUi", () => {
   it("shows a tool call of a running reply as still running", () => {
     const { replying } = historyToUi({ messages: [], replying: [{ type: "tool", call: 1, action: { name: "agents" }, outcome: null }] })
     expect(replying?.parts[0]).toMatchObject({ type: "dynamic-tool", toolName: "agents", state: "input-available" })
+  })
+
+  it("maps web_search, web_fetch, and external tool_call chunks", () => {
+    const convert = chunkConverter()
+    const chunks = [
+      ...convert({ type: "tool-started", call: 1, action: { name: "web_search", query: "rust", max_results: 5 } }),
+      ...convert({ type: "tool-ended", call: 1, outcome: { type: "text", text: "1. Rust" } }),
+      ...convert({ type: "tool-started", call: 2, action: { name: "tool_call", tool: "custom_fetch", input: "{}" } }),
+      ...convert({ type: "tool-ended", call: 2, outcome: { type: "text", text: "ok" } }),
+      ...convert({ type: "finished" }),
+    ]
+    expect(chunks).toContainEqual({
+      type: "tool-input-available",
+      toolCallId: "1",
+      toolName: "web_search",
+      input: { query: "rust", max_results: 5 },
+      dynamic: true,
+    })
+    expect(chunks).toContainEqual({
+      type: "tool-input-available",
+      toolCallId: "2",
+      toolName: "tool_call",
+      input: { tool: "custom_fetch", input: "{}" },
+      dynamic: true,
+    })
+  })
+})
+
+describe("chat events", () => {
+  it("converts agent reports and compaction events with metadata and deduplicates live appends", () => {
+    const report = {
+      role: "system" as const,
+      sentAtMs: 1_700_000_000_000,
+      kind: "agent-report" as const,
+      agent: { session: 7, name: "builder", program: "shell" },
+      parts: [{ type: "text" as const, text: "Build failed on migration test" }],
+    }
+    const initial = storedToUi([report])
+    expect(initial[0]?.role).toBe("system")
+    expect(initial[0]?.metadata).toEqual({
+      sentAtMs: 1_700_000_000_000,
+      kind: "agent-report",
+      agent: { session: 7, name: "builder", program: "shell" },
+    })
+
+    const deduped = appendReport(initial, report)
+    expect(deduped).toHaveLength(1)
+
+    const compaction = {
+      role: "system" as const,
+      sentAtMs: 1_700_000_005_000,
+      kind: "compaction" as const,
+      parts: [{ type: "text" as const, text: "Compacted 6 messages after inactivity" }],
+    }
+    const appended = appendReport(initial, compaction)
+    expect(appended).toHaveLength(2)
+    expect(appended[1]?.metadata).toEqual({ sentAtMs: 1_700_000_005_000, kind: "compaction" })
+    expect(appendReport(appended, compaction)).toHaveLength(2)
+  })
+
+  it("delivers dispatched events only to matching place and bot subscribers", () => {
+    const seen: string[] = []
+    const unsub = subscribeBotReport("local", 3, (message) => {
+      const part = message.parts[0]
+      if (part?.type === "text") seen.push(part.text)
+    })
+    dispatchBotReport({
+      place: "host",
+      bot: 3,
+      message: {
+        role: "system",
+        sentAtMs: 1,
+        kind: "agent-report",
+        agent: { session: 2, name: "w", program: null },
+        parts: [{ type: "text", text: "wrong place" }],
+      },
+    })
+    dispatchBotReport({
+      place: "local",
+      bot: 4,
+      message: {
+        role: "system",
+        sentAtMs: 2,
+        kind: "agent-report",
+        agent: { session: 2, name: "w", program: null },
+        parts: [{ type: "text", text: "wrong bot" }],
+      },
+    })
+    dispatchBotReport({
+      place: "local",
+      bot: 3,
+      message: {
+        role: "system",
+        sentAtMs: 3,
+        kind: "agent-report",
+        agent: { session: 2, name: "w", program: "shell" },
+        parts: [{ type: "text", text: "PR #42 opened" }],
+      },
+    })
+    unsub()
+    expect(seen).toEqual(["PR #42 opened"])
   })
 })

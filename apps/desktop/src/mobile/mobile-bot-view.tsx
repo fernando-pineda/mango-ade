@@ -1,10 +1,12 @@
 import { useChat } from "@ai-sdk/react"
-import type { UIMessage } from "ai"
 import { useEffect, useMemo, useState } from "react"
 
 import { BotAvatar } from "@/bots/bot-avatar"
-import { avatarState } from "@/bots/chat"
-import { historyToUi, type UiHistory } from "@/bots/chunks"
+import { avatarState, userMessageText } from "@/bots/chat"
+import { ChatEventNotice } from "@/bots/chat-event-notice"
+import { appendReport, historyToUi, type BotUIMessage, type UiHistory } from "@/bots/chunks"
+import { botSlashCommands } from "@/bots/commands"
+import { formatPromptWithAttachments } from "@/components/ai-elements/prompt-attachments"
 import { botHistory, stopBot, type Bot, type Provider } from "@/bots/ipc"
 import { AssistantParts } from "@/bots/parts"
 import { ComposioDialog } from "@/bots/composio-dialog"
@@ -14,9 +16,9 @@ import {
   botEditorStore,
   botsStore,
   chatRevisionStore,
-  clearChat,
   loadProviders,
   shownBotStore,
+  subscribeBotReport,
 } from "@/bots/store"
 import { botTransport } from "@/bots/transport"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -33,7 +35,6 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { BrushIcon } from "@/components/animate-ui/icons/brush"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
@@ -104,17 +105,24 @@ function MobileBotChat({
 }: {
   place: PlaceId
   bot: Bot
-  history: UIMessage[]
-  replying: UIMessage | null
+  history: BotUIMessage[]
+  replying: BotUIMessage | null
   subtitle: string
   onOpenDrawer: () => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
-  const { messages, sendMessage, status, error, stop } = useChat({
+  const { messages, setMessages, sendMessage, status, error, stop } = useChat<BotUIMessage>({
     id: `mobile-${place}-${String(bot.id)}`,
     messages: history,
     transport,
   })
+  useEffect(
+    () =>
+      subscribeBotReport(place, bot.id, (report) => {
+        setMessages((current) => appendReport(current, report))
+      }),
+    [place, bot.id, setMessages],
+  )
   const [screenOpen, setScreenOpen] = useState(false)
   const [composioOpen, setComposioOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -141,17 +149,6 @@ function MobileBotChat({
       },
     },
     {
-      id: "clear",
-      label: "Clear chat",
-      icon: <BrushIcon size={14} />,
-      onSelect: () => {
-        setActionError(null)
-        clearChat(place, bot.id).catch((failure: unknown) => {
-          setActionError(`Could not clear: ${String(failure)}`)
-        })
-      },
-    },
-    {
       id: "edit",
       label: "Edit bot",
       icon: <PencilIcon size={14} />,
@@ -171,6 +168,15 @@ function MobileBotChat({
   ]
 
   const showEmpty = messages.length === 0 && !watching && actionError === null && error === undefined
+  const botCommands = useMemo(() => botSlashCommands(), [])
+  const initialHistory = useMemo(
+    () =>
+      history
+        .filter((message) => message.role === "user")
+        .map(userMessageText)
+        .filter((entry) => entry.trim().length > 0),
+    [history],
+  )
 
   return (
     <TooltipProvider>
@@ -228,6 +234,10 @@ function MobileBotChat({
                             </MessageContent>
                           </Message>
                         </MessageScrollerItem>
+                      ) : message.role === "system" ? (
+                        <MessageScrollerItem key={message.id} messageId={message.id}>
+                          <ChatEventNotice message={message} tone="mobile" />
+                        </MessageScrollerItem>
                       ) : (
                         <MessageScrollerItem key={message.id} messageId={message.id}>
                           <Message>
@@ -271,7 +281,10 @@ function MobileBotChat({
       <MobileComposer
         actions={actions}
         busy={busy}
+        commands={botCommands}
+        initialHistory={initialHistory}
         placeholder={`Message ${bot.spec.name}`}
+        status={status}
         onStop={() => {
           setActionError(null)
           void stop()
@@ -279,9 +292,11 @@ function MobileBotChat({
             setActionError(`Could not stop: ${String(failure)}`)
           })
         }}
-        onSubmit={async (text) => {
+        onSubmit={async ({ text, files }) => {
           setActionError(null)
-          await sendMessage({ text })
+          const payload = await formatPromptWithAttachments(text, files)
+          if (payload.length === 0) return
+          await sendMessage({ text: payload })
         }}
       />
 
@@ -331,7 +346,7 @@ function LoadedBotPane({
 
   return (
     <MobileBotChat
-      key={`${place}-${String(bot.id)}-${String(version)}-${String(history.revision)}`}
+      key={`${place}-${String(bot.id)}-${String(history.revision)}`}
       bot={bot}
       history={history.loaded.messages}
       place={place}
