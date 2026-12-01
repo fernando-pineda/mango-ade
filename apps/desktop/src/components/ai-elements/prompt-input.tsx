@@ -23,6 +23,7 @@ import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
 import { FileTextIcon } from "@/components/animate-ui/icons/file-text"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PaperclipIcon } from "@/components/animate-ui/icons/paperclip"
+import { PlayIcon } from "@/components/animate-ui/icons/play"
 import { SlashIcon } from "@/components/animate-ui/icons/slash"
 import { SquareIcon } from "@/components/animate-ui/icons/square"
 import { XIcon } from "@/components/animate-ui/icons/x"
@@ -32,6 +33,8 @@ import { cn } from "@/lib/utils"
 import {
   extractFilePath,
   formatAttachmentSize,
+  isVideoAttachment,
+  normalizedVideoMime,
   type PromptInputAttachmentFile,
 } from "./prompt-attachments"
 
@@ -86,9 +89,11 @@ function filterCommands(
 }
 
 function createAttachment(file: File): PromptInputAttachmentFile {
-  const mediaType = file.type || "application/octet-stream"
-  const isImage = mediaType.startsWith("image/")
-  const url = isImage && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : ""
+  const rawMediaType = file.type || "application/octet-stream"
+  const videoMime = normalizedVideoMime({ mediaType: rawMediaType, name: file.name })
+  const mediaType = videoMime ?? rawMediaType
+  const isMedia = mediaType.startsWith("image/") || videoMime !== null
+  const url = isMedia && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : ""
   const id =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
@@ -723,17 +728,20 @@ export type PromptInputAttachmentProps = {
 export function PromptInputAttachment({ data, className }: PromptInputAttachmentProps) {
   const { removeFile, variant } = usePromptInputContext()
   const isImage = data.mediaType.startsWith("image/") && data.url.length > 0
+  const isVideo = isVideoAttachment(data)
+  const kind = isImage ? "image" : isVideo ? "video" : "file"
 
   return (
     <motion.div
       animate={{ opacity: 1, scale: 1 }}
       className={cn(
-        "group/attachment flex max-w-52 items-center gap-1.5 rounded-lg border px-2 py-1 text-xs",
+        "group/attachment flex max-w-60 items-center gap-1.5 rounded-lg border px-2 py-1 text-xs",
         variant === "mobile"
           ? "border-white/[0.12] bg-white/[0.06] text-white/90"
           : "border-border bg-muted/70 text-foreground",
         className,
       )}
+      data-attachment-kind={kind}
       data-slot="prompt-input-attachment"
       exit={{ opacity: 0, scale: 0.9 }}
       initial={{ opacity: 0, scale: 0.92 }}
@@ -746,6 +754,26 @@ export function PromptInputAttachment({ data, className }: PromptInputAttachment
           className="size-5 shrink-0 rounded object-cover"
           src={data.url}
         />
+      ) : isVideo ? (
+        data.url.length > 0 ? (
+          <span className="relative flex size-7 shrink-0 items-center justify-center overflow-hidden rounded bg-black/70">
+            <video
+              aria-hidden="true"
+              className="size-full object-cover"
+              muted
+              playsInline
+              preload="metadata"
+              src={data.url}
+            />
+            <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30 text-white">
+              <PlayIcon size={10} />
+            </span>
+          </span>
+        ) : (
+          <span className="flex size-5 shrink-0 items-center justify-center rounded bg-black/40 text-muted-foreground">
+            <PlayIcon size={10} />
+          </span>
+        )
       ) : (
         <FileTextIcon className="shrink-0 text-muted-foreground" size={13} />
       )}

@@ -1113,4 +1113,25 @@ mod tests {
         store.add_message(bot.id, &message).unwrap();
         assert_eq!(store.history(bot.id, 10).unwrap(), vec![message]);
     }
+
+    #[test]
+    fn video_parts_round_trip_in_history() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("media")).unwrap();
+        let message = ChatMessage {
+            role: Role::User,
+            parts: vec![
+                Part::Video {
+                    mime_type: "video/mp4".to_owned(),
+                    name: Some("demo.mp4".to_owned()),
+                    size: 2048,
+                    attachment_id: "1700-1-demo.mp4".to_owned(),
+                },
+                Part::Text("Analyze this clip".to_owned()),
+            ],
+            sent_at_ms: 99,
+        };
+        store.add_message(bot.id, &message).unwrap();
+        assert_eq!(store.history(bot.id, 10).unwrap(), vec![message]);
+    }
 }

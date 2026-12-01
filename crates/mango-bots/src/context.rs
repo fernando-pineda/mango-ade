@@ -179,6 +179,14 @@ fn image_label(name: Option<&str>, mime_type: &str) -> String {
     }
 }
 
+fn video_label(name: Option<&str>, mime_type: &str, size: u64, attachment_id: &str) -> String {
+    let path = format!("attachments/{attachment_id}");
+    match name.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(name) => format!("[video: {name} ({mime_type}, {size} bytes, {path})]"),
+        None => format!("[video ({mime_type}, {size} bytes, {path})]"),
+    }
+}
+
 fn message_text(message: &ChatMessage) -> String {
     let mut chunks = Vec::new();
     for part in &message.parts {
@@ -187,6 +195,17 @@ fn message_text(message: &ChatMessage) -> String {
             Part::Image {
                 name, mime_type, ..
             } => chunks.push(image_label(name.as_deref(), mime_type)),
+            Part::Video {
+                name,
+                mime_type,
+                size,
+                attachment_id,
+            } => chunks.push(video_label(
+                name.as_deref(),
+                mime_type,
+                *size,
+                attachment_id,
+            )),
             Part::Text(_) | Part::Reasoning(_) | Part::Tool { .. } => {}
         }
     }
@@ -570,5 +589,32 @@ mod tests {
         let summary = compaction_summary(None, &recent);
         assert!(summary.contains("error.png"));
         assert!(!summary.contains("bm90LWZvci1yYXctZHVtcA"));
+    }
+
+    #[test]
+    fn first_prompt_and_compaction_format_video_parts_with_workspace_path() {
+        let recent = vec![ChatMessage {
+            role: Role::User,
+            parts: vec![
+                Part::Video {
+                    mime_type: "video/mp4".to_owned(),
+                    name: Some("repro.mp4".to_owned()),
+                    size: 4096,
+                    attachment_id: "1700-0-repro.mp4".to_owned(),
+                },
+                Part::Text("Check frame 12".to_owned()),
+            ],
+            sent_at_ms: 1,
+        }];
+        let prompt = first_prompt(None, &[], &recent, "follow up");
+        assert!(
+            prompt.contains(
+                "[video: repro.mp4 (video/mp4, 4096 bytes, attachments/1700-0-repro.mp4)]"
+            )
+        );
+        assert!(prompt.contains("Check frame 12"));
+
+        let summary = compaction_summary(None, &recent);
+        assert!(summary.contains("repro.mp4"));
     }
 }

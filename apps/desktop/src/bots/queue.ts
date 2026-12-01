@@ -4,7 +4,7 @@ import * as v from "valibot"
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 
-import type { BotImageInput } from "./ipc"
+import type { BotImageInput, BotVideoInput } from "./ipc"
 
 export const BOT_QUEUES_STORAGE_KEY = "mango.bot-queues.v1"
 
@@ -126,9 +126,9 @@ function commitQueues(next: ReadonlyMap<string, BotQueueState>): { ok: true } | 
   return saved
 }
 
-function toQueuedImages(files: readonly FileUIPart[]): QueuedBotImage[] {
+function toQueuedAttachments(files: readonly FileUIPart[]): QueuedBotImage[] {
   return files.flatMap((file) => {
-    if (!file.mediaType.startsWith("image/")) return []
+    if (!file.mediaType.startsWith("image/") && !file.mediaType.startsWith("video/")) return []
     return [
       {
         type: "file",
@@ -154,7 +154,7 @@ export function enqueueBotMessage(
   botId: number,
   payload: { text: string; files: readonly FileUIPart[] },
 ): { ok: true; item: BotQueueItem } | { ok: false; error: string } {
-  const files = toQueuedImages(payload.files)
+  const files = toQueuedAttachments(payload.files)
   if (payload.text.length === 0 && files.length === 0) {
     return { ok: false, error: "Message is empty." }
   }
@@ -176,7 +176,7 @@ export function enqueueBotMessage(
   const next = new Map(current).set(key, updated)
   const saved = trySaveQueues(next)
   if (!saved.ok && saved.quota && (files.length > 0 || JSON.stringify(item).length > 4096)) {
-    return { ok: false, error: "Could not queue message: attached images exceed local storage quota." }
+    return { ok: false, error: "Could not queue message: attached files exceed local storage quota." }
   }
   botQueuesStore.set(next)
   return { ok: true, item }
@@ -256,16 +256,27 @@ export function resumeBotQueue(place: PlaceId, botId: number): void {
   commitQueues(next)
 }
 
-export function toBotImageInputs(files: readonly QueuedBotImage[]): BotImageInput[] {
+function toMediaInputs(files: readonly QueuedBotImage[], prefix: "image/" | "video/"): BotImageInput[] {
   const marker = ";base64,"
-  return files.map((file) => {
+  return files.flatMap((file) => {
+    if (!file.mediaType.startsWith(prefix)) return []
     const index = file.url.indexOf(marker)
-    return {
-      mimeType: file.mediaType,
-      ...(file.filename !== undefined ? { name: file.filename } : {}),
-      dataBase64: index >= 0 ? file.url.slice(index + marker.length) : file.url,
-    }
+    return [
+      {
+        mimeType: file.mediaType,
+        ...(file.filename !== undefined ? { name: file.filename } : {}),
+        dataBase64: index >= 0 ? file.url.slice(index + marker.length) : file.url,
+      },
+    ]
   })
+}
+
+export function toBotImageInputs(files: readonly QueuedBotImage[]): BotImageInput[] {
+  return toMediaInputs(files, "image/")
+}
+
+export function toBotVideoInputs(files: readonly QueuedBotImage[]): BotVideoInput[] {
+  return toMediaInputs(files, "video/")
 }
 
 const mountedBotChatCounts = new Map<string, number>()

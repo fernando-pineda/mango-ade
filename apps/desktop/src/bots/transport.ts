@@ -3,7 +3,7 @@ import type { ChatTransport, UIMessageChunk } from "ai"
 import type { PlaceId } from "@/lib/ipc"
 
 import { chunkConverter, isLast, type BotUIMessage } from "./chunks"
-import { sendToBot, subscribeToBot, type BotChunk, type BotImageInput } from "./ipc"
+import { sendToBot, subscribeToBot, type BotChunk, type BotImageInput, type BotVideoInput } from "./ipc"
 
 function extractBase64FromDataUrl(url: string): string {
   const marker = ";base64,"
@@ -14,21 +14,24 @@ function extractBase64FromDataUrl(url: string): string {
 function lastUserPayload(messages: readonly BotUIMessage[]): {
   text: string
   images: BotImageInput[]
+  videos: BotVideoInput[]
 } {
   const last = messages.at(-1)
   if (last?.role !== "user") throw new Error("there is no new message to send")
   const text = last.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-  const images = last.parts.flatMap((part): BotImageInput[] => {
-    if (part.type !== "file" || !part.mediaType.startsWith("image/")) return []
-    return [
-      {
-        mimeType: part.mediaType,
-        ...(part.filename !== undefined ? { name: part.filename } : {}),
-        dataBase64: extractBase64FromDataUrl(part.url),
-      },
-    ]
-  })
-  return { text, images }
+  const images: BotImageInput[] = []
+  const videos: BotVideoInput[] = []
+  for (const part of last.parts) {
+    if (part.type !== "file") continue
+    const input = {
+      mimeType: part.mediaType,
+      ...(part.filename !== undefined ? { name: part.filename } : {}),
+      dataBase64: extractBase64FromDataUrl(part.url),
+    }
+    if (part.mediaType.startsWith("image/")) images.push(input)
+    else if (part.mediaType.startsWith("video/")) videos.push(input)
+  }
+  return { text, images, videos }
 }
 
 function createChunkStream(
@@ -98,10 +101,14 @@ export function botTransport(place: PlaceId, bot: number): ChatTransport<BotUIMe
   return {
     resumeStreamIsReplay: true,
     sendMessages: ({ messages, abortSignal }) => {
-      const { text, images } = lastUserPayload(messages)
+      const { text, images, videos } = lastUserPayload(messages)
       return Promise.resolve(
         createChunkStream(abortSignal, [], (deliver, fail) => {
-          sendToBot(place, bot, text, images, deliver).catch((failure: unknown) => {
+          const request =
+            videos.length > 0
+              ? sendToBot(place, bot, text, images, deliver, videos)
+              : sendToBot(place, bot, text, images, deliver)
+          request.catch((failure: unknown) => {
             fail(failure instanceof Error ? failure : new Error(String(failure)))
           })
         }),

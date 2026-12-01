@@ -133,6 +133,44 @@ describe("botTransport", () => {
     )
   })
 
+  it("sends structured video attachments and mixed media messages without stringifying files", async () => {
+    ipcMock.sendToBot.mockImplementation((_place, _bot, _text, _images, onChunk) => {
+      onChunk({ type: "text", delta: "saw video" })
+      onChunk({ type: "finished" })
+      return Promise.resolve()
+    })
+
+    const transport = botTransport("local", 7)
+    const messages: BotUIMessage[] = [
+      {
+        id: "u2",
+        role: "user",
+        parts: [
+          { type: "file", mediaType: "image/png", filename: "shot.png", url: "data:image/png;base64,AQID" },
+          { type: "file", mediaType: "video/mp4", filename: "clip.mp4", url: "data:video/mp4;base64,BAUG" },
+          { type: "text", text: "Review both" },
+        ],
+      },
+    ]
+    const stream = await transport.sendMessages({
+      chatId: "local-7",
+      messages,
+      abortSignal: undefined,
+      trigger: "submit-message",
+      messageId: undefined,
+    })
+    await drain(stream)
+
+    expect(ipcMock.sendToBot).toHaveBeenCalledWith(
+      "local",
+      7,
+      "Review both",
+      [{ mimeType: "image/png", name: "shot.png", dataBase64: "AQID" }],
+      expect.any(Function),
+      [{ mimeType: "video/mp4", name: "clip.mp4", dataBase64: "BAUG" }],
+    )
+  })
+
   it("calls stopBot explicitly only through stopBotTurn and clears watching state", async () => {
     const stopLocal = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
     const onFailure = vi.fn<(message: string | null) => void>()

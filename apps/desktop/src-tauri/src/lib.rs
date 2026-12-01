@@ -196,6 +196,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::save_bot,
             commands::delete_bot,
             commands::bot_history,
+            commands::bot_attachment,
             commands::send_to_bot,
             commands::subscribe_bot,
             commands::stop_bot,

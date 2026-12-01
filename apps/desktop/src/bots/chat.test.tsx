@@ -469,6 +469,59 @@ describe("BotChat", () => {
     expect(html).not.toContain("[Attached file:")
   })
 
+  it("renders attached videos in user messages with playable video controls and metadata", async () => {
+    const { UserMessageContent } = await import("./user-message-content")
+    const message: BotUIMessage = {
+      id: "u-vid",
+      role: "user",
+      parts: [
+        {
+          type: "file",
+          mediaType: "video/mp4",
+          filename: "repro-bug.mp4",
+          url: "data:video/mp4;base64,AAAAGGZ0eXA=",
+        },
+        { type: "text", text: "Check this recording" },
+      ],
+    }
+
+    const html = renderToStaticMarkup(<UserMessageContent message={message} />)
+    expect(html).toContain('data-user-video=""')
+    expect(html).toContain("<video")
+    expect(html).toContain("controls")
+    expect(html).toContain('preload="metadata"')
+    expect(html).toContain("data:video/mp4;base64,AAAAGGZ0eXA=")
+    expect(html).toContain("repro-bug.mp4")
+    expect(html).toContain("8 B")
+    expect(html).toContain("MP4")
+    expect(html).toContain("Check this recording")
+    expect(html).not.toContain("[Attached file:")
+  })
+
+  it("renders a video thumbnail chip in PromptInputAttachment", async () => {
+    const { PromptInput, PromptInputAttachment } = await import("@/components/ai-elements/prompt-input")
+    const videoFile = new File([new Uint8Array([0, 0, 0, 24])], "screen-capture.mp4", { type: "video/mp4" })
+    const html = renderToStaticMarkup(
+      <PromptInput commands={[]} value="" onSubmit={() => {}} onValueChange={() => {}}>
+        <PromptInputAttachment
+          data={{
+            id: "v-1",
+            name: "screen-capture.mp4",
+            mediaType: "video/mp4",
+            size: 1_536_000,
+            url: "blob:http://localhost/screen-capture",
+            file: videoFile,
+          }}
+        />
+      </PromptInput>,
+    )
+    expect(html).toContain('data-attachment-kind="video"')
+    expect(html).toContain("<video")
+    expect(html).toContain("blob:http://localhost/screen-capture")
+    expect(html).toContain("screen-capture.mp4")
+    expect(html).toContain("1.5 MB")
+  })
+
   it("prepares pasted/attached images as FileUIParts without [Attached file:] text and allows image-only sends", async () => {
     const { prepareBotMessagePayload } = await import("@/components/ai-elements/prompt-attachments")
     const pngBytes = new Uint8Array([137, 80, 78, 71])

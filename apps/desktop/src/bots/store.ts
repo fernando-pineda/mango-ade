@@ -18,6 +18,7 @@ import {
   sendToBot,
   setBotProviderEnabled,
   type Bot,
+  type BotChunk,
   type BotReportEvent,
   type ListedBot,
   type Provider,
@@ -33,6 +34,7 @@ import {
   releaseBotDispatch,
   requeueFrontBotMessage,
   toBotImageInputs,
+  toBotVideoInputs,
   type BotQueueItem,
 } from "./queue"
 
@@ -322,15 +324,30 @@ function update(place: PlaceId, change: (previous: PlaceBots) => PlaceBots) {
   botsStore.set(new Map(botsStore.get()).set(place, changed))
 }
 
+function base64ByteLength(encoded: string): number {
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0
+  return Math.max(0, Math.floor((encoded.length * 3) / 4) - padding)
+}
+
 function queuedItemToStoredMessage(item: BotQueueItem): StoredMessage {
   const parts: StoredMessage["parts"] = item.files.map((file) => {
     const marker = ";base64,"
     const index = file.url.indexOf(marker)
+    const data = index >= 0 ? file.url.slice(index + marker.length) : file.url
+    if (file.mediaType.startsWith("video/")) {
+      return {
+        type: "video",
+        mimeType: file.mediaType,
+        ...(file.filename !== undefined ? { name: file.filename } : {}),
+        size: base64ByteLength(data),
+        data,
+      }
+    }
     return {
       type: "image",
       mimeType: file.mediaType,
       ...(file.filename !== undefined ? { name: file.filename } : {}),
-      data: index >= 0 ? file.url.slice(index + marker.length) : file.url,
+      data,
     }
   })
   if (item.text.length > 0) parts.push({ type: "text", text: item.text })
@@ -364,13 +381,20 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
     const streamState = { sawChunk: false, chunkFailed: false }
     try {
       let failureMessage = "The bot turn failed."
-      await sendToBot(place, bot, next.text, toBotImageInputs(next.files), (chunk) => {
+      const images = toBotImageInputs(next.files)
+      const videos = toBotVideoInputs(next.files)
+      const onChunk = (chunk: BotChunk) => {
         streamState.sawChunk = true
         if (chunk.type === "failed") {
           streamState.chunkFailed = true
           failureMessage = chunk.message
         }
-      })
+      }
+      if (videos.length > 0) {
+        await sendToBot(place, bot, next.text, images, onChunk, videos)
+      } else {
+        await sendToBot(place, bot, next.text, images, onChunk)
+      }
       if (streamState.chunkFailed) {
         pauseBotQueue(place, bot)
         emitBotFailure(place, bot, failureMessage)

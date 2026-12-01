@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::bots::{
     Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage,
-    BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioActionInfo,
+    BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioActionInfo,
     ComposioAuthLink, ComposioConnectionState, ComposioIntegration, ComposioOverview, Computer,
     DiscoveredMcp, Effort, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role,
     ScrollDirection, TaskRunStatus,
@@ -101,7 +101,7 @@ pub enum OutcomeDto {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ImageAttachmentInput {
+pub struct MediaAttachmentInput {
     pub mime_type: String,
     #[serde(default)]
     pub name: Option<String>,
@@ -128,6 +128,15 @@ pub enum PartDto {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         data: String,
+    },
+    Video {
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        size: u64,
+        #[serde(rename = "attachmentId")]
+        attachment_id: String,
     },
 }
 
@@ -569,6 +578,17 @@ impl From<Part> for PartDto {
                 name,
                 data: STANDARD.encode(data),
             },
+            Part::Video {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            } => Self::Video {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            },
         }
     }
 }
@@ -877,19 +897,43 @@ pub async fn accepted(connector: &Connector, body: BotsRequest) -> Result<(), Co
     }
 }
 
+fn decode_attachment_bytes(data_base64: &str, kind: &str) -> Result<Vec<u8>, CommandError> {
+    STANDARD
+        .decode(data_base64)
+        .map_err(|_| CommandError::Refused(format!("invalid base64 {kind} data")))
+}
+
+pub async fn attachment(
+    connector: &Connector,
+    bot: u64,
+    id: String,
+) -> Result<Vec<u8>, CommandError> {
+    match request(
+        connector,
+        BotsRequest::Attachment {
+            bot: BotId(bot),
+            id,
+        },
+    )
+    .await?
+    {
+        BotsResponse::Attachment { data, .. } => Ok(data),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
 pub async fn send(
     connector: &Connector,
     bot: u64,
     text: String,
-    images: Vec<ImageAttachmentInput>,
+    images: Vec<MediaAttachmentInput>,
+    videos: Vec<MediaAttachmentInput>,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
-    let decoded = images
+    let decoded_images = images
         .into_iter()
         .map(|image| {
-            let data = STANDARD
-                .decode(&image.data_base64)
-                .map_err(|_| CommandError::Refused("invalid base64 image data".to_owned()))?;
+            let data = decode_attachment_bytes(&image.data_base64, "image")?;
             Ok(BotImage {
                 mime_type: image.mime_type,
                 name: image.name,
@@ -897,14 +941,33 @@ pub async fn send(
             })
         })
         .collect::<Result<Vec<_>, CommandError>>()?;
+    let decoded_videos = videos
+        .into_iter()
+        .map(|video| {
+            let data = decode_attachment_bytes(&video.data_base64, "video")?;
+            Ok(BotVideo {
+                mime_type: video.mime_type,
+                name: video.name,
+                data,
+            })
+        })
+        .collect::<Result<Vec<_>, CommandError>>()?;
     let mut client = connector.connect().await?;
-    let (response, events) = client
-        .request_stream::<Bots>(BotsRequest::Send {
+    let request = if decoded_videos.is_empty() {
+        BotsRequest::Send {
             bot: BotId(bot),
             text,
-            images: decoded,
-        })
-        .await?;
+            images: decoded_images,
+        }
+    } else {
+        BotsRequest::SendWithAttachments {
+            bot: BotId(bot),
+            text,
+            images: decoded_images,
+            videos: decoded_videos,
+        }
+    };
+    let (response, events) = client.request_stream::<Bots>(request).await?;
     refuse(response)?;
     forward_chunks(events, chunks).await
 }

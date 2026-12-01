@@ -1,6 +1,42 @@
 import type { DynamicToolUIPart, UIMessage, UIMessageChunk } from "ai"
 
+import type { PlaceId } from "@/lib/ipc"
+
 import type { AgentOrigin, BotAction, BotChunk, BotEventKind, BotOutcome, StoredHistory, StoredMessage } from "./ipc"
+
+const BOT_ATTACHMENT_SCHEME = "mango-bot-attachment://"
+
+export type BotAttachmentRef = {
+  place: PlaceId
+  bot: number
+  attachmentId: string
+  size: number
+}
+
+export function buildBotAttachmentUrl(ref: BotAttachmentRef): string {
+  return `${BOT_ATTACHMENT_SCHEME}${encodeURIComponent(ref.place)}/${String(ref.bot)}/${encodeURIComponent(ref.attachmentId)}?size=${String(ref.size)}`
+}
+
+export function parseBotAttachmentUrl(url: string): BotAttachmentRef | null {
+  if (!url.startsWith(BOT_ATTACHMENT_SCHEME)) return null
+  const rest = url.slice(BOT_ATTACHMENT_SCHEME.length)
+  const [pathPart, queryPart = ""] = rest.split("?", 2)
+  const segments = pathPart?.split("/") ?? []
+  if (segments.length !== 3) return null
+  const [rawPlace, rawBot, rawId] = segments
+  if (!rawPlace || !rawBot || !rawId) return null
+  const bot = Number(rawBot)
+  if (!Number.isSafeInteger(bot) || bot < 0) return null
+  const params = new URLSearchParams(queryPart)
+  const rawSize = Number(params.get("size") ?? "0")
+  const size = Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : 0
+  return {
+    place: decodeURIComponent(rawPlace) as PlaceId,
+    bot,
+    attachmentId: decodeURIComponent(rawId),
+    size,
+  }
+}
 
 export type BotMessageMetadata = {
   sentAtMs: number
@@ -104,6 +140,23 @@ function partsToUi(parts: StoredMessage["parts"], ended: boolean): BotUIMessage[
           ...(part.name !== undefined ? { filename: part.name } : {}),
           url: `data:${part.mimeType};base64,${part.data}`,
         }
+      case "video": {
+        const url =
+          part.data !== undefined
+            ? `data:${part.mimeType};base64,${part.data}`
+            : buildBotAttachmentUrl({
+                place: part.place ?? "local",
+                bot: part.bot ?? 0,
+                attachmentId: part.attachmentId ?? "",
+                size: part.size,
+              })
+        return {
+          type: "file",
+          mediaType: part.mimeType,
+          ...(part.name !== undefined ? { filename: part.name } : {}),
+          url,
+        }
+      }
     }
   })
 }

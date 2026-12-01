@@ -504,10 +504,15 @@ fn main() {
             "initialize" => {
                 let image_capable =
                     std::env::var("FAKE_ACP_IMAGE_CAPABLE").ok().as_deref() != Some("0");
+                let video_capable =
+                    std::env::var("FAKE_ACP_VIDEO_CAPABLE").ok().as_deref() == Some("1");
                 let mut initialized = json!({
                     "protocolVersion": 1,
                     "agentCapabilities": {
-                        "promptCapabilities": { "image": image_capable },
+                        "promptCapabilities": {
+                            "image": image_capable,
+                            "video": video_capable,
+                        },
                         "sessionCapabilities": { "systemPrompt": { "mode": { "override": {} } } },
                     },
                 });
@@ -607,7 +612,8 @@ fn main() {
             "session/prompt" => {
                 let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
                 let mut text_parts = Vec::new();
-                let mut mimes = Vec::new();
+                let mut image_mimes = Vec::new();
+                let mut video_mimes = Vec::new();
                 for block in &blocks {
                     match block["type"].as_str() {
                         Some("text") => {
@@ -619,28 +625,53 @@ fn main() {
                             let mime = block["mimeType"].as_str().unwrap_or("unknown");
                             let has_data = block["data"].as_str().is_some_and(|s| !s.is_empty());
                             if has_data {
-                                mimes.push(mime.to_owned());
+                                image_mimes.push(mime.to_owned());
+                            }
+                        }
+                        Some("video") => {
+                            let mime = block["mimeType"].as_str().unwrap_or("unknown");
+                            let has_data = block["data"].as_str().is_some_and(|s| !s.is_empty());
+                            if has_data {
+                                video_mimes.push(mime.to_owned());
                             }
                         }
                         _ => {}
                     }
                 }
                 let text = text_parts.join("\n");
-                let outcome = if !mimes.is_empty() {
+                let outcome = if !video_mimes.is_empty() {
+                    let existing = text
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("- "))
+                        .filter_map(|rest| rest.split_whitespace().next())
+                        .filter(|rel| std::path::Path::new(rel).is_file())
+                        .count();
+                    let clean_text = text
+                        .rsplit_once("</mango-context>\n\n")
+                        .map_or(text.as_str(), |(_, rest)| rest);
+                    agent.say(&format!(
+                        "videos={} video_mimes={} files={} text={clean_text}",
+                        video_mimes.len(),
+                        video_mimes.join(","),
+                        existing
+                    ));
+                    Ok("end_turn")
+                } else if !image_mimes.is_empty() {
                     let clean_text = text
                         .rsplit_once("</mango-context>\n\n")
                         .map_or(text.as_str(), |(_, rest)| rest);
                     agent.say(&format!(
                         "images={} mimes={} text={clean_text}",
-                        mimes.len(),
-                        mimes.join(",")
+                        image_mimes.len(),
+                        image_mimes.join(",")
                     ));
                     Ok("end_turn")
                 } else if text.contains("attachments/") {
                     let existing = text
                         .lines()
                         .filter_map(|line| line.strip_prefix("- "))
-                        .filter(|rel| std::path::Path::new(rel.trim()).is_file())
+                        .filter_map(|rest| rest.split_whitespace().next())
+                        .filter(|rel| std::path::Path::new(rel).is_file())
                         .count();
                     agent.say(&format!("fallback_files={existing} {text}"));
                     Ok("end_turn")
