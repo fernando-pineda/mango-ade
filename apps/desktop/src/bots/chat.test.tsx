@@ -25,7 +25,7 @@ const TEST_EFFORTS: readonly Effort[] = [
 ]
 
 describe("BotChat", () => {
-  it("renders empty state, effort selector, and InputGroup composer when history is empty", () => {
+  it("renders empty state, effort selector, and PromptInput composer when history is empty", () => {
     const html = renderToStaticMarkup(
       <BotChat
         actions={null}
@@ -41,7 +41,11 @@ describe("BotChat", () => {
     )
     expect(html).toContain('data-slot="empty"')
     expect(html).toContain("No messages yet")
-    expect(html).toContain('data-slot="input-group"')
+    expect(html).toContain('data-slot="prompt-input"')
+    expect(html).toContain('data-slot="prompt-input-textarea"')
+    expect(html).toContain('data-slot="prompt-input-toolbar"')
+    expect(html).toContain('aria-label="Attach files"')
+    expect(html).toContain('aria-label="Slash commands"')
     expect(html).toContain('aria-label="Effort"')
     expect(html).toContain("Effort: Medium")
     expect(html).toContain('aria-label="Send"')
