@@ -1,5 +1,7 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+#[cfg(target_os = "macos")]
+use std::sync::Condvar;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::config::PlaceId;
 
@@ -54,6 +56,7 @@ impl Drop for KeepAliveGuard {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_state_active(state: &KeepAliveState) -> bool {
     state.streams > 0 || !state.replying_places.is_empty()
 }
