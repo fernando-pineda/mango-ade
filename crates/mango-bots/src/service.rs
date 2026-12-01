@@ -838,7 +838,7 @@ impl<H: Host> Shared<H> {
                 "the report message is too long".to_owned(),
             ));
         }
-        self.store.bot(bot)?;
+        let bot_record = self.store.bot(bot)?;
         let agents = self.host.agents().await.map_err(BotsError::Agent)?;
         let caller = agents
             .iter()
@@ -861,20 +861,22 @@ impl<H: Host> Shared<H> {
             sent_at_ms: now_ms(),
         };
         self.store.add_message(bot, &entry)?;
-        let idle = {
+        let wake_turn = {
             let mut live = self.live();
             let state = live.bots.entry(bot).or_default();
             state.unseen_reports.push(entry.clone());
             if state.turn.is_none() {
+                let turn = Arc::new(Turn::new());
                 state.idle += 1;
-                Some(state.idle)
+                state.turn = Some(turn.clone());
+                Some(turn)
             } else {
                 None
             }
         };
         let _ = self.reports.send((bot, entry));
-        if let Some(idle) = idle {
-            tokio::spawn(self.compact_when_idle(bot, idle));
+        if let Some(turn) = wake_turn {
+            tokio::spawn(self.run_turn(bot_record, None, turn));
         }
         Ok(BotsResponse::Accepted)
     }
@@ -958,7 +960,7 @@ impl<H: Host> Shared<H> {
             state.turn = Some(turn.clone());
         }
         tokio::spawn(forward_events(events, replay, rx));
-        tokio::spawn(self.turn(bot, text, images, turn));
+        tokio::spawn(self.run_turn(bot, Some((text, images)), turn));
         Ok(BotsResponse::Accepted)
     }
 
@@ -977,73 +979,118 @@ impl<H: Host> Shared<H> {
         Ok(BotsResponse::Accepted)
     }
 
-    async fn turn(self: Arc<Self>, bot: Bot, text: String, images: Vec<BotImage>, turn: Arc<Turn>) {
-        let recent = self.store.history(bot.id, context::RECENT_MESSAGES);
-        let mut user_parts: Vec<Part> = images
-            .iter()
-            .map(|image| Part::Image {
-                mime_type: image.mime_type.clone(),
-                name: image.name.clone(),
-                data: image.data.clone(),
-            })
-            .collect();
-        if !text.is_empty() {
-            user_parts.push(Part::Text(text.clone()));
-        }
-        let user = ChatMessage {
-            role: Role::User,
-            parts: user_parts,
-            sent_at_ms: now_ms(),
-        };
-        if let Err(error) = self.store.add_message(bot.id, &user) {
-            eprintln!("bots cannot store a message of bot {}: {error:?}", bot.id.0);
-        }
-        let limit = tokio::spawn({
-            let turn = turn.clone();
-            async move {
-                tokio::time::sleep(MAX_TURN).await;
-                turn.timed_out.store(true, Ordering::Relaxed);
-                turn.stop.cancel();
+    async fn run_turn(
+        self: Arc<Self>,
+        bot: Bot,
+        mut input: Option<(String, Vec<BotImage>)>,
+        mut turn: Arc<Turn>,
+    ) {
+        loop {
+            let recent = self.store.history(bot.id, context::RECENT_MESSAGES);
+            if let Some((text, images)) = &input {
+                let mut user_parts: Vec<Part> = images
+                    .iter()
+                    .map(|image| Part::Image {
+                        mime_type: image.mime_type.clone(),
+                        name: image.name.clone(),
+                        data: image.data.clone(),
+                    })
+                    .collect();
+                if !text.is_empty() {
+                    user_parts.push(Part::Text(text.clone()));
+                }
+                let user = ChatMessage {
+                    role: Role::User,
+                    parts: user_parts,
+                    sent_at_ms: now_ms(),
+                };
+                if let Err(error) = self.store.add_message(bot.id, &user) {
+                    eprintln!("bots cannot store a message of bot {}: {error:?}", bot.id.0);
+                }
             }
-        });
-        let mut outcome = match recent {
-            Ok(recent) => self.reply(&bot, &text, &images, &recent, &turn).await,
-            Err(error) => Err(describe(&error)),
-        };
-        limit.abort();
-        if turn.timed_out.load(Ordering::Relaxed) {
-            outcome = Err(format!(
-                "stopped after {} minutes; a reply may run at most that long",
-                MAX_TURN.as_secs() / 60
-            ));
-        }
-        let mut parts = turn.snapshot_parts();
-        if let Err(error) = &outcome {
-            parts.push(Part::Text(format!("\n\n[{error}]")));
-        }
-        if !parts.is_empty() {
-            let reply = ChatMessage {
-                role: Role::Bot,
-                parts,
-                sent_at_ms: now_ms(),
+            let limit = tokio::spawn({
+                let turn = turn.clone();
+                async move {
+                    tokio::time::sleep(MAX_TURN).await;
+                    turn.timed_out.store(true, Ordering::Relaxed);
+                    turn.stop.cancel();
+                }
+            });
+            let mut outcome = match recent {
+                Ok(recent) => {
+                    self.reply(
+                        &bot,
+                        input
+                            .as_ref()
+                            .map(|(text, images)| (text.as_str(), images.as_slice())),
+                        &recent,
+                        &turn,
+                    )
+                    .await
+                }
+                Err(error) => Err(describe(&error)),
             };
-            if let Err(error) = self.store.add_message(bot.id, &reply) {
-                eprintln!("bots cannot store a reply of bot {}: {error:?}", bot.id.0);
+            limit.abort();
+            if turn.timed_out.load(Ordering::Relaxed) {
+                outcome = Err(format!(
+                    "stopped after {} minutes; a reply may run at most that long",
+                    MAX_TURN.as_secs() / 60
+                ));
             }
-        }
-        let idle = self.live().bots.get_mut(&bot.id).map(|state| {
-            state.turn = None;
-            state.idle += 1;
-            state.idle
-        });
-        turn.finish(match outcome {
-            Ok(()) => BotEvent::Finished,
-            Err(error) => BotEvent::Failed(error),
-        });
-        turn.ended.cancel();
-        if let Some(idle) = idle {
-            tokio::spawn(self.clone().stop_when_idle(bot.id, idle));
-            tokio::spawn(self.compact_when_idle(bot.id, idle));
+            let mut parts = turn.snapshot_parts();
+            if let Err(error) = &outcome {
+                parts.push(Part::Text(format!("\n\n[{error}]")));
+            }
+            if !parts.is_empty() {
+                let reply = ChatMessage {
+                    role: Role::Bot,
+                    parts,
+                    sent_at_ms: now_ms(),
+                };
+                if let Err(error) = self.store.add_message(bot.id, &reply) {
+                    eprintln!("bots cannot store a reply of bot {}: {error:?}", bot.id.0);
+                }
+            }
+            let stopped_or_discarded = turn.stop.is_cancelled()
+                || turn.discard.load(Ordering::Relaxed)
+                || turn.timed_out.load(Ordering::Relaxed);
+            let next = {
+                let mut live = self.live();
+                live.bots.get_mut(&bot.id).map(|state| {
+                    state.idle += 1;
+                    if input.is_none() && outcome.is_err() {
+                        state.unseen_reports.clear();
+                    }
+                    if !stopped_or_discarded && outcome.is_ok() && !state.unseen_reports.is_empty()
+                    {
+                        let chained = Arc::new(Turn::new());
+                        state.turn = Some(chained.clone());
+                        Ok(chained)
+                    } else {
+                        state.turn = None;
+                        Err((state.idle, state.unseen_reports.is_empty()))
+                    }
+                })
+            };
+            turn.finish(match outcome {
+                Ok(()) => BotEvent::Finished,
+                Err(error) => BotEvent::Failed(error),
+            });
+            turn.ended.cancel();
+            match next {
+                Some(Ok(chained)) => {
+                    input = None;
+                    turn = chained;
+                }
+                Some(Err((idle, can_compact))) => {
+                    tokio::spawn(self.clone().stop_when_idle(bot.id, idle));
+                    if can_compact {
+                        tokio::spawn(self.compact_when_idle(bot.id, idle));
+                    }
+                    break;
+                }
+                None => break,
+            }
         }
     }
 
@@ -1070,10 +1117,9 @@ impl<H: Host> Shared<H> {
     fn compact_if_idle(&self, bot: BotId, idle: u64) {
         let compacted = {
             let mut live = self.live();
-            let still_idle = live
-                .bots
-                .get(&bot)
-                .is_some_and(|state| state.idle == idle && state.turn.is_none());
+            let still_idle = live.bots.get(&bot).is_some_and(|state| {
+                state.idle == idle && state.turn.is_none() && state.unseen_reports.is_empty()
+            });
             if !still_idle {
                 return;
             }
@@ -1112,8 +1158,7 @@ impl<H: Host> Shared<H> {
     async fn reply(
         &self,
         bot: &Bot,
-        text: &str,
-        images: &[BotImage],
+        input: Option<(&str, &[BotImage])>,
         recent: &[ChatMessage],
         turn: &Turn,
     ) -> Result<(), String> {
@@ -1155,15 +1200,20 @@ impl<H: Host> Shared<H> {
             .get_mut(&bot.id)
             .map(|state| std::mem::take(&mut state.unseen_reports))
             .unwrap_or_default();
+        let (body, images) = match input {
+            Some((text, images)) => (context::with_reports(&unseen, text), images),
+            None => (context::report_prompt(&unseen), &[][..]),
+        };
         let prompt_text = if running.primed {
-            context::with_reports(&unseen, text)
+            body
         } else {
             let memory = self
                 .store
                 .memory(bot.id)
                 .map_err(|error| describe(&error))?;
             let system = (!running.system_sent).then(|| context::system_prompt(bot));
-            context::first_prompt(system.as_deref(), &memory, recent, text)
+            let prior_recent = context::without_unseen(recent, &unseen);
+            context::first_prompt(system.as_deref(), &memory, &prior_recent, &body)
         };
         let blocks = self.prompt_blocks(bot.id, running.supports_image, prompt_text, images)?;
         running.primed = true;

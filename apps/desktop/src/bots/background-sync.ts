@@ -3,9 +3,9 @@ import type { ChatStatus } from "ai"
 
 import type { PlaceId } from "@/lib/ipc"
 
-import { historyToUi, storedToUi, type BotUIMessage, type UiHistory } from "./chunks"
-import { botHistory, stopBot } from "./ipc"
-import { refreshBots } from "./store"
+import { appendReport, historyToUi, storedToUi, type BotUIMessage, type UiHistory } from "./chunks"
+import { botHistory, stopBot, type StoredHistory, type StoredMessage } from "./ipc"
+import { refreshBots, subscribeBotReport } from "./store"
 
 export type LoadedBotHistory = {
   key: string
@@ -51,8 +51,175 @@ type SyncOptions = {
   clearError: () => void
 }
 
+export type BotSyncActions = {
+  getStatus: () => ChatStatus
+  isUnmounted: () => boolean
+  isStopping?: () => boolean
+  setMessages: (messages: BotUIMessage[] | ((messages: BotUIMessage[]) => BotUIMessage[])) => void
+  setWatchingReplying: (replying: BotUIMessage | null) => void
+  resumeStream: () => Promise<void>
+  stop: () => Promise<void>
+  clearError: () => void
+  fetchHistory: (place: PlaceId, bot: number) => Promise<StoredHistory>
+  refreshBots: (place: PlaceId) => Promise<void>
+}
+
 function isActiveStatus(status: ChatStatus): boolean {
   return status === "submitted" || status === "streaming"
+}
+
+export function createBotSyncController(place: PlaceId, bot: number, actions: BotSyncActions) {
+  let syncing = false
+  let hidden = false
+  let generation = 0
+  let pendingReportAttach = false
+  let previousStatus = actions.getStatus()
+  const isStopping = () => actions.isStopping?.() ?? false
+
+  const settleAfterStream = async () => {
+    for (;;) {
+      if (isStopping()) return
+      const gen = generation
+      const latest = await actions.fetchHistory(place, bot)
+      if (actions.isUnmounted() || isStopping()) return
+      void actions.refreshBots(place)
+      if (latest.replying === null) {
+        if (generation !== gen || pendingReportAttach) {
+          pendingReportAttach = false
+          continue
+        }
+        actions.setWatchingReplying(null)
+        actions.clearError()
+        actions.setMessages(storedToUi(latest.messages))
+        return
+      }
+      if (isActiveStatus(actions.getStatus())) return
+      actions.clearError()
+      actions.setMessages(storedToUi(latest.messages))
+      actions.setWatchingReplying(historyToUi(latest).replying)
+      pendingReportAttach = false
+      await actions.resumeStream()
+      if (actions.isUnmounted() || isStopping()) return
+    }
+  }
+
+  const attachFromReport = async () => {
+    if (isStopping()) return
+    if (syncing) {
+      pendingReportAttach = true
+      return
+    }
+    syncing = true
+    try {
+      pendingReportAttach = false
+      actions.clearError()
+      void actions.refreshBots(place)
+      await actions.resumeStream()
+      if (actions.isUnmounted() || isStopping()) return
+      await settleAfterStream()
+    } catch {
+      if (!actions.isUnmounted()) actions.setWatchingReplying(null)
+    } finally {
+      syncing = false
+    }
+  }
+
+  const attachInitial = async () => {
+    if (syncing || isStopping() || isActiveStatus(actions.getStatus())) return
+    syncing = true
+    try {
+      await actions.resumeStream()
+      if (actions.isUnmounted() || isStopping()) return
+      await settleAfterStream()
+    } catch {
+      if (!actions.isUnmounted()) actions.setWatchingReplying(null)
+    } finally {
+      syncing = false
+    }
+  }
+
+  const syncFromDaemon = async (forceReconnect: boolean) => {
+    if (syncing || isStopping()) return
+    syncing = true
+    try {
+      for (;;) {
+        const gen = generation
+        void actions.refreshBots(place)
+        const stored = await actions.fetchHistory(place, bot)
+        if (actions.isUnmounted() || isStopping()) return
+        if (generation !== gen) continue
+        const active = isActiveStatus(actions.getStatus())
+        if (stored.replying !== null) {
+          if (!active || forceReconnect) {
+            if (active) await actions.stop()
+            if (actions.isUnmounted() || isStopping()) return
+            pendingReportAttach = false
+            actions.clearError()
+            actions.setMessages(storedToUi(stored.messages))
+            actions.setWatchingReplying(historyToUi(stored).replying)
+            await actions.resumeStream()
+            if (actions.isUnmounted() || isStopping()) return
+            await settleAfterStream()
+          }
+          return
+        }
+        actions.setWatchingReplying(null)
+        if (active) await actions.stop()
+        if (actions.isUnmounted() || isStopping()) return
+        if (generation !== gen) continue
+        actions.clearError()
+        actions.setMessages(storedToUi(stored.messages))
+        return
+      }
+    } catch {
+      return
+    } finally {
+      syncing = false
+    }
+  }
+
+  const onReport = (report: StoredMessage) => {
+    generation += 1
+    actions.setMessages((current) => appendReport(current, report))
+    void actions.refreshBots(place)
+    if (report.kind !== "agent-report") return
+    if (isActiveStatus(actions.getStatus()) || syncing) {
+      pendingReportAttach = true
+      return
+    }
+    void attachFromReport()
+  }
+
+  const onStatusChange = (status: ChatStatus) => {
+    const previous = previousStatus
+    previousStatus = status
+    if (!isActiveStatus(status) && isActiveStatus(previous)) {
+      void actions.refreshBots(place)
+      if (pendingReportAttach && !syncing) {
+        pendingReportAttach = false
+        void attachFromReport()
+      }
+    }
+  }
+
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "hidden") {
+      hidden = true
+      return
+    }
+    const wasHidden = hidden
+    hidden = false
+    void syncFromDaemon(wasHidden)
+  }
+
+  return {
+    attachInitial,
+    attachFromReport,
+    syncFromDaemon,
+    onReport,
+    onStatusChange,
+    onVisibilityChange,
+  }
 }
 
 export function useBotBackgroundSync({
@@ -70,112 +237,64 @@ export function useBotBackgroundSync({
 } {
   const [watchingReplying, setWatchingReplying] = useState<BotUIMessage | null>(initialReplying)
   const statusRef = useRef<ChatStatus>(status)
-  const previousStatusRef = useRef<ChatStatus>(status)
-  const syncingRef = useRef(false)
   const stoppingRef = useRef(false)
   const mountedRef = useRef(true)
-  const hiddenRef = useRef(false)
   const actionsRef = useRef({ setMessages, resumeStream, stop, clearError })
+  const controllerRef = useRef<ReturnType<typeof createBotSyncController> | null>(null)
 
   useEffect(() => {
     actionsRef.current = { setMessages, resumeStream, stop, clearError }
   }, [setMessages, resumeStream, stop, clearError])
 
   useEffect(() => {
-    const previous = previousStatusRef.current
     statusRef.current = status
-    previousStatusRef.current = status
-    if (!isActiveStatus(status) && isActiveStatus(previous)) {
-      void refreshBots(place)
-    }
-  }, [place, status])
+    controllerRef.current?.onStatusChange(status)
+  }, [status])
 
   useEffect(() => {
     mountedRef.current = true
     const lifecycle = new AbortController()
-    const isUnmounted = () => lifecycle.signal.aborted
-    const isStopping = () => stoppingRef.current
-
-    const loadFinalHistoryIfIdle = async () => {
-      if (isStopping()) return
-      const latest = await botHistory(place, bot)
-      if (isUnmounted() || isStopping()) return
-      void refreshBots(place)
-      if (latest.replying === null) {
-        setWatchingReplying(null)
+    const controller = createBotSyncController(place, bot, {
+      getStatus: () => statusRef.current,
+      isUnmounted: () => lifecycle.signal.aborted,
+      isStopping: () => stoppingRef.current,
+      setMessages: (messages) => {
+        actionsRef.current.setMessages(messages)
+      },
+      setWatchingReplying,
+      resumeStream: () => actionsRef.current.resumeStream(),
+      stop: () => actionsRef.current.stop(),
+      clearError: () => {
         actionsRef.current.clearError()
-        actionsRef.current.setMessages(storedToUi(latest.messages))
-      }
-    }
+      },
+      fetchHistory: botHistory,
+      refreshBots,
+    })
+    controllerRef.current = controller
 
-    const syncFromDaemon = async (forceReconnect: boolean) => {
-      if (syncingRef.current || isStopping()) return
-      syncingRef.current = true
-      try {
-        void refreshBots(place)
-        const stored = await botHistory(place, bot)
-        if (isUnmounted() || isStopping()) return
-        const active = isActiveStatus(statusRef.current)
-        if (stored.replying !== null) {
-          if (!active || forceReconnect) {
-            if (active) await actionsRef.current.stop()
-            if (isUnmounted() || isStopping()) return
-            actionsRef.current.clearError()
-            actionsRef.current.setMessages(storedToUi(stored.messages))
-            setWatchingReplying(historyToUi(stored).replying)
-            await actionsRef.current.resumeStream()
-            if (isUnmounted() || isStopping()) return
-            await loadFinalHistoryIfIdle()
-          }
-          return
-        }
-        setWatchingReplying(null)
-        if (active) await actionsRef.current.stop()
-        if (isUnmounted() || isStopping()) return
-        actionsRef.current.clearError()
-        actionsRef.current.setMessages(storedToUi(stored.messages))
-      } catch {
-        return
-      } finally {
-        syncingRef.current = false
-      }
-    }
-
+    const unsubReport = subscribeBotReport(place, bot, controller.onReport)
     if (initialReplying !== null && !isActiveStatus(statusRef.current)) {
-      void actionsRef.current
-        .resumeStream()
-        .then(() => loadFinalHistoryIfIdle())
-        .catch(() => {
-          if (!isUnmounted()) setWatchingReplying(null)
-        })
-    }
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        hiddenRef.current = true
-        return
-      }
-      const wasHidden = hiddenRef.current
-      hiddenRef.current = false
-      void syncFromDaemon(wasHidden)
+      void controller.attachInitial()
     }
 
     const onFocus = () => {
-      void syncFromDaemon(false)
+      void controller.syncFromDaemon(false)
     }
 
     const onOnline = () => {
-      void syncFromDaemon(true)
+      void controller.syncFromDaemon(true)
     }
 
-    document.addEventListener("visibilitychange", onVisibilityChange)
+    document.addEventListener("visibilitychange", controller.onVisibilityChange)
     window.addEventListener("focus", onFocus)
     window.addEventListener("online", onOnline)
 
     return () => {
       mountedRef.current = false
       lifecycle.abort()
-      document.removeEventListener("visibilitychange", onVisibilityChange)
+      if (controllerRef.current === controller) controllerRef.current = null
+      unsubReport()
+      document.removeEventListener("visibilitychange", controller.onVisibilityChange)
       window.removeEventListener("focus", onFocus)
       window.removeEventListener("online", onOnline)
     }

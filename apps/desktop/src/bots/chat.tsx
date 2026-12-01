@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import { useChat } from "@ai-sdk/react"
 import type { ChatStatus } from "ai"
 import { motion, useReducedMotion } from "motion/react"
@@ -38,13 +38,12 @@ import { BotAvatar } from "./bot-avatar"
 import { useBotBackgroundSync } from "./background-sync"
 import { dispatchPreparedBotMessage, UserMessageContent } from "./user-message-content"
 import { ChatEventNotice } from "./chat-event-notice"
-import { appendReport, type BotUIMessage } from "./chunks"
+import type { BotUIMessage } from "./chunks"
 import { botSlashCommands } from "./commands"
 import { useBotDraft } from "./drafts"
 import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
 import type { Bot, Effort } from "./ipc"
 import { AssistantParts } from "./parts"
-import { subscribeBotReport } from "./store"
 import { botTransport } from "./transport"
 
 const MotionMessageScrollerItem = motion.create(MessageScrollerItem)
@@ -102,13 +101,6 @@ export function BotChat({
     stop,
     clearError,
   })
-  useEffect(
-    () =>
-      subscribeBotReport(place, bot.id, (report) => {
-        setMessages((current) => appendReport(current, report))
-      }),
-    [place, bot.id, setMessages],
-  )
   const { text: draft, clear: clearDraft, updateText, textareaRef, syncSelection } = useBotDraft(place, bot.id)
   const [stopFailure, setStopFailure] = useState<string | null>(null)
   const shouldReduceMotion = useReducedMotion()
