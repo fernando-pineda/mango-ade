@@ -6,7 +6,7 @@ import { BotAvatar } from "@/bots/bot-avatar"
 import { avatarState } from "@/bots/chat"
 import { historyToUi, type UiHistory } from "@/bots/chunks"
 import { botHistory, stopBot, type Bot, type Provider } from "@/bots/ipc"
-import { PartView } from "@/bots/parts"
+import { AssistantParts } from "@/bots/parts"
 import { ScreenDialog } from "@/bots/screen-dialog"
 import {
   botDeletionStore,
@@ -18,8 +18,18 @@ import {
   shownBotStore,
 } from "@/bots/store"
 import { botTransport } from "@/bots/transport"
-import { Conversation, ConversationContent, ConversationEmptyState, ConversationScrollButton } from "@/components/ai-elements/conversation"
-import { Message, MessageContent } from "@/components/ai-elements/message"
+import { Bubble, BubbleContent } from "@/components/ui/bubble"
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Message, MessageContent } from "@/components/ui/message"
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { BrushIcon } from "@/components/animate-ui/icons/brush"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
@@ -147,62 +157,89 @@ function MobileBotChat({
     },
   ]
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">
-      <MobileHeader
-        leadingExtra={<BotAvatar avatar={bot.spec.avatar} size={28} state={state} />}
-        subtitle={subtitle}
-        title={bot.spec.name}
-        onOpenDrawer={onOpenDrawer}
-      />
+  const showEmpty = messages.length === 0 && !watching && actionError === null && error === undefined
 
-      <Conversation className="bg-black">
-        <ConversationContent className="px-3.5 py-4">
-          {messages.length === 0 ? (
-            <ConversationEmptyState
-              description={`Ask ${bot.spec.name} to check on your agents or prompt one.`}
-              icon={<BotIcon animate loop size={28} />}
-              title="No messages yet"
-            />
-          ) : (
-            messages.map((message) => (
-              <Message key={message.id} from={message.role}>
-                <MessageContent
-                  className={
-                    message.role === "user"
-                      ? "rounded-2xl bg-[#1c1c1f] px-3.5 py-2.5 text-[14px] text-white"
-                      : "text-[14px] text-white/95"
-                  }
-                >
-                  {message.parts.map((part, index) => (
-                    <PartView key={`${message.id}-${String(index)}`} part={part} role={message.role} />
-                  ))}
-                </MessageContent>
-              </Message>
-            ))
-          )}
-          {watching ? (
-            <Message from="assistant">
-              <MessageContent className="text-[14px] text-white/95">
-                {replying.parts.map((part, index) => (
-                  <PartView key={`replying-${String(index)}`} part={part} role="assistant" />
-                ))}
-              </MessageContent>
-            </Message>
-          ) : null}
-          {actionError ? (
-            <p className="text-[13px] break-words text-red-400" role="alert">
-              {actionError}
-            </p>
-          ) : null}
-          {error ? (
-            <p className="text-[13px] break-words text-red-400" role="alert">
-              {error.message}
-            </p>
-          ) : null}
-        </ConversationContent>
-        <ConversationScrollButton />
-      </Conversation>
+  return (
+    <TooltipProvider>
+      <MessageScrollerProvider autoScroll>
+        <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">
+          <MobileHeader
+            leadingExtra={<BotAvatar avatar={bot.spec.avatar} size={28} state={state} />}
+            subtitle={subtitle}
+            title={bot.spec.name}
+            onOpenDrawer={onOpenDrawer}
+          />
+
+          <div className="min-h-0 flex-1 bg-black">
+            {showEmpty ? (
+              <Empty className="h-full">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <BotIcon animate loop size={20} />
+                  </EmptyMedia>
+                  <EmptyTitle>No messages yet</EmptyTitle>
+                  <EmptyDescription>Ask {bot.spec.name} to check on your agents or prompt one.</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <MessageScroller>
+                <MessageScrollerViewport>
+                  <MessageScrollerContent aria-busy={busy} className="gap-5 px-3.5 py-4">
+                    {messages.map((message) =>
+                      message.role === "user" ? (
+                        <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor>
+                          <Message align="end">
+                            <MessageContent>
+                              <Bubble align="end" className="bg-[#1c1c1f] text-[14px] text-white" variant="muted">
+                                <BubbleContent className="whitespace-pre-wrap">
+                                  {message.parts
+                                    .filter((part) => part.type === "text")
+                                    .map((part) => part.text)
+                                    .join("\n")}
+                                </BubbleContent>
+                              </Bubble>
+                            </MessageContent>
+                          </Message>
+                        </MessageScrollerItem>
+                      ) : (
+                        <MessageScrollerItem key={message.id} messageId={message.id}>
+                          <Message>
+                            <MessageContent className="gap-3 text-[14px] text-white/95">
+                              <AssistantParts parts={message.parts} streaming={busy && message === messages.at(-1)} />
+                            </MessageContent>
+                          </Message>
+                        </MessageScrollerItem>
+                      ),
+                    )}
+                    {watching ? (
+                      <MessageScrollerItem key={replying.id} messageId={replying.id}>
+                        <Message>
+                          <MessageContent className="gap-3 text-[14px] text-white/95">
+                            <AssistantParts parts={replying.parts} streaming />
+                          </MessageContent>
+                        </Message>
+                      </MessageScrollerItem>
+                    ) : null}
+                    {actionError ? (
+                      <MessageScrollerItem messageId="mobile-action-error">
+                        <p className="text-[13px] break-words text-red-400" role="alert">
+                          {actionError}
+                        </p>
+                      </MessageScrollerItem>
+                    ) : null}
+                    {error ? (
+                      <MessageScrollerItem messageId="mobile-chat-error">
+                        <p className="text-[13px] break-words text-red-400" role="alert">
+                          {error.message}
+                        </p>
+                      </MessageScrollerItem>
+                    ) : null}
+                  </MessageScrollerContent>
+                </MessageScrollerViewport>
+                <MessageScrollerButton />
+              </MessageScroller>
+            )}
+          </div>
 
       <MobileComposer
         actions={actions}
@@ -221,8 +258,10 @@ function MobileBotChat({
         }}
       />
 
-      <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
-    </div>
+          <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
+        </div>
+      </MessageScrollerProvider>
+    </TooltipProvider>
   )
 }
 
