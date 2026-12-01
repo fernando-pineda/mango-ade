@@ -1,0 +1,178 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/host-grotesk";
+@import "@fontsource-variable/geist-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Host Grotesk Variable", "Host Grotesk", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --background: #fcfcfc;
+  --foreground: #0a0a0a;
+  --card: #ffffff;
+  --card-foreground: #0a0a0a;
+  --popover: #ffffff;
+  --popover-foreground: #0a0a0a;
+  --primary: #171717;
+  --primary-foreground: #f8f8f8;
+  --secondary: #eeeeee;
+  --secondary-foreground: #171717;
+  --muted: #f5f5f5;
+  --muted-foreground: #737373;
+  --accent: #f5f5f5;
+  --accent-foreground: #171717;
+  --destructive: #e40014;
+  --border: #e5e5e5;
+  --input: #e5e5e5;
+  --ring: #a1a1a1;
+  --sidebar: #f7f7f7;
+  --sidebar-foreground: #0a0a0a;
+  --sidebar-border: #e5e5e5;
+  --radius: 0.625rem;
+
+  --custom-shadow:
+    0px 0px 0px 0.5px #0000000f,
+    0px 0.5px 2px -0.5px #0000000f,
+    0px 1px 4px 0px #0000000a;
+  --custom-shadow-chrome:
+    0px 0px 0px 0.5px #00000017,
+    0px -1px 4px 0px #0000000a,
+    0px 1px 2px -0.5px #0000000f,
+    0px 4px 8px -2px #0000000f,
+    0px 12px 24px -6px #00000014;
+  --custom-shadow-lifted:
+    0px 0px 0px 0.5px #00000014,
+    0px 1px 2px -0.5px #0000000f,
+    0px 6px 12px -4px #0000001a,
+    0px 16px 32px -8px #00000029;
+  --custom-shadow-primary:
+    0px 0px 0px 0.5px #00000099,
+    0px 0.5px 2px -0.5px #00000066,
+    0px 2px 4px 0px #0000002e;
+  --custom-shadow-secondary:
+    0px 0px 0px 0.5px #00000014,
+    0px 0.5px 2px -0.5px #00000014,
+    0px 2px 4px 0px #0000000d;
+}
+
+.dark {
+  --background: #0f0f0f;
+  --foreground: #fafafa;
+  --card: #171717;
+  --card-foreground: #fafafa;
+  --popover: #171717;
+  --popover-foreground: #fafafa;
+  --primary: #e5e5e5;
+  --primary-foreground: #171717;
+  --secondary: #262626;
+  --secondary-foreground: #fafafa;
+  --muted: #262626;
+  --muted-foreground: #a1a1a1;
+  --accent: #262626;
+  --accent-foreground: #fafafa;
+  --destructive: #ff6568;
+  --border: #ffffff1a;
+  --input: #ffffff26;
+  --ring: #737373;
+  --sidebar: #0a0a0a;
+  --sidebar-foreground: #fafafa;
+  --sidebar-border: #ffffff1a;
+
+  --custom-shadow:
+    inset 0 0.75px 0 0 #ffffff08,
+    inset 0 0 0 0.75px #ffffff08,
+    0 0 0 0.75px #0000001a,
+    0 2px 2px 0 #0000001a,
+    0 4px 4px 0 #0000001a,
+    0 8px 8px 0 #0000001a;
+  --custom-shadow-chrome:
+    inset 0 0.75px 0 0 #ffffff08,
+    inset 0 0 0 0.75px #ffffff0f,
+    0 0 0 0.75px #0000001a,
+    0 2px 2px 0 #0000001a,
+    0 4px 4px 0 #0000001a,
+    0 8px 8px 0 #0000001a;
+  --custom-shadow-lifted:
+    inset 0 0.75px 0 0 #ffffff0f,
+    inset 0 0 0 0.75px #ffffff0d,
+    0 0 0 0.75px #0000004d,
+    0 4px 8px 0 #00000040,
+    0 12px 24px 0 #00000059,
+    0 24px 48px -8px #00000066;
+  --custom-shadow-primary:
+    inset 0 0.5px 0 0 #ffffff73,
+    0 0 0 0.5px #ffffff8c,
+    0 0.5px 2px 0 #00000080;
+  --custom-shadow-secondary:
+    inset 0 0.5px 0 0 #ffffff0a,
+    0 0 0 0.5px #ffffff14,
+    0 0.5px 2px 0 #00000040;
+}
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --font-display: var(--font-display);
+  --font-mono: var(--font-mono);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    overflow-x: clip;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+@keyframes mat-dash {
+  to {
+    stroke-dashoffset: -360px;
+  }
+}
+
+.mat-dash {
+  animation: mat-dash 4.8s steps(36) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mat-dash {
+    animation: none;
+  }
+}
