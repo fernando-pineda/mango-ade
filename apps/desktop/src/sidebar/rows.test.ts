@@ -5,7 +5,7 @@ import type { SessionEntry } from "@/state/places"
 
 import type { AvatarState } from "open-bot-avatar"
 
-import { botIndicatorState, botSectionOf, botSidebarRows, sectionOf, sidebarRows, type BotEntry } from "./rows"
+import { botIndicatorState, botSectionOf, botSidebarRows, pinnedBotEntries, sectionOf, sidebarRows, type BotEntry } from "./rows"
 
 const NOW = 1_000_000
 
@@ -142,5 +142,22 @@ describe("bot sidebar rows", () => {
     expect(botIndicatorState("done", true)).toBe("unseen")
     expect(botIndicatorState("done", false)).toBe("done")
     expect(botIndicatorState("idle", false)).toBe("idle")
+  })
+
+  it("extracts pinned bots in pin order and excludes them from grouped sections", () => {
+    const entries = [
+      botEntry(1, "working"),
+      botEntry(2, "waiting"),
+      botEntry(3, "idle", true),
+      botEntry(4, "done"),
+    ]
+    const pinnedKeys = ["local:3", "local:99", "local:1", "local:3"]
+
+    expect(pinnedBotEntries(entries, pinnedKeys).map((item) => item.key)).toEqual(["local:3", "local:1"])
+
+    const unpinnedRows = botSidebarRows(entries, new Set(pinnedKeys))
+    expect(
+      unpinnedRows.map((row) => (row.kind === "section" ? `${row.title} ${String(row.count)}` : row.entry.key)),
+    ).toEqual(["Waiting 1", "local:2", "Done 1", "local:4"])
   })
 })

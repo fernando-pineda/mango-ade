@@ -63,9 +63,22 @@ export function botIndicatorState(avatarState: AvatarState, unseen: boolean): In
   return base
 }
 
-export function botSidebarRows(bots: Iterable<BotEntry>): BotSidebarRow[] {
+export function pinnedBotEntries(bots: readonly BotEntry[], pinnedKeys: readonly string[]): BotEntry[] {
+  const byKey = new Map(bots.map((entry) => [entry.key, entry]))
+  const result: BotEntry[] = []
+  for (const key of pinnedKeys) {
+    const entry = byKey.get(key)
+    if (!entry) continue
+    result.push(entry)
+    byKey.delete(key)
+  }
+  return result
+}
+
+export function botSidebarRows(bots: Iterable<BotEntry>, pinned: ReadonlySet<string> = new Set()): BotSidebarRow[] {
   const bySection = new Map<Section, BotEntry[]>(SECTIONS.map((section) => [section.id, []]))
   for (const entry of bots) {
+    if (pinned.has(entry.key)) continue
     bySection.get(botSectionOf(entry.avatarState))?.push(entry)
   }
   const rows: BotSidebarRow[] = []

@@ -25,11 +25,13 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
+import { AgentsSidebar } from "@/sidebar/agents-sidebar"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
+import { togglePinBot, workspaceStore } from "@/state/workspace"
 
 import { BotView } from "./bot-view"
-import { BotRow, BotsSection } from "./bots-section"
+import { BotRow, BotsSection, PinnedBotTile } from "./bots-section"
 import { historyToUi } from "./chunks"
 import { botHistory, deleteBot, listBots, type Bot, type StoredMessage } from "./ipc"
 import {
@@ -281,6 +283,7 @@ describe("bot activity, seen tracking, and sidebar sections", () => {
     shownBotStore.set(null)
     viewStore.set("terminals")
     placesStore.set({ places: [], sessions: new Map(), displays: new Set() })
+    workspaceStore.set({ ...workspaceStore.get(), pinned: [], pinnedBots: [] })
     vi.mocked(deleteBot).mockResolvedValue(undefined)
     vi.mocked(listBots).mockResolvedValue([])
     vi.mocked(botHistory).mockResolvedValue({ messages: [], replying: null })
@@ -350,9 +353,13 @@ describe("bot activity, seen tracking, and sidebar sections", () => {
     })
 
     vi.mocked(listBots).mockResolvedValueOnce([{ bot: makeBot(1), replying: false }])
+    togglePinBot("local", 1)
+    togglePinBot("local", 2)
+    togglePinBot("host", 7)
     await refreshBots("local")
     expect(botActivityStore.get()).toEqual({ "local:1": 4000 })
     expect(botSeenStore.get()).toEqual({ "local:1": 3000 })
+    expect(workspaceStore.get().pinnedBots).toEqual(["local:1", "host:7"])
 
     await removeBot("local", 1)
     expect(botActivityStore.get()).toEqual({})
@@ -538,6 +545,111 @@ describe("bot activity, seen tracking, and sidebar sections", () => {
     })
     const reUnseenRows = collectElements(container, (el) => el.attributes["data-bot"] === "local:2")
     expect(reUnseenRows[0]?.attributes["data-bot-unseen"]).toBe("true")
+
+    await act(async () => {
+      root.unmount()
+      await Promise.resolve()
+    })
+  })
+
+  it("renders PinnedBotTile with large avatar, name, place, StateIndicator, and unseen state", () => {
+    const html = renderToStaticMarkup(
+      <PinnedBotTile
+        entry={{
+          key: "host:3",
+          place: "host",
+          placeLabel: "vps",
+          listed: { bot: makeBot(3, "Planner"), replying: false },
+          avatarState: "idle",
+          unseen: true,
+        }}
+        selected
+      />,
+    )
+    expect(html).toContain('data-bot-tile="host:3"')
+    expect(html).toContain('data-bot-unseen="true"')
+    expect(html).toContain('data-state="unseen"')
+    expect(html).toContain("Planner")
+    expect(html).toContain("vps")
+    expect(html).toContain("width:36px;height:36px")
+  })
+
+  it("renders pinned bots grid above unpinned grouped sections without duplication and orders Bots before Agents", async () => {
+    const { win, doc, container } = createDomStub()
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+    vi.stubGlobal("window", win)
+    vi.stubGlobal("document", doc)
+    vi.stubGlobal("Element", win.Element)
+    vi.stubGlobal("HTMLElement", win.HTMLElement)
+    vi.stubGlobal("SVGElement", win.SVGElement)
+    vi.stubGlobal("getComputedStyle", win.getComputedStyle)
+    vi.stubGlobal("ResizeObserver", win.ResizeObserver)
+    vi.stubGlobal("IntersectionObserver", win.IntersectionObserver)
+
+    const bot1 = makeBot(1, "PinnedAlpha")
+    const bot2 = makeBot(2, "UnpinnedBeta")
+    const bot3 = makeBot(3, "PinnedGamma")
+    vi.mocked(listBots).mockResolvedValue([
+      { bot: bot1, replying: true },
+      { bot: bot2, replying: false },
+      { bot: bot3, replying: false },
+    ])
+
+    placesStore.set({
+      places: [{ place: "local", label: "mac", status: { kind: "connected", daemonVersion: "1", display: false }, sessions: [] }],
+      sessions: new Map(),
+      displays: new Set(),
+    })
+    botsStore.set(
+      new Map([
+        [
+          "local",
+          {
+            bots: [
+              { bot: bot1, replying: true },
+              { bot: bot2, replying: false },
+              { bot: bot3, replying: false },
+            ],
+            providers: [{ id: "demo", label: "Demo", restricted: false, status: { state: "ready" }, efforts: [] }],
+            error: null,
+            providersError: null,
+          },
+        ],
+      ]),
+    )
+    recordBotActivity("local", 3, 9000)
+    togglePinBot("local", 3)
+    togglePinBot("local", 1)
+
+    const root = createRoot(container as unknown as HTMLElement)
+    await act(async () => {
+      root.render(createElement(BotsSection))
+      await Promise.resolve()
+    })
+
+    const grid = collectElements(container, (el) => "data-pinned-bots-grid" in el.attributes)
+    expect(grid).toHaveLength(1)
+    const tiles = collectElements(container, (el) => "data-bot-tile" in el.attributes)
+    expect(tiles.map((el) => el.attributes["data-bot-tile"])).toEqual(["local:3", "local:1"])
+    expect(tiles[0]?.attributes["data-bot-unseen"]).toBe("true")
+    expect(tiles[1]?.attributes["data-bot-state"]).toBe("working")
+
+    const unpinnedRows = collectElements(container, (el) => "data-bot" in el.attributes)
+    expect(unpinnedRows.map((el) => el.attributes["data-bot"])).toEqual(["local:2"])
+
+    await act(async () => {
+      root.render(createElement(AgentsSidebar, { onNewAgent: () => {} }))
+      await Promise.resolve()
+    })
+
+    const orderedSections = collectElements(
+      container,
+      (el) => el.attributes["data-section"] === "bots" || "data-agents-list" in el.attributes,
+    )
+    expect(orderedSections.map((el) => ("data-agents-list" in el.attributes ? "agents" : "bots"))).toEqual([
+      "bots",
+      "agents",
+    ])
 
     await act(async () => {
       root.unmount()

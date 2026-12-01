@@ -31,12 +31,14 @@ import {
 } from "@/layout/tabs"
 import { createStore } from "@/lib/store"
 import { loadStored } from "@/lib/stored"
+import type { PlaceId } from "@/lib/ipc"
 import { hasDisplay, type SessionKey } from "@/state/places"
 
 export type AgentLayout = { layout: Layout; focused: string; zoomed: string | null }
 
 type Workspace = {
   pinned: readonly SessionKey[]
+  pinnedBots: readonly string[]
   collapsed: readonly SessionKey[]
   seen: Readonly<Record<SessionKey, number>>
   layouts: Readonly<Record<SessionKey, AgentLayout>>
@@ -60,6 +62,7 @@ const layoutSchema: v.GenericSchema<Layout> = v.variant("kind", [
 
 const workspaceSchema = v.object({
   pinned: v.array(v.string()),
+  pinnedBots: v.optional(v.array(v.string()), []),
   collapsed: v.array(v.string()),
   seen: v.record(v.string(), v.number()),
   layouts: v.record(
@@ -70,7 +73,7 @@ const workspaceSchema = v.object({
   active: v.nullable(v.string()),
 })
 
-const EMPTY: Workspace = { pinned: [], collapsed: [], seen: {}, layouts: {}, tabs: {}, active: null }
+const EMPTY: Workspace = { pinned: [], pinnedBots: [], collapsed: [], seen: {}, layouts: {}, tabs: {}, active: null }
 
 export const workspaceStore = createStore<Workspace>(loadStored(STORAGE_KEY, workspaceSchema, EMPTY), (next) => {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
@@ -96,6 +99,23 @@ function withActive(change: (agent: AgentLayout) => AgentLayout | null) {
 
 export function togglePin(key: SessionKey) {
   workspaceStore.set({ ...current(), pinned: toggled(current().pinned, key) })
+}
+
+export function togglePinBot(place: PlaceId, botId: number) {
+  const key = `${place}:${String(botId)}`
+  workspaceStore.set({ ...current(), pinnedBots: toggled(current().pinnedBots, key) })
+}
+
+export function prunePinnedBots(place: PlaceId, liveBotIds: ReadonlySet<number>) {
+  const workspace = current()
+  const prefix = `${place}:`
+  const pinnedBots = workspace.pinnedBots.filter((key) => {
+    if (!key.startsWith(prefix)) return true
+    const id = Number(key.slice(prefix.length))
+    return Number.isInteger(id) && liveBotIds.has(id)
+  })
+  if (pinnedBots.length === workspace.pinnedBots.length) return
+  workspaceStore.set({ ...workspace, pinnedBots })
 }
 
 export function toggleCollapsed(key: SessionKey) {
@@ -249,5 +269,5 @@ export function pruneGone(isGone: (key: SessionKey) => boolean) {
     seenEntries.length !== Object.keys(workspace.seen).length ||
     active !== workspace.active
   if (!changed) return
-  workspaceStore.set({ pinned, collapsed, seen: Object.fromEntries(seenEntries), layouts, tabs, active })
+  workspaceStore.set({ ...workspace, pinned, collapsed, seen: Object.fromEntries(seenEntries), layouts, tabs, active })
 }
