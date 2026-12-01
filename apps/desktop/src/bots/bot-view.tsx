@@ -78,6 +78,20 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
     )
   }
 
+  const handleClear = () => {
+    setClearing(true)
+    setClearFailure(null)
+    clearChat(place, bot.id).then(
+      () => {
+        setClearing(false)
+      },
+      (failure: unknown) => {
+        setClearing(false)
+        setClearFailure(`Could not clear: ${String(failure)}`)
+      },
+    )
+  }
+
   const actions = (
     <div className="flex shrink-0 items-center gap-1">
       <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={() => { setScreenOpen(true) }}>
@@ -90,19 +104,7 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
         title="Clear conversation"
         type="button"
         variant="ghost"
-        onClick={() => {
-          setClearing(true)
-          setClearFailure(null)
-          clearChat(place, bot.id).then(
-            () => {
-              setClearing(false)
-            },
-            (failure: unknown) => {
-              setClearing(false)
-              setClearFailure(`Could not clear: ${String(failure)}`)
-            },
-          )
-        }}
+        onClick={handleClear}
       >
         <BrushIcon animateOnHover size={14} />
       </Button>
@@ -127,6 +129,7 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
         replying={history.loaded.replying}
         savingEffort={savingEffort}
         subtitle={clearFailure ?? effortFailure ?? (history.error === null ? subtitle : `Could not refresh: ${history.error}`)}
+        onClear={handleClear}
         onEffortChange={(nextEffort) => {
           setSavingEffort(true)
           setEffortFailure(null)
