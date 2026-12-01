@@ -10,6 +10,39 @@ type Focus = {
   tabs: Readonly<Record<SessionKey, AgentTabs>>
 }
 
+const NOTIFICATION_TITLE = "Mango needs you"
+
+const STATE_PHRASES: Record<Exclude<SessionEntry["session"]["state"], null>, string> = {
+  waiting: "is waiting",
+  done: "is done",
+  working: "is working",
+}
+
+function isMainSession(entry: SessionEntry): boolean {
+  return entry.parentKey === null && entry.session.parent === null && entry.agentKey === entry.key
+}
+
+function directoryLabel(cwd: string, sessionName: string): string | null {
+  const trimmed = cwd.trim().replace(/[/\\]+$/, "")
+  if (trimmed === "") return null
+  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"))
+  const folder = trimmed.slice(cut + 1)
+  if (folder === "" || folder.toLowerCase() === sessionName.toLowerCase()) return null
+  return folder
+}
+
+function notificationBody(entry: SessionEntry): string {
+  const { session } = entry
+  const name = session.name.trim() || "Agent"
+  const statePhrase = session.state === null ? null : STATE_PHRASES[session.state]
+  const headline = statePhrase === null ? name : `${name} ${statePhrase}`
+  const place = entry.placeLabel.trim()
+  const summary = place === "" ? headline : `${headline} · ${place}`
+  const status = session.statusText?.trim() ?? ""
+  const detail = status !== "" ? status : directoryLabel(session.cwd, name)
+  return detail === null ? summary : `${summary}\n${detail}`
+}
+
 export function focusedSession(workspace: Focus, view: View, windowFocused: boolean): SessionKey | null {
   if (!windowFocused || view !== "terminals" || workspace.active === null) return null
   const tabs = tabsOf(workspace.tabs[workspace.active], () => true)
@@ -31,21 +64,20 @@ export function agentsToNotify(
   if (!enabled) return []
   return [...next.values()].filter((entry) => {
     const state = entry.session.state
-    if (entry.parentKey !== null || entry.key === focused) return false
+    if (!isMainSession(entry) || entry.key === focused) return false
     if (state !== "waiting" && state !== "done") return false
     const before = previous.get(entry.key)
-    return before !== undefined && before.session.state !== state
+    return before !== undefined && isMainSession(before) && before.session.state !== state
   })
 }
 
 export const AGENT_ACTIONS = "agent"
 
 export function notificationOptions(entry: SessionEntry) {
-  const { session } = entry
   return {
-    title: session.state === "waiting" ? `${session.name} is waiting` : `${session.name} is done`,
-    body: session.statusText ?? entry.placeLabel,
-    actionTypeId: session.running ? AGENT_ACTIONS : undefined,
+    title: NOTIFICATION_TITLE,
+    body: notificationBody(entry),
+    actionTypeId: entry.session.running ? AGENT_ACTIONS : undefined,
     extra: { key: entry.key },
   }
 }

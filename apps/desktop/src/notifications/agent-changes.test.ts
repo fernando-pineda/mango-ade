@@ -7,14 +7,33 @@ import type { AgentLayout } from "@/state/workspace"
 
 import { AGENT_ACTIONS, agentsToNotify, focusedSession, notificationOptions } from "./agent-changes"
 
-function entry(id: number, state: Session["state"], parent: number | null = null, statusText: string | null = null): SessionEntry {
+function entry(
+  id: number,
+  state: Session["state"],
+  parent: number | null = null,
+  statusText: string | null = null,
+  overrides: Partial<Omit<SessionEntry, "session">> & { session?: Partial<Session> } = {},
+): SessionEntry {
+  const { session: sessionOverrides, ...entryOverrides } = overrides
   return {
     key: `host:${String(id)}`,
     place: "host",
     placeLabel: "host",
     parentKey: parent === null ? null : `host:${String(parent)}`,
     agentKey: `host:${String(parent ?? id)}`,
-    session: { id, parent, name: `s${String(id)}`, cwd: "/", state, statusText, lastActivityMs: 0, program: null, running: true },
+    ...entryOverrides,
+    session: {
+      id,
+      parent,
+      name: `s${String(id)}`,
+      cwd: "/",
+      state,
+      statusText,
+      lastActivityMs: 0,
+      program: null,
+      running: true,
+      ...sessionOverrides,
+    },
   }
 }
 
@@ -66,6 +85,19 @@ describe("agents to notify", () => {
 
   it("sends nothing while the switch is off", () => {
     expect(notified([entry(1, "working")], [entry(1, "done")], null, false)).toEqual([])
+  })
+
+  it("never notifies for orphaned workers or reparented children", () => {
+    const orphanBefore = entry(5, "working", 9, null, { parentKey: null, agentKey: "host:5" })
+    const orphanAfter = entry(5, "waiting", 9, "waiting on subtask", { parentKey: null, agentKey: "host:5" })
+    const reparentedAfter = entry(4, "done", null)
+    const misattributedAfter = entry(6, "done", null, null, { agentKey: "host:1" })
+    expect(
+      notified(
+        [entry(1, "working"), entry(4, "working", 1), orphanBefore, entry(6, "working", null, null, { agentKey: "host:1" })],
+        [entry(1, "waiting"), reparentedAfter, orphanAfter, misattributedAfter],
+      ),
+    ).toEqual(["host:1"])
   })
 })
 
@@ -121,18 +153,60 @@ describe("focus and notifications together", () => {
 })
 
 describe("notification options", () => {
-  it("offers Reply while the agent runs", () => {
-    expect(notificationOptions(entry(1, "waiting", null, "approve the plan"))).toEqual({
-      title: "s1 is waiting",
-      body: "approve the plan",
+  it("uses Mango needs you and includes main session details with statusText while running", () => {
+    expect(
+      notificationOptions(
+        entry(1, "waiting", null, "approve the plan", {
+          placeLabel: "vps",
+          session: { name: "api", cwd: "/srv/api" },
+        }),
+      ),
+    ).toEqual({
+      title: "Mango needs you",
+      body: "api is waiting · vps\napprove the plan",
       actionTypeId: AGENT_ACTIONS,
       extra: { key: "host:1" },
     })
   })
 
-  it("is click to focus only once the agent has exited", () => {
-    const exited = entry(1, "done")
-    const options = notificationOptions({ ...exited, session: { ...exited.session, running: false } })
-    expect(options).toMatchObject({ title: "s1 is done", body: "host", actionTypeId: undefined })
+  it("falls back to the project folder when statusText is missing and omits Reply after exit", () => {
+    const exited = entry(1, "done", null, null, {
+      place: "local",
+      key: "local:1",
+      agentKey: "local:1",
+      placeLabel: "Local",
+      session: { name: "builder", cwd: "/Users/fernando/worktrees/mango-ade/", running: false },
+    })
+    expect(notificationOptions(exited)).toEqual({
+      title: "Mango needs you",
+      body: "builder is done · Local\nmango-ade",
+      actionTypeId: undefined,
+      extra: { key: "local:1" },
+    })
+  })
+
+  it("avoids duplicating the folder name when it already matches the session name", () => {
+    const sameFolder = entry(1, "done", null, "   ", {
+      placeLabel: "Local",
+      session: { name: "Mango-ADE", cwd: "/Users/fernando/Documents/mango-ade" },
+    })
+    expect(notificationOptions(sameFolder)).toMatchObject({
+      title: "Mango needs you",
+      body: "Mango-ADE is done · Local",
+    })
+  })
+
+  it("omits root cwd fallback and never emits raw null or undefined", () => {
+    const rootSession = entry(1, "done", null, null, {
+      placeLabel: "host",
+      session: { name: "s1", cwd: "/", running: false },
+    })
+    const options = notificationOptions(rootSession)
+    expect(options).toMatchObject({
+      title: "Mango needs you",
+      body: "s1 is done · host",
+      actionTypeId: undefined,
+    })
+    expect(options.body).not.toMatch(/null|undefined/)
   })
 })
