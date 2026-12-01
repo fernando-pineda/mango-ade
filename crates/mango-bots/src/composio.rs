@@ -13,11 +13,248 @@ use serde_json::{Value, json};
 
 pub const COMPOSIO_VAULT_ENTRY: &str = "composio";
 pub const DEFAULT_BASE_URL: &str = "https://backend.composio.dev/api/v3";
+pub const DEFAULT_CONNECT_URL: &str = "https://connect.composio.dev/mcp";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_OUTPUT_BYTES: usize = 4096;
 const TOOLKIT_PAGE_LIMIT: &str = "1000";
 const MAX_PAGINATION_PAGES: usize = 20;
 const SOURCES_TOML: &str = include_str!("../mcp_sources.toml");
+const CONNECT_TOOLKITS: &[(&str, &str, &str, &str)] = &[
+    (
+        "github",
+        "GitHub",
+        "Developer Tools",
+        "Repositories, issues, and pull requests",
+    ),
+    (
+        "gmail",
+        "Gmail",
+        "Communication",
+        "Read, search, and send emails",
+    ),
+    (
+        "slack",
+        "Slack",
+        "Communication",
+        "Channels, messages, and workspace search",
+    ),
+    (
+        "notion",
+        "Notion",
+        "Productivity",
+        "Pages, databases, and docs",
+    ),
+    (
+        "linear",
+        "Linear",
+        "Issue Tracking",
+        "Issues, projects, and cycles",
+    ),
+    (
+        "googlecalendar",
+        "Google Calendar",
+        "Productivity",
+        "Events, availability, and scheduling",
+    ),
+    (
+        "googledrive",
+        "Google Drive",
+        "Storage",
+        "Files, folders, and sharing",
+    ),
+    (
+        "googlesheets",
+        "Google Sheets",
+        "Productivity",
+        "Spreadsheets and cell data",
+    ),
+    (
+        "googledocs",
+        "Google Docs",
+        "Productivity",
+        "Documents and collaborative editing",
+    ),
+    (
+        "jira",
+        "Jira",
+        "Issue Tracking",
+        "Issues, sprints, and boards",
+    ),
+    (
+        "discord",
+        "Discord",
+        "Communication",
+        "Servers, channels, and messages",
+    ),
+    (
+        "figma",
+        "Figma",
+        "Design",
+        "Files, comments, and design tokens",
+    ),
+    (
+        "stripe",
+        "Stripe",
+        "Payments",
+        "Customers, invoices, and charges",
+    ),
+    (
+        "supabase",
+        "Supabase",
+        "Database",
+        "Postgres tables, auth, and edge functions",
+    ),
+    (
+        "vercel",
+        "Vercel",
+        "Developer Tools",
+        "Deployments, projects, and domains",
+    ),
+    (
+        "postgres",
+        "PostgreSQL",
+        "Database",
+        "SQL queries and schema inspection",
+    ),
+    (
+        "sentry",
+        "Sentry",
+        "Monitoring",
+        "Issues, events, and releases",
+    ),
+    (
+        "hubspot",
+        "HubSpot",
+        "CRM",
+        "Contacts, deals, and pipelines",
+    ),
+    (
+        "salesforce",
+        "Salesforce",
+        "CRM",
+        "Accounts, leads, and opportunities",
+    ),
+    (
+        "airtable",
+        "Airtable",
+        "Database",
+        "Bases, tables, and records",
+    ),
+    (
+        "trello",
+        "Trello",
+        "Project Management",
+        "Boards, lists, and cards",
+    ),
+    (
+        "asana",
+        "Asana",
+        "Project Management",
+        "Tasks, projects, and sections",
+    ),
+    (
+        "dropbox",
+        "Dropbox",
+        "Storage",
+        "Files, folders, and shared links",
+    ),
+    (
+        "twitter",
+        "X (Twitter)",
+        "Social",
+        "Posts, timelines, and search",
+    ),
+    (
+        "zoom",
+        "Zoom",
+        "Communication",
+        "Meetings, recordings, and webinars",
+    ),
+    (
+        "shopify",
+        "Shopify",
+        "Commerce",
+        "Orders, products, and customers",
+    ),
+    (
+        "confluence",
+        "Confluence",
+        "Documentation",
+        "Spaces, pages, and comments",
+    ),
+    (
+        "zendesk",
+        "Zendesk",
+        "Support",
+        "Tickets, users, and macros",
+    ),
+    (
+        "intercom",
+        "Intercom",
+        "Support",
+        "Conversations, contacts, and articles",
+    ),
+    (
+        "gitlab",
+        "GitLab",
+        "Developer Tools",
+        "Projects, merge requests, and pipelines",
+    ),
+    (
+        "bitbucket",
+        "Bitbucket",
+        "Developer Tools",
+        "Repositories and pull requests",
+    ),
+    (
+        "clickup",
+        "ClickUp",
+        "Project Management",
+        "Tasks, lists, and spaces",
+    ),
+    (
+        "monday",
+        "monday.com",
+        "Project Management",
+        "Boards, items, and updates",
+    ),
+    (
+        "mailchimp",
+        "Mailchimp",
+        "Marketing",
+        "Audiences, campaigns, and reports",
+    ),
+    (
+        "outlook",
+        "Microsoft Outlook",
+        "Communication",
+        "Mail, contacts, and calendar",
+    ),
+    (
+        "microsoftteams",
+        "Microsoft Teams",
+        "Communication",
+        "Teams, channels, and chats",
+    ),
+    (
+        "docker",
+        "Docker Hub",
+        "Developer Tools",
+        "Repositories, tags, and images",
+    ),
+    (
+        "posthog",
+        "PostHog",
+        "Analytics",
+        "Events, insights, and feature flags",
+    ),
+    (
+        "snowflake",
+        "Snowflake",
+        "Data Warehouse",
+        "Warehouses, queries, and tables",
+    ),
+];
 
 static INSTALL_TLS: Once = Once::new();
 
@@ -50,10 +287,40 @@ pub(crate) struct ToolkitEntry {
     pub category: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+enum AuthMode<'a> {
+    Platform(&'a str),
+    Connect(&'a str),
+}
+
+fn classify_key(raw: &str) -> Result<AuthMode<'_>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Composio API key is empty".to_owned());
+    }
+    if trimmed.starts_with("ck_") {
+        Ok(AuthMode::Connect(trimmed))
+    } else {
+        Ok(AuthMode::Platform(trimmed))
+    }
+}
+
+fn derive_connect_url(base_url: &str) -> String {
+    let clean = base_url.trim_end_matches('/');
+    if clean.ends_with("/mcp") {
+        return clean.to_owned();
+    }
+    if let Some(prefix) = clean.strip_suffix("/api/v3") {
+        return format!("{prefix}/mcp");
+    }
+    format!("{clean}/mcp")
+}
+
 #[derive(Clone)]
 pub(crate) struct ComposioClient {
     http: Client,
     base_url: String,
+    connect_url: String,
 }
 
 impl ComposioClient {
@@ -65,12 +332,24 @@ impl ComposioClient {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .unwrap_or_else(|_| Client::new());
-        let resolved = base_url
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
-        Self {
-            http,
-            base_url: resolved.trim_end_matches('/').to_owned(),
+        let custom = base_url
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        match custom {
+            Some(resolved) => {
+                let normalized = resolved.trim_end_matches('/').to_owned();
+                let connect_url = derive_connect_url(&normalized);
+                Self {
+                    http,
+                    base_url: normalized,
+                    connect_url,
+                }
+            }
+            None => Self {
+                http,
+                base_url: DEFAULT_BASE_URL.to_owned(),
+                connect_url: DEFAULT_CONNECT_URL.to_owned(),
+            },
         }
     }
 
@@ -84,7 +363,7 @@ impl ComposioClient {
         bot: BotId,
         detected_mcps: Vec<DiscoveredMcp>,
     ) -> ComposioOverview {
-        let Some(api_key) = api_key.filter(|key| !key.trim().is_empty()) else {
+        let Some(api_key) = api_key.map(str::trim).filter(|key| !key.is_empty()) else {
             let integrations = merge_integrations(&detected_mcps, &[], &[]);
             return ComposioOverview {
                 configured: false,
@@ -94,11 +373,30 @@ impl ComposioClient {
                 error: None,
             };
         };
-        let user_id = Self::user_id(bot);
-        let (accounts_result, toolkits_result) = tokio::join!(
-            self.list_connected_accounts(api_key, &user_id),
-            self.list_toolkits(api_key)
-        );
+        let (accounts_result, toolkits_result) = match classify_key(api_key) {
+            Ok(AuthMode::Connect(key)) => {
+                let mut slugs: Vec<String> = CONNECT_TOOLKITS
+                    .iter()
+                    .map(|(slug, _, _, _)| (*slug).to_owned())
+                    .collect();
+                for mcp in &detected_mcps {
+                    if !mcp.toolkit.is_empty() && !slugs.contains(&mcp.toolkit) {
+                        slugs.push(mcp.toolkit.clone());
+                    }
+                }
+                let accounts = self.connect_list_accounts(key, &slugs).await;
+                let toolkits = Ok(connect_catalog_toolkits());
+                (accounts, toolkits)
+            }
+            Ok(AuthMode::Platform(key)) => {
+                let user_id = Self::user_id(bot);
+                tokio::join!(
+                    self.platform_list_connected_accounts(key, &user_id),
+                    self.platform_list_toolkits(key)
+                )
+            }
+            Err(error) => (Err(error), Ok(Vec::new())),
+        };
         let mut errors = Vec::new();
         let accounts = match accounts_result {
             Ok(items) => items,
@@ -120,11 +418,28 @@ impl ComposioClient {
             vault_entry: COMPOSIO_VAULT_ENTRY.to_owned(),
             detected_mcps,
             integrations,
-            error: (!errors.is_empty()).then(|| errors.join("; ")),
+            error: combine_errors(errors),
         }
     }
 
     pub(crate) async fn list_connected_accounts(
+        &self,
+        api_key: &str,
+        user_id: &str,
+    ) -> Result<Vec<ConnectedAccount>, String> {
+        match classify_key(api_key)? {
+            AuthMode::Connect(key) => {
+                let slugs: Vec<String> = CONNECT_TOOLKITS
+                    .iter()
+                    .map(|(slug, _, _, _)| (*slug).to_owned())
+                    .collect();
+                self.connect_list_accounts(key, &slugs).await
+            }
+            AuthMode::Platform(key) => self.platform_list_connected_accounts(key, user_id).await,
+        }
+    }
+
+    async fn platform_list_connected_accounts(
         &self,
         api_key: &str,
         user_id: &str,
@@ -165,7 +480,7 @@ impl ComposioClient {
             .collect())
     }
 
-    pub(crate) async fn list_toolkits(&self, api_key: &str) -> Result<Vec<ToolkitEntry>, String> {
+    async fn platform_list_toolkits(&self, api_key: &str) -> Result<Vec<ToolkitEntry>, String> {
         let items = self
             .get_paginated(
                 api_key,
@@ -248,7 +563,19 @@ impl ComposioClient {
         toolkit: &str,
     ) -> Result<ComposioAuthLink, String> {
         let slug = validate_slug(toolkit, "toolkit")?;
-        let auth_config_id = self.ensure_auth_config(api_key, &slug).await?;
+        match classify_key(api_key)? {
+            AuthMode::Connect(key) => self.connect_initiate_connection(key, &slug).await,
+            AuthMode::Platform(key) => self.platform_initiate_connection(key, bot, &slug).await,
+        }
+    }
+
+    async fn platform_initiate_connection(
+        &self,
+        api_key: &str,
+        bot: BotId,
+        slug: &str,
+    ) -> Result<ComposioAuthLink, String> {
+        let auth_config_id = self.ensure_auth_config(api_key, slug).await?;
         let url = format!("{}/connected_accounts/link", self.base_url);
         let response = self
             .http
@@ -269,7 +596,7 @@ impl ComposioClient {
             first_str(&body, &["connected_account_id", "connectedAccountId", "id"])
                 .map(str::to_owned);
         Ok(ComposioAuthLink {
-            toolkit: slug,
+            toolkit: slug.to_owned(),
             redirect_url,
             connected_account_id,
         })
@@ -321,12 +648,23 @@ impl ComposioClient {
         toolkit: &str,
     ) -> Result<Vec<ComposioActionInfo>, String> {
         let slug = validate_slug(toolkit, "toolkit")?;
+        match classify_key(api_key)? {
+            AuthMode::Connect(key) => self.connect_list_actions(key, &slug).await,
+            AuthMode::Platform(key) => self.platform_list_actions(key, &slug).await,
+        }
+    }
+
+    async fn platform_list_actions(
+        &self,
+        api_key: &str,
+        slug: &str,
+    ) -> Result<Vec<ComposioActionInfo>, String> {
         let url = format!("{}/tools", self.base_url);
         let response = self
             .http
             .get(&url)
             .header("x-api-key", api_key)
-            .query(&[("toolkit_slug", slug.as_str()), ("limit", "50")])
+            .query(&[("toolkit_slug", slug), ("limit", "50")])
             .send()
             .await
             .map_err(|error| format!("Composio tools lookup failed: {error}"))?;
@@ -350,7 +688,7 @@ impl ComposioClient {
                     .and_then(Value::as_str)
                     .map(normalize_toolkit)
                     .filter(|value| !value.is_empty())
-                    .unwrap_or_else(|| slug.clone());
+                    .unwrap_or_else(|| slug.to_owned());
                 Some(ComposioActionInfo {
                     slug: action_slug,
                     name,
@@ -371,8 +709,30 @@ impl ComposioClient {
     ) -> Result<String, String> {
         let toolkit_slug = validate_slug(toolkit, "toolkit")?;
         let action_slug = validate_action_slug(action)?;
+        match classify_key(api_key)? {
+            AuthMode::Connect(key) => {
+                self.connect_execute_action(key, &toolkit_slug, &action_slug, arguments)
+                    .await
+            }
+            AuthMode::Platform(key) => {
+                self.platform_execute_action(key, bot, &toolkit_slug, &action_slug, arguments)
+                    .await
+            }
+        }
+    }
+
+    async fn platform_execute_action(
+        &self,
+        api_key: &str,
+        bot: BotId,
+        toolkit_slug: &str,
+        action_slug: &str,
+        arguments: Value,
+    ) -> Result<String, String> {
         let user_id = Self::user_id(bot);
-        let accounts = self.list_connected_accounts(api_key, &user_id).await?;
+        let accounts = self
+            .platform_list_connected_accounts(api_key, &user_id)
+            .await?;
         let connected_account_id = accounts
             .iter()
             .find(|account| {
@@ -397,23 +757,281 @@ impl ComposioClient {
             .await
             .map_err(|error| format!("Composio action execution failed: {error}"))?;
         let body = parse_json_response(response, "execute action").await?;
-        if body.get("successful").and_then(Value::as_bool) == Some(false) {
-            let reason = body
-                .get("error")
-                .and_then(|value| match value {
-                    Value::String(text) => Some(text.clone()),
-                    other if !other.is_null() => Some(other.to_string()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| format!("{action_slug} failed"));
-            return Err(truncate_output(&reason, MAX_OUTPUT_BYTES));
+        format_execution_body(&body, action_slug)
+    }
+
+    async fn call_connect_tool(
+        &self,
+        api_key: &str,
+        tool_name: &str,
+        arguments: Value,
+        operation: &str,
+    ) -> Result<Value, String> {
+        let response = self
+            .http
+            .post(&self.connect_url)
+            .header("x-consumer-api-key", api_key)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("User-Agent", "mango-ade/1.1")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": tool_name,
+                    "arguments": arguments,
+                }
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Composio Connect {operation} failed: {error}"))?;
+        parse_mcp_response(response, operation).await
+    }
+
+    async fn connect_list_accounts(
+        &self,
+        api_key: &str,
+        toolkits: &[String],
+    ) -> Result<Vec<ConnectedAccount>, String> {
+        if toolkits.is_empty() {
+            return Ok(Vec::new());
         }
-        let summary = match body.get("data") {
-            Some(Value::String(text)) => text.clone(),
-            Some(value) if !value.is_null() => {
-                serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+        let specs: Vec<Value> = toolkits
+            .iter()
+            .map(|slug| json!({ "name": slug, "action": "list" }))
+            .collect();
+        let body = self
+            .call_connect_tool(
+                api_key,
+                "COMPOSIO_MANAGE_CONNECTIONS",
+                json!({ "toolkits": specs }),
+                "list connected accounts",
+            )
+            .await?;
+        let Some(results) = body.pointer("/data/results").and_then(Value::as_object) else {
+            return Ok(Vec::new());
+        };
+        let mut accounts = Vec::new();
+        for (raw_key, entry) in results {
+            let toolkit = first_str(entry, &["toolkit"])
+                .map(normalize_toolkit)
+                .filter(|slug| !slug.is_empty())
+                .unwrap_or_else(|| normalize_toolkit(raw_key));
+            if toolkit.is_empty() {
+                continue;
             }
-            _ => serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string()),
+            let entry_status = first_str(entry, &["status"]);
+            if let Some(items) = entry.get("accounts").and_then(Value::as_array)
+                && !items.is_empty()
+            {
+                for item in items {
+                    let status = first_str(item, &["status", "state"]).or(entry_status);
+                    let state = parse_connection_state(status);
+                    if state == ComposioConnectionState::Disconnected {
+                        continue;
+                    }
+                    let id = first_str(
+                        item,
+                        &[
+                            "id",
+                            "account_id",
+                            "accountId",
+                            "connected_account_id",
+                            "nanoid",
+                            "alias",
+                        ],
+                    )
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("connect-{toolkit}"));
+                    accounts.push(ConnectedAccount {
+                        id,
+                        toolkit: toolkit.clone(),
+                        state,
+                        auth_config_id: None,
+                    });
+                }
+            } else if parse_connection_state(entry_status) == ComposioConnectionState::Connected {
+                accounts.push(ConnectedAccount {
+                    id: format!("connect-{toolkit}"),
+                    toolkit,
+                    state: ComposioConnectionState::Connected,
+                    auth_config_id: None,
+                });
+            }
+        }
+        Ok(accounts)
+    }
+
+    async fn connect_initiate_connection(
+        &self,
+        api_key: &str,
+        slug: &str,
+    ) -> Result<ComposioAuthLink, String> {
+        let body = self
+            .call_connect_tool(
+                api_key,
+                "COMPOSIO_MANAGE_CONNECTIONS",
+                json!({ "toolkits": [{ "name": slug, "action": "add" }] }),
+                "initiate connection",
+            )
+            .await?;
+        let entry = body
+            .pointer(&format!("/data/results/{slug}"))
+            .or_else(|| {
+                body.pointer("/data/results")
+                    .and_then(Value::as_object)
+                    .and_then(|map| map.values().next())
+            })
+            .or_else(|| body.get("data"))
+            .unwrap_or(&body);
+        let redirect_url = first_str(
+            entry,
+            &["redirect_url", "redirectUrl", "auth_url", "authUrl", "url"],
+        )
+        .or_else(|| first_str(&body, &["redirect_url", "redirectUrl"]))
+        .ok_or_else(|| {
+            first_str(entry, &["message", "error"])
+                .or_else(|| first_str(&body, &["message", "error"]))
+                .map(|msg| format!("Composio returned no OAuth redirect URL: {msg}"))
+                .unwrap_or_else(|| "Composio returned no OAuth redirect URL".to_owned())
+        })?
+        .to_owned();
+        let connected_account_id = first_str(
+            entry,
+            &[
+                "connected_account_id",
+                "connectedAccountId",
+                "account_id",
+                "accountId",
+                "id",
+            ],
+        )
+        .map(str::to_owned);
+        Ok(ComposioAuthLink {
+            toolkit: slug.to_owned(),
+            redirect_url,
+            connected_account_id,
+        })
+    }
+
+    async fn connect_list_actions(
+        &self,
+        api_key: &str,
+        slug: &str,
+    ) -> Result<Vec<ComposioActionInfo>, String> {
+        let body = self
+            .call_connect_tool(
+                api_key,
+                "COMPOSIO_SEARCH_TOOLS",
+                json!({
+                    "queries": [
+                        { "use_case": format!("{slug} list get read search") },
+                        { "use_case": format!("{slug} create send update post") },
+                        { "use_case": format!("manage {slug} workspace account") }
+                    ],
+                    "search_strategy": "tool_search",
+                    "session": { "generate_id": true }
+                }),
+                "list actions",
+            )
+            .await?;
+        let mut actions = Vec::new();
+        let mut seen = BTreeSet::new();
+        if let Some(schemas) = body
+            .pointer("/data/tool_schemas")
+            .and_then(Value::as_object)
+        {
+            let prefix = format!("{}_", slug.to_ascii_uppercase());
+            for (schema_key, schema) in schemas {
+                let item_toolkit = first_str(schema, &["toolkit"])
+                    .map(normalize_toolkit)
+                    .filter(|value| !value.is_empty());
+                let matches_toolkit = item_toolkit.as_deref() == Some(slug)
+                    || (item_toolkit.is_none() && schema_key.starts_with(&prefix));
+                if !matches_toolkit {
+                    continue;
+                }
+                let action_slug = first_str(schema, &["tool_slug", "slug"])
+                    .unwrap_or(schema_key)
+                    .to_owned();
+                if !seen.insert(action_slug.clone()) {
+                    continue;
+                }
+                let name = first_str(schema, &["name", "display_name"])
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| title_case(&action_slug.to_ascii_lowercase()));
+                let description = schema
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                actions.push(ComposioActionInfo {
+                    slug: action_slug,
+                    name,
+                    description,
+                    toolkit: slug.to_owned(),
+                });
+            }
+        }
+        actions.sort_by(|left, right| left.slug.cmp(&right.slug));
+        Ok(actions)
+    }
+
+    async fn connect_execute_action(
+        &self,
+        api_key: &str,
+        toolkit_slug: &str,
+        action_slug: &str,
+        arguments: Value,
+    ) -> Result<String, String> {
+        let accounts = self
+            .connect_list_accounts(api_key, &[toolkit_slug.to_owned()])
+            .await?;
+        let connected_account_id = accounts
+            .iter()
+            .find(|account| {
+                account.toolkit == toolkit_slug
+                    && account.state == ComposioConnectionState::Connected
+                    && !account.id.starts_with("connect-")
+            })
+            .map(|account| account.id.clone());
+        let mut tool_item = json!({
+            "tool_slug": action_slug,
+            "arguments": arguments,
+        });
+        if let Some(account_id) = connected_account_id {
+            tool_item["account"] = Value::String(account_id);
+        }
+        let body = self
+            .call_connect_tool(
+                api_key,
+                "COMPOSIO_MULTI_EXECUTE_TOOL",
+                json!({
+                    "tools": [tool_item],
+                    "sync_response_to_workbench": false,
+                    "thought": format!("Execute {action_slug} for automated task")
+                }),
+                "execute action",
+            )
+            .await?;
+        let entry = body
+            .pointer("/data/results/0")
+            .or_else(|| body.get("data"))
+            .unwrap_or(&body);
+        if entry.get("successful").and_then(Value::as_bool) == Some(false)
+            || entry.get("error").is_some_and(|value| !value.is_null())
+        {
+            return format_execution_body(entry, action_slug);
+        }
+        let result_body = entry
+            .get("response")
+            .or_else(|| entry.get("data"))
+            .unwrap_or(entry);
+        let summary = match result_body {
+            Value::String(text) => text.clone(),
+            value => serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
         };
         Ok(truncate_output(&summary, MAX_OUTPUT_BYTES))
     }
@@ -646,6 +1264,86 @@ fn parse_connection_state(status: Option<&str>) -> ComposioConnectionState {
     }
 }
 
+fn connect_catalog_toolkits() -> Vec<ToolkitEntry> {
+    CONNECT_TOOLKITS
+        .iter()
+        .map(|(slug, label, category, description)| ToolkitEntry {
+            slug: (*slug).to_owned(),
+            label: (*label).to_owned(),
+            logo: Some(format!("https://logos.composio.dev/api/{slug}")),
+            description: Some((*description).to_owned()),
+            category: Some((*category).to_owned()),
+        })
+        .collect()
+}
+
+fn combine_errors(errors: Vec<String>) -> Option<String> {
+    let mut unique = Vec::new();
+    for error in errors {
+        if !unique.contains(&error) {
+            unique.push(error);
+        }
+    }
+    if unique.is_empty() {
+        return None;
+    }
+    let auth_error = unique
+        .iter()
+        .find(|msg| msg.contains("401") || msg.contains("403") || msg.contains("Invalid API key"));
+    if unique.len() > 1
+        && let Some(first_auth) = auth_error
+    {
+        return Some(first_auth.clone());
+    }
+    Some(unique.join("; "))
+}
+
+fn format_execution_body(body: &Value, action_slug: &str) -> Result<String, String> {
+    if body.get("successful").and_then(Value::as_bool) == Some(false)
+        || body.get("error").is_some_and(|value| !value.is_null())
+    {
+        let reason = body
+            .get("error")
+            .and_then(|value| match value {
+                Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
+                other
+                    if !other.is_null() && !other.as_str().is_some_and(|s| s.trim().is_empty()) =>
+                {
+                    Some(other.to_string())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| format!("{action_slug} failed"));
+        return Err(truncate_output(&reason, MAX_OUTPUT_BYTES));
+    }
+    let summary = match body.get("data") {
+        Some(Value::String(text)) => text.clone(),
+        Some(value) if !value.is_null() => {
+            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+        }
+        _ => serde_json::to_string_pretty(body).unwrap_or_else(|_| body.to_string()),
+    };
+    Ok(truncate_output(&summary, MAX_OUTPUT_BYTES))
+}
+
+fn extract_http_error(status: reqwest::StatusCode, text: &str, operation: &str) -> String {
+    let detail = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|json| {
+            first_str(&json, &["reason", "message", "detail"])
+                .or_else(|| json.pointer("/error/message").and_then(Value::as_str))
+                .or_else(|| first_str(&json, &["error"]))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| truncate_output(text.trim(), 240));
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return format!(
+            "Composio authentication failed ({status}): {detail}. Check your Composio API key (ak_... or ck_...) in Vault."
+        );
+    }
+    format!("Composio {operation} returned {status}: {detail}")
+}
+
 async fn parse_json_response(
     response: reqwest::Response,
     operation: &str,
@@ -656,18 +1354,84 @@ async fn parse_json_response(
         .await
         .map_err(|error| format!("Composio {operation} read failed: {error}"))?;
     if !status.is_success() {
-        let detail = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|json| {
-                first_str(&json, &["message", "error", "detail"])
-                    .or_else(|| json.pointer("/error/message").and_then(Value::as_str))
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| truncate_output(text.trim(), 240));
-        return Err(format!("Composio {operation} returned {status}: {detail}"));
+        return Err(extract_http_error(status, &text, operation));
     }
     serde_json::from_str(&text)
         .map_err(|error| format!("Composio {operation} returned invalid JSON: {error}"))
+}
+
+async fn parse_mcp_response(response: reqwest::Response, operation: &str) -> Result<Value, String> {
+    let status = response.status();
+    let is_sse = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+    let text = response
+        .text()
+        .await
+        .map_err(|error| format!("Composio Connect {operation} read failed: {error}"))?;
+    if !status.is_success() {
+        return Err(extract_http_error(status, &text, operation));
+    }
+    let rpc = parse_rpc_payload(&text, is_sse, operation)?;
+    if let Some(error) = rpc.get("error").filter(|value| !value.is_null()) {
+        let message = first_str(error, &["message"])
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string());
+        return Err(format!("Composio Connect {operation} failed: {message}"));
+    }
+    let result = rpc.get("result").unwrap_or(&rpc);
+    let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
+    let content_text = result
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find_map(|item| item.get("text").and_then(Value::as_str))
+        });
+    let payload = match content_text {
+        Some(raw) => serde_json::from_str::<Value>(raw).unwrap_or_else(|_| json!({ "text": raw })),
+        None => result.clone(),
+    };
+    if is_error || payload.get("successful").and_then(Value::as_bool) == Some(false) {
+        let reason = first_str(&payload, &["error", "message", "text"])
+            .map(str::to_owned)
+            .unwrap_or_else(|| truncate_output(&payload.to_string(), 240));
+        return Err(format!("Composio Connect {operation} failed: {reason}"));
+    }
+    Ok(payload)
+}
+
+fn parse_rpc_payload(text: &str, is_sse: bool, operation: &str) -> Result<Value, String> {
+    if is_sse
+        || text
+            .lines()
+            .any(|line| line.trim_start().starts_with("data:"))
+    {
+        let mut last = None;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            let Some(data) = trimmed.strip_prefix("data:") else {
+                continue;
+            };
+            let json_text = data.trim();
+            if json_text.is_empty() || json_text == "[DONE]" {
+                continue;
+            }
+            if let Ok(parsed) = serde_json::from_str::<Value>(json_text) {
+                if parsed.get("result").is_some() || parsed.get("error").is_some() {
+                    return Ok(parsed);
+                }
+                last = Some(parsed);
+            }
+        }
+        return last
+            .ok_or_else(|| format!("Composio Connect {operation} returned an empty SSE stream"));
+    }
+    serde_json::from_str(text)
+        .map_err(|error| format!("Composio Connect {operation} returned invalid JSON: {error}"))
 }
 
 fn extract_items(body: &Value) -> &[Value] {
@@ -778,4 +1542,415 @@ pub(crate) fn truncate_output(text: &str, max_bytes: usize) -> String {
 
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    struct TestServer {
+        base_url: String,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    impl TestServer {
+        async fn start<F>(handler: F) -> Self
+        where
+            F: Fn(
+                    &str,
+                    &str,
+                    Option<&str>,
+                    Option<&str>,
+                    &str,
+                ) -> (&'static str, &'static str, String)
+                + Send
+                + Sync
+                + 'static,
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handler = Arc::new(handler);
+            let handle = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let handler = handler.clone();
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        let mut header_end = None;
+                        let mut content_length = 0usize;
+                        loop {
+                            let Ok(read) = stream.read(&mut chunk).await else {
+                                return;
+                            };
+                            if read == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..read]);
+                            if header_end.is_none()
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = Some(pos + 4);
+                                for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                                    if let Some((name, val)) = line.split_once(':')
+                                        && name.eq_ignore_ascii_case("content-length")
+                                    {
+                                        content_length = val.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end
+                                && buf.len() >= end + content_length
+                            {
+                                break;
+                            }
+                        }
+                        let Some(end) = header_end else {
+                            return;
+                        };
+                        let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                        let body =
+                            String::from_utf8_lossy(&buf[end..end + content_length]).to_string();
+                        let mut lines = head.lines();
+                        let first = lines.next().unwrap_or_default();
+                        let mut parts = first.split_whitespace();
+                        let method = parts.next().unwrap_or_default().to_owned();
+                        let path = parts.next().unwrap_or_default().to_owned();
+                        let mut api_key = None;
+                        let mut consumer_key = None;
+                        for line in lines {
+                            if let Some((name, val)) = line.split_once(':') {
+                                if name.eq_ignore_ascii_case("x-api-key") {
+                                    api_key = Some(val.trim().to_owned());
+                                } else if name.eq_ignore_ascii_case("x-consumer-api-key") {
+                                    consumer_key = Some(val.trim().to_owned());
+                                }
+                            }
+                        }
+                        let (status, content_type, reply_body) = handler(
+                            &method,
+                            &path,
+                            api_key.as_deref(),
+                            consumer_key.as_deref(),
+                            &body,
+                        );
+                        let reply = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                            reply_body.len()
+                        );
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    });
+                }
+            });
+            Self {
+                base_url: format!("http://{addr}/api/v3"),
+                handle,
+            }
+        }
+    }
+
+    #[test]
+    fn parse_rpc_payload_handles_sse_and_json() {
+        let sse = ": connected\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
+        let parsed = parse_rpc_payload(sse, true, "test").unwrap();
+        assert_eq!(parsed["result"]["ok"], json!(true));
+
+        let plain = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":false}}";
+        let parsed_plain = parse_rpc_payload(plain, false, "test").unwrap();
+        assert_eq!(parsed_plain["result"]["ok"], json!(false));
+    }
+
+    #[test]
+    fn combine_errors_deduplicates_identical_and_auth_errors() {
+        let auth_a = "Composio authentication failed (401 Unauthorized): Invalid API key. Check your Composio API key (ak_... or ck_...) in Vault.".to_owned();
+        let auth_b = "Composio authentication failed (401 Unauthorized): Invalid API key. Check your Composio API key (ak_... or ck_...) in Vault.".to_owned();
+        assert_eq!(combine_errors(vec![auth_a.clone(), auth_b]), Some(auth_a));
+        assert_eq!(
+            combine_errors(vec!["first".to_owned(), "second".to_owned()]),
+            Some("first; second".to_owned())
+        );
+        assert_eq!(combine_errors(Vec::new()), None);
+    }
+
+    #[tokio::test]
+    async fn whitespace_only_key_reports_unconfigured() {
+        let client = ComposioClient::new(None);
+        let overview = client
+            .overview(Some("   \n\t "), BotId(1), Vec::new())
+            .await;
+        assert!(!overview.configured);
+        assert!(overview.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn ck_key_routes_to_connect_mcp_with_trimmed_key_and_sse_or_json() {
+        let server = TestServer::start(|method, path, api_key, consumer_key, body| {
+            assert_eq!(method, "POST");
+            assert_eq!(path, "/mcp");
+            assert!(api_key.is_none());
+            if consumer_key != Some("ck_valid_123") {
+                return (
+                    "401 Unauthorized",
+                    "application/json",
+                    json!({
+                        "error": "Authorization required",
+                        "reason": "Bearer token rejected"
+                    })
+                    .to_string(),
+                );
+            }
+            let rpc: Value = serde_json::from_str(body).unwrap();
+            let tool_name = rpc.pointer("/params/name").and_then(Value::as_str).unwrap();
+            match tool_name {
+                "COMPOSIO_MANAGE_CONNECTIONS" => {
+                    let action = rpc
+                        .pointer("/params/arguments/toolkits/0/action")
+                        .and_then(Value::as_str)
+                        .unwrap();
+                    if action == "add" {
+                        let inner = json!({
+                            "successful": true,
+                            "data": {
+                                "results": {
+                                    "github": {
+                                        "toolkit": "github",
+                                        "redirect_url": "https://connect.composio.dev/link/ck_gh_1",
+                                        "account_id": "acc_gh_1"
+                                    }
+                                }
+                            }
+                        })
+                        .to_string();
+                        return (
+                            "200 OK",
+                            "application/json",
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "result": { "content": [{ "type": "text", "text": inner }] }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    let inner = json!({
+                        "successful": true,
+                        "data": {
+                            "results": {
+                                "github": {
+                                    "toolkit": "github",
+                                    "status": "active",
+                                    "accounts": [{ "id": "acc_gh_1", "status": "ACTIVE" }]
+                                },
+                                "slack": {
+                                    "toolkit": "slack",
+                                    "status": "initiated",
+                                    "accounts": []
+                                }
+                            }
+                        }
+                    })
+                    .to_string();
+                    let sse = format!(
+                        ": connected\n\nevent: message\ndata: {}\n\n",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": { "content": [{ "type": "text", "text": inner }], "isError": false }
+                        })
+                    );
+                    ("200 OK", "text/event-stream", sse)
+                }
+                "COMPOSIO_SEARCH_TOOLS" => {
+                    let inner = json!({
+                        "successful": true,
+                        "data": {
+                            "tool_schemas": {
+                                "GITHUB_CREATE_ISSUE": {
+                                    "toolkit": "GITHUB",
+                                    "tool_slug": "GITHUB_CREATE_ISSUE",
+                                    "description": "Create a GitHub issue"
+                                },
+                                "STRALE_OTHER": {
+                                    "toolkit": "STRALE",
+                                    "tool_slug": "STRALE_OTHER",
+                                    "description": "Unrelated"
+                                }
+                            }
+                        }
+                    })
+                    .to_string();
+                    let sse = format!(
+                        "event: message\ndata: {}\n\n",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": { "content": [{ "type": "text", "text": inner }] }
+                        })
+                    );
+                    ("200 OK", "text/event-stream", sse)
+                }
+                "COMPOSIO_MULTI_EXECUTE_TOOL" => {
+                    assert_eq!(
+                        rpc.pointer("/params/arguments/tools/0/account")
+                            .and_then(Value::as_str),
+                        Some("acc_gh_1")
+                    );
+                    let inner = json!({
+                        "successful": true,
+                        "data": {
+                            "results": [{
+                                "successful": true,
+                                "response": { "issues": 2 }
+                            }]
+                        }
+                    })
+                    .to_string();
+                    (
+                        "200 OK",
+                        "application/json",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": { "content": [{ "type": "text", "text": inner }] }
+                        })
+                        .to_string(),
+                    )
+                }
+                other => panic!("unexpected tool {other}"),
+            }
+        })
+        .await;
+
+        let client = ComposioClient::new(Some(server.base_url.clone()));
+        let overview = client
+            .overview(Some("  ck_valid_123 \n"), BotId(7), Vec::new())
+            .await;
+        assert!(overview.configured);
+        assert!(overview.error.is_none());
+        let github = overview
+            .integrations
+            .iter()
+            .find(|item| item.toolkit == "github")
+            .unwrap();
+        assert_eq!(github.state, ComposioConnectionState::Connected);
+        let slack = overview
+            .integrations
+            .iter()
+            .find(|item| item.toolkit == "slack")
+            .unwrap();
+        assert_eq!(slack.state, ComposioConnectionState::Disconnected);
+
+        let link = client
+            .initiate_connection(" ck_valid_123 ", BotId(7), "github")
+            .await
+            .unwrap();
+        assert_eq!(
+            link.redirect_url,
+            "https://connect.composio.dev/link/ck_gh_1"
+        );
+        assert_eq!(link.connected_account_id.as_deref(), Some("acc_gh_1"));
+
+        let actions = client.list_actions("ck_valid_123", "github").await.unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].slug, "GITHUB_CREATE_ISSUE");
+
+        let output = client
+            .execute_action(
+                "ck_valid_123",
+                BotId(7),
+                "github",
+                "GITHUB_CREATE_ISSUE",
+                json!({}),
+            )
+            .await
+            .unwrap();
+        assert!(output.contains("\"issues\": 2"));
+
+        let invalid = client.overview(Some("ck_bad"), BotId(7), Vec::new()).await;
+        assert!(invalid.configured);
+        let err = invalid.error.unwrap();
+        assert!(err.contains("401 Unauthorized"));
+        assert!(err.contains("Bearer token rejected"));
+    }
+
+    #[tokio::test]
+    async fn ak_key_routes_to_platform_v3_and_deduplicates_401() {
+        let server = TestServer::start(|method, path, api_key, consumer_key, _body| {
+            assert!(consumer_key.is_none());
+            if api_key != Some("ak_valid_456") {
+                return (
+                    "401 Unauthorized",
+                    "application/json",
+                    json!({ "error": { "message": "Invalid API key" } }).to_string(),
+                );
+            }
+            match (method, path.split('?').next().unwrap_or(path)) {
+                ("GET", "/api/v3/connected_accounts") => (
+                    "200 OK",
+                    "application/json",
+                    json!({ "items": [] }).to_string(),
+                ),
+                ("GET", "/api/v3/toolkits") => (
+                    "200 OK",
+                    "application/json",
+                    json!({
+                        "items": [{
+                            "slug": "github",
+                            "name": "GitHub",
+                            "logo": "https://logos.composio.dev/api/github"
+                        }]
+                    })
+                    .to_string(),
+                ),
+                _ => ("404 Not Found", "application/json", json!({}).to_string()),
+            }
+        })
+        .await;
+
+        let client = ComposioClient::new(Some(server.base_url.clone()));
+        let ok_overview = client
+            .overview(Some(" ak_valid_456 "), BotId(1), Vec::new())
+            .await;
+        assert!(ok_overview.configured);
+        assert!(ok_overview.error.is_none());
+        assert_eq!(ok_overview.integrations.len(), 1);
+
+        let err_overview = client.overview(Some("ak_bad"), BotId(1), Vec::new()).await;
+        assert!(err_overview.configured);
+        let msg = err_overview.error.unwrap();
+        assert!(msg.contains("401 Unauthorized"));
+        assert!(!msg.contains(';'));
+    }
+
+    #[tokio::test]
+    #[ignore = "live check against connect.composio.dev/mcp using COMPOSIO_LIVE_KEY"]
+    async fn live_connect_overview_and_actions() {
+        let key = std::env::var("COMPOSIO_LIVE_KEY").expect("COMPOSIO_LIVE_KEY env var");
+        let client = ComposioClient::new(None);
+        let overview = client.overview(Some(&key), BotId(1), Vec::new()).await;
+        assert!(overview.configured);
+        assert!(
+            overview.error.is_none(),
+            "unexpected error: {:?}",
+            overview.error
+        );
+        assert!(!overview.integrations.is_empty());
+        let actions = client.list_actions(&key, "github").await.unwrap();
+        assert!(!actions.is_empty());
+        println!(
+            "live overview: integrations={}, github_actions={}",
+            overview.integrations.len(),
+            actions.len()
+        );
+    }
 }
