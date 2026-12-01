@@ -11,17 +11,19 @@ import { SectionHeader } from "@/sidebar/section-header"
 import { ROW_GAP, ROW_HEIGHT, ROW_START, rowClass } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 
-import { BotAvatar } from "./bot-avatar"
+import { avatarToIndicatorState, BotStatusAvatar } from "./bot-avatar"
 import { NoReadyProvider } from "./bot-dialog"
 import type { ListedBot } from "./ipc"
 import {
   BOTS_INTERVAL_MS,
+  botAvatarStateStore,
   botDeletionStore,
   botEditorStore,
   botsStore,
   keepPlaces,
   loadProviders,
   refreshBots,
+  resolveBotAvatarState,
   shownBotStore,
   showBot,
   usableProviders,
@@ -56,21 +58,24 @@ function useBotsRefresh(places: readonly PlaceId[]) {
 function BotRow({ entry, selected }: { entry: BotEntry; selected: boolean }) {
   const { place, listed } = entry
   const { bot } = listed
+  const liveMap = botAvatarStateStore.use((current) => current)
+  const avatarState = resolveBotAvatarState(place, bot.id, listed.replying, liveMap)
   return (
     <ContextMenu>
       <ContextMenuTrigger className="block h-full">
         <div
           className={rowClass(selected, false)}
           data-bot={`${place}:${String(bot.id)}`}
+          data-bot-state={avatarState}
           style={{ paddingLeft: ROW_START }}
           onClick={() => {
             showBot(place, bot.id)
           }}
         >
-          <BotAvatar avatar={bot.spec.avatar} size={AVATAR} still />
+          <BotStatusAvatar avatar={bot.spec.avatar} size={AVATAR} state={avatarState} stillWhenIdle />
           <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
           <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span>
-          <StateIndicator state={listed.replying ? "working" : "idle"} />
+          <StateIndicator state={avatarToIndicatorState(avatarState)} />
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>

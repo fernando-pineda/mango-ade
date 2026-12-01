@@ -1,0 +1,139 @@
+import { PauseIcon } from "@/components/animate-ui/icons/pause"
+import { PlayIcon } from "@/components/animate-ui/icons/play"
+import { XIcon } from "@/components/animate-ui/icons/x"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+
+import type { BotQueueItem, BotQueueState } from "./queue"
+
+function queueItemSummary(item: BotQueueItem): string {
+  const trimmed = item.text.trim()
+  if (trimmed.length > 0) return trimmed
+  const count = item.files.length
+  return count === 1 ? "Image attachment" : `${String(count)} image attachments`
+}
+
+export function BotQueuePanel({
+  queue,
+  tone = "desktop",
+  onPause,
+  onResume,
+  onClear,
+  onRemoveItem,
+}: {
+  queue: BotQueueState
+  tone?: "desktop" | "mobile"
+  onPause: () => void
+  onResume: () => void
+  onClear: () => void
+  onRemoveItem: (id: string) => void
+}) {
+  if (queue.items.length === 0) return null
+
+  const mobile = tone === "mobile"
+  const count = queue.items.length
+
+  return (
+    <div
+      className={cn(
+        "shrink-0 border-t px-3 py-2",
+        mobile ? "border-white/10 bg-white/[0.03] text-white" : "border-border bg-muted/25 text-foreground",
+      )}
+      data-bot-queue=""
+      data-queue-paused={queue.paused ? "true" : "false"}
+    >
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <span className="font-medium">Queued ({count})</span>
+          {queue.paused ? (
+            <Badge
+              className={cn(
+                "h-4 px-1.5 text-[10px]",
+                mobile ? "border-amber-400/30 bg-amber-400/15 text-amber-300" : "border-amber-500/30 bg-amber-500/10 text-amber-400",
+              )}
+              variant="outline"
+            >
+              Paused
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            aria-label={queue.paused ? "Resume queue" : "Pause queue"}
+            className={cn("h-6 gap-1 px-2 text-[11px]", mobile && "text-white/85 hover:bg-white/[0.08] hover:text-white")}
+            data-queue-toggle=""
+            size="xs"
+            type="button"
+            variant="ghost"
+            onClick={queue.paused ? onResume : onPause}
+          >
+            {queue.paused ? <PlayIcon animateOnHover size={11} /> : <PauseIcon animateOnHover size={11} />}
+            <span>{queue.paused ? "Resume" : "Pause"}</span>
+          </Button>
+          <Button
+            aria-label="Clear all queued messages"
+            className={cn("h-6 px-2 text-[11px]", mobile ? "text-white/65 hover:bg-white/[0.08] hover:text-white" : "text-muted-foreground")}
+            data-queue-clear=""
+            size="xs"
+            type="button"
+            variant="ghost"
+            onClick={onClear}
+          >
+            Clear all
+          </Button>
+        </div>
+      </div>
+      <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
+        {queue.items.map((item, index) => {
+          const preview = queueItemSummary(item)
+          const imageCount = item.files.length
+          const firstImage = item.files[0]
+          return (
+            <div
+              key={item.id}
+              className={cn(
+                "flex items-center gap-2 rounded-md border px-2 py-1 text-xs",
+                mobile ? "border-white/10 bg-white/[0.04]" : "border-border/80 bg-background/70",
+              )}
+              data-queue-item={item.id}
+            >
+              <span className={cn("w-4 shrink-0 text-[11px] tabular-nums", mobile ? "text-white/45" : "text-muted-foreground")}>
+                {index + 1}.
+              </span>
+              {firstImage !== undefined ? (
+                <img
+                  alt={firstImage.filename ?? "Queued image"}
+                  className="size-4 shrink-0 rounded object-cover"
+                  src={firstImage.url}
+                />
+              ) : null}
+              <span className="min-w-0 flex-1 truncate">{preview}</span>
+              {imageCount > 0 ? (
+                <span className={cn("shrink-0 text-[11px]", mobile ? "text-white/55" : "text-muted-foreground")}>
+                  {imageCount === 1 ? "1 image" : `${String(imageCount)} images`}
+                </span>
+              ) : null}
+              <button
+                aria-label={`Remove queued message ${String(index + 1)}`}
+                className={cn(
+                  "flex size-5 shrink-0 items-center justify-center rounded-sm transition-colors",
+                  mobile
+                    ? "text-white/55 hover:bg-white/[0.12] hover:text-white"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+                data-remove-queued={item.id}
+                type="button"
+                onClick={() => {
+                  onRemoveItem(item.id)
+                }}
+              >
+                <XIcon size={12} />
+              </button>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}

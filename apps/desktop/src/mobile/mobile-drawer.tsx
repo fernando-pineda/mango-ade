@@ -1,16 +1,18 @@
 import { AnimatePresence, motion, type PanInfo } from "motion/react"
 import { Fragment, useEffect, useMemo } from "react"
 
-import { BotAvatar } from "@/bots/bot-avatar"
+import { avatarToIndicatorState, BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import type { ListedBot } from "@/bots/ipc"
 import {
   BOTS_INTERVAL_MS,
+  botAvatarStateStore,
   botEditorStore,
   botsStore,
   keepPlaces,
   loadProviders,
   refreshBots,
+  resolveBotAvatarState,
   showBot,
   shownBotStore,
   usableProviders,
@@ -162,20 +164,23 @@ function DrawerBotRow({
   onSelect: () => void
 }) {
   const { bot } = listed
+  const liveMap = botAvatarStateStore.use((current) => current)
+  const avatarState = resolveBotAvatarState("host", bot.id, listed.replying, liveMap)
   return (
     <button
       className={cn(
         "flex h-10 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-[14px] transition-colors active:bg-white/[0.1]",
         selected ? "bg-white/[0.1] text-white" : "text-white/90 hover:bg-white/[0.05]",
       )}
+      data-bot-state={avatarState}
       data-mobile-bot={`host:${String(bot.id)}`}
       type="button"
       onClick={onSelect}
     >
-      <BotAvatar avatar={bot.spec.avatar} size={20} still />
+      <BotStatusAvatar avatar={bot.spec.avatar} size={20} state={avatarState} stillWhenIdle />
       <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
       <span className="shrink-0 text-[12px] text-white/45">{placeLabel}</span>
-      <StateIndicator state={listed.replying ? "working" : "idle"} />
+      <StateIndicator state={avatarToIndicatorState(avatarState)} />
     </button>
   )
 }

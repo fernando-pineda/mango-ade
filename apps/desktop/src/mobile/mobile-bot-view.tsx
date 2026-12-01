@@ -1,16 +1,17 @@
 import { useChat } from "@ai-sdk/react"
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import type { FileUIPart } from "ai"
 
-import { useBotBackgroundSync, useBotHistory } from "@/bots/background-sync"
-import { BotAvatar } from "@/bots/bot-avatar"
+import { useBotBackgroundSync, useBotChatLifecycle, useBotHistory } from "@/bots/background-sync"
+import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { avatarState, userMessageText } from "@/bots/chat"
 import { ChatEventNotice } from "@/bots/chat-event-notice"
 import type { BotUIMessage } from "@/bots/chunks"
 import { botSlashCommands } from "@/bots/commands"
 import type { Bot, Provider } from "@/bots/ipc"
 import { dispatchPreparedBotMessage, UserMessageContent } from "@/bots/user-message-content"
-import { prepareBotMessagePayload } from "@/components/ai-elements/prompt-attachments"
 import { AssistantParts } from "@/bots/parts"
+import { BotQueuePanel } from "@/bots/queue-panel"
 import { ComposioDialog } from "@/bots/composio-dialog"
 import { ScreenDialog } from "@/bots/screen-dialog"
 import {
@@ -27,6 +28,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Message, MessageContent } from "@/components/ui/message"
 import {
   MessageScroller,
+  MessageScrollerAutoEnd,
   MessageScrollerButton,
   MessageScrollerContent,
   MessageScrollerItem,
@@ -50,6 +52,8 @@ function MobileBotChat({
   bot,
   history,
   replying,
+  revalidated,
+  listedReplying,
   subtitle,
   onOpenDrawer,
 }: {
@@ -57,6 +61,8 @@ function MobileBotChat({
   bot: Bot
   history: BotUIMessage[]
   replying: BotUIMessage | null
+  revalidated: boolean
+  listedReplying: boolean
   subtitle: string
   onOpenDrawer: () => void
 }) {
@@ -70,6 +76,9 @@ function MobileBotChat({
     place,
     bot: bot.id,
     status,
+    messages,
+    revalidatedHistory: history,
+    revalidatedReplying: replying,
     initialReplying: replying,
     setMessages,
     resumeStream,
@@ -81,8 +90,26 @@ function MobileBotChat({
   const [actionError, setActionError] = useState<string | null>(null)
   const running = status === "submitted" || status === "streaming"
   const watching = activeReplying !== null && !running && status !== "error"
-  const state = avatarState(status, messages, watching)
-  const busy = running || watching
+  const pendingSyncBusy = !revalidated && listedReplying && !running && status !== "error"
+  const state = avatarState(status, messages, watching || pendingSyncBusy)
+  const busy = running || watching || pendingSyncBusy
+  const sendPrepared = useCallback(
+    (payload: { text: string; files: FileUIPart[] }) => dispatchPreparedBotMessage(sendMessage, payload),
+    [sendMessage],
+  )
+  const { queue, submitMessage, pauseBeforeStop, pauseQueue, resumeQueue, clearQueue, removeQueuedItem } =
+    useBotChatLifecycle({
+      place,
+      bot: bot.id,
+      busy,
+      status,
+      state,
+      revalidated,
+      listedReplying,
+      sendPrepared,
+      clearDraft: () => {},
+      onError: setActionError,
+    })
 
   const actions: ComposerAction[] = [
     {
@@ -136,7 +163,7 @@ function MobileBotChat({
       <MessageScrollerProvider autoScroll>
         <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">
           <MobileHeader
-            leadingExtra={<BotAvatar avatar={bot.spec.avatar} size={28} state={state} />}
+            leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} />}
             subtitle={subtitle}
             title={bot.spec.name}
             trailing={
@@ -169,6 +196,7 @@ function MobileBotChat({
               </Empty>
             ) : (
               <MessageScroller>
+                <MessageScrollerAutoEnd />
                 <MessageScrollerViewport>
                   <MessageScrollerContent aria-busy={busy} className="gap-5 px-3.5 py-4">
                     {messages.map((message) =>
@@ -228,8 +256,18 @@ function MobileBotChat({
             )}
           </div>
 
+      <BotQueuePanel
+        queue={queue}
+        tone="mobile"
+        onClear={clearQueue}
+        onPause={pauseQueue}
+        onRemoveItem={removeQueuedItem}
+        onResume={resumeQueue}
+      />
+
       <MobileComposer
         actions={actions}
+        allowSubmitWhileBusy
         busy={busy}
         commands={botCommands}
         initialHistory={initialHistory}
@@ -237,18 +275,10 @@ function MobileBotChat({
         status={status}
         onStop={() => {
           if (!busy) return
+          pauseBeforeStop()
           stopTurn(setActionError)
         }}
-        onSubmit={async ({ text, files }) => {
-          setActionError(null)
-          const payload = await prepareBotMessagePayload(text, files)
-          if ("error" in payload) {
-            setActionError(payload.error)
-            return
-          }
-          if (payload.text.length === 0 && payload.files.length === 0) return
-          await dispatchPreparedBotMessage(sendMessage, payload)
-        }}
+        onSubmit={submitMessage}
       />
 
           <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
@@ -262,11 +292,13 @@ function MobileBotChat({
 function LoadedBotPane({
   place,
   bot,
+  listedReplying,
   providers,
   onOpenDrawer,
 }: {
   place: PlaceId
   bot: Bot
+  listedReplying: boolean
   providers: readonly Provider[] | null
   onOpenDrawer: () => void
 }) {
@@ -300,7 +332,9 @@ function LoadedBotPane({
       key={history.key}
       bot={bot}
       history={history.loaded.messages}
+      listedReplying={listedReplying}
       place={place}
+      revalidated={history.revalidated}
       replying={history.loaded.replying}
       subtitle={subtitle}
       onOpenDrawer={onOpenDrawer}
@@ -312,7 +346,8 @@ export function MobileBotView({ onOpenDrawer }: { onOpenDrawer: () => void }) {
   const shown = shownBotStore.use((current) => current)
   const byPlace = botsStore.use((current) => current)
   const hostBots = byPlace.get("host")
-  const activeBot = shown?.place === "host" ? hostBots?.bots.find((listed) => listed.bot.id === shown.bot)?.bot ?? null : null
+  const activeListedBot = shown?.place === "host" ? hostBots?.bots.find((listed) => listed.bot.id === shown.bot) ?? null : null
+  const activeBot = activeListedBot?.bot ?? null
   const providers = hostBots?.providers ?? null
 
   useEffect(() => {
@@ -331,5 +366,13 @@ export function MobileBotView({ onOpenDrawer }: { onOpenDrawer: () => void }) {
     )
   }
 
-  return <LoadedBotPane bot={activeBot} place="host" providers={providers} onOpenDrawer={onOpenDrawer} />
+  return (
+    <LoadedBotPane
+      bot={activeBot}
+      listedReplying={activeListedBot?.replying ?? false}
+      place="host"
+      providers={providers}
+      onOpenDrawer={onOpenDrawer}
+    />
+  )
 }

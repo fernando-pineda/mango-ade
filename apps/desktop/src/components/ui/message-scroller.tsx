@@ -1,4 +1,5 @@
 import * as React from "react"
+import { useLayoutEffect } from "react"
 import {
   MessageScroller as MessageScrollerPrimitive,
   useMessageScroller,
@@ -70,10 +71,7 @@ function MessageScrollerItem({
     <MessageScrollerPrimitive.Item
       data-slot="message-scroller-item"
       scrollAnchor={scrollAnchor}
-      className={cn(
-        "min-w-0 shrink-0 [contain-intrinsic-size:auto_10rem] [content-visibility:auto]",
-        className
-      )}
+      className={cn("min-w-0 shrink-0", className)}
       {...props}
     />
   )
@@ -115,9 +113,20 @@ function MessageScrollerButton({
   )
 }
 
+function MessageScrollerAutoEnd() {
+  const { scrollToEnd } = useMessageScroller()
+
+  useLayoutEffect(() => {
+    scrollToEnd({ behavior: "auto" })
+  }, [scrollToEnd])
+
+  return null
+}
+
 export {
   MessageScrollerProvider,
   MessageScroller,
+  MessageScrollerAutoEnd,
   MessageScrollerViewport,
   MessageScrollerContent,
   MessageScrollerItem,
