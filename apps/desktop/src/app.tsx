@@ -1,5 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react"
 
+import { IS_MOBILE } from "@/lib/platform"
+import { MobileApp } from "@/mobile/mobile-app"
+
 import { BotDialogs } from "@/bots/bot-dialogs"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { FilesScreen } from "@/files/files-screen"
@@ -21,7 +24,7 @@ import { SettingsScreen } from "@/settings/settings-screen"
 
 const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default: module.BotView })))
 
-export function App() {
+function DesktopApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [newAgentOpen, setNewAgentOpen] = useState(false)
   const view = viewStore.use((current) => current)
@@ -74,4 +77,8 @@ export function App() {
       <TimelineDialog />
     </div>
   )
+}
+
+export function App() {
+  return IS_MOBILE ? <MobileApp /> : <DesktopApp />
 }

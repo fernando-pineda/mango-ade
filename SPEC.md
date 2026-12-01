@@ -34,7 +34,7 @@ One binary, `mango`, with subcommands.
 - `mango <command>`: the CLI. Talks to the daemon over a Unix socket. Every command accepts `--json`.
 - MCP server exposing the same commands as tools.
 - Desktop app: Tauri 2, React, TypeScript. macOS only for now.
-- iOS app: Tauri 2, same React code base, different layout.
+- iOS app: Tauri 2, same React code base, mobile layout (slide-out sidebar drawer, pure-black session view and pill composer). Connects to Host only over QUIC/Tailscale; Host address is configured from onboarding or Settings and stored in the iOS app config directory.
 
 ## Protocol
 

@@ -5,6 +5,7 @@ use mango_display::family::OwnerInput;
 use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot, Model};
 use mango_protocol::session::SessionId;
 use mango_vault::{Entry, EntryChange, EntrySummary};
+#[cfg(not(target_os = "ios"))]
 use tauri::WebviewWindow;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, Manager, State};
@@ -25,7 +26,9 @@ use crate::paste::{self, PasteProgress};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
-use crate::zoom::{self, Zoom, ZoomChange, ZoomError};
+#[cfg(not(target_os = "ios"))]
+use crate::zoom;
+use crate::zoom::{Zoom, ZoomChange, ZoomError};
 
 #[tauri::command]
 pub fn places(places: State<'_, Places>) -> Vec<PlaceSnapshot> {
@@ -446,6 +449,7 @@ pub async fn vault_copy(
     vault::copy(&from, &to, name, replace).await
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub fn zoom(
     window: WebviewWindow,
@@ -455,6 +459,12 @@ pub fn zoom(
     let percent = zoom.change(change)?;
     window.set_zoom(zoom::factor(percent))?;
     Ok(percent)
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn zoom(zoom: State<'_, Zoom>, change: ZoomChange) -> Result<u16, ZoomError> {
+    zoom.change(change)
 }
 
 #[tauri::command]
@@ -562,7 +572,7 @@ pub struct ModsDto {
 
 #[tauri::command]
 pub fn mods() -> Result<ModsDto, CommandError> {
-    let folder = mods::dir(&mango_transport::default_config_path().map_err(ConfigError::from)?);
+    let folder = mods::dir(&settings_file::config_path()?);
     let entries = mods::entries(&folder).map_err(|source| ConfigError::Read {
         path: folder.clone(),
         source,

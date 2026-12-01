@@ -6,7 +6,7 @@ import { splitBeside } from "@/actions"
 import { App } from "@/app"
 import "@/index.css"
 import { onSplit } from "@/lib/ipc"
-import { IS_MAC } from "@/lib/platform"
+import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { startMods } from "@/mods/store"
 import { startNotifications } from "@/notifications/notifications"
@@ -36,13 +36,13 @@ onSplit(splitBeside).catch((error: unknown) => {
   console.error(error)
 })
 
-startAppZoom().catch(report)
+if (!IS_MOBILE) startAppZoom().catch(report)
 
 startMods().catch(report)
 
-startNotifications().catch(report)
+if (!IS_MOBILE) startNotifications().catch(report)
 
-if (IS_MAC) watchFullscreen().catch(report)
+if (IS_MAC && !IS_MOBILE) watchFullscreen().catch(report)
 
 const root = document.getElementById("root")
 if (!root) throw new Error("index.html has no #root")

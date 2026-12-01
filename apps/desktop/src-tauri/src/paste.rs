@@ -11,6 +11,7 @@ use crate::config::PlaceId;
 use crate::files::refused;
 use crate::place::{CommandError, Connector};
 
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 pub enum Clipboard {
     Files(Vec<PathBuf>),
     Text(String),
@@ -68,6 +69,12 @@ impl Source {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub fn read_clipboard() -> Result<Clipboard, CommandError> {
+    Ok(Clipboard::Empty)
+}
+
+#[cfg(not(target_os = "ios"))]
 pub fn read_clipboard() -> Result<Clipboard, CommandError> {
     let mut clipboard = arboard::Clipboard::new().map_err(unavailable)?;
     match clipboard.get().file_list() {
@@ -318,10 +325,12 @@ fn unix_ms() -> u128 {
         .map_or(0, |since| since.as_millis())
 }
 
+#[cfg(not(target_os = "ios"))]
 fn unavailable(error: arboard::Error) -> CommandError {
     CommandError::Refused(format!("the clipboard is unavailable: {error}"))
 }
 
+#[cfg(not(target_os = "ios"))]
 fn too_large() -> CommandError {
     CommandError::Refused("the clipboard image is too large".to_owned())
 }
