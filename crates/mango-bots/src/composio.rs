@@ -276,6 +276,7 @@ pub(crate) struct ConnectedAccount {
     pub toolkit: String,
     pub state: ComposioConnectionState,
     pub auth_config_id: Option<String>,
+    pub alias: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -302,6 +303,49 @@ fn classify_key(raw: &str) -> Result<AuthMode<'_>, String> {
         Ok(AuthMode::Connect(trimmed))
     } else {
         Ok(AuthMode::Platform(trimmed))
+    }
+}
+
+pub(crate) fn is_connect_key(raw: &str) -> bool {
+    matches!(classify_key(raw), Ok(AuthMode::Connect(_)))
+}
+
+pub(crate) fn connect_catalog_slugs(
+    detected_mcps: &[DiscoveredMcp],
+    extra_slugs: &[String],
+) -> Vec<String> {
+    let mut slugs: Vec<String> = CONNECT_TOOLKITS
+        .iter()
+        .map(|(slug, _, _, _)| (*slug).to_owned())
+        .collect();
+    for mcp in detected_mcps {
+        if !mcp.toolkit.is_empty() && !slugs.contains(&mcp.toolkit) {
+            slugs.push(mcp.toolkit.clone());
+        }
+    }
+    for extra in extra_slugs {
+        let normalized = normalize_toolkit(extra);
+        if !normalized.is_empty() && !slugs.contains(&normalized) {
+            slugs.push(normalized);
+        }
+    }
+    slugs
+}
+
+pub(crate) fn build_overview(
+    configured: bool,
+    detected_mcps: Vec<DiscoveredMcp>,
+    accounts: &[ConnectedAccount],
+    toolkits: &[ToolkitEntry],
+    errors: Vec<String>,
+) -> ComposioOverview {
+    let integrations = merge_integrations(&detected_mcps, accounts, toolkits);
+    ComposioOverview {
+        configured,
+        vault_entry: COMPOSIO_VAULT_ENTRY.to_owned(),
+        detected_mcps,
+        integrations,
+        error: combine_errors(errors),
     }
 }
 
@@ -357,85 +401,25 @@ impl ComposioClient {
         format!("mango-bot-{}", bot.0)
     }
 
-    pub(crate) async fn overview(
+    pub(crate) async fn list_remote_accounts(
         &self,
-        api_key: Option<&str>,
+        api_key: &str,
         bot: BotId,
-        detected_mcps: Vec<DiscoveredMcp>,
-    ) -> ComposioOverview {
-        let Some(api_key) = api_key.map(str::trim).filter(|key| !key.is_empty()) else {
-            let integrations = merge_integrations(&detected_mcps, &[], &[]);
-            return ComposioOverview {
-                configured: false,
-                vault_entry: COMPOSIO_VAULT_ENTRY.to_owned(),
-                detected_mcps,
-                integrations,
-                error: None,
-            };
-        };
-        let (accounts_result, toolkits_result) = match classify_key(api_key) {
-            Ok(AuthMode::Connect(key)) => {
-                let mut slugs: Vec<String> = CONNECT_TOOLKITS
-                    .iter()
-                    .map(|(slug, _, _, _)| (*slug).to_owned())
-                    .collect();
-                for mcp in &detected_mcps {
-                    if !mcp.toolkit.is_empty() && !slugs.contains(&mcp.toolkit) {
-                        slugs.push(mcp.toolkit.clone());
-                    }
-                }
-                let accounts = self.connect_list_accounts(key, &slugs).await;
-                let toolkits = Ok(connect_catalog_toolkits());
-                (accounts, toolkits)
-            }
-            Ok(AuthMode::Platform(key)) => {
+        connect_slugs: &[String],
+    ) -> Result<Vec<ConnectedAccount>, String> {
+        match classify_key(api_key)? {
+            AuthMode::Connect(key) => self.connect_list_accounts(key, connect_slugs).await,
+            AuthMode::Platform(key) => {
                 let user_id = Self::user_id(bot);
-                tokio::join!(
-                    self.platform_list_connected_accounts(key, &user_id),
-                    self.platform_list_toolkits(key)
-                )
+                self.platform_list_connected_accounts(key, &user_id).await
             }
-            Err(error) => (Err(error), Ok(Vec::new())),
-        };
-        let mut errors = Vec::new();
-        let accounts = match accounts_result {
-            Ok(items) => items,
-            Err(error) => {
-                errors.push(error);
-                Vec::new()
-            }
-        };
-        let toolkits = match toolkits_result {
-            Ok(items) => items,
-            Err(error) => {
-                errors.push(error);
-                Vec::new()
-            }
-        };
-        let integrations = merge_integrations(&detected_mcps, &accounts, &toolkits);
-        ComposioOverview {
-            configured: true,
-            vault_entry: COMPOSIO_VAULT_ENTRY.to_owned(),
-            detected_mcps,
-            integrations,
-            error: combine_errors(errors),
         }
     }
 
-    pub(crate) async fn list_connected_accounts(
-        &self,
-        api_key: &str,
-        user_id: &str,
-    ) -> Result<Vec<ConnectedAccount>, String> {
+    pub(crate) async fn list_toolkits(&self, api_key: &str) -> Result<Vec<ToolkitEntry>, String> {
         match classify_key(api_key)? {
-            AuthMode::Connect(key) => {
-                let slugs: Vec<String> = CONNECT_TOOLKITS
-                    .iter()
-                    .map(|(slug, _, _, _)| (*slug).to_owned())
-                    .collect();
-                self.connect_list_accounts(key, &slugs).await
-            }
-            AuthMode::Platform(key) => self.platform_list_connected_accounts(key, user_id).await,
+            AuthMode::Connect(_) => Ok(connect_catalog_toolkits()),
+            AuthMode::Platform(key) => self.platform_list_toolkits(key).await,
         }
     }
 
@@ -475,6 +459,7 @@ impl ComposioClient {
                     toolkit,
                     state,
                     auth_config_id,
+                    alias: None,
                 })
             })
             .collect())
@@ -561,11 +546,29 @@ impl ComposioClient {
         api_key: &str,
         bot: BotId,
         toolkit: &str,
+        alias: Option<&str>,
     ) -> Result<ComposioAuthLink, String> {
         let slug = validate_slug(toolkit, "toolkit")?;
         match classify_key(api_key)? {
-            AuthMode::Connect(key) => self.connect_initiate_connection(key, &slug).await,
+            AuthMode::Connect(key) => self.connect_initiate_connection(key, &slug, alias).await,
             AuthMode::Platform(key) => self.platform_initiate_connection(key, bot, &slug).await,
+        }
+    }
+
+    pub(crate) async fn disconnect_account(
+        &self,
+        api_key: &str,
+        toolkit: &str,
+        account_id: &str,
+    ) -> Result<(), String> {
+        let slug = validate_slug(toolkit, "toolkit")?;
+        let trimmed_id = account_id.trim();
+        if trimmed_id.is_empty() {
+            return Ok(());
+        }
+        match classify_key(api_key)? {
+            AuthMode::Connect(key) => self.connect_remove_account(key, &slug, trimmed_id).await,
+            AuthMode::Platform(key) => self.platform_delete_account(key, trimmed_id).await,
         }
     }
 
@@ -706,16 +709,21 @@ impl ComposioClient {
         toolkit: &str,
         action: &str,
         arguments: Value,
+        connected_account_id: &str,
     ) -> Result<String, String> {
-        let toolkit_slug = validate_slug(toolkit, "toolkit")?;
+        let _ = validate_slug(toolkit, "toolkit")?;
         let action_slug = validate_action_slug(action)?;
+        let account_id = connected_account_id.trim();
+        if account_id.is_empty() {
+            return Err("No connected Composio account id for this bot".to_owned());
+        }
         match classify_key(api_key)? {
             AuthMode::Connect(key) => {
-                self.connect_execute_action(key, &toolkit_slug, &action_slug, arguments)
+                self.connect_execute_action(key, &action_slug, arguments, account_id)
                     .await
             }
             AuthMode::Platform(key) => {
-                self.platform_execute_action(key, bot, &toolkit_slug, &action_slug, arguments)
+                self.platform_execute_action(key, bot, &action_slug, arguments, account_id)
                     .await
             }
         }
@@ -725,28 +733,16 @@ impl ComposioClient {
         &self,
         api_key: &str,
         bot: BotId,
-        toolkit_slug: &str,
         action_slug: &str,
         arguments: Value,
+        connected_account_id: &str,
     ) -> Result<String, String> {
         let user_id = Self::user_id(bot);
-        let accounts = self
-            .platform_list_connected_accounts(api_key, &user_id)
-            .await?;
-        let connected_account_id = accounts
-            .iter()
-            .find(|account| {
-                account.toolkit == toolkit_slug
-                    && account.state == ComposioConnectionState::Connected
-            })
-            .map(|account| account.id.clone());
-        let mut payload = json!({
+        let payload = json!({
             "user_id": user_id,
+            "connected_account_id": connected_account_id,
             "arguments": arguments,
         });
-        if let Some(account_id) = connected_account_id {
-            payload["connected_account_id"] = Value::String(account_id);
-        }
         let url = format!("{}/tools/execute/{action_slug}", self.base_url);
         let response = self
             .http
@@ -758,6 +754,27 @@ impl ComposioClient {
             .map_err(|error| format!("Composio action execution failed: {error}"))?;
         let body = parse_json_response(response, "execute action").await?;
         format_execution_body(&body, action_slug)
+    }
+
+    async fn platform_delete_account(&self, api_key: &str, account_id: &str) -> Result<(), String> {
+        let url = format!("{}/connected_accounts/{account_id}", self.base_url);
+        let response = self
+            .http
+            .delete(&url)
+            .header("x-api-key", api_key)
+            .query(&[("revoke_on_delete", "true")])
+            .send()
+            .await
+            .map_err(|error| format!("Composio disconnect failed: {error}"))?;
+        let status = response.status();
+        if status.is_success() || status.as_u16() == 404 {
+            return Ok(());
+        }
+        let text = response
+            .text()
+            .await
+            .map_err(|error| format!("failed to read Composio response: {error}"))?;
+        Err(extract_http_error(status, &text, "disconnect account"))
     }
 
     async fn call_connect_tool(
@@ -844,11 +861,13 @@ impl ComposioClient {
                     )
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("connect-{toolkit}"));
+                    let alias = first_str(item, &["alias"]).map(str::to_owned);
                     accounts.push(ConnectedAccount {
                         id,
                         toolkit: toolkit.clone(),
                         state,
                         auth_config_id: None,
+                        alias,
                     });
                 }
             } else if parse_connection_state(entry_status) == ComposioConnectionState::Connected {
@@ -857,6 +876,7 @@ impl ComposioClient {
                     toolkit,
                     state: ComposioConnectionState::Connected,
                     auth_config_id: None,
+                    alias: None,
                 });
             }
         }
@@ -867,12 +887,17 @@ impl ComposioClient {
         &self,
         api_key: &str,
         slug: &str,
+        alias: Option<&str>,
     ) -> Result<ComposioAuthLink, String> {
+        let mut spec = json!({ "name": slug, "action": "add" });
+        if let Some(alias) = alias.map(str::trim).filter(|value| !value.is_empty()) {
+            spec["alias"] = Value::String(alias.to_owned());
+        }
         let body = self
             .call_connect_tool(
                 api_key,
                 "COMPOSIO_MANAGE_CONNECTIONS",
-                json!({ "toolkits": [{ "name": slug, "action": "add" }] }),
+                json!({ "toolkits": [spec] }),
                 "initiate connection",
             )
             .await?;
@@ -979,30 +1004,61 @@ impl ComposioClient {
         Ok(actions)
     }
 
+    async fn connect_remove_account(
+        &self,
+        api_key: &str,
+        slug: &str,
+        account_id: &str,
+    ) -> Result<(), String> {
+        let body = self
+            .call_connect_tool(
+                api_key,
+                "COMPOSIO_MANAGE_CONNECTIONS",
+                json!({
+                    "toolkits": [{
+                        "name": slug,
+                        "action": "remove",
+                        "account_id": account_id,
+                    }]
+                }),
+                "disconnect account",
+            )
+            .await?;
+        let entry = body
+            .pointer(&format!("/data/results/{slug}"))
+            .or_else(|| {
+                body.pointer("/data/results")
+                    .and_then(Value::as_object)
+                    .and_then(|map| map.values().next())
+            })
+            .unwrap_or(&body);
+        if entry.get("successful").and_then(Value::as_bool) == Some(false)
+            || entry.get("error").is_some_and(|value| !value.is_null())
+        {
+            let detail = first_str(entry, &["error", "message"])
+                .unwrap_or("disconnect failed")
+                .to_owned();
+            if detail.to_ascii_lowercase().contains("not found") {
+                return Ok(());
+            }
+            return Err(detail);
+        }
+        Ok(())
+    }
+
     async fn connect_execute_action(
         &self,
         api_key: &str,
-        toolkit_slug: &str,
         action_slug: &str,
         arguments: Value,
+        connected_account_id: &str,
     ) -> Result<String, String> {
-        let accounts = self
-            .connect_list_accounts(api_key, &[toolkit_slug.to_owned()])
-            .await?;
-        let connected_account_id = accounts
-            .iter()
-            .find(|account| {
-                account.toolkit == toolkit_slug
-                    && account.state == ComposioConnectionState::Connected
-                    && !account.id.starts_with("connect-")
-            })
-            .map(|account| account.id.clone());
         let mut tool_item = json!({
             "tool_slug": action_slug,
             "arguments": arguments,
         });
-        if let Some(account_id) = connected_account_id {
-            tool_item["account"] = Value::String(account_id);
+        if !connected_account_id.starts_with("connect-") {
+            tool_item["account"] = Value::String(connected_account_id.to_owned());
         }
         let body = self
             .call_connect_tool(
@@ -1493,7 +1549,7 @@ fn first_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .filter(|text| !text.trim().is_empty())
 }
 
-fn validate_slug(raw: &str, field: &str) -> Result<String, String> {
+pub(crate) fn validate_slug(raw: &str, field: &str) -> Result<String, String> {
     let normalized = normalize_toolkit(raw);
     if normalized.is_empty() {
         return Err(format!("{field} cannot be empty"));
@@ -1682,14 +1738,12 @@ mod tests {
         assert_eq!(combine_errors(Vec::new()), None);
     }
 
-    #[tokio::test]
-    async fn whitespace_only_key_reports_unconfigured() {
-        let client = ComposioClient::new(None);
-        let overview = client
-            .overview(Some("   \n\t "), BotId(1), Vec::new())
-            .await;
-        assert!(!overview.configured);
-        assert!(overview.error.is_none());
+    #[test]
+    fn whitespace_only_key_is_rejected() {
+        assert!(classify_key("   \n\t ").is_err());
+        assert!(!is_connect_key("   \n\t "));
+        assert!(is_connect_key("  ck_abc "));
+        assert!(!is_connect_key("ak_abc"));
     }
 
     #[tokio::test]
@@ -1718,6 +1772,11 @@ mod tests {
                         .and_then(Value::as_str)
                         .unwrap();
                     if action == "add" {
+                        assert_eq!(
+                            rpc.pointer("/params/arguments/toolkits/0/alias")
+                                .and_then(Value::as_str),
+                            Some("mango-scope-bot-7-test")
+                        );
                         let inner = json!({
                             "successful": true,
                             "data": {
@@ -1742,6 +1801,28 @@ mod tests {
                             .to_string(),
                         );
                     }
+                    if action == "remove" {
+                        assert_eq!(
+                            rpc.pointer("/params/arguments/toolkits/0/account_id")
+                                .and_then(Value::as_str),
+                            Some("acc_gh_1")
+                        );
+                        let inner = json!({
+                            "successful": true,
+                            "data": { "results": { "github": { "successful": true } } }
+                        })
+                        .to_string();
+                        return (
+                            "200 OK",
+                            "application/json",
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "result": { "content": [{ "type": "text", "text": inner }] }
+                            })
+                            .to_string(),
+                        );
+                    }
                     let inner = json!({
                         "successful": true,
                         "data": {
@@ -1749,7 +1830,11 @@ mod tests {
                                 "github": {
                                     "toolkit": "github",
                                     "status": "active",
-                                    "accounts": [{ "id": "acc_gh_1", "status": "ACTIVE" }]
+                                    "accounts": [{
+                                        "id": "acc_gh_1",
+                                        "alias": "mango-scope-bot-7-test",
+                                        "status": "ACTIVE"
+                                    }]
                                 },
                                 "slack": {
                                     "toolkit": "slack",
@@ -1832,9 +1917,13 @@ mod tests {
         .await;
 
         let client = ComposioClient::new(Some(server.base_url.clone()));
-        let overview = client
-            .overview(Some("  ck_valid_123 \n"), BotId(7), Vec::new())
-            .await;
+        let slugs = connect_catalog_slugs(&[], &[]);
+        let accounts = client
+            .list_remote_accounts("  ck_valid_123 \n", BotId(7), &slugs)
+            .await
+            .unwrap();
+        let toolkits = client.list_toolkits("  ck_valid_123 \n").await.unwrap();
+        let overview = build_overview(true, Vec::new(), &accounts, &toolkits, Vec::new());
         assert!(overview.configured);
         assert!(overview.error.is_none());
         let github = overview
@@ -1843,6 +1932,7 @@ mod tests {
             .find(|item| item.toolkit == "github")
             .unwrap();
         assert_eq!(github.state, ComposioConnectionState::Connected);
+        assert_eq!(accounts[0].alias.as_deref(), Some("mango-scope-bot-7-test"));
         let slack = overview
             .integrations
             .iter()
@@ -1851,7 +1941,12 @@ mod tests {
         assert_eq!(slack.state, ComposioConnectionState::Disconnected);
 
         let link = client
-            .initiate_connection(" ck_valid_123 ", BotId(7), "github")
+            .initiate_connection(
+                " ck_valid_123 ",
+                BotId(7),
+                "github",
+                Some("mango-scope-bot-7-test"),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -1871,14 +1966,21 @@ mod tests {
                 "github",
                 "GITHUB_CREATE_ISSUE",
                 json!({}),
+                "acc_gh_1",
             )
             .await
             .unwrap();
         assert!(output.contains("\"issues\": 2"));
 
-        let invalid = client.overview(Some("ck_bad"), BotId(7), Vec::new()).await;
-        assert!(invalid.configured);
-        let err = invalid.error.unwrap();
+        client
+            .disconnect_account("ck_valid_123", "github", "acc_gh_1")
+            .await
+            .unwrap();
+
+        let err = client
+            .list_remote_accounts("ck_bad", BotId(7), &slugs)
+            .await
+            .unwrap_err();
         assert!(err.contains("401 Unauthorized"));
         assert!(err.contains("Bearer token rejected"));
     }
@@ -1918,14 +2020,26 @@ mod tests {
         .await;
 
         let client = ComposioClient::new(Some(server.base_url.clone()));
-        let ok_overview = client
-            .overview(Some(" ak_valid_456 "), BotId(1), Vec::new())
-            .await;
+        let accounts = client
+            .list_remote_accounts(" ak_valid_456 ", BotId(1), &[])
+            .await
+            .unwrap();
+        let toolkits = client.list_toolkits(" ak_valid_456 ").await.unwrap();
+        let ok_overview = build_overview(true, Vec::new(), &accounts, &toolkits, Vec::new());
         assert!(ok_overview.configured);
         assert!(ok_overview.error.is_none());
         assert_eq!(ok_overview.integrations.len(), 1);
 
-        let err_overview = client.overview(Some("ak_bad"), BotId(1), Vec::new()).await;
+        let err_accounts = client.list_remote_accounts("ak_bad", BotId(1), &[]).await;
+        let err_toolkits = client.list_toolkits("ak_bad").await;
+        let mut errors = Vec::new();
+        if let Err(e) = err_accounts {
+            errors.push(e);
+        }
+        if let Err(e) = err_toolkits {
+            errors.push(e);
+        }
+        let err_overview = build_overview(true, Vec::new(), &[], &[], errors);
         assert!(err_overview.configured);
         let msg = err_overview.error.unwrap();
         assert!(msg.contains("401 Unauthorized"));
@@ -1937,7 +2051,13 @@ mod tests {
     async fn live_connect_overview_and_actions() {
         let key = std::env::var("COMPOSIO_LIVE_KEY").expect("COMPOSIO_LIVE_KEY env var");
         let client = ComposioClient::new(None);
-        let overview = client.overview(Some(&key), BotId(1), Vec::new()).await;
+        let slugs = connect_catalog_slugs(&[], &[]);
+        let accounts = client
+            .list_remote_accounts(&key, BotId(1), &slugs)
+            .await
+            .unwrap();
+        let toolkits = client.list_toolkits(&key).await.unwrap();
+        let overview = build_overview(true, Vec::new(), &accounts, &toolkits, Vec::new());
         assert!(overview.configured);
         assert!(
             overview.error.is_none(),

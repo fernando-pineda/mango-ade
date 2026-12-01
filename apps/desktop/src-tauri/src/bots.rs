@@ -709,6 +709,25 @@ pub async fn composio_connect(
     }
 }
 
+pub async fn composio_disconnect(
+    connector: &Connector,
+    bot: u64,
+    toolkit: String,
+) -> Result<(), CommandError> {
+    match request(
+        connector,
+        BotsRequest::ComposioDisconnect {
+            bot: BotId(bot),
+            toolkit,
+        },
+    )
+    .await?
+    {
+        BotsResponse::Accepted => Ok(()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
 pub async fn composio_actions(
     connector: &Connector,
     bot: u64,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { XIcon } from "@/components/animate-ui/icons/x"
@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils"
 
 import {
   botComposioConnect,
+  botComposioDisconnect,
   botComposioStatus,
   saveComposioVaultKey,
   sortIntegrations,
@@ -173,6 +174,7 @@ export function ComposioDialogBody({
   page,
   showKeyForm,
   connectingToolkit,
+  disconnectingToolkit,
   pollingToolkit,
   onSearchChange,
   onFilterChange,
@@ -183,6 +185,7 @@ export function ComposioDialogBody({
   onSaveKey,
   onRefresh,
   onConnect,
+  onDisconnect,
 }: {
   botName: string
   overview: ComposioOverview | null
@@ -194,6 +197,7 @@ export function ComposioDialogBody({
   page: number
   showKeyForm: boolean
   connectingToolkit: string | null
+  disconnectingToolkit: string | null
   pollingToolkit: string | null
   onSearchChange: (value: string) => void
   onFilterChange: (value: McpFilter) => void
@@ -204,6 +208,7 @@ export function ComposioDialogBody({
   onSaveKey: (apiKey: string) => Promise<void>
   onRefresh: () => void
   onConnect: (toolkit: string) => void
+  onDisconnect: (toolkit: string) => void
 }) {
   const sortedIntegrations = useMemo(
     () => sortIntegrations(overview?.integrations ?? []),
@@ -397,9 +402,9 @@ export function ComposioDialogBody({
             <Table className="table-fixed" data-slot="mcps-table">
               <TableHeader>
                 <TableRow className="bg-muted/30 hover:bg-muted/30">
-                  <TableHead className="w-[62%] sm:w-[52%]">Provider</TableHead>
-                  <TableHead className="hidden sm:table-cell sm:w-[20%]">Status</TableHead>
-                  <TableHead className="w-[38%] text-right sm:w-[28%]">Action</TableHead>
+                  <TableHead className="w-[52%] sm:w-[46%]">Provider</TableHead>
+                  <TableHead className="hidden sm:table-cell sm:w-[18%]">Status</TableHead>
+                  <TableHead className="w-[48%] text-right sm:w-[36%]">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -427,6 +432,8 @@ export function ComposioDialogBody({
                 ) : (
                   visibleIntegrations.map((integration) => {
                     const isConnecting = connectingToolkit === integration.toolkit
+                    const isDisconnecting = disconnectingToolkit === integration.toolkit
+                    const isBusy = isConnecting || isDisconnecting
                     const secondaryMeta = integration.category ?? integration.toolkit
                     return (
                       <TableRow
@@ -468,34 +475,38 @@ export function ComposioDialogBody({
                           <ConnectionStatus state={integration.state} />
                         </TableCell>
                         <TableCell className="text-right">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            {integration.state === "connected" ? (
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <Button
+                              disabled={!(overview?.configured ?? false) || isBusy}
+                              size="xs"
+                              type="button"
+                              variant={integration.state === "pending" ? "secondary" : "outline"}
+                              onClick={() => {
+                                onConnect(integration.toolkit)
+                              }}
+                            >
+                              {isConnecting ? <LoaderIcon animate loop size={11} /> : null}
+                              {integration.state === "connected"
+                                ? "Reconnect"
+                                : integration.state === "pending"
+                                  ? "Reopen"
+                                  : "Connect"}
+                            </Button>
+                            {integration.state !== "disconnected" ? (
                               <Button
-                                disabled={!(overview?.configured ?? false) || isConnecting}
+                                className="text-muted-foreground hover:text-destructive"
+                                disabled={!(overview?.configured ?? false) || isBusy}
                                 size="xs"
                                 type="button"
-                                variant="outline"
+                                variant="ghost"
                                 onClick={() => {
-                                  onConnect(integration.toolkit)
+                                  onDisconnect(integration.toolkit)
                                 }}
                               >
-                                {isConnecting ? <LoaderIcon animate loop size={11} /> : null}
-                                Reconnect
+                                {isDisconnecting ? <LoaderIcon animate loop size={11} /> : null}
+                                Disconnect
                               </Button>
-                            ) : (
-                              <Button
-                                disabled={!(overview?.configured ?? false) || isConnecting}
-                                size="xs"
-                                type="button"
-                                variant={integration.state === "pending" ? "secondary" : "outline"}
-                                onClick={() => {
-                                  onConnect(integration.toolkit)
-                                }}
-                              >
-                                {isConnecting ? <LoaderIcon animate loop size={11} /> : null}
-                                {integration.state === "pending" ? "Reopen" : "Connect"}
-                              </Button>
-                            )}
+                            ) : null}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -550,7 +561,7 @@ export function ComposioDialogBody({
   )
 }
 
-export function ComposioDialog({
+function ComposioDialogScoped({
   place,
   bot,
   open,
@@ -570,61 +581,85 @@ export function ComposioDialog({
   const [page, setPage] = useState(1)
   const [showKeyForm, setShowKeyForm] = useState(false)
   const [connectingToolkit, setConnectingToolkit] = useState<string | null>(null)
-  const [pollingToolkit, setPollingToolkit] = useState<string | null>(null)
+  const [disconnectingToolkit, setDisconnectingToolkit] = useState<string | null>(null)
+  const [pollingTarget, setPollingTarget] = useState<{
+    toolkit: string
+    previousAccountId: string | null
+  } | null>(null)
+  const mountedRef = useRef(true)
+  const requestSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const applyLoaded = useCallback((nextOverview: ComposioOverview) => {
     setOverview(nextOverview)
     setLoadError(null)
-    setPollingToolkit((current) => {
+    setPollingTarget((current) => {
       if (current === null) return null
-      const matched = nextOverview.integrations.find((item) => item.toolkit === current)
-      return matched?.state === "connected" ? null : current
+      const matched = nextOverview.integrations.find((item) => item.toolkit === current.toolkit)
+      if (matched?.state !== "connected") return current
+      if (current.previousAccountId !== null && matched.connectedAccountId === current.previousAccountId) {
+        return current
+      }
+      return null
     })
   }, [])
 
   const refresh = useCallback(async () => {
+    const requestSeq = ++requestSeqRef.current
     setLoading(true)
     setLoadError(null)
     setActionError(null)
     try {
       const nextOverview = await botComposioStatus(place, bot.id)
+      if (!mountedRef.current || requestSeqRef.current !== requestSeq) return
       applyLoaded(nextOverview)
     } catch (failure) {
+      if (!mountedRef.current || requestSeqRef.current !== requestSeq) return
       setLoadError(String(failure))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && requestSeqRef.current === requestSeq) {
+        setLoading(false)
+      }
     }
   }, [place, bot.id, applyLoaded])
 
   useEffect(() => {
     if (!open) return
-    let current = true
+    const requestSeq = ++requestSeqRef.current
     botComposioStatus(place, bot.id).then(
       (nextOverview) => {
-        if (current) applyLoaded(nextOverview)
+        if (mountedRef.current && requestSeqRef.current === requestSeq) {
+          applyLoaded(nextOverview)
+        }
       },
       (failure: unknown) => {
-        if (current) setLoadError(String(failure))
+        if (mountedRef.current && requestSeqRef.current === requestSeq) {
+          setLoadError(String(failure))
+        }
       },
     )
-    return () => {
-      current = false
-    }
   }, [open, place, bot.id, applyLoaded])
 
   useEffect(() => {
-    if (!open || pollingToolkit === null) return
+    if (!open || pollingTarget === null) return
     const timer = setInterval(() => {
       void refresh()
     }, OAUTH_POLL_INTERVAL_MS)
     return () => {
       clearInterval(timer)
     }
-  }, [open, pollingToolkit, refresh])
+  }, [open, pollingTarget, refresh])
 
   const handleSaveKey = async (apiKey: string) => {
     const entryName = overview?.vaultEntry ?? "composio"
     await saveComposioVaultKey(place, entryName, apiKey)
+    if (!mountedRef.current) return
     setShowKeyForm(false)
     setActionError(null)
     await refresh()
@@ -633,21 +668,45 @@ export function ComposioDialog({
   const handleConnect = (toolkit: string) => {
     const slug = toolkit.trim().toLowerCase()
     if (slug === "") return
+    const existing = overview?.integrations.find((item) => item.toolkit === slug)
+    const previousAccountId = existing?.state === "connected" ? existing.connectedAccountId : null
     setConnectingToolkit(slug)
     setActionError(null)
     botComposioConnect(place, bot.id, slug)
       .then((link) => openUrl(link.redirectUrl).then(() => link))
       .then(
         (link) => {
+          if (!mountedRef.current) return
           setConnectingToolkit(null)
-          setPollingToolkit(link.toolkit)
+          setPollingTarget({ toolkit: link.toolkit, previousAccountId })
           void refresh()
         },
         (failure: unknown) => {
+          if (!mountedRef.current) return
           setConnectingToolkit(null)
           setActionError(`Failed to start OAuth for ${slug}: ${String(failure)}`)
         },
       )
+  }
+
+  const handleDisconnect = (toolkit: string) => {
+    const slug = toolkit.trim().toLowerCase()
+    if (slug === "") return
+    setDisconnectingToolkit(slug)
+    setActionError(null)
+    botComposioDisconnect(place, bot.id, slug).then(
+      () => {
+        if (!mountedRef.current) return
+        setDisconnectingToolkit(null)
+        setPollingTarget((current) => (current?.toolkit === slug ? null : current))
+        void refresh()
+      },
+      (failure: unknown) => {
+        if (!mountedRef.current) return
+        setDisconnectingToolkit(null)
+        setActionError(`Failed to disconnect ${slug}: ${String(failure)}`)
+      },
+    )
   }
 
   return (
@@ -660,18 +719,20 @@ export function ComposioDialog({
           actionError={actionError}
           botName={bot.spec.name}
           connectingToolkit={connectingToolkit}
+          disconnectingToolkit={disconnectingToolkit}
           filter={filter}
           loadError={loadError}
           loading={loading}
           overview={overview}
           page={page}
-          pollingToolkit={pollingToolkit}
+          pollingToolkit={pollingTarget?.toolkit ?? null}
           search={search}
           showKeyForm={showKeyForm}
           onCancelKeyForm={() => {
             setShowKeyForm(false)
           }}
           onConnect={handleConnect}
+          onDisconnect={handleDisconnect}
           onFilterChange={(nextFilter) => {
             setFilter(nextFilter)
             setPage(1)
@@ -694,5 +755,27 @@ export function ComposioDialog({
         />
       </DialogContent>
     </Dialog>
+  )
+}
+
+export function ComposioDialog({
+  place,
+  bot,
+  open,
+  onOpenChange,
+}: {
+  place: PlaceId
+  bot: Bot
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  return (
+    <ComposioDialogScoped
+      key={`${place}:${String(bot.id)}`}
+      bot={bot}
+      open={open}
+      place={place}
+      onOpenChange={onOpenChange}
+    />
   )
 }
