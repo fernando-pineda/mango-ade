@@ -20,10 +20,10 @@ Mango is a native Agentic Development Environment built with Tauri 2 and Rust fo
 ## What Mango Includes
 
 - **Warm instant-switch terminals**: xterm.js panes backed by persistent PTY session holders that survive app restarts, network drops, and host reconnects, with mobile and desktop viewer presence handoff.
-- **Agent tree sidebar**: Parent/child session hierarchy across local macOS and remote Linux hosts with live `working`, `waiting`, and `done` status indicators, activity timestamps, native macOS/iOS notifications, and host CPU/RAM/disk metrics.
+- **Bots & Agent tree sidebar**: Bots listed above Agents with a responsive pinned bots grid, `Waiting` / `Working` / `Done` / `Idle` status sections, unseen activity indicators, parent/child session hierarchy across local macOS and remote Linux hosts, host CPU/RAM/disk metrics, and OS + in-app toast notifications for completions, reports, and failures.
 - **Multi-provider CLI support**: Discover installed coding agent CLIs (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`) with `mango providers` and launch sessions via `mango session new --provider <id>`.
-- **Per-agent isolated Browser & Computer Use display**: Dedicated Xvfb + Chromium + xdotool display per agent on Linux (and headless Chrome on macOS) with live streaming and owner takeover handoff in the desktop app.
-- **ACP Bots**: Persistent Agent Client Protocol bots per host featuring a Gemini-style pill composer, stale-while-revalidate history caching, web search and fetch (`web_search`, `web_fetch`), Composio MCP integrations and scheduled tasks, top-level agent spawning (`create_agent`), proactive replies to worker `mango report` updates, memory, displays, and structured artifacts (`show_artifact`).
+- **Per-agent isolated Browser & Computer Use display**: Dedicated Xvfb + Chromium + xdotool display per agent on Linux (and headless Chrome on macOS) with live streaming, reliable `@`/AltGr keyboard, focus, and clipboard paste handling, and owner takeover handoff in the desktop app.
+- **ACP Bots**: Persistent Agent Client Protocol bots per host featuring a Gemini-style pill composer, sticky-to-bottom scroll, selectable message text, video and image workspace attachments with playable/lightbox previews, collapsed consecutive repeated tool rows, collapsible long text blocks (`Show more` / `Show less`), an expandable header actions menu, stale-while-revalidate history caching with eager background preloading, editable default initial instructions and per-bot turn reminders (with explicit user instructions taking priority), per-bot isolated Composio MCP connectors with disconnect and scheduled tasks, cross-machine bot discovery and messaging over Tailscale QUIC (`mango bots list` / `mango bots send`, `bots` / `message_bot` MCP tools), web search and fetch (`web_search`, `web_fetch`), top-level agent spawning (`create_agent`), proactive replies to worker `mango report` updates, memory, displays, and structured artifacts (`show_artifact`).
 - **Built-in encrypted Vault**: Store credentials once on the host and let agents inject them via environment variables (`mango secret run`) or direct display typing (`mango secret fill`) without ever reading secret values.
 - **Remote Files browser**: Browse host directories, preview text and media files, upload or download transfers, and Cmd+hover file paths directly in terminal output.
 - **`@mango-ade/tools`**: Standalone agent tooling package (`tools/`) bundling `bun-tools` batched script execution, `mango-mem` path-scoped markdown memories, coding rules, and multi-provider lifecycle hooks (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`).
@@ -131,10 +131,13 @@ mango status working "Running workspace checks"
 mango status waiting "Need approval before deploy"
 mango status done "All workspace checks green"
 
-# Exchange stored inbox messages between sessions or report back to a bot
+# Exchange stored inbox messages between sessions or message bots across hosts
 mango send 11 "Run cargo test --workspace --locked and report"
 mango send --tree 10 "Rebase onto origin/develop"
 mango report <bot-id> "Checks green; PR ready for review"
+mango bots list                          # list bots across local and connected peer hosts
+mango bots list --json
+mango bots send vps:1 "Check latest CI status"
 mango inbox                              # print unread messages and mark read
 mango inbox --wait                       # block until a message arrives
 mango inbox --last 10 --json             # inspect recent sent/received history
@@ -261,7 +264,7 @@ bun test tools/tests
 
 ## Releases
 
-Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md).
+Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
