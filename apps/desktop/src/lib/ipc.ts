@@ -441,6 +441,18 @@ const settingsSchema = v.object({
 
 export type Settings = v.InferOutput<typeof settingsSchema>
 
+const notificationPermissionSchema = v.picklist(["granted", "denied", "default"])
+
+export type NativeNotificationPermission = v.InferOutput<typeof notificationPermissionSchema>
+
+export async function notificationPermissionStatus(): Promise<NativeNotificationPermission> {
+  return v.parse(notificationPermissionSchema, await invoke("notification_permission_status"))
+}
+
+export async function requestNativeNotificationPermission(): Promise<NativeNotificationPermission> {
+  return v.parse(notificationPermissionSchema, await invoke("request_notification_permission"))
+}
+
 export async function loadSettings(): Promise<Settings> {
   return v.parse(settingsSchema, await invoke("settings"))
 }

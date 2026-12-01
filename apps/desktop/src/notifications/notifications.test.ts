@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   registerActionTypes: vi.fn<(types: unknown) => Promise<void>>(),
   onAction: vi.fn<(cb: (performed: ActionPerformed) => void) => Promise<{ unregister: () => Promise<void> }>>(),
   getCurrentWindow: vi.fn(),
+  notificationPermissionStatus: vi.fn<() => Promise<"granted" | "denied" | "default">>(),
+  requestNativeNotificationPermission: vi.fn<() => Promise<"granted" | "denied" | "default">>(),
 }))
 
 vi.mock("@tauri-apps/plugin-notification", () => ({
@@ -27,13 +29,18 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: mocks.getCurrentWindow,
 }))
 
+vi.mock("@/lib/ipc", () => ({
+  notificationPermissionStatus: mocks.notificationPermissionStatus,
+  requestNativeNotificationPermission: mocks.requestNativeNotificationPermission,
+}))
+
 import { AGENT_ACTIONS } from "./agent-changes"
 import {
   normalizeNotificationPermission,
   notificationPermissionStore,
   notificationsEnabledStore,
 } from "./notification-setting"
-import { requestNotificationPermission, startNotifications } from "./notifications"
+import { refreshNotificationPermission, requestNotificationPermission, startNotifications } from "./notifications"
 import { quickReplyStore } from "./targets"
 
 function makeEntry(
@@ -109,6 +116,8 @@ describe("notifications runtime", () => {
 
     mocks.isPermissionGranted.mockResolvedValue(true)
     mocks.requestPermission.mockResolvedValue("granted")
+    mocks.notificationPermissionStatus.mockResolvedValue("granted")
+    mocks.requestNativeNotificationPermission.mockResolvedValue("granted")
     mocks.registerActionTypes.mockResolvedValue(undefined)
     mocks.onAction.mockImplementation((cb) => {
       actionCallback = cb
@@ -309,7 +318,7 @@ describe("notifications runtime", () => {
     openSession("host:1", "host:1")
     setSessions(makeEntry(1, "working"))
 
-    stop = await startNotifications(false)
+    stop = await startNotifications(false, false)
 
     setSessions(makeEntry(1, "waiting"))
     expect(mocks.sendNotification).not.toHaveBeenCalled()
@@ -342,5 +351,68 @@ describe("notifications runtime", () => {
     expect(errorSpy).toHaveBeenCalledTimes(2)
     setSessions(makeEntry(1, "waiting"))
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
+  })
+
+  it("uses native macOS commands at startup and re-syncs permission on window focus regain", async () => {
+    const focusRef: { handler: ((event: { payload: boolean }) => void) | null } = { handler: null }
+    mocks.getCurrentWindow.mockReturnValue({
+      isFocused: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
+      onFocusChanged: vi.fn<(cb: (event: { payload: boolean }) => void) => Promise<() => void>>().mockImplementation((cb) => {
+        focusRef.handler = cb
+        return Promise.resolve(() => undefined)
+      }),
+      show: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      unminimize: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      setFocus: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    })
+    mocks.notificationPermissionStatus
+      .mockResolvedValueOnce("default")
+      .mockResolvedValueOnce("granted")
+      .mockResolvedValueOnce("denied")
+    mocks.requestNativeNotificationPermission.mockResolvedValueOnce("denied")
+    setSessions(makeEntry(1, "working"))
+
+    stop = await startNotifications(false, true)
+
+    expect(mocks.notificationPermissionStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.requestNativeNotificationPermission).toHaveBeenCalledTimes(1)
+    expect(mocks.isPermissionGranted).not.toHaveBeenCalled()
+    expect(mocks.requestPermission).not.toHaveBeenCalled()
+    expect(notificationPermissionStore.get()).toBe("denied")
+
+    focusRef.handler?.({ payload: false })
+    setSessions(makeEntry(1, "waiting"))
+    expect(mocks.sendNotification).not.toHaveBeenCalled()
+
+    focusRef.handler?.({ payload: true })
+    await vi.waitFor(() => {
+      expect(notificationPermissionStore.get()).toBe("granted")
+    })
+
+    focusRef.handler?.({ payload: false })
+    setSessions(makeEntry(1, "done"))
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
+
+    focusRef.handler?.({ payload: true })
+    await vi.waitFor(() => {
+      expect(notificationPermissionStore.get()).toBe("denied")
+    })
+  })
+
+  it("does not re-request macOS permission on startup when already denied and refreshes via native IPC", async () => {
+    mocks.getCurrentWindow.mockReturnValue({
+      isFocused: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
+      onFocusChanged: vi.fn<() => Promise<() => void>>().mockResolvedValue(() => undefined),
+    })
+    mocks.notificationPermissionStatus.mockResolvedValueOnce("denied").mockResolvedValueOnce("granted")
+
+    stop = await startNotifications(false, true)
+
+    expect(mocks.requestNativeNotificationPermission).not.toHaveBeenCalled()
+    expect(notificationPermissionStore.get()).toBe("denied")
+
+    const refreshed = await refreshNotificationPermission(false, true)
+    expect(refreshed).toBe("granted")
+    expect(notificationPermissionStore.get()).toBe("granted")
   })
 })

@@ -23,6 +23,7 @@ use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto
 use crate::links;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
+use crate::permissions::{self, NotificationPermission};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
@@ -479,6 +480,16 @@ pub struct SettingsDto {
     file: Settings,
     app_version: &'static str,
     protocol_version: u16,
+}
+
+#[tauri::command]
+pub async fn notification_permission_status() -> NotificationPermission {
+    permissions::notification_permission_status().await
+}
+
+#[tauri::command]
+pub async fn request_notification_permission() -> NotificationPermission {
+    permissions::request_notification_permission().await
 }
 
 #[tauri::command]

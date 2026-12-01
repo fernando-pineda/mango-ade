@@ -9,7 +9,8 @@ import {
 } from "@tauri-apps/plugin-notification"
 import * as v from "valibot"
 
-import { IS_MOBILE } from "@/lib/platform"
+import { notificationPermissionStatus, requestNativeNotificationPermission } from "@/lib/ipc"
+import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { placesStore, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
@@ -66,25 +67,45 @@ async function bringForward(key: SessionKey, reply: boolean, mobile: boolean): P
   if (reply && entry.session.running) quickReplyStore.set(entry.key)
 }
 
-async function readPermissionStatus(): Promise<ResolvedNotificationPermission> {
+function isNativeMacPermission(mobile: boolean, mac: boolean): boolean {
+  return !mobile && mac
+}
+
+export async function refreshNotificationPermission(
+  mobile = IS_MOBILE,
+  mac = IS_MAC,
+): Promise<ResolvedNotificationPermission> {
+  if (isNativeMacPermission(mobile, mac)) {
+    const status = await notificationPermissionStatus()
+    notificationPermissionStore.set(status)
+    return status
+  }
   const granted: unknown = await isPermissionGranted()
   const status: ResolvedNotificationPermission = granted === true ? "granted" : granted === false ? "denied" : "default"
   notificationPermissionStore.set(status)
   return status
 }
 
-export async function requestNotificationPermission(): Promise<ResolvedNotificationPermission> {
+export async function requestNotificationPermission(
+  mobile = IS_MOBILE,
+  mac = IS_MAC,
+): Promise<ResolvedNotificationPermission> {
+  if (isNativeMacPermission(mobile, mac)) {
+    const status = await requestNativeNotificationPermission()
+    notificationPermissionStore.set(status)
+    return status
+  }
   const permission = await requestPermission()
   const status = normalizeNotificationPermission(permission)
   notificationPermissionStore.set(status)
   return status
 }
 
-async function syncInitialPermission(): Promise<void> {
+async function syncInitialPermission(mobile: boolean, mac: boolean): Promise<void> {
   try {
-    const status = await readPermissionStatus()
-    if (status !== "granted" && notificationsEnabledStore.get()) {
-      await requestNotificationPermission()
+    const status = await refreshNotificationPermission(mobile, mac)
+    if (status === "default" && notificationsEnabledStore.get()) {
+      await requestNotificationPermission(mobile, mac)
     }
   } catch (error: unknown) {
     report(error)
@@ -127,7 +148,9 @@ async function startFocusTracker(mobile: boolean, onVisible?: () => void): Promi
   const current = getCurrentWindow()
   let focused = await current.isFocused()
   const unlisten = await current.onFocusChanged(({ payload }) => {
+    const becameFocused = !focused && payload
     focused = payload
+    if (becameFocused) onVisible?.()
   })
   return {
     isFocused: () => focused,
@@ -157,11 +180,15 @@ async function registerNotificationActions(mobile: boolean): Promise<(() => void
   }
 }
 
-export async function startNotifications(mobile = IS_MOBILE): Promise<() => void> {
-  await syncInitialPermission()
+export async function startNotifications(mobile = IS_MOBILE, mac = IS_MAC): Promise<() => void> {
+  await syncInitialPermission(mobile, mac)
   const tracker = await startFocusTracker(mobile, () => {
-    if (notificationsEnabledStore.get() && notificationPermissionStore.get() === "denied") {
-      requestNotificationPermission().catch(report)
+    if (isNativeMacPermission(mobile, mac)) {
+      refreshNotificationPermission(mobile, mac).catch(report)
+      return
+    }
+    if (mobile && notificationsEnabledStore.get() && notificationPermissionStore.get() !== "default") {
+      requestNotificationPermission(mobile, mac).catch(report)
     }
   })
   const stopActions = await registerNotificationActions(mobile)
