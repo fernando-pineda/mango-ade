@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest"
 import type { Session } from "@/lib/ipc"
 import type { SessionEntry } from "@/state/places"
 
-import { sectionOf, sidebarRows } from "./rows"
+import type { AvatarState } from "open-bot-avatar"
+
+import { botIndicatorState, botSectionOf, botSidebarRows, sectionOf, sidebarRows, type BotEntry } from "./rows"
 
 const NOW = 1_000_000
 
@@ -81,5 +83,64 @@ describe("sidebar rows", () => {
     const collapsed = sidebarRows([parent, child], new Set(), new Set(["local:1"]))
     expect(collapsed).toHaveLength(2)
     expect(collapsed[1]).toMatchObject({ kind: "session", collapsed: true, mobileViewing: true })
+  })
+})
+
+function botEntry(id: number, avatarState: AvatarState, unseen = false): BotEntry {
+  return {
+    key: `local:${String(id)}`,
+    place: "local",
+    placeLabel: "local",
+    listed: {
+      bot: {
+        id,
+        spec: {
+          name: `bot${String(id)}`,
+          avatar: { shape: "circle", color: "#ff6a1a" },
+          provider: "demo",
+          model: null,
+          effort: null,
+          soul: "",
+          instructions: "",
+        },
+      },
+      replying: avatarState === "working" || avatarState === "thinking",
+    },
+    avatarState,
+    unseen,
+  }
+}
+
+describe("bot sidebar rows", () => {
+  it("groups bots into Waiting, Working, Done, and Idle sections with counts and omits empty sections", () => {
+    const rows = botSidebarRows([
+      botEntry(1, "idle", true),
+      botEntry(2, "working"),
+      botEntry(3, "thinking"),
+      botEntry(4, "blocked"),
+      botEntry(5, "done"),
+      botEntry(6, "waiting"),
+      botEntry(7, "idle"),
+    ])
+
+    expect(
+      rows.map((row) => (row.kind === "section" ? `${row.title} ${String(row.count)}` : row.entry.listed.bot.spec.name)),
+    ).toEqual(["Waiting 2", "bot4", "bot6", "Working 2", "bot2", "bot3", "Done 1", "bot5", "Idle 2", "bot1", "bot7"])
+  })
+
+  it("maps bot avatar states to sections and unseen indicator states consistently with agents", () => {
+    expect(botSectionOf("thinking")).toBe("working")
+    expect(botSectionOf("blocked")).toBe("waiting")
+    expect(botSectionOf("done")).toBe("done")
+    expect(botSectionOf("idle")).toBe("idle")
+
+    expect(botIndicatorState("working", true)).toBe("working")
+    expect(botIndicatorState("thinking", true)).toBe("working")
+    expect(botIndicatorState("waiting", true)).toBe("waiting")
+    expect(botIndicatorState("blocked", true)).toBe("waiting")
+    expect(botIndicatorState("idle", true)).toBe("unseen")
+    expect(botIndicatorState("done", true)).toBe("unseen")
+    expect(botIndicatorState("done", false)).toBe("done")
+    expect(botIndicatorState("idle", false)).toBe("idle")
   })
 })

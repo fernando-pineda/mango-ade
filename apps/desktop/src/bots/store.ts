@@ -1,4 +1,5 @@
 import type { AvatarState } from "open-bot-avatar"
+import * as v from "valibot"
 
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
@@ -35,6 +36,8 @@ import {
 } from "./queue"
 
 export const BOTS_INTERVAL_MS = 1500
+export const BOT_SEEN_STORAGE_KEY = "mango.bot-seen.v1"
+export const BOT_ACTIVITY_STORAGE_KEY = "mango.bot-activity.v1"
 
 export type PlaceBots = {
   bots: readonly ListedBot[]
@@ -63,10 +66,156 @@ export const botAvatarStateStore = createStore<ReadonlyMap<string, AvatarState>>
 
 export const botHistoryStore = createStore<ReadonlyMap<string, UiHistory>>(new Map())
 
+const timestampMapSchema = v.record(v.string(), v.number())
+
+function storage(): Storage | null {
+  try {
+    return typeof globalThis.localStorage === "undefined" ? null : globalThis.localStorage
+  } catch {
+    return null
+  }
+}
+
+function loadTimestamps(key: string): Readonly<Record<string, number>> {
+  const store = storage()
+  if (store === null) return {}
+  let raw: string | null
+  try {
+    raw = store.getItem(key)
+  } catch {
+    return {}
+  }
+  if (raw === null) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return {}
+  }
+  const checked = v.safeParse(timestampMapSchema, parsed)
+  if (!checked.success) return {}
+  const entries: [string, number][] = []
+  for (const [entryKey, value] of Object.entries(checked.output)) {
+    if (Number.isFinite(value) && value > 0) entries.push([entryKey, value])
+  }
+  return Object.fromEntries(entries)
+}
+
+function saveTimestamps(key: string, next: Readonly<Record<string, number>>): void {
+  const store = storage()
+  if (store === null) return
+  try {
+    if (Object.keys(next).length === 0) store.removeItem(key)
+    else store.setItem(key, JSON.stringify(next))
+  } catch {
+    void 0
+  }
+}
+
+export const botSeenStore = createStore<Readonly<Record<string, number>>>(
+  loadTimestamps(BOT_SEEN_STORAGE_KEY),
+  (next) => {
+    saveTimestamps(BOT_SEEN_STORAGE_KEY, next)
+  },
+)
+
+export const botActivityStore = createStore<Readonly<Record<string, number>>>(
+  loadTimestamps(BOT_ACTIVITY_STORAGE_KEY),
+  (next) => {
+    saveTimestamps(BOT_ACTIVITY_STORAGE_KEY, next)
+  },
+)
+
 const historySeqs = new Map<string, number>()
 
 export function botKey(place: PlaceId, bot: number): string {
   return `${place}:${String(bot)}`
+}
+
+export function getBotLastActivityMs(place: PlaceId, bot: number): number {
+  return botActivityStore.get()[botKey(place, bot)] ?? 0
+}
+
+export function recordBotActivity(place: PlaceId, bot: number, activityMs: number): void {
+  if (!Number.isFinite(activityMs) || activityMs <= 0) return
+  const key = botKey(place, bot)
+  const current = botActivityStore.get()
+  if ((current[key] ?? 0) >= activityMs) return
+  botActivityStore.set({ ...current, [key]: activityMs })
+}
+
+function bumpBotActivity(place: PlaceId, bot: number, now = Date.now()): void {
+  recordBotActivity(place, bot, Math.max(now, getBotLastActivityMs(place, bot) + 1))
+}
+
+export function markBotSeen(place: PlaceId, bot: number, lastActivityMs: number = getBotLastActivityMs(place, bot)): void {
+  if (!Number.isFinite(lastActivityMs) || lastActivityMs <= 0) return
+  const key = botKey(place, bot)
+  const current = botSeenStore.get()
+  if ((current[key] ?? 0) >= lastActivityMs) return
+  botSeenStore.set({ ...current, [key]: lastActivityMs })
+}
+
+export function isBotUnseen(
+  place: PlaceId,
+  bot: number,
+  open: boolean,
+  activity: Readonly<Record<string, number>> = botActivityStore.get(),
+  seen: Readonly<Record<string, number>> = botSeenStore.get(),
+): boolean {
+  if (open) return false
+  const key = botKey(place, bot)
+  return (activity[key] ?? 0) > (seen[key] ?? 0)
+}
+
+export function resetBotActivityAndSeen(): void {
+  botActivityStore.set({})
+  botSeenStore.set({})
+}
+
+function deleteTimestampKey(store: typeof botActivityStore, key: string): void {
+  const current = store.get()
+  if (!(key in current)) return
+  store.set(Object.fromEntries(Object.entries(current).filter(([entryKey]) => entryKey !== key)))
+}
+
+function pruneRecordForPlace(
+  record: Readonly<Record<string, number>>,
+  place: PlaceId,
+  liveIds: ReadonlySet<number>,
+): Readonly<Record<string, number>> | null {
+  const prefix = `${place}:`
+  let changed = false
+  const kept: [string, number][] = []
+  for (const [key, value] of Object.entries(record)) {
+    if (key.startsWith(prefix)) {
+      const id = Number(key.slice(prefix.length))
+      if (!liveIds.has(id)) {
+        changed = true
+        continue
+      }
+    }
+    kept.push([key, value])
+  }
+  return changed ? Object.fromEntries(kept) : null
+}
+
+function prunePlaceBotTimestamps(place: PlaceId, liveIds: ReadonlySet<number>): void {
+  const prunedActivity = pruneRecordForPlace(botActivityStore.get(), place, liveIds)
+  if (prunedActivity !== null) botActivityStore.set(prunedActivity)
+  const prunedSeen = pruneRecordForPlace(botSeenStore.get(), place, liveIds)
+  if (prunedSeen !== null) botSeenStore.set(prunedSeen)
+}
+
+function historyActivityMs(history: UiHistory): number {
+  let latest = 0
+  for (const message of history.messages) {
+    const sentAtMs = message.metadata?.sentAtMs
+    if (typeof sentAtMs === "number" && Number.isFinite(sentAtMs) && sentAtMs > latest) {
+      latest = sentAtMs
+    }
+  }
+  return latest
 }
 
 export function setLiveBotAvatarState(place: PlaceId, bot: number, state: AvatarState | null): void {
@@ -79,8 +228,12 @@ export function setLiveBotAvatarState(place: PlaceId, bot: number, state: Avatar
     botAvatarStateStore.set(next)
     return
   }
-  if (current.get(key) === state) return
+  const previous = current.get(key)
+  if (previous === state) return
   botAvatarStateStore.set(new Map(current).set(key, state))
+  if (state !== "idle" || previous === "working" || previous === "thinking") {
+    bumpBotActivity(place, bot)
+  }
 }
 
 export function resolveBotAvatarState(
@@ -114,6 +267,8 @@ export function setCachedBotHistory(place: PlaceId, bot: number, next: UiHistory
   } else {
     nextBotHistorySeq(place, bot)
   }
+  const latest = historyActivityMs(next)
+  if (latest > 0) recordBotActivity(place, bot, latest)
   const current = botHistoryStore.get()
   const previous = current.get(key)
   if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(next)) {
@@ -239,11 +394,20 @@ export function processBackgroundBotQueues(place: PlaceId): void {
 
 export async function refreshBots(place: PlaceId) {
   try {
+    const previous = botsStore.get().get(place)?.bots ?? []
+    const previousReplying = new Map(previous.map((entry) => [entry.bot.id, entry.replying]))
     const bots = await listBots(place)
-    update(place, (previous) => ({ ...previous, bots, error: null }))
+    for (const listed of bots) {
+      const wasReplying = previousReplying.get(listed.bot.id)
+      if ((listed.replying && wasReplying !== true) || (!listed.replying && wasReplying === true)) {
+        bumpBotActivity(place, listed.bot.id)
+      }
+    }
+    prunePlaceBotTimestamps(place, new Set(bots.map((listed) => listed.bot.id)))
+    update(place, (previousState) => ({ ...previousState, bots, error: null }))
     processBackgroundBotQueues(place)
   } catch (failure) {
-    update(place, (previous) => ({ ...previous, error: String(failure) }))
+    update(place, (previousState) => ({ ...previousState, error: String(failure) }))
   }
 }
 
@@ -299,15 +463,18 @@ function isShown(place: PlaceId, bot: number): boolean {
 export function showBot(place: PlaceId, bot: number) {
   shownBotStore.set({ place, bot })
   viewStore.set("bots")
+  markBotSeen(place, bot)
 }
-
 
 export async function removeBot(place: PlaceId, bot: number) {
   await deleteBot(place, bot)
+  const key = botKey(place, bot)
   clearBotDraft(place, bot)
   clearBotQueue(place, bot)
   deleteBotHistory(place, bot)
   setLiveBotAvatarState(place, bot, null)
+  deleteTimestampKey(botActivityStore, key)
+  deleteTimestampKey(botSeenStore, key)
   if (isShown(place, bot)) viewStore.set("terminals")
   await refreshBots(place)
 }
@@ -317,6 +484,7 @@ type ReportSubscriber = (message: StoredMessage) => void
 const reportSubscribers = new Map<string, Set<ReportSubscriber>>()
 
 export function dispatchBotReport(report: BotReportEvent) {
+  recordBotActivity(report.place, report.bot, report.message.sentAtMs)
   appendCachedBotReport(report.place, report.bot, report.message)
   const listeners = reportSubscribers.get(botKey(report.place, report.bot))
   if (!listeners) return
