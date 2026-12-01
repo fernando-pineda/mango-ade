@@ -63,7 +63,6 @@ pub async fn open(
             "--no-first-run",
             "--no-default-browser-check",
             "--password-store=basic",
-            "--disable-blink-features=AutomationControlled",
             "--window-position=0,0",
         ]);
     if new_window && !before.is_empty() {
