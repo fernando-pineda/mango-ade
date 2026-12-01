@@ -120,15 +120,17 @@ apply_build_number() {
 
 verify_built_plist() {
   local plist="$1"
-  python3 - "$plist" "$build_number" <<'PY'
-import plistlib, sys
+  python3 - "$plist" "$build_number" "src-tauri/tauri.ios.conf.json" <<'PY'
+import json, plistlib, sys
 
 with open(sys.argv[1], "rb") as fh:
     data = plistlib.load(fh)
+with open(sys.argv[3], "r", encoding="utf-8") as fh:
+    expected_version = json.load(fh)["version"]
 
 expected = {
     "CFBundleIdentifier": "app.mango.ios",
-    "CFBundleShortVersionString": "1.0.0",
+    "CFBundleShortVersionString": expected_version,
     "CFBundleVersion": sys.argv[2],
     "CFBundleDisplayName": "Mango",
     "ITSAppUsesNonExemptEncryption": False,
