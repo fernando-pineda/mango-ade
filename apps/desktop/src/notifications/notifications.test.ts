@@ -66,6 +66,7 @@ function makeEntry(
       lastActivityMs: 0,
       program: null,
       running,
+      mobileViewing: false,
     },
   }
 }
