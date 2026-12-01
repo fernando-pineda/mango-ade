@@ -511,6 +511,20 @@ pub async fn request_notification_permission() -> NotificationPermission {
     permissions::request_notification_permission().await
 }
 
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+pub fn local_daemon_issue(
+    diagnostics: State<'_, crate::local_daemon::Diagnostics>,
+) -> Option<crate::local_daemon::DaemonStartupIssue> {
+    diagnostics.current()
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn local_daemon_issue() -> Option<()> {
+    None
+}
+
 #[tauri::command]
 pub fn settings() -> SettingsDto {
     SettingsDto {

@@ -5,3 +5,34 @@ cargo build --release --locked -p mango
 mkdir -p src-tauri/binaries
 cp ../../target/release/mango "src-tauri/binaries/mango-$(rustc --print host-tuple)"
 pnpm tauri build --config src-tauri/tauri.bundle.json
+
+notarize_bundle() {
+  local app_bundle="$1"
+  shift
+  local notarize_dir
+  notarize_dir=$(mktemp -d)
+  trap 'rm -rf "$notarize_dir"' RETURN
+  local notarize_zip="$notarize_dir/Mango.zip"
+  ditto -c -k --keepParent "$app_bundle" "$notarize_zip"
+  xcrun notarytool submit "$notarize_zip" "$@" --wait
+  xcrun stapler staple "$app_bundle"
+  xcrun stapler validate "$app_bundle"
+}
+
+app_bundle="../../target/release/bundle/macos/Mango.app"
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  if ! codesign --verify --deep --strict "$app_bundle" >/dev/null 2>&1; then
+    codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app_bundle"
+  fi
+  if ! xcrun stapler validate "$app_bundle" >/dev/null 2>&1; then
+    if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+      notarize_bundle "$app_bundle" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+    elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+      notarize_bundle "$app_bundle" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
+    fi
+  fi
+else
+  codesign --force --deep --sign - "$app_bundle"
+fi
+
+codesign --verify --deep --strict --verbose=2 "$app_bundle"

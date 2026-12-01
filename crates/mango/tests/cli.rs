@@ -868,6 +868,31 @@ fn release_asset() -> String {
     format!("mango-{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+#[cfg(target_os = "macos")]
+fn write_macos_app_zip(assets: &Path, stage: &Path, binary: &[u8]) {
+    let app_root = stage.join("Mango.app");
+    let macos_dir = app_root.join("Contents/MacOS");
+    std::fs::create_dir_all(&macos_dir).unwrap();
+    executable(&macos_dir.join("mango"), binary);
+    std::fs::write(
+        app_root.join("Contents/Info.plist"),
+        br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>app.mango.desktop</string></dict></plist>"#,
+    )
+    .unwrap();
+    let zip_name = format!(
+        "Mango-{}-{}.app.zip",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let zip_status = Command::new("ditto")
+        .args(["-c", "-k", "--keepParent"])
+        .arg(&app_root)
+        .arg(assets.join(zip_name))
+        .status()
+        .unwrap();
+    assert!(zip_status.success());
+}
+
 fn executable(path: &Path, contents: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, contents).unwrap();
@@ -886,6 +911,8 @@ fn install_without_service_leaves_the_binary_the_skill_and_a_passing_doctor() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let skill = std::fs::read(repo.join("skill/mango/SKILL.md")).unwrap();
     std::fs::write(assets.join("SKILL.md"), &skill).unwrap();
+    #[cfg(target_os = "macos")]
+    write_macos_app_zip(&assets, &host.dir.join("app-stage"), &binary);
 
     for _ in 0..2 {
         let installed = Command::new("sh")
@@ -925,6 +952,19 @@ fn install_without_service_leaves_the_binary_the_skill_and_a_passing_doctor() {
         std::fs::read(home.join(".claude/skills/mango/SKILL.md")).unwrap(),
         skill
     );
+    #[cfg(target_os = "macos")]
+    {
+        let installed_app_bin = home.join("Applications/Mango.app/Contents/MacOS/mango");
+        assert_eq!(std::fs::read(&installed_app_bin).unwrap(), binary);
+        assert_eq!(
+            std::fs::metadata(&installed_app_bin)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+    }
     assert!(!home.join(".config/systemd").exists());
     let leftovers: Vec<_> = std::fs::read_dir(home.join(".local/bin"))
         .unwrap()
@@ -940,6 +980,154 @@ fn install_without_service_leaves_the_binary_the_skill_and_a_passing_doctor() {
         .output()
         .unwrap();
     assert!(doctor.status.success(), "{doctor:?}");
+}
+
+#[test]
+fn install_no_app_skips_macos_app_bundle() {
+    let host = Host::start();
+    let assets = host.dir.join("assets");
+    let home = host.dir.join("home");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let binary = std::fs::read(MANGO).unwrap();
+    executable(&assets.join(release_asset()), &binary);
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::write(
+        assets.join("SKILL.md"),
+        std::fs::read(repo.join("skill/mango/SKILL.md")).unwrap(),
+    )
+    .unwrap();
+
+    let installed = Command::new("sh")
+        .arg(repo.join("install.sh"))
+        .args(["--no-service", "--no-app", "--from"])
+        .arg(format!("file://{}", assets.display()))
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_STATE_HOME", host.dir.join("state"))
+        .env("MANGO_SOCK", host.dir.join("mango.sock"))
+        .env_remove("MANGO_SESSION")
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "install.sh failed: {}{}",
+        String::from_utf8_lossy(&installed.stdout),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(home.join(".local/bin/mango").is_file());
+    assert!(!home.join("Applications/Mango.app").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn install_app_dir_uses_requested_directory_and_starts_local_daemon() {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = PathBuf::from("/tmp").join(format!(
+        "mg-inst-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    struct Cleanup(PathBuf, String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let ps = Command::new("ps")
+                .args(["-eo", "pid=,command="])
+                .output()
+                .ok();
+            if let Some(out) = ps {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let trimmed = line.trim_start();
+                    let Some((pid_str, cmd)) = trimmed.split_once(char::is_whitespace) else {
+                        continue;
+                    };
+                    if cmd.trim_start().starts_with(&self.1)
+                        && cmd.contains("daemon --local")
+                        && let Ok(pid) = pid_str.parse::<i32>()
+                    {
+                        let _ = Command::new("kill").arg(pid.to_string()).status();
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let _cleanup = Cleanup(root.clone(), root.to_string_lossy().into_owned());
+    let assets = root.join("assets");
+    let home = root.join("home");
+    let custom_apps = root.join("CustomApps");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let binary = std::fs::read(MANGO).unwrap();
+    executable(&assets.join(release_asset()), &binary);
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::write(
+        assets.join("SKILL.md"),
+        std::fs::read(repo.join("skill/mango/SKILL.md")).unwrap(),
+    )
+    .unwrap();
+    write_macos_app_zip(&assets, &root.join("app-stage"), &binary);
+
+    let output = Command::new("sh")
+        .arg(repo.join("install.sh"))
+        .args(["--app-dir"])
+        .arg(&custom_apps)
+        .args(["--from"])
+        .arg(format!("file://{}", assets.display()))
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("MANGO_SOCK")
+        .env_remove("MANGO_SESSION")
+        .env_remove("MANGO_SESSION_KEY")
+        .env_remove("MANGO_PARENT")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "install.sh failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(custom_apps.join("Mango.app/Contents/MacOS/mango").is_file());
+    assert!(!home.join("Applications/Mango.app").exists());
+    assert!(home.join(".local/state/mango/daemon.log").is_file());
+
+    let ping = Command::new(home.join(".local/bin/mango"))
+        .arg("ping")
+        .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("MANGO_SOCK")
+        .output()
+        .unwrap();
+    assert!(
+        ping.status.success(),
+        "ping failed: {}",
+        String::from_utf8_lossy(&ping.stderr)
+    );
+
+    let doctor = Command::new(home.join(".local/bin/mango"))
+        .args(["doctor", "--json"])
+        .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("MANGO_SOCK")
+        .output()
+        .unwrap();
+    assert!(
+        doctor.status.success(),
+        "doctor failed: {}{}",
+        String::from_utf8_lossy(&doctor.stdout),
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    let checks = json(&String::from_utf8(doctor.stdout).unwrap());
+    assert_eq!(checks[0]["name"], "daemon");
+    assert_eq!(checks[0]["ok"], true);
+    assert_eq!(checks[1]["name"], "state");
+    assert_eq!(checks[1]["ok"], true);
 }
 
 #[test]

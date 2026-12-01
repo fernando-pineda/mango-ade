@@ -530,6 +530,33 @@ const RELEASES_URL = "https://api.github.com/repos/fernando-pineda/mango-ade/rel
 
 const releaseSchema = v.object({ tag_name: v.string() })
 
+const daemonStartupIssueSchema = v.variant("kind", [
+  v.object({
+    kind: v.literal("appTranslocated"),
+    path: v.string(),
+    logPath: v.nullable(v.string()),
+  }),
+  v.object({
+    kind: v.literal("startFailed"),
+    message: v.string(),
+    logPath: v.nullable(v.string()),
+  }),
+])
+
+export type DaemonStartupIssue = v.InferOutput<typeof daemonStartupIssueSchema>
+
+export async function loadLocalDaemonIssue(): Promise<DaemonStartupIssue | null> {
+  return v.parse(v.nullable(daemonStartupIssueSchema), await invoke("local_daemon_issue"))
+}
+
+export function onLocalDaemonIssue(
+  handler: (issue: DaemonStartupIssue | null) => void,
+): Promise<UnlistenFn> {
+  return listen("local-daemon-issue", (event) => {
+    handler(v.parse(v.nullable(daemonStartupIssueSchema), event.payload))
+  })
+}
+
 export async function latestRelease(): Promise<string | null> {
   const response = await fetch(RELEASES_URL, { headers: { Accept: "application/vnd.github+json" } })
   if (response.status === 404) return null

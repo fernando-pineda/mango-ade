@@ -67,7 +67,13 @@ pub fn run() -> Result<(), tauri::Error> {
             #[cfg(target_os = "ios")]
             config::set_config_dir(app.path().app_config_dir()?);
             #[cfg(not(target_os = "ios"))]
-            local_daemon::ensure_running(&app.path().resolve_external_bin("mango")?);
+            {
+                let diagnostics = local_daemon::ensure_running(
+                    app.handle().clone(),
+                    &app.path().resolve_external_bin("mango")?,
+                );
+                app.manage(diagnostics);
+            }
             let handle = app.handle().clone();
             let publish: Publish = Arc::new(move |snapshot: &PlaceSnapshot| {
                 if let Err(error) = handle.emit("place", snapshot) {
@@ -166,6 +172,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::zoom,
             commands::zoom_level,
             commands::settings,
+            commands::local_daemon_issue,
             commands::notification_permission_status,
             commands::request_notification_permission,
             commands::save_host,

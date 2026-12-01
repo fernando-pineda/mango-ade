@@ -45,15 +45,73 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
       - if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          cleanup_paths=()
+          cleanup_keychain=""
+          cleanup() {
+            if [ -n "$cleanup_keychain" ]; then
+              security delete-keychain "$cleanup_keychain" >/dev/null 2>&1 || true
+            fi
+            for p in "${cleanup_paths[@]}"; do
+              rm -f "$p"
+            done
+          }
+          trap cleanup EXIT
+
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ]; then
+            cert_path="$RUNNER_TEMP/mango-signing.p12"
+            keychain_path="$RUNNER_TEMP/mango-signing.keychain-db"
+            keychain_pass=$(openssl rand -hex 24)
+            printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$cert_path"
+            cleanup_paths+=("$cert_path")
+            cleanup_keychain="$keychain_path"
+            security create-keychain -p "$keychain_pass" "$keychain_path"
+            security set-keychain-settings -lut 21600 "$keychain_path"
+            security unlock-keychain -p "$keychain_pass" "$keychain_path"
+            security import "$cert_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+            security list-keychain -d user -s "$keychain_path" login.keychain-db
+            security set-key-partition-list -S apple-tool:,apple: -k "$keychain_pass" "$keychain_path"
+          fi
+
+          if [ -n "$APPLE_API_PRIVATE_KEY" ] && [ -z "${APPLE_API_KEY_PATH:-}" ]; then
+            api_key_path="$RUNNER_TEMP/AuthKey.p8"
+            printf '%s' "$APPLE_API_PRIVATE_KEY" > "$api_key_path"
+            cleanup_paths+=("$api_key_path")
+            export APPLE_API_KEY_PATH="$api_key_path"
+          fi
+
           pnpm --dir apps/desktop install --frozen-lockfile
           pnpm --dir apps/desktop bundle
+          codesign --verify --deep --strict --verbose=2 target/release/bundle/macos/Mango.app
           ditto -c -k --keepParent target/release/bundle/macos/Mango.app Mango-macos-aarch64.app.zip
+
+          mkdir -p macos-signing-status
+          if xcrun stapler validate target/release/bundle/macos/Mango.app >/dev/null 2>&1; then
+            echo "true" > macos-signing-status/notarized.txt
+          else
+            echo "false" > macos-signing-status/notarized.txt
+          fi
       - if: runner.os == 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Mango-macos-aarch64.app.zip
           path: Mango-macos-aarch64.app.zip
+          if-no-files-found: error
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-signing-status
+          path: macos-signing-status/notarized.txt
           if-no-files-found: error
 
   publish:
@@ -70,7 +128,50 @@ jobs:
           path: assets
           merge-multiple: true
       - run: chmod 755 assets/mango-*
+      - name: Prepare release notes
+        run: |
+          notarized="false"
+          if [ -f assets/notarized.txt ]; then
+            notarized=$(tr -d '[:space:]' < assets/notarized.txt)
+            rm -f assets/notarized.txt
+          fi
+
+          min_macos=$(jq -r '.bundle.macOS.minimumSystemVersion // "11.0"' apps/desktop/src-tauri/tauri.conf.json)
+          sha_linux=$(sha256sum assets/mango-linux-x86_64 | awk '{print $1}')
+          sha_macos=$(sha256sum assets/mango-macos-aarch64 | awk '{print $1}')
+          sha_app=$(sha256sum assets/Mango-macos-aarch64.app.zip | awk '{print $1}')
+
+          {
+            echo "## Installation"
+            echo ""
+            echo "Install the CLI and macOS app without browser quarantine:"
+            echo ""
+            echo '```sh'
+            echo "curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh"
+            echo '```'
+            echo ""
+            echo "## macOS Requirements"
+            echo ""
+            echo "- Minimum supported macOS version: **macOS ${min_macos}+** (Apple Silicon, arm64)"
+            if [ "$notarized" != "true" ]; then
+              echo "- **Ad-hoc signed build**: This release is ad-hoc signed rather than Developer ID notarized. Installing via `install.sh` avoids browser quarantine completely. If you downloaded `Mango-macos-aarch64.app.zip` in a browser, move `Mango.app` to `/Applications` or `~/Applications` and clear quarantine before launching:"
+              echo ""
+              echo '```sh'
+              echo "xattr -dr com.apple.quarantine /Applications/Mango.app"
+              echo '```'
+              echo ""
+              echo "  (Use `~/Applications/Mango.app` if installed to your user Applications folder.)"
+            fi
+            echo ""
+            echo "## SHA-256 Checksums"
+            echo ""
+            echo "| Asset | SHA-256 |"
+            echo "| --- | --- |"
+            echo "| `mango-linux-x86_64` | `${sha_linux}` |"
+            echo "| `mango-macos-aarch64` | `${sha_macos}` |"
+            echo "| `Mango-macos-aarch64.app.zip` | `${sha_app}` |"
+          } > release-notes.md
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes assets/mango-linux-x86_64 assets/mango-macos-aarch64 assets/Mango-macos-aarch64.app.zip skill/mango/SKILL.md
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes-file release-notes.md assets/mango-linux-x86_64 assets/mango-macos-aarch64 assets/Mango-macos-aarch64.app.zip skill/mango/SKILL.md
