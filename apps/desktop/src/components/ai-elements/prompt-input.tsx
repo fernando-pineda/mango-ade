@@ -739,6 +739,7 @@ export function PromptInputTextarea({
   onKeyDown,
   onPaste,
   placeholder = "What would you like to know?",
+  ref,
   rows = 1,
   ...props
 }: PromptInputTextareaProps) {
@@ -838,7 +839,11 @@ export function PromptInputTextarea({
 
   return (
     <textarea
-      ref={textareaRef}
+      ref={(node) => {
+        textareaRef.current = node
+        if (typeof ref === "function") ref(node)
+        else if (ref !== undefined && ref !== null) ref.current = node
+      }}
       aria-autocomplete={slashOpen ? "list" : undefined}
       aria-controls={slashOpen ? menuId : undefined}
       aria-expanded={slashOpen ? true : undefined}
