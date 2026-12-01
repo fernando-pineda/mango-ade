@@ -7,6 +7,7 @@ use mango_display::family::{
     Display, DisplayError, DisplayEvent, DisplayInfo, DisplayRequest, DisplayResponse, OwnerInput,
     PageInfo, Surface, TabId, Target, WatchId,
 };
+use mango_protocol::RequestError;
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -60,6 +61,14 @@ pub enum ControlOutcome {
 pub enum InputOutcome {
     Delivered,
     Released,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PasteOutcome {
+    Delivered,
+    Released,
+    Empty,
 }
 
 type Seat = Arc<AsyncMutex<Option<Client>>>;
@@ -212,13 +221,37 @@ impl Viewers {
         let Some(watch) = watch else {
             return Ok(InputOutcome::Released);
         };
-        match request(&connector, &seat, DisplayRequest::Input { watch, input }).await? {
-            DisplayResponse::Delivered => Ok(InputOutcome::Delivered),
-            DisplayResponse::Error(
-                DisplayError::NotInControl(_) | DisplayError::UnknownWatch(_),
-            ) => Ok(InputOutcome::Released),
-            DisplayResponse::Error(error) => Err(CommandError::Display(error)),
-            _ => Err(CommandError::Unexpected),
+        let fallback_text = match &input {
+            OwnerInput::Text(text) => Some(text.clone()),
+            _ => None,
+        };
+        match send_input(&connector, &seat, watch, input).await {
+            Ok(outcome) => Ok(outcome),
+            Err(CommandError::Client(ClientError::Failure(RequestError::Malformed)))
+                if fallback_text.is_some() =>
+            {
+                type_text_as_keys(
+                    &connector,
+                    &seat,
+                    watch,
+                    fallback_text.as_deref().unwrap_or_default(),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn paste(&self, id: u64) -> Result<PasteOutcome, CommandError> {
+        let Some(text) = tokio::task::spawn_blocking(crate::paste::read_clipboard_text)
+            .await
+            .map_err(|error| CommandError::Refused(error.to_string()))??
+        else {
+            return Ok(PasteOutcome::Empty);
+        };
+        match self.input(id, OwnerInput::Text(text)).await? {
+            InputOutcome::Delivered => Ok(PasteOutcome::Delivered),
+            InputOutcome::Released => Ok(PasteOutcome::Released),
         }
     }
 
@@ -253,6 +286,68 @@ async fn listed(client: &mut Client, target: Target) -> Result<Option<DisplayInf
         DisplayResponse::Error(error) => Err(CommandError::Display(error)),
         _ => Err(CommandError::Unexpected),
     }
+}
+
+async fn send_input(
+    connector: &Connector,
+    seat: &Seat,
+    watch: WatchId,
+    input: OwnerInput,
+) -> Result<InputOutcome, CommandError> {
+    match request(connector, seat, DisplayRequest::Input { watch, input }).await? {
+        DisplayResponse::Delivered => Ok(InputOutcome::Delivered),
+        DisplayResponse::Error(DisplayError::NotInControl(_) | DisplayError::UnknownWatch(_)) => {
+            Ok(InputOutcome::Released)
+        }
+        DisplayResponse::Error(error) => Err(CommandError::Display(error)),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+async fn type_text_as_keys(
+    connector: &Connector,
+    seat: &Seat,
+    watch: WatchId,
+    text: &str,
+) -> Result<InputOutcome, CommandError> {
+    const MODIFIERS: [u32; 4] = [0xffe3, 0xffe4, 0xffe9, 0xffea];
+    for keysym in MODIFIERS {
+        let input = OwnerInput::Key {
+            keysym,
+            pressed: false,
+        };
+        if send_input(connector, seat, watch, input).await? == InputOutcome::Released {
+            return Ok(InputOutcome::Released);
+        }
+    }
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        let keysym = match character {
+            '\t' => 0xff09,
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                0xff0d
+            }
+            '\n' => 0xff0d,
+            other => {
+                let point = u32::from(other);
+                if point <= 0xff {
+                    point
+                } else {
+                    0x0100_0000 + point
+                }
+            }
+        };
+        for pressed in [true, false] {
+            let input = OwnerInput::Key { keysym, pressed };
+            if send_input(connector, seat, watch, input).await? == InputOutcome::Released {
+                return Ok(InputOutcome::Released);
+            }
+        }
+    }
+    Ok(InputOutcome::Delivered)
 }
 
 async fn request(

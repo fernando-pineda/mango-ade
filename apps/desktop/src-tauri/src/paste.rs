@@ -74,6 +74,21 @@ pub fn read_clipboard() -> Result<Clipboard, CommandError> {
     Ok(Clipboard::Empty)
 }
 
+#[cfg(target_os = "ios")]
+pub fn read_clipboard_text() -> Result<Option<String>, CommandError> {
+    Ok(None)
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn read_clipboard_text() -> Result<Option<String>, CommandError> {
+    let mut clipboard = arboard::Clipboard::new().map_err(unavailable)?;
+    match clipboard.get().text() {
+        Ok(text) if !text.is_empty() => Ok(Some(text)),
+        Ok(_) | Err(arboard::Error::ContentNotAvailable) => Ok(None),
+        Err(error) => Err(unavailable(error)),
+    }
+}
+
 #[cfg(not(target_os = "ios"))]
 pub fn read_clipboard() -> Result<Clipboard, CommandError> {
     let mut clipboard = arboard::Clipboard::new().map_err(unavailable)?;

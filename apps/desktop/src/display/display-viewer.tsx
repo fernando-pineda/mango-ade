@@ -8,6 +8,7 @@ import {
   controlDisplay,
   isDisplayPageOnly,
   openDisplayUrl,
+  pasteDisplay,
   resizeDisplay,
   DISPLAY_DELTA,
   DISPLAY_ENDED,
@@ -30,7 +31,7 @@ import { report } from "@/lib/report"
 import { controlStore } from "@/state/display-control"
 
 import { formatOf } from "./h264"
-import { keysymOf } from "./keysyms"
+import { keyActionOf, keysymOf } from "./keysyms"
 
 type Phase =
   | { kind: "connecting" }
@@ -46,6 +47,18 @@ const FRAME_US = 1_000_000 / 30
 const BUTTONS = ["Left", "Middle", "Right"] as const
 const NOTCH_PX = 100
 const WHEEL_UNIT_PX = [1, NOTCH_PX / 3, NOTCH_PX * 8] as const
+const PASTE_FALLBACK_KEYSYM = 0x76
+const PASTE_RESET_CODES = new Set(["KeyV", "MetaLeft", "MetaRight", "ControlLeft", "ControlRight"])
+const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"])
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false
+  if ("isContentEditable" in target && target.isContentEditable === true) return true
+  if ("tagName" in target && typeof target.tagName === "string") {
+    return EDITABLE_TAGS.has(target.tagName.toUpperCase())
+  }
+  return false
+}
 
 function isBlankUrl(url: string): boolean {
   const lower = url.toLowerCase()
@@ -126,8 +139,10 @@ function displayPoint(event: React.PointerEvent<HTMLCanvasElement>): { x: number
   return { x, y }
 }
 
+type QueuedInput = { kind: "input"; input: OwnerInput } | { kind: "paste"; fallbackKeysym?: number }
+
 function inputSender(viewer: () => number | null, onReleased: () => void) {
-  let queue: OwnerInput[] = []
+  let queue: QueuedInput[] = []
   let sending = false
   const pump = async () => {
     sending = true
@@ -135,7 +150,25 @@ function inputSender(viewer: () => number | null, onReleased: () => void) {
       for (let next = queue.shift(); next; next = queue.shift()) {
         const id = viewer()
         if (id === null) break
-        if ((await sendDisplayInput(id, next)) === "released") {
+        if (next.kind === "paste") {
+          const outcome = await pasteDisplay(id)
+          if (outcome === "released") {
+            queue = []
+            onReleased()
+          } else if (outcome === "empty" && next.fallbackKeysym !== undefined) {
+            if ((await sendDisplayInput(id, { Key: { keysym: next.fallbackKeysym, pressed: true } })) === "released") {
+              queue = []
+              onReleased()
+              continue
+            }
+            if ((await sendDisplayInput(id, { Key: { keysym: next.fallbackKeysym, pressed: false } })) === "released") {
+              queue = []
+              onReleased()
+            }
+          }
+          continue
+        }
+        if ((await sendDisplayInput(id, next.input)) === "released") {
           queue = []
           onReleased()
         }
@@ -153,8 +186,15 @@ function inputSender(viewer: () => number | null, onReleased: () => void) {
   return {
     send(input: OwnerInput) {
       const last = queue.at(-1)
-      if ("PointerMove" in input && last && "PointerMove" in last) queue[queue.length - 1] = input
-      else queue.push(input)
+      if ("PointerMove" in input && last?.kind === "input" && "PointerMove" in last.input) {
+        queue[queue.length - 1] = { kind: "input", input }
+      } else {
+        queue.push({ kind: "input", input })
+      }
+      if (!sending) void pump()
+    },
+    paste(fallbackKeysym?: number) {
+      queue.push({ kind: "paste", fallbackKeysym })
       if (!sending) void pump()
     },
     clear() {
@@ -227,6 +267,8 @@ function DisplayStream({
   const size = useRef<DisplaySize | null>(null)
   const sender = useRef<ReturnType<typeof inputSender> | null>(null)
   const wheel = useRef({ x: 0, y: 0 })
+  const pressedKeys = useRef(new Map<string, number>())
+  const swallowNativePaste = useRef(false)
   const onTitleRef = useRef(onTitle)
   const addressFocused = useRef(false)
   const [phase, setPhase] = useState<Phase>(() =>
@@ -253,6 +295,7 @@ function DisplayStream({
     const typed = address.trim()
     if (id === null || typed === "") return
     openDisplayUrl(id, addressUrl(typed)).catch(report)
+    if (control) canvas.current?.focus({ preventScroll: true })
   }
 
   useEffect(() => {
@@ -264,6 +307,8 @@ function DisplayStream({
       setControl(false)
       setHeld(false)
       sender.current?.clear()
+      pressedKeys.current.clear()
+      swallowNativePaste.current = false
       wheel.current = { x: 0, y: 0 }
     }
     sender.current = inputSender(() => viewer.current, release)
@@ -340,6 +385,8 @@ function DisplayStream({
   useEffect(() => {
     controlStore.set(control)
     if (!control) {
+      pressedKeys.current.clear()
+      swallowNativePaste.current = false
       wheel.current = { x: 0, y: 0 }
       return
     }
@@ -348,9 +395,23 @@ function DisplayStream({
       setControl(false)
       if (id !== null) controlDisplay(id, false).catch(report)
     }
+    const onPaste = (event: ClipboardEvent) => {
+      if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (swallowNativePaste.current) {
+        swallowNativePaste.current = false
+        return
+      }
+      const text = event.clipboardData?.getData("text/plain") ?? ""
+      if (text !== "") sender.current?.send({ Text: text })
+      else sender.current?.paste()
+    }
     window.addEventListener("blur", onBlur)
+    window.addEventListener("paste", onPaste, true)
     return () => {
       window.removeEventListener("blur", onBlur)
+      window.removeEventListener("paste", onPaste, true)
       controlStore.set(false)
     }
   }, [control])
@@ -362,24 +423,55 @@ function DisplayStream({
       .then((outcome) => {
         setHeld(outcome === "held")
         setControl(outcome === "controlled")
-        if (outcome === "controlled") canvas.current?.focus()
+        if (outcome === "controlled") canvas.current?.focus({ preventScroll: true })
       })
       .catch(report)
   }
 
-  const onKey = (event: React.KeyboardEvent, pressed: boolean) => {
+  const onKeyDown = (event: React.KeyboardEvent) => {
     if (!control) return
     event.preventDefault()
     event.stopPropagation()
+    const action = keyActionOf(event, IS_MAC)
+    if (!action) return
+    if (action.kind === "paste") {
+      swallowNativePaste.current = true
+      if (!event.repeat) sender.current?.paste(PASTE_FALLBACK_KEYSYM)
+      return
+    }
+    swallowNativePaste.current = false
+    if (action.kind === "text") {
+      sender.current?.send({ Text: action.text })
+      return
+    }
+    if (event.code !== "") pressedKeys.current.set(event.code, action.keysym)
+    sender.current?.send({ Key: { keysym: action.keysym, pressed: true } })
+  }
+
+  const onKeyUp = (event: React.KeyboardEvent) => {
+    if (!control) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (PASTE_RESET_CODES.has(event.code)) swallowNativePaste.current = false
+    if (event.code !== "") {
+      const keysym = pressedKeys.current.get(event.code)
+      if (keysym === undefined) return
+      pressedKeys.current.delete(event.code)
+      sender.current?.send({ Key: { keysym, pressed: false } })
+      return
+    }
     const keysym = keysymOf(event, IS_MAC)
-    if (keysym !== null) sender.current?.send({ Key: { keysym, pressed } })
+    if (keysym !== null) sender.current?.send({ Key: { keysym, pressed: false } })
   }
 
   const onButton = (event: React.PointerEvent<HTMLCanvasElement>, pressed: boolean) => {
     const name = BUTTONS[event.button]
     if (!control || !name) return
     event.preventDefault()
-    if (pressed) event.currentTarget.setPointerCapture(event.pointerId)
+    if (pressed) {
+      event.currentTarget.focus({ preventScroll: true })
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }
     const point = displayPoint(event)
     if (point) sender.current?.send({ PointerMove: point })
     sender.current?.send({ Button: { button: name, pressed } })
@@ -448,12 +540,11 @@ function DisplayStream({
           onContextMenu={(event) => {
             if (control) event.preventDefault()
           }}
-          onKeyDown={(event) => {
-            onKey(event, true)
+          onCompositionEnd={(event) => {
+            if (control && event.data !== "") sender.current?.send({ Text: event.data })
           }}
-          onKeyUp={(event) => {
-            onKey(event, false)
-          }}
+          onKeyDown={onKeyDown}
+          onKeyUp={onKeyUp}
           onPointerDown={(event) => {
             onButton(event, true)
           }}

@@ -216,6 +216,7 @@ export type OwnerInput =
   | { Button: { button: "Left" | "Middle" | "Right"; pressed: boolean } }
   | { Scroll: "Up" | "Down" | "Left" | "Right" }
   | { Key: { keysym: number; pressed: boolean } }
+  | { Text: string }
 
 export type DisplaySize = { width: number; height: number }
 
@@ -249,9 +250,14 @@ export async function controlDisplay(viewer: number, take: boolean): Promise<Con
 }
 
 const inputOutcomeSchema = v.picklist(["delivered", "released"])
+const pasteOutcomeSchema = v.picklist(["delivered", "released", "empty"])
 
 export async function sendDisplayInput(viewer: number, input: OwnerInput): Promise<v.InferOutput<typeof inputOutcomeSchema>> {
   return v.parse(inputOutcomeSchema, await invoke("display_input", { viewer, input }))
+}
+
+export async function pasteDisplay(viewer: number): Promise<v.InferOutput<typeof pasteOutcomeSchema>> {
+  return v.parse(pasteOutcomeSchema, await invoke("display_paste", { viewer }))
 }
 
 export async function isDisplayPageOnly(viewer: number): Promise<boolean> {

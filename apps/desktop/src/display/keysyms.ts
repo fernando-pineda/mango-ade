@@ -31,6 +31,39 @@ const BY_CODE: Record<string, number> = {
 const CONTROL_L = 0xffe3
 const F1 = 0xffbe
 const UNICODE = 0x1000000
+const IGNORED_KEYS = new Set(["Dead", "Process", "Unidentified"])
+
+export type KeyInputEvent = Pick<
+  KeyboardEvent,
+  "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"
+> & {
+  getModifierState?: (keyArg: "AltGraph") => boolean
+  isComposing?: boolean
+}
+
+export type DisplayKeyAction =
+  | { kind: "paste" }
+  | { kind: "text"; text: string }
+  | { kind: "key"; keysym: number }
+
+function isPrintableChar(key: string): boolean {
+  const point = key.codePointAt(0)
+  if (point === undefined || key.length !== String.fromCodePoint(point).length) return false
+  return point >= 0x20 && point !== 0x7f
+}
+
+function isPasteShortcut(event: KeyInputEvent, mac: boolean): boolean {
+  if (event.altKey) return false
+  const isV = event.code === "KeyV" || event.key.toLowerCase() === "v"
+  if (!isV) return false
+  return mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+}
+
+function isComposedText(event: KeyInputEvent, mac: boolean): boolean {
+  if (!isPrintableChar(event.key) || event.metaKey) return false
+  if (mac) return event.altKey && !event.ctrlKey
+  return event.getModifierState?.("AltGraph") === true || (event.ctrlKey && event.altKey)
+}
 
 export function keysymOf(event: Pick<KeyboardEvent, "key" | "code">, mac: boolean): number | null {
   if (mac && event.key === "Meta") return CONTROL_L
@@ -43,4 +76,12 @@ export function keysymOf(event: Pick<KeyboardEvent, "key" | "code">, mac: boolea
   const point = event.key.codePointAt(0)
   if (point === undefined || event.key.length !== String.fromCodePoint(point).length) return null
   return point <= 0xff ? point : UNICODE + point
+}
+
+export function keyActionOf(event: KeyInputEvent, mac: boolean): DisplayKeyAction | null {
+  if (IGNORED_KEYS.has(event.key)) return null
+  if (isPasteShortcut(event, mac)) return { kind: "paste" }
+  if (isComposedText(event, mac)) return { kind: "text", text: event.key }
+  const keysym = keysymOf(event, mac)
+  return keysym === null ? null : { kind: "key", keysym }
 }
