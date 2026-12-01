@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useMemo, useState } from "react"
 
 import { BotDialogs } from "@/bots/bot-dialogs"
 import { CloseDialog } from "@/dialogs/close-dialog"
+import { BotNotificationToasts } from "@/notifications/bot-toast"
 import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
 import { quickReplyStore, timelineStore } from "@/notifications/targets"
 import { useSettings } from "@/settings/use-settings"
@@ -102,6 +103,7 @@ export function MobileApp() {
       <MobileNewAgentDialog open={newAgentOpen} onOpenChange={setNewAgentOpen} />
       <CloseDialog />
       <BotDialogs />
+      <BotNotificationToasts className="mobile-safe-top fixed inset-x-3 top-2 z-40" />
       <QuickReplyDialog />
       <TimelineDialog />
     </div>

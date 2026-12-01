@@ -9,7 +9,7 @@ import {
 } from "@tauri-apps/plugin-notification"
 import * as v from "valibot"
 
-import { notificationPermissionStatus, requestNativeNotificationPermission } from "@/lib/ipc"
+import { notificationPermissionStatus, placeIdSchema, requestNativeNotificationPermission, type PlaceId } from "@/lib/ipc"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { placesStore, type SessionKey } from "@/state/places"
@@ -17,6 +17,7 @@ import { viewStore } from "@/state/view"
 import { openSession, workspaceStore } from "@/state/workspace"
 
 import { AGENT_ACTIONS, agentsToNotify, focusedSession, notificationOptions } from "./agent-changes"
+import { openBotFromNotification, startBotNotifications } from "./bot-notifications"
 import {
   normalizeNotificationPermission,
   notificationPermissionStore,
@@ -30,41 +31,57 @@ const DISMISS = "dismiss"
 const MAX_TRACKED_NOTIFICATIONS = 200
 const MAX_NOTIFICATION_ID = 2_147_483_647
 
-const extraSchema = v.object({ key: v.string() })
+const sessionExtraSchema = v.object({ key: v.string() })
+const botExtraSchema = v.object({ kind: v.literal("bot"), place: placeIdSchema, bot: v.number() })
+
+type NotificationTarget =
+  | { kind: "session"; key: SessionKey }
+  | { kind: "bot"; place: PlaceId; bot: number }
 
 let lastNotificationId = 0
-const sentSessionKeys = new Map<number, SessionKey>()
+const sentTargets = new Map<number, NotificationTarget>()
 
-function allocateNotificationId(key: SessionKey): number {
+function allocateNotificationId(target: NotificationTarget): number {
   lastNotificationId = lastNotificationId >= MAX_NOTIFICATION_ID ? 1 : lastNotificationId + 1
-  sentSessionKeys.set(lastNotificationId, key)
-  if (sentSessionKeys.size > MAX_TRACKED_NOTIFICATIONS) {
-    const oldest = sentSessionKeys.keys().next().value
-    if (oldest !== undefined) sentSessionKeys.delete(oldest)
+  sentTargets.set(lastNotificationId, target)
+  if (sentTargets.size > MAX_TRACKED_NOTIFICATIONS) {
+    const oldest = sentTargets.keys().next().value
+    if (oldest !== undefined) sentTargets.delete(oldest)
   }
   return lastNotificationId
 }
 
-function sessionKeyForAction(performed: ActionPerformed): SessionKey | null {
-  const extra = v.safeParse(extraSchema, performed.notification?.extra)
-  if (extra.success) return extra.output.key
+function targetForAction(performed: ActionPerformed): NotificationTarget | null {
+  const rawExtra = performed.notification?.extra
+  const botExtra = v.safeParse(botExtraSchema, rawExtra)
+  if (botExtra.success) return { kind: "bot", place: botExtra.output.place, bot: botExtra.output.bot }
+  const sessionExtra = v.safeParse(sessionExtraSchema, rawExtra)
+  if (sessionExtra.success) return { kind: "session", key: sessionExtra.output.key }
   const id = performed.notification?.id
-  if (typeof id === "number") return sentSessionKeys.get(id) ?? null
+  if (typeof id === "number") return sentTargets.get(id) ?? null
   return null
+}
+
+async function focusWindow(mobile: boolean): Promise<void> {
+  if (mobile) return
+  const current = getCurrentWindow()
+  await current.show()
+  await current.unminimize()
+  await current.setFocus()
 }
 
 async function bringForward(key: SessionKey, reply: boolean, mobile: boolean): Promise<void> {
   const entry = placesStore.get().sessions.get(key)
   if (!entry) return
-  if (!mobile) {
-    const current = getCurrentWindow()
-    await current.show()
-    await current.unminimize()
-    await current.setFocus()
-  }
+  await focusWindow(mobile)
   openSession(entry.agentKey, entry.key)
   viewStore.set("terminals")
   if (reply && entry.session.running) quickReplyStore.set(entry.key)
+}
+
+async function bringBotForward(place: PlaceId, bot: number, mobile: boolean): Promise<void> {
+  await focusWindow(mobile)
+  openBotFromNotification(place, bot)
 }
 
 function isNativeMacPermission(mobile: boolean, mac: boolean): boolean {
@@ -117,44 +134,54 @@ type FocusTracker = {
   dispose: () => void
 }
 
-async function startFocusTracker(mobile: boolean, onVisible?: () => void): Promise<FocusTracker> {
-  if (mobile) {
-    let visible = typeof document === "undefined" ? true : document.visibilityState === "visible"
-    const syncVisibility = () => {
-      const next = typeof document === "undefined" ? true : document.visibilityState === "visible"
-      const becameVisible = !visible && next
+function startDomFocusTracker(onFocusChange?: (focused: boolean) => void): FocusTracker {
+  let visible = typeof document === "undefined" ? true : document.visibilityState === "visible"
+  const syncVisibility = () => {
+    const next = typeof document === "undefined" ? true : document.visibilityState === "visible"
+    if (next !== visible) {
       visible = next
-      if (becameVisible) onVisible?.()
-    }
-    const onBlur = () => {
-      visible = false
-    }
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", syncVisibility)
-    if (typeof window !== "undefined") {
-      window.addEventListener("focus", syncVisibility)
-      window.addEventListener("blur", onBlur)
-    }
-    return {
-      isFocused: () => visible,
-      dispose: () => {
-        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", syncVisibility)
-        if (typeof window !== "undefined") {
-          window.removeEventListener("focus", syncVisibility)
-          window.removeEventListener("blur", onBlur)
-        }
-      },
+      onFocusChange?.(visible)
     }
   }
-  const current = getCurrentWindow()
-  let focused = await current.isFocused()
-  const unlisten = await current.onFocusChanged(({ payload }) => {
-    const becameFocused = !focused && payload
-    focused = payload
-    if (becameFocused) onVisible?.()
-  })
+  const onBlur = () => {
+    if (!visible) return
+    visible = false
+    onFocusChange?.(false)
+  }
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", syncVisibility)
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", syncVisibility)
+    window.addEventListener("blur", onBlur)
+  }
   return {
-    isFocused: () => focused,
-    dispose: unlisten,
+    isFocused: () => visible,
+    dispose: () => {
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", syncVisibility)
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", syncVisibility)
+        window.removeEventListener("blur", onBlur)
+      }
+    },
+  }
+}
+
+async function startFocusTracker(mobile: boolean, onFocusChange?: (focused: boolean) => void): Promise<FocusTracker> {
+  if (mobile) return startDomFocusTracker(onFocusChange)
+  try {
+    const current = getCurrentWindow()
+    let focused = await current.isFocused()
+    const unlisten = await current.onFocusChanged(({ payload }) => {
+      if (payload !== focused) {
+        focused = payload
+        onFocusChange?.(payload)
+      }
+    })
+    return {
+      isFocused: () => focused,
+      dispose: unlisten,
+    }
+  } catch {
+    return startDomFocusTracker(onFocusChange)
   }
 }
 
@@ -167,9 +194,13 @@ async function registerNotificationActions(mobile: boolean): Promise<(() => void
   try {
     const listener = await onAction((performed) => {
       if (performed.actionId === DISMISS) return
-      const key = sessionKeyForAction(performed)
-      if (key === null) return
-      bringForward(key, performed.actionId === REPLY, mobile).catch(report)
+      const target = targetForAction(performed)
+      if (target === null) return
+      if (target.kind === "bot") {
+        bringBotForward(target.place, target.bot, mobile).catch(report)
+        return
+      }
+      bringForward(target.key, performed.actionId === REPLY, mobile).catch(report)
     })
     return () => {
       listener.unregister().catch(report)
@@ -180,9 +211,20 @@ async function registerNotificationActions(mobile: boolean): Promise<(() => void
   }
 }
 
+function deliverOsNotification(options: Parameters<typeof sendNotification>[0]): void {
+  try {
+    sendNotification(options)
+  } catch (error: unknown) {
+    report(error)
+  }
+}
+
 export async function startNotifications(mobile = IS_MOBILE, mac = IS_MAC): Promise<() => void> {
   await syncInitialPermission(mobile, mac)
-  const tracker = await startFocusTracker(mobile, () => {
+  const focusListeners = new Set<(focused: boolean) => void>()
+  const tracker = await startFocusTracker(mobile, (focused) => {
+    for (const listener of focusListeners) listener(focused)
+    if (!focused) return
     if (isNativeMacPermission(mobile, mac)) {
       refreshNotificationPermission(mobile, mac).catch(report)
       return
@@ -192,19 +234,40 @@ export async function startNotifications(mobile = IS_MOBILE, mac = IS_MAC): Prom
     }
   })
   const stopActions = await registerNotificationActions(mobile)
+  const canSendOsNotification = () => notificationsEnabledStore.get() && notificationPermissionStore.get() === "granted"
+  const stopBotNotifications = startBotNotifications({
+    isWindowFocused: () => tracker.isFocused(),
+    canSendOsNotification,
+    sendOsNotification: ({ place, bot, title, body }) => {
+      const id = allocateNotificationId({ kind: "bot", place, bot })
+      deliverOsNotification({
+        id,
+        title,
+        body,
+        extra: { kind: "bot", place, bot },
+      })
+    },
+    onFocusChangeSubscribe: (listener) => {
+      focusListeners.add(listener)
+      return () => {
+        focusListeners.delete(listener)
+      }
+    },
+  })
   let previous = placesStore.get().sessions
   const unsubscribe = placesStore.subscribe(() => {
     const next = placesStore.get().sessions
     const focused = focusedSession(workspaceStore.get(), viewStore.get(), tracker.isFocused(), mobile)
-    const canNotify = notificationsEnabledStore.get() && notificationPermissionStore.get() === "granted"
+    const canNotify = canSendOsNotification()
     for (const entry of agentsToNotify(previous, next, focused, canNotify)) {
-      const id = allocateNotificationId(entry.key)
-      sendNotification({ ...notificationOptions(entry), id })
+      const id = allocateNotificationId({ kind: "session", key: entry.key })
+      deliverOsNotification({ ...notificationOptions(entry), id })
     }
     previous = next
   })
   return () => {
     unsubscribe()
+    stopBotNotifications()
     tracker.dispose()
     stopActions?.()
   }

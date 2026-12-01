@@ -8,6 +8,7 @@ import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import { Button } from "@/components/ui/button"
 import type { PlaceId } from "@/lib/ipc"
+import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
 
 import { useBotHistory } from "./background-sync"
 import { BotChat } from "./chat"
@@ -176,7 +177,9 @@ export function BotView() {
   }, [needsProviders, shown])
   useEffect(() => {
     if (shown === null || bot === undefined) return
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return
     markBotSeen(shown.place, shown.bot, lastActivityMs)
+    dismissBotToastsForBot(shown.place, shown.bot)
   }, [shown, bot, lastActivityMs])
 
   return (

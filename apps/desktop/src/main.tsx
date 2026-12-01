@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 
 import { splitBeside } from "@/actions"
 import { App } from "@/app"
+import { startBotHistoryPreload } from "@/bots/history-cache"
 import { startBotReports } from "@/bots/store"
 import "@/index.css"
 import { onSplit } from "@/lib/ipc"
@@ -36,6 +37,8 @@ startPlaces().catch((error: unknown) => {
 onSplit(splitBeside).catch((error: unknown) => {
   console.error(error)
 })
+
+startBotHistoryPreload()
 
 startBotReports().catch((error: unknown) => {
   console.error(error)

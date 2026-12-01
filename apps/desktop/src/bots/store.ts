@@ -357,14 +357,22 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
 
     const streamState = { sawChunk: false, chunkFailed: false }
     try {
+      let failureMessage = "The bot turn failed."
       await sendToBot(place, bot, next.text, toBotImageInputs(next.files), (chunk) => {
         streamState.sawChunk = true
-        if (chunk.type === "failed") streamState.chunkFailed = true
+        if (chunk.type === "failed") {
+          streamState.chunkFailed = true
+          failureMessage = chunk.message
+        }
       })
-      if (streamState.chunkFailed) pauseBotQueue(place, bot)
-    } catch {
+      if (streamState.chunkFailed) {
+        pauseBotQueue(place, bot)
+        emitBotFailure(place, bot, failureMessage)
+      }
+    } catch (failure: unknown) {
       if (!streamState.sawChunk) requeueFrontBotMessage(place, bot, next)
       pauseBotQueue(place, bot)
+      emitBotFailure(place, bot, failure instanceof Error ? failure.message : String(failure))
     } finally {
       if (!isBotChatMounted(place, bot)) setLiveBotAvatarState(place, bot, null)
       try {
@@ -483,12 +491,37 @@ export async function removeBot(place: PlaceId, bot: number) {
 }
 
 type ReportSubscriber = (message: StoredMessage) => void
+type AllReportSubscriber = (report: BotReportEvent) => void
+export type BotFailureEvent = { place: PlaceId; bot: number; message: string }
+type FailureSubscriber = (failure: BotFailureEvent) => void
 
 const reportSubscribers = new Map<string, Set<ReportSubscriber>>()
+const allReportSubscribers = new Set<AllReportSubscriber>()
+const failureSubscribers = new Set<FailureSubscriber>()
+
+export function emitBotFailure(place: PlaceId, bot: number, message: string): void {
+  const failure: BotFailureEvent = { place, bot, message }
+  for (const listener of failureSubscribers) listener(failure)
+}
+
+export function subscribeBotFailures(listener: FailureSubscriber): () => void {
+  failureSubscribers.add(listener)
+  return () => {
+    failureSubscribers.delete(listener)
+  }
+}
+
+export function subscribeAllBotReports(listener: AllReportSubscriber): () => void {
+  allReportSubscribers.add(listener)
+  return () => {
+    allReportSubscribers.delete(listener)
+  }
+}
 
 export function dispatchBotReport(report: BotReportEvent) {
   recordBotActivity(report.place, report.bot, report.message.sentAtMs)
   appendCachedBotReport(report.place, report.bot, report.message)
+  for (const listener of allReportSubscribers) listener(report)
   const listeners = reportSubscribers.get(botKey(report.place, report.bot))
   if (!listeners) return
   for (const listener of listeners) listener(report.message)
