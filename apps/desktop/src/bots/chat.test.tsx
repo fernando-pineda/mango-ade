@@ -103,11 +103,14 @@ describe("BotChat", () => {
     expect(html).toContain('data-slot="prompt-input"')
     expect(html).toContain('data-slot="prompt-input-textarea"')
     expect(html).toContain('data-slot="prompt-input-toolbar"')
+    expect(html).toContain('placeholder="Ask Helper"')
+    expect(html).toContain('aria-label="Ask Helper"')
     expect(html).toContain('aria-label="Attach files"')
-    expect(html).toContain('aria-label="Slash commands"')
-    expect(html).toContain('aria-label="Effort"')
-    expect(html).toContain("Effort: Medium")
-    expect(html).toContain('aria-label="Send"')
+    expect(html).toContain('aria-label="Thinking level"')
+    expect(html).toContain("Medium")
+    expect(html).toContain('aria-label="Voice input"')
+    expect(html).toContain("disabled")
+    expect(html).not.toContain('aria-label="Send"')
   })
 
   it("renders user bubbles, Trace steps, artifacts, and markdown replies", () => {
@@ -766,5 +769,112 @@ describe("BotView history cache rendering", () => {
     const backToMacHtml = renderToStaticMarkup(<BotView />)
     expect(backToMacHtml).toContain("Mac cached message")
     expect(backToMacHtml).not.toContain("Loading…")
+  })
+
+
+  it("shows Send button when draft text is present and keeps it hidden when empty or whitespace-only", () => {
+    setBotDraft("local", TEST_BOT.id, { text: "   ", selectionStart: 3, selectionEnd: 3 })
+    const whitespaceHtml = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(whitespaceHtml).not.toContain('aria-label="Send"')
+
+    setBotDraft("local", SECOND_BOT.id, { text: "Check build status", selectionStart: 18, selectionEnd: 18 })
+    const typedHtml = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={SECOND_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(typedHtml).toContain('placeholder="Ask Planner"')
+    expect(typedHtml).toContain('aria-label="Send"')
+    expect(typedHtml).toContain('data-composer-send=""')
+  })
+
+  it("maps effort choices with Gemini-style descriptions and renders checked ThinkingLevelMenuItems", async () => {
+    const { DropdownMenu } = await import("@/components/ui/dropdown-menu")
+    const { DEFAULT_EFFORT, effortChoices } = await import("./effort")
+    const { ThinkingLevelMenuItems } = await import("./thinking-menu")
+
+    const choices = effortChoices(TEST_EFFORTS, "medium")
+    expect(choices).toEqual([
+      { value: DEFAULT_EFFORT, label: "Default", description: "Balanced default" },
+      { value: "low", label: "Low", description: "Fast and efficient" },
+      { value: "medium", label: "Medium", description: "Balanced depth" },
+      { value: "high", label: "High", description: "Extra thorough" },
+    ])
+
+    const html = renderToStaticMarkup(
+      <DropdownMenu open>
+        <ThinkingLevelMenuItems choices={choices} value="medium" onChange={() => {}} />
+      </DropdownMenu>,
+    )
+    expect(html).toContain("Thinking level")
+    expect(html).toContain("Default")
+    expect(html).toContain("Balanced default")
+    expect(html).toContain("Low")
+    expect(html).toContain("Fast and efficient")
+    expect(html).toContain("Medium")
+    expect(html).toContain("Balanced depth")
+    expect(html).toContain("High")
+    expect(html).toContain("Extra thorough")
+    expect(html).toContain('data-effort-option="medium"')
+    expect(html).toContain('aria-checked="true"')
+  })
+
+  it("renders slash command menu when typing / in BotChat", () => {
+    setBotDraft("local", TEST_BOT.id, { text: "/", selectionStart: 1, selectionEnd: 1 })
+    const allCommandsHtml = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(allCommandsHtml).toContain('data-slot="prompt-input-slash-menu"')
+    expect(allCommandsHtml).toContain('data-slash-command="agents"')
+    expect(allCommandsHtml).toContain('data-slash-command="status"')
+    expect(allCommandsHtml).toContain('data-slash-command="summarize"')
+    expect(allCommandsHtml).toContain('data-slash-command="help"')
+
+    setBotDraft("local", TEST_BOT.id, { text: "/ag", selectionStart: 3, selectionEnd: 3 })
+    const filteredHtml = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(filteredHtml).toContain('data-slash-command="agents"')
+    expect(filteredHtml).not.toContain('data-slash-command="help"')
   })
 })

@@ -5,19 +5,22 @@ import { motion, useReducedMotion } from "motion/react"
 import type { AvatarState } from "open-bot-avatar"
 
 import { BotIcon } from "@/components/animate-ui/icons/bot"
+import { MicIcon } from "@/components/animate-ui/icons/mic"
+import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import {
   PromptInput,
   PromptInputAttachButton,
   PromptInputAttachments,
   PromptInputBody,
   PromptInputQueueButton,
-  PromptInputSlashButton,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputToolbar,
   PromptInputTools,
+  usePromptInputState,
 } from "@/components/ai-elements/prompt-input"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
+import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Message, MessageContent } from "@/components/ui/message"
 import {
@@ -29,7 +32,6 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import type { PlaceId } from "@/lib/ipc"
 import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
@@ -45,9 +47,51 @@ import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
 import type { Bot, Effort } from "./ipc"
 import { AssistantParts } from "./parts"
 import { BotQueuePanel } from "./queue-panel"
+import { ThinkingLevelMenu } from "./thinking-menu"
 import { botTransport } from "./transport"
 
 const MotionMessageScrollerItem = motion.create(MessageScrollerItem)
+
+function ComposerActionSlot({
+  busy,
+  status,
+  onStop,
+}: {
+  busy: boolean
+  status: ChatStatus
+  onStop: () => void
+}) {
+  const { hasContent } = usePromptInputState()
+  if (!busy && !hasContent) return null
+  return (
+    <>
+      {busy && hasContent ? (
+        <Tooltip>
+          <TooltipTrigger render={<PromptInputQueueButton />} />
+          <TooltipContent>
+            <p>Queue message</p>
+          </TooltipContent>
+        </Tooltip>
+      ) : null}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <PromptInputSubmit
+              busy={busy}
+              sendLabel="Send"
+              status={status}
+              stopLabel="Stop"
+              onStop={onStop}
+            />
+          }
+        />
+        <TooltipContent>
+          <p>{busy ? "Stop" : "Send"}</p>
+        </TooltipContent>
+      </Tooltip>
+    </>
+  )
+}
 
 export function avatarState(status: ChatStatus, messages: readonly BotUIMessage[], replying: boolean): AvatarState {
   if (status === "error") return "blocked"
@@ -261,76 +305,72 @@ export function BotChat({
             onRemoveItem={removeQueuedItem}
             onResume={resumeQueue}
           />
-          <div className="shrink-0 p-3">
+          <div className="shrink-0 px-4 pt-1 pb-4">
             <PromptInput
               allowSubmitWhileBusy
               busy={busy}
               commands={commands}
               initialHistory={initialHistory}
               value={draft}
+              variant="pill"
               onSubmit={submitMessage}
               onValueChange={updateText}
             >
-              <PromptInputBody>
-                <PromptInputAttachments />
-                <PromptInputTextarea
-                  ref={textareaRef}
-                  aria-label={`Message ${bot.spec.name}`}
-                  placeholder={`Message ${bot.spec.name} (type / for commands)`}
-                  onKeyUp={syncSelection}
-                  onMouseUp={syncSelection}
-                  onSelect={syncSelection}
-                />
-              </PromptInputBody>
-              <PromptInputToolbar>
-                <PromptInputTools>
-                  <PromptInputAttachButton />
-                  <PromptInputSlashButton />
-                  {showEffort ? (
-                    <Select
-                      disabled={busy || savingEffort}
-                      value={bot.spec.effort ?? DEFAULT_EFFORT}
-                      onValueChange={(next) => {
-                        if (typeof next !== "string") return
-                        onEffortChange(next === DEFAULT_EFFORT ? null : next)
-                      }}
-                    >
-                      <SelectTrigger aria-label="Effort" className="h-7 w-auto gap-1.5 rounded-md px-2 text-xs">
-                        <SelectValue>{currentEffort === null ? "Effort: Default" : `Effort: ${currentEffort}`}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {choices.map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : null}
-                  <span className="hidden truncate text-[11px] text-muted-foreground sm:inline">
-                    {busy ? "Enter to queue · Shift+Enter newline · ↑/↓ history" : "Enter to send · Shift+Enter newline · ↑/↓ history"}
-                  </span>
-                </PromptInputTools>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <PromptInputQueueButton />
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <PromptInputSubmit
-                          busy={busy}
-                          sendLabel="Send"
-                          status={status}
-                          stopLabel="Stop"
-                          onStop={handleStop}
-                        />
-                      }
-                    />
-                    <TooltipContent>
-                      <p>{busy ? "Stop" : "Send"}</p>
-                    </TooltipContent>
-                  </Tooltip>
+              <PromptInputAttachments className="px-4 pt-3 pb-0" />
+              <div className="flex items-end gap-1.5 px-2.5 py-2">
+                <div className="flex h-9 shrink-0 items-center">
+                  <PromptInputAttachButton
+                    className="size-9 rounded-full text-muted-foreground hover:bg-white/[0.08] hover:text-foreground"
+                    icon={<PlusIcon animateOnHover size={18} />}
+                    size="icon"
+                  />
                 </div>
-              </PromptInputToolbar>
+                <PromptInputBody>
+                  <PromptInputTextarea
+                    ref={textareaRef}
+                    aria-label={`Ask ${bot.spec.name}`}
+                    placeholder={`Ask ${bot.spec.name}`}
+                    onKeyUp={syncSelection}
+                    onMouseUp={syncSelection}
+                    onSelect={syncSelection}
+                  />
+                </PromptInputBody>
+                <PromptInputToolbar className="shrink-0">
+                  <PromptInputTools className="gap-1">
+                    {showEffort ? (
+                      <ThinkingLevelMenu
+                        choices={choices}
+                        currentLabel={currentEffort}
+                        disabled={busy || savingEffort}
+                        value={bot.spec.effort ?? DEFAULT_EFFORT}
+                        onChange={onEffortChange}
+                      />
+                    ) : null}
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span className="inline-flex">
+                            <Button
+                              aria-label="Voice input"
+                              className="size-9 rounded-full text-muted-foreground/60"
+                              disabled
+                              size="icon"
+                              type="button"
+                              variant="ghost"
+                            >
+                              <MicIcon size={18} />
+                            </Button>
+                          </span>
+                        }
+                      />
+                      <TooltipContent>
+                        <p>Voice input coming soon</p>
+                      </TooltipContent>
+                    </Tooltip>
+                    <ComposerActionSlot busy={busy} status={status} onStop={handleStop} />
+                  </PromptInputTools>
+                </PromptInputToolbar>
+              </div>
             </PromptInput>
           </div>
         </div>
