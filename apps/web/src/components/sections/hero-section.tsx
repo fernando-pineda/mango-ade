@@ -1,14 +1,19 @@
 import { motion } from "motion/react"
 import { HeroWorkspaceDemo } from "@/components/sections/hero-workspace-demo"
 import { CopyInstallButton, PillLink } from "@/components/ui/pill-button"
-import { RELEASES_URL, type HeroTabId } from "@/data/homepage"
+import { RELEASES_URL, type HeroTabId, type ScreenshotAsset } from "@/data/homepage"
 
 interface HeroSectionProps {
   readonly activeTab: HeroTabId
   readonly onSelectTab: (tab: HeroTabId) => void
+  readonly onInspect: (items: readonly ScreenshotAsset[], index?: number) => void
 }
 
-export function HeroSection({ activeTab, onSelectTab }: HeroSectionProps) {
+export function HeroSection({
+  activeTab,
+  onSelectTab,
+  onInspect,
+}: HeroSectionProps) {
   return (
     <section id="top" className="relative isolate w-full overflow-x-clip pt-10">
       <div className="mx-auto flex max-w-7xl items-end justify-between gap-8 px-5 sm:px-8">
@@ -61,7 +66,11 @@ export function HeroSection({ activeTab, onSelectTab }: HeroSectionProps) {
         </motion.div>
       </div>
 
-      <HeroWorkspaceDemo activeTab={activeTab} onSelectTab={onSelectTab} />
+      <HeroWorkspaceDemo
+        activeTab={activeTab}
+        onSelectTab={onSelectTab}
+        onInspect={onInspect}
+      />
     </section>
   )
 }
