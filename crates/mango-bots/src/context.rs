@@ -1,6 +1,9 @@
 use std::fmt::Write;
 
-use mango_protocol::bots::{Bot, ChatMessage, Effort, Model, Part, Role};
+use mango_protocol::bots::{
+    Bot, BotSpec, ChatMessage, DEFAULT_INITIAL_INSTRUCTIONS, DEFAULT_TURN_REMINDER, Effort, Model,
+    Part, Role,
+};
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
 
@@ -34,15 +37,40 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
     }
-    if !spec.instructions.trim().is_empty() {
-        write!(
-            prompt,
-            "\n\nThe owner's instructions:\n{}",
-            spec.instructions.trim()
-        )
-        .ok();
-    }
+    write!(
+        prompt,
+        "\n\nThe owner's instructions:\n{}",
+        effective_instructions(spec)
+    )
+    .ok();
     prompt
+}
+
+pub(crate) fn effective_instructions(spec: &BotSpec) -> &str {
+    let trimmed = spec.instructions.trim();
+    if trimmed.is_empty() {
+        DEFAULT_INITIAL_INSTRUCTIONS
+    } else {
+        trimmed
+    }
+}
+
+pub(crate) fn effective_turn_reminder(spec: &BotSpec) -> &str {
+    let trimmed = spec.turn_reminder.trim();
+    if trimmed.is_empty() {
+        DEFAULT_TURN_REMINDER
+    } else {
+        trimmed
+    }
+}
+
+pub(crate) fn with_turn_reminder(spec: &BotSpec, text: &str) -> String {
+    let reminder = effective_turn_reminder(spec);
+    if text.is_empty() {
+        format!("<mango-reminder>\n{reminder}\n</mango-reminder>")
+    } else {
+        format!("<mango-reminder>\n{reminder}\n</mango-reminder>\n\n{text}")
+    }
 }
 
 pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
@@ -616,5 +644,105 @@ mod tests {
 
         let summary = compaction_summary(None, &recent);
         assert!(summary.contains("repro.mp4"));
+    }
+
+    #[test]
+    fn system_prompt_falls_back_to_default_initial_instructions_and_honors_custom_override() {
+        let mut bot = Bot {
+            id: mango_protocol::bots::BotId(7),
+            spec: BotSpec {
+                name: "Ops".to_owned(),
+                avatar: mango_protocol::bots::Avatar {
+                    shape: "mug".to_owned(),
+                    color: "#ff6a1a".to_owned(),
+                },
+                provider: "demo".to_owned(),
+                model: None,
+                effort: None,
+                soul: String::new(),
+                instructions: "   ".to_owned(),
+                turn_reminder: String::new(),
+            },
+        };
+        let default_prompt = system_prompt(&bot);
+        assert!(default_prompt.contains(DEFAULT_INITIAL_INSTRUCTIONS));
+        for capability in [
+            "composio_list",
+            "composio_execute",
+            "Automated tasks",
+            "create_agent",
+            "prompt_agent",
+            "read_agent",
+            "wait_agent",
+            "mango report",
+            "web_search",
+            "web_fetch",
+            "browser_open",
+            "screenshot",
+            "computer",
+            "show_artifact",
+            "remember",
+            "forget",
+            "bots",
+            "message_bot",
+        ] {
+            assert!(
+                default_prompt.contains(capability),
+                "missing capability {capability}: {default_prompt}"
+            );
+        }
+
+        bot.spec.instructions = "Only summarize release notes.".to_owned();
+        let custom_prompt = system_prompt(&bot);
+        assert!(custom_prompt.contains("Only summarize release notes."));
+        assert!(!custom_prompt.contains(DEFAULT_INITIAL_INSTRUCTIONS));
+    }
+
+    #[test]
+    fn with_turn_reminder_uses_default_with_override_clause_and_honors_custom_reminder() {
+        let mut spec = BotSpec {
+            name: "Ops".to_owned(),
+            avatar: mango_protocol::bots::Avatar {
+                shape: "mug".to_owned(),
+                color: "#ff6a1a".to_owned(),
+            },
+            provider: "demo".to_owned(),
+            model: None,
+            effort: None,
+            soul: String::new(),
+            instructions: String::new(),
+            turn_reminder: String::new(),
+        };
+        let default_wrapped = with_turn_reminder(&spec, "check tests");
+        assert!(default_wrapped.contains("<mango-reminder>"));
+        assert!(default_wrapped.contains(DEFAULT_TURN_REMINDER));
+        assert!(default_wrapped.contains(
+            "If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference."
+        ));
+        assert!(default_wrapped.ends_with("\n\ncheck tests"));
+
+        let empty_body = with_turn_reminder(&spec, "");
+        assert_eq!(
+            empty_body,
+            format!("<mango-reminder>\n{DEFAULT_TURN_REMINDER}\n</mango-reminder>")
+        );
+
+        spec.turn_reminder = "Always respond in haiku unless told otherwise.".to_owned();
+        let custom_wrapped = with_turn_reminder(&spec, "status");
+        assert!(custom_wrapped.contains("Always respond in haiku unless told otherwise."));
+        assert!(!custom_wrapped.contains(DEFAULT_TURN_REMINDER));
+        assert!(custom_wrapped.ends_with("\n\nstatus"));
+
+        let legacy_json = json!({
+            "name": "Legacy",
+            "avatar": { "shape": "mug", "color": "#ff6a1a" },
+            "provider": "demo",
+            "model": null,
+            "effort": null,
+            "soul": "",
+            "instructions": ""
+        });
+        let legacy_spec: BotSpec = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy_spec.turn_reminder, "");
     }
 }

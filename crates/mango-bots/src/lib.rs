@@ -10,6 +10,7 @@ mod store;
 mod web_search;
 
 pub use composio::COMPOSIO_VAULT_ENTRY;
+pub use mango_protocol::bots::{DEFAULT_INITIAL_INSTRUCTIONS, DEFAULT_TURN_REMINDER};
 pub use peers::{ConfiguredPeer, local_hostname, read_configured_peers, read_local_place_name};
 pub use providers::TransportKind;
 pub use runners::{Runners, exec_agent};

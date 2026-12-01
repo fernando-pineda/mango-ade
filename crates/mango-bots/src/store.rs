@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS bots (
     model TEXT,
     effort TEXT,
     soul TEXT NOT NULL,
-    instructions TEXT NOT NULL
+    instructions TEXT NOT NULL,
+    turn_reminder TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -79,7 +80,8 @@ CREATE INDEX IF NOT EXISTS composio_connections_by_bot_toolkit
     ON composio_connections (bot, toolkit, updated_at_ms DESC, id DESC);
 ";
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions";
+const BOT_COLUMNS: &str =
+    "id, name, shape, color, provider, model, effort, soul, instructions, turn_reminder";
 const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,8 +130,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, turn_reminder)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -138,7 +140,8 @@ impl Store {
                     spec.model,
                     spec.effort,
                     spec.soul,
-                    spec.instructions
+                    spec.instructions,
+                    spec.turn_reminder
                 ],
             )
             .map_err(storage)?;
@@ -151,7 +154,7 @@ impl Store {
             .connection()
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
-                 effort = ?7, soul = ?8, instructions = ?9 WHERE id = ?1",
+                 effort = ?7, soul = ?8, instructions = ?9, turn_reminder = ?10 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -161,7 +164,8 @@ impl Store {
                     spec.model,
                     spec.effort,
                     spec.soul,
-                    spec.instructions
+                    spec.instructions,
+                    spec.turn_reminder
                 ],
             )
             .map_err(storage)?;
@@ -813,6 +817,7 @@ fn composio_binding(row: &Row<'_>) -> rusqlite::Result<BotComposioBinding> {
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "effort", "TEXT")?;
+    add_column_if_missing(connection, "bots", "turn_reminder", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
@@ -899,6 +904,7 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             effort: row.get(6)?,
             soul: row.get(7)?,
             instructions: row.get(8)?,
+            turn_reminder: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
         },
     })
 }
@@ -963,6 +969,7 @@ mod tests {
             effort: None,
             soul: String::new(),
             instructions: String::new(),
+            turn_reminder: String::new(),
         }
     }
 
@@ -1083,13 +1090,19 @@ mod tests {
         assert_eq!(bots.len(), 1);
         assert_eq!(bots[0].spec.name, "legacy");
         assert_eq!(bots[0].spec.effort, None);
+        assert_eq!(bots[0].spec.turn_reminder, "");
         let mut updated = bots[0].spec.clone();
         updated.effort = Some("high".to_owned());
+        updated.instructions = "Custom initial instructions".to_owned();
+        updated.turn_reminder = "Custom per-turn reminder".to_owned();
         store.update(bots[0].id, updated).unwrap();
-        assert_eq!(
-            store.bot(bots[0].id).unwrap().spec.effort.as_deref(),
-            Some("high")
-        );
+        drop(store);
+
+        let reopened = Store::open(&path).unwrap();
+        let persisted = reopened.bot(bots[0].id).unwrap();
+        assert_eq!(persisted.spec.effort.as_deref(), Some("high"));
+        assert_eq!(persisted.spec.instructions, "Custom initial instructions");
+        assert_eq!(persisted.spec.turn_reminder, "Custom per-turn reminder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

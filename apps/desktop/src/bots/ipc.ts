@@ -14,6 +14,7 @@ const specSchema = v.object({
   effort: v.nullable(v.string()),
   soul: v.string(),
   instructions: v.string(),
+  turn_reminder: v.optional(v.string(), ""),
 })
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })

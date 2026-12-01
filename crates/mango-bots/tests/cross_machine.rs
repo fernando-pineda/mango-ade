@@ -306,6 +306,7 @@ impl MachineNode {
                 effort: None,
                 soul: String::new(),
                 instructions: String::new(),
+                turn_reminder: String::new(),
             }))
             .await
             .unwrap()
