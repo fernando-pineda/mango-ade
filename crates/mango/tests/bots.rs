@@ -113,6 +113,7 @@ impl Host {
             .request_stream::<Bots>(BotsRequest::Send {
                 bot,
                 text: text.to_owned(),
+                images: Vec::new(),
             })
             .await
             .unwrap();
@@ -789,6 +790,7 @@ async fn a_running_reply_is_exclusive_visible_and_its_key_ends_with_it() {
                 let again = BotsRequest::Send {
                     bot,
                     text: "again".to_owned(),
+                    images: Vec::new(),
                 };
                 assert_eq!(
                     host.request(again).await,
@@ -1231,6 +1233,7 @@ async fn dropped_client_stream_does_not_stop_turn_and_persists_full_reply() {
             .request_stream::<Bots>(BotsRequest::Send {
                 bot,
                 text: format!("background {}", gate.display()),
+                images: Vec::new(),
             })
             .await
             .unwrap();
@@ -1315,6 +1318,7 @@ async fn subscribe_mid_turn_replays_parts_and_streams_remaining_events() {
             .request_stream::<Bots>(BotsRequest::Send {
                 bot,
                 text: format!("background {}", gate.display()),
+                images: Vec::new(),
             })
             .await
             .unwrap();
@@ -1707,4 +1711,150 @@ async fn web_tools_ssrf_and_external_tool_traces_persist_in_history() {
             ..
         } if name == "custom_fetch" && text == "fetched 42 lines"
     )));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persist_in_history() {
+    use mango_protocol::bots::BotImage;
+
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"no-vision\"\nlabel = \"No Vision\"\ncommand = \"{}\"\nrestricted = true\n[provider.env]\nFAKE_ACP_IMAGE_CAPABLE = \"0\"\n",
+        fake_provider(),
+        fake_agent().display()
+    );
+    let host = Host::with_providers(&providers);
+    let vision_bot = create(&host, None).await;
+    let png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+
+    let mut client = host.client().await;
+    let (response, mut events) = client
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot: vision_bot,
+            text: "inspect".to_owned(),
+            images: vec![BotImage {
+                mime_type: "image/png".to_owned(),
+                name: Some("clip.png".to_owned()),
+                data: png.clone(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(response, BotsResponse::Accepted);
+    let mut seen = Vec::new();
+    while let Some(event) = events.next().await {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        seen.push(event);
+        if last {
+            break;
+        }
+    }
+    assert_eq!(said(&seen), "images=1 mimes=image/png text=inspect");
+
+    let mut client2 = host.client().await;
+    let (response2, mut events2) = client2
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot: vision_bot,
+            text: String::new(),
+            images: vec![BotImage {
+                mime_type: "image/png".to_owned(),
+                name: None,
+                data: png.clone(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(response2, BotsResponse::Accepted);
+    let mut seen2 = Vec::new();
+    while let Some(event) = events2.next().await {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        seen2.push(event);
+        if last {
+            break;
+        }
+    }
+    assert_eq!(said(&seen2), "images=1 mimes=image/png text=");
+
+    let BotsResponse::History {
+        messages,
+        replying: None,
+    } = host.request(BotsRequest::History(vision_bot)).await
+    else {
+        panic!("no history");
+    };
+    assert!(matches!(
+        &messages[0].parts[..],
+        [
+            Part::Image { mime_type, name, data },
+            Part::Text(text),
+        ] if mime_type == "image/png" && name.as_deref() == Some("clip.png") && data == &png && text == "inspect"
+    ));
+    assert!(matches!(
+        &messages[2].parts[..],
+        [Part::Image { mime_type, name: None, data }] if mime_type == "image/png" && data == &png
+    ));
+
+    let mut plain_spec = spec(None);
+    plain_spec.provider = "no-vision".to_owned();
+    let BotsResponse::Bot(plain_bot) = host.request(BotsRequest::Create(plain_spec)).await else {
+        panic!("create no-vision failed");
+    };
+    let mut client3 = host.client().await;
+    let (response3, mut events3) = client3
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot: plain_bot.id,
+            text: "check fallback".to_owned(),
+            images: vec![BotImage {
+                mime_type: "image/png".to_owned(),
+                name: Some("fallback.png".to_owned()),
+                data: png.clone(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(response3, BotsResponse::Accepted);
+    let mut seen3 = Vec::new();
+    while let Some(event) = events3.next().await {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        seen3.push(event);
+        if last {
+            break;
+        }
+    }
+    let reply = said(&seen3);
+    assert!(reply.contains("fallback_files=1"), "{reply}");
+    assert!(reply.contains("attachments/"), "{reply}");
+    assert!(!reply.contains("[Attached file:"), "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_waits_for_turn_completion_and_kills_unresponsive_agent_cleanly() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+
+    let stopped = host
+        .turn_with(bot, "hang-ignore-cancel", |event| {
+            let trigger = matches!(event, BotEvent::Text(text) if text == "ignoring");
+            let host = &host;
+            async move {
+                if trigger {
+                    assert_eq!(
+                        host.request(BotsRequest::Stop(bot)).await,
+                        BotsResponse::Accepted
+                    );
+                    assert!(!host.replying(bot).await);
+                }
+            }
+        })
+        .await;
+    assert!(
+        matches!(stopped.last(), Some(BotEvent::Failed(_))),
+        "{stopped:?}"
+    );
+    assert_eq!(
+        said(&host.turn(bot, "echo recovered").await),
+        "echo: recovered"
+    );
 }

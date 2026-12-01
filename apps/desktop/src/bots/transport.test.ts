@@ -5,7 +5,7 @@ import type { BotUIMessage } from "./chunks"
 import type { BotChunk } from "./ipc"
 
 const ipcMock = vi.hoisted(() => ({
-  sendToBot: vi.fn<(place: string, bot: number, text: string, onChunk: (chunk: BotChunk) => void) => Promise<void>>(),
+  sendToBot: vi.fn<(place: string, bot: number, text: string, images: unknown, onChunk: (chunk: BotChunk) => void) => Promise<void>>(),
   subscribeToBot: vi.fn<(place: string, bot: number, onChunk: (chunk: BotChunk) => void) => Promise<boolean>>(),
   stopBot: vi.fn<(place: string, bot: number) => Promise<void>>(),
   botHistory: vi.fn(),
@@ -39,7 +39,7 @@ describe("botTransport", () => {
 
   it("detaches locally on abort without calling stopBot on the daemon", async () => {
     const captured: { deliver: ((chunk: BotChunk) => void) | null } = { deliver: null }
-    ipcMock.sendToBot.mockImplementation((_place, _bot, _text, onChunk) => {
+    ipcMock.sendToBot.mockImplementation((_place, _bot, _text, _images, onChunk) => {
       captured.deliver = onChunk
       return new Promise(() => {})
     })
@@ -98,15 +98,53 @@ describe("botTransport", () => {
     expect(ipcMock.stopBot).not.toHaveBeenCalled()
   })
 
-  it("calls stopBot explicitly only through stopBotTurn", async () => {
+  it("sends structured image attachments and image-only messages without stringifying files", async () => {
+    ipcMock.sendToBot.mockImplementation((_place, _bot, _text, _images, onChunk) => {
+      onChunk({ type: "text", delta: "saw image" })
+      onChunk({ type: "finished" })
+      return Promise.resolve()
+    })
+
+    const transport = botTransport("local", 7)
+    const messages: BotUIMessage[] = [
+      {
+        id: "u1",
+        role: "user",
+        parts: [
+          { type: "file", mediaType: "image/png", filename: "shot.png", url: "data:image/png;base64,AQID" },
+        ],
+      },
+    ]
+    const stream = await transport.sendMessages({
+      chatId: "local-7",
+      messages,
+      abortSignal: undefined,
+      trigger: "submit-message",
+      messageId: undefined,
+    })
+    await drain(stream)
+
+    expect(ipcMock.sendToBot).toHaveBeenCalledWith(
+      "local",
+      7,
+      "",
+      [{ mimeType: "image/png", name: "shot.png", dataBase64: "AQID" }],
+      expect.any(Function),
+    )
+  })
+
+  it("calls stopBot explicitly only through stopBotTurn and clears watching state", async () => {
     const stopLocal = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
     const onFailure = vi.fn<(message: string | null) => void>()
+    const onSettled = vi.fn<() => void>()
 
-    stopBotTurn("local", 7, true, stopLocal, onFailure)
+    stopBotTurn("local", 7, true, stopLocal, onFailure, { onSettled })
+    await Promise.resolve()
     await Promise.resolve()
 
     expect(onFailure).toHaveBeenCalledWith(null)
     expect(stopLocal).toHaveBeenCalledTimes(1)
     expect(ipcMock.stopBot).toHaveBeenCalledWith("local", 7)
+    expect(onSettled).toHaveBeenCalledTimes(1)
   })
 })

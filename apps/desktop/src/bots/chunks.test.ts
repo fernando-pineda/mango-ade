@@ -158,4 +158,21 @@ describe("chat events", () => {
     unsub()
     expect(seen).toEqual(["PR #42 opened"])
   })
+
+  it("maps stored image parts to FileUIPart data URLs", () => {
+    const [message] = storedToUi([
+      {
+        role: "user",
+        sentAtMs: 1_700_000_000_000,
+        parts: [
+          { type: "image", mimeType: "image/png", name: "screen.png", data: "AQID" },
+          { type: "text", text: "What is this?" },
+        ],
+      },
+    ])
+    expect(message?.parts).toEqual([
+      { type: "file", mediaType: "image/png", filename: "screen.png", url: "data:image/png;base64,AQID" },
+      { type: "text", text: "What is this?", state: "done" },
+    ])
+  })
 })

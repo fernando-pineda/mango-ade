@@ -4,11 +4,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::bots::{
-    Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotSpec, Bots,
-    BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioActionInfo, ComposioAuthLink,
-    ComposioConnectionState, ComposioIntegration, ComposioOverview, Computer, DiscoveredMcp,
-    Effort, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role, ScrollDirection,
-    TaskRunStatus,
+    Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage,
+    BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioActionInfo,
+    ComposioAuthLink, ComposioConnectionState, ComposioIntegration, ComposioOverview, Computer,
+    DiscoveredMcp, Effort, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role,
+    ScrollDirection, TaskRunStatus,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -91,6 +91,15 @@ pub enum OutcomeDto {
     Failed { reason: String },
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachmentInput {
+    pub mime_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub data_base64: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum PartDto {
@@ -104,6 +113,13 @@ pub enum PartDto {
         call: u64,
         action: ActionDto,
         outcome: Option<OutcomeDto>,
+    },
+    Image {
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        data: String,
     },
 }
 
@@ -513,6 +529,15 @@ impl From<Part> for PartDto {
                 action: action.into(),
                 outcome: outcome.map(OutcomeDto::from),
             },
+            Part::Image {
+                mime_type,
+                name,
+                data,
+            } => Self::Image {
+                mime_type,
+                name,
+                data: STANDARD.encode(data),
+            },
         }
     }
 }
@@ -760,13 +785,28 @@ pub async fn send(
     connector: &Connector,
     bot: u64,
     text: String,
+    images: Vec<ImageAttachmentInput>,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
+    let decoded = images
+        .into_iter()
+        .map(|image| {
+            let data = STANDARD
+                .decode(&image.data_base64)
+                .map_err(|_| CommandError::Refused("invalid base64 image data".to_owned()))?;
+            Ok(BotImage {
+                mime_type: image.mime_type,
+                name: image.name,
+                data,
+            })
+        })
+        .collect::<Result<Vec<_>, CommandError>>()?;
     let mut client = connector.connect().await?;
     let (response, events) = client
         .request_stream::<Bots>(BotsRequest::Send {
             bot: BotId(bot),
             text,
+            images: decoded,
         })
         .await?;
     refuse(response)?;

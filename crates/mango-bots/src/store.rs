@@ -734,4 +734,25 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn image_parts_round_trip_in_history() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("vision")).unwrap();
+        let png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let message = ChatMessage {
+            role: Role::User,
+            parts: vec![
+                Part::Image {
+                    mime_type: "image/png".to_owned(),
+                    name: Some("shot.png".to_owned()),
+                    data: png.clone(),
+                },
+                Part::Text("Inspect this".to_owned()),
+            ],
+            sent_at_ms: 42,
+        };
+        store.add_message(bot.id, &message).unwrap();
+        assert_eq!(store.history(bot.id, 10).unwrap(), vec![message]);
+    }
 }

@@ -84,7 +84,19 @@ const partSchema = v.variant("type", [
   v.object({ type: v.literal("text"), text: v.string() }),
   v.object({ type: v.literal("reasoning"), text: v.string() }),
   v.object({ type: v.literal("tool"), call: v.number(), action: actionSchema, outcome: v.nullable(outcomeSchema) }),
+  v.object({
+    type: v.literal("image"),
+    mimeType: v.string(),
+    name: v.optional(v.string()),
+    data: v.string(),
+  }),
 ])
+
+export type BotImageInput = {
+  mimeType: string
+  name?: string
+  dataBase64: string
+}
 
 const agentOriginSchema = v.object({
   session: v.number(),
@@ -176,12 +188,18 @@ export async function botHistory(place: PlaceId, bot: number): Promise<StoredHis
   return v.parse(historySchema, await invoke("bot_history", { place, bot }))
 }
 
-export async function sendToBot(place: PlaceId, bot: number, text: string, onChunk: (chunk: BotChunk) => void): Promise<void> {
+export async function sendToBot(
+  place: PlaceId,
+  bot: number,
+  text: string,
+  images: readonly BotImageInput[],
+  onChunk: (chunk: BotChunk) => void,
+): Promise<void> {
   const chunks = new Channel<BotChunk>()
   chunks.onmessage = (chunk) => {
     onChunk(v.parse(chunkSchema, chunk))
   }
-  await invoke("send_to_bot", { place, bot, text, chunks })
+  await invoke("send_to_bot", { place, bot, text, images, chunks })
 }
 
 export async function subscribeToBot(place: PlaceId, bot: number, onChunk: (chunk: BotChunk) => void): Promise<boolean> {

@@ -462,6 +462,11 @@ impl Agent {
                     }
                 }
             }
+            "hang-ignore-cancel" => {
+                self.say("ignoring");
+                while self.incoming.recv().is_ok() {}
+                return Ok("cancelled");
+            }
             _ => self.say("unknown command"),
         }
         Ok("end_turn")
@@ -497,9 +502,14 @@ fn main() {
         let params = &message["params"];
         let result = match message["method"].as_str().unwrap_or_default() {
             "initialize" => {
+                let image_capable =
+                    std::env::var("FAKE_ACP_IMAGE_CAPABLE").ok().as_deref() != Some("0");
                 let mut initialized = json!({
                     "protocolVersion": 1,
-                    "agentCapabilities": { "sessionCapabilities": { "systemPrompt": { "mode": { "override": {} } } } },
+                    "agentCapabilities": {
+                        "promptCapabilities": { "image": image_capable },
+                        "sessionCapabilities": { "systemPrompt": { "mode": { "override": {} } } },
+                    },
                 });
                 if std::env::var_os(SIGNED_IN_FILE).is_some() {
                     initialized["agentCapabilities"]["auth"] = json!({ "status": {} });
@@ -595,11 +605,49 @@ fn main() {
                 })
             }
             "session/prompt" => {
-                let text = params["prompt"][0]["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                match agent.prompt(&text) {
+                let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
+                let mut text_parts = Vec::new();
+                let mut mimes = Vec::new();
+                for block in &blocks {
+                    match block["type"].as_str() {
+                        Some("text") => {
+                            if let Some(part) = block["text"].as_str() {
+                                text_parts.push(part);
+                            }
+                        }
+                        Some("image") => {
+                            let mime = block["mimeType"].as_str().unwrap_or("unknown");
+                            let has_data = block["data"].as_str().is_some_and(|s| !s.is_empty());
+                            if has_data {
+                                mimes.push(mime.to_owned());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let text = text_parts.join("\n");
+                let outcome = if !mimes.is_empty() {
+                    let clean_text = text
+                        .rsplit_once("</mango-context>\n\n")
+                        .map_or(text.as_str(), |(_, rest)| rest);
+                    agent.say(&format!(
+                        "images={} mimes={} text={clean_text}",
+                        mimes.len(),
+                        mimes.join(",")
+                    ));
+                    Ok("end_turn")
+                } else if text.contains("attachments/") {
+                    let existing = text
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("- "))
+                        .filter(|rel| std::path::Path::new(rel.trim()).is_file())
+                        .count();
+                    agent.say(&format!("fallback_files={existing} {text}"));
+                    Ok("end_turn")
+                } else {
+                    agent.prompt(&text)
+                };
+                match outcome {
                     Ok(reason) => json!({ "stopReason": reason }),
                     Err(message) => {
                         send(json!({

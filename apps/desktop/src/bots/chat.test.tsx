@@ -366,4 +366,121 @@ describe("BotChat", () => {
     expect(html).toContain("custom_docs")
     expect(html).toContain("Found the official Rust documentation.")
   })
+
+  it("renders user image thumbnails inside the user bubble instead of [Attached file:] text", () => {
+    const history: BotUIMessage[] = [
+      {
+        id: "u-img",
+        role: "user",
+        parts: [
+          { type: "file", mediaType: "image/png", filename: "bug.png", url: "data:image/png;base64,AQID" },
+          { type: "text", text: "Look at this screenshot" },
+        ],
+      },
+      {
+        id: "u-img-only",
+        role: "user",
+        parts: [
+          { type: "file", mediaType: "image/jpeg", filename: "only.jpg", url: "data:image/jpeg;base64,BAUG" },
+        ],
+      },
+    ]
+
+    const html = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={history}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(html).toContain("data:image/png;base64,AQID")
+    expect(html).toContain("data:image/jpeg;base64,BAUG")
+    expect(html).toContain('data-user-image=""')
+    expect(html).toContain("Look at this screenshot")
+    expect(html).not.toContain("[Attached file:")
+  })
+
+  it("prepares pasted/attached images as FileUIParts without [Attached file:] text and allows image-only sends", async () => {
+    const { prepareBotMessagePayload } = await import("@/components/ai-elements/prompt-attachments")
+    const pngBytes = new Uint8Array([137, 80, 78, 71])
+    const file = new File([pngBytes], "paste.png", { type: "image/png" })
+    const result = await prepareBotMessagePayload("", [
+      {
+        id: "1",
+        name: "paste.png",
+        mediaType: "image/png",
+        size: pngBytes.byteLength,
+        url: "blob:http://localhost/1",
+        file,
+      },
+    ])
+    expect("error" in result).toBe(false)
+    if ("error" in result) return
+    expect(result.text).toBe("")
+    expect(result.files).toEqual([
+      {
+        type: "file",
+        mediaType: "image/png",
+        filename: "paste.png",
+        url: "data:image/png;base64,iVBORw==",
+      },
+    ])
+  })
+
+  it("composes PromptInputSubmit onStop with TooltipTrigger onClick without overwriting stop", async () => {
+    const { composeSubmitClick, PromptInput, PromptInputSubmit } = await import("@/components/ai-elements/prompt-input")
+    const { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } = await import("@/components/ui/tooltip")
+    const onStop = vi.fn()
+    const tooltipOnClick = vi.fn()
+    const preventDefault = vi.fn()
+    const handler = composeSubmitClick(true, onStop, tooltipOnClick)
+    handler({ preventDefault })
+    expect(tooltipOnClick).toHaveBeenCalledTimes(1)
+    expect(onStop).toHaveBeenCalledTimes(1)
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <PromptInput busy commands={[]} value="" onSubmit={() => {}} onValueChange={() => {}}>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <PromptInputSubmit
+                  busy
+                  status="streaming"
+                  onClick={tooltipOnClick}
+                  onStop={onStop}
+                />
+              }
+            />
+            <TooltipContent>
+              <p>Stop</p>
+            </TooltipContent>
+          </Tooltip>
+        </PromptInput>
+      </TooltipProvider>,
+    )
+    expect(html).toContain('data-composer-stop=""')
+    expect(html).toContain('type="button"')
+    expect(html).toContain('aria-label="Stop"')
+  })
+
+  it("renders ImageLightboxBody with full-size image and English close button", async () => {
+    const { Dialog } = await import("@/components/ui/dialog")
+    const { ImageLightboxBody } = await import("./user-message-content")
+    const html = renderToStaticMarkup(
+      <Dialog open>
+        <ImageLightboxBody image={{ url: "data:image/png;base64,AQID", alt: "bug.png" }} />
+      </Dialog>,
+    )
+    expect(html).toContain("bug.png")
+    expect(html).toContain("data:image/png;base64,AQID")
+    expect(html).toContain('aria-label="Close image preview"')
+  })
 })

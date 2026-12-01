@@ -1,14 +1,15 @@
 import { useChat } from "@ai-sdk/react"
 import { useEffect, useMemo, useState } from "react"
 
-import { stopBotTurn, useBotBackgroundSync, useBotHistory } from "@/bots/background-sync"
+import { useBotBackgroundSync, useBotHistory } from "@/bots/background-sync"
 import { BotAvatar } from "@/bots/bot-avatar"
 import { avatarState, userMessageText } from "@/bots/chat"
 import { ChatEventNotice } from "@/bots/chat-event-notice"
 import { appendReport, type BotUIMessage } from "@/bots/chunks"
 import { botSlashCommands } from "@/bots/commands"
 import type { Bot, Provider } from "@/bots/ipc"
-import { formatPromptWithAttachments } from "@/components/ai-elements/prompt-attachments"
+import { dispatchPreparedBotMessage, UserMessageContent } from "@/bots/user-message-content"
+import { prepareBotMessagePayload } from "@/components/ai-elements/prompt-attachments"
 import { AssistantParts } from "@/bots/parts"
 import { ComposioDialog } from "@/bots/composio-dialog"
 import { ScreenDialog } from "@/bots/screen-dialog"
@@ -66,7 +67,7 @@ function MobileBotChat({
     messages: history,
     transport,
   })
-  const activeReplying = useBotBackgroundSync({
+  const { activeReplying, stopTurn } = useBotBackgroundSync({
     place,
     bot: bot.id,
     status,
@@ -184,11 +185,8 @@ function MobileBotChat({
                           <Message align="end">
                             <MessageContent>
                               <Bubble align="end" className="bg-[#1c1c1f] text-[14px] text-white" variant="muted">
-                                <BubbleContent className="whitespace-pre-wrap">
-                                  {message.parts
-                                    .filter((part) => part.type === "text")
-                                    .map((part) => part.text)
-                                    .join("\n")}
+                                <BubbleContent>
+                                  <UserMessageContent message={message} tone="mobile" />
                                 </BubbleContent>
                               </Bubble>
                             </MessageContent>
@@ -247,13 +245,17 @@ function MobileBotChat({
         status={status}
         onStop={() => {
           if (!busy) return
-          stopBotTurn(place, bot.id, running, stop, setActionError)
+          stopTurn(setActionError)
         }}
         onSubmit={async ({ text, files }) => {
           setActionError(null)
-          const payload = await formatPromptWithAttachments(text, files)
-          if (payload.length === 0) return
-          await sendMessage({ text: payload })
+          const payload = await prepareBotMessagePayload(text, files)
+          if ("error" in payload) {
+            setActionError(payload.error)
+            return
+          }
+          if (payload.text.length === 0 && payload.files.length === 0) return
+          await dispatchPreparedBotMessage(sendMessage, payload)
         }}
       />
 
