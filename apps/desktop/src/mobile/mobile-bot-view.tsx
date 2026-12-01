@@ -126,7 +126,7 @@ function MobileBotChat({
   const actions: ComposerAction[] = [
     {
       id: "composio",
-      label: "Conectar MCPs",
+      label: "Connect MCPs",
       icon: <BlocksIcon size={14} />,
       onSelect: () => {
         setComposioOpen(true)
@@ -182,7 +182,7 @@ function MobileBotChat({
             title={bot.spec.name}
             trailing={
               <button
-                aria-label="Conectar MCPs"
+                aria-label="Connect MCPs"
                 className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 text-[12px] font-medium text-white transition-colors active:bg-white/[0.14]"
                 data-connect-mcps=""
                 type="button"
@@ -191,7 +191,7 @@ function MobileBotChat({
                 }}
               >
                 <BlocksIcon size={14} />
-                <span>Conectar MCPs</span>
+                <span>Connect MCPs</span>
               </button>
             }
             onOpenDrawer={onOpenDrawer}

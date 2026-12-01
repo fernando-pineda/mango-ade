@@ -52,21 +52,21 @@ function ConnectionStatus({ state }: { state: ComposioConnectionState }) {
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
           <span className="size-1.5 rounded-full bg-emerald-500" />
-          Conectado
+          Connected
         </span>
       )
     case "pending":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-amber-400">
           <LoaderIcon animate loop size={11} />
-          Pendiente
+          Pending
         </span>
       )
     case "disconnected":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
           <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-          Disponible
+          Available
         </span>
       )
   }
@@ -78,28 +78,28 @@ function TaskStatus({ status }: { status: TaskRunStatus }) {
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
           <span className="size-1.5 rounded-full bg-emerald-500" />
-          Completada
+          Completed
         </span>
       )
     case "failed":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-destructive">
           <span className="size-1.5 rounded-full bg-destructive" />
-          Error
+          Failed
         </span>
       )
     case "running":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
           <LoaderIcon animate loop size={11} />
-          Ejecutando
+          Running
         </span>
       )
     case "idle":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
           <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-          Sin ejecutar
+          Idle
         </span>
       )
   }
@@ -124,7 +124,7 @@ function InlineVaultKeyForm({
     event.preventDefault()
     const trimmed = apiKey.trim()
     if (trimmed === "") {
-      setError("Ingresa tu API key de Composio.")
+      setError("Enter your Composio API key.")
       return
     }
     setSaving(true)
@@ -150,10 +150,10 @@ function InlineVaultKeyForm({
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <div className="min-w-0 flex-1">
           <p className="text-xs font-medium text-foreground">
-            {configured ? "Actualizar API key de Composio" : "API key de Composio"}
+            {configured ? "Update Composio API key" : "Composio API key"}
           </p>
           <p className="text-[11px] text-muted-foreground">
-            Se guarda en Mango Vault bajo <span className="font-mono text-foreground/80">{entryName}</span>.
+            Stored in Mango Vault under <span className="font-mono text-foreground/80">{entryName}</span>.
           </p>
         </div>
 
@@ -177,11 +177,11 @@ function InlineVaultKeyForm({
             type="submit"
           >
             {saving ? <LoaderIcon animate loop size={12} /> : null}
-            Guardar
+            Save key
           </Button>
           {onCancel !== undefined ? (
             <Button className="shrink-0" size="sm" type="button" variant="ghost" onClick={onCancel}>
-              Cancelar
+              Cancel
             </Button>
           ) : null}
         </div>
@@ -264,15 +264,15 @@ function CreateTaskForm({
     const cleanToolkit = toolkit.trim().toLowerCase()
     const cleanAction = action.trim()
     if (cleanName === "") {
-      setError("Escribe un nombre para la tarea.")
+      setError("Enter a task name.")
       return
     }
     if (cleanToolkit === "") {
-      setError("Selecciona o escribe un MCP.")
+      setError("Select or enter an MCP.")
       return
     }
     if (cleanAction === "") {
-      setError("Selecciona o escribe la acción MCP.")
+      setError("Select or enter an MCP action.")
       return
     }
     const paramsError = validateParamsJson(paramsJson)
@@ -310,18 +310,18 @@ function CreateTaskForm({
       onSubmit={handleSubmit}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">Nueva tarea automatizada</span>
+        <span className="text-xs font-medium text-foreground">New automated task</span>
         <Button size="xs" type="button" variant="ghost" onClick={onCancel}>
-          Cancelar
+          Cancel
         </Button>
       </div>
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">Nombre</span>
+          <span className="text-[11px] text-muted-foreground">Name</span>
           <Input
             className="h-8 text-xs"
-            placeholder="Revisar issues abiertos"
+            placeholder="Check open issues"
             value={name}
             onChange={(event) => {
               setName(event.target.value)
@@ -330,7 +330,7 @@ function CreateTaskForm({
         </label>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">Frecuencia</span>
+          <span className="text-[11px] text-muted-foreground">Schedule</span>
           <Select
             value={scheduleSecs}
             onValueChange={(next) => {
@@ -367,7 +367,7 @@ function CreateTaskForm({
               }}
             >
               <SelectTrigger className="h-8 text-xs">
-                <SelectValue placeholder="Selecciona un MCP">
+                <SelectValue placeholder="Select an MCP">
                   {selectedIntegration !== undefined ? (
                     <span className="inline-flex min-w-0 items-center gap-2">
                       <ProviderIcon
@@ -408,7 +408,7 @@ function CreateTaskForm({
 
         <label className="flex flex-col gap-1">
           <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            Acción MCP
+            MCP action
             {loadingActions ? <LoaderIcon animate loop size={11} /> : null}
           </span>
           {actions.length > 0 ? (
@@ -419,7 +419,7 @@ function CreateTaskForm({
               }}
             >
               <SelectTrigger className="h-8 text-xs">
-                <SelectValue placeholder="Selecciona una acción" />
+                <SelectValue placeholder="Select an action" />
               </SelectTrigger>
               <SelectContent>
                 {actions.map((item) => (
@@ -443,7 +443,7 @@ function CreateTaskForm({
       </div>
 
       <label className="flex flex-col gap-1">
-        <span className="text-[11px] text-muted-foreground">Parámetros (JSON)</span>
+        <span className="text-[11px] text-muted-foreground">Parameters (JSON)</span>
         <Textarea
           className="font-mono text-xs"
           placeholder='{"owner": "org", "repo": "app"}'
@@ -458,15 +458,15 @@ function CreateTaskForm({
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
           <Switch checked={enabled} onCheckedChange={setEnabled} />
-          Activar programación automática
+          Enable automatic schedule
         </label>
         <div className="flex items-center gap-1.5">
           <Button size="sm" type="button" variant="ghost" onClick={onCancel}>
-            Cancelar
+            Cancel
           </Button>
           <Button disabled={submitting} size="sm" type="submit">
             {submitting ? <LoaderIcon animate loop size={12} /> : null}
-            Crear tarea
+            Create task
           </Button>
         </div>
       </div>
@@ -624,7 +624,7 @@ export function ComposioDialog({
         },
         (failure: unknown) => {
           setConnectingToolkit(null)
-          setActionError(`No se pudo iniciar OAuth para ${slug}: ${String(failure)}`)
+          setActionError(`Failed to start OAuth for ${slug}: ${String(failure)}`)
         },
       )
   }
@@ -655,7 +655,7 @@ export function ComposioDialog({
       },
       (failure: unknown) => {
         setTaskBusy(task.id, false)
-        setActionError(`No se pudo actualizar la tarea: ${String(failure)}`)
+        setActionError(`Failed to update task: ${String(failure)}`)
       },
     )
   }
@@ -671,7 +671,7 @@ export function ComposioDialog({
       },
       (failure: unknown) => {
         setTaskBusy(task.id, false)
-        setActionError(`No se pudo ejecutar la tarea: ${String(failure)}`)
+        setActionError(`Failed to run task: ${String(failure)}`)
       },
     )
   }
@@ -686,7 +686,7 @@ export function ComposioDialog({
       },
       (failure: unknown) => {
         setTaskBusy(task.id, false)
-        setActionError(`No se pudo eliminar la tarea: ${String(failure)}`)
+        setActionError(`Failed to delete task: ${String(failure)}`)
       },
     )
   }
@@ -742,11 +742,11 @@ export function ComposioDialog({
               }}
             >
               {loading ? <LoaderIcon animate loop size={12} /> : null}
-              Actualizar
+              Refresh
             </Button>
             <DialogClose
               render={
-                <Button aria-label="Cerrar" size="icon-sm" type="button" variant="ghost">
+                <Button aria-label="Close" size="icon-sm" type="button" variant="ghost">
                   <XIcon size={14} />
                 </Button>
               }
@@ -778,7 +778,7 @@ export function ComposioDialog({
                   className="h-7 w-auto rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-transparent data-active:bg-background data-active:text-foreground data-active:shadow-xs"
                   value="tasks"
                 >
-                  Tareas
+                  Automated tasks
                   <span className="ml-1 text-[11px] tabular-nums text-muted-foreground">
                     {String(tasks.length)}
                   </span>
@@ -795,7 +795,7 @@ export function ComposioDialog({
                     setCreatingTask(true)
                   }}
                 >
-                  Nueva tarea
+                  New task
                 </Button>
               ) : null}
             </div>
@@ -817,7 +817,7 @@ export function ComposioDialog({
                 <span className="flex items-center gap-2">
                   <LoaderIcon animate loop size={12} />
                   <span>
-                    Esperando autorización OAuth para{" "}
+                    Waiting for OAuth authorization for{" "}
                     <span className="font-mono text-foreground">{pollingToolkit}</span>
                   </span>
                 </span>
@@ -829,7 +829,7 @@ export function ComposioDialog({
                     void refresh()
                   }}
                 >
-                  Verificar
+                  Check
                 </Button>
               </div>
             ) : null}
@@ -847,9 +847,9 @@ export function ComposioDialog({
           <TabsContent className="flex min-h-0 flex-1 flex-col overflow-hidden" value="mcps">
             <div className="flex flex-wrap items-center gap-2 px-3.5 pt-2.5 pb-2 sm:px-5 sm:pt-3 sm:pb-2.5">
               <Input
-                aria-label="Buscar MCP"
+                aria-label="Search MCPs"
                 className="h-8 min-w-[180px] flex-1 text-xs"
-                placeholder="Buscar MCP por nombre, slug o categoría..."
+                placeholder="Search MCPs..."
                 value={search}
                 onChange={(event) => {
                   setSearch(event.target.value)
@@ -867,7 +867,7 @@ export function ComposioDialog({
                     setPage(1)
                   }}
                 >
-                  Todos ({sortedIntegrations.length})
+                  All ({sortedIntegrations.length})
                 </Button>
                 <Button
                   className={cn("h-6 px-2 text-xs", filter === "connected" ? "bg-muted text-foreground" : "text-muted-foreground")}
@@ -879,7 +879,7 @@ export function ComposioDialog({
                     setPage(1)
                   }}
                 >
-                  Conectados ({connectedCount})
+                  Connected ({connectedCount})
                 </Button>
               </div>
             </div>
@@ -888,16 +888,16 @@ export function ComposioDialog({
               {overview === null && loadError === null ? (
                 <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
                   <LoaderIcon animate loop size={13} />
-                  Cargando catálogo de MCPs...
+                  Loading MCP catalog...
                 </div>
               ) : (
                 <div className="overflow-hidden rounded-lg border border-border">
                   <Table className="table-fixed" data-slot="mcps-table">
                     <TableHeader>
                       <TableRow className="bg-muted/30 hover:bg-muted/30">
-                        <TableHead className="w-[62%] sm:w-[52%]">Proveedor</TableHead>
-                        <TableHead className="hidden sm:table-cell sm:w-[20%]">Estado</TableHead>
-                        <TableHead className="w-[38%] text-right sm:w-[28%]">Acción</TableHead>
+                        <TableHead className="w-[62%] sm:w-[52%]">Provider</TableHead>
+                        <TableHead className="hidden sm:table-cell sm:w-[20%]">Status</TableHead>
+                        <TableHead className="w-[38%] text-right sm:w-[28%]">Action</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -907,10 +907,10 @@ export function ComposioDialog({
                             <div className="flex flex-col items-center gap-2.5 text-xs text-muted-foreground">
                               <span>
                                 {search.trim() !== ""
-                                  ? `Sin resultados para "${search.trim()}".`
+                                  ? `No results for "${search.trim()}".`
                                   : filter === "connected"
-                                    ? "Este bot aún no tiene MCPs conectados."
-                                    : "Configura tu API key de Composio para cargar el catálogo de MCPs."}
+                                    ? "No MCPs connected to this bot yet."
+                                    : "Add your Composio API key to load the MCP catalog."}
                               </span>
                               {trimmedSearchSlug !== "" && (overview?.configured ?? false) ? (
                                 <Button
@@ -922,7 +922,7 @@ export function ComposioDialog({
                                     handleConnect(trimmedSearchSlug)
                                   }}
                                 >
-                                  Conectar "{trimmedSearchSlug}" por OAuth
+                                  Connect "{trimmedSearchSlug}" with OAuth
                                 </Button>
                               ) : null}
                             </div>
@@ -961,7 +961,7 @@ export function ComposioDialog({
                                       <span className="truncate">{secondaryMeta}</span>
                                       {integration.state !== "disconnected" ? (
                                         <span className="shrink-0 sm:hidden">
-                                          · {integration.state === "connected" ? "Conectado" : "Pendiente"}
+                                          · {integration.state === "connected" ? "Connected" : "Pending"}
                                         </span>
                                       ) : null}
                                     </div>
@@ -984,7 +984,7 @@ export function ComposioDialog({
                                           openTaskCreatorFor(integration.toolkit)
                                         }}
                                       >
-                                        Tarea
+                                        Task
                                       </Button>
                                       <Button
                                         disabled={!(overview?.configured ?? false) || isConnecting}
@@ -996,7 +996,7 @@ export function ComposioDialog({
                                         }}
                                       >
                                         {isConnecting ? <LoaderIcon animate loop size={11} /> : null}
-                                        Reconectar
+                                        Reconnect
                                       </Button>
                                     </>
                                   ) : (
@@ -1010,7 +1010,7 @@ export function ComposioDialog({
                                       }}
                                     >
                                       {isConnecting ? <LoaderIcon animate loop size={11} /> : null}
-                                      {integration.state === "pending" ? "Reabrir" : "Conectar"}
+                                      {integration.state === "pending" ? "Reopen" : "Connect"}
                                     </Button>
                                   )}
                                 </div>
@@ -1031,7 +1031,7 @@ export function ComposioDialog({
                 data-slot="mcps-pagination"
               >
                 <span className="tabular-nums">
-                  {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filteredIntegrations.length)} de{" "}
+                  {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filteredIntegrations.length)} of{" "}
                   {filteredIntegrations.length}
                 </span>
                 <div className="flex items-center gap-1.5">
@@ -1044,7 +1044,7 @@ export function ComposioDialog({
                       setPage((current) => Math.max(1, current - 1))
                     }}
                   >
-                    Anterior
+                    Previous
                   </Button>
                   <span className="px-1.5 tabular-nums text-foreground">
                     {safePage} / {totalPages}
@@ -1058,7 +1058,7 @@ export function ComposioDialog({
                       setPage((current) => Math.min(totalPages, current + 1))
                     }}
                   >
-                    Siguiente
+                    Next
                   </Button>
                 </div>
               </div>
@@ -1086,18 +1086,18 @@ export function ComposioDialog({
               <Table className="table-fixed" data-slot="tasks-table">
                 <TableHeader>
                   <TableRow className="bg-muted/30 hover:bg-muted/30">
-                    <TableHead className="w-[46%] sm:w-[30%]">Tarea</TableHead>
+                    <TableHead className="w-[46%] sm:w-[30%]">Task</TableHead>
                     <TableHead className="hidden sm:table-cell sm:w-[22%]">MCP</TableHead>
-                    <TableHead className="hidden md:table-cell md:w-[15%]">Frecuencia</TableHead>
-                    <TableHead className="w-[24%] sm:w-[13%]">Estado</TableHead>
-                    <TableHead className="w-[30%] text-right sm:w-[20%]">Acciones</TableHead>
+                    <TableHead className="hidden md:table-cell md:w-[15%]">Schedule</TableHead>
+                    <TableHead className="w-[24%] sm:w-[13%]">Status</TableHead>
+                    <TableHead className="w-[30%] text-right sm:w-[20%]">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {tasks.length === 0 ? (
                     <TableRow className="hover:bg-transparent">
                       <TableCell className="py-10 text-center text-xs whitespace-normal text-muted-foreground" colSpan={5}>
-                        Sin tareas automatizadas. Crea una para ejecutar acciones MCP en horario o manualmente.
+                        No automated tasks yet. Create one to run MCP actions on a schedule or manually.
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -1158,7 +1158,7 @@ export function ComposioDialog({
                           <TableCell className="text-right">
                             <div className="inline-flex items-center justify-end gap-1">
                               <Switch
-                                aria-label={`Activar ${task.name}`}
+                                aria-label={`Enable ${task.name}`}
                                 checked={task.enabled}
                                 disabled={busy}
                                 onCheckedChange={(checked) => {
@@ -1176,10 +1176,10 @@ export function ComposioDialog({
                                 }}
                               >
                                 {busy ? <LoaderIcon animate loop size={11} /> : null}
-                                Ejecutar
+                                Run now
                               </Button>
                               <Button
-                                aria-label={`Eliminar ${task.name}`}
+                                aria-label={`Delete ${task.name}`}
                                 className="px-1.5 text-muted-foreground hover:text-destructive"
                                 disabled={busy}
                                 size="xs"

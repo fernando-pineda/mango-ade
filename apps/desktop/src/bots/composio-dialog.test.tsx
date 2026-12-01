@@ -23,17 +23,17 @@ function makeIntegration(overrides: Partial<ComposioIntegration> & { toolkit: st
 describe("composio task helpers", () => {
   it("formats schedule intervals in readable labels", () => {
     expect(formatSchedule(0)).toBe("Manual")
-    expect(formatSchedule(300)).toBe("Cada 5 min")
-    expect(formatSchedule(3600)).toBe("Cada hora")
-    expect(formatSchedule(21600)).toBe("Cada 6 h")
-    expect(formatSchedule(86400)).toBe("Diaria")
+    expect(formatSchedule(300)).toBe("Every 5 min")
+    expect(formatSchedule(3600)).toBe("Hourly")
+    expect(formatSchedule(21600)).toBe("Every 6 h")
+    expect(formatSchedule(86400)).toBe("Daily")
   })
 
   it("validates JSON object parameters", () => {
     expect(validateParamsJson("")).toBeNull()
     expect(validateParamsJson('{"owner":"mango"}')).toBeNull()
-    expect(validateParamsJson("[1,2]")).toContain("objeto JSON")
-    expect(validateParamsJson("{broken")).toContain("JSON inválido")
+    expect(validateParamsJson("[1,2]")).toContain("JSON object")
+    expect(validateParamsJson("{broken")).toContain("Invalid JSON")
   })
 
   it("sorts connected first, then pending, then host-detected, then alphabetically", () => {

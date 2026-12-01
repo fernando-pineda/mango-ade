@@ -81,33 +81,33 @@ export type AutomatedTaskSpec = {
 }
 
 export const SCHEDULE_PRESETS = [
-  { value: "0", label: "Solo manual" },
-  { value: "300", label: "Cada 5 min" },
-  { value: "900", label: "Cada 15 min" },
-  { value: "3600", label: "Cada hora" },
-  { value: "21600", label: "Cada 6 horas" },
-  { value: "86400", label: "Cada 24 horas" },
+  { value: "0", label: "Manual only" },
+  { value: "300", label: "Every 5 min" },
+  { value: "900", label: "Every 15 min" },
+  { value: "3600", label: "Hourly" },
+  { value: "21600", label: "Every 6 hours" },
+  { value: "86400", label: "Every 24 hours" },
 ] as const
 
 export function formatSchedule(seconds: number): string {
   if (seconds <= 0) return "Manual"
-  if (seconds < 60) return `Cada ${String(seconds)} s`
+  if (seconds < 60) return `Every ${String(seconds)} s`
   if (seconds % 86400 === 0) {
     const days = seconds / 86400
-    return days === 1 ? "Diaria" : `Cada ${String(days)} d`
+    return days === 1 ? "Daily" : `Every ${String(days)} d`
   }
   if (seconds % 3600 === 0) {
     const hours = seconds / 3600
-    return hours === 1 ? "Cada hora" : `Cada ${String(hours)} h`
+    return hours === 1 ? "Hourly" : `Every ${String(hours)} h`
   }
   if (seconds % 60 === 0) {
-    return `Cada ${String(seconds / 60)} min`
+    return `Every ${String(seconds / 60)} min`
   }
-  return `Cada ${String(seconds)} s`
+  return `Every ${String(seconds)} s`
 }
 
 export function formatRunTimestamp(ms: number | null): string {
-  if (ms === null) return "Nunca"
+  if (ms === null) return "Never"
   return new Date(ms).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
@@ -144,11 +144,11 @@ export function validateParamsJson(raw: string): string | null {
   try {
     const parsed: unknown = JSON.parse(trimmed)
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return "Los parámetros deben ser un objeto JSON, por ejemplo {}"
+      return "Parameters must be a JSON object, for example {}"
     }
     return null
   } catch (failure) {
-    return `JSON inválido: ${String(failure)}`
+    return `Invalid JSON: ${String(failure)}`
   }
 }
 
@@ -186,7 +186,7 @@ export async function botRunTask(place: PlaceId, bot: number, task: number): Pro
 
 export async function saveComposioVaultKey(place: PlaceId, entryName: string, apiKey: string): Promise<void> {
   const trimmed = apiKey.trim()
-  if (trimmed === "") throw new Error("Ingresa tu API key de Composio")
+  if (trimmed === "") throw new Error("Enter your Composio API key")
   const existing = await vaultEntries(place)
   const found = existing.find((entry) => entry.name === entryName)
   if (found !== undefined) {
@@ -201,7 +201,7 @@ export async function saveComposioVaultKey(place: PlaceId, entryName: string, ap
   await addVaultEntry(place, {
     name: entryName,
     user: "composio",
-    note: "Composio API key para tareas automatizadas de bots",
+    note: "Composio API key for bot automated tasks",
     password: trimmed,
   })
 }

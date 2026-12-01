@@ -86,10 +86,10 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
   const actions = (
     <div className="flex shrink-0 items-center gap-1">
       <Button
-        aria-label="Conectar MCPs"
+        aria-label="Connect MCPs"
         data-connect-mcps=""
         size="sm"
-        title="Conectar MCPs y tareas automatizadas"
+        title="Connect MCPs and automated tasks"
         type="button"
         variant="outline"
         onClick={() => {
@@ -97,7 +97,7 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
         }}
       >
         <BlocksIcon animateOnHover size={14} />
-        Conectar MCPs
+        Connect MCPs
       </Button>
       <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={() => { setScreenOpen(true) }}>
         <MaximizeIcon animateOnHover size={14} />

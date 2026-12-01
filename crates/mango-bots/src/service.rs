@@ -1183,7 +1183,7 @@ impl<H: Host> Shared<H> {
             .map_err(|error| describe(&error))?
         else {
             return Ok(
-                "Composio is not configured yet. Ask the owner to click \"Conectar MCPs\" to add the Composio Vault key and authorize MCP integrations."
+                "Composio is not configured yet. Ask the owner to click \"Connect MCPs\" to add the Composio Vault key and authorize MCP integrations."
                     .to_owned(),
             );
         };
@@ -1198,7 +1198,7 @@ impl<H: Host> Shared<H> {
             .collect();
         if connected.is_empty() {
             return Ok(
-                "No Composio MCP accounts are connected for this bot yet. Ask the owner to authorize one in \"Conectar MCPs\"."
+                "No Composio MCP accounts are connected for this bot yet. Ask the owner to authorize one in \"Connect MCPs\"."
                     .to_owned(),
             );
         }
