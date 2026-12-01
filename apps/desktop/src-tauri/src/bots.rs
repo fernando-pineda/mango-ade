@@ -8,6 +8,7 @@ use mango_protocol::bots::{
 use serde::Serialize;
 use tauri::ipc::Channel;
 
+use crate::keep_alive::KeepAlive;
 use crate::place::{CommandError, Connector};
 
 #[derive(Debug, Clone, Serialize)]
@@ -255,6 +256,12 @@ pub struct HistoryDto {
     replying: Option<Vec<PartDto>>,
 }
 
+impl HistoryDto {
+    pub fn is_replying(&self) -> bool {
+        self.replying.is_some()
+    }
+}
+
 impl From<Part> for PartDto {
     fn from(part: Part) -> Self {
         match part {
@@ -385,13 +392,65 @@ pub async fn send(
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
     let mut client = connector.connect().await?;
-    let (response, mut events) = client
+    let (response, events) = client
         .request_stream::<Bots>(BotsRequest::Send {
             bot: BotId(bot),
             text,
         })
         .await?;
     refuse(response)?;
+    forward_chunks(events, chunks).await
+}
+
+pub async fn subscribe(
+    connector: &Connector,
+    bot: u64,
+    chunks: Channel<ChunkDto>,
+    keep_alive: KeepAlive,
+) -> Result<bool, CommandError> {
+    let mut client = connector.connect().await?;
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let stream = client
+            .request_stream::<Bots>(BotsRequest::Subscribe(BotId(bot)))
+            .await;
+        let (response, events) = match stream {
+            Ok(pair) => pair,
+            Err(error) => {
+                let _ = ready_tx.send(Err(CommandError::from(error)));
+                return;
+            }
+        };
+        match refuse(response) {
+            Ok(BotsResponse::Idle) => {
+                let _ = ready_tx.send(Ok(false));
+            }
+            Ok(BotsResponse::Accepted) => {
+                let _guard = keep_alive.acquire();
+                let _ = ready_tx.send(Ok(true));
+                if let Err(error) = forward_chunks(events, chunks.clone()).await {
+                    let _ = chunks.send(ChunkDto::Failed {
+                        message: error.to_string(),
+                    });
+                }
+            }
+            Ok(_) => {
+                let _ = ready_tx.send(Err(CommandError::Unexpected));
+            }
+            Err(error) => {
+                let _ = ready_tx.send(Err(error));
+            }
+        }
+    });
+    ready_rx.await.map_err(|_| {
+        CommandError::Refused("the bot subscription ended before starting".to_owned())
+    })?
+}
+
+async fn forward_chunks(
+    mut events: mango_client::Events<'_, Bots>,
+    chunks: Channel<ChunkDto>,
+) -> Result<(), CommandError> {
     while let Some(event) = events.next().await {
         let chunk = ChunkDto::from(event?);
         let last = matches!(chunk, ChunkDto::Finished | ChunkDto::Failed { .. });

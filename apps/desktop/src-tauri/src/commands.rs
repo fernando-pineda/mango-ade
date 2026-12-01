@@ -20,6 +20,7 @@ use crate::display::{ControlOutcome, DisplaySize, InputOutcome, ViewTarget, View
 use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
+use crate::keep_alive::KeepAlive;
 use crate::links;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
@@ -592,9 +593,12 @@ pub fn mods() -> Result<ModsDto, CommandError> {
 #[tauri::command]
 pub async fn bots(
     places: State<'_, Places>,
+    keep_alive: State<'_, KeepAlive>,
     place: PlaceId,
 ) -> Result<Vec<ListedBot>, CommandError> {
-    bots::list(&places.connector(place)?).await
+    let listed = bots::list(&places.connector(place)?).await?;
+    keep_alive.set_place_replying(place, listed.iter().any(|bot| bot.replying));
+    Ok(listed)
 }
 
 #[tauri::command]
@@ -654,21 +658,45 @@ pub async fn delete_bot(
 #[tauri::command]
 pub async fn bot_history(
     places: State<'_, Places>,
+    keep_alive: State<'_, KeepAlive>,
     place: PlaceId,
     bot: u64,
 ) -> Result<HistoryDto, CommandError> {
-    bots::history(&places.connector(place)?, bot).await
+    let history = bots::history(&places.connector(place)?, bot).await?;
+    if history.is_replying() {
+        keep_alive.set_place_replying(place, true);
+    }
+    Ok(history)
 }
 
 #[tauri::command]
 pub async fn send_to_bot(
     places: State<'_, Places>,
+    keep_alive: State<'_, KeepAlive>,
     place: PlaceId,
     bot: u64,
     text: String,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
+    let _guard = keep_alive.acquire();
     bots::send(&places.connector(place)?, bot, text, chunks).await
+}
+
+#[tauri::command]
+pub async fn subscribe_bot(
+    places: State<'_, Places>,
+    keep_alive: State<'_, KeepAlive>,
+    place: PlaceId,
+    bot: u64,
+    chunks: Channel<ChunkDto>,
+) -> Result<bool, CommandError> {
+    bots::subscribe(
+        &places.connector(place)?,
+        bot,
+        chunks,
+        keep_alive.inner().clone(),
+    )
+    .await
 }
 
 #[tauri::command]

@@ -2,10 +2,10 @@ import { useChat } from "@ai-sdk/react"
 import type { UIMessage } from "ai"
 import { useEffect, useMemo, useState } from "react"
 
+import { stopBotTurn, useBotBackgroundSync, useBotHistory } from "@/bots/background-sync"
 import { BotAvatar } from "@/bots/bot-avatar"
 import { avatarState } from "@/bots/chat"
-import { historyToUi, type UiHistory } from "@/bots/chunks"
-import { botHistory, stopBot, type Bot, type Provider } from "@/bots/ipc"
+import type { Bot, Provider } from "@/bots/ipc"
 import { AssistantParts } from "@/bots/parts"
 import { ScreenDialog } from "@/bots/screen-dialog"
 import {
@@ -40,56 +40,6 @@ import type { PlaceId } from "@/lib/ipc"
 import { MobileComposer, type ComposerAction } from "./mobile-composer"
 import { MobileHeader } from "./mobile-header"
 
-const WATCH_INTERVAL_MS = 1500
-
-type LoadedHistory = { key: string; loaded: UiHistory | null; revision: number; error: string | null }
-
-function useBotHistory(place: PlaceId, bot: number, version: number): LoadedHistory | null {
-  const key = `${place}-${String(bot)}-${String(version)}`
-  const [history, setHistory] = useState<LoadedHistory | null>(null)
-  const [tick, setTick] = useState(0)
-  const replying = history?.key === key && history.loaded?.replying != null
-
-  useEffect(() => {
-    let active = true
-    botHistory(place, bot).then(
-      (stored) => {
-        if (active) {
-          setHistory({
-            key,
-            loaded: historyToUi(stored),
-            revision: stored.messages.at(-1)?.sentAtMs ?? 0,
-            error: null,
-          })
-        }
-      },
-      (failure: unknown) => {
-        if (!active) return
-        setHistory((previous) =>
-          previous?.key === key && previous.loaded !== null
-            ? { ...previous, error: String(failure) }
-            : { key, loaded: null, revision: 0, error: String(failure) },
-        )
-      },
-    )
-    return () => {
-      active = false
-    }
-  }, [place, bot, key, tick])
-
-  useEffect(() => {
-    if (!replying) return
-    const timer = setTimeout(() => {
-      setTick((count) => count + 1)
-    }, WATCH_INTERVAL_MS)
-    return () => {
-      clearTimeout(timer)
-    }
-  }, [replying, history])
-
-  return history?.key === key ? history : null
-}
-
 function MobileBotChat({
   place,
   bot,
@@ -106,15 +56,25 @@ function MobileBotChat({
   onOpenDrawer: () => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
-  const { messages, sendMessage, status, error, stop } = useChat({
+  const { messages, sendMessage, setMessages, status, error, stop, resumeStream, clearError } = useChat({
     id: `mobile-${place}-${String(bot.id)}`,
     messages: history,
     transport,
   })
+  const activeReplying = useBotBackgroundSync({
+    place,
+    bot: bot.id,
+    status,
+    initialReplying: replying,
+    setMessages,
+    resumeStream,
+    stop,
+    clearError,
+  })
   const [screenOpen, setScreenOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const running = status === "submitted" || status === "streaming"
-  const watching = replying !== null && !running && status !== "error"
+  const watching = activeReplying !== null && !running && status !== "error"
   const state = avatarState(status, messages, watching)
   const busy = running || watching
 
@@ -212,10 +172,10 @@ function MobileBotChat({
                       ),
                     )}
                     {watching ? (
-                      <MessageScrollerItem key={replying.id} messageId={replying.id}>
+                      <MessageScrollerItem key={activeReplying.id} messageId={activeReplying.id}>
                         <Message>
                           <MessageContent className="gap-3 text-[14px] text-white/95">
-                            <AssistantParts parts={replying.parts} streaming />
+                            <AssistantParts parts={activeReplying.parts} streaming />
                           </MessageContent>
                         </Message>
                       </MessageScrollerItem>
@@ -246,11 +206,8 @@ function MobileBotChat({
         busy={busy}
         placeholder={`Message ${bot.spec.name}`}
         onStop={() => {
-          setActionError(null)
-          void stop()
-          stopBot(place, bot.id).catch((failure: unknown) => {
-            setActionError(`Could not stop: ${String(failure)}`)
-          })
+          if (!busy) return
+          stopBotTurn(place, bot.id, running, stop, setActionError)
         }}
         onSubmit={async (text) => {
           setActionError(null)
@@ -303,7 +260,7 @@ function LoadedBotPane({
 
   return (
     <MobileBotChat
-      key={`${place}-${String(bot.id)}-${String(version)}-${String(history.revision)}`}
+      key={history.key}
       bot={bot}
       history={history.loaded.messages}
       place={place}

@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -189,6 +189,7 @@ pub enum BotsRequest {
     Delete(BotId),
     History(BotId),
     Send { bot: BotId, text: String },
+    Subscribe(BotId),
     Stop(BotId),
     Clear(BotId),
     Memory(BotId),
@@ -206,6 +207,7 @@ pub enum BotsResponse {
     Models(Vec<Model>),
     Bot(Bot),
     Accepted,
+    Idle,
     History {
         messages: Vec<ChatMessage>,
         replying: Option<Vec<Part>>,

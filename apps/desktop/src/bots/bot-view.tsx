@@ -8,52 +8,12 @@ import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import { Button } from "@/components/ui/button"
 import type { PlaceId } from "@/lib/ipc"
 
+import { useBotHistory } from "./background-sync"
 import { BotChat } from "./chat"
-import { historyToUi, type UiHistory } from "./chunks"
 import { effortLabel } from "./effort"
-import { botHistory, saveBot, type Bot, type Provider } from "./ipc"
+import { saveBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
 import { botDeletionStore, botEditorStore, botsStore, chatRevisionStore, clearChat, loadProviders, refreshBots, shownBotStore } from "./store"
-
-const WATCH_INTERVAL_MS = 1500
-
-type History = { key: string; loaded: UiHistory | null; revision: number; error: string | null }
-
-function useHistory(place: PlaceId, bot: number, version: number): History | null {
-  const key = `${place}-${String(bot)}-${String(version)}`
-  const [history, setHistory] = useState<History | null>(null)
-  const [tick, setTick] = useState(0)
-  const replying = history?.key === key && history.loaded?.replying != null
-  useEffect(() => {
-    let current = true
-    botHistory(place, bot).then(
-      (stored) => {
-        if (current) setHistory({ key, loaded: historyToUi(stored), revision: stored.messages.at(-1)?.sentAtMs ?? 0, error: null })
-      },
-      (failure: unknown) => {
-        if (!current) return
-        setHistory((previous) =>
-          previous?.key === key && previous.loaded !== null
-            ? { ...previous, error: String(failure) }
-            : { key, loaded: null, revision: 0, error: String(failure) },
-        )
-      },
-    )
-    return () => {
-      current = false
-    }
-  }, [place, bot, key, tick])
-  useEffect(() => {
-    if (!replying) return
-    const timer = setTimeout(() => {
-      setTick((count) => count + 1)
-    }, WATCH_INTERVAL_MS)
-    return () => {
-      clearTimeout(timer)
-    }
-  }, [replying, history])
-  return history?.key === key ? history : null
-}
 
 function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; providers: readonly Provider[] | null }) {
   const version = chatRevisionStore.use((current) => current)
@@ -62,7 +22,7 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
   const [clearFailure, setClearFailure] = useState<string | null>(null)
   const [savingEffort, setSavingEffort] = useState(false)
   const [effortFailure, setEffortFailure] = useState<string | null>(null)
-  const history = useHistory(place, bot.id, version)
+  const history = useBotHistory(place, bot.id, version)
   const matchedProvider = providers?.find((candidate) => candidate.id === bot.spec.provider)
   const provider = matchedProvider?.label ?? bot.spec.provider
   const efforts = matchedProvider?.efforts ?? []
@@ -118,7 +78,7 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
   return (
     <>
       <BotChat
-        key={`${history.key}-${String(history.revision)}`}
+        key={history.key}
         actions={actions}
         bot={bot}
         efforts={efforts}

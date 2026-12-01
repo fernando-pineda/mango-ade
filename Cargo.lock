@@ -2588,6 +2588,7 @@ version = "1.0.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
+ "block2",
  "mango-bus",
  "mango-client",
  "mango-daemon",
@@ -2600,6 +2601,7 @@ dependencies = [
  "mango-transport",
  "mango-vault",
  "notify",
+ "objc2-foundation",
  "png",
  "serde",
  "serde_json",
