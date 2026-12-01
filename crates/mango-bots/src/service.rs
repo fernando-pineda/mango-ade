@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::DirBuilder;
 use std::future::Future;
 use std::io;
@@ -19,12 +19,13 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::{AcpError, Agent, Launch};
+use crate::acp::{self, AcpError, Agent, Launch};
 use crate::address::public_web_address;
 use crate::context;
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
 use crate::store::Store;
+use crate::web_search;
 
 const DATABASE: &str = "bots.sqlite3";
 const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
@@ -36,6 +37,8 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 const HISTORY: u32 = 100;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
+const MAX_ACP_TOOLS: usize = 128;
+const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_READ_LINES: u32 = 500;
 const WAIT_LINES: u32 = 80;
 const MAX_WAIT_SECONDS: u32 = 300;
@@ -141,9 +144,16 @@ struct Running {
     system_sent: bool,
 }
 
+struct AcpTool {
+    call: u64,
+    ended: bool,
+}
+
 struct Turn {
     events: EventSink<Bots>,
     parts: Mutex<Vec<Part>>,
+    acp_tools: Mutex<HashMap<String, AcpTool>>,
+    ignored_acp_tools: Mutex<HashSet<String>>,
     stop: CancellationToken,
     discard: AtomicBool,
     timed_out: AtomicBool,
@@ -454,6 +464,7 @@ impl<H: Host> Shared<H> {
                 env,
                 cwd: &probe,
                 runner: Runner::Probe,
+                restricted: true,
             },
             &self.runners,
         )
@@ -655,6 +666,8 @@ impl<H: Host> Shared<H> {
         let turn = Arc::new(Turn {
             events,
             parts: Mutex::new(Vec::new()),
+            acp_tools: Mutex::new(HashMap::new()),
+            ignored_acp_tools: Mutex::new(HashSet::new()),
             stop: CancellationToken::new(),
             discard: AtomicBool::new(false),
             timed_out: AtomicBool::new(false),
@@ -854,6 +867,7 @@ impl<H: Host> Shared<H> {
                 env,
                 cwd: &workspace,
                 runner: Runner::Bot(bot.id),
+                restricted: spec.restricted,
             },
             &self.runners,
         )
@@ -917,21 +931,96 @@ impl<H: Host> Shared<H> {
 
     async fn apply(&self, turn: &Turn, update: &Value) {
         let update = &update["update"];
-        let reasoning = match update["sessionUpdate"].as_str() {
-            Some("agent_message_chunk") => false,
-            Some("agent_thought_chunk") => true,
-            _ => return,
-        };
-        let Some(delta) = update["content"]["text"].as_str() else {
+        match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => {
+                let Some(delta) = update["content"]["text"].as_str() else {
+                    return;
+                };
+                turn.push_text(false, delta);
+                turn.emit(BotEvent::Text(delta.to_owned())).await;
+            }
+            Some("agent_thought_chunk") => {
+                let Some(delta) = update["content"]["text"].as_str() else {
+                    return;
+                };
+                turn.push_text(true, delta);
+                turn.emit(BotEvent::Reasoning(delta.to_owned())).await;
+            }
+            Some("tool_call" | "tool_call_update") => {
+                self.apply_tool_update(turn, update).await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn apply_tool_update(&self, turn: &Turn, update: &Value) {
+        let Some(call_id) = update["toolCallId"].as_str() else {
             return;
         };
-        turn.push_text(reasoning, delta);
-        turn.emit(if reasoning {
-            BotEvent::Reasoning(delta.to_owned())
-        } else {
-            BotEvent::Text(delta.to_owned())
-        })
-        .await;
+        {
+            let mut ignored = lock(&turn.ignored_acp_tools);
+            if ignored.contains(call_id) {
+                return;
+            }
+            if acp::is_mango_tool_update(update) {
+                if ignored.len() >= MAX_ACP_TOOLS {
+                    ignored.clear();
+                }
+                ignored.insert(call_id.to_owned());
+                return;
+            }
+        }
+        let name = extract_tool_name(update);
+        let input = extract_tool_input(update, &name);
+        let status = update["status"].as_str();
+        let (call, started_action) = {
+            let mut tools = lock(&turn.acp_tools);
+            if let Some(existing) = tools.get(call_id) {
+                let call = existing.call;
+                if !input.is_empty() {
+                    update_tool_input(turn, call, &input);
+                }
+                (call, None)
+            } else {
+                if tools.len() >= MAX_ACP_TOOLS {
+                    tools.clear();
+                }
+                let call = turn.next_call.fetch_add(1, Ordering::Relaxed);
+                let action = Action::ToolCall { name, input };
+                lock(&turn.parts).push(Part::Tool {
+                    call,
+                    action: action.clone(),
+                    outcome: None,
+                });
+                tools.insert(call_id.to_owned(), AcpTool { call, ended: false });
+                (call, Some(action))
+            }
+        };
+        if let Some(action) = started_action {
+            turn.emit(BotEvent::ToolStarted { call, action }).await;
+        }
+        if matches!(status, Some("completed" | "failed")) {
+            let should_end = {
+                let mut tools = lock(&turn.acp_tools);
+                match tools.get_mut(call_id) {
+                    Some(entry) if !entry.ended => {
+                        entry.ended = true;
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if should_end {
+                let output = extract_tool_output(update);
+                let outcome = if status == Some("failed") {
+                    Outcome::Failed(output.unwrap_or_else(|| "tool call failed".to_owned()))
+                } else {
+                    Outcome::Text(output.unwrap_or_else(|| "done".to_owned()))
+                };
+                turn.end_tool(call, &outcome);
+                turn.emit(BotEvent::ToolEnded { call, outcome }).await;
+            }
+        }
     }
 
     async fn act(&self, key: &str, action: Action) -> Result<BotsResponse, BotsError> {
@@ -1039,7 +1128,29 @@ impl<H: Host> Shared<H> {
                 self.host.computer(bot, action).await?;
                 done("done")
             }
+            Action::WebSearch { query, max_results } => {
+                let keys = self.search_keys().await;
+                web_search::search(&query, max_results, &keys)
+                    .await
+                    .map(Outcome::Text)
+            }
+            Action::WebFetch { url } => web_search::fetch(&url).await.map(Outcome::Text),
+            Action::ToolCall { .. } => {
+                Err("external tool calls cannot be invoked through mango".to_owned())
+            }
         }
+    }
+
+    async fn search_keys(&self) -> web_search::SearchKeys {
+        web_search::SearchKeys {
+            tavily: self.optional_vault_key(web_search::TAVILY_VAULT_KEY).await,
+            brave: self.optional_vault_key(web_search::BRAVE_VAULT_KEY).await,
+            exa: self.optional_vault_key(web_search::EXA_VAULT_KEY).await,
+        }
+    }
+
+    async fn optional_vault_key(&self, entry: &str) -> Option<String> {
+        self.host.password(entry).await.ok().flatten()
     }
 
     async fn wait(&self, agent: SessionId, seconds: u32) -> Result<String, String> {
@@ -1189,6 +1300,87 @@ fn describe(error: &BotsError) -> String {
             reason.clone()
         }
     }
+}
+
+fn update_tool_input(turn: &Turn, call: u64, input: &str) {
+    for part in lock(&turn.parts).iter_mut() {
+        if let Part::Tool {
+            call: id,
+            action: Action::ToolCall { input: slot, .. },
+            ..
+        } = part
+            && *id == call
+            && slot.is_empty()
+        {
+            *slot = input.to_owned();
+        }
+    }
+}
+
+fn extract_tool_name(update: &Value) -> String {
+    acp::explicit_tool_name(update)
+        .or_else(|| update["title"].as_str())
+        .or_else(|| update["kind"].as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("tool")
+        .to_owned()
+}
+
+fn extract_tool_input(update: &Value, name: &str) -> String {
+    if let Some(raw) = update.get("rawInput").filter(|value| !value.is_null()) {
+        return match raw {
+            Value::String(text) => text.trim().to_owned(),
+            Value::Object(map) if map.is_empty() => String::new(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
+    }
+    update["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| !title.is_empty() && *title != name)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn extract_tool_output(update: &Value) -> Option<String> {
+    let mut blocks = Vec::new();
+    if let Some(items) = update["content"].as_array() {
+        for item in items {
+            if let Some(text) = item["content"]["text"]
+                .as_str()
+                .or_else(|| item["text"].as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+            {
+                blocks.push(text.to_owned());
+            } else if item["type"].as_str() == Some("diff")
+                && let Some(path) = item["path"].as_str()
+            {
+                blocks.push(format!("edited {path}"));
+            }
+        }
+    }
+    if !blocks.is_empty() {
+        return Some(truncate_output(&blocks.join("\n")));
+    }
+    let raw = update.get("rawOutput").filter(|value| !value.is_null())?;
+    let formatted = match raw {
+        Value::String(text) => text.trim().to_owned(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    };
+    (!formatted.is_empty()).then(|| truncate_output(&formatted))
+}
+
+fn truncate_output(text: &str) -> String {
+    if text.len() <= MAX_TOOL_OUTPUT_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_TOOL_OUTPUT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
 }
 
 fn now_ms() -> u64 {

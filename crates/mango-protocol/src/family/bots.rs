@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -167,6 +167,9 @@ pub enum Action {
     Browse(String),
     Screenshot,
     Computer(Computer),
+    WebSearch { query: String, max_results: u32 },
+    WebFetch { url: String },
+    ToolCall { name: String, input: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

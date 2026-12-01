@@ -323,6 +323,90 @@ impl Agent {
                     direct["result"]["outcome"]["optionId"],
                 ));
             }
+            "external-tool" => {
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": self.session,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "ext-1",
+                            "name": "custom_fetch",
+                            "title": "Fetch docs",
+                            "kind": "fetch",
+                            "status": "in_progress",
+                            "rawInput": { "url": "https://example.com" },
+                        },
+                    },
+                }));
+                let ext_perm = self.ask_client(
+                    "session/request_permission",
+                    json!({
+                        "sessionId": self.session,
+                        "toolCall": { "toolCallId": "ext-1" },
+                        "options": [
+                            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+                            { "optionId": "reject", "name": "Reject", "kind": "reject_once" },
+                        ],
+                    }),
+                );
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": self.session,
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "ext-1",
+                            "status": "completed",
+                            "content": [{ "type": "content", "content": { "type": "text", "text": "fetched 42 lines" } }],
+                        },
+                    },
+                }));
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": self.session,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "mango-ws-1",
+                            "title": "mcp_mango.web_search",
+                            "kind": "search",
+                            "status": "in_progress",
+                            "_meta": { "tool_name": "mcp_mango.web_search" },
+                        },
+                    },
+                }));
+                let ws_perm = self.ask_client(
+                    "session/request_permission",
+                    json!({
+                        "sessionId": self.session,
+                        "toolCall": { "toolCallId": "mango-ws-1" },
+                        "options": [{ "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" }],
+                    }),
+                );
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": self.session,
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "mango-ws-1",
+                            "status": "completed",
+                        },
+                    },
+                }));
+                self.say(&format!(
+                    "external-tool: {}/{} {}/{}",
+                    ext_perm["result"]["outcome"]["outcome"],
+                    ext_perm["result"]["outcome"]["optionId"],
+                    ws_perm["result"]["outcome"]["outcome"],
+                    ws_perm["result"]["outcome"]["optionId"],
+                ));
+            }
             "fs" => {
                 let reply = self.ask_client(
                     "fs/read_text_file",

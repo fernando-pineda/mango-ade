@@ -10,9 +10,10 @@ const RECENT_BYTES: usize = 8 * 1024;
 pub(crate) fn system_prompt(spec: &BotSpec) -> String {
     let mut prompt = format!(
         "You are {}, a bot in mango, the owner's workspace for coding agents. You talk with the \
-         owner in a chat. You act only through the mango tools: list the owner's agents, prompt \
-         them, read and wait for their terminals, show artifacts in the chat, keep a memory, and \
-         use your own browser display. You have no shell and no file access.",
+         owner in a chat. You can use the mango tools to list the owner's agents, prompt them, \
+         read and wait for their terminals, search the web with web_search, read public web pages \
+         with web_fetch, show artifacts in the chat, keep a memory, and use your own browser \
+         display.",
         spec.name
     );
     if !spec.soul.trim().is_empty() {
