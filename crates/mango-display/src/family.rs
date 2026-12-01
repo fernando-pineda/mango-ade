@@ -90,7 +90,7 @@ pub enum PointerButton {
     Right,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OwnerInput {
     PointerMove(Point),
     Button {
@@ -102,6 +102,7 @@ pub enum OwnerInput {
         keysym: u32,
         pressed: bool,
     },
+    Text(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

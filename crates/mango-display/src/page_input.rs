@@ -319,6 +319,7 @@ pub async fn owner(
             page.key(down, &event, pressed.modifiers(), CONTROL | META)
                 .await?;
         }
+        OwnerInput::Text(text) => insert_text(page, &text).await?,
     }
     Ok(pressed)
 }
@@ -481,9 +482,16 @@ async fn wheel(
 
 async fn type_text(page: &Page, text: &str) -> Result<(), DisplayError> {
     let mut run = String::new();
-    for character in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
         let special = match character {
             '\t' => key::Tab,
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                key::Return
+            }
             '\n' => key::Return,
             other => {
                 run.push(other);
@@ -496,6 +504,15 @@ async fn type_text(page: &Page, text: &str) -> Result<(), DisplayError> {
         release_chord(page, &chord).await?;
     }
     insert(page, &mut run).await
+}
+
+async fn insert_text(page: &Page, text: &str) -> Result<(), DisplayError> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    page.send("Input.insertText", json!({ "text": normalized }))
+        .await
 }
 
 async fn insert(page: &Page, run: &mut String) -> Result<(), DisplayError> {
@@ -620,6 +637,33 @@ fn editing_command(event: &KeyEvent, modifiers: u32) -> Option<&'static str> {
     }
 }
 
+fn ascii_symbol_code(character: char) -> Option<(&'static str, u32)> {
+    Some(match character {
+        '!' => ("Digit1", 49),
+        '@' => ("Digit2", 50),
+        '#' => ("Digit3", 51),
+        '$' => ("Digit4", 52),
+        '%' => ("Digit5", 53),
+        '^' => ("Digit6", 54),
+        '&' => ("Digit7", 55),
+        '*' => ("Digit8", 56),
+        '(' => ("Digit9", 57),
+        ')' => ("Digit0", 48),
+        '-' | '_' => ("Minus", 189),
+        '=' | '+' => ("Equal", 187),
+        '[' | '{' => ("BracketLeft", 219),
+        ']' | '}' => ("BracketRight", 221),
+        '\\' | '|' => ("Backslash", 220),
+        ';' | ':' => ("Semicolon", 186),
+        '\'' | '"' => ("Quote", 222),
+        '`' | '~' => ("Backquote", 192),
+        ',' | '<' => ("Comma", 188),
+        '.' | '>' => ("Period", 190),
+        '/' | '?' => ("Slash", 191),
+        _ => return None,
+    })
+}
+
 fn button_bit(button: PointerButton) -> u32 {
     match button {
         PointerButton::Left => 1,
@@ -638,6 +682,8 @@ fn key_event(keysym: Keysym) -> Option<KeyEvent> {
         (format!("Key{upper}"), u32::from(upper))
     } else if character.is_ascii_digit() {
         (format!("Digit{character}"), u32::from(character))
+    } else if let Some((code, virtual_code)) = ascii_symbol_code(character) {
+        (code.to_owned(), virtual_code)
     } else {
         (String::new(), 0)
     };

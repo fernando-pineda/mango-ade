@@ -20,7 +20,9 @@ use crate::bots::{self, ChunkDto, HistoryDto, ProviderDto};
 use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings, UsageCommand};
-use crate::display::{ControlOutcome, DisplaySize, InputOutcome, ViewTarget, Viewers};
+use crate::display::{
+    ControlOutcome, DisplaySize, InputOutcome, PasteOutcome, ViewTarget, Viewers,
+};
 use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
@@ -223,6 +225,14 @@ pub async fn display_input(
     input: OwnerInput,
 ) -> Result<InputOutcome, CommandError> {
     viewers.input(viewer, input).await
+}
+
+#[tauri::command]
+pub async fn display_paste(
+    viewers: State<'_, Viewers>,
+    viewer: u64,
+) -> Result<PasteOutcome, CommandError> {
+    viewers.paste(viewer).await
 }
 
 #[tauri::command]

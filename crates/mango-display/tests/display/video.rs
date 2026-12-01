@@ -300,6 +300,49 @@ async fn owner_keys_type_their_keysym_whatever_shift_is_held() {
 }
 
 #[tokio::test]
+async fn owner_text_types_at_and_pasted_text_while_modifiers_are_held() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await || !harness.has_video_stack().await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    open_page(&mut harness, &mut page).await;
+    harness.act(agent(1), Action::LeftClick(click(FIELD))).await;
+    page.expect("click", "640,100").await;
+    let watcher = harness.watch(agent(1)).await;
+    let mut owner = harness.another_client().await;
+    control(&mut owner, watcher.id, true).await;
+
+    for step in [
+        OwnerInput::Key {
+            keysym: 0xffe9,
+            pressed: true,
+        },
+        OwnerInput::Text("@".to_owned()),
+        OwnerInput::Key {
+            keysym: 0xffe9,
+            pressed: false,
+        },
+        OwnerInput::Key {
+            keysym: 0xffe3,
+            pressed: true,
+        },
+        OwnerInput::Text("user@example.com".to_owned()),
+        OwnerInput::Key {
+            keysym: 0xffe3,
+            pressed: false,
+        },
+    ] {
+        assert_eq!(
+            input(&mut owner, watcher.id, step).await,
+            DisplayResponse::Delivered
+        );
+    }
+
+    page.expect("input", "@user@example.com").await;
+}
+
+#[tokio::test]
 async fn input_requires_control_and_a_known_watch() {
     let mut harness = Harness::start(IDLE_NEVER).await;
     if !harness.has_video_stack().await {

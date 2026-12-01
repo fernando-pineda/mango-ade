@@ -120,6 +120,7 @@ fn owner_now(
                 (false, None) => {}
             }
         }
+        OwnerInput::Text(text) => type_owner_text(screen, &text, &pressed)?,
     }
     Ok(pressed)
 }
@@ -133,42 +134,82 @@ fn owner_stroke(screen: &Screen, keysym: u32) -> Result<KeyStroke, DisplayError>
     screen.stroke_or_bind(keysym)?.ok_or_else(unknown)
 }
 
+const OWNER_MODIFIERS: [u32; 12] = [
+    key::Shift_L,
+    key::Shift_R,
+    key::Control_L,
+    key::Control_R,
+    key::Alt_L,
+    key::Alt_R,
+    key::Super_L,
+    key::Super_R,
+    key::Meta_L,
+    key::Meta_R,
+    key::ISO_Level3_Shift,
+    key::Mode_switch,
+];
+
+fn held_keycodes(pressed: &Pressed, keysyms: &[u32]) -> Vec<u8> {
+    pressed
+        .keys
+        .iter()
+        .filter(|(held, _)| keysyms.contains(held))
+        .map(|(_, held)| held.keycode)
+        .collect()
+}
+
+fn with_released(
+    screen: &Screen,
+    keycodes: &[u8],
+    run: impl FnOnce() -> Result<(), DisplayError>,
+) -> Result<(), DisplayError> {
+    for keycode in keycodes {
+        screen.key(*keycode, false)?;
+    }
+    let result = run();
+    for keycode in keycodes {
+        let _ = screen.key(*keycode, true);
+    }
+    result
+}
+
+fn type_owner_text(screen: &Screen, text: &str, pressed: &Pressed) -> Result<(), DisplayError> {
+    let modifiers = held_keycodes(pressed, &OWNER_MODIFIERS);
+    with_released(screen, &modifiers, || type_text(screen, text))
+}
+
 fn press_at_level(
     screen: &Screen,
     keysym: u32,
     stroke: KeyStroke,
     pressed: &Pressed,
 ) -> Result<(), DisplayError> {
-    let held_shifts: Vec<u8> = pressed
-        .keys
-        .iter()
-        .filter(|(held, _)| [key::Shift_L, key::Shift_R].contains(held))
-        .map(|(_, held)| held.keycode)
-        .collect();
+    let held_shifts = held_keycodes(pressed, &[key::Shift_L, key::Shift_R]);
+    let held_level3 = held_keycodes(pressed, &[key::ISO_Level3_Shift, key::Mode_switch]);
     let is_printable = Keysym::new(keysym)
         .key_char()
         .is_some_and(|character| !character.is_control());
-    if stroke.shifted && held_shifts.is_empty() {
-        let shift = shift_keycode(screen)?;
-        screen.key(shift, true)?;
-        screen.key(stroke.keycode, true)?;
-        return screen.key(shift, false);
-    }
-    if !stroke.shifted
-        && is_printable
-        && !held_shifts.is_empty()
-        && screen.is_shift_sensitive(stroke.keycode)
-    {
-        for shift in &held_shifts {
-            screen.key(*shift, false)?;
+    let release_level3 = if is_printable {
+        held_level3.as_slice()
+    } else {
+        &[]
+    };
+    with_released(screen, release_level3, || {
+        if stroke.shifted && held_shifts.is_empty() {
+            let shift = shift_keycode(screen)?;
+            screen.key(shift, true)?;
+            screen.key(stroke.keycode, true)?;
+            return screen.key(shift, false);
         }
-        screen.key(stroke.keycode, true)?;
-        for shift in &held_shifts {
-            screen.key(*shift, true)?;
+        if !stroke.shifted
+            && is_printable
+            && !held_shifts.is_empty()
+            && screen.is_shift_sensitive(stroke.keycode)
+        {
+            return with_released(screen, &held_shifts, || screen.key(stroke.keycode, true));
         }
-        return Ok(());
-    }
-    screen.key(stroke.keycode, true)
+        screen.key(stroke.keycode, true)
+    })
 }
 
 fn pointer_button(button: PointerButton) -> u8 {
@@ -346,8 +387,16 @@ fn release_chord(screen: &Screen, held: &Held) -> Result<(), DisplayError> {
 }
 
 fn type_text(screen: &Screen, text: &str) -> Result<(), DisplayError> {
-    for character in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
         let keysym = match character {
+            '\t' => Keysym::new(key::Tab),
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                Keysym::new(key::Return)
+            }
             '\n' => Keysym::new(key::Return),
             other => Keysym::from_char(other),
         };

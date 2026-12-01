@@ -70,6 +70,10 @@ const OWNER_TYPED: &str = r#"<html><body style="margin:0;background:#fff">
 <input id="i" autofocus style="position:absolute;left:0;top:0;width:300px;height:40px"
   oninput="document.body.style.background = i.value == '/@' ? 'green' : '#fff'">
 </body></html>"#;
+const OWNER_PASTE: &str = r#"<html><head><meta charset="utf-8"></head><body style="margin:0;background:#fff">
+<textarea id="t" autofocus style="position:absolute;left:0;top:0;width:400px;height:200px"
+  oninput="document.body.style.background = t.value == 'user@example.com\nhello@world\tcafé' ? 'green' : '#fff'"></textarea>
+</body></html>"#;
 
 struct LocalOwner;
 
@@ -528,6 +532,65 @@ async fn the_owner_types_characters_that_need_shift_or_option() {
     harness
         .type_as_owner(watch, Keysym::from(key::Alt_L), Keysym::from(key::at))
         .await;
+    harness.becomes(agent(1), at(600, 600), GREEN).await;
+    harness.close(agent(1)).await;
+}
+
+#[tokio::test]
+async fn the_owner_types_at_and_pastes_text_while_modifiers_are_held() {
+    let Some(mut harness) = Harness::start().await else {
+        return;
+    };
+    harness.open(agent(1), OWNER_PASTE, None).await;
+    harness.act(agent(1), click(150, 40)).await;
+    let (watch, _events) = harness.watch(agent(1)).await;
+    let taken = harness
+        .request(DisplayRequest::Control { watch, take: true })
+        .await;
+    assert_eq!(taken, DisplayResponse::Controlled);
+    for input in [
+        OwnerInput::Text("user".to_owned()),
+        OwnerInput::Key {
+            keysym: key::Shift_L,
+            pressed: true,
+        },
+        OwnerInput::Key {
+            keysym: key::at,
+            pressed: true,
+        },
+        OwnerInput::Key {
+            keysym: key::at,
+            pressed: false,
+        },
+        OwnerInput::Key {
+            keysym: key::Shift_L,
+            pressed: false,
+        },
+        OwnerInput::Text("example.com".to_owned()),
+        OwnerInput::Key {
+            keysym: key::Control_L,
+            pressed: true,
+        },
+        OwnerInput::Text("\r\nhello@world\t".to_owned()),
+        OwnerInput::Key {
+            keysym: key::Control_L,
+            pressed: false,
+        },
+        OwnerInput::Key {
+            keysym: key::Alt_L,
+            pressed: true,
+        },
+        OwnerInput::Text("café".to_owned()),
+        OwnerInput::Key {
+            keysym: key::Alt_L,
+            pressed: false,
+        },
+    ] {
+        let delivered = harness
+            .request(DisplayRequest::Input { watch, input })
+            .await;
+        assert_eq!(delivered, DisplayResponse::Delivered);
+    }
     harness.becomes(agent(1), at(600, 600), GREEN).await;
     harness.close(agent(1)).await;
 }
