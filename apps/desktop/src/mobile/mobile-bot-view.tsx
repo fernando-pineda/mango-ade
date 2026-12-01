@@ -4,7 +4,7 @@ import type { FileUIPart } from "ai"
 
 import { useBotBackgroundSync, useBotChatLifecycle, useBotHistory } from "@/bots/background-sync"
 import { BotStatusAvatar } from "@/bots/bot-avatar"
-import { avatarState, userMessageText } from "@/bots/chat"
+import { avatarState, BOT_MESSAGE_SELECTION_CLASS, userMessageText } from "@/bots/chat"
 import { ChatEventNotice } from "@/bots/chat-event-notice"
 import type { BotUIMessage } from "@/bots/chunks"
 import { botSlashCommands } from "@/bots/commands"
@@ -42,6 +42,7 @@ import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import type { PlaceId } from "@/lib/ipc"
+import { cn } from "@/lib/utils"
 
 import { MobileComposer, type ComposerAction } from "./mobile-composer"
 import { MobileHeader } from "./mobile-header"
@@ -197,14 +198,15 @@ function MobileBotChat({
               <MessageScroller>
                 <MessageScrollerAutoEnd />
                 <MessageScrollerViewport>
-                  <MessageScrollerContent aria-busy={busy} className="gap-5 px-3.5 py-4">
-                    {messages.map((message) =>
-                      message.role === "user" ? (
-                        <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor>
+                  <MessageScrollerContent aria-busy={busy} className={cn("gap-5 px-3.5 py-4", BOT_MESSAGE_SELECTION_CLASS)}>
+                    {messages.map((message, index) => {
+                      const itemKey = `${message.role}-${String(index)}`
+                      return message.role === "user" ? (
+                        <MessageScrollerItem key={itemKey} messageId={message.id} scrollAnchor>
                           <Message align="end">
                             <MessageContent>
                               <Bubble align="end" className="bg-[#1c1c1f] text-[14px] text-white" variant="muted">
-                                <BubbleContent>
+                                <BubbleContent className="select-text">
                                   <UserMessageContent message={message} tone="mobile" />
                                 </BubbleContent>
                               </Bubble>
@@ -212,23 +214,23 @@ function MobileBotChat({
                           </Message>
                         </MessageScrollerItem>
                       ) : message.role === "system" ? (
-                        <MessageScrollerItem key={message.id} messageId={message.id}>
+                        <MessageScrollerItem key={itemKey} messageId={message.id}>
                           <ChatEventNotice message={message} tone="mobile" />
                         </MessageScrollerItem>
                       ) : (
-                        <MessageScrollerItem key={message.id} messageId={message.id}>
+                        <MessageScrollerItem key={itemKey} messageId={message.id}>
                           <Message>
-                            <MessageContent className="gap-3 text-[14px] text-white/95">
+                            <MessageContent className="gap-3 text-[14px] text-white/95 select-text">
                               <AssistantParts parts={message.parts} streaming={busy && message === messages.at(-1)} />
                             </MessageContent>
                           </Message>
                         </MessageScrollerItem>
-                      ),
-                    )}
+                      )
+                    })}
                     {watching ? (
                       <MessageScrollerItem key={activeReplying.id} messageId={activeReplying.id}>
                         <Message>
-                          <MessageContent className="gap-3 text-[14px] text-white/95">
+                          <MessageContent className="gap-3 text-[14px] text-white/95 select-text">
                             <AssistantParts parts={activeReplying.parts} streaming />
                           </MessageContent>
                         </Message>
@@ -236,14 +238,14 @@ function MobileBotChat({
                     ) : null}
                     {actionError ? (
                       <MessageScrollerItem messageId="mobile-action-error">
-                        <p className="text-[13px] break-words text-red-400" role="alert">
+                        <p className="text-[13px] break-words text-red-400 select-text" role="alert">
                           {actionError}
                         </p>
                       </MessageScrollerItem>
                     ) : null}
                     {error ? (
                       <MessageScrollerItem messageId="mobile-chat-error">
-                        <p className="text-[13px] break-words text-red-400" role="alert">
+                        <p className="text-[13px] break-words text-red-400 select-text" role="alert">
                           {error.message}
                         </p>
                       </MessageScrollerItem>
