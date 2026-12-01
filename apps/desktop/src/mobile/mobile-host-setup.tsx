@@ -6,7 +6,7 @@ import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { HaloInput } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
 import { saveHost, type PlaceSnapshot, type Settings } from "@/lib/ipc"
 import { placeDot, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
@@ -87,7 +87,7 @@ export function MobileHostSetup({
               <GlobeIcon size={13} />
               Tailscale IP or address
             </span>
-            <HaloInput
+            <Input
               autoCapitalize="none"
               autoCorrect="off"
               inputMode="url"
@@ -105,7 +105,7 @@ export function MobileHostSetup({
               <PencilIcon size={13} />
               Host label
             </span>
-            <HaloInput
+            <Input
               autoCapitalize="none"
               autoCorrect="off"
               name="name"

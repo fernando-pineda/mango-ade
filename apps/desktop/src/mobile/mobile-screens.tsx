@@ -23,7 +23,8 @@ import { ProviderPicker, useAgentProviders } from "@/dialogs/new-agent-dialog"
 import { childOf, parentOf } from "@/dialogs/directory-path"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { HaloInput } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { FileList, opensAsFolder } from "@/files/file-list"
 import { FilePreview } from "@/files/file-preview"
 import { openFolderStore, selectedFileStore, showHiddenStore } from "@/files/files-state"
@@ -111,7 +112,7 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
         >
           <label className="flex flex-col gap-1.5">
             <span className="text-[12px] text-white/60">Name</span>
-            <HaloInput
+            <Input
               autoFocus
               name="name"
               placeholder="refactor-auth"
@@ -141,7 +142,7 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
           />
           <label className="flex flex-col gap-1.5">
             <span className="text-[12px] text-white/60">Command</span>
-            <HaloInput
+            <Input
               name="command"
               placeholder="Login shell"
               value={line}
@@ -498,17 +499,19 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
         <p className="p-4 text-white/50">{host ? `${host.label} is ${placeText(host)}.` : "Connect to Host to view Vault."}</p>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3 p-3.5">
-          <div className="relative">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-white/40" size={14} />
-            <HaloInput
-              className="pl-8"
+          <InputGroup>
+            <InputGroupAddon align="inline-start">
+              <SearchIcon className="text-white/40" size={14} />
+            </InputGroupAddon>
+            <InputGroupInput
+              aria-label="Search entries"
               placeholder="Search entries"
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value)
               }}
             />
-          </div>
+          </InputGroup>
 
           {notice ? (
             <p className={cn("text-[12px] break-words", notice.tone === "error" ? "text-red-400" : "text-white/60")} role="status">

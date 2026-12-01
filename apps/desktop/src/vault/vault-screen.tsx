@@ -5,7 +5,7 @@ import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SearchIcon } from "@/components/animate-ui/icons/search"
 import { PlaceSwitch } from "@/components/place-switch"
 import { Button } from "@/components/ui/button"
-import { HaloInput } from "@/components/ui/halo-input"
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import {
   copyPassword,
@@ -158,16 +158,19 @@ export function VaultScreen() {
             setNotice(null)
           }}
         />
-        <HaloInput
-          aria-label="Search by name"
-          leadingSlot={<SearchIcon size={14} />}
-          placeholder="Search by name"
-          shellClassName="min-w-0 flex-1"
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value)
-          }}
-        />
+        <InputGroup className="min-w-0 flex-1">
+          <InputGroupAddon align="inline-start">
+            <SearchIcon size={14} />
+          </InputGroupAddon>
+          <InputGroupInput
+            aria-label="Search by name"
+            placeholder="Search by name"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value)
+            }}
+          />
+        </InputGroup>
         <Button
           className="shrink-0"
           disabled={!connected}

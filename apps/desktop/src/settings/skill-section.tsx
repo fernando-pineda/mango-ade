@@ -9,7 +9,7 @@ import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
 import { XIcon } from "@/components/animate-ui/icons/x"
 import { PlaceIcon } from "@/components/place-icon"
 import { Button } from "@/components/ui/button"
-import { HaloInput } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
 import { installSkill, saveSkillFolders, skillStatus, type PlaceSnapshot, type Settings, type SkillCopy } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
 import { placesStore } from "@/state/places"
@@ -154,10 +154,10 @@ function FolderList({ folders, onSaved }: { folders: readonly string[]; onSaved:
             save([...folders, draft])
           }}
         >
-          <HaloInput
+          <Input
+            className="w-56"
             name="folder"
             placeholder="~/.agents/skills/mango"
-            shellClassName="w-56"
             value={draft}
             onChange={(event) => {
               setDraft(event.target.value)

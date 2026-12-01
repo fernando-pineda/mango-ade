@@ -6,7 +6,7 @@ import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { PlaceSwitch } from "@/components/place-switch"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { HaloInput } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
 import { agentProviders, type AgentProvider, type PlaceId, type ProviderAuthStatus } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
@@ -254,7 +254,7 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
       }}
     >
       <FieldLabel label="Name">
-        <HaloInput autoFocus name="name" placeholder="refactor-auth" value={name} onChange={(event) => { setName(event.target.value) }} />
+        <Input autoFocus name="name" placeholder="refactor-auth" value={name} onChange={(event) => { setName(event.target.value) }} />
       </FieldLabel>
       <div className="flex flex-col gap-1.5">
         <span className="text-[12px] text-muted-foreground">Place</span>
@@ -275,7 +275,7 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
       <div className="flex flex-col gap-1.5">
         <span className="text-[12px] text-muted-foreground">Directory</span>
         {place === undefined ? (
-          <HaloInput disabled placeholder="Home directory" />
+          <Input disabled placeholder="Home directory" />
         ) : (
           <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
         )}
@@ -294,7 +294,7 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
         }}
       />
       <FieldLabel label="Command">
-        <HaloInput
+        <Input
           name="command"
           placeholder="Login shell"
           value={line}

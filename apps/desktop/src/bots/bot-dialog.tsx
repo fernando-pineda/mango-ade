@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from "react"
 
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { Button } from "@/components/ui/button"
-import { HaloInput, HaloTextarea } from "@/components/ui/halo-input"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import { HaloSegmented } from "@/components/ui/halo-segmented"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -179,7 +180,7 @@ function BotForm({
           <BotAvatar avatar={{ shape, color }} className="rounded-xl bg-muted/40" size={88} />
           <div className="flex min-w-0 flex-1 flex-col gap-3">
             <FieldLabel label="Name">
-              <HaloInput autoFocus name="name" placeholder="Pip" value={name} onChange={(event) => { setName(event.target.value) }} />
+              <Input autoFocus name="name" placeholder="Pip" value={name} onChange={(event) => { setName(event.target.value) }} />
             </FieldLabel>
             <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Color">
               {AVATAR_COLORS.map((swatch) => (
@@ -294,10 +295,10 @@ function BotForm({
           </div>
         ) : null}
         <FieldLabel label="Soul">
-          <HaloTextarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
+          <Textarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
         </FieldLabel>
         <FieldLabel label="Instructions">
-          <HaloTextarea
+          <Textarea
             name="instructions"
             placeholder="Watch my agents and tell me when one is waiting."
             rows={3}
@@ -308,7 +309,7 @@ function BotForm({
           />
         </FieldLabel>
         <FieldLabel label="Memory, one fact per line">
-          <HaloTextarea
+          <Textarea
             disabled={memory.text === null}
             name="memory"
             placeholder={memory.text === null && memory.error === null ? "Loading…" : "Prefers short answers."}
