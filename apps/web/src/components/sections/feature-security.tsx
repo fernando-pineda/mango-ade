@@ -1,15 +1,16 @@
 import { useState, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
+import { Bot } from "@/components/animate-ui/icons/bot"
 import { Key } from "@/components/animate-ui/icons/key"
 import { Terminal } from "@/components/animate-ui/icons/terminal"
-import { ShieldIcon, SmartphoneIcon } from "@/components/icons/brand-icons"
+import { SmartphoneIcon } from "@/components/icons/brand-icons"
+import { PhoneFrame } from "@/components/ui/device-frames"
 import { FeatureBadge } from "@/components/ui/feature-badge"
-import { PillLink } from "@/components/ui/pill-button"
 import {
-  DEFAULT_SELECTED_GUARD_ID,
-  GUARD_DOTS,
+  IOS_SCREENSHOTS,
   type BadgeTone,
   type HeroTabId,
+  type ScreenshotAsset,
 } from "@/data/homepage"
 import { cn } from "@/lib/cn"
 
@@ -21,19 +22,38 @@ interface ChipItem {
 }
 
 const CHIPS: readonly ChipItem[] = [
-  { label: "Vault", tab: "vault", tone: "fuchsia", icon: <Key size={11} /> },
-  { label: "iOS", tab: "ios", tone: "amber", icon: <SmartphoneIcon className="size-2.5" /> },
+  { label: "iOS App", tab: "ios", tone: "sky", icon: <SmartphoneIcon className="size-2.5" /> },
+  { label: "Terminals", tab: "agents", tone: "orange", icon: <Terminal size={11} /> },
+  { label: "ACP Bots", tab: "bots", tone: "violet", icon: <Bot size={11} /> },
+  { label: "Files & Keys", tab: "ios", tone: "fuchsia", icon: <Key size={11} /> },
 ]
+
+const SCREEN_SHORT_LABELS: Record<string, string> = {
+  "ios-terminal": "Live Terminal",
+  "ios-drawer": "Agent Drawer",
+  "ios-bot": "ACP Bot Chat",
+  "ios-files": "Remote Files",
+  "ios-keys": "Terminal Keys",
+  "ios-auth": "Quick Reply",
+}
 
 interface FeatureSecurityProps {
   readonly onInspectTab: (tab: HeroTabId) => void
+  readonly onInspect: (items: readonly ScreenshotAsset[], index?: number) => void
 }
 
-export function FeatureSecurity({ onInspectTab }: FeatureSecurityProps) {
-  const [selectedId, setSelectedId] = useState(DEFAULT_SELECTED_GUARD_ID)
+export function FeatureSecurity({
+  onInspectTab,
+  onInspect,
+}: FeatureSecurityProps) {
+  const [activeIndex, setActiveIndex] = useState(0)
+  const total = IOS_SCREENSHOTS.length
+  const prevIndex = (activeIndex - 1 + total) % total
+  const nextIndex = (activeIndex + 1) % total
 
-  const selected =
-    GUARD_DOTS.find((dot) => dot.id === selectedId) ?? GUARD_DOTS[0]
+  const activeScreen = IOS_SCREENSHOTS[activeIndex] ?? IOS_SCREENSHOTS[0]
+  const prevScreen = IOS_SCREENSHOTS[prevIndex] ?? IOS_SCREENSHOTS[0]
+  const nextScreen = IOS_SCREENSHOTS[nextIndex] ?? IOS_SCREENSHOTS[0]
 
   return (
     <section
@@ -56,7 +76,7 @@ export function FeatureSecurity({ onInspectTab }: FeatureSecurityProps) {
                 onClick={() => {
                   onInspectTab(chip.tab)
                 }}
-                title={"See " + chip.label.toLowerCase() + " in the demo"}
+                title={"See " + chip.label.toLowerCase() + " in the hero"}
                 className="-mx-1.5 -my-1 flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-[13px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               >
                 <FeatureBadge tone={chip.tone} className="size-4">
@@ -76,13 +96,43 @@ export function FeatureSecurity({ onInspectTab }: FeatureSecurityProps) {
         </h2>
 
         <p className="mt-4 text-base leading-relaxed text-muted-foreground text-pretty">
-          Inject credentials without exposing them to agent context, and steer live Host sessions from your iPhone over Tailscale.
+          Vault secrets inject without touching agent context, while the native Mango iOS app gives you live terminals, agent trees, ACP bots, and remote files over Tailscale QUIC.
         </p>
 
-        <div className="mt-7">
-          <PillLink href="#workspace-demo" variant="primary" size="md" className="px-5">
-            Explore Vault & iOS
-          </PillLink>
+        <div className="mt-6 flex flex-wrap gap-1.5">
+          {IOS_SCREENSHOTS.map((screen, idx) => {
+            const active = idx === activeIndex
+            return (
+              <button
+                key={screen.id}
+                type="button"
+                onClick={() => {
+                  setActiveIndex(idx)
+                }}
+                className={cn(
+                  "cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
+                  active
+                    ? "bg-foreground text-background"
+                    : "bg-muted text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {SCREEN_SHORT_LABELS[screen.id] ?? screen.title}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="mt-6 flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              onInspect(IOS_SCREENSHOTS, activeIndex)
+            }}
+            className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-neutral-800 px-5 text-[15px] font-medium text-primary-foreground shadow-[var(--custom-shadow-primary)] transition-colors hover:bg-neutral-700 dark:bg-neutral-100 dark:hover:bg-neutral-200"
+          >
+            <SmartphoneIcon className="size-3.5" />
+            <span>Inspect iOS Screens</span>
+          </button>
         </div>
       </motion.div>
 
@@ -91,135 +141,97 @@ export function FeatureSecurity({ onInspectTab }: FeatureSecurityProps) {
         whileInView={{ opacity: 1, y: 0 }}
         viewport={{ once: true, amount: 0.2 }}
         transition={{ duration: 0.5, delay: 0.08 }}
-        className="relative pb-4 sm:pb-24"
+        className="min-w-0"
       >
-        <div className="rounded-2xl bg-card p-5 shadow-(--custom-shadow) ring-1 ring-border/60 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="rounded-2xl bg-card p-4 shadow-(--custom-shadow) ring-1 ring-border/60 sm:p-6">
+          <div className="mb-4 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <FeatureBadge tone="fuchsia">
-                <ShieldIcon className="size-3" />
+              <FeatureBadge tone="sky">
+                <SmartphoneIcon className="size-3" />
               </FeatureBadge>
-              <span className="text-sm font-medium text-foreground">Vault & boundary guard</span>
+              <span className="text-sm font-medium text-foreground">Mango for iOS</span>
             </div>
-            <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
-              <span className="text-muted-foreground">26 checks</span>
-              <span className="text-foreground">100% isolated</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveIndex(prevIndex)
+                }}
+                aria-label="Previous iOS screen"
+                className="cursor-pointer rounded-full border border-border/70 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveIndex(nextIndex)
+                }}
+                aria-label="Next iOS screen"
+                className="cursor-pointer rounded-full border border-border/70 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              >
+                Next
+              </button>
             </div>
           </div>
 
-          <div className="mt-6 grid grid-cols-[1.8rem_1fr] gap-x-2">
-            <div className="relative h-48 font-mono text-[11px] tabular-nums text-muted-foreground">
-              <span className="absolute top-0 right-1">1.0</span>
-              <span className="absolute top-1/2 right-1 -translate-y-1/2">0.5</span>
-              <span className="absolute right-1 bottom-0">0.0</span>
+          <div className="relative flex items-center justify-center rounded-2xl bg-[#0b0b0c] px-4 py-7 ring-1 ring-white/10 sm:px-6 sm:py-9">
+            <div className="hidden w-[176px] shrink-0 -mr-4 scale-90 opacity-65 transition-all duration-200 hover:opacity-95 sm:block">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveIndex(prevIndex)
+                }}
+                aria-label={"Select " + prevScreen.title}
+                className="block w-full cursor-pointer text-left"
+              >
+                <PhoneFrame asset={prevScreen} />
+              </button>
             </div>
 
-            <div>
-              <div className="relative h-48 border-b border-border/50">
-                <div className="pointer-events-none absolute inset-x-0 top-[36%] border-t border-dashed border-border/70" />
-                <span className="pointer-events-none absolute top-[38%] right-0 font-mono text-[10px] text-rose-500">
-                  policy
-                </span>
-
-                {GUARD_DOTS.map((dot) => {
-                  const isSelected = selected?.id === dot.id
-                  return (
-                    <button
-                      key={dot.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedId(dot.id)
-                      }}
-                      aria-label={dot.title + " at " + dot.time}
-                      style={{
-                        left: String(dot.xPct) + "%",
-                        top: String(dot.yPct) + "%",
-                      }}
-                      className="absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer p-1.5 outline-none"
-                    >
-                      {isSelected ? (
-                        <motion.span
-                          layoutId="guard-dot-ring"
-                          className={cn(
-                            "absolute inset-0 rounded-full ring-2",
-                            dot.passed
-                              ? "bg-emerald-500/20 ring-emerald-500"
-                              : "bg-rose-500/20 ring-rose-500",
-                          )}
-                        />
-                      ) : null}
-                      <span
-                        className={cn(
-                          "relative block size-2 rounded-full transition-transform hover:scale-125",
-                          dot.passed ? "bg-emerald-500" : "bg-rose-500",
-                        )}
-                      />
-                    </button>
-                  )
-                })}
-              </div>
-
-              <div className="mt-2 flex justify-between font-mono text-[11px] tabular-nums text-muted-foreground">
-                <span>00:00</span>
-                <span>06:00</span>
-                <span>12:00</span>
-              </div>
+            <div className="relative z-20 w-[238px] shrink-0 sm:w-[244px]">
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={activeScreen.id}
+                  initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                  transition={{ duration: 0.2, ease: "easeOut" }}
+                >
+                  <PhoneFrame
+                    asset={activeScreen}
+                    onInspect={() => {
+                      onInspect(IOS_SCREENSHOTS, activeIndex)
+                    }}
+                  />
+                </motion.div>
+              </AnimatePresence>
             </div>
+
+            <div className="hidden w-[176px] shrink-0 -ml-4 scale-90 opacity-65 transition-all duration-200 hover:opacity-95 sm:block">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveIndex(nextIndex)
+                }}
+                aria-label={"Select " + nextScreen.title}
+                className="block w-full cursor-pointer text-left"
+              >
+                <PhoneFrame asset={nextScreen} />
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-start justify-between gap-2 px-1">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-foreground">{activeScreen.title}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">{activeScreen.caption}</p>
+            </div>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {String(activeIndex + 1)} / {String(total)}
+            </span>
           </div>
         </div>
-
-        {selected ? (
-          <motion.div
-            whileHover={{ y: -2 }}
-            transition={{ duration: 0.2 }}
-            className="mt-4 w-full rounded-2xl bg-card/95 p-4 shadow-(--custom-shadow-lifted) ring-1 ring-border/70 backdrop-blur-md sm:absolute sm:right-4 sm:bottom-0 sm:mt-0 sm:w-[330px]"
-          >
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={selected.id}
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.16 }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <FeatureBadge tone={selected.passed ? "emerald" : "fuchsia"}>
-                      <ShieldIcon className="size-3" />
-                    </FeatureBadge>
-                    <span className="text-sm font-medium text-foreground">{selected.title}</span>
-                  </div>
-                  <span
-                    className={cn(
-                      "rounded-full px-2 py-0.5 text-[11px] font-medium",
-                      selected.passed
-                        ? "bg-emerald-500/15 text-emerald-500"
-                        : "bg-rose-500/15 text-rose-500",
-                    )}
-                  >
-                    {selected.badge}
-                  </span>
-                </div>
-
-                <div className="mt-3 rounded-xl border border-dashed border-border/80 bg-sidebar/60 p-3">
-                  <div className="text-[11px] text-muted-foreground">
-                    Policy decision · {selected.time}
-                  </div>
-                  <p className="mt-1.5 text-xs leading-relaxed text-foreground">
-                    {selected.reason}
-                  </p>
-                </div>
-
-                <div className="mt-3 flex items-start gap-2 text-xs text-muted-foreground">
-                  <Terminal size={13} className="mt-0.5 shrink-0 text-amber-500" />
-                  <span className="font-mono text-[11px] leading-relaxed text-foreground/85">
-                    {selected.sample}
-                  </span>
-                </div>
-              </motion.div>
-            </AnimatePresence>
-          </motion.div>
-        ) : null}
       </motion.div>
     </section>
   )
