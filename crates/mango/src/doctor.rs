@@ -1,7 +1,9 @@
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 #[cfg(any(not(target_os = "linux"), test))]
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "linux"))]
+use std::path::PathBuf;
 
 use clap::Args;
 use mango_client::ClientError;
@@ -293,7 +295,7 @@ mod linux {
 
     use tokio::process::Command;
 
-    use super::{Check, START_DAEMON};
+    use super::{Check, start_daemon_fix};
     use crate::command::capture;
 
     const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh";
@@ -339,7 +341,7 @@ mod linux {
         if property("ActiveState") == "active" && property("UnitFileState") == "enabled" {
             Check::ok(NAME, false, detail)
         } else {
-            Check::missing(NAME, false, detail, Some(START_DAEMON))
+            Check::missing(NAME, false, detail, Some(start_daemon_fix()))
         }
     }
 
