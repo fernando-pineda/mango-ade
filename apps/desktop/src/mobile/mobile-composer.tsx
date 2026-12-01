@@ -22,6 +22,7 @@ export function MobileComposer({
   disabled = false,
   busy = false,
   showTouchKeys = false,
+  defaultSheetOpen = false,
   actions = [],
   onSubmit,
   onStop,
@@ -31,13 +32,14 @@ export function MobileComposer({
   disabled?: boolean
   busy?: boolean
   showTouchKeys?: boolean
+  defaultSheetOpen?: boolean
   actions?: readonly ComposerAction[]
   onSubmit: (text: string) => void | Promise<void>
   onStop?: () => void
   onTouchKey?: (key: TouchKey) => void
 }) {
   const [text, setText] = useState("")
-  const [sheetOpen, setSheetOpen] = useState(false)
+  const [sheetOpen, setSheetOpen] = useState(defaultSheetOpen)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const keyboardInset = useKeyboardInset()
   const hasSheet = showTouchKeys || actions.length > 0
@@ -63,7 +65,7 @@ export function MobileComposer({
       className="relative shrink-0 bg-black px-3 pt-2"
       data-slot="mobile-composer"
       style={{
-        paddingBottom: keyboardInset > 0 ? `${String(keyboardInset + 8)}px` : "max(env(safe-area-inset-bottom, 0px), 12px)",
+        paddingBottom: keyboardInset > 40 ? "8px" : "max(env(safe-area-inset-bottom, 0px), 12px)",
       }}
     >
       <AnimatePresence initial={false}>
@@ -71,7 +73,7 @@ export function MobileComposer({
           <motion.div
             key="composer-sheet"
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            className="mb-2.5 overflow-hidden rounded-2xl border border-white/[0.11] bg-[#121215] p-3 shadow-2xl"
+            className="absolute right-3 bottom-full left-3 z-20 mb-2 overflow-hidden rounded-2xl border border-white/[0.11] bg-[#121215]/95 p-3 shadow-2xl backdrop-blur-md"
             data-slot="mobile-composer-sheet"
             exit={{ opacity: 0, y: 10, scale: 0.98 }}
             initial={{ opacity: 0, y: 10, scale: 0.98 }}

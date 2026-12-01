@@ -25,6 +25,7 @@ export function MobileAgentView({
   host,
   sessions,
   active,
+  resizePaused = false,
   onOpenDrawer,
   onSelectSession,
   onNewAgent,
@@ -33,6 +34,7 @@ export function MobileAgentView({
   host: PlaceSnapshot | undefined
   sessions: ReadonlyMap<SessionKey, SessionEntry>
   active: SessionEntry | null
+  resizePaused?: boolean
   onOpenDrawer: () => void
   onSelectSession: (entry: SessionEntry) => void
   onNewAgent: () => void
@@ -164,7 +166,7 @@ export function MobileAgentView({
         </div>
       ) : null}
 
-      <MobileTerminal place={active.place} session={active.session.id} />
+      <MobileTerminal paused={resizePaused} place={active.place} session={active.session.id} />
 
       <MobileComposer
         actions={actions}
