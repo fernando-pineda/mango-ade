@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 
 import { DisplayViewer } from "@/display/display-viewer"
+import { setBrowserTitle } from "@/tabs/browser-titles"
 import { useFileDrop } from "@/files/use-file-drop"
 import { tabId, tabsOf } from "@/layout/tabs"
 import { displaysOf, placesStore, type SessionEntry } from "@/state/places"
@@ -74,7 +75,17 @@ export function ShownTab() {
   if (!tab) return null
   if (!entry) return <div className="flex size-full items-center justify-center text-muted-foreground">Waiting for session</div>
   if (tab.kind === "browser") {
-    return <DisplayViewer key={tabId(tab)} browser target={{ kind: "session", place: entry.place, session: entry.session.id }} />
+    const id = tabId(tab)
+    return (
+      <DisplayViewer
+        key={id}
+        browser
+        target={{ kind: "session", place: entry.place, session: entry.session.id, tab: tab.tab }}
+        onTitle={(title) => {
+          setBrowserTitle(id, title)
+        }}
+      />
+    )
   }
   return <TerminalTab key={tabId(tab)} entry={entry} />
 }

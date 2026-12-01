@@ -313,12 +313,20 @@ impl Harness {
     }
 
     pub async fn watch(&self, target: Target) -> Watcher {
+        self.watch_tab(target, None).await
+    }
+
+    pub async fn watch_tab(
+        &self,
+        target: Target,
+        tab: Option<mango_display::family::TabId>,
+    ) -> Watcher {
         let mut client = self.another_client().await;
         let (started, watching) = oneshot::channel();
         let (sender, events) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             let (response, mut stream) = client
-                .request_stream::<Display>(DisplayRequest::Watch { target })
+                .request_stream::<Display>(DisplayRequest::Watch { target, tab })
                 .await
                 .unwrap();
             let DisplayResponse::Watching(id) = response else {
@@ -354,9 +362,12 @@ impl Watcher {
     }
 
     pub async fn frame(&mut self) -> VideoFrame {
-        match self.next().await {
-            DisplayEvent::Frame(frame) => frame,
-            other => panic!("not a frame: {other:?}"),
+        loop {
+            match self.next().await {
+                DisplayEvent::Frame(frame) => return frame,
+                DisplayEvent::Page(_) => {}
+                other => panic!("not a frame: {other:?}"),
+            }
         }
     }
 
@@ -365,6 +376,7 @@ impl Watcher {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 DisplayEvent::Frame(frame) => frames.push(frame),
+                DisplayEvent::Page(_) => {}
                 other => panic!("not a frame: {other:?}"),
             }
         }

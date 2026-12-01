@@ -2,15 +2,24 @@ import * as v from "valibot"
 
 import type { SessionKey } from "@/layout/tree"
 
-export type Tab = { kind: "terminal"; session: SessionKey } | { kind: "browser"; session: SessionKey }
+export type Tab =
+  | { kind: "terminal"; session: SessionKey }
+  | { kind: "browser"; session: SessionKey; tab?: number }
 export type AgentTabs = { open: readonly Tab[]; active: string }
 export type HasDisplay = (session: SessionKey) => boolean
 
 export const TERMINALS = "terminals"
 
 const savedTabSchema = v.pipe(
-  v.object({ kind: v.picklist(["display", "browser", "terminal"]), session: v.string() }),
-  v.transform(({ kind, session }): Tab => ({ kind: kind === "terminal" ? "terminal" : "browser", session })),
+  v.object({
+    kind: v.picklist(["display", "browser", "terminal"]),
+    session: v.string(),
+    tab: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
+  }),
+  v.transform(({ kind, session, tab }): Tab => {
+    if (kind === "terminal") return { kind: "terminal", session }
+    return tab === undefined ? { kind: "browser", session } : { kind: "browser", session, tab }
+  }),
 )
 
 const agentTabsSchema = v.pipe(
@@ -26,7 +35,16 @@ const agentTabsSchema = v.pipe(
 export const savedTabsSchema = v.optional(v.record(v.string(), agentTabsSchema), {})
 
 export function tabId(tab: Tab): string {
+  if (tab.kind === "browser" && tab.tab !== undefined) return `browser:${tab.session}:${String(tab.tab)}`
   return `${tab.kind}:${tab.session}`
+}
+
+export function nextBrowserTab(tabs: AgentTabs): number {
+  let max = 0
+  for (const tab of tabs.open) {
+    if (tab.kind === "browser" && tab.tab !== undefined && tab.tab > max) max = tab.tab
+  }
+  return max + 1
 }
 
 function withActive(open: readonly Tab[], active: string): AgentTabs {

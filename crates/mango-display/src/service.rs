@@ -8,14 +8,14 @@ use std::time::Duration;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::{Mutex, Notify, mpsc};
+use tokio::sync::{Mutex, Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::action;
 use crate::control::Control;
 use crate::family::{
     Action, ActionOutput, Display, DisplayError, DisplayEvent, DisplayInfo, DisplayRequest,
-    DisplayResponse, DoctorReport, OwnerInput, Target, VideoFrame, WatchId,
+    DisplayResponse, DoctorReport, OwnerInput, PageInfo, TabId, Target, VideoFrame, WatchId,
 };
 use crate::files;
 use crate::stack::{Backend, Stack};
@@ -178,22 +178,51 @@ impl DisplayService {
             Some(name) => self.inner.hold_profile(name, target).await?,
             None => live.dir.join(DISPOSABLE_PROFILE),
         };
-        live.open_chrome(&profile_dir, url).await?;
+        live.open_chrome(&profile_dir, None, url).await?;
         self.inner.watch_chrome(&live);
         Ok(())
     }
 
-    async fn browser(&self, target: Target) -> Result<(), DisplayError> {
+    async fn navigate(
+        &self,
+        target: Target,
+        tab: Option<TabId>,
+        url: &str,
+    ) -> Result<(), DisplayError> {
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
         let _starting = live.chrome_start.lock().await;
         live.is_chrome_left_closed.store(false, Ordering::SeqCst);
-        if live.stack.has_browser().await? {
-            return Ok(());
-        }
         let profile_dir = self.inner.chrome_profile(&live).await;
-        live.open_chrome(&profile_dir, NEW_TAB).await?;
+        live.open_chrome(&profile_dir, tab, url).await?;
         self.inner.watch_chrome(&live);
+        Ok(())
+    }
+
+    async fn browser(&self, target: Target, tab: Option<TabId>) -> Result<(), DisplayError> {
+        let live = self.inner.display(target).await?;
+        let _busy = live.busy();
+        let _starting = live.chrome_start.lock().await;
+        live.is_chrome_left_closed.store(false, Ordering::SeqCst);
+        let profile_dir = self.inner.chrome_profile(&live).await;
+        live.open_browser_tab(&profile_dir, tab, NEW_TAB).await?;
+        self.inner.watch_chrome(&live);
+        Ok(())
+    }
+
+    async fn close_tab(&self, target: Target, tab: TabId) -> Result<(), DisplayError> {
+        let live = {
+            let registry = self.inner.registry.lock().await;
+            registry.displays.get(&target).cloned()
+        };
+        let Some(live) = live else {
+            return Ok(());
+        };
+        let _busy = live.busy();
+        let _starting = live.chrome_start.lock().await;
+        if live.stack.close_tab(tab).await? {
+            live.is_chrome_left_closed.store(true, Ordering::SeqCst);
+        }
         Ok(())
     }
 
@@ -252,21 +281,27 @@ impl DisplayService {
     async fn watch(
         &self,
         target: Target,
+        tab: Option<TabId>,
         events: EventSink<Display>,
     ) -> Result<WatchId, DisplayError> {
         let live = self.inner.display(target).await?;
+        live.stack.select_tab(tab).await?;
         let subscription = live
             .video
             .subscribe(&live.stack, &live.dir)?
             .ok_or(DisplayError::NotOpen(target))?;
+        let page_updates = live.stack.subscribe_page_info();
         let watch = WatchId(self.inner.next_watch.fetch_add(1, Ordering::Relaxed));
         live.control.join(watch);
         self.inner.watches().insert(watch, live.clone());
-        tokio::spawn(
-            self.inner
-                .clone()
-                .serve_watch(watch, live, subscription, events),
-        );
+        tokio::spawn(self.inner.clone().serve_watch(
+            watch,
+            live,
+            tab,
+            subscription,
+            page_updates,
+            events,
+        ));
         Ok(watch)
     }
 
@@ -338,10 +373,14 @@ impl DisplayService {
             DisplayRequest::Close { target } => {
                 self.close(target).await.map(|()| DisplayResponse::Closed)
             }
+            DisplayRequest::CloseTab { target, tab } => self
+                .close_tab(target, tab)
+                .await
+                .map(|()| DisplayResponse::Closed),
             DisplayRequest::List => Ok(DisplayResponse::Displays(self.list().await)),
             DisplayRequest::Doctor => Ok(DisplayResponse::Doctor(self.doctor().await)),
-            DisplayRequest::Watch { target } => self
-                .watch(target, events)
+            DisplayRequest::Watch { target, tab } => self
+                .watch(target, tab, events)
                 .await
                 .map(DisplayResponse::Watching),
             DisplayRequest::Control { watch, take } => self.control(watch, take).await,
@@ -349,8 +388,14 @@ impl DisplayService {
                 .input(watch, input)
                 .await
                 .map(|()| DisplayResponse::Delivered),
-            DisplayRequest::Browser { target } => {
-                self.browser(target).await.map(|()| DisplayResponse::Opened)
+            DisplayRequest::Browser { target, tab } => self
+                .browser(target, tab)
+                .await
+                .map(|()| DisplayResponse::Opened),
+            DisplayRequest::Navigate { target, tab, url } => {
+                self.navigate(target, tab, &url).await?;
+                self.record(target, opened(&url));
+                Ok(DisplayResponse::Opened)
             }
             DisplayRequest::Resize {
                 target,
@@ -383,16 +428,18 @@ fn session_may(caller: SessionId, request: &DisplayRequest) -> Result<(), String
     match request {
         DisplayRequest::Act { target, .. }
         | DisplayRequest::OpenUrl { target, .. }
-        | DisplayRequest::Browser { target }
+        | DisplayRequest::Browser { target, .. }
             if *target != Target::Agent(caller) =>
         {
             Err(format!("session {} may use only its own display", caller.0))
         }
         DisplayRequest::LaunchApp { .. }
         | DisplayRequest::Close { .. }
+        | DisplayRequest::CloseTab { .. }
         | DisplayRequest::Watch { .. }
         | DisplayRequest::Control { .. }
         | DisplayRequest::Input { .. }
+        | DisplayRequest::Navigate { .. }
         | DisplayRequest::Resize { .. } => Err(
             "only the owner may launch apps on, close, watch, control or resize a display"
                 .to_owned(),
@@ -523,7 +570,7 @@ impl Inner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
         let profile_dir = self.chrome_profile(live).await;
-        live.open_chrome(&profile_dir, NEW_TAB).await
+        live.open_chrome(&profile_dir, None, NEW_TAB).await
     }
 
     async fn is_registered(&self, live: &Arc<Live>) -> bool {
@@ -585,7 +632,9 @@ impl Inner {
         self: Arc<Self>,
         watch: WatchId,
         live: Arc<Live>,
+        tab: Option<TabId>,
         subscription: Subscription,
+        mut page_updates: watch::Receiver<u64>,
         events: EventSink<Display>,
     ) {
         let Subscription {
@@ -594,7 +643,9 @@ impl Inner {
             mut frames,
         } = subscription;
         let busy = live.busy();
-        if let Err(error) = stream_frames(gop, &mut frames, &events).await {
+        if let Err(error) =
+            stream_watch(&live, tab, gop, &mut frames, &mut page_updates, &events).await
+        {
             eprintln!("video of {:?} not sent: {error}", live.target);
         }
         live.video.leave(generation);
@@ -692,31 +743,52 @@ enum Watch {
     Stop,
 }
 
-async fn stream_frames(
+async fn stream_watch(
+    live: &Live,
+    tab: Option<TabId>,
     gop: Vec<SharedFrame>,
     frames: &mut broadcast::Receiver<SharedFrame>,
+    page_updates: &mut watch::Receiver<u64>,
     events: &EventSink<Display>,
 ) -> Result<(), SendError> {
+    let mut last_page = live.stack.page_info(tab);
+    if has_page_info(&last_page) {
+        events.send(DisplayEvent::Page(last_page.clone())).await?;
+    }
     for frame in gop {
         send_frame(events, &frame).await?;
     }
     let mut is_skipping = false;
+    let mut watch_pages = true;
     loop {
-        let received = tokio::select! {
+        tokio::select! {
             () = events.closed() => return Ok(()),
-            received = frames.recv() => received,
-        };
-        match received {
-            Ok(frame) => {
-                is_skipping &= !frame.key;
-                if !is_skipping {
-                    send_frame(events, &frame).await?;
+            changed = page_updates.changed(), if watch_pages => match changed {
+                Ok(()) => {
+                    let next = live.stack.page_info(tab);
+                    if next != last_page {
+                        last_page = next.clone();
+                        events.send(DisplayEvent::Page(next)).await?;
+                    }
                 }
-            }
-            Err(RecvError::Lagged(_)) => is_skipping = true,
-            Err(RecvError::Closed) => return events.send(DisplayEvent::Ended).await,
+                Err(_) => watch_pages = false,
+            },
+            received = frames.recv() => match received {
+                Ok(frame) => {
+                    is_skipping &= !frame.key;
+                    if !is_skipping {
+                        send_frame(events, &frame).await?;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => is_skipping = true,
+                Err(RecvError::Closed) => return events.send(DisplayEvent::Ended).await,
+            },
         }
     }
+}
+
+fn has_page_info(info: &PageInfo) -> bool {
+    !info.title.is_empty() || info.url.is_some()
 }
 
 async fn send_frame(events: &EventSink<Display>, frame: &SharedFrame) -> Result<(), SendError> {
@@ -783,9 +855,24 @@ impl Live {
         }
     }
 
-    async fn open_chrome(&self, profile_dir: &Path, url: &str) -> Result<(), DisplayError> {
+    async fn open_chrome(
+        &self,
+        profile_dir: &Path,
+        tab: Option<TabId>,
+        url: &str,
+    ) -> Result<(), DisplayError> {
         files::create_private_dir(profile_dir)?;
-        self.stack.open_browser(profile_dir, url).await
+        self.stack.open_browser(profile_dir, tab, url).await
+    }
+
+    async fn open_browser_tab(
+        &self,
+        profile_dir: &Path,
+        tab: Option<TabId>,
+        url: &str,
+    ) -> Result<(), DisplayError> {
+        files::create_private_dir(profile_dir)?;
+        self.stack.open_browser_tab(profile_dir, tab, url).await
     }
 
     fn busy(&self) -> Busy<'_> {
@@ -833,6 +920,27 @@ impl Registry {
         profiles.sort();
         profiles
     }
+}
+
+pub(crate) fn clean_page_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_suffix(" - Google Chrome")
+        .or_else(|| trimmed.strip_suffix(" - Chromium"))
+        .or_else(|| trimmed.strip_suffix(" — Google Chrome"))
+        .or_else(|| trimmed.strip_suffix(" — Chromium"))
+        .unwrap_or(trimmed)
+        .trim();
+    if stripped.is_empty()
+        || stripped.eq_ignore_ascii_case("about:blank")
+        || stripped.eq_ignore_ascii_case("chrome://newtab")
+        || stripped.eq_ignore_ascii_case("chrome://newtab/")
+        || stripped == "Google Chrome"
+        || stripped == "Chromium"
+    {
+        return String::new();
+    }
+    stripped.to_owned()
 }
 
 fn validate_profile(name: &str) -> Result<(), DisplayError> {

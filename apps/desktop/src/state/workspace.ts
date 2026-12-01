@@ -16,6 +16,7 @@ import {
   type Layout,
 } from "@/layout/tree"
 import {
+  nextBrowserTab,
   pruneTabs,
   sameTabs,
   savedTabsSchema,
@@ -161,6 +162,15 @@ export function openTab(agentKey: SessionKey, tab: Tab) {
     layouts: { ...current().layouts, [agentKey]: layoutOf(agentKey) },
     tabs: { ...current().tabs, [agentKey]: withTab(tabsOf(current().tabs[agentKey], hasDisplay), tab, hasDisplay) },
   })
+}
+
+let lastBrowserTab = 0
+
+export function openBrowserTab(agentKey: SessionKey, session: SessionKey = agentKey) {
+  const tabs = tabsOf(current().tabs[agentKey], hasDisplay)
+  const tab = Math.max(nextBrowserTab(tabs), lastBrowserTab + 1)
+  lastBrowserTab = tab
+  openTab(agentKey, { kind: "browser", session, tab })
 }
 
 export function splitPane(paneId: string, edge: Direction, key: SessionKey) {

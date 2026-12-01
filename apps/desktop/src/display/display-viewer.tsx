@@ -15,6 +15,8 @@ import {
   DISPLAY_KEY,
   DISPLAY_LIVE,
   DISPLAY_LOST,
+  DISPLAY_PAGE,
+  parseDisplayPage,
   sendDisplayInput,
   unwatchDisplay,
   watchDisplay,
@@ -44,6 +46,11 @@ const FRAME_US = 1_000_000 / 30
 const BUTTONS = ["Left", "Middle", "Right"] as const
 const NOTCH_PX = 100
 const WHEEL_UNIT_PX = [1, NOTCH_PX / 3, NOTCH_PX * 8] as const
+
+function isBlankUrl(url: string): boolean {
+  const lower = url.toLowerCase()
+  return lower === "about:blank" || lower === "chrome://newtab" || lower === "chrome://newtab/"
+}
 
 function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase: (phase: Phase) => void) {
   let decoder: VideoDecoder | null = null
@@ -177,10 +184,18 @@ function Overlay({ phase, onStart }: { phase: Phase; onStart: () => void }) {
   )
 }
 
-export function DisplayViewer({ target, browser }: { target: DisplayTarget; browser: boolean }) {
+export function DisplayViewer({
+  target,
+  browser,
+  onTitle,
+}: {
+  target: DisplayTarget
+  browser: boolean
+  onTitle?: (title: string) => void
+}) {
   const [run, setRun] = useState(0)
   const visible = useDocumentVisible()
-  const targetKey = `${target.place}:${String(target.session)}`
+  const targetKey = `${target.place}:${String(target.session)}:${String(target.tab ?? "")}`
   if (!visible) return <div className="size-full bg-background" />
   return (
     <DisplayStream
@@ -190,17 +205,30 @@ export function DisplayViewer({ target, browser }: { target: DisplayTarget; brow
       onStart={() => {
         setRun((count) => count + 1)
       }}
+      onTitle={onTitle}
     />
   )
 }
 
-function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; browser: boolean; onStart: () => void }) {
+function DisplayStream({
+  target,
+  browser,
+  onStart,
+  onTitle,
+}: {
+  target: DisplayTarget
+  browser: boolean
+  onStart: () => void
+  onTitle?: (title: string) => void
+}) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const area = useRef<HTMLDivElement>(null)
   const viewer = useRef<number | null>(null)
   const size = useRef<DisplaySize | null>(null)
   const sender = useRef<ReturnType<typeof inputSender> | null>(null)
   const wheel = useRef({ x: 0, y: 0 })
+  const onTitleRef = useRef(onTitle)
+  const addressFocused = useRef(false)
   const [phase, setPhase] = useState<Phase>(() =>
     typeof VideoDecoder === "undefined" ? { kind: "unsupported" } : { kind: "connecting" },
   )
@@ -208,13 +236,17 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
   const [held, setHeld] = useState(false)
   const [pageOnly, setPageOnly] = useState(false)
   const [address, setAddress] = useState("")
+  const [viewerId, setViewerId] = useState<number | null>(null)
   const isLive = phase.kind === "live"
 
   useEffect(() => {
-    const id = viewer.current
-    if (!isLive || id === null) return
-    isDisplayPageOnly(id).then(setPageOnly).catch(report)
-  }, [isLive])
+    onTitleRef.current = onTitle
+  }, [onTitle])
+
+  useEffect(() => {
+    if (!isLive || viewerId === null) return
+    isDisplayPageOnly(viewerId).then(setPageOnly).catch(report)
+  }, [isLive, viewerId])
 
   const openAddress = () => {
     const id = viewer.current
@@ -240,6 +272,12 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
     watchDisplay(target, browser, size.current, (tag, bytes) => {
       if (tag === DISPLAY_KEY || tag === DISPLAY_DELTA) decoder.decode(tag === DISPLAY_KEY, bytes)
       else if (tag === DISPLAY_LIVE) decoder.restart()
+      else if (tag === DISPLAY_PAGE) {
+        const page = parseDisplayPage(bytes)
+        if (!page) return
+        onTitleRef.current?.(page.title)
+        if (page.url !== null && !addressFocused.current) setAddress(isBlankUrl(page.url) ? "" : page.url)
+      }
       else if (tag === DISPLAY_LOST) {
         release()
         setPhase({ kind: "reconnecting" })
@@ -257,6 +295,7 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
           return
         }
         viewer.current = id
+        setViewerId(id)
         const now = sizeOf(area.current)
         if (now && (now.width !== size.current?.width || now.height !== size.current.height)) {
           size.current = now
@@ -374,8 +413,14 @@ function DisplayStream({ target, browser, onStart }: { target: DisplayTarget; br
                 className="h-7 rounded-full border-border/60 bg-muted/50 pr-3 pl-7 text-[13px] focus-visible:bg-background"
                 placeholder="Open a URL"
                 value={address}
+                onBlur={() => {
+                  addressFocused.current = false
+                }}
                 onChange={(event) => {
                   setAddress(event.target.value)
+                }}
+                onFocus={() => {
+                  addressFocused.current = true
                 }}
               />
             </div>

@@ -7,7 +7,7 @@ pub enum Display {}
 
 impl Family for Display {
     const ID: FamilyId = FamilyId::DISPLAY;
-    const VERSION: u16 = 6;
+    const VERSION: u16 = 7;
     type Request = DisplayRequest;
     type Response = DisplayResponse;
     type Event = DisplayEvent;
@@ -80,6 +80,9 @@ pub enum Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WatchId(pub u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TabId(pub u64);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PointerButton {
     Left,
@@ -120,10 +123,15 @@ pub enum DisplayRequest {
     Close {
         target: Target,
     },
+    CloseTab {
+        target: Target,
+        tab: TabId,
+    },
     List,
     Doctor,
     Watch {
         target: Target,
+        tab: Option<TabId>,
     },
     Control {
         watch: WatchId,
@@ -135,6 +143,12 @@ pub enum DisplayRequest {
     },
     Browser {
         target: Target,
+        tab: Option<TabId>,
+    },
+    Navigate {
+        target: Target,
+        tab: Option<TabId>,
+        url: String,
     },
     Resize {
         target: Target,
@@ -163,7 +177,14 @@ pub enum DisplayResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DisplayEvent {
     Frame(VideoFrame),
+    Page(PageInfo),
     Ended,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageInfo {
+    pub title: String,
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::time::Instant;
+use x11rb::protocol::xproto::Window;
 
 use crate::family::DisplayError;
 use crate::files::{self, failed};
@@ -26,7 +28,12 @@ pub struct Launch<'a> {
     pub screen: SharedScreen,
 }
 
-pub async fn open(launch: Launch<'_>, profile: &Path, url: &str) -> Result<(), DisplayError> {
+pub async fn open(
+    launch: Launch<'_>,
+    profile: &Path,
+    url: &str,
+    new_window: bool,
+) -> Result<Option<Window>, DisplayError> {
     let program = tools::require(CHROME)?;
     let log_path = launch.dir.join(LOG);
     let log = OpenOptions::new()
@@ -35,17 +42,21 @@ pub async fn open(launch: Launch<'_>, profile: &Path, url: &str) -> Result<(), D
         .open(&log_path)
         .map_err(|error| failed(&log_path, error))?;
     let log_err = log.try_clone().map_err(|error| failed(&log_path, error))?;
-    let windows_before = on_screen(&launch.screen, Screen::chrome_windows).await?;
-    if windows_before == 0 {
+    let before: HashSet<Window> = on_screen(&launch.screen, Screen::chrome_window_ids)
+        .await?
+        .into_iter()
+        .collect();
+    if before.is_empty() {
         wait_for_previous_exit(profile).await;
     }
     let (width, height) = on_screen(&launch.screen, |screen| {
         Ok((screen.width(), screen.height()))
     })
     .await?;
-    let mut child = launch
+    let mut command = launch
         .slice
-        .app_command(&program, launch.number, launch.xauthority)?
+        .app_command(&program, launch.number, launch.xauthority)?;
+    command
         .arg("--ozone-platform=x11")
         .arg(format!("--user-data-dir={}", profile.display()))
         .args([
@@ -53,7 +64,11 @@ pub async fn open(launch: Launch<'_>, profile: &Path, url: &str) -> Result<(), D
             "--no-default-browser-check",
             "--password-store=basic",
             "--window-position=0,0",
-        ])
+        ]);
+    if new_window && !before.is_empty() {
+        command.arg("--new-window");
+    }
+    let mut child = command
         .arg(format!("--window-size={width},{height}"))
         .arg("--")
         .arg(url)
@@ -61,27 +76,46 @@ pub async fn open(launch: Launch<'_>, profile: &Path, url: &str) -> Result<(), D
         .stderr(log_err)
         .spawn()
         .map_err(|error| DisplayError::ChromeFailed(format!("cannot start: {error}")))?;
+    let expect_new = new_window || before.is_empty();
+    let mut exited = false;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|error| DisplayError::ChromeFailed(error.to_string()))?
+        if !exited
+            && let Some(status) = child
+                .try_wait()
+                .map_err(|error| DisplayError::ChromeFailed(error.to_string()))?
         {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(DisplayError::ChromeFailed(format!(
+            if !status.success() {
+                return Err(DisplayError::ChromeFailed(format!(
                     "{status}: {}",
                     files::log_tail(&log_path)
-                )))
-            };
+                )));
+            }
+            exited = true;
+            if !expect_new {
+                return on_screen(&launch.screen, Screen::focused_chrome_window).await;
+            }
         }
-        if on_screen(&launch.screen, move |screen| {
-            Ok(screen.chrome_windows()? > windows_before && screen.is_chrome_focused()?)
+        let before_check = before.clone();
+        let need_focus = before.is_empty();
+        let found = on_screen(&launch.screen, move |screen| {
+            let candidate = screen
+                .chrome_window_ids()?
+                .into_iter()
+                .rev()
+                .find(|window| !before_check.contains(window));
+            let Some(window) = candidate else {
+                return Ok(None);
+            };
+            if need_focus && !screen.is_chrome_focused()? {
+                return Ok(None);
+            }
+            screen.focus_window(window)?;
+            Ok(Some(window))
         })
-        .await?
-        {
-            return Ok(());
+        .await?;
+        if let Some(window) = found {
+            return Ok(Some(window));
         }
         tokio::time::sleep(POLL).await;
     }
@@ -134,4 +168,19 @@ pub fn watch_windows(
         })
         .map(drop)
         .map_err(|error| DisplayError::Failed(format!("cannot watch Chrome windows: {error}")))
+}
+
+pub fn watch_titles(
+    number: u32,
+    xauthority: PathBuf,
+    on_change: impl FnMut(Window, Option<String>) -> bool + Send + 'static,
+) -> Result<(), DisplayError> {
+    let screen = Screen::connect(number, &xauth::read_cookie(&xauthority)?)?;
+    std::thread::Builder::new()
+        .name(format!("chrome-titles-{number}"))
+        .spawn(move || {
+            let _ = screen.watch_titles(on_change);
+        })
+        .map(drop)
+        .map_err(|error| DisplayError::Failed(format!("cannot watch Chrome titles: {error}")))
 }

@@ -24,6 +24,7 @@ const AGENT: Target = Target::Agent(SessionId(SESSION));
 const HOST_SESSION: ViewTarget = ViewTarget::Session {
     place: PlaceId::Host,
     session: SESSION,
+    tab: None,
 };
 const POLL: Duration = Duration::from_millis(50);
 const POINTER: OwnerInput = OwnerInput::PointerMove(Point { x: 10, y: 10 });
@@ -346,6 +347,7 @@ async fn a_session_is_watched_through_its_own_place() {
     let local = ViewTarget::Session {
         place: PlaceId::Local,
         session: SESSION,
+        tab: None,
     };
 
     let watched = viewers.watch(&places, local, false, None, sink);

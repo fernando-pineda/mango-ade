@@ -11,7 +11,8 @@ use x11rb::errors::ReplyError;
 use x11rb::protocol::randr::{ConnectionExt as _, Mode, ModeInfo, Rotation};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, CloseDown, ConfigureWindowAux,
-    ConnectionExt as _, EventMask, ImageFormat, ImageOrder, MapState, PropMode, Window,
+    ConnectionExt as _, EventMask, ImageFormat, ImageOrder, InputFocus, MapState, PropMode,
+    StackMode, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::protocol::{ErrorKind, Event};
@@ -27,7 +28,9 @@ const XTEST: &str = "XTEST";
 const NO_SYMBOL: u32 = 0;
 const WM_PROTOCOLS: &str = "WM_PROTOCOLS";
 const WM_DELETE_WINDOW: &str = "WM_DELETE_WINDOW";
+const NET_WM_NAME: &str = "_NET_WM_NAME";
 const MAX_PROTOCOLS: u32 = 32;
+const MAX_TITLE_WORDS: u32 = 1024;
 const BOUND_KEYCODES: &str = "_MANGO_BOUND_KEYCODES";
 const MAX_KEYCODES: u32 = 256;
 const CLIENTS_RELOAD_KEYMAP: Duration = Duration::from_millis(250);
@@ -446,13 +449,151 @@ impl Screen {
     }
 
     pub fn chrome_windows(&self) -> Result<usize, DisplayError> {
-        let mut count = 0;
+        self.chrome_window_ids().map(|windows| windows.len())
+    }
+
+    pub fn chrome_window_ids(&self) -> Result<Vec<Window>, DisplayError> {
+        let mut windows = Vec::new();
         for window in self.top_level_windows()? {
             if self.is_visible_chrome(window)? {
-                count += 1;
+                windows.push(window);
             }
         }
-        Ok(count)
+        Ok(windows)
+    }
+
+    pub fn is_chrome_window(&self, window: Window) -> Result<bool, DisplayError> {
+        self.is_visible_chrome(window)
+    }
+
+    pub fn focused_chrome_window(&self) -> Result<Option<Window>, DisplayError> {
+        let focus = self
+            .conn
+            .get_input_focus()
+            .map_err(x11)?
+            .reply()
+            .map_err(x11)?
+            .focus;
+        if self.is_visible_chrome(focus)? {
+            return Ok(Some(focus));
+        }
+        Ok(self.chrome_window_ids()?.into_iter().last())
+    }
+
+    pub fn focus_window(&self, window: Window) -> Result<(), DisplayError> {
+        let config = ConfigureWindowAux::new()
+            .x(0)
+            .y(0)
+            .width(u32::from(self.width()))
+            .height(u32::from(self.height()))
+            .stack_mode(StackMode::ABOVE);
+        unless_gone(
+            self.conn
+                .configure_window(window, &config)
+                .map_err(x11)?
+                .check(),
+        )?;
+        unless_gone(
+            self.conn
+                .set_input_focus(InputFocus::POINTER_ROOT, window, x11rb::CURRENT_TIME)
+                .map_err(x11)?
+                .check(),
+        )?;
+        self.sync()
+    }
+
+    pub fn window_title(&self, window: Window) -> Result<Option<String>, DisplayError> {
+        let net_wm_name = self.atom(NET_WM_NAME)?;
+        let Some(reply) = unless_gone(
+            self.conn
+                .get_property(
+                    false,
+                    window,
+                    net_wm_name,
+                    AtomEnum::ANY,
+                    0,
+                    MAX_TITLE_WORDS,
+                )
+                .map_err(x11)?
+                .reply(),
+        )?
+        else {
+            return Ok(None);
+        };
+        if !reply.value.is_empty() {
+            return Ok(Some(String::from_utf8_lossy(&reply.value).into_owned()));
+        }
+        let Some(fallback) = unless_gone(
+            self.conn
+                .get_property(
+                    false,
+                    window,
+                    AtomEnum::WM_NAME,
+                    AtomEnum::ANY,
+                    0,
+                    MAX_TITLE_WORDS,
+                )
+                .map_err(x11)?
+                .reply(),
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(String::from_utf8_lossy(&fallback.value).into_owned()))
+    }
+
+    pub fn watch_titles(
+        &self,
+        mut on_change: impl FnMut(Window, Option<String>) -> bool,
+    ) -> Result<(), DisplayError> {
+        self.watch_top_level_windows()?;
+        let net_wm_name = self.atom(NET_WM_NAME)?;
+        let wm_name: Atom = AtomEnum::WM_NAME.into();
+        for window in self.chrome_window_ids()? {
+            self.watch_window_properties(window)?;
+            if !on_change(window, self.window_title(window)?) {
+                return Ok(());
+            }
+        }
+        loop {
+            let update = match self.conn.wait_for_event().map_err(x11)? {
+                Event::MapNotify(event)
+                    if event.event == self.root && self.is_visible_chrome(event.window)? =>
+                {
+                    self.watch_window_properties(event.window)?;
+                    Some((event.window, self.window_title(event.window)?))
+                }
+                Event::PropertyNotify(event)
+                    if (event.atom == net_wm_name || event.atom == wm_name)
+                        && self.is_visible_chrome(event.window)? =>
+                {
+                    Some((event.window, self.window_title(event.window)?))
+                }
+                Event::DestroyNotify(event) if event.event == self.root => {
+                    Some((event.window, None))
+                }
+                Event::UnmapNotify(event) if event.event == self.root => Some((event.window, None)),
+                _ => None,
+            };
+            if let Some((window, title)) = update
+                && !on_change(window, title)
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    fn watch_window_properties(&self, window: Window) -> Result<(), DisplayError> {
+        unless_gone(
+            self.conn
+                .change_window_attributes(
+                    window,
+                    &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+                )
+                .map_err(x11)?
+                .check(),
+        )?;
+        self.sync()
     }
 
     pub fn is_chrome_focused(&self) -> Result<bool, DisplayError> {
@@ -489,36 +630,56 @@ impl Screen {
         }
     }
 
+    pub fn close_window(&self, window: Window) -> Result<(), DisplayError> {
+        let protocols = self.atom(WM_PROTOCOLS)?;
+        let delete = self.atom(WM_DELETE_WINDOW)?;
+        self.send_delete_window(window, protocols, delete)?;
+        self.sync()
+    }
+
     pub fn ask_windows_to_close(&self) -> Result<(), DisplayError> {
         let protocols = self.atom(WM_PROTOCOLS)?;
         let delete = self.atom(WM_DELETE_WINDOW)?;
         for window in self.top_level_windows()? {
-            let Some(supported) = unless_gone(
-                self.conn
-                    .get_property(false, window, protocols, AtomEnum::ATOM, 0, MAX_PROTOCOLS)
-                    .map_err(x11)?
-                    .reply(),
-            )?
-            else {
-                continue;
-            };
-            if !supported
-                .value32()
-                .is_some_and(|mut atoms| atoms.any(|atom| atom == delete))
-            {
-                continue;
-            }
-            let request = ClientMessageEvent::new(
-                32,
-                window,
-                protocols,
-                [delete, x11rb::CURRENT_TIME, 0, 0, 0],
-            );
-            self.conn
-                .send_event(false, window, EventMask::NO_EVENT, request)
-                .map_err(x11)?;
+            self.send_delete_window(window, protocols, delete)?;
         }
         self.sync()
+    }
+
+    fn send_delete_window(
+        &self,
+        window: Window,
+        protocols: Atom,
+        delete: Atom,
+    ) -> Result<(), DisplayError> {
+        let Some(supported) = unless_gone(
+            self.conn
+                .get_property(false, window, protocols, AtomEnum::ATOM, 0, MAX_PROTOCOLS)
+                .map_err(x11)?
+                .reply(),
+        )?
+        else {
+            return Ok(());
+        };
+        if !supported
+            .value32()
+            .is_some_and(|mut atoms| atoms.any(|atom| atom == delete))
+        {
+            return Ok(());
+        }
+        let request = ClientMessageEvent::new(
+            32,
+            window,
+            protocols,
+            [delete, x11rb::CURRENT_TIME, 0, 0, 0],
+        );
+        unless_gone(
+            self.conn
+                .send_event(false, window, EventMask::NO_EVENT, request)
+                .map_err(x11)?
+                .check(),
+        )?;
+        Ok(())
     }
 
     fn top_level_windows(&self) -> Result<Vec<Window>, DisplayError> {

@@ -184,6 +184,15 @@ pub async fn display_open_url(
 }
 
 #[tauri::command]
+pub async fn display_close_tab(
+    places: State<'_, Places>,
+    viewers: State<'_, Viewers>,
+    target: ViewTarget,
+) -> Result<(), CommandError> {
+    viewers.close_tab(&places, target).await
+}
+
+#[tauri::command]
 pub async fn resize(
     places: State<'_, Places>,
     attachments: State<'_, Attachments>,
