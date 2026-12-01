@@ -1477,6 +1477,7 @@ impl<H: Host> Shared<H> {
             ),
             None => (context::report_prompt(&unseen), &[][..], &[][..]),
         };
+        let body = context::with_turn_reminder(&bot.spec, &body);
         let prompt_text = if running.primed {
             body
         } else {
@@ -2955,9 +2956,14 @@ fn check_spec(spec: &BotSpec) -> Result<(), BotsError> {
     if spec.name.trim().is_empty() {
         return Err(BotsError::Refused("a bot needs a name".to_owned()));
     }
-    let long = [&spec.name, &spec.soul, &spec.instructions]
-        .iter()
-        .any(|text| text.len() > MAX_TEXT_BYTES);
+    let long = [
+        &spec.name,
+        &spec.soul,
+        &spec.instructions,
+        &spec.turn_reminder,
+    ]
+    .iter()
+    .any(|text| text.len() > MAX_TEXT_BYTES);
     if long {
         return Err(BotsError::Refused("a bot field is too long".to_owned()));
     }

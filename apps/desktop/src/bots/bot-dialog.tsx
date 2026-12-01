@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useId, useState, type ReactNode } from "react"
 
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { Button } from "@/components/ui/button"
@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
+import { DEFAULT_INITIAL_INSTRUCTIONS, DEFAULT_TURN_REMINDER } from "./defaults"
 import { DEFAULT_EFFORT, effortChoices } from "./effort"
 import { botEditorStore, usableProviders } from "./store"
 import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type Provider } from "./ipc"
@@ -24,6 +25,43 @@ function FieldLabel({ label, children }: { label: string; children: React.ReactN
       <span className="text-[12px] text-muted-foreground">{label}</span>
       {children}
     </label>
+  )
+}
+
+function PromptField({
+  id,
+  label,
+  hint,
+  isDefault,
+  onReset,
+  children,
+}: {
+  id: string
+  label: string
+  hint: string
+  isDefault: boolean
+  onReset: () => void
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <label className="text-[12px] text-muted-foreground" htmlFor={id}>
+          {label}
+        </label>
+        {isDefault ? null : (
+          <button
+            className="text-[11px] text-primary transition-colors hover:underline"
+            type="button"
+            onClick={onReset}
+          >
+            Reset to default
+          </button>
+        )}
+      </div>
+      {children}
+      <p className="text-[11px] text-muted-foreground/80">{hint}</p>
+    </div>
   )
 }
 
@@ -111,7 +149,7 @@ function useMemory(place: PlaceId, bot: number | null) {
   return [memory, setMemory] as const
 }
 
-function BotForm({
+export function BotForm({
   place,
   editing,
   providers,
@@ -129,8 +167,15 @@ function BotForm({
   const [model, setModel] = useState(editing?.spec.model ?? DEFAULT_MODEL)
   const [effort, setEffort] = useState(editing?.spec.effort ?? DEFAULT_EFFORT)
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
-  const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
+  const [instructions, setInstructions] = useState(
+    editing === null ? DEFAULT_INITIAL_INSTRUCTIONS : editing.spec.instructions,
+  )
+  const [turnReminder, setTurnReminder] = useState(
+    editing === null ? DEFAULT_TURN_REMINDER : editing.spec.turn_reminder,
+  )
   const [memory, setMemory] = useMemory(place, editing?.id ?? null)
+  const instructionsId = useId()
+  const turnReminderId = useId()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const models = useModels(place, provider)
@@ -154,6 +199,7 @@ function BotForm({
         effort: effort === DEFAULT_EFFORT ? null : effort,
         soul,
         instructions,
+        turn_reminder: turnReminder,
       }
       const bot = await saveBot(place, editing?.id ?? null, spec)
       if (memory.text !== null && memory.text !== memory.saved) {
@@ -297,17 +343,48 @@ function BotForm({
         <FieldLabel label="Soul">
           <Textarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
         </FieldLabel>
-        <FieldLabel label="Instructions">
+        <PromptField
+          hint="Sent when the bot starts a session. Leave blank to use the built-in default."
+          id={instructionsId}
+          isDefault={instructions === DEFAULT_INITIAL_INSTRUCTIONS}
+          label="Initial instructions"
+          onReset={() => {
+            setInstructions(DEFAULT_INITIAL_INSTRUCTIONS)
+          }}
+        >
           <Textarea
+            className="max-h-44"
+            id={instructionsId}
             name="instructions"
-            placeholder="Watch my agents and tell me when one is waiting."
-            rows={3}
+            placeholder={DEFAULT_INITIAL_INSTRUCTIONS}
+            rows={5}
             value={instructions}
             onChange={(event) => {
               setInstructions(event.target.value)
             }}
           />
-        </FieldLabel>
+        </PromptField>
+        <PromptField
+          hint="Injected on every turn so the bot keeps its role and delegation preference. Leave blank to use the built-in default."
+          id={turnReminderId}
+          isDefault={turnReminder === DEFAULT_TURN_REMINDER}
+          label="Turn reminder"
+          onReset={() => {
+            setTurnReminder(DEFAULT_TURN_REMINDER)
+          }}
+        >
+          <Textarea
+            className="max-h-36"
+            id={turnReminderId}
+            name="turn_reminder"
+            placeholder={DEFAULT_TURN_REMINDER}
+            rows={4}
+            value={turnReminder}
+            onChange={(event) => {
+              setTurnReminder(event.target.value)
+            }}
+          />
+        </PromptField>
         <FieldLabel label="Memory, one fact per line">
           <Textarea
             disabled={memory.text === null}
@@ -356,7 +433,7 @@ export function BotDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[calc(100%-2rem)] w-[480px] flex-col p-5">
+      <DialogContent className="flex max-h-[calc(100%-2rem)] w-[520px] flex-col p-5">
         <div className="mb-4 flex items-center justify-between gap-3">
           <DialogTitle className="text-[15px] font-medium">{editing === null ? "New bot" : `Edit ${editing.spec.name}`}</DialogTitle>
           {placePicker}

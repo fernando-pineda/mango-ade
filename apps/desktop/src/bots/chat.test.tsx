@@ -44,6 +44,7 @@ const TEST_BOT: Bot = {
     effort: "medium",
     soul: "",
     instructions: "",
+    turn_reminder: "",
   },
 }
 

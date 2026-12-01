@@ -67,6 +67,7 @@ function makeBot(id: number, name = `Bot ${String(id)}`): Bot {
       effort: null,
       soul: "",
       instructions: "",
+      turn_reminder: "",
     },
   }
 }

@@ -102,6 +102,7 @@ function botEntry(id: number, avatarState: AvatarState, unseen = false): BotEntr
           effort: null,
           soul: "",
           instructions: "",
+          turn_reminder: "",
         },
       },
       replying: avatarState === "working" || avatarState === "thinking",

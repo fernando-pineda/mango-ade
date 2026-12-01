@@ -594,6 +594,7 @@ fn test_bot_spec(name: &str) -> BotSpec {
         effort: None,
         soul: String::new(),
         instructions: String::new(),
+        turn_reminder: String::new(),
     }
 }
 

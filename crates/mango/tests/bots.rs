@@ -327,6 +327,7 @@ fn spec_with_effort(model: Option<&str>, effort: Option<&str>) -> BotSpec {
         effort: effort.map(str::to_owned),
         soul: "cheerful".to_owned(),
         instructions: "be brief".to_owned(),
+        turn_reminder: String::new(),
     }
 }
 
@@ -2317,7 +2318,12 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
             break;
         }
     }
-    assert_eq!(said(&seen), "images=1 mimes=image/png text=inspect");
+    let first_reply = said(&seen);
+    assert!(
+        first_reply.starts_with("images=1 mimes=image/png text=<mango-reminder>\n")
+            && first_reply.ends_with("\n</mango-reminder>\n\ninspect"),
+        "{first_reply}"
+    );
 
     let mut client2 = host.client().await;
     let (response2, mut events2) = client2
@@ -2342,7 +2348,12 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
             break;
         }
     }
-    assert_eq!(said(&seen2), "images=1 mimes=image/png text=");
+    let second_reply = said(&seen2);
+    assert!(
+        second_reply.starts_with("images=1 mimes=image/png text=<mango-reminder>\n")
+            && second_reply.ends_with("\n</mango-reminder>"),
+        "{second_reply}"
+    );
 
     let BotsResponse::History {
         messages,
@@ -2881,4 +2892,243 @@ async fn bot_mcp_tools_and_cli_discover_and_message_peer_bots() {
         beta_replied,
         "expected Beta to wake up and reply to Alpha's message"
     );
+}
+
+fn write_prompt_capture_acp_agent(
+    dir: &Path,
+    name: &str,
+    advertise_system_prompt: bool,
+) -> PathBuf {
+    let path = dir.join(name);
+    let capabilities = if advertise_system_prompt {
+        r#"{"sessionCapabilities": {"systemPrompt": {"mode": {"override": {}}}}}"#
+    } else {
+        "{}"
+    };
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+log_path = os.environ["PROMPT_CAPTURE_LOG"]
+session_id = "capture-session"
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def record(entry):
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params", {{}})
+    if method == "initialize":
+        result = {{"protocolVersion": 1, "agentCapabilities": {capabilities}}}
+    elif method == "session/new":
+        record({{"method": "session/new", "systemPrompt": params.get("systemPrompt")}})
+        result = {{"sessionId": session_id}}
+    elif method == "session/prompt":
+        text = params.get("prompt", [{{}}])[0].get("text", "")
+        record({{"method": "session/prompt", "text": text}})
+        send({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": session_id,
+                "update": {{
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {{"type": "text", "text": "ok"}},
+                }},
+            }},
+        }})
+        result = {{"stopReason": "end_turn"}}
+    else:
+        continue
+    if msg_id is not None:
+        send({{"jsonrpc": "2.0", "id": msg_id, "result": result}})
+"#
+    );
+    executable(&path, &script);
+    path
+}
+
+fn read_captured_events(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_every_turn() {
+    let helper_dir =
+        std::env::temp_dir().join(format!("mango-identity-reminders-{}", std::process::id()));
+    let _cleanup = TempDirGuard(helper_dir.clone());
+    std::fs::create_dir_all(&helper_dir).unwrap();
+
+    let with_sys_script = write_prompt_capture_acp_agent(&helper_dir, "acp_sys.py", true);
+    let with_sys_log = helper_dir.join("with_sys.jsonl");
+    let no_sys_script = write_prompt_capture_acp_agent(&helper_dir, "acp_nosys.py", false);
+    let no_sys_log = helper_dir.join("no_sys.jsonl");
+
+    let providers = format!(
+        "[[provider]]\nid = \"capture-sys\"\nlabel = \"Capture Sys\"\ncommand = \"{}\"\nrestricted = true\n\n[provider.env]\nPROMPT_CAPTURE_LOG = \"{}\"\n\n[[provider]]\nid = \"capture-nosys\"\nlabel = \"Capture NoSys\"\ncommand = \"{}\"\nrestricted = true\n\n[provider.env]\nPROMPT_CAPTURE_LOG = \"{}\"\n",
+        with_sys_script.display(),
+        with_sys_log.display(),
+        no_sys_script.display(),
+        no_sys_log.display(),
+    );
+
+    let mut host = Host::with_providers(&providers);
+    let default_spec = BotSpec {
+        name: "DefaultBot".to_owned(),
+        avatar: Avatar {
+            shape: "mug".to_owned(),
+            color: "#ff6a1a".to_owned(),
+        },
+        provider: "capture-sys".to_owned(),
+        model: None,
+        effort: None,
+        soul: String::new(),
+        instructions: String::new(),
+        turn_reminder: String::new(),
+    };
+    let BotsResponse::Bot(created) = host
+        .request(BotsRequest::Create(default_spec.clone()))
+        .await
+    else {
+        panic!("expected Bot");
+    };
+    let bot = created.id;
+
+    host.turn(bot, "first message").await;
+    host.turn(bot, "second message").await;
+
+    let captured = read_captured_events(&with_sys_log);
+    let sys_text = captured
+        .iter()
+        .find(|entry| entry["method"] == "session/new")
+        .unwrap()["systemPrompt"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        sys_text.contains(mango_protocol::bots::DEFAULT_INITIAL_INSTRUCTIONS),
+        "expected default initial instructions in session/new: {sys_text}"
+    );
+    let prompt_texts: Vec<&str> = captured
+        .iter()
+        .filter(|entry| entry["method"] == "session/prompt")
+        .map(|entry| entry["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(prompt_texts.len(), 2, "{prompt_texts:?}");
+    let override_clause = "If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.";
+    for (idx, text) in prompt_texts.iter().enumerate() {
+        assert!(
+            text.contains(mango_protocol::bots::DEFAULT_TURN_REMINDER),
+            "turn {} missing default turn reminder: {text}",
+            idx + 1
+        );
+        assert!(
+            text.contains(override_clause),
+            "turn {} missing override clause: {text}",
+            idx + 1
+        );
+    }
+
+    let custom_spec = BotSpec {
+        instructions: "Always triage incidents first.".to_owned(),
+        turn_reminder: "Custom turn reminder: delegate infra fixes unless asked directly."
+            .to_owned(),
+        ..default_spec
+    };
+    let BotsResponse::Bot(updated) = host
+        .request(BotsRequest::Update {
+            bot,
+            spec: custom_spec.clone(),
+        })
+        .await
+    else {
+        panic!("expected updated Bot");
+    };
+    assert_eq!(updated.spec, custom_spec);
+
+    host.restart();
+
+    let BotsResponse::Bots(listed) = host.request(BotsRequest::List).await else {
+        panic!("expected Bots");
+    };
+    let persisted = listed.iter().find(|entry| entry.bot.id == bot).unwrap();
+    assert_eq!(persisted.bot.spec.instructions, custom_spec.instructions);
+    assert_eq!(persisted.bot.spec.turn_reminder, custom_spec.turn_reminder);
+
+    let before_count = captured.len();
+    host.turn(bot, "third message").await;
+    host.turn(bot, "fourth message").await;
+
+    let after = read_captured_events(&with_sys_log);
+    let after_restart = &after[before_count..];
+    let custom_sys_text = after_restart
+        .iter()
+        .find(|entry| entry["method"] == "session/new")
+        .unwrap()["systemPrompt"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(custom_sys_text.contains("Always triage incidents first."));
+    assert!(!custom_sys_text.contains(mango_protocol::bots::DEFAULT_INITIAL_INSTRUCTIONS));
+
+    let custom_prompts: Vec<&str> = after_restart
+        .iter()
+        .filter(|entry| entry["method"] == "session/prompt")
+        .map(|entry| entry["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(custom_prompts.len(), 2, "{custom_prompts:?}");
+    for (idx, text) in custom_prompts.iter().enumerate() {
+        assert!(
+            text.contains("Custom turn reminder: delegate infra fixes unless asked directly."),
+            "custom turn {} missing custom reminder: {text}",
+            idx + 1
+        );
+        assert!(!text.contains(mango_protocol::bots::DEFAULT_TURN_REMINDER));
+    }
+
+    let BotsResponse::Bot(nosys_bot) = host
+        .request(BotsRequest::Create(BotSpec {
+            name: "NoSysBot".to_owned(),
+            avatar: Avatar {
+                shape: "mug".to_owned(),
+                color: "#38bdf8".to_owned(),
+            },
+            provider: "capture-nosys".to_owned(),
+            model: None,
+            effort: None,
+            soul: String::new(),
+            instructions: String::new(),
+            turn_reminder: String::new(),
+        }))
+        .await
+    else {
+        panic!("expected NoSysBot");
+    };
+    host.turn(nosys_bot.id, "hello nosys 1").await;
+    host.turn(nosys_bot.id, "hello nosys 2").await;
+
+    let nosys_events = read_captured_events(&no_sys_log);
+    let nosys_prompts: Vec<&str> = nosys_events
+        .iter()
+        .filter(|entry| entry["method"] == "session/prompt")
+        .map(|entry| entry["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(nosys_prompts.len(), 2, "{nosys_prompts:?}");
+    assert!(nosys_prompts[0].contains(mango_protocol::bots::DEFAULT_INITIAL_INSTRUCTIONS));
+    assert!(nosys_prompts[0].contains(mango_protocol::bots::DEFAULT_TURN_REMINDER));
+    assert!(!nosys_prompts[1].contains(mango_protocol::bots::DEFAULT_INITIAL_INSTRUCTIONS));
+    assert!(nosys_prompts[1].contains(mango_protocol::bots::DEFAULT_TURN_REMINDER));
 }
