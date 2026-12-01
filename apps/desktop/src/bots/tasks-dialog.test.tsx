@@ -111,7 +111,7 @@ describe("TasksDialogBody", () => {
 })
 
 describe("BotHeaderActions", () => {
-  it("renders separate Connect MCPs and Automated tasks buttons", () => {
+  it("replaces loose action buttons with the single header actions menu trigger", () => {
     const html = renderToStaticMarkup(
       <BotHeaderActions
         onDeleteBot={noop}
@@ -121,9 +121,12 @@ describe("BotHeaderActions", () => {
         onOpenTasks={noop}
       />,
     )
-    expect(html).toContain("data-connect-mcps")
-    expect(html).toContain("Connect MCPs")
-    expect(html).toContain("data-automated-tasks")
-    expect(html).toContain("Automated tasks")
+    expect(html).toContain("data-bot-actions-trigger")
+    expect(html).toContain('aria-label="Bot actions"')
+    expect(html).toContain('aria-label="View screen"')
+    expect(html).not.toContain("data-connect-mcps")
+    expect(html).not.toContain("data-automated-tasks")
+    expect(html).not.toContain('aria-label="Edit bot"')
+    expect(html).not.toContain('aria-label="Delete bot"')
   })
 })
