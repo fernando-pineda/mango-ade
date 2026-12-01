@@ -6,7 +6,7 @@ import { prepareBotMessagePayload, type PromptInputAttachmentFile } from "@/comp
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 
-import { appendReport, historyToUi, storedToUi, type BotUIMessage, type UiHistory } from "./chunks"
+import { appendReport, historyToUi, type BotUIMessage, type UiHistory } from "./chunks"
 import { botHistory, stopBot, type StoredHistory, type StoredMessage } from "./ipc"
 import {
   claimBotDispatch,
@@ -24,8 +24,10 @@ import {
   type BotQueueState,
 } from "./queue"
 import {
-  chatRevisionStore,
-  getCachedBotHistory,
+  botHistoryStore,
+  botKey,
+  currentBotHistorySeq,
+  nextBotHistorySeq,
   refreshBots,
   setCachedBotHistory,
   setLiveBotAvatarState,
@@ -41,37 +43,36 @@ export type LoadedBotHistory = {
 
 export function useBotHistory(place: PlaceId, bot: number, version: number): LoadedBotHistory | null {
   const key = `${place}-${String(bot)}-${String(version)}`
-  const [history, setHistory] = useState<LoadedBotHistory | null>(() => {
-    const cached = getCachedBotHistory(place, bot, version)
-    return cached === null ? null : { key, loaded: cached, error: null, revalidated: false }
-  })
+  const cacheKey = botKey(place, bot)
+  const cached = botHistoryStore.use((current) => current.get(cacheKey) ?? null)
+  const [failure, setFailure] = useState<{ key: string; error: string } | null>(null)
+  const [revalidatedKey, setRevalidatedKey] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
+    const seq = nextBotHistorySeq(place, bot)
     botHistory(place, bot).then(
       (stored) => {
         if (!active) return
-        const loaded = historyToUi(stored)
-        setCachedBotHistory(place, bot, version, loaded)
-        setHistory({ key, loaded, error: null, revalidated: true })
+        if (!setCachedBotHistory(place, bot, historyToUi(stored), seq)) return
+        setFailure((previous) => (previous?.key === key ? null : previous))
+        setRevalidatedKey(key)
       },
-      (failure: unknown) => {
-        if (!active) return
-        const cached = getCachedBotHistory(place, bot, version)
-        setHistory((previous) => {
-          const preserved = previous?.key === key && previous.loaded !== null ? previous.loaded : cached
-          return { key, loaded: preserved, error: String(failure), revalidated: true }
-        })
+      (reason: unknown) => {
+        if (!active || seq !== currentBotHistorySeq(place, bot)) return
+        setFailure({ key, error: String(reason) })
+        setRevalidatedKey(key)
       },
     )
     return () => {
       active = false
+      setFailure((previous) => (previous?.key === key ? null : previous))
     }
   }, [place, bot, version, key])
 
-  if (history?.key === key) return history
-  const cached = getCachedBotHistory(place, bot, version)
-  return cached === null ? null : { key, loaded: cached, error: null, revalidated: false }
+  const error = failure?.key === key ? failure.error : null
+  if (cached === null && error === null) return null
+  return { key, loaded: cached, error, revalidated: revalidatedKey === key }
 }
 
 type SyncOptions = {
@@ -79,8 +80,7 @@ type SyncOptions = {
   bot: number
   status: ChatStatus
   messages: BotUIMessage[]
-  revalidatedHistory: BotUIMessage[]
-  revalidatedReplying: BotUIMessage | null
+  history: BotUIMessage[]
   initialReplying: BotUIMessage | null
   setMessages: (messages: BotUIMessage[] | ((messages: BotUIMessage[]) => BotUIMessage[])) => void
   resumeStream: () => Promise<void>
@@ -94,6 +94,7 @@ export type BotSyncActions = {
   isStopping?: () => boolean
   setMessages: (messages: BotUIMessage[] | ((messages: BotUIMessage[]) => BotUIMessage[])) => void
   setWatchingReplying: (replying: BotUIMessage | null) => void
+  onHistorySynced?: (history: UiHistory) => void
   resumeStream: () => Promise<void>
   stop: () => Promise<void>
   clearError: () => void
@@ -121,6 +122,7 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
       const latest = await actions.fetchHistory(place, bot)
       if (actions.isUnmounted() || isStopping()) return
       void actions.refreshBots(place)
+      const ui = historyToUi(latest)
       if (latest.replying === null) {
         if (generation !== gen || pendingReportAttach) {
           pendingReportAttach = false
@@ -128,13 +130,15 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
         }
         actions.setWatchingReplying(null)
         actions.clearError()
-        actions.setMessages(storedToUi(latest.messages))
+        actions.setMessages(ui.messages)
+        actions.onHistorySynced?.({ messages: ui.messages, replying: null })
         return
       }
       if (isActiveStatus(actions.getStatus())) return
       actions.clearError()
-      actions.setMessages(storedToUi(latest.messages))
-      actions.setWatchingReplying(historyToUi(latest).replying)
+      actions.setMessages(ui.messages)
+      actions.setWatchingReplying(ui.replying)
+      actions.onHistorySynced?.(ui)
       pendingReportAttach = false
       await actions.resumeStream()
       if (actions.isUnmounted() || isStopping()) return
@@ -187,14 +191,16 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
         if (actions.isUnmounted() || isStopping()) return
         if (generation !== gen) continue
         const active = isActiveStatus(actions.getStatus())
+        const ui = historyToUi(stored)
         if (stored.replying !== null) {
           if (!active || forceReconnect) {
             if (active) await actions.stop()
             if (actions.isUnmounted() || isStopping()) return
             pendingReportAttach = false
             actions.clearError()
-            actions.setMessages(storedToUi(stored.messages))
-            actions.setWatchingReplying(historyToUi(stored).replying)
+            actions.setMessages(ui.messages)
+            actions.setWatchingReplying(ui.replying)
+            actions.onHistorySynced?.(ui)
             await actions.resumeStream()
             if (actions.isUnmounted() || isStopping()) return
             await settleAfterStream()
@@ -206,7 +212,8 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
         if (actions.isUnmounted() || isStopping()) return
         if (generation !== gen) continue
         actions.clearError()
-        actions.setMessages(storedToUi(stored.messages))
+        actions.setMessages(ui.messages)
+        actions.onHistorySynced?.({ messages: ui.messages, replying: null })
         return
       }
     } catch {
@@ -270,13 +277,30 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
   }
 }
 
+function splitActiveHistory(
+  messages: readonly BotUIMessage[],
+  active: boolean,
+  watchingReplying: BotUIMessage | null,
+): UiHistory {
+  if (!active) {
+    return { messages: [...messages], replying: watchingReplying }
+  }
+  const last = messages.at(-1)
+  if (last?.role === "assistant") {
+    return { messages: messages.slice(0, -1), replying: last }
+  }
+  if (last?.role === "user") {
+    return { messages: [...messages], replying: { id: "replying", role: "assistant", parts: [] } }
+  }
+  return { messages: [...messages], replying: watchingReplying }
+}
+
 export function useBotBackgroundSync({
   place,
   bot,
   status,
   messages,
-  revalidatedHistory,
-  revalidatedReplying,
+  history,
   initialReplying,
   setMessages,
   resumeStream,
@@ -286,16 +310,24 @@ export function useBotBackgroundSync({
   activeReplying: BotUIMessage | null
   stopTurn: (onFailure: (message: string | null) => void) => void
 } {
-  const [watchingReplying, setWatchingReplying] = useState<BotUIMessage | null>(initialReplying)
+  const [replyingOverride, setReplyingOverride] = useState<{
+    base: BotUIMessage | null
+    value: BotUIMessage | null
+  } | null>(null)
+  const watchingReplying =
+    replyingOverride !== null && replyingOverride.base === initialReplying ? replyingOverride.value : initialReplying
+  const initialReplyingRef = useRef(initialReplying)
+  const setWatchingReplying = useCallback((next: BotUIMessage | null) => {
+    setReplyingOverride({ base: initialReplyingRef.current, value: next })
+  }, [])
   const statusRef = useRef<ChatStatus>(status)
+  const prevCommittedStatusRef = useRef<ChatStatus>(status)
+  const messagesRef = useRef(messages)
+  const watchingReplyingRef = useRef(watchingReplying)
+  const lastAppliedHistoryRef = useRef(history)
+  const lastAppliedReplyingRef = useRef(initialReplying)
   const stoppingRef = useRef(false)
   const mountedRef = useRef(true)
-  const hasLocalActivityRef = useRef(false)
-  const initialReplyingRef = useRef(initialReplying)
-  const lastRevalidatedRef = useRef<{ history: BotUIMessage[]; replying: BotUIMessage | null }>({
-    history: revalidatedHistory,
-    replying: revalidatedReplying,
-  })
   const actionsRef = useRef({ setMessages, resumeStream, stop, clearError })
   const controllerRef = useRef<ReturnType<typeof createBotSyncController> | null>(null)
 
@@ -304,47 +336,52 @@ export function useBotBackgroundSync({
   }, [setMessages, resumeStream, stop, clearError])
 
   useEffect(() => {
-    if (isActiveStatus(status)) hasLocalActivityRef.current = true
+    initialReplyingRef.current = initialReplying
+    messagesRef.current = messages
+    watchingReplyingRef.current = watchingReplying
+  }, [initialReplying, messages, watchingReplying])
+
+  useEffect(() => {
     statusRef.current = status
     controllerRef.current?.onStatusChange(status)
-  }, [status])
-
-  useEffect(() => {
-    setCachedBotHistory(place, bot, chatRevisionStore.get(), {
-      messages,
-      replying: isActiveStatus(status) ? null : watchingReplying,
-    })
-  }, [place, bot, messages, status, watchingReplying])
-
-  useEffect(() => {
-    const previous = lastRevalidatedRef.current
-    if (previous.history === revalidatedHistory && previous.replying === revalidatedReplying) return
-    lastRevalidatedRef.current = { history: revalidatedHistory, replying: revalidatedReplying }
-    if (
-      hasLocalActivityRef.current ||
-      isActiveStatus(statusRef.current) ||
-      stoppingRef.current ||
-      controllerRef.current?.isSyncing()
-    ) {
-      return
+    const previous = prevCommittedStatusRef.current
+    prevCommittedStatusRef.current = status
+    if (!isActiveStatus(status) && isActiveStatus(previous) && status !== "error") {
+      lastAppliedHistoryRef.current = messages
+      setCachedBotHistory(place, bot, { messages, replying: null })
     }
-    actionsRef.current.setMessages(revalidatedHistory)
-    setWatchingReplying(revalidatedReplying)
-    if (revalidatedReplying !== null) void controllerRef.current?.attachInitial()
-  }, [revalidatedHistory, revalidatedReplying])
+  }, [place, bot, status, messages])
+
+  useEffect(() => {
+    const historyChanged = history !== lastAppliedHistoryRef.current
+    const replyingChanged = initialReplying !== lastAppliedReplyingRef.current
+    if (!historyChanged && !replyingChanged) return
+    lastAppliedHistoryRef.current = history
+    lastAppliedReplyingRef.current = initialReplying
+    if (isActiveStatus(statusRef.current) || stoppingRef.current) return
+    if (historyChanged && history !== messagesRef.current) {
+      actionsRef.current.clearError()
+      actionsRef.current.setMessages(history)
+    }
+  }, [history, initialReplying])
+
 
   useEffect(() => {
     mountedRef.current = true
-    hasLocalActivityRef.current = false
     const lifecycle = new AbortController()
     const controller = createBotSyncController(place, bot, {
       getStatus: () => statusRef.current,
       isUnmounted: () => lifecycle.signal.aborted,
       isStopping: () => stoppingRef.current,
-      setMessages: (next) => {
-        actionsRef.current.setMessages(next)
+      setMessages: (nextMessages) => {
+        actionsRef.current.setMessages(nextMessages)
       },
       setWatchingReplying,
+      onHistorySynced: (synced) => {
+        lastAppliedHistoryRef.current = synced.messages
+        lastAppliedReplyingRef.current = synced.replying
+        setCachedBotHistory(place, bot, synced)
+      },
       resumeStream: () => actionsRef.current.resumeStream(),
       stop: () => actionsRef.current.stop(),
       clearError: () => {
@@ -355,13 +392,7 @@ export function useBotBackgroundSync({
     })
     controllerRef.current = controller
 
-    const unsubReport = subscribeBotReport(place, bot, (report) => {
-      hasLocalActivityRef.current = true
-      controller.onReport(report)
-    })
-    if (initialReplyingRef.current !== null && !isActiveStatus(statusRef.current)) {
-      void controller.attachInitial()
-    }
+    const unsubReport = subscribeBotReport(place, bot, controller.onReport)
 
     const onFocus = () => {
       void controller.syncFromDaemon(false)
@@ -391,6 +422,24 @@ export function useBotBackgroundSync({
       document.removeEventListener("visibilitychange", controller.onVisibilityChange)
       window.removeEventListener("focus", onFocus)
       window.removeEventListener("online", onOnline)
+
+      const latestMessages = messagesRef.current
+      const active = isActiveStatus(statusRef.current)
+      const latestReplying = watchingReplyingRef.current
+      if (
+        statusRef.current !== "error" &&
+        (latestMessages !== lastAppliedHistoryRef.current ||
+          latestReplying !== lastAppliedReplyingRef.current ||
+          active)
+      ) {
+        setCachedBotHistory(place, bot, splitActiveHistory(latestMessages, active, latestReplying))
+      }
+    }
+  }, [place, bot, setWatchingReplying])
+
+  useEffect(() => {
+    if (initialReplying !== null && !isActiveStatus(statusRef.current)) {
+      void controllerRef.current?.attachInitial()
     }
   }, [place, bot])
 
@@ -409,16 +458,20 @@ export function useBotBackgroundSync({
           void botHistory(place, bot).then(
             (latest) => {
               if (!mountedRef.current) return
-              setWatchingReplying(latest.replying === null ? null : historyToUi(latest).replying)
+              const ui = historyToUi(latest)
+              lastAppliedHistoryRef.current = ui.messages
+              lastAppliedReplyingRef.current = ui.replying
+              setWatchingReplying(ui.replying)
               actionsRef.current.clearError()
-              actionsRef.current.setMessages(storedToUi(latest.messages))
+              actionsRef.current.setMessages(ui.messages)
+              setCachedBotHistory(place, bot, ui)
             },
             () => {},
           )
         },
       })
     },
-    [place, bot],
+    [place, bot, setWatchingReplying],
   )
 
   return {

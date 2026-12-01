@@ -61,6 +61,10 @@ export const chatRevisionStore = createStore<number>(0)
 
 export const botAvatarStateStore = createStore<ReadonlyMap<string, AvatarState>>(new Map())
 
+export const botHistoryStore = createStore<ReadonlyMap<string, UiHistory>>(new Map())
+
+const historySeqs = new Map<string, number>()
+
 export function botKey(place: PlaceId, bot: number): string {
   return `${place}:${String(bot)}`
 }
@@ -88,24 +92,65 @@ export function resolveBotAvatarState(
   return liveMap.get(botKey(place, bot)) ?? (listedReplying ? "working" : "idle")
 }
 
-type CachedBotHistory = { version: number; history: UiHistory }
-
-const botHistoryCache = new Map<string, CachedBotHistory>()
-
-export function getCachedBotHistory(place: PlaceId, bot: number, version: number): UiHistory | null {
-  const entry = botHistoryCache.get(botKey(place, bot))
-  if (entry === undefined || entry.version !== version) return null
-  return entry.history
+export function getCachedBotHistory(place: PlaceId, bot: number): UiHistory | null {
+  return botHistoryStore.get().get(botKey(place, bot)) ?? null
 }
 
-export function setCachedBotHistory(place: PlaceId, bot: number, version: number, history: UiHistory): void {
-  botHistoryCache.set(botKey(place, bot), { version, history })
+export function currentBotHistorySeq(place: PlaceId, bot: number): number {
+  return historySeqs.get(botKey(place, bot)) ?? 0
+}
+
+export function nextBotHistorySeq(place: PlaceId, bot: number): number {
+  const key = botKey(place, bot)
+  const next = (historySeqs.get(key) ?? 0) + 1
+  historySeqs.set(key, next)
+  return next
+}
+
+export function setCachedBotHistory(place: PlaceId, bot: number, next: UiHistory, expectedSeq?: number): boolean {
+  const key = botKey(place, bot)
+  if (expectedSeq !== undefined) {
+    if (expectedSeq !== (historySeqs.get(key) ?? 0)) return false
+  } else {
+    nextBotHistorySeq(place, bot)
+  }
+  const current = botHistoryStore.get()
+  const previous = current.get(key)
+  if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(next)) {
+    return true
+  }
+  const updated = new Map(current)
+  updated.set(key, next)
+  botHistoryStore.set(updated)
+  return true
+}
+
+export function deleteBotHistory(place: PlaceId, bot: number): void {
+  const key = botKey(place, bot)
+  nextBotHistorySeq(place, bot)
+  const current = botHistoryStore.get()
+  if (!current.has(key)) return
+  const updated = new Map(current)
+  updated.delete(key)
+  botHistoryStore.set(updated)
 }
 
 export function clearCachedBotHistory(place: PlaceId, bot: number): void {
-  botHistoryCache.delete(botKey(place, bot))
+  deleteBotHistory(place, bot)
 }
 
+export function resetBotHistoryCache(): void {
+  historySeqs.clear()
+  botHistoryStore.set(new Map())
+}
+
+function appendCachedBotReport(place: PlaceId, bot: number, report: StoredMessage): void {
+  const current = getCachedBotHistory(place, bot)
+  if (current === null) return
+  const messages = appendReport(current.messages, report)
+  if (messages.length === current.messages.length) return
+  setCachedBotHistory(place, bot, { ...current, messages })
+}
 const EMPTY: PlaceBots = { bots: [], providers: null, error: null, providersError: null }
 
 function update(place: PlaceId, change: (previous: PlaceBots) => PlaceBots) {
@@ -138,8 +183,7 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
   if (!claimBotDispatch(place, bot)) return
   try {
     const latest = await botHistory(place, bot)
-    const version = chatRevisionStore.get()
-    setCachedBotHistory(place, bot, version, historyToUi(latest))
+    setCachedBotHistory(place, bot, historyToUi(latest))
     if (latest.replying !== null || isBotChatMounted(place, bot)) return
     const queue = getBotQueue(place, bot)
     if (queue.paused || queue.items.length === 0) return
@@ -147,9 +191,9 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
     if (next === null) return
 
     setLiveBotAvatarState(place, bot, "working")
-    const existing = getCachedBotHistory(place, bot, version)
+    const existing = getCachedBotHistory(place, bot)
     if (existing !== null) {
-      setCachedBotHistory(place, bot, version, {
+      setCachedBotHistory(place, bot, {
         messages: [...existing.messages, storedMessageToUi(queuedItemToStoredMessage(next), next.id)],
         replying: null,
       })
@@ -169,7 +213,7 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
       if (!isBotChatMounted(place, bot)) setLiveBotAvatarState(place, bot, null)
       try {
         const settled = await botHistory(place, bot)
-        setCachedBotHistory(place, bot, chatRevisionStore.get(), historyToUi(settled))
+        setCachedBotHistory(place, bot, historyToUi(settled))
       } catch {
         void 0
       }
@@ -232,8 +276,19 @@ export function usableProviders(providers: readonly Provider[]): readonly Provid
 
 export function keepPlaces(places: readonly PlaceId[]) {
   const current = botsStore.get()
-  if ([...current.keys()].every((place) => places.includes(place))) return
-  botsStore.set(new Map([...current].filter(([place]) => places.includes(place))))
+  if (![...current.keys()].every((place) => places.includes(place))) {
+    botsStore.set(new Map([...current].filter(([place]) => places.includes(place))))
+  }
+  const history = botHistoryStore.get()
+  const staleKeys = [...history.keys()].filter((key) => !places.some((place) => key.startsWith(`${place}:`)))
+  if (staleKeys.length > 0) {
+    const updated = new Map(history)
+    for (const key of staleKeys) {
+      updated.delete(key)
+      historySeqs.set(key, (historySeqs.get(key) ?? 0) + 1)
+    }
+    botHistoryStore.set(updated)
+  }
 }
 
 function isShown(place: PlaceId, bot: number): boolean {
@@ -251,7 +306,7 @@ export async function removeBot(place: PlaceId, bot: number) {
   await deleteBot(place, bot)
   clearBotDraft(place, bot)
   clearBotQueue(place, bot)
-  clearCachedBotHistory(place, bot)
+  deleteBotHistory(place, bot)
   setLiveBotAvatarState(place, bot, null)
   if (isShown(place, bot)) viewStore.set("terminals")
   await refreshBots(place)
@@ -261,29 +316,15 @@ type ReportSubscriber = (message: StoredMessage) => void
 
 const reportSubscribers = new Map<string, Set<ReportSubscriber>>()
 
-function reportKey(place: PlaceId, bot: number): string {
-  return `${place}:${String(bot)}`
-}
-
 export function dispatchBotReport(report: BotReportEvent) {
-  const key = reportKey(report.place, report.bot)
-  const cached = botHistoryCache.get(key)
-  if (cached !== undefined) {
-    botHistoryCache.set(key, {
-      version: cached.version,
-      history: {
-        messages: appendReport(cached.history.messages, report.message),
-        replying: cached.history.replying,
-      },
-    })
-  }
-  const listeners = reportSubscribers.get(key)
+  appendCachedBotReport(report.place, report.bot, report.message)
+  const listeners = reportSubscribers.get(botKey(report.place, report.bot))
   if (!listeners) return
   for (const listener of listeners) listener(report.message)
 }
 
 export function subscribeBotReport(place: PlaceId, bot: number, listener: ReportSubscriber): () => void {
-  const key = reportKey(place, bot)
+  const key = botKey(place, bot)
   let set = reportSubscribers.get(key)
   if (!set) {
     set = new Set()
