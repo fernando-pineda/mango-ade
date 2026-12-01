@@ -3,8 +3,12 @@ use std::sync::Arc;
 
 use mango_display::family::OwnerInput;
 use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot, Model};
-use mango_protocol::session::SessionId;
+use mango_protocol::session::{
+    AgentProviderInfo, ProviderAuthStatus, ProviderTransport, Session, SessionId, SessionRequest,
+    SessionResponse,
+};
 use mango_vault::{Entry, EntryChange, EntrySummary};
+use serde::Serialize;
 #[cfg(not(target_os = "ios"))]
 use tauri::WebviewWindow;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
@@ -25,7 +29,7 @@ use crate::links;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
 use crate::permissions::{self, NotificationPermission};
-use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
+use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto, describe};
 use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
 #[cfg(not(target_os = "ios"))]
@@ -72,6 +76,53 @@ pub async fn rename_session(
     name: String,
 ) -> Result<(), CommandError> {
     places.rename(place, SessionId(session), name).await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProviderDto {
+    pub id: String,
+    pub label: String,
+    pub program: String,
+    pub binary_path: Option<String>,
+    pub installed: bool,
+    pub auth_status: ProviderAuthStatus,
+    pub default_command: Vec<String>,
+    pub login_hint: Option<String>,
+    pub install_hint: Option<String>,
+    pub transports: Vec<ProviderTransport>,
+}
+
+impl From<AgentProviderInfo> for AgentProviderDto {
+    fn from(info: AgentProviderInfo) -> Self {
+        Self {
+            id: info.id,
+            label: info.label,
+            program: info.program,
+            binary_path: info.binary_path,
+            installed: info.installed,
+            auth_status: info.auth_status,
+            default_command: info.default_command,
+            login_hint: info.login_hint,
+            install_hint: info.install_hint,
+            transports: info.transports,
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn agent_providers(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<AgentProviderDto>, CommandError> {
+    let mut client = places.connector(place)?.connect().await?;
+    match client.request::<Session>(SessionRequest::Providers).await? {
+        SessionResponse::Providers(providers) => {
+            Ok(providers.into_iter().map(AgentProviderDto::from).collect())
+        }
+        SessionResponse::Error(error) => Err(CommandError::Refused(describe(&error))),
+        _ => Err(CommandError::Unexpected),
+    }
 }
 
 #[tauri::command]
