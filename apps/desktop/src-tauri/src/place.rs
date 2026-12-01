@@ -370,6 +370,24 @@ impl Places {
         Ok(self.place(place)?.connector.clone())
     }
 
+    pub fn connected_places(&self) -> Vec<(PlaceId, String, Connector)> {
+        let snapshots = self.snapshots();
+        let live = self.lock();
+        snapshots
+            .into_iter()
+            .filter(|snapshot| matches!(snapshot.status, PlaceStatus::Connected { .. }))
+            .filter_map(|snapshot| {
+                live.get(&snapshot.place).map(|running| {
+                    (
+                        snapshot.place,
+                        snapshot.label,
+                        running.place.connector.clone(),
+                    )
+                })
+            })
+            .collect()
+    }
+
     pub async fn create(
         &self,
         place: PlaceId,

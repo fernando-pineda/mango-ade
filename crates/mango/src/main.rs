@@ -1,4 +1,5 @@
 mod bot_host;
+mod bots;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod browser;
 mod command;
@@ -11,6 +12,7 @@ mod doctor;
 mod inbox;
 mod layout;
 mod mcp;
+mod peers;
 mod ping;
 mod read;
 mod report;
@@ -46,6 +48,8 @@ enum Command {
     Ping(ping::PingArgs),
     #[command(subcommand)]
     Session(session::SessionCommand),
+    #[command(subcommand)]
+    Bots(bots::BotsCommand),
     SpawnAgent(session::SpawnAgentArgs),
     Providers(session::ProvidersArgs),
     Status(status::StatusArgs),
@@ -133,6 +137,7 @@ fn run(command: Command) -> Result<(), CliError> {
             Command::Holder { dir } => mango_session::run_holder(&dir).await?,
             Command::Ping(args) => ping::run(args).await?,
             Command::Session(command) => session::run(command).await?,
+            Command::Bots(command) => bots::run(command).await?,
             Command::SpawnAgent(args) => session::spawn_agent(args).await?,
             Command::Providers(args) => session::run_providers(args).await?,
             Command::Status(args) => status::run(args).await?,

@@ -1,7 +1,7 @@
 import type { AvatarState } from "open-bot-avatar"
 import * as v from "valibot"
 
-import type { PlaceId } from "@/lib/ipc"
+import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { viewStore } from "@/state/view"
 import { prunePinnedBots } from "@/state/workspace"
@@ -48,6 +48,12 @@ export type PlaceBots = {
 }
 
 export type ShownBot = { place: PlaceId; bot: number }
+
+export type AggregatedBotEntry = {
+  place: PlaceId
+  placeLabel: string
+  listed: ListedBot
+}
 
 export type BotEditor = { place: PlaceId | null; bot: Bot | null }
 
@@ -463,10 +469,74 @@ function isShown(place: PlaceId, bot: number): boolean {
   return viewStore.get() === "bots" && shown?.place === place && shown.bot === bot
 }
 
+export function aggregateBots(
+  places: readonly PlaceSnapshot[],
+  byPlace: ReadonlyMap<PlaceId, PlaceBots> = botsStore.get(),
+): AggregatedBotEntry[] {
+  return places
+    .filter((snapshot) => snapshot.status.kind === "connected")
+    .flatMap((snapshot) =>
+      (byPlace.get(snapshot.place)?.bots ?? []).map((listed) => ({
+        place: snapshot.place,
+        placeLabel: snapshot.label,
+        listed,
+      })),
+    )
+}
+
+export function resolveBotTarget(
+  places: readonly PlaceSnapshot[],
+  target: string,
+  byPlace: ReadonlyMap<PlaceId, PlaceBots> = botsStore.get(),
+): AggregatedBotEntry | null {
+  const trimmed = target.trim()
+  if (trimmed === "") return null
+  const entries = aggregateBots(places, byPlace)
+  const colon = trimmed.indexOf(":")
+  if (colon >= 0) {
+    const placeToken = trimmed.slice(0, colon).trim().toLowerCase()
+    const botToken = trimmed.slice(colon + 1).trim()
+    if (placeToken === "" || botToken === "") return null
+    const inPlace = entries.filter(
+      (entry) => entry.place.toLowerCase() === placeToken || entry.placeLabel.toLowerCase() === placeToken,
+    )
+    const numeric = /^\d+$/.test(botToken) ? Number(botToken) : null
+    if (numeric !== null) {
+      return inPlace.find((entry) => entry.listed.bot.id === numeric) ?? null
+    }
+    const byName = inPlace.filter((entry) => entry.listed.bot.spec.name.toLowerCase() === botToken.toLowerCase())
+    return byName.length === 1 ? (byName[0] ?? null) : null
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const numeric = Number(trimmed)
+    const localMatch = entries.find((entry) => entry.place === "local" && entry.listed.bot.id === numeric)
+    if (localMatch !== undefined) return localMatch
+    const anyMatch = entries.filter((entry) => entry.listed.bot.id === numeric)
+    return anyMatch.length === 1 ? (anyMatch[0] ?? null) : null
+  }
+  const byName = entries.filter((entry) => entry.listed.bot.spec.name.toLowerCase() === trimmed.toLowerCase())
+  return byName.length === 1 ? (byName[0] ?? null) : null
+}
+
+export async function refreshAllBots(places: readonly PlaceId[]): Promise<void> {
+  await Promise.all(places.map((place) => refreshBots(place)))
+}
+
 export function showBot(place: PlaceId, bot: number) {
   shownBotStore.set({ place, bot })
   viewStore.set("bots")
   markBotSeen(place, bot)
+}
+
+export function openBotTarget(
+  places: readonly PlaceSnapshot[],
+  target: string,
+  byPlace: ReadonlyMap<PlaceId, PlaceBots> = botsStore.get(),
+): AggregatedBotEntry | null {
+  const entry = resolveBotTarget(places, target, byPlace)
+  if (entry === null) return null
+  showBot(entry.place, entry.listed.bot.id)
+  return entry
 }
 
 export async function removeBot(place: PlaceId, bot: number) {

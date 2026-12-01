@@ -636,7 +636,7 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,bots,message_bot"
     );
 
     let agent = host.reporting_agent();
@@ -2585,5 +2585,124 @@ async fn bot_create_agent_spawns_top_level_and_child_agents_delivers_prompt_and_
     assert!(
         reply.contains("\"isError\":true") && reply.contains("not both"),
         "{reply}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_mcp_tools_and_cli_discover_and_message_peer_bots() {
+    let host = Host::with_env(&[("MANGO_PLACE_NAME", "mac-test")]);
+    let BotsResponse::Bot(alpha_bot) = host
+        .request(BotsRequest::Create(BotSpec {
+            name: "Alpha".to_owned(),
+            ..spec(None)
+        }))
+        .await
+    else {
+        panic!("expected Alpha bot");
+    };
+    let alpha = alpha_bot.id;
+    let BotsResponse::Bot(beta_bot) = host
+        .request(BotsRequest::Create(BotSpec {
+            name: "Beta".to_owned(),
+            ..spec(None)
+        }))
+        .await
+    else {
+        panic!("expected Beta bot");
+    };
+    let beta = beta_bot.id;
+
+    let cli_list: Vec<serde_json::Value> =
+        serde_json::from_str(&host.mango(&["bots", "list", "--json"])).unwrap();
+    assert_eq!(cli_list.len(), 2);
+    assert!(cli_list.iter().any(|item| {
+        item["place"] == "mac-test"
+            && item["id"] == alpha.0
+            && item["name"] == "Alpha"
+            && item["local"] == true
+    }));
+    assert!(cli_list.iter().any(|item| {
+        item["place"] == "mac-test"
+            && item["id"] == beta.0
+            && item["name"] == "Beta"
+            && item["local"] == true
+    }));
+
+    let cli_sent: serde_json::Value = serde_json::from_str(&host.mango(&[
+        "bots",
+        "send",
+        "mac-test:Beta",
+        "hello",
+        "from",
+        "cli",
+        "--from",
+        "Ops",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(cli_sent["place"], "mac-test");
+    assert_eq!(cli_sent["bot"], beta.0);
+    assert_eq!(cli_sent["name"], "Beta");
+
+    let discovered = host.turn(alpha, "tool bots {}").await;
+    let discovered_text = said(&discovered);
+    assert!(
+        discovered_text.contains("mac-test:1"),
+        "discovered={discovered:?}, text={discovered_text}"
+    );
+    assert!(discovered_text.contains("Beta"), "{discovered_text}");
+
+    let sent_via_mcp = host
+        .turn(
+            alpha,
+            &format!(
+                "tool message_bot {}",
+                serde_json::json!({
+                    "target": format!("mac-test:{}", beta.0),
+                    "text": "sync check from alpha"
+                })
+            ),
+        )
+        .await;
+    let mcp_reply = said(&sent_via_mcp);
+    assert!(
+        mcp_reply.contains("sent message to Beta (mac-test:"),
+        "{mcp_reply}"
+    );
+
+    let mut peer_message_seen = false;
+    let mut beta_replied = false;
+    for _ in 0..WAIT_STEPS {
+        let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(beta)).await
+        else {
+            panic!("missing history");
+        };
+        if messages.iter().any(|msg| {
+            matches!(
+                &msg.role,
+                Role::PeerBot { place, bot, name }
+                    if place == "mac-test" && *bot == alpha && name == "Alpha"
+            ) && msg
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Text(text) if text == "sync check from alpha"))
+        }) {
+            peer_message_seen = true;
+        }
+        if messages.iter().any(|msg| matches!(msg.role, Role::Bot)) {
+            beta_replied = true;
+        }
+        if peer_message_seen && beta_replied {
+            break;
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+    assert!(
+        peer_message_seen,
+        "expected Alpha's peer message in Beta's history"
+    );
+    assert!(
+        beta_replied,
+        "expected Beta to wake up and reply to Alpha's message"
     );
 }

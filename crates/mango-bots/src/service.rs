@@ -14,7 +14,7 @@ use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random
 use mango_protocol::bots::{
     Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage, BotSpec, Bots,
     BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer, Effort,
-    ListedBot, Login, Model, Outcome, Part, Provider, ProviderStatus, Role, TaskRunStatus,
+    ListedBot, Login, Model, Outcome, Part, PeerBot, Provider, ProviderStatus, Role, TaskRunStatus,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ use crate::acp::{self, AcpError, AgentDriver, Launch};
 use crate::address::public_web_address;
 use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
+use crate::peers::{format_peer_bots, resolve_target};
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
 use crate::store::{BotComposioBinding, Store};
@@ -108,6 +109,24 @@ pub trait Host: Send + Sync + 'static {
     fn password(&self, entry: &str) -> impl Future<Output = Result<Option<String>, String>> + Send;
     fn login_env(&self) -> impl Future<Output = Vec<(String, String)>> + Send;
     fn read_login_env_again(&self) -> impl Future<Output = Vec<(String, String)>> + Send;
+    fn place_name(&self) -> impl Future<Output = String> + Send {
+        async { "local".to_owned() }
+    }
+    fn peer_bots(&self) -> impl Future<Output = Vec<PeerBot>> + Send {
+        async { Vec::new() }
+    }
+    fn send_peer_bot_message(
+        &self,
+        place: &str,
+        bot: BotId,
+        from_place: &str,
+        from_bot: BotId,
+        from_name: &str,
+        message: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        let _ = (place, bot, from_place, from_bot, from_name, message);
+        async { Err("cross-machine bot messaging is not configured".to_owned()) }
+    }
 }
 
 pub struct BotsConfig {
@@ -451,7 +470,7 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::Memory(bot) => shared.memory(bot),
             BotsRequest::SetMemory { bot, memory } => shared.set_memory(bot, &memory),
             BotsRequest::Screen(bot) => shared.screen(bot).await,
-            BotsRequest::Act { key, action } => shared.act(&key, action).await,
+            BotsRequest::Act { key, action } => shared.clone().act(&key, action).await,
             BotsRequest::SetProviderEnabled { provider, enabled } => {
                 shared.set_provider_enabled(&provider, enabled).await
             }
@@ -476,6 +495,28 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::Watch => Ok(shared.watch(events)),
             BotsRequest::ComposioDisconnect { bot, toolkit } => {
                 shared.composio_disconnect(bot, &toolkit).await
+            }
+            BotsRequest::ListPeers => shared.list_peers().await,
+            BotsRequest::ReceivePeerMessage {
+                bot,
+                from_place,
+                from_bot,
+                from_name,
+                message,
+            } => shared
+                .clone()
+                .receive_peer_message(bot, from_place, from_bot, from_name, &message),
+            BotsRequest::MessagePeerBot {
+                target,
+                from_place,
+                from_bot,
+                from_name,
+                message,
+            } => {
+                shared
+                    .clone()
+                    .message_peer_bot(&target, from_place, from_bot, from_name, &message)
+                    .await
             }
         };
         outcome.unwrap_or_else(BotsResponse::Error)
@@ -873,6 +914,15 @@ impl<H: Host> Shared<H> {
             parts: vec![Part::Text(trimmed.to_owned())],
             sent_at_ms: now_ms(),
         };
+        self.deliver_incoming(bot_record, entry)
+    }
+
+    fn deliver_incoming(
+        self: Arc<Self>,
+        bot_record: Bot,
+        entry: ChatMessage,
+    ) -> Result<BotsResponse, BotsError> {
+        let bot = bot_record.id;
         self.store.add_message(bot, &entry)?;
         let wake_turn = {
             let mut live = self.live();
@@ -892,6 +942,129 @@ impl<H: Host> Shared<H> {
             tokio::spawn(self.run_turn(bot_record, None, turn));
         }
         Ok(BotsResponse::Accepted)
+    }
+
+    async fn all_peer_bots(&self) -> Result<Vec<PeerBot>, BotsError> {
+        let local_place = self.host.place_name().await;
+        let bots = self.store.bots()?;
+        let mut all: Vec<PeerBot> = {
+            let live = self.live();
+            bots.into_iter()
+                .map(|bot| PeerBot {
+                    place: local_place.clone(),
+                    replying: live
+                        .bots
+                        .get(&bot.id)
+                        .is_some_and(|state| state.turn.is_some()),
+                    bot: bot.id,
+                    name: bot.spec.name,
+                    provider: bot.spec.provider,
+                    local: true,
+                })
+                .collect()
+        };
+        all.extend(self.host.peer_bots().await);
+        Ok(all)
+    }
+
+    async fn list_peers(&self) -> Result<BotsResponse, BotsError> {
+        Ok(BotsResponse::PeerBots(self.all_peer_bots().await?))
+    }
+
+    fn receive_peer_message(
+        self: Arc<Self>,
+        bot: BotId,
+        from_place: String,
+        from_bot: BotId,
+        from_name: String,
+        message: &str,
+    ) -> Result<BotsResponse, BotsError> {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return Err(BotsError::Refused("the message is empty".to_owned()));
+        }
+        if message.len() > MAX_TEXT_BYTES {
+            return Err(BotsError::Refused("the message is too long".to_owned()));
+        }
+        let bot_record = self.store.bot(bot)?;
+        let sender_name = from_name.trim();
+        let entry = ChatMessage {
+            role: Role::PeerBot {
+                place: from_place.trim().to_owned(),
+                bot: from_bot,
+                name: if sender_name.is_empty() {
+                    format!("Bot #{}", from_bot.0)
+                } else {
+                    sender_name.to_owned()
+                },
+            },
+            parts: vec![Part::Text(trimmed.to_owned())],
+            sent_at_ms: now_ms(),
+        };
+        self.deliver_incoming(bot_record, entry)
+    }
+
+    async fn message_peer_bot(
+        self: Arc<Self>,
+        target: &str,
+        from_place: String,
+        from_bot: Option<BotId>,
+        from_name: String,
+        message: &str,
+    ) -> Result<BotsResponse, BotsError> {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return Err(BotsError::Refused("the message is empty".to_owned()));
+        }
+        if message.len() > MAX_TEXT_BYTES {
+            return Err(BotsError::Refused("the message is too long".to_owned()));
+        }
+        let bots = self.all_peer_bots().await?;
+        let destination = resolve_target(&bots, target)
+            .map_err(BotsError::Refused)?
+            .clone();
+        if destination.local && from_bot == Some(destination.bot) {
+            return Err(BotsError::Refused(
+                "a bot cannot send a message to itself".to_owned(),
+            ));
+        }
+        let origin_place = if from_place.trim().is_empty() {
+            self.host.place_name().await
+        } else {
+            from_place.trim().to_owned()
+        };
+        let origin_bot = from_bot.unwrap_or(BotId(0));
+        let origin_name = if from_name.trim().is_empty() {
+            "owner".to_owned()
+        } else {
+            from_name.trim().to_owned()
+        };
+        if destination.local {
+            self.receive_peer_message(
+                destination.bot,
+                origin_place,
+                origin_bot,
+                origin_name,
+                trimmed,
+            )?;
+        } else {
+            self.host
+                .send_peer_bot_message(
+                    &destination.place,
+                    destination.bot,
+                    &origin_place,
+                    origin_bot,
+                    &origin_name,
+                    trimmed,
+                )
+                .await
+                .map_err(BotsError::Agent)?;
+        }
+        Ok(BotsResponse::PeerBotDelivered {
+            place: destination.place,
+            bot: destination.bot,
+            name: destination.name,
+        })
     }
 
     fn watch(&self, events: EventSink<Bots>) -> BotsResponse {
@@ -1508,7 +1681,7 @@ impl<H: Host> Shared<H> {
         }
     }
 
-    async fn act(&self, key: &str, action: Action) -> Result<BotsResponse, BotsError> {
+    async fn act(self: Arc<Self>, key: &str, action: Action) -> Result<BotsResponse, BotsError> {
         let (bot, turn) = {
             let live = self.live();
             let bot = *live
@@ -1524,14 +1697,14 @@ impl<H: Host> Shared<H> {
         };
         let call = turn.start_tool(action.clone());
         let outcome = tokio::select! {
-            outcome = self.perform(bot, action) => outcome.unwrap_or_else(Outcome::Failed),
+            outcome = self.clone().perform(bot, action) => outcome.unwrap_or_else(Outcome::Failed),
             () = turn.stop.cancelled() => Outcome::Failed("stopped by the owner".to_owned()),
         };
         turn.end_tool(call, &outcome);
         Ok(BotsResponse::Acted(outcome))
     }
 
-    async fn perform(&self, bot: BotId, action: Action) -> Result<Outcome, String> {
+    async fn perform(self: Arc<Self>, bot: BotId, action: Action) -> Result<Outcome, String> {
         let done = |text: &str| Ok(Outcome::Text(text.to_owned()));
         match action {
             Action::Agents => {
@@ -1651,6 +1824,33 @@ impl<H: Host> Shared<H> {
                 )
                 .await
                 .map(Outcome::Text),
+            Action::Bots => {
+                let bots = self
+                    .all_peer_bots()
+                    .await
+                    .map_err(|error| describe(&error))?;
+                Ok(Outcome::Text(format_peer_bots(&bots)))
+            }
+            Action::MessageBot { target, text } => {
+                let sender = self.store.bot(bot).map_err(|error| describe(&error))?;
+                let local_place = self.host.place_name().await;
+                match self
+                    .message_peer_bot(
+                        &target,
+                        local_place,
+                        Some(sender.id),
+                        sender.spec.name,
+                        &text,
+                    )
+                    .await
+                {
+                    Ok(BotsResponse::PeerBotDelivered { place, bot, name }) => Ok(Outcome::Text(
+                        format!("sent message to {name} ({place}:{})", bot.0),
+                    )),
+                    Ok(_) => Err("unexpected bot delivery response".to_owned()),
+                    Err(error) => Err(describe(&error)),
+                }
+            }
         }
     }
 

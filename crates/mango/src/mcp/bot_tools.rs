@@ -285,6 +285,41 @@ pub fn tools() -> Vec<Tool> {
             },
             call: |arguments| act_with(arguments, composio_execute),
         },
+        Tool {
+            name: "bots",
+            description: "List all bots across this machine and connected peer machines, including place:id, name, provider, and status.",
+            input_schema: || object(json!({}), &[]),
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::Bots)),
+        },
+        Tool {
+            name: "message_bot",
+            description: "Send a message to another bot on this machine or a connected peer machine. Target may be place:id (e.g. vps:1), place:name, local id, or a unique bot name.",
+            input_schema: || {
+                object(
+                    json!({
+                        "target": { "type": "string", "minLength": 1, "description": "Target bot address: place:id (e.g. vps:1), place:name, local id, or unique bot name." },
+                        "text": { "type": "string", "minLength": 1, "description": "Message text to deliver to the target bot." },
+                    }),
+                    &["target", "text"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| {
+                act_with(arguments, |message: MessageBotArguments| {
+                    Ok(Action::MessageBot {
+                        target: message.target,
+                        text: message.text,
+                    })
+                })
+            },
+        },
     ]
 }
 
@@ -517,4 +552,11 @@ fn create_agent(arguments: CreateAgentArguments) -> Result<Action, CommandError>
         parent: arguments.parent,
         prompt: arguments.prompt,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageBotArguments {
+    target: String,
+    text: String,
 }

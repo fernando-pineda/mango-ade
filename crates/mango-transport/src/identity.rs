@@ -10,6 +10,13 @@ pub struct LocalNode {
     pub ipv4: Ipv4Addr,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerNode {
+    pub name: String,
+    pub ipv4: Ipv4Addr,
+    pub online: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
     #[error("could not run tailscale: {0}")]
@@ -35,6 +42,9 @@ pub trait IdentitySource: Send + Sync + 'static {
         &self,
         peer: SocketAddr,
     ) -> impl Future<Output = Result<Option<UserId>, IdentityError>> + Send;
+    fn peers(&self) -> impl Future<Output = Result<Vec<PeerNode>, IdentityError>> + Send {
+        async { Ok(Vec::new()) }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -20,6 +20,13 @@ const botSchema = v.object({ id: v.number(), spec: specSchema })
 
 const listedSchema = v.object({ bot: botSchema, replying: v.boolean() })
 
+const aggregatedBotSchema = v.object({
+  place: placeIdSchema,
+  placeLabel: v.string(),
+  bot: botSchema,
+  replying: v.boolean(),
+})
+
 const providerStatusSchema = v.variant("state", [
   v.object({ state: v.literal("ready") }),
   v.object({ state: v.literal("turned-off") }),
@@ -146,6 +153,7 @@ const chunkSchema = v.variant("type", [
 export type BotSpec = v.InferOutput<typeof specSchema>
 export type Bot = v.InferOutput<typeof botSchema>
 export type ListedBot = v.InferOutput<typeof listedSchema>
+export type AggregatedBot = v.InferOutput<typeof aggregatedBotSchema>
 export type Provider = v.InferOutput<typeof providerSchema>
 export type ProviderStatus = v.InferOutput<typeof providerStatusSchema>
 export type Effort = v.InferOutput<typeof effortSchema>
@@ -167,6 +175,28 @@ export function onBotReport(handler: (report: BotReportEvent) => void): Promise<
 
 export async function listBots(place: PlaceId): Promise<ListedBot[]> {
   return v.parse(v.array(listedSchema), await invoke("bots", { place }))
+}
+
+export async function listAllBots(): Promise<AggregatedBot[]> {
+  return v.parse(v.array(aggregatedBotSchema), await invoke("all_bots"))
+}
+
+export async function messageBot(
+  place: PlaceId,
+  bot: number,
+  fromPlace: string,
+  fromBot: number,
+  fromName: string,
+  message: string,
+): Promise<void> {
+  await invoke("message_bot", {
+    place,
+    bot,
+    fromPlace,
+    fromBot,
+    fromName,
+    message,
+  })
 }
 
 export async function botProviders(place: PlaceId): Promise<Provider[]> {

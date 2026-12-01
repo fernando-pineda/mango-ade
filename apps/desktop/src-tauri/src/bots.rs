@@ -295,6 +295,14 @@ impl From<Action> for ActionDto {
                 parent: parent.map(|id| id.0),
                 prompt,
             },
+            Action::Bots => Self::ToolCall {
+                tool: "bots".to_owned(),
+                input: String::new(),
+            },
+            Action::MessageBot { target, text } => Self::ToolCall {
+                tool: format!("message_bot {target}"),
+                input: text,
+            },
         }
     }
 }
@@ -584,6 +592,22 @@ impl From<ChatMessage> for MessageDto {
                 Some("agent-report"),
             ),
             Role::Compaction => ("system", None, Some("compaction")),
+            Role::PeerBot { place, bot, name } => {
+                let sender = if place.is_empty() {
+                    name
+                } else {
+                    format!("{name} ({place})")
+                };
+                (
+                    "system",
+                    Some(AgentOriginDto {
+                        session: bot.0,
+                        name: sender,
+                        program: None,
+                    }),
+                    Some("agent-report"),
+                )
+            }
         };
         Self {
             role,
@@ -595,11 +619,41 @@ impl From<ChatMessage> for MessageDto {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AggregatedBotDto {
+    pub place: PlaceId,
+    pub place_label: String,
+    pub bot: Bot,
+    pub replying: bool,
+}
+
 pub async fn list(connector: &Connector) -> Result<Vec<ListedBot>, CommandError> {
     match request(connector, BotsRequest::List).await? {
         BotsResponse::Bots(bots) => Ok(bots),
         _ => Err(CommandError::Unexpected),
     }
+}
+
+pub async fn send_peer_message(
+    connector: &Connector,
+    bot: u64,
+    from_place: String,
+    from_bot: u64,
+    from_name: String,
+    message: String,
+) -> Result<(), CommandError> {
+    accepted(
+        connector,
+        BotsRequest::ReceivePeerMessage {
+            bot: BotId(bot),
+            from_place,
+            from_bot: BotId(from_bot),
+            from_name,
+            message,
+        },
+    )
+    .await
 }
 
 pub async fn providers(connector: &Connector) -> Result<Vec<ProviderDto>, CommandError> {
@@ -989,5 +1043,44 @@ fn describe(error: BotsError) -> String {
         BotsError::Agent(reason) | BotsError::Refused(reason) | BotsError::Storage(reason) => {
             reason
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_bot_message_maps_to_system_notice_with_place_and_name() {
+        let dto = MessageDto::from(ChatMessage {
+            role: Role::PeerBot {
+                place: "vps".to_owned(),
+                bot: BotId(7),
+                name: "Beta".to_owned(),
+            },
+            parts: vec![Part::Text("deploy finished".to_owned())],
+            sent_at_ms: 1234,
+        });
+        assert_eq!(dto.role, "system");
+        assert_eq!(dto.kind, Some("agent-report"));
+        let origin = dto.agent.expect("agent origin");
+        assert_eq!(origin.session, 7);
+        assert_eq!(origin.name, "Beta (vps)");
+        assert_eq!(origin.program, None);
+    }
+
+    #[test]
+    fn peer_bot_actions_map_to_tool_call_dto() {
+        assert!(matches!(
+            ActionDto::from(Action::Bots),
+            ActionDto::ToolCall { tool, input } if tool == "bots" && input.is_empty()
+        ));
+        assert!(matches!(
+            ActionDto::from(Action::MessageBot {
+                target: "vps:2".to_owned(),
+                text: "status?".to_owned(),
+            }),
+            ActionDto::ToolCall { tool, input } if tool == "message_bot vps:2" && input == "status?"
+        ));
     }
 }

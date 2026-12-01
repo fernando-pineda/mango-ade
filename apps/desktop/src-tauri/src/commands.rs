@@ -696,6 +696,58 @@ pub async fn bots(
 }
 
 #[tauri::command]
+pub async fn all_bots(
+    places: State<'_, Places>,
+    keep_alive: State<'_, KeepAlive>,
+) -> Result<Vec<bots::AggregatedBotDto>, CommandError> {
+    let connected = places.connected_places();
+    let mut tasks = tokio::task::JoinSet::new();
+    for (place, place_label, connector) in connected {
+        tasks.spawn(async move {
+            let listed = bots::list(&connector).await?;
+            Ok::<_, CommandError>((place, place_label, listed))
+        });
+    }
+    let mut aggregated = Vec::new();
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok(Ok((place, place_label, listed))) = joined {
+            keep_alive.set_place_replying(place, listed.iter().any(|bot| bot.replying));
+            for item in listed {
+                aggregated.push(bots::AggregatedBotDto {
+                    place,
+                    place_label: place_label.clone(),
+                    bot: item.bot,
+                    replying: item.replying,
+                });
+            }
+        }
+    }
+    aggregated.sort_by_key(|entry| (entry.place != PlaceId::Host, entry.bot.id.0));
+    Ok(aggregated)
+}
+
+#[tauri::command]
+pub async fn message_bot(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    from_place: String,
+    from_bot: u64,
+    from_name: String,
+    message: String,
+) -> Result<(), CommandError> {
+    bots::send_peer_message(
+        &places.connector(place)?,
+        bot,
+        from_place,
+        from_bot,
+        from_name,
+        message,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn bot_providers(
     places: State<'_, Places>,
     place: PlaceId,
