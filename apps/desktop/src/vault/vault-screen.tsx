@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "motion/react"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SearchIcon } from "@/components/animate-ui/icons/search"
 import { PlaceSwitch } from "@/components/place-switch"
-import { HaloButton } from "@/components/ui/halo-button"
+import { Button } from "@/components/ui/button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import {
@@ -168,7 +168,7 @@ export function VaultScreen() {
             setQuery(event.target.value)
           }}
         />
-        <HaloButton
+        <Button
           className="shrink-0"
           disabled={!connected}
           type="button"
@@ -176,11 +176,9 @@ export function VaultScreen() {
             setEditor({ open: true, entry: null, name: "" })
           }}
         >
-          <span className="flex items-center gap-1.5">
-            <PlusIcon size={14} />
-            New entry
-          </span>
-        </HaloButton>
+          <PlusIcon data-icon="inline-start" size={14} />
+          New entry
+        </Button>
       </div>
       <div aria-live="polite" className="h-6 shrink-0 px-4">
         <AnimatePresence initial={false} mode="wait">

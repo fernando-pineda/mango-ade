@@ -3,11 +3,12 @@ import { useCallback, useEffect, useState } from "react"
 import { CheckIcon } from "@/components/animate-ui/icons/check"
 import { DownloadIcon } from "@/components/animate-ui/icons/download"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
 import { XIcon } from "@/components/animate-ui/icons/x"
 import { PlaceIcon } from "@/components/place-icon"
-import { HaloButton } from "@/components/ui/halo-button"
+import { Button } from "@/components/ui/button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { installSkill, saveSkillFolders, skillStatus, type PlaceSnapshot, type Settings, type SkillCopy } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
@@ -79,19 +80,22 @@ function MachineSkill({ snapshot, folders }: { snapshot: PlaceSnapshot; folders:
               {copy.state === "current" ? (
                 <CheckIcon className="text-emerald-400" size={16} />
               ) : (
-                <HaloButton
-                  isLoading={busy === copy.folder}
-                  loadingText="Writing…"
+                <Button
+                  aria-busy={busy === copy.folder || undefined}
+                  disabled={busy === copy.folder}
+                  size="sm"
                   type="button"
                   onClick={() => {
                     install(copy.folder)
                   }}
                 >
-                  <span className="flex items-center gap-1.5">
-                    <DownloadIcon animateOnHover size={14} />
-                    {copy.state === "missing" ? "Install" : "Update"}
-                  </span>
-                </HaloButton>
+                  {busy === copy.folder ? (
+                    <LoaderIcon animate loop size={13} />
+                  ) : (
+                    <DownloadIcon animateOnHover data-icon="inline-start" size={14} />
+                  )}
+                  {busy === copy.folder ? "Writing…" : copy.state === "missing" ? "Install" : "Update"}
+                </Button>
               )}
             </SettingsRow>
           ))
@@ -159,9 +163,9 @@ function FolderList({ folders, onSaved }: { folders: readonly string[]; onSaved:
               setDraft(event.target.value)
             }}
           />
-          <HaloButton disabled={draft.trim() === ""} type="submit">
+          <Button disabled={draft.trim() === ""} type="submit">
             Add
-          </HaloButton>
+          </Button>
         </form>
       </SettingsRow>
     </SettingsGroup>

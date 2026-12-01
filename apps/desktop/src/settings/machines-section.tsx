@@ -1,10 +1,11 @@
 import { useState } from "react"
 
 import { GlobeIcon } from "@/components/animate-ui/icons/globe"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { PlaceIcon } from "@/components/place-icon"
 import { Badge } from "@/components/ui/badge"
-import { HaloButton } from "@/components/ui/halo-button"
+import { Button } from "@/components/ui/button"
 import { HaloInput } from "@/components/ui/halo-input"
 import { saveHost, type PlaceSnapshot, type Settings } from "@/lib/ipc"
 import { placeAddress, placeDot, placeText } from "@/lib/place-status"
@@ -109,9 +110,10 @@ function HostForm({ settings, onSaved }: { settings: Settings; onSaved: () => vo
             {result.text}
           </span>
         ) : null}
-        <HaloButton disabled={!changed || address.trim() === ""} isLoading={busy} loadingText="Saving…" type="submit">
-          Save
-        </HaloButton>
+        <Button aria-busy={busy || undefined} disabled={!changed || address.trim() === "" || busy} type="submit">
+          {busy ? <LoaderIcon animate loop size={13} /> : null}
+          {busy ? "Saving…" : "Save"}
+        </Button>
       </div>
     </form>
   )

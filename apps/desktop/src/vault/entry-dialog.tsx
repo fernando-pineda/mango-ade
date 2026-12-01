@@ -2,7 +2,8 @@ import { useState } from "react"
 
 import { EyeIcon } from "@/components/animate-ui/icons/eye"
 import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
-import { HaloButton } from "@/components/ui/halo-button"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
+import { Button } from "@/components/ui/button"
 import { HaloInput, HaloTextarea } from "@/components/ui/halo-input"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { addVaultEntry, updateVaultEntry, type PlaceId, type VaultEntry } from "@/lib/ipc"
@@ -97,9 +98,10 @@ function EntryForm({
       {error !== null ? <p className="break-words text-destructive" role="alert">{error}</p> : null}
       <div className="flex justify-end gap-2">
         <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
-        <HaloButton disabled={!ready} isLoading={busy} loadingText="Saving…" type="submit">
-          Save
-        </HaloButton>
+        <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
+          {busy ? <LoaderIcon animate loop size={13} /> : null}
+          {busy ? "Saving…" : "Save"}
+        </Button>
       </div>
     </form>
   )

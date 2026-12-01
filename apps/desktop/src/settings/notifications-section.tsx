@@ -1,8 +1,9 @@
 import { useState } from "react"
 
 import { BellIcon } from "@/components/animate-ui/icons/bell"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { HaloButton } from "@/components/ui/halo-button"
+import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
@@ -84,17 +85,18 @@ export function NotificationsSection() {
             icon={notice.icon}
             title={notice.title}
           >
-            <HaloButton
+            <Button
+              aria-busy={requesting || undefined}
               disabled={requesting}
-              isLoading={requesting}
-              loadingText={notice.loadingText}
+              size="sm"
               type="button"
               onClick={() => {
                 syncPermission(permission === "denied" ? "refresh" : "request")
               }}
             >
-              {notice.action}
-            </HaloButton>
+              {requesting ? <LoaderIcon animate loop size={13} /> : null}
+              {requesting ? notice.loadingText : notice.action}
+            </Button>
           </SettingsRow>
         )}
       </SettingsGroup>

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react"
 
-import { HaloButton } from "@/components/ui/halo-button"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
+import { Button } from "@/components/ui/button"
 import { HaloInput, HaloTextarea } from "@/components/ui/halo-input"
 import { HaloSegmented } from "@/components/ui/halo-segmented"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
@@ -324,9 +325,10 @@ function BotForm({
       {error !== null ? <p className="break-words pt-3 text-destructive" role="alert">{error}</p> : null}
       <div className="flex justify-end gap-2 border-t pt-4">
         <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
-        <HaloButton disabled={!ready} isLoading={busy} loadingText="Saving…" type="submit">
-          {editing === null ? "Create bot" : "Save"}
-        </HaloButton>
+        <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
+          {busy ? <LoaderIcon animate loop size={13} /> : null}
+          {busy ? "Saving…" : editing === null ? "Create bot" : "Save"}
+        </Button>
       </div>
     </form>
   )
