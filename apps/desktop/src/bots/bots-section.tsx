@@ -1,25 +1,35 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useEffect, useRef } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { useDocumentVisible } from "@/lib/visibility"
-import { placesStore } from "@/state/places"
-import { viewStore } from "@/state/view"
+import {
+  botIndicatorState,
+  botSidebarRows,
+  SECTION_HEIGHT,
+  type BotEntry,
+  type BotSidebarRow,
+} from "@/sidebar/rows"
 import { SectionHeader } from "@/sidebar/section-header"
 import { ROW_GAP, ROW_HEIGHT, ROW_START, rowClass } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
+import { placesStore } from "@/state/places"
+import { viewStore } from "@/state/view"
 
-import { avatarToIndicatorState, BotStatusAvatar } from "./bot-avatar"
+import { BotStatusAvatar } from "./bot-avatar"
 import { NoReadyProvider } from "./bot-dialog"
-import type { ListedBot } from "./ipc"
 import {
   BOTS_INTERVAL_MS,
+  botActivityStore,
   botAvatarStateStore,
   botDeletionStore,
   botEditorStore,
+  botKey,
+  botSeenStore,
   botsStore,
+  isBotUnseen,
   keepPlaces,
   loadProviders,
   refreshBots,
@@ -31,7 +41,9 @@ import {
 
 const AVATAR = 18
 
-type BotEntry = { place: PlaceId; placeLabel: string; listed: ListedBot }
+function botRowKey(row: BotSidebarRow): string {
+  return row.kind === "section" ? `section:${row.section}` : row.entry.key
+}
 
 function useBotsRefresh(places: readonly PlaceId[]) {
   const key = places.join(",")
@@ -55,18 +67,25 @@ function useBotsRefresh(places: readonly PlaceId[]) {
   }, [key, visible])
 }
 
-function BotRow({ entry, selected }: { entry: BotEntry; selected: boolean }) {
-  const { place, listed } = entry
+export function BotRow({
+  entry,
+  selected,
+  entering,
+}: {
+  entry: BotEntry
+  selected: boolean
+  entering: boolean
+}) {
+  const { place, listed, avatarState, unseen } = entry
   const { bot } = listed
-  const liveMap = botAvatarStateStore.use((current) => current)
-  const avatarState = resolveBotAvatarState(place, bot.id, listed.replying, liveMap)
   return (
     <ContextMenu>
       <ContextMenuTrigger className="block h-full">
         <div
-          className={rowClass(selected, false)}
-          data-bot={`${place}:${String(bot.id)}`}
+          className={rowClass(selected, entering)}
+          data-bot={entry.key}
           data-bot-state={avatarState}
+          data-bot-unseen={unseen ? "true" : undefined}
           style={{ paddingLeft: ROW_START }}
           onClick={() => {
             showBot(place, bot.id)
@@ -75,7 +94,7 @@ function BotRow({ entry, selected }: { entry: BotEntry; selected: boolean }) {
           <BotStatusAvatar avatar={bot.spec.avatar} size={AVATAR} state={avatarState} stillWhenIdle />
           <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
           <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span>
-          <StateIndicator state={avatarToIndicatorState(avatarState)} />
+          <StateIndicator state={botIndicatorState(avatarState, unseen)} />
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -104,16 +123,42 @@ export function BotsSection() {
   const connected = places.filter(isConnected)
   useBotsRefresh(connected.map((snapshot) => snapshot.place))
   const byPlace = botsStore.use((current) => current)
+  const liveMap = botAvatarStateStore.use((current) => current)
+  const activityMap = botActivityStore.use((current) => current)
+  const seenMap = botSeenStore.use((current) => current)
   const shown = shownBotStore.use((current) => current)
   const botsShown = viewStore.use((current) => current === "bots")
-  const entries: BotEntry[] = connected.flatMap((snapshot) =>
-    (byPlace.get(snapshot.place)?.bots ?? []).map((listed) => ({ place: snapshot.place, placeLabel: snapshot.label, listed })),
+  const entries = useMemo<BotEntry[]>(
+    () =>
+      places.filter(isConnected).flatMap((snapshot) =>
+        (byPlace.get(snapshot.place)?.bots ?? []).map((listed) => {
+          const key = botKey(snapshot.place, listed.bot.id)
+          const selected = botsShown && shown?.place === snapshot.place && shown.bot === listed.bot.id
+          return {
+            key,
+            place: snapshot.place,
+            placeLabel: snapshot.label,
+            listed,
+            avatarState: resolveBotAvatarState(snapshot.place, listed.bot.id, listed.replying, liveMap),
+            unseen: isBotUnseen(snapshot.place, listed.bot.id, selected, activityMap, seenMap),
+          }
+        }),
+      ),
+    [places, byPlace, liveMap, activityMap, seenMap, botsShown, shown],
   )
+  const rows = useMemo(() => botSidebarRows(entries), [entries])
+  const rowKeys = useMemo(() => new Set(rows.map(botRowKey)), [rows])
+  const [shownKeys, setShownKeys] = useState(rowKeys)
+  const [entering, setEntering] = useState<ReadonlySet<string>>(new Set())
+  if (shownKeys !== rowKeys) {
+    setEntering(new Set([...rowKeys].filter((key) => !shownKeys.has(key))))
+    setShownKeys(rowKeys)
+  }
   const scroller = useRef<HTMLDivElement>(null)
   const virtualizer = useVirtualizer({
-    count: entries.length,
+    count: rows.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: (index) => (rows[index]?.kind === "section" ? SECTION_HEIGHT : ROW_HEIGHT),
     gap: ROW_GAP,
     overscan: 8,
   })
@@ -152,18 +197,30 @@ export function BotsSection() {
         ) : null}
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((item) => {
-            const entry = entries[item.index]
-            if (!entry) return null
+            const row = rows[item.index]
+            if (!row) return null
+            const key = botRowKey(row)
             return (
               <div
-                key={`${entry.place}:${String(entry.listed.bot.id)}`}
-                className="absolute inset-x-0 top-0"
+                key={key}
+                className="absolute inset-x-0 top-0 transition-transform duration-150 ease-out motion-reduce:transition-none"
                 style={{ height: item.size, transform: `translateY(${String(item.start)}px)` }}
               >
-                <BotRow
-                  entry={entry}
-                  selected={botsShown && shown?.place === entry.place && shown.bot === entry.listed.bot.id}
-                />
+                {row.kind === "section" ? (
+                  <div
+                    className="flex h-full items-end gap-1.5 px-2 pb-1 text-[12px] text-muted-foreground"
+                    data-section={row.section}
+                  >
+                    <span>{row.title}</span>
+                    <span className="text-muted-foreground/70 tabular-nums">{row.count}</span>
+                  </div>
+                ) : (
+                  <BotRow
+                    entering={entering.has(key)}
+                    entry={row.entry}
+                    selected={botsShown && shown?.place === row.entry.place && shown.bot === row.entry.listed.bot.id}
+                  />
+                )}
               </div>
             )
           })}

@@ -17,11 +17,14 @@ import { saveBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
 import { TasksDialog } from "./tasks-dialog"
 import {
+  botActivityStore,
   botDeletionStore,
   botEditorStore,
+  botKey,
   botsStore,
   chatRevisionStore,
   loadProviders,
+  markBotSeen,
   refreshBots,
   shownBotStore,
 } from "./store"
@@ -165,9 +168,16 @@ export function BotView() {
   const listedBot = placeBots?.bots.find((listed) => listed.bot.id === shown?.bot)
   const bot = listedBot?.bot
   const needsProviders = shown !== null && placeBots !== undefined && placeBots.providers === null
+  const lastActivityMs = botActivityStore.use((current) =>
+    shown === null ? 0 : (current[botKey(shown.place, shown.bot)] ?? 0),
+  )
   useEffect(() => {
     if (needsProviders) void loadProviders(shown.place)
   }, [needsProviders, shown])
+  useEffect(() => {
+    if (shown === null || bot === undefined) return
+    markBotSeen(shown.place, shown.bot, lastActivityMs)
+  }, [shown, bot, lastActivityMs])
 
   return (
     <section className="flex h-full flex-col" data-screen="bots">

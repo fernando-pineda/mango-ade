@@ -1,9 +1,17 @@
+import type { AvatarState } from "open-bot-avatar"
+
+import { avatarToIndicatorState } from "@/bots/bot-avatar"
+import type { ListedBot } from "@/bots/ipc"
 import { findPane } from "@/layout/tree"
-import type { Session } from "@/lib/ipc"
+import type { PlaceId, Session } from "@/lib/ipc"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import type { AgentLayout } from "@/state/workspace"
 
+import type { IndicatorState } from "./state-indicator"
+
 export type Section = "pinned" | "waiting" | "working" | "done" | "idle"
+
+export const SECTION_HEIGHT = 28
 
 const SECTIONS: readonly { id: Section; title: string }[] = [
   { id: "pinned", title: "Pinned" },
@@ -13,8 +21,10 @@ const SECTIONS: readonly { id: Section; title: string }[] = [
   { id: "idle", title: "Idle" },
 ]
 
+export type SectionRow = { kind: "section"; section: Section; title: string; count: number }
+
 export type SidebarRow =
-  | { kind: "section"; section: Section; title: string; count: number }
+  | SectionRow
   | {
       kind: "session"
       entry: SessionEntry
@@ -24,6 +34,49 @@ export type SidebarRow =
       collapsed: boolean
       mobileViewing: boolean
     }
+
+export type BotEntry = {
+  key: string
+  place: PlaceId
+  placeLabel: string
+  listed: ListedBot
+  avatarState: AvatarState
+  unseen: boolean
+}
+
+export type BotSidebarRow =
+  | SectionRow
+  | {
+      kind: "bot"
+      entry: BotEntry
+    }
+
+export function botSectionOf(avatarState: AvatarState): Exclude<Section, "pinned"> {
+  const indicator = avatarToIndicatorState(avatarState)
+  return indicator === "unseen" ? "idle" : indicator
+}
+
+export function botIndicatorState(avatarState: AvatarState, unseen: boolean): IndicatorState {
+  const base = avatarToIndicatorState(avatarState)
+  if (base === "working" || base === "waiting") return base
+  if (unseen) return "unseen"
+  return base
+}
+
+export function botSidebarRows(bots: Iterable<BotEntry>): BotSidebarRow[] {
+  const bySection = new Map<Section, BotEntry[]>(SECTIONS.map((section) => [section.id, []]))
+  for (const entry of bots) {
+    bySection.get(botSectionOf(entry.avatarState))?.push(entry)
+  }
+  const rows: BotSidebarRow[] = []
+  for (const section of SECTIONS) {
+    const members = bySection.get(section.id) ?? []
+    if (members.length === 0) continue
+    rows.push({ kind: "section", section: section.id, title: section.title, count: members.length })
+    for (const entry of members) rows.push({ kind: "bot", entry })
+  }
+  return rows
+}
 
 export function sectionOf(session: Session, pinned: boolean): Section {
   if (pinned) return "pinned"
