@@ -55,6 +55,8 @@ const MAX_WAIT_SECONDS: u32 = 300;
 const WAIT_QUIET: Duration = Duration::from_secs(5);
 const WAIT_POLL: Duration = Duration::from_secs(1);
 const DEFAULT_TASK_POLL: Duration = Duration::from_secs(15);
+const INITIAL_PROMPT_WINDOW: Duration = Duration::from_secs(12);
+const INITIAL_PROMPT_DELAYS_MS: &[u64] = &[100, 150, 250, 400, 500];
 const MAX_TASK_PARAMS_BYTES: usize = 64 * 1024;
 const MAX_TASK_OUTPUT_BYTES: usize = 4096;
 const REPORT_BROADCAST_CAPACITY: usize = 64;
@@ -74,6 +76,13 @@ const INHERITED_ENV: [&str; 11] = [
 
 pub trait Host: Send + Sync + 'static {
     fn agents(&self) -> impl Future<Output = Result<Vec<SessionInfo>, String>> + Send;
+    fn create_agent(
+        &self,
+        parent: Option<SessionId>,
+        name: &str,
+        cwd: Option<&str>,
+        command: Vec<String>,
+    ) -> impl Future<Output = Result<SessionInfo, String>> + Send;
     fn prompt(
         &self,
         agent: SessionId,
@@ -1616,6 +1625,27 @@ impl<H: Host> Shared<H> {
                     .await?;
                 Ok(Outcome::Text(output))
             }
+            Action::CreateAgent {
+                name,
+                program,
+                args,
+                cwd,
+                parent,
+                prompt,
+            } => self
+                .create_agent(
+                    bot,
+                    NewAgent {
+                        name: &name,
+                        program: &program,
+                        args,
+                        cwd: cwd.as_deref(),
+                        parent,
+                        prompt: prompt.as_deref(),
+                    },
+                )
+                .await
+                .map(Outcome::Text),
         }
     }
 
@@ -1886,6 +1916,99 @@ impl<H: Host> Shared<H> {
         self.host.password(entry).await.ok().flatten()
     }
 
+    async fn create_agent(&self, bot: BotId, spec: NewAgent<'_>) -> Result<String, String> {
+        let name = spec.name.trim();
+        if name.is_empty() {
+            return Err("agent name cannot be empty".to_owned());
+        }
+        if spec.program.chars().any(char::is_control) {
+            return Err("program cannot contain control characters".to_owned());
+        }
+        let program = spec.program.trim();
+        if program.is_empty() {
+            return Err("program cannot be empty".to_owned());
+        }
+        if spec.args.iter().any(|arg| arg.contains('\0')) {
+            return Err("program arguments cannot contain null bytes".to_owned());
+        }
+        let cwd = match spec.cwd {
+            Some(dir) => {
+                let trimmed = dir.trim();
+                if trimmed.is_empty() {
+                    return Err("working directory cannot be empty".to_owned());
+                }
+                Some(trimmed.to_owned())
+            }
+            None => None,
+        };
+        if let Some(parent_id) = spec.parent {
+            let agents = self.host.agents().await?;
+            if !agents.iter().any(|info| info.id == parent_id) {
+                return Err(format!("there is no parent agent {}", parent_id.0));
+            }
+        }
+        let mut command = Vec::with_capacity(1 + spec.args.len());
+        command.push(program.to_owned());
+        command.extend(spec.args);
+        let created = self
+            .host
+            .create_agent(spec.parent, name, cwd.as_deref(), command)
+            .await?;
+        self.store
+            .record_delegation(bot, created.id, now_ms())
+            .map_err(|error| describe(&error))?;
+        let prompt_status = match spec.prompt.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(prompt_text) => {
+                let record = self.store.bot(bot).map_err(|error| describe(&error))?;
+                let delivered = context::delegation_prompt(&record, prompt_text);
+                match self.prompt_created_agent(created.id, &delivered).await {
+                    Ok(()) => format!(
+                        "initial prompt delivered; it will report back via `mango report {} \"<message>\"` only on critical events (failure, PR opened, blocker)",
+                        bot.0
+                    ),
+                    Err(reason) => format!(
+                        "initial prompt was not delivered yet ({reason}); call prompt_agent once ready"
+                    ),
+                }
+            }
+            None => format!(
+                "no initial prompt was sent; use prompt_agent to delegate work and it can report back via `mango report {} \"<message>\"`",
+                bot.0
+            ),
+        };
+        let parent_note = created
+            .parent
+            .map_or_else(|| "top-level".to_owned(), |id| format!("parent {}", id.0));
+        Ok(format!(
+            "created agent {} (name: \"{}\", program: {}, cwd: {}, {parent_note}); {prompt_status}",
+            created.id.0, created.name, program, created.cwd
+        ))
+    }
+
+    async fn prompt_created_agent(&self, agent: SessionId, text: &str) -> Result<(), String> {
+        let deadline = Instant::now() + INITIAL_PROMPT_WINDOW;
+        let mut attempt = 0usize;
+        loop {
+            match self.host.prompt(agent, text).await {
+                Ok(()) => return Ok(()),
+                Err(error) if is_agent_not_ready(&error) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(error);
+                    }
+                    let delay_ms = INITIAL_PROMPT_DELAYS_MS
+                        .get(attempt)
+                        .copied()
+                        .unwrap_or(500);
+                    let delay = Duration::from_millis(delay_ms).min(deadline - now);
+                    tokio::time::sleep(delay).await;
+                    attempt = attempt.saturating_add(1);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     async fn wait(&self, agent: SessionId, seconds: u32) -> Result<String, String> {
         let deadline = Instant::now() + Duration::from_secs(seconds.min(MAX_WAIT_SECONDS).into());
         let mut screen = self.host.read(agent, WAIT_LINES).await?;
@@ -1943,6 +2066,19 @@ async fn run_task_scheduler<H: Host>(shared: Weak<Shared<H>>, interval: Duration
         };
         service.run_due_tasks().await;
     }
+}
+
+struct NewAgent<'a> {
+    name: &'a str,
+    program: &'a str,
+    args: Vec<String>,
+    cwd: Option<&'a str>,
+    parent: Option<SessionId>,
+    prompt: Option<&'a str>,
+}
+
+fn is_agent_not_ready(error: &str) -> bool {
+    error.contains("not reading its input") || error.contains("has not reported a status")
 }
 
 fn normalize_task_spec(mut spec: AutomatedTaskSpec) -> Result<AutomatedTaskSpec, BotsError> {

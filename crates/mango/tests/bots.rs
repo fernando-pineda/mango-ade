@@ -495,6 +495,7 @@ async fn a_bot_agent_reaches_mango_only_through_its_own_tools() {
     for command in [
         "session ls",
         "session new --name escaped -- true",
+        "spawn-agent --name escaped --program true",
         "send 1 hello",
         "secret ls",
     ] {
@@ -635,7 +636,7 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute"
     );
 
     let agent = host.reporting_agent();
@@ -2423,5 +2424,166 @@ async fn stop_waits_for_turn_completion_and_kills_unresponsive_agent_cleanly() {
     assert_eq!(
         said(&host.turn(bot, "echo recovered").await),
         "echo: recovered"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_create_agent_spawns_top_level_and_child_agents_delivers_prompt_and_authorizes_report()
+{
+    let host = Host::start();
+    let bot = create(&host, None).await;
+
+    let workdir = host.dir.join("agent-workdir");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let bin = host.dir.join("spawn-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let delayed_agent = bin.join("agy");
+    executable(
+        &delayed_agent,
+        &format!(
+            "#!/bin/sh\nprintf 'args=%s\\n' \"$*\"\nsleep 0.25\necho ready\nwhile IFS= read -r line; do\n  printf 'got:%s\\n' \"$line\"\n  if printf '%s' \"$line\" | grep -q 'Run check'; then\n    {MANGO} report {bot_id} \"PR #99 opened\"\n  fi\ndone\n",
+            bot_id = bot.0
+        ),
+    );
+
+    let spawned_plain = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "plain-worker",
+                    "program": "cat",
+                    "dir": workdir.to_string_lossy(),
+                    "args": ["-u"],
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&spawned_plain), None, "{spawned_plain:?}");
+    let spawned_text = said(&spawned_plain);
+    assert!(spawned_text.contains("plain-worker"), "{spawned_text}");
+    assert!(spawned_text.contains("top-level"), "{spawned_text}");
+
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let plain_info = listed
+        .iter()
+        .find(|info| info.name == "plain-worker")
+        .expect("plain-worker in session ls");
+    assert_eq!(plain_info.parent, None);
+    assert_eq!(plain_info.cwd, workdir.to_string_lossy());
+    assert_eq!(plain_info.command, vec!["cat", "-u"]);
+
+    let child_spawn = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "child-worker",
+                    "program": "cat",
+                    "parent": plain_info.id.0,
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&child_spawn), None, "{child_spawn:?}");
+    let listed_after_child: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let child_info = listed_after_child
+        .iter()
+        .find(|info| info.name == "child-worker")
+        .expect("child-worker in session ls");
+    assert_eq!(child_info.parent, Some(plain_info.id));
+
+    let spawned_prompted = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "prompted-agent",
+                    "program": delayed_agent.to_string_lossy(),
+                    "args": ["--fast"],
+                    "cwd": workdir.to_string_lossy(),
+                    "prompt": "Run check",
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&spawned_prompted), None, "{spawned_prompted:?}");
+    let prompted_text = said(&spawned_prompted);
+    assert!(
+        prompted_text.contains("initial prompt delivered"),
+        "{prompted_text}"
+    );
+
+    let listed_all: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let prompted_info = listed_all
+        .iter()
+        .find(|info| info.name == "prompted-agent")
+        .expect("prompted-agent in session ls");
+    host.wait_for_text(prompted_info.id, "args=--fast");
+    host.wait_for_text(prompted_info.id, "got:Run check");
+
+    let mut report_seen = false;
+    for _ in 0..WAIT_STEPS {
+        let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+        else {
+            panic!("missing history");
+        };
+        if messages.iter().any(|msg| {
+            matches!(&msg.role, Role::Agent { session, .. } if *session == prompted_info.id)
+                && msg
+                    .parts
+                    .iter()
+                    .any(|part| matches!(part, Part::Text(text) if text == "PR #99 opened"))
+        }) {
+            report_seen = true;
+            break;
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+    assert!(report_seen, "expected report from created agent");
+
+    for (args, expected) in [
+        (
+            serde_json::json!({ "name": "   ", "program": "cat" }),
+            "name cannot be empty",
+        ),
+        (
+            serde_json::json!({ "name": "bad-prog", "program": "   " }),
+            "program cannot be empty",
+        ),
+        (
+            serde_json::json!({ "name": "bad-ctrl", "program": "cat\n" }),
+            "control characters",
+        ),
+        (
+            serde_json::json!({ "name": "bad-parent", "program": "cat", "parent": 999_999 }),
+            "no parent agent",
+        ),
+    ] {
+        let refused = host.turn(bot, &format!("tool create_agent {args}")).await;
+        assert!(
+            failed_tool(&refused).is_some_and(|failure| failure.contains(expected)),
+            "expected {expected:?}, got {refused:?}"
+        );
+    }
+    let both_dirs = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({ "name": "both-dirs", "program": "cat", "dir": "/tmp", "cwd": "/tmp" })
+            ),
+        )
+        .await;
+    let reply = said(&both_dirs);
+    assert!(
+        reply.contains("\"isError\":true") && reply.contains("not both"),
+        "{reply}"
     );
 }

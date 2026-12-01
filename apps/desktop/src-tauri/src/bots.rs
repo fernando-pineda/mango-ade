@@ -81,6 +81,14 @@ pub enum ActionDto {
         action: String,
         params_json: String,
     },
+    CreateAgent {
+        agent_name: String,
+        program: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        parent: Option<u64>,
+        prompt: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -271,6 +279,21 @@ impl From<Action> for ActionDto {
                 toolkit,
                 action,
                 params_json,
+            },
+            Action::CreateAgent {
+                name,
+                program,
+                args,
+                cwd,
+                parent,
+                prompt,
+            } => Self::CreateAgent {
+                agent_name: name,
+                program,
+                args,
+                cwd,
+                parent: parent.map(|id| id.0),
+                prompt,
             },
         }
     }

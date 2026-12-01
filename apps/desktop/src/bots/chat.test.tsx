@@ -483,4 +483,44 @@ describe("BotChat", () => {
     expect(html).toContain("data:image/png;base64,AQID")
     expect(html).toContain('aria-label="Close image preview"')
   })
+
+  it("renders create_agent trace summary in English", () => {
+    const history: BotUIMessage[] = [
+      {
+        id: "a-create",
+        role: "assistant",
+        parts: [
+          {
+            type: "dynamic-tool",
+            toolCallId: "11",
+            toolName: "create_agent",
+            input: {
+              agent_name: "api-worker",
+              program: "demo-agent",
+              args: [],
+              cwd: "/tmp/work",
+              parent: null,
+              prompt: null,
+            },
+            state: "output-available",
+            output: { type: "text", text: "created agent 15" },
+          },
+        ],
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={history}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(html).toContain("Create agent api-worker (demo-agent)")
+  })
 })

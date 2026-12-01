@@ -55,6 +55,16 @@ impl Host for FakeHost {
         Ok(Vec::new())
     }
 
+    async fn create_agent(
+        &self,
+        _parent: Option<SessionId>,
+        _name: &str,
+        _cwd: Option<&str>,
+        _command: Vec<String>,
+    ) -> Result<SessionInfo, String> {
+        Err("not implemented".to_owned())
+    }
+
     async fn prompt(&self, _agent: SessionId, _text: &str) -> Result<(), String> {
         Ok(())
     }

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use mango_protocol::session::{
     AgentState, SessionId, SessionInfo, SessionRequest, SessionResponse,
 };
@@ -36,6 +37,91 @@ pub enum SessionCommand {
         session: SessionId,
         name: String,
     },
+}
+
+#[derive(Args)]
+pub struct SpawnAgentArgs {
+    #[arg(long)]
+    name: String,
+    #[arg(long)]
+    program: String,
+    #[arg(long, visible_alias = "cwd")]
+    dir: Option<PathBuf>,
+    #[arg(long, value_parser = parse_session)]
+    parent: Option<SessionId>,
+    #[arg(long)]
+    prompt: Option<String>,
+    #[arg(long)]
+    json: bool,
+    #[arg(last = true)]
+    args: Vec<String>,
+}
+
+pub async fn spawn_agent(args: SpawnAgentArgs) -> Result<(), CommandError> {
+    if args.program.chars().any(char::is_control) {
+        return Err(CommandError::Refused(
+            "the program cannot contain control characters".to_owned(),
+        ));
+    }
+    let program = args.program.trim();
+    if program.is_empty() {
+        return Err(CommandError::Refused("the program is empty".to_owned()));
+    }
+    let mut command = Vec::with_capacity(1 + args.args.len());
+    command.push(program.to_owned());
+    command.extend(args.args);
+    let info = create(args.parent, args.name, args.dir, command).await?;
+    if let Some(prompt) = args
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        deliver_initial_prompt(info.id, prompt).await?;
+    }
+    if args.json {
+        return print_json(&info);
+    }
+    println!("{}", info.id.0);
+    Ok(())
+}
+
+async fn deliver_initial_prompt(session: SessionId, prompt: &str) -> Result<(), CommandError> {
+    let mut client = connect().await?;
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < deadline {
+        match session_request(&mut client, SessionRequest::Read { session, last: 20 }).await? {
+            SessionResponse::Text(text) if !text.trim().is_empty() => break,
+            SessionResponse::Text(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            _ => return Err(CommandError::UnexpectedReply),
+        }
+    }
+    let normalized = prompt.replace("\r\n", "\r").replace('\n', "\r");
+    match session_request(
+        &mut client,
+        SessionRequest::Input {
+            session,
+            bytes: normalized.into_bytes(),
+        },
+    )
+    .await?
+    {
+        SessionResponse::Accepted => {}
+        _ => return Err(CommandError::UnexpectedReply),
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    match session_request(
+        &mut client,
+        SessionRequest::Input {
+            session,
+            bytes: b"\r".to_vec(),
+        },
+    )
+    .await?
+    {
+        SessionResponse::Accepted => Ok(()),
+        _ => Err(CommandError::UnexpectedReply),
+    }
 }
 
 pub async fn run(command: SessionCommand) -> Result<(), CommandError> {

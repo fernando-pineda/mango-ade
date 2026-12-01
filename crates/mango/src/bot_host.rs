@@ -20,6 +20,19 @@ impl Host for BotHost {
         self.sessions.infos().map_err(describe)
     }
 
+    async fn create_agent(
+        &self,
+        parent: Option<SessionId>,
+        name: &str,
+        cwd: Option<&str>,
+        command: Vec<String>,
+    ) -> Result<SessionInfo, String> {
+        self.sessions
+            .create_session(parent, name.to_owned(), cwd.map(str::to_owned), command)
+            .await
+            .map_err(describe)
+    }
+
     async fn prompt(&self, agent: SessionId, text: &str) -> Result<(), String> {
         self.sessions
             .paste_and_enter(agent, text.to_owned())
