@@ -3,12 +3,19 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use mango_protocol::session::{
-    AgentState, SessionId, SessionInfo, SessionRequest, SessionResponse,
+    AgentProviderInfo, AgentState, ProviderAuthStatus, SessionId, SessionInfo, SessionRequest,
+    SessionResponse,
 };
 
 use crate::command::{
     CommandError, connect, current_session, parse_session, print_json, session_request,
 };
+
+#[derive(Args)]
+pub struct ProvidersArgs {
+    #[arg(long)]
+    pub json: bool,
+}
 
 #[derive(Subcommand)]
 pub enum SessionCommand {
@@ -19,7 +26,9 @@ pub enum SessionCommand {
         name: String,
         #[arg(long)]
         cwd: Option<PathBuf>,
-        #[arg(last = true, required = true)]
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(last = true)]
         command: Vec<String>,
     },
     Ls {
@@ -124,15 +133,28 @@ async fn deliver_initial_prompt(session: SessionId, prompt: &str) -> Result<(), 
     }
 }
 
+pub async fn run_providers(args: ProvidersArgs) -> Result<(), CommandError> {
+    let list = providers().await?;
+    if args.json {
+        return print_json(&list);
+    }
+    for provider in &list {
+        println!("{}", provider_line(provider));
+    }
+    Ok(())
+}
+
 pub async fn run(command: SessionCommand) -> Result<(), CommandError> {
     match command {
         SessionCommand::New {
             parent,
             name,
             cwd,
+            provider,
             command,
         } => {
-            println!("{}", create(parent, name, cwd, command).await?.id.0);
+            let resolved = resolve_new_command(provider.as_deref(), command).await?;
+            println!("{}", create(parent, name, cwd, resolved).await?.id.0);
             Ok(())
         }
         SessionCommand::Ls { json } => print_list(json).await,
@@ -144,6 +166,71 @@ pub async fn run(command: SessionCommand) -> Result<(), CommandError> {
         }
         SessionCommand::Rename { session, name } => rename(session, name).await,
     }
+}
+
+async fn resolve_new_command(
+    provider: Option<&str>,
+    extra: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    let Some(requested) = provider else {
+        if extra.is_empty() {
+            return Err(CommandError::Refused(
+                "pass either --provider <id> or -- <command>...".to_owned(),
+            ));
+        }
+        return Ok(extra);
+    };
+    let Some(canonical) = mango_session::providers::canonical_id(requested) else {
+        let known = mango_session::providers::known_ids().join(", ");
+        return Err(CommandError::Refused(format!(
+            "unknown provider `{requested}`; available providers: {known}"
+        )));
+    };
+    let detected = providers().await?;
+    let Some(info) = detected.into_iter().find(|entry| entry.id == canonical) else {
+        return Err(CommandError::Refused(format!(
+            "provider `{canonical}` is not available"
+        )));
+    };
+    if !info.installed {
+        let hint = info
+            .install_hint
+            .map(|cmd| format!("; install with: {cmd}"))
+            .unwrap_or_default();
+        return Err(CommandError::Refused(format!(
+            "provider `{}` ({}) is not installed{hint}",
+            info.id, info.program
+        )));
+    }
+    let mut command = info.default_command;
+    command.extend(extra);
+    Ok(command)
+}
+
+pub async fn providers() -> Result<Vec<AgentProviderInfo>, CommandError> {
+    match session_request(&mut connect().await?, SessionRequest::Providers).await? {
+        SessionResponse::Providers(list) => Ok(list),
+        _ => Err(CommandError::UnexpectedReply),
+    }
+}
+
+fn provider_line(provider: &AgentProviderInfo) -> String {
+    let status = if provider.installed {
+        "installed"
+    } else {
+        "missing"
+    };
+    let auth = match provider.auth_status {
+        ProviderAuthStatus::SignedIn => "signed_in",
+        ProviderAuthStatus::SignedOut => "signed_out",
+        ProviderAuthStatus::Unknown => "unknown",
+        ProviderAuthStatus::NotInstalled => "not_installed",
+    };
+    let path = provider.binary_path.as_deref().unwrap_or("-");
+    format!(
+        "{}\t{}\t{status}\t{auth}\t{path}",
+        provider.id, provider.label
+    )
 }
 
 pub async fn create(

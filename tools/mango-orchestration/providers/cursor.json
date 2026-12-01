@@ -1,0 +1,18 @@
+{
+  "launch": "MANGO_ROLE={role} cursor-agent -p '<brief>' --model {model} --output-format json",
+  "worktreeLaunch": "mango session new --provider cursor --name <task> --cwd <worktree> -- --model {model} \"Read your brief at <path> and start.\"",
+  "default": "auto",
+  "subagent": "auto",
+  "levels": {
+    "Low": {
+      "worker": "auto"
+    },
+    "Medium": {
+      "worker": "auto"
+    },
+    "Large": {
+      "worker": "auto"
+    }
+  },
+  "advisor": "auto"
+}

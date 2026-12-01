@@ -1,0 +1,18 @@
+{
+  "launch": "MANGO_ROLE={role} codex exec '<brief>' --model {model} --json",
+  "worktreeLaunch": "mango session new --provider codex --name <task> --cwd <worktree> -- --model {model} \"Read your brief at <path> and start.\"",
+  "default": "gpt-5.4",
+  "subagent": "gpt-5.4-mini",
+  "levels": {
+    "Low": {
+      "worker": "gpt-5.4-mini"
+    },
+    "Medium": {
+      "worker": "gpt-5.4-mini"
+    },
+    "Large": {
+      "worker": "gpt-5.4"
+    }
+  },
+  "advisor": "gpt-5.4"
+}

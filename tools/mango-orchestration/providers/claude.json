@@ -1,0 +1,18 @@
+{
+  "launch": "MANGO_ROLE={role} claude -p '<brief>' --model {model} --output-format json",
+  "worktreeLaunch": "mango session new --provider claude-code --name <task> --cwd <worktree> -- --model {model} \"Read your brief at <path> and start.\"",
+  "default": "claude-opus-4-5",
+  "subagent": "claude-sonnet-4-5",
+  "levels": {
+    "Low": {
+      "worker": "claude-sonnet-4-5"
+    },
+    "Medium": {
+      "worker": "claude-sonnet-4-5"
+    },
+    "Large": {
+      "worker": "claude-opus-4-5"
+    }
+  },
+  "advisor": "claude-opus-4-5"
+}

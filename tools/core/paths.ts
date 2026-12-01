@@ -2,16 +2,19 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathS
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
-const home = homedir();
-export const CONFIG = join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "mango-tools");
-export const CACHE = join(process.env.XDG_CACHE_HOME ?? join(home, ".cache"), "mango-tools");
-export const STATE = join(process.env.XDG_STATE_HOME ?? join(home, ".local/state"), "mango-tools");
+const currentHome = () => process.env.HOME || homedir();
+export const configDir = () => join(process.env.XDG_CONFIG_HOME || join(currentHome(), ".config"), "mango-tools");
+export const cacheDir = () => join(process.env.XDG_CACHE_HOME || join(currentHome(), ".cache"), "mango-tools");
+export const stateDir = () => join(process.env.XDG_STATE_HOME || join(currentHome(), ".local/state"), "mango-tools");
+export const CONFIG = configDir();
+export const CACHE = cacheDir();
+export const STATE = stateDir();
 export const MEMORY_ROOT = join(CONFIG, "memory");
 
 const SAVED_MARK = ".saved";
 const MAX_SYMLINK_DEPTH = 40;
 
-export const tilde = (path: string) => path.replace(home, "~");
+export const tilde = (path: string) => path.replace(currentHome(), "~");
 export const slug = (p: string) => p.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
 export const readJson = (path: string, fallback: any) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : fallback);
 export const writeJson = (path: string, value: any) => {

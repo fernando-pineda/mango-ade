@@ -95,6 +95,31 @@ export async function renameSession(place: PlaceId, session: number, name: strin
   await invoke("rename_session", { place, session, name })
 }
 
+const providerAuthStatusSchema = v.picklist(["signed_in", "signed_out", "unknown", "not_installed"])
+
+const providerTransportSchema = v.picklist(["acp", "direct"])
+
+const agentProviderSchema = v.object({
+  id: v.string(),
+  label: v.string(),
+  program: v.string(),
+  binaryPath: v.nullable(v.string()),
+  installed: v.boolean(),
+  authStatus: providerAuthStatusSchema,
+  defaultCommand: v.array(v.string()),
+  loginHint: v.nullable(v.string()),
+  installHint: v.nullable(v.string()),
+  transports: v.array(providerTransportSchema),
+})
+
+export type ProviderAuthStatus = v.InferOutput<typeof providerAuthStatusSchema>
+export type ProviderTransport = v.InferOutput<typeof providerTransportSchema>
+export type AgentProvider = v.InferOutput<typeof agentProviderSchema>
+
+export async function agentProviders(place: PlaceId): Promise<AgentProvider[]> {
+  return v.parse(v.array(agentProviderSchema), await invoke("agent_providers", { place }))
+}
+
 export async function homeDir(place: PlaceId): Promise<string> {
   return v.parse(v.string(), await invoke("home_dir", { place }))
 }

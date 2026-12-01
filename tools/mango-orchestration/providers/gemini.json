@@ -1,0 +1,18 @@
+{
+  "launch": "MANGO_ROLE={role} gemini -p '<brief>' --model {model} --output-format json",
+  "worktreeLaunch": "mango session new --provider gemini --name <task> --cwd <worktree> -- --model {model} -i \"Read your brief at <path> and start.\"",
+  "default": "gemini-2.5-pro",
+  "subagent": "gemini-2.5-flash",
+  "levels": {
+    "Low": {
+      "worker": "gemini-2.5-flash"
+    },
+    "Medium": {
+      "worker": "gemini-2.5-flash"
+    },
+    "Large": {
+      "worker": "gemini-2.5-pro"
+    }
+  },
+  "advisor": "gemini-2.5-pro"
+}

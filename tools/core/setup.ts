@@ -1,50 +1,79 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { canonicalAdapter, detectedAdapters, discoverAdapterIds, loadAdapters } from "../adapters/registry.ts";
 import { doctor, newer, requirements } from "./doctor.ts";
 import { link, unlink } from "./launcher.ts";
 import { header } from "./logo.ts";
-import { CACHE, CONFIG, STATE, readJson, tilde } from "./paths.ts";
+import { CACHE, CONFIG, STATE, readJson, tilde, writeJson } from "./paths.ts";
 import { choose } from "./select.ts";
-import { LEGACY, NAMES, available, canonicalTool, load, select, selection } from "./tools.ts";
+import { LEGACY, NAMES, available, canonicalTool, load, select, selection, type Adapter } from "./tools.ts";
 import { bold, dim, step } from "./ui.ts";
 
 const SOURCE = join(import.meta.dir, "..");
-const ADAPTERS = ["antigravity"];
 const PACKAGE = readJson(join(SOURCE, "package.json"), {});
 const VERSION = PACKAGE.version;
-const USAGE = `usage: mango-tools [--tools a,b | --all]     install or change the installed tools
-       mango-tools run "label" <<'EOF'       run one bun-tools script; also run recipe <name>, recipes, history, undo [n]
-       mango-tools mem <cmd> [args]          manage markdown memories (same as mango-mem)
-       mango-tools --update                    install the newest version from npm with the same tools
-       mango-tools --doctor                    check bun, the harness, the hooks, the skills and the mango daemon
-       mango-tools --off [tool] | --on [tool]  stop or resume the rules of every tool or one, measurements keep running
-       mango-tools --stats                     steps per turn by set of active tools
+const PROVIDERS_FILE = join(CONFIG, "providers.json");
+const USAGE = `usage: mango-tools [--tools a,b | --all] [--providers a,b]  install or change the installed tools
+       mango-tools run "label" <<'EOF'                      run one bun-tools script; also run recipe <name>, recipes, history, undo [n]
+       mango-tools mem <cmd> [args]                         manage markdown memories (same as mango-mem)
+       mango-tools --update                                 install the newest version from npm with the same tools
+       mango-tools --doctor                                 check bun, providers, hooks, skills and the mango daemon
+       mango-tools --off [tool] | --on [tool]               stop or resume the rules of every tool or one, measurements keep running
+       mango-tools --stats                                  steps per turn by set of active tools
        mango-tools --uninstall [tool] [--purge]
 before it is installed, run it as \`npx @mango-ade/tools\` or \`tools/setup.sh\` from the repository
-tools: ${NAMES.join(", ")}`;
+tools: ${NAMES.join(", ")}
+providers: ${discoverAdapterIds(SOURCE).join(", ")}`;
 
 const fail = (text: string): never => {
   console.error(text);
   process.exit(1);
 };
-const adapters = () => Promise.all(ADAPTERS.map((name) => import(join(SOURCE, "adapters", name, "install.ts"))));
+const allAdapters = (root = SOURCE) => loadAdapters(root);
 const known = (raw: string) => {
   const name = canonicalTool(raw);
   return NAMES.includes(name) ? name : fail(`unknown tool ${raw}\n${USAGE}`);
+};
+const knownAdapter = (raw: string, valid: readonly string[]) => {
+  const id = canonicalAdapter(raw);
+  return valid.includes(id) ? id : fail(`unknown provider ${raw}\n${USAGE}`);
 };
 const isInstalled = () => existsSync(join(CONFIG, "core"));
 const installed = () => (isInstalled() ? selection() : fail("mango-tools is not installed; run it with no arguments to install"));
 const active = () => load(NAMES.filter((name) => selection()[name] === "on"), CONFIG);
 
-async function apply(remove = false) {
+function savedProviderIds(): string[] | null {
+  const stored = readJson(PROVIDERS_FILE, null);
+  return Array.isArray(stored) ? stored.filter((item): item is string => typeof item === "string") : null;
+}
+
+async function targetAdapters(explicitIds?: readonly string[], root = SOURCE): Promise<Adapter[]> {
+  const all = await allAdapters(root);
+  if (explicitIds && explicitIds.length > 0) {
+    const valid = all.map((adapter) => adapter.id);
+    const chosen = new Set(explicitIds.map((raw) => knownAdapter(raw, valid)));
+    return all.filter((adapter) => chosen.has(adapter.id));
+  }
+  const saved = savedProviderIds();
+  if (saved && saved.length > 0) {
+    const set = new Set(saved);
+    return all.filter((adapter) => set.has(adapter.id));
+  }
+  const detected = detectedAdapters(all);
+  return detected.length > 0 ? detected : all.filter((adapter) => adapter.id === "antigravity");
+}
+
+async function apply(remove = false, explicitIds?: readonly string[]) {
   const on = remove ? [] : await active();
-  for (const adapter of await adapters()) adapter.install(on, !remove);
+  const root = isInstalled() ? CONFIG : SOURCE;
+  const targets = remove ? await allAdapters(root) : await targetAdapters(explicitIds, root);
+  for (const adapter of targets) adapter.install(on, !remove);
 }
 
 async function check() {
   console.log(`\n ${bold("Doctor")}`);
-  return doctor(isInstalled() ? await active() : await load(NAMES, SOURCE), await adapters(), isInstalled(), PACKAGE);
+  return doctor(isInstalled() ? await active() : await load(NAMES, SOURCE), await allAdapters(SOURCE), isInstalled(), PACKAGE);
 }
 
 function selfTest(withBun: boolean, withMem: boolean) {
@@ -83,6 +112,8 @@ async function install(args: string[]) {
   const usable = tools.filter(available).map((tool) => tool.name);
   const before = isInstalled() ? selection() : {};
   const flag = args.indexOf("--tools");
+  const providersFlag = args.indexOf("--providers");
+  const explicitProviders = providersFlag >= 0 ? (args[providersFlag + 1] ?? "").split(",").filter(Boolean) : undefined;
   const chosenRaw = args.includes("--all")
     ? usable
     : flag >= 0
@@ -92,44 +123,52 @@ async function install(args: string[]) {
         : Object.keys(before).length
           ? Object.keys(before)
           : fail(`no terminal to ask in: pass --tools or --all\n${USAGE}`);
-  if (chosenRaw === null) return fail(" cancelled, nothing changed");
+  if (!chosenRaw) return;
   const chosen = [...new Set(chosenRaw)];
-  const unusable = chosen.filter((name) => !usable.includes(name));
-  if (unusable.length) fail(`not available in this checkout: ${unusable.join(", ")}`);
-  const missing = requirements(tools.filter((tool) => chosen.includes(tool.name)), await adapters()).filter((item) => item.state === "fail");
-  if (missing.length) fail(missing.map((item) => `${item.label}: ${item.detail}`).join("\n"));
+  const selected = tools.filter((tool) => chosen.includes(tool.name));
+  const missing = selected.filter((tool) => !available(tool));
+  if (missing.length) fail(`not available: ${missing.map((tool) => tool.name).join(", ")}`);
 
-  const withMem = chosen.includes("mango-mem");
-  const blocked = link(withMem);
-  if (blocked) fail(blocked);
-  for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js", ...NAMES, ...Object.keys(LEGACY)]) rmSync(join(CONFIG, name), { recursive: true, force: true });
-  for (const name of ["core", "adapters", "package.json", ...chosen]) cpSync(join(SOURCE, name), join(CONFIG, name), { recursive: true });
-  for (const tool of tools.filter((tool) => tool.skill && chosen.includes(tool.name))) cpSync(tool.skill!.file, join(CONFIG, tool.name, "SKILL.md"));
+  const adapters = await allAdapters(SOURCE);
+  const targets = await targetAdapters(explicitProviders, SOURCE);
+  const bad = requirements(selected, adapters).filter((check) => check.state === "fail");
+  if (bad.length) {
+    for (const check of bad) step(check.state, check.label, check.detail);
+    process.exit(1);
+  }
+
+  console.log(`\n ${bold("Installing")}`);
+  mkdirSync(CONFIG, { recursive: true });
+  for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js"]) {
+    rmSync(join(CONFIG, name), { recursive: true, force: true });
+    cpSync(join(SOURCE, name), join(CONFIG, name), { recursive: true });
+  }
+  for (const name of [...NAMES, ...Object.keys(LEGACY)]) rmSync(join(CONFIG, name), { recursive: true, force: true });
+  for (const name of chosen) cpSync(join(SOURCE, name), join(CONFIG, name), { recursive: true });
+  for (const tool of tools.filter((tool) => tool.skill && chosen.includes(tool.name))) {
+    cpSync(tool.skill!.file, join(CONFIG, tool.name, "SKILL.md"));
+  }
   if (chosen.includes("bun-tools")) mkdirSync(join(CONFIG, "recipes"), { recursive: true });
   select(Object.fromEntries(chosen.map((name) => [name, before[name] ?? "on"])));
-  await apply();
-  console.log(`\n ${bold("Install")}`);
-  step("ok", `${chosen.length} tools`, tilde(CONFIG));
-  if (chosen.includes("bun-tools") || withMem) {
-    selfTest(chosen.includes("bun-tools"), withMem);
-    if (chosen.includes("bun-tools")) step("ok", "bun-tools self-test", "edit, read, undo");
-    if (withMem) step("ok", "mango-mem self-test", "set, for, index");
-  }
-  const healthy = await check();
-  console.log(`\n ${healthy ? "Ready. New agent sessions use the tools." : "Installed, with problems to fix above."}\n ${dim("mango-tools --help lists every command")}\n`);
-}
+  writeJson(PROVIDERS_FILE, targets.map((adapter) => adapter.id));
+  step("ok", "tools", `${chosen.length} in ${tilde(CONFIG)}`);
+  const withMem = chosen.includes("mango-mem");
+  const linkError = link(withMem);
+  if (linkError) fail(linkError);
+  step("ok", "launchers", withMem ? "mango-tools, mango-mem" : "mango-tools");
+  await apply(false, targets.map((adapter) => adapter.id));
+  step("ok", "providers", targets.map((adapter) => adapter.id).join(", "));
+  selfTest(chosen.includes("bun-tools"), withMem);
+  step("ok", "self-test", "passed");
 
-function toggle(state: "on" | "off", tool?: string) {
-  const chosen = installed();
-  const names = tool ? [known(tool)].filter((name) => name in chosen || fail(`${tool} is not installed`)) : Object.keys(chosen);
-  select({ ...chosen, ...Object.fromEntries(names.map((name) => [name, state])) });
-  return names;
+  if (!(await check())) process.exit(1);
+  console.log(`\n ${dim("Start a new session in your coding agent CLI for the installed tools to take effect.")}`);
 }
 
 const [command = "install", ...rest] = Bun.argv.slice(2);
 const target = rest.find((arg) => !arg.startsWith("--"));
-
 if (command === "--help" || command === "-h") console.log(USAGE);
+else if (command === "--version" || command === "-v") console.log(VERSION);
 else if (command === "run") {
   const runner = join(SOURCE, "bun-tools/run.ts");
   if (!existsSync(runner)) fail("bun-tools is not installed");
@@ -140,9 +179,18 @@ else if (command === "run") {
   process.exit(await (await import(cli)).main(rest));
 } else if (command === "--update") latest(["--tools", Object.keys(installed()).join(",")]);
 else if (command === "--doctor" || command === "doctor") process.exit((await check()) ? 0 : 1);
-else if (command === "install" || command === "--tools" || command === "--all") await install(Bun.argv.slice(2));
+else if (command === "install" || command === "--tools" || command === "--all" || command === "--providers") await install(Bun.argv.slice(2));
 else if (command === "--off" || command === "--on") {
-  const names = toggle(command === "--on" ? "on" : "off", target);
+  const names = (() => {
+    const chosen = installed();
+    const list = target ? [known(target)] : Object.keys(chosen);
+    for (const name of list) {
+      if (!(name in chosen)) fail(`${name} is not installed`);
+      chosen[name] = command === "--on" ? "on" : "off";
+    }
+    select(chosen);
+    return list;
+  })();
   await apply();
   console.log(command === "--on" ? `on: ${names.join(", ")}` : `off: ${names.join(", ")}. Nothing of theirs is blocked or injected, measurements keep running.`);
 } else if (command === "--stats") {
@@ -160,9 +208,12 @@ else if (command === "--off" || command === "--on") {
     rmSync(join(CONFIG, name), { recursive: true, force: true });
     console.log(`${name} removed. Its saved data stays in ${CONFIG}.`);
   } else {
+    const ids = discoverAdapterIds(isInstalled() ? CONFIG : SOURCE);
     await apply(true);
     unlink();
-    for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js", ...NAMES, ...Object.keys(LEGACY), "tools.json", ...ADAPTERS.map((name) => `${name}.json`)]) rmSync(join(CONFIG, name), { recursive: true, force: true });
+    for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js", ...NAMES, ...Object.keys(LEGACY), "tools.json", "providers.json", ...ids.map((id) => `${id}.json`)]) {
+      rmSync(join(CONFIG, name), { recursive: true, force: true });
+    }
     if (rest.includes("--purge")) for (const dir of [CONFIG, CACHE, STATE]) rmSync(dir, { recursive: true, force: true });
     console.log(rest.includes("--purge") ? "mango-tools removed with its recipes, memories, history and measurements." : `mango-tools removed. Recipes, memories and review packs stay in ${CONFIG}.`);
   }

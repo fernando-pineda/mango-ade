@@ -1,5 +1,7 @@
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,9 +10,10 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
-
-use crate::runners::{self, Prepared, Runner, Runners};
 use tokio::sync::{mpsc, oneshot};
+
+use crate::providers::TransportKind;
+use crate::runners::{self, Prepared, Runner, Runners};
 
 const PROTOCOL_VERSION: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -59,6 +62,35 @@ pub(crate) enum AcpError {
         code: i64,
         message: String,
     },
+    #[error("transport `{0}` is not implemented yet")]
+    UnsupportedTransport(TransportKind),
+}
+
+pub(crate) type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub(crate) trait AgentDriver: Send + Sync {
+    fn initialize(&self) -> DriverFuture<'_, Result<Value, AcpError>>;
+    fn request<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+    ) -> DriverFuture<'a, Result<Value, AcpError>>;
+    fn notify(&self, method: &str, params: Value);
+    fn is_stopped(&self) -> bool;
+}
+
+pub(crate) fn spawn_driver(
+    transport: TransportKind,
+    launch: Launch<'_>,
+    runners: &Runners,
+) -> Result<(Box<dyn AgentDriver>, mpsc::UnboundedReceiver<Value>), AcpError> {
+    match transport {
+        TransportKind::Acp => {
+            let (agent, updates) = Agent::spawn(launch, runners)?;
+            Ok((Box::new(agent), updates))
+        }
+        TransportKind::Direct => Err(AcpError::UnsupportedTransport(transport)),
+    }
 }
 
 pub(crate) struct Launch<'a> {
@@ -222,6 +254,28 @@ impl Agent {
         if self.outgoing.send(message).is_err() {
             eprintln!("bots: {method} not sent, the agent stopped");
         }
+    }
+}
+
+impl AgentDriver for Agent {
+    fn initialize(&self) -> DriverFuture<'_, Result<Value, AcpError>> {
+        Box::pin(Agent::initialize(self))
+    }
+
+    fn request<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+    ) -> DriverFuture<'a, Result<Value, AcpError>> {
+        Box::pin(Agent::request(self, method, params))
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        Agent::notify(self, method, params);
+    }
+
+    fn is_stopped(&self) -> bool {
+        Agent::is_stopped(self)
     }
 }
 
@@ -670,5 +724,27 @@ mod tests {
                 METHOD_NOT_FOUND
             );
         }
+    }
+
+    #[test]
+    fn spawn_driver_rejects_unimplemented_direct_transport() {
+        let runners = Runners::default();
+        let result = spawn_driver(
+            TransportKind::Direct,
+            Launch {
+                mango: Path::new("/bin/true"),
+                program: Path::new("/bin/true"),
+                args: &[],
+                env: Vec::new(),
+                cwd: Path::new("."),
+                runner: Runner::Probe,
+                restricted: true,
+            },
+            &runners,
+        );
+        assert!(matches!(
+            result,
+            Err(AcpError::UnsupportedTransport(TransportKind::Direct))
+        ));
     }
 }

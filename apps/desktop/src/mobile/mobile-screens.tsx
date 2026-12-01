@@ -19,9 +19,10 @@ import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { XIcon } from "@/components/animate-ui/icons/x"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
+import { ProviderPicker, useAgentProviders } from "@/dialogs/new-agent-dialog"
 import { childOf, parentOf } from "@/dialogs/directory-path"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { HaloInput } from "@/components/ui/halo-input"
 import { FileList, opensAsFolder } from "@/files/file-list"
 import { FilePreview } from "@/files/file-preview"
@@ -59,15 +60,18 @@ import { hostPlace } from "./mobile-places"
 export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const [name, setName] = useState("")
   const [cwd, setCwd] = useState("")
+  const [selectedProvider, setSelectedProvider] = useState("__custom__")
   const [line, setLine] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const home = usePlaceHome("host")
+  const { providers, loading } = useAgentProviders(open ? "host" : undefined)
   const ready = name.trim() !== "" && !busy
 
   const reset = () => {
     setName("")
     setCwd("")
+    setSelectedProvider("__custom__")
     setLine("")
     setBusy(false)
     setError(null)
@@ -121,6 +125,20 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
             <span className="text-[12px] text-white/60">Directory</span>
             <DirectoryField home={home} place="host" value={cwd} onValueChange={setCwd} />
           </div>
+          <ProviderPicker
+            darkSurface
+            loading={loading}
+            providers={providers}
+            selectedId={selectedProvider}
+            onSelectCustom={() => {
+              setSelectedProvider("__custom__")
+              setLine("")
+            }}
+            onSelectProvider={(provider) => {
+              setSelectedProvider(provider.id)
+              setLine(provider.defaultCommand.join(" "))
+            }}
+          />
           <label className="flex flex-col gap-1.5">
             <span className="text-[12px] text-white/60">Command</span>
             <HaloInput
@@ -128,7 +146,10 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
               placeholder="Login shell"
               value={line}
               onChange={(event) => {
-                setLine(event.target.value)
+                const next = event.target.value
+                setLine(next)
+                const matched = providers.find((item) => item.installed && item.defaultCommand.join(" ") === next.trim())
+                setSelectedProvider(matched ? matched.id : "__custom__")
               }}
             />
           </label>
@@ -138,7 +159,9 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
             </p>
           ) : null}
           <div className="mt-1 flex justify-end gap-2">
-            <DialogClose className="rounded-full px-4 text-[13px] text-white/60 transition-colors hover:text-white">
+            <DialogClose
+              render={<Button className="text-white/70 hover:bg-white/10 hover:text-white" type="button" variant="ghost" />}
+            >
               Cancel
             </DialogClose>
             <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">

@@ -16,6 +16,17 @@ export type Context = {
   turn: Record<string, any>;
 };
 export type Check = { state: "ok" | "warn" | "fail"; label: string; detail?: string };
+export type AuthStatus = "signed_in" | "signed_out" | "unknown" | "not_installed";
+export type Adapter = {
+  id: string;
+  command: string;
+  commands?: readonly string[];
+  label: string;
+  detect: () => boolean;
+  authStatus: () => AuthStatus;
+  install: (tools: Tool[], installed: boolean) => void;
+  checks: (tools: Tool[]) => Check[];
+};
 export type Tool = {
   name: string;
   description: string;

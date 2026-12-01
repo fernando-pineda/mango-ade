@@ -283,6 +283,7 @@ impl Service for SessionService {
                 direction,
             } => shared.layout(origin, session, direction),
             SessionRequest::Timeline { session, last } => shared.timeline(session, last),
+            SessionRequest::Providers => Ok(SessionResponse::Providers(shared.providers().await)),
         };
         outcome.unwrap_or_else(SessionResponse::Error)
     }
@@ -325,6 +326,11 @@ impl From<SessionError> for PasteError {
 }
 
 impl Shared {
+    async fn providers(&self) -> Vec<mango_protocol::session::AgentProviderInfo> {
+        let env = self.login_env.for_launch().await;
+        crate::providers::detect(&env)
+    }
+
     fn sessions(&self) -> MutexGuard<'_, HashMap<SessionId, Arc<Live>>> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -379,6 +385,7 @@ impl Shared {
             | SessionRequest::Read { .. }
             | SessionRequest::Scrollback { .. }
             | SessionRequest::Timeline { .. }
+            | SessionRequest::Providers
             | SessionRequest::Watch => Ok(()),
         }
     }
