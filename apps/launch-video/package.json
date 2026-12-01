@@ -1,0 +1,25 @@
+{
+  "name": "@mango/launch-video",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "capture": "node scripts/capture-real-app.mjs",
+    "studio": "remotion studio",
+    "typecheck": "tsc --noEmit",
+    "build": "remotion bundle src/index.ts",
+    "render": "remotion render src/index.ts MangoLaunchVideo out/mango-launch-video.mp4 --codec=h264 --crf=16 --pixel-format=yuv420p",
+    "render:1080p": "remotion render src/index.ts MangoLaunchVideo out/mango-launch-video-1080p.mp4 --scale=0.5 --codec=h264 --crf=16 --pixel-format=yuv420p"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.548",
+    "@remotion/google-fonts": "4.0.548",
+    "lucide-react": "^0.511.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "4.0.548"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.8.2"
+  }
+}
