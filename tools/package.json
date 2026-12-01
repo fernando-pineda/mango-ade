@@ -32,7 +32,8 @@
     "mango-ade",
     "de-slop-communication",
     "coding-best-practices",
-    "mango-orchestration"
+    "mango-orchestration",
+    "docs"
   ],
   "scripts": {
     "prepack": "cp ../skill/mango/SKILL.md mango-ade/SKILL.md && cp ../LICENSE LICENSE",
