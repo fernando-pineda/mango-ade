@@ -25,6 +25,9 @@ export function createStore<T>(initial: T, persist?: (value: T) => void): Store<
       for (const listener of listeners) listener()
     },
     subscribe,
-    use: (select) => useSyncExternalStore(subscribe, () => select(value)),
+    use: (select) => {
+      const snapshot = () => select(value)
+      return useSyncExternalStore(subscribe, snapshot, snapshot)
+    },
   }
 }

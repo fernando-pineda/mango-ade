@@ -24,6 +24,7 @@ use crate::keep_alive::KeepAlive;
 use crate::links;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
+use crate::permissions::{self, NotificationPermission};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
@@ -105,6 +106,7 @@ pub async fn list_folders(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn attach(
     places: State<'_, Places>,
     attachments: State<'_, Attachments>,
@@ -112,12 +114,14 @@ pub async fn attach(
     session: u64,
     cols: u16,
     rows: u16,
+    mobile: Option<bool>,
     output: Channel<InvokeResponseBody>,
 ) -> Result<u64, CommandError> {
     let size = terminal_size(cols, rows)?;
     let connector = places.connector(place)?;
+    let is_mobile = mobile.unwrap_or(cfg!(target_os = "ios"));
     let sink = Arc::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
-    Ok(attachments.attach(place, connector, SessionId(session), size, sink))
+    Ok(attachments.attach(place, connector, SessionId(session), size, is_mobile, sink))
 }
 
 #[tauri::command]
@@ -206,6 +210,21 @@ pub async fn resize(
 ) -> Result<(), CommandError> {
     let (place, session) = attachments.resize(attachment, terminal_size(cols, rows)?)?;
     places.resize(place, session, cols, rows).await
+}
+
+#[tauri::command]
+pub async fn takeover_session(
+    places: State<'_, Places>,
+    attachments: State<'_, Attachments>,
+    place: PlaceId,
+    session: u64,
+    cols: u16,
+    rows: u16,
+) -> Result<(), CommandError> {
+    let size = terminal_size(cols, rows)?;
+    let session = SessionId(session);
+    attachments.update_session_size(place, session, size);
+    places.takeover(place, session, cols, rows).await
 }
 
 #[tauri::command]
@@ -483,6 +502,16 @@ pub struct SettingsDto {
 }
 
 #[tauri::command]
+pub async fn notification_permission_status() -> NotificationPermission {
+    permissions::notification_permission_status().await
+}
+
+#[tauri::command]
+pub async fn request_notification_permission() -> NotificationPermission {
+    permissions::request_notification_permission().await
+}
+
+#[tauri::command]
 pub fn settings() -> SettingsDto {
     SettingsDto {
         file: settings_file::settings(),
@@ -709,15 +738,6 @@ pub async fn stop_bot(
 }
 
 #[tauri::command]
-pub async fn clear_bot(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-) -> Result<(), CommandError> {
-    bots::accepted(&places.connector(place)?, BotsRequest::Clear(BotId(bot))).await
-}
-
-#[tauri::command]
 pub async fn bot_memory(
     places: State<'_, Places>,
     place: PlaceId,
@@ -747,4 +767,90 @@ pub async fn bot_screen(
     bot: u64,
 ) -> Result<String, CommandError> {
     bots::screen(&places.connector(place)?, bot).await
+}
+
+#[tauri::command]
+pub async fn bot_composio_status(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<bots::ComposioOverviewDto, CommandError> {
+    bots::composio_status(&places.connector(place)?, bot).await
+}
+
+#[tauri::command]
+pub async fn bot_composio_connect(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    toolkit: String,
+) -> Result<bots::ComposioAuthLinkDto, CommandError> {
+    bots::composio_connect(&places.connector(place)?, bot, toolkit).await
+}
+
+#[tauri::command]
+pub async fn bot_composio_actions(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    toolkit: String,
+) -> Result<Vec<bots::ComposioActionInfoDto>, CommandError> {
+    bots::composio_actions(&places.connector(place)?, bot, toolkit).await
+}
+
+#[tauri::command]
+pub async fn bot_tasks(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<Vec<bots::AutomatedTaskDto>, CommandError> {
+    bots::list_tasks(&places.connector(place)?, bot).await
+}
+
+#[tauri::command]
+pub async fn bot_create_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    spec: bots::AutomatedTaskSpecInput,
+) -> Result<bots::AutomatedTaskDto, CommandError> {
+    bots::create_task(&places.connector(place)?, bot, spec).await
+}
+
+#[tauri::command]
+pub async fn bot_update_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    task: u64,
+    spec: bots::AutomatedTaskSpecInput,
+) -> Result<bots::AutomatedTaskDto, CommandError> {
+    bots::update_task(&places.connector(place)?, bot, task, spec).await
+}
+
+#[tauri::command]
+pub async fn bot_delete_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    task: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place)?,
+        BotsRequest::DeleteTask {
+            bot: BotId(bot),
+            task,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn bot_run_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    task: u64,
+) -> Result<bots::AutomatedTaskDto, CommandError> {
+    bots::run_task(&places.connector(place)?, bot, task).await
 }

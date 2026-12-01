@@ -379,11 +379,31 @@ pub async fn attach(
     cols: u16,
     rows: u16,
 ) -> (Snapshot, Events<'_, Session>) {
+    attach_with_mode(client, session, cols, rows, false).await
+}
+
+pub async fn attach_mobile(
+    client: &mut Client,
+    session: SessionId,
+    cols: u16,
+    rows: u16,
+) -> (Snapshot, Events<'_, Session>) {
+    attach_with_mode(client, session, cols, rows, true).await
+}
+
+async fn attach_with_mode(
+    client: &mut Client,
+    session: SessionId,
+    cols: u16,
+    rows: u16,
+    mobile: bool,
+) -> (Snapshot, Events<'_, Session>) {
     let (response, events) = client
         .request_stream::<Session>(SessionRequest::Attach {
             session,
             cols,
             rows,
+            mobile,
         })
         .await
         .unwrap();

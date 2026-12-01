@@ -1,8 +1,9 @@
-import type { UIMessage } from "ai"
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { BotChat } from "./chat"
+import type { BotUIMessage } from "./chunks"
+import { BOT_DRAFTS_STORAGE_KEY, clearBotDraft, getBotDraft, setBotDraft } from "./drafts"
 import type { Bot, Effort } from "./ipc"
 
 const TEST_BOT: Bot = {
@@ -18,6 +19,12 @@ const TEST_BOT: Bot = {
   },
 }
 
+const SECOND_BOT: Bot = {
+  ...TEST_BOT,
+  id: 2,
+  spec: { ...TEST_BOT.spec, name: "Planner" },
+}
+
 const TEST_EFFORTS: readonly Effort[] = [
   { id: "low", name: "Low" },
   { id: "medium", name: "Medium" },
@@ -25,7 +32,13 @@ const TEST_EFFORTS: readonly Effort[] = [
 ]
 
 describe("BotChat", () => {
-  it("renders empty state, effort selector, and InputGroup composer when history is empty", () => {
+  beforeEach(() => {
+    clearBotDraft("local", TEST_BOT.id)
+    clearBotDraft("local", SECOND_BOT.id)
+    localStorage.removeItem(BOT_DRAFTS_STORAGE_KEY)
+  })
+
+  it("renders empty state, effort selector, and PromptInput composer when history is empty", () => {
     const html = renderToStaticMarkup(
       <BotChat
         actions={null}
@@ -41,14 +54,18 @@ describe("BotChat", () => {
     )
     expect(html).toContain('data-slot="empty"')
     expect(html).toContain("No messages yet")
-    expect(html).toContain('data-slot="input-group"')
+    expect(html).toContain('data-slot="prompt-input"')
+    expect(html).toContain('data-slot="prompt-input-textarea"')
+    expect(html).toContain('data-slot="prompt-input-toolbar"')
+    expect(html).toContain('aria-label="Attach files"')
+    expect(html).toContain('aria-label="Slash commands"')
     expect(html).toContain('aria-label="Effort"')
     expect(html).toContain("Effort: Medium")
     expect(html).toContain('aria-label="Send"')
   })
 
   it("renders user bubbles, Trace steps, artifacts, and markdown replies", () => {
-    const history: UIMessage[] = [
+    const history: BotUIMessage[] = [
       {
         id: "u1",
         role: "user",
@@ -109,7 +126,7 @@ describe("BotChat", () => {
   })
 
   it("renders running trace and Stop button while watching an in-progress reply", () => {
-    const replying: UIMessage = {
+    const replying: BotUIMessage = {
       id: "replying",
       role: "assistant",
       parts: [
@@ -139,5 +156,214 @@ describe("BotChat", () => {
     expect(html).toContain('data-status="running"')
     expect(html).toContain("List agents")
     expect(html).toContain('aria-label="Stop"')
+  })
+
+  it("renders centered agent report and compaction notices without delegate or clear buttons", () => {
+    const history: BotUIMessage[] = [
+      {
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Delegate auth tests to worker-auth" }],
+      },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "dynamic-tool",
+            toolCallId: "1",
+            toolName: "prompt_agent",
+            input: { agent: 12, text: "Run auth tests and open a PR if green." },
+            state: "output-available",
+            output: { type: "text", text: "delegated to agent 12" },
+          },
+          { type: "text", text: "Delegated to worker-auth (#12). I am free for anything else." },
+        ],
+      },
+      {
+        id: "r1",
+        role: "system",
+        metadata: {
+          sentAtMs: Date.UTC(2026, 10, 30, 15, 45),
+          kind: "agent-report",
+          agent: { session: 12, name: "worker-auth", program: "shell" },
+        },
+        parts: [{ type: "text", text: "PR #88 opened after fixing token refresh race." }],
+      },
+      {
+        id: "c1",
+        role: "system",
+        metadata: { sentAtMs: Date.UTC(2026, 10, 30, 16, 20), kind: "compaction" },
+        parts: [{ type: "text", text: "Compacted 6 messages after inactivity: Owner: Delegate auth tests" }],
+      },
+    ]
+
+    const html = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={history}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(html).not.toContain('aria-label="Delegate to agent"')
+    expect(html).not.toContain('aria-label="Clear conversation"')
+    expect(html).toContain("Delegate to agent 12")
+    expect(html).toContain('data-slot="chat-event"')
+    expect(html).toContain('data-event-kind="agent-report"')
+    expect(html).toContain('data-agent-session="12"')
+    expect(html).toContain('data-program="shell"')
+    expect(html).toContain("worker-auth sent a message")
+    expect(html).toContain('title="PR #88 opened after fixing token refresh race."')
+    expect(html).toContain('data-event-kind="compaction"')
+    expect(html).toContain("Chat auto-compacted")
+    expect(html).toContain('title="Compacted 6 messages after inactivity: Owner: Delegate auth tests"')
+  })
+
+  it("restores per-bot persisted draft when switching bots and after reloading from localStorage", async () => {
+    setBotDraft("local", TEST_BOT.id, { text: "Draft for Helper", selectionStart: 6, selectionEnd: 9 })
+
+    const botAFirst = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(botAFirst).toContain(">Draft for Helper</textarea>")
+
+    const botB = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={SECOND_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(botB).not.toContain("Draft for Helper")
+    expect(botB).toContain("></textarea>")
+
+    const botABack = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(botABack).toContain(">Draft for Helper</textarea>")
+    expect(getBotDraft("local", TEST_BOT.id)).toEqual({ text: "Draft for Helper", selectionStart: 6, selectionEnd: 9 })
+
+    vi.resetModules()
+    const reloadedChat = await import("./chat")
+    const reloadedDrafts = await import("./drafts")
+    const afterReload = renderToStaticMarkup(
+      <reloadedChat.BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(afterReload).toContain(">Draft for Helper</textarea>")
+    expect(reloadedDrafts.getBotDraft("local", TEST_BOT.id)).toEqual({
+      text: "Draft for Helper",
+      selectionStart: 6,
+      selectionEnd: 9,
+    })
+
+    reloadedDrafts.setBotDraft("local", SECOND_BOT.id, { text: "Draft for Planner", selectionStart: 4, selectionEnd: 4 })
+    reloadedDrafts.clearBotDraft("local", TEST_BOT.id)
+    expect(reloadedDrafts.getBotDraft("local", TEST_BOT.id)).toEqual({ text: "" })
+    expect(reloadedDrafts.getBotDraft("local", SECOND_BOT.id)).toEqual({
+      text: "Draft for Planner",
+      selectionStart: 4,
+      selectionEnd: 4,
+    })
+  })
+
+  it("renders web_search, web_fetch, and real tool_call traces", () => {
+    const history: BotUIMessage[] = [
+      {
+        id: "u2",
+        role: "user",
+        parts: [{ type: "text", text: "Find Rust docs" }],
+      },
+      {
+        id: "a2",
+        role: "assistant",
+        parts: [
+          {
+            type: "dynamic-tool",
+            toolCallId: "10",
+            toolName: "web_search",
+            input: { query: "Rust programming language", max_results: 5 },
+            state: "output-available",
+            output: { type: "text", text: "1. Rust Programming Language\n   https://rust-lang.org/" },
+          },
+          {
+            type: "dynamic-tool",
+            toolCallId: "11",
+            toolName: "web_fetch",
+            input: { url: "https://rust-lang.org/" },
+            state: "output-available",
+            output: { type: "text", text: "Title: Rust Programming Language" },
+          },
+          {
+            type: "dynamic-tool",
+            toolCallId: "12",
+            toolName: "tool_call",
+            input: { tool: "custom_docs", input: "{\"topic\":\"ownership\"}" },
+            state: "output-available",
+            output: { type: "text", text: "Ownership rules summary" },
+          },
+          { type: "text", text: "Found the official Rust documentation." },
+        ],
+      },
+    ]
+
+    const html = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={history}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(html).toContain('Search &quot;Rust programming language&quot;')
+    expect(html).toContain("Fetch https://rust-lang.org/")
+    expect(html).toContain("custom_docs")
+    expect(html).toContain("Found the official Rust documentation.")
   })
 })

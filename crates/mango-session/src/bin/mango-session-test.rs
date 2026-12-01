@@ -181,6 +181,7 @@ async fn attach(
         session: SessionId(session.parse().map_err(parse_error)?),
         cols: cols.parse().map_err(parse_error)?,
         rows: rows.parse().map_err(parse_error)?,
+        mobile: false,
     };
     let duration = Duration::from_millis(millis.parse().map_err(parse_error)?);
     let mut client = Client::connect_unix(socket)

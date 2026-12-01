@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef } from "react"
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { placeIdSchema, type PlaceId } from "@/lib/ipc"
@@ -19,7 +19,6 @@ import {
   botDeletionStore,
   botEditorStore,
   botsStore,
-  clearChat,
   keepPlaces,
   loadProviders,
   refreshBots,
@@ -54,7 +53,7 @@ function useBotsRefresh(places: readonly PlaceId[]) {
   }, [key, visible])
 }
 
-function BotRow({ entry, selected, onFailure }: { entry: BotEntry; selected: boolean; onFailure: (reason: string | null) => void }) {
+function BotRow({ entry, selected }: { entry: BotEntry; selected: boolean }) {
   const { place, listed } = entry
   const { bot } = listed
   return (
@@ -83,16 +82,6 @@ function BotRow({ entry, selected, onFailure }: { entry: BotEntry; selected: boo
           Edit
         </ContextMenuItem>
         <ContextMenuItem
-          onClick={() => {
-            onFailure(null)
-            clearChat(place, bot.id).catch((failure: unknown) => {
-              onFailure(`Could not clear ${bot.spec.name}: ${String(failure)}`)
-            })
-          }}
-        >
-          Clear chat
-        </ContextMenuItem>
-        <ContextMenuItem
           variant="destructive"
           onClick={() => {
             botDeletionStore.set({ place, bot })
@@ -112,7 +101,6 @@ export function BotsSection() {
   const byPlace = botsStore.use((current) => current)
   const shown = shownBotStore.use((current) => current)
   const botsShown = viewStore.use((current) => current === "bots")
-  const [failure, setFailure] = useState<string | null>(null)
   const entries: BotEntry[] = connected.flatMap((snapshot) =>
     (byPlace.get(snapshot.place)?.bots ?? []).map((listed) => ({ place: snapshot.place, placeLabel: snapshot.label, listed })),
   )
@@ -170,13 +158,12 @@ export function BotsSection() {
                 <BotRow
                   entry={entry}
                   selected={botsShown && shown?.place === entry.place && shown.bot === entry.listed.bot.id}
-                  onFailure={setFailure}
                 />
               </div>
             )
           })}
         </div>
-        {[...errors, ...(failure === null ? [] : [failure])].map((error) => (
+        {errors.map((error) => (
           <p key={error} className="px-2 py-1 text-[12px] break-words text-destructive" role="alert">
             {error}
           </p>

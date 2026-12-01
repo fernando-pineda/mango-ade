@@ -10,6 +10,7 @@ import {
   FRAME_LOST,
   FRAME_OUTPUT,
   FRAME_SNAPSHOT,
+  FRAME_TAKEN_OVER,
   openUrl,
   pasteClipboard,
   pasteFiles,
@@ -23,18 +24,32 @@ import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 
-import { linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink } from "./links"
+import { findLinks, linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink } from "./links"
 import { linkHint, type LinkHint, type MediaPreviewSource } from "./link-hint"
 import { createMediaPreviewCache, extractMediaTargets, mediaInfoForPath } from "./media-preview-cache"
 import { gridFor, type Box, type Grid } from "./pane-grid"
 import { runPaste } from "./paste"
 
-type Condition = "attaching" | "live" | "lost" | "ended"
+export type Condition = "attaching" | "live" | "lost" | "ended" | "taken-over"
+
+export type FitOptions = {
+  suppressResize?: boolean
+  forceResize?: boolean
+}
+
+export type ShowTerminalOptions = {
+  mobile?: boolean
+  suppressResize?: boolean
+}
 
 export type WarmTerminal = {
   host: HTMLDivElement
   term: Terminal
-  fit: (box: Box) => void
+  fit: (box: Box, options?: FitOptions) => void
+  syncSize: (box?: Box) => void
+  gridForBox: (box: Box | undefined) => Grid
+  cellSize: () => Box | null
+  openLinkAt: (col: number, viewportRow: number) => boolean
   pasteDropped: (paths: string[]) => void
   hideLinkHint: () => void
   dispose: () => void
@@ -199,7 +214,13 @@ function linkProvider(term: Terminal, place: PlaceId, key: SessionKey, hint: Lin
   }
 }
 
-function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKey): WarmTerminal {
+function open(
+  slot: HTMLElement,
+  place: PlaceId,
+  session: number,
+  key: SessionKey,
+  options?: ShowTerminalOptions,
+): WarmTerminal {
   const host = document.createElement("div")
   host.className = "size-full"
   host.dataset.testid = "terminal"
@@ -233,6 +254,9 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
   for (const query of HOLDER_ANSWERED_QUERIES) term.parser.registerCsiHandler(query, () => true)
   setCondition(key, "attaching")
 
+  const mobile = options?.mobile ?? false
+  let suppressResize = options?.suppressResize ?? false
+  let pendingResize = false
   let attachment: number | null = null
   let disposed = false
   let replays = 0
@@ -257,19 +281,28 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
       setCondition(key, "lost")
     } else if (tag === FRAME_ENDED) {
       setCondition(key, "ended")
+    } else if (tag === FRAME_TAKEN_OVER) {
+      if (attachment !== null) {
+        const id = attachment
+        attachment = null
+        detach(id).catch(report)
+      }
+      setCondition(key, "taken-over")
     }
   }
   let attaching = false
   const startAttach = () => {
     attaching = true
+    pendingResize = false
     const sent = { cols: term.cols, rows: term.rows }
-    attach(place, session, sent, onFrame).then((id) => {
+    attach(place, session, sent, onFrame, { mobile }).then((id) => {
       if (disposed) {
         void detach(id).catch(report)
         return
       }
       attachment = id
-      if (term.cols !== sent.cols || term.rows !== sent.rows) {
+      if (!suppressResize && (pendingResize || term.cols !== sent.cols || term.rows !== sent.rows)) {
+        pendingResize = false
         resize(id, { cols: term.cols, rows: term.rows }).catch(report)
       }
     }, report)
@@ -277,14 +310,41 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
 
   let fittedBox: Box | null = null
   let fittedCell: Box | null = null
-  const fit = (box: Box) => {
+  const fit = (box: Box, fitOptions?: FitOptions) => {
+    if (fitOptions?.suppressResize !== undefined) suppressResize = fitOptions.suppressResize
     const cell = cellOf(term)
     fittedBox = box
     fittedCell = cell
     if (!cell) return
     const grid = gridFor(box, cell)
-    if (grid.cols !== term.cols || grid.rows !== term.rows) resizeAndDraw(term, grid)
-    if (!attaching) startAttach()
+    const changed = grid.cols !== term.cols || grid.rows !== term.rows
+    if (changed) resizeAndDraw(term, grid)
+    if (!attaching) {
+      startAttach()
+      return
+    }
+    if (fitOptions?.forceResize && !suppressResize && !changed) {
+      if (attachment !== null) resize(attachment, { cols: term.cols, rows: term.rows }).catch(report)
+      else pendingResize = true
+    }
+  }
+
+  const syncSize = (box?: Box) => {
+    suppressResize = false
+    const target = box ?? fittedBox
+    if (target) {
+      fit(target, { suppressResize: false, forceResize: true })
+      return
+    }
+    if (attachment !== null) resize(attachment, { cols: term.cols, rows: term.rows }).catch(report)
+    else pendingResize = true
+  }
+
+  const gridForBox = (box: Box | undefined): Grid => {
+    const target = box ?? fittedBox
+    const cell = cellOf(term)
+    if (target && cell) return gridFor(target, cell)
+    return { cols: term.cols, rows: term.rows }
   }
 
   const typed = term.onData((data) => {
@@ -296,7 +356,9 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     sendInput(place, session, binaryBytes(data)).catch(report)
   })
   const resized = term.onResize((size) => {
+    if (suppressResize) return
     if (attachment !== null) resize(attachment, size).catch(report)
+    else pendingResize = true
   })
   let swallowNativePaste = false
   term.attachCustomKeyEventHandler((event) => {
@@ -321,6 +383,36 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
   const pasteDropped = (paths: string[]) => {
     term.focus()
     void runPaste(key, (onProgress) => pasteFiles(place, session, paths, onProgress), insert)
+  }
+
+  const openLinkAt = (col: number, viewportRow: number): boolean => {
+    const bufferRow = term.buffer.active.viewportY + viewportRow - 1
+    if (bufferRow < 0 || bufferRow >= term.buffer.active.length) return false
+    const row1 = bufferRow + 1
+    const line = readLogicalLine((y) => term.buffer.active.getLine(y), bufferRow)
+    for (const candidate of findLinks(line.text)) {
+      const start = line.positions[candidate.start]
+      const end = line.positions[candidate.end - 1]
+      if (!start || !end) continue
+      const afterStart = row1 > start.y || (row1 === start.y && col >= start.x)
+      const beforeEnd = row1 < end.y || (row1 === end.y && col <= end.x)
+      if (!afterStart || !beforeEnd) continue
+      if (candidate.kind === "url") {
+        openUrl(candidate.target).catch(report)
+        return true
+      }
+      void pathResolver(place, key)
+        .then((resolve) => {
+          if (!resolve) return
+          const resolved = resolve(candidate.target)
+          return pathKinds(place, [resolved]).then(([kind]) => {
+            if (kind) revealInFiles(place, resolved, kind)
+          })
+        })
+        .catch(report)
+      return true
+    }
+    return false
   }
 
   let scanTimer: ReturnType<typeof setTimeout> | null = null
@@ -367,10 +459,15 @@ function open(slot: HTMLElement, place: PlaceId, session: number, key: SessionKe
     term.dispose()
     host.remove()
   }
-  return { host, term, fit, pasteDropped, hideLinkHint: hint.hide, dispose }
+  return { host, term, fit, syncSize, gridForBox, cellSize: () => cellOf(term), openLinkAt, pasteDropped, hideLinkHint: hint.hide, dispose }
 }
 
-export function showTerminal(slot: HTMLElement, place: PlaceId, session: number): WarmTerminal {
+export function showTerminal(
+  slot: HTMLElement,
+  place: PlaceId,
+  session: number,
+  options?: ShowTerminalOptions,
+): WarmTerminal {
   const key = sessionKey(place, session)
   const existing = warm.get(key)
   if (existing) {
@@ -378,9 +475,19 @@ export function showTerminal(slot: HTMLElement, place: PlaceId, session: number)
     slot.append(existing.host)
     return existing
   }
-  const created = open(slot, place, session, key)
+  const created = open(slot, place, session, key, options)
   warm.set(key, created)
   return created
+}
+
+export function disposeTerminal(key: SessionKey) {
+  const existing = warm.get(key)
+  if (!existing) return
+  existing.dispose()
+  warm.delete(key)
+  const remaining = new Map(conditions.get())
+  remaining.delete(key)
+  conditions.set(remaining)
 }
 
 export function pasteDropped(key: SessionKey, paths: string[]) {

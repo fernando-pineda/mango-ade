@@ -1,21 +1,25 @@
 import { useChat } from "@ai-sdk/react"
-import type { UIMessage } from "ai"
 import { useEffect, useMemo, useState } from "react"
 
 import { stopBotTurn, useBotBackgroundSync, useBotHistory } from "@/bots/background-sync"
 import { BotAvatar } from "@/bots/bot-avatar"
-import { avatarState } from "@/bots/chat"
+import { avatarState, userMessageText } from "@/bots/chat"
+import { ChatEventNotice } from "@/bots/chat-event-notice"
+import { appendReport, type BotUIMessage } from "@/bots/chunks"
+import { botSlashCommands } from "@/bots/commands"
 import type { Bot, Provider } from "@/bots/ipc"
+import { formatPromptWithAttachments } from "@/components/ai-elements/prompt-attachments"
 import { AssistantParts } from "@/bots/parts"
+import { ComposioDialog } from "@/bots/composio-dialog"
 import { ScreenDialog } from "@/bots/screen-dialog"
 import {
   botDeletionStore,
   botEditorStore,
   botsStore,
   chatRevisionStore,
-  clearChat,
   loadProviders,
   shownBotStore,
+  subscribeBotReport,
 } from "@/bots/store"
 import { botTransport } from "@/bots/transport"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -30,8 +34,8 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { BrushIcon } from "@/components/animate-ui/icons/brush"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
@@ -39,6 +43,7 @@ import type { PlaceId } from "@/lib/ipc"
 
 import { MobileComposer, type ComposerAction } from "./mobile-composer"
 import { MobileHeader } from "./mobile-header"
+
 
 function MobileBotChat({
   place,
@@ -50,13 +55,13 @@ function MobileBotChat({
 }: {
   place: PlaceId
   bot: Bot
-  history: UIMessage[]
-  replying: UIMessage | null
+  history: BotUIMessage[]
+  replying: BotUIMessage | null
   subtitle: string
   onOpenDrawer: () => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
-  const { messages, sendMessage, setMessages, status, error, stop, resumeStream, clearError } = useChat({
+  const { messages, setMessages, sendMessage, status, error, stop, resumeStream, clearError } = useChat<BotUIMessage>({
     id: `mobile-${place}-${String(bot.id)}`,
     messages: history,
     transport,
@@ -71,7 +76,15 @@ function MobileBotChat({
     stop,
     clearError,
   })
+  useEffect(
+    () =>
+      subscribeBotReport(place, bot.id, (report) => {
+        setMessages((current) => appendReport(current, report))
+      }),
+    [place, bot.id, setMessages],
+  )
   const [screenOpen, setScreenOpen] = useState(false)
+  const [composioOpen, setComposioOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const running = status === "submitted" || status === "streaming"
   const watching = activeReplying !== null && !running && status !== "error"
@@ -80,22 +93,19 @@ function MobileBotChat({
 
   const actions: ComposerAction[] = [
     {
+      id: "composio",
+      label: "Connect MCPs",
+      icon: <BlocksIcon size={14} />,
+      onSelect: () => {
+        setComposioOpen(true)
+      },
+    },
+    {
       id: "screen",
       label: "View screen",
       icon: <MaximizeIcon size={14} />,
       onSelect: () => {
         setScreenOpen(true)
-      },
-    },
-    {
-      id: "clear",
-      label: "Clear chat",
-      icon: <BrushIcon size={14} />,
-      onSelect: () => {
-        setActionError(null)
-        clearChat(place, bot.id).catch((failure: unknown) => {
-          setActionError(`Could not clear: ${String(failure)}`)
-        })
       },
     },
     {
@@ -118,6 +128,15 @@ function MobileBotChat({
   ]
 
   const showEmpty = messages.length === 0 && !watching && actionError === null && error === undefined
+  const botCommands = useMemo(() => botSlashCommands(), [])
+  const initialHistory = useMemo(
+    () =>
+      history
+        .filter((message) => message.role === "user")
+        .map(userMessageText)
+        .filter((entry) => entry.trim().length > 0),
+    [history],
+  )
 
   return (
     <TooltipProvider>
@@ -127,6 +146,20 @@ function MobileBotChat({
             leadingExtra={<BotAvatar avatar={bot.spec.avatar} size={28} state={state} />}
             subtitle={subtitle}
             title={bot.spec.name}
+            trailing={
+              <button
+                aria-label="Connect MCPs"
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 text-[12px] font-medium text-white transition-colors active:bg-white/[0.14]"
+                data-connect-mcps=""
+                type="button"
+                onClick={() => {
+                  setComposioOpen(true)
+                }}
+              >
+                <BlocksIcon size={14} />
+                <span>Connect MCPs</span>
+              </button>
+            }
             onOpenDrawer={onOpenDrawer}
           />
 
@@ -160,6 +193,10 @@ function MobileBotChat({
                               </Bubble>
                             </MessageContent>
                           </Message>
+                        </MessageScrollerItem>
+                      ) : message.role === "system" ? (
+                        <MessageScrollerItem key={message.id} messageId={message.id}>
+                          <ChatEventNotice message={message} tone="mobile" />
                         </MessageScrollerItem>
                       ) : (
                         <MessageScrollerItem key={message.id} messageId={message.id}>
@@ -204,18 +241,24 @@ function MobileBotChat({
       <MobileComposer
         actions={actions}
         busy={busy}
+        commands={botCommands}
+        initialHistory={initialHistory}
         placeholder={`Message ${bot.spec.name}`}
+        status={status}
         onStop={() => {
           if (!busy) return
           stopBotTurn(place, bot.id, running, stop, setActionError)
         }}
-        onSubmit={async (text) => {
+        onSubmit={async ({ text, files }) => {
           setActionError(null)
-          await sendMessage({ text })
+          const payload = await formatPromptWithAttachments(text, files)
+          if (payload.length === 0) return
+          await sendMessage({ text: payload })
         }}
       />
 
           <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
+      <ComposioDialog bot={bot} open={composioOpen} place={place} onOpenChange={setComposioOpen} />
         </div>
       </MessageScrollerProvider>
     </TooltipProvider>

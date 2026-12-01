@@ -1,17 +1,18 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::DirBuilder;
 use std::future::Future;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
-    Action, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
-    Computer, Effort, ListedBot, Login, Model, Outcome, Part, Provider, ProviderStatus, Role,
+    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotSpec, Bots, BotsError,
+    BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer, Effort, ListedBot,
+    Login, Model, Outcome, Part, Provider, ProviderStatus, Role, TaskRunStatus,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
@@ -19,15 +20,19 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::{AcpError, Agent, Launch};
+use crate::acp::{self, AcpError, Agent, Launch};
 use crate::address::public_web_address;
+use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
 use crate::store::Store;
+use crate::web_search;
 
 const DATABASE: &str = "bots.sqlite3";
 const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
+pub const DEFAULT_COMPACT_AFTER: Duration = Duration::from_secs(30 * 60);
+pub const DEFAULT_COMPACT_MIN_MESSAGES: usize = 4;
 const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
@@ -37,11 +42,17 @@ const HISTORY: u32 = 100;
 const TURN_EVENT_CAPACITY: usize = 4096;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
+const MAX_ACP_TOOLS: usize = 128;
+const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_READ_LINES: u32 = 500;
 const WAIT_LINES: u32 = 80;
 const MAX_WAIT_SECONDS: u32 = 300;
 const WAIT_QUIET: Duration = Duration::from_secs(5);
 const WAIT_POLL: Duration = Duration::from_secs(1);
+const DEFAULT_TASK_POLL: Duration = Duration::from_secs(15);
+const MAX_TASK_PARAMS_BYTES: usize = 64 * 1024;
+const MAX_TASK_OUTPUT_BYTES: usize = 4096;
+const REPORT_BROADCAST_CAPACITY: usize = 64;
 const INHERITED_ENV: [&str; 11] = [
     "PATH",
     "HOME",
@@ -90,6 +101,11 @@ pub struct BotsConfig {
     pub providers_file: PathBuf,
     pub mango_program: PathBuf,
     pub daemon_socket: PathBuf,
+    pub composio_base_url: Option<String>,
+    pub mcp_home: Option<PathBuf>,
+    pub task_poll_interval: Option<Duration>,
+    pub compact_after: Duration,
+    pub compact_min_messages: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -108,9 +124,12 @@ struct Shared<H> {
     config: BotsConfig,
     host: H,
     store: Store,
+    composio: ComposioClient,
     live: Mutex<Live>,
     probes: Mutex<HashMap<String, Result<Probe, String>>>,
+    running_tasks: Mutex<HashSet<u64>>,
     runners: Runners,
+    reports: broadcast::Sender<(BotId, ChatMessage)>,
 }
 
 #[derive(Clone)]
@@ -131,6 +150,7 @@ struct BotState {
     agent: Option<Running>,
     turn: Option<Arc<Turn>>,
     idle: u64,
+    unseen_reports: Vec<ChatMessage>,
 }
 
 struct Running {
@@ -148,8 +168,15 @@ struct TurnLog {
     events: broadcast::Sender<BotEvent>,
 }
 
+struct AcpTool {
+    call: u64,
+    ended: bool,
+}
+
 struct Turn {
     log: Mutex<TurnLog>,
+    acp_tools: Mutex<HashMap<String, AcpTool>>,
+    ignored_acp_tools: Mutex<HashSet<String>>,
     stop: CancellationToken,
     discard: AtomicBool,
     timed_out: AtomicBool,
@@ -166,6 +193,8 @@ impl Turn {
                 terminal: None,
                 events,
             }),
+            acp_tools: Mutex::new(HashMap::new()),
+            ignored_acp_tools: Mutex::new(HashSet::new()),
             stop: CancellationToken::new(),
             discard: AtomicBool::new(false),
             timed_out: AtomicBool::new(false),
@@ -245,6 +274,10 @@ impl Turn {
             call,
             outcome: outcome.clone(),
         });
+    }
+
+    fn emit_live(&self, event: BotEvent) {
+        let _ = lock(&self.log).events.send(event);
     }
 
     fn finish(&self, terminal: BotEvent) {
@@ -329,16 +362,23 @@ impl<H: Host> BotsService<H> {
             source,
         })?;
         let store = Store::open(&config.state_dir.join(DATABASE))?;
-        Ok(Self {
-            shared: Arc::new(Shared {
-                config,
-                host,
-                store,
-                live: Mutex::new(Live::default()),
-                probes: Mutex::new(HashMap::new()),
-                runners: Runners::default(),
-            }),
-        })
+        let composio = ComposioClient::new(config.composio_base_url.clone());
+        let poll_interval = config.task_poll_interval.unwrap_or(DEFAULT_TASK_POLL);
+        let shared = Arc::new(Shared {
+            config,
+            host,
+            store,
+            composio,
+            live: Mutex::new(Live::default()),
+            probes: Mutex::new(HashMap::new()),
+            running_tasks: Mutex::new(HashSet::new()),
+            runners: Runners::default(),
+            reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
+        });
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(run_task_scheduler(Arc::downgrade(&shared), poll_interval));
+        }
+        Ok(Self { shared })
     }
 
     pub fn runners(&self) -> Runners {
@@ -363,6 +403,15 @@ impl<H: Host> Service for BotsService<H> {
                 Ok(())
             }
             (Caller::Bot(_), _) => Err(BOT_TOOLS_ONLY.to_owned()),
+            (Caller::Session(caller_session), BotsRequest::Report { session, .. })
+                if *session == caller_session =>
+            {
+                Ok(())
+            }
+            (Caller::Session(caller_session), BotsRequest::Report { .. }) => Err(format!(
+                "session {} may report only as itself",
+                caller_session.0
+            )),
             (Caller::Session(_), _) => Err("only the owner may manage or talk to bots".to_owned()),
         }
     }
@@ -389,6 +438,24 @@ impl<H: Host> Service for BotsService<H> {
                 shared.set_provider_enabled(&provider, enabled).await
             }
             BotsRequest::CheckProviders => Ok(shared.check_providers().await),
+            BotsRequest::ComposioStatus(bot) => shared.composio_status(bot).await,
+            BotsRequest::ComposioConnect { bot, toolkit } => {
+                shared.composio_connect(bot, &toolkit).await
+            }
+            BotsRequest::ComposioActions { bot, toolkit } => {
+                shared.composio_actions(bot, &toolkit).await
+            }
+            BotsRequest::ListTasks(bot) => shared.list_tasks(bot),
+            BotsRequest::CreateTask { bot, spec } => shared.create_task(bot, spec),
+            BotsRequest::UpdateTask { bot, task, spec } => shared.update_task(bot, task, spec),
+            BotsRequest::DeleteTask { bot, task } => shared.delete_task(bot, task),
+            BotsRequest::RunTask { bot, task } => shared.run_task(bot, task).await,
+            BotsRequest::Report {
+                bot,
+                session,
+                message,
+            } => shared.clone().report(bot, session, &message).await,
+            BotsRequest::Watch => Ok(shared.watch(events)),
         };
         outcome.unwrap_or_else(BotsResponse::Error)
     }
@@ -589,6 +656,7 @@ impl<H: Host> Shared<H> {
                 env,
                 cwd: &probe,
                 runner: Runner::Probe,
+                restricted: true,
             },
             &self.runners,
         )
@@ -713,6 +781,9 @@ impl<H: Host> Shared<H> {
             return Err(BotsError::Busy(bot));
         }
         self.store.clear(bot)?;
+        if let Some(state) = self.live().bots.get_mut(&bot) {
+            state.unseen_reports.clear();
+        }
         self.discard_idle_agent(bot);
         Ok(BotsResponse::Accepted)
     }
@@ -737,6 +808,83 @@ impl<H: Host> Shared<H> {
         {
             turn.stop.cancel();
         }
+        BotsResponse::Accepted
+    }
+
+    async fn report(
+        self: Arc<Self>,
+        bot: BotId,
+        session: SessionId,
+        message: &str,
+    ) -> Result<BotsResponse, BotsError> {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return Err(BotsError::Refused("the report message is empty".to_owned()));
+        }
+        if message.len() > MAX_TEXT_BYTES {
+            return Err(BotsError::Refused(
+                "the report message is too long".to_owned(),
+            ));
+        }
+        self.store.bot(bot)?;
+        let agents = self.host.agents().await.map_err(BotsError::Agent)?;
+        let caller = agents
+            .iter()
+            .find(|info| info.id == session)
+            .ok_or_else(|| BotsError::Refused(format!("unknown session {}", session.0)))?;
+        let chain = ancestors(&agents, session);
+        if !self.store.has_delegation(bot, &chain)? {
+            return Err(BotsError::Refused(format!(
+                "session {} was not delegated work by bot {}",
+                session.0, bot.0
+            )));
+        }
+        let entry = ChatMessage {
+            role: Role::Agent {
+                session,
+                name: caller.name.clone(),
+                program: caller.program.clone(),
+            },
+            parts: vec![Part::Text(trimmed.to_owned())],
+            sent_at_ms: now_ms(),
+        };
+        self.store.add_message(bot, &entry)?;
+        let idle = {
+            let mut live = self.live();
+            let state = live.bots.entry(bot).or_default();
+            state.unseen_reports.push(entry.clone());
+            if state.turn.is_none() {
+                state.idle += 1;
+                Some(state.idle)
+            } else {
+                None
+            }
+        };
+        let _ = self.reports.send((bot, entry));
+        if let Some(idle) = idle {
+            tokio::spawn(self.compact_when_idle(bot, idle));
+        }
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn watch(&self, events: EventSink<Bots>) -> BotsResponse {
+        let mut receiver = self.reports.subscribe();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = events.closed() => break,
+                    received = receiver.recv() => match received {
+                        Ok((bot, message)) => {
+                            if events.send(BotEvent::Report { bot, message }).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                }
+            }
+        });
         BotsResponse::Accepted
     }
 
@@ -795,6 +943,7 @@ impl<H: Host> Shared<H> {
             if state.turn.is_some() {
                 return Err(BotsError::Busy(bot.id));
             }
+            state.idle += 1;
             state.turn = Some(turn.clone());
         }
         tokio::spawn(forward_events(events, replay, rx));
@@ -871,7 +1020,8 @@ impl<H: Host> Shared<H> {
         });
         turn.ended.cancel();
         if let Some(idle) = idle {
-            tokio::spawn(self.stop_when_idle(bot.id, idle));
+            tokio::spawn(self.clone().stop_when_idle(bot.id, idle));
+            tokio::spawn(self.compact_when_idle(bot.id, idle));
         }
     }
 
@@ -885,6 +1035,56 @@ impl<H: Host> Shared<H> {
         if still_idle {
             self.discard_idle_agent(bot);
         }
+    }
+
+    async fn compact_when_idle(self: Arc<Self>, bot: BotId, idle: u64) {
+        if self.config.compact_min_messages == 0 {
+            return;
+        }
+        tokio::time::sleep(self.config.compact_after).await;
+        self.compact_if_idle(bot, idle);
+    }
+
+    fn compact_if_idle(&self, bot: BotId, idle: u64) {
+        let compacted = {
+            let mut live = self.live();
+            let still_idle = live
+                .bots
+                .get(&bot)
+                .is_some_and(|state| state.idle == idle && state.turn.is_none());
+            if !still_idle {
+                return;
+            }
+            let Ok((previous, uncompacted)) = self.store.uncompacted(bot) else {
+                return;
+            };
+            if uncompacted.len() < self.config.compact_min_messages {
+                return;
+            }
+            let summary = context::compaction_summary(previous.as_ref(), &uncompacted);
+            let entry = ChatMessage {
+                role: Role::Compaction,
+                parts: vec![Part::Text(summary)],
+                sent_at_ms: now_ms(),
+            };
+            if let Err(error) = self.store.add_message(bot, &entry) {
+                eprintln!("bots cannot store compaction for bot {}: {error:?}", bot.0);
+                return;
+            }
+            let mut dropped_key = None;
+            if let Some(state) = live.bots.get_mut(&bot) {
+                state.idle += 1;
+                state.unseen_reports.clear();
+                if let Some(running) = state.agent.take() {
+                    dropped_key = Some(running.key);
+                }
+            }
+            if let Some(key) = dropped_key {
+                live.keys.remove(&key);
+            }
+            entry
+        };
+        let _ = self.reports.send((bot, compacted));
     }
 
     async fn reply(
@@ -915,14 +1115,20 @@ impl<H: Host> Shared<H> {
                 () = turn.stop.cancelled() => return Ok(()),
             },
         };
+        let unseen = self
+            .live()
+            .bots
+            .get_mut(&bot.id)
+            .map(|state| std::mem::take(&mut state.unseen_reports))
+            .unwrap_or_default();
         let prompt = if running.primed {
-            text.to_owned()
+            context::with_reports(&unseen, text)
         } else {
             let memory = self
                 .store
                 .memory(bot.id)
                 .map_err(|error| describe(&error))?;
-            let system = (!running.system_sent).then(|| context::system_prompt(&bot.spec));
+            let system = (!running.system_sent).then(|| context::system_prompt(bot));
             context::first_prompt(system.as_deref(), &memory, recent, text)
         };
         running.primed = true;
@@ -997,6 +1203,7 @@ impl<H: Host> Shared<H> {
                 env,
                 cwd: &workspace,
                 runner: Runner::Bot(bot.id),
+                restricted: spec.restricted,
             },
             &self.runners,
         )
@@ -1018,7 +1225,7 @@ impl<H: Host> Shared<H> {
         if let Some(mode) = mode {
             params["systemPrompt"] = json!({
                 "mode": mode,
-                "content": [{ "type": "text", "text": context::system_prompt(&bot.spec) }],
+                "content": [{ "type": "text", "text": context::system_prompt(bot) }],
             });
         }
         if let Some(meta) = &spec.meta {
@@ -1060,15 +1267,84 @@ impl<H: Host> Shared<H> {
 
     fn apply(&self, turn: &Turn, update: &Value) {
         let update = &update["update"];
-        let reasoning = match update["sessionUpdate"].as_str() {
-            Some("agent_message_chunk") => false,
-            Some("agent_thought_chunk") => true,
-            _ => return,
-        };
-        let Some(delta) = update["content"]["text"].as_str() else {
+        match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => {
+                let Some(delta) = update["content"]["text"].as_str() else {
+                    return;
+                };
+                turn.push_text(false, delta);
+            }
+            Some("agent_thought_chunk") => {
+                let Some(delta) = update["content"]["text"].as_str() else {
+                    return;
+                };
+                turn.push_text(true, delta);
+            }
+            Some("tool_call" | "tool_call_update") => {
+                self.apply_tool_update(turn, update);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_tool_update(&self, turn: &Turn, update: &Value) {
+        let Some(call_id) = update["toolCallId"].as_str() else {
             return;
         };
-        turn.push_text(reasoning, delta);
+        {
+            let mut ignored = lock(&turn.ignored_acp_tools);
+            if ignored.contains(call_id) {
+                return;
+            }
+            if acp::is_mango_tool_update(update) {
+                if ignored.len() >= MAX_ACP_TOOLS {
+                    ignored.clear();
+                }
+                ignored.insert(call_id.to_owned());
+                return;
+            }
+        }
+        let name = extract_tool_name(update);
+        let input = extract_tool_input(update, &name);
+        let status = update["status"].as_str();
+        let call = {
+            let mut tools = lock(&turn.acp_tools);
+            if let Some(existing) = tools.get(call_id) {
+                let call = existing.call;
+                if !input.is_empty() {
+                    update_tool_input(turn, call, &input);
+                }
+                call
+            } else {
+                if tools.len() >= MAX_ACP_TOOLS {
+                    tools.clear();
+                }
+                let call = turn.start_tool(Action::ToolCall { name, input });
+                tools.insert(call_id.to_owned(), AcpTool { call, ended: false });
+                call
+            }
+        };
+        if matches!(status, Some("completed" | "failed")) {
+            let should_end = {
+                let mut tools = lock(&turn.acp_tools);
+                match tools.get_mut(call_id) {
+                    Some(entry) if !entry.ended => {
+                        entry.ended = true;
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if should_end {
+                let output = extract_tool_output(update);
+                let outcome = if status == Some("failed") {
+                    Outcome::Failed(output.unwrap_or_else(|| "tool call failed".to_owned()))
+                } else {
+                    Outcome::Text(output.unwrap_or_else(|| "done".to_owned()))
+                };
+                turn.end_tool(call, &outcome);
+            }
+        }
     }
 
     async fn act(&self, key: &str, action: Action) -> Result<BotsResponse, BotsError> {
@@ -1113,8 +1389,16 @@ impl<H: Host> Shared<H> {
                     }
                     Some(_) => {}
                 }
-                self.host.prompt(agent, &text).await?;
-                done("typed into the agent and pressed Enter")
+                let record = self.store.bot(bot).map_err(|error| describe(&error))?;
+                let delivered = context::delegation_prompt(&record, &text);
+                self.host.prompt(agent, &delivered).await?;
+                self.store
+                    .record_delegation(bot, agent, now_ms())
+                    .map_err(|error| describe(&error))?;
+                done(&format!(
+                    "delegated to agent {}; you are free now and it will report back via `mango report {} \"<message>\"` only on critical events (failure, PR opened, blocker)",
+                    agent.0, bot.0
+                ))
             }
             Action::Read { agent, lines } => Ok(Outcome::Text(
                 self.host
@@ -1161,7 +1445,298 @@ impl<H: Host> Shared<H> {
                 self.host.computer(bot, action).await?;
                 done("done")
             }
+            Action::WebSearch { query, max_results } => {
+                let keys = self.search_keys().await;
+                web_search::search(&query, max_results, &keys)
+                    .await
+                    .map(Outcome::Text)
+            }
+            Action::WebFetch { url } => web_search::fetch(&url).await.map(Outcome::Text),
+            Action::ToolCall { .. } => {
+                Err("external tool calls cannot be invoked through mango".to_owned())
+            }
+            Action::ComposioList => {
+                let summary = self.composio_tool_list(bot).await?;
+                Ok(Outcome::Text(summary))
+            }
+            Action::ComposioExecute {
+                toolkit,
+                action,
+                params_json,
+            } => {
+                let output = self
+                    .execute_composio_action(bot, &toolkit, &action, &params_json)
+                    .await?;
+                Ok(Outcome::Text(output))
+            }
         }
+    }
+
+    async fn composio_api_key(&self) -> Result<Option<String>, BotsError> {
+        self.host
+            .password(COMPOSIO_VAULT_ENTRY)
+            .await
+            .map_err(BotsError::Storage)
+    }
+
+    async fn require_composio_key(&self) -> Result<String, BotsError> {
+        self.composio_api_key().await?.ok_or_else(|| {
+            BotsError::Refused(format!(
+                "add the Composio API key to Vault under \"{COMPOSIO_VAULT_ENTRY}\" first"
+            ))
+        })
+    }
+
+    async fn composio_status(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let detected = composio::discover_mcps(self.config.mcp_home.as_deref());
+        let api_key = match self.composio_api_key().await {
+            Ok(key) => key,
+            Err(error) => {
+                let mut overview = self.composio.overview(None, bot, detected).await;
+                overview.error = Some(describe(&error));
+                return Ok(BotsResponse::ComposioStatus(overview));
+            }
+        };
+        let overview = self
+            .composio
+            .overview(api_key.as_deref(), bot, detected)
+            .await;
+        Ok(BotsResponse::ComposioStatus(overview))
+    }
+
+    async fn composio_connect(&self, bot: BotId, toolkit: &str) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let api_key = self.require_composio_key().await?;
+        let link = self
+            .composio
+            .initiate_connection(&api_key, bot, toolkit)
+            .await
+            .map_err(BotsError::Agent)?;
+        Ok(BotsResponse::ComposioAuthLink(link))
+    }
+
+    async fn composio_actions(&self, bot: BotId, toolkit: &str) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let api_key = self.require_composio_key().await?;
+        let actions = self
+            .composio
+            .list_actions(&api_key, toolkit)
+            .await
+            .map_err(BotsError::Agent)?;
+        Ok(BotsResponse::ComposioActions(actions))
+    }
+
+    fn list_tasks(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        Ok(BotsResponse::Tasks(self.store.tasks(bot)?))
+    }
+
+    fn create_task(&self, bot: BotId, spec: AutomatedTaskSpec) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let spec = normalize_task_spec(spec)?;
+        Ok(BotsResponse::Task(self.store.create_task(bot, spec)?))
+    }
+
+    fn update_task(
+        &self,
+        bot: BotId,
+        task_id: u64,
+        spec: AutomatedTaskSpec,
+    ) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let spec = normalize_task_spec(spec)?;
+        Ok(BotsResponse::Task(
+            self.store.update_task(bot, task_id, spec)?,
+        ))
+    }
+
+    fn delete_task(&self, bot: BotId, task_id: u64) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        self.store.delete_task(bot, task_id)?;
+        Ok(BotsResponse::Accepted)
+    }
+
+    async fn run_task(&self, bot: BotId, task_id: u64) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let task = self.store.task(bot, task_id)?;
+        let updated = self.execute_automated_task(task).await?;
+        Ok(BotsResponse::Task(updated))
+    }
+
+    async fn composio_tool_list(&self, bot: BotId) -> Result<String, String> {
+        let Some(api_key) = self
+            .composio_api_key()
+            .await
+            .map_err(|error| describe(&error))?
+        else {
+            return Ok(
+                "Composio is not configured yet. Ask the owner to click \"Connect MCPs\" to add the Composio Vault key and authorize MCP integrations."
+                    .to_owned(),
+            );
+        };
+        let user_id = ComposioClient::user_id(bot);
+        let accounts = self
+            .composio
+            .list_connected_accounts(&api_key, &user_id)
+            .await?;
+        let connected: Vec<_> = accounts
+            .into_iter()
+            .filter(|account| account.state == ComposioConnectionState::Connected)
+            .collect();
+        if connected.is_empty() {
+            return Ok(
+                "No Composio MCP accounts are connected for this bot yet. Ask the owner to authorize one in \"Connect MCPs\"."
+                    .to_owned(),
+            );
+        }
+        let mut entries = Vec::new();
+        for account in connected {
+            let actions = self
+                .composio
+                .list_actions(&api_key, &account.toolkit)
+                .await
+                .unwrap_or_default();
+            let action_slugs: Vec<String> =
+                actions.into_iter().take(20).map(|item| item.slug).collect();
+            entries.push(json!({
+                "toolkit": account.toolkit,
+                "connectedAccountId": account.id,
+                "actions": action_slugs,
+            }));
+        }
+        Ok(Value::Array(entries).to_string())
+    }
+
+    async fn execute_composio_action(
+        &self,
+        bot: BotId,
+        toolkit: &str,
+        action: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
+        let api_key = self
+            .require_composio_key()
+            .await
+            .map_err(|error| describe(&error))?;
+        let arguments = parse_params_json(params_json)?;
+        self.composio
+            .execute_action(&api_key, bot, toolkit, action, arguments)
+            .await
+    }
+
+    async fn execute_automated_task(
+        &self,
+        task: AutomatedTask,
+    ) -> Result<AutomatedTask, BotsError> {
+        let Some(_guard) = TaskRunGuard::acquire(&self.running_tasks, task.id) else {
+            return Err(BotsError::Refused(format!(
+                "automated task \"{}\" is already running",
+                task.spec.name
+            )));
+        };
+        let _ = self
+            .store
+            .record_task_run(task.bot, task.id, None, TaskRunStatus::Running, None);
+        let started_ms = now_ms();
+        let execution = self
+            .execute_composio_action(
+                task.bot,
+                &task.spec.toolkit,
+                &task.spec.action,
+                &task.spec.params_json,
+            )
+            .await;
+        let (status, output, outcome) = match execution {
+            Ok(result) => {
+                let trimmed = composio::truncate_output(&result, MAX_TASK_OUTPUT_BYTES);
+                (
+                    TaskRunStatus::Succeeded,
+                    trimmed.clone(),
+                    Outcome::Text(trimmed),
+                )
+            }
+            Err(error) => {
+                let trimmed = composio::truncate_output(&error, MAX_TASK_OUTPUT_BYTES);
+                (
+                    TaskRunStatus::Failed,
+                    trimmed.clone(),
+                    Outcome::Failed(trimmed),
+                )
+            }
+        };
+        let updated = self.store.record_task_run(
+            task.bot,
+            task.id,
+            Some(started_ms),
+            status,
+            Some(&output),
+        )?;
+        let action = Action::ComposioExecute {
+            toolkit: task.spec.toolkit.clone(),
+            action: task.spec.action.clone(),
+            params_json: task.spec.params_json.clone(),
+        };
+        let summary_text = format_task_chat_summary(&task.spec, status, &output);
+        let message = ChatMessage {
+            role: Role::Bot,
+            parts: vec![
+                Part::Tool {
+                    call: 1,
+                    action: action.clone(),
+                    outcome: Some(outcome.clone()),
+                },
+                Part::Text(summary_text.clone()),
+            ],
+            sent_at_ms: now_ms(),
+        };
+        if let Err(error) = self.store.add_message(task.bot, &message) {
+            eprintln!(
+                "bots cannot store automated task summary for bot {}: {error:?}",
+                task.bot.0
+            );
+        }
+        let active_turn = self
+            .live()
+            .bots
+            .get(&task.bot)
+            .and_then(|state| state.turn.clone());
+        if let Some(turn) = active_turn {
+            let call = turn.next_call.fetch_add(1, Ordering::Relaxed);
+            turn.emit_live(BotEvent::ToolStarted { call, action });
+            turn.emit_live(BotEvent::ToolEnded { call, outcome });
+            turn.emit_live(BotEvent::Text(format!("\n\n{summary_text}")));
+        }
+        Ok(updated)
+    }
+
+    async fn run_due_tasks(&self) {
+        let due = match self.store.due_tasks(now_ms()) {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("bots cannot query due automated tasks: {error:?}");
+                return;
+            }
+        };
+        for task in due {
+            if let Err(error) = self.execute_automated_task(task).await
+                && !matches!(error, BotsError::Refused(_))
+            {
+                eprintln!("bots automated task failed: {error:?}");
+            }
+        }
+    }
+
+    async fn search_keys(&self) -> web_search::SearchKeys {
+        web_search::SearchKeys {
+            tavily: self.optional_vault_key(web_search::TAVILY_VAULT_KEY).await,
+            brave: self.optional_vault_key(web_search::BRAVE_VAULT_KEY).await,
+            exa: self.optional_vault_key(web_search::EXA_VAULT_KEY).await,
+        }
+    }
+
+    async fn optional_vault_key(&self, entry: &str) -> Option<String> {
+        self.host.password(entry).await.ok().flatten()
     }
 
     async fn wait(&self, agent: SessionId, seconds: u32) -> Result<String, String> {
@@ -1189,6 +1764,102 @@ impl<H: Host> Shared<H> {
             .state_dir
             .join("workspace")
             .join(bot.0.to_string())
+    }
+}
+
+struct TaskRunGuard<'a> {
+    running: &'a Mutex<HashSet<u64>>,
+    id: u64,
+}
+
+impl<'a> TaskRunGuard<'a> {
+    fn acquire(running: &'a Mutex<HashSet<u64>>, id: u64) -> Option<Self> {
+        let mut set = lock(running);
+        set.insert(id).then_some(Self { running, id })
+    }
+}
+
+impl Drop for TaskRunGuard<'_> {
+    fn drop(&mut self) {
+        lock(self.running).remove(&self.id);
+    }
+}
+
+async fn run_task_scheduler<H: Host>(shared: Weak<Shared<H>>, interval: Duration) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let Some(service) = shared.upgrade() else {
+            break;
+        };
+        service.run_due_tasks().await;
+    }
+}
+
+fn normalize_task_spec(mut spec: AutomatedTaskSpec) -> Result<AutomatedTaskSpec, BotsError> {
+    spec.name = spec.name.trim().to_owned();
+    spec.toolkit = composio::normalize_toolkit(&spec.toolkit);
+    spec.action = spec.action.trim().to_owned();
+    spec.params_json = if spec.params_json.trim().is_empty() {
+        "{}".to_owned()
+    } else {
+        spec.params_json.trim().to_owned()
+    };
+    if spec.name.is_empty() {
+        return Err(BotsError::Refused("a task needs a name".to_owned()));
+    }
+    if spec.toolkit.is_empty() {
+        return Err(BotsError::Refused("a task needs an MCP toolkit".to_owned()));
+    }
+    if spec.action.is_empty() {
+        return Err(BotsError::Refused("a task needs an MCP action".to_owned()));
+    }
+    if spec.name.len() > 256 || spec.params_json.len() > MAX_TASK_PARAMS_BYTES {
+        return Err(BotsError::Refused("a task field is too long".to_owned()));
+    }
+    parse_params_json(&spec.params_json).map_err(BotsError::Refused)?;
+    Ok(spec)
+}
+
+fn parse_params_json(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(json!({}));
+    }
+    let parsed: Value =
+        serde_json::from_str(trimmed).map_err(|error| format!("invalid JSON params: {error}"))?;
+    if !parsed.is_object() {
+        return Err("task params must be a JSON object".to_owned());
+    }
+    Ok(parsed)
+}
+
+fn format_task_chat_summary(
+    spec: &AutomatedTaskSpec,
+    status: TaskRunStatus,
+    output: &str,
+) -> String {
+    let state_label = match status {
+        TaskRunStatus::Succeeded => "completed",
+        TaskRunStatus::Failed => "failed",
+        TaskRunStatus::Running => "running",
+        TaskRunStatus::Idle => "idle",
+    };
+    if output.trim().is_empty() {
+        format!(
+            "Automated task **{}** (`{}` · `{}`) {state_label}.",
+            spec.name, spec.toolkit, spec.action
+        )
+    } else {
+        format!(
+            "Automated task **{}** (`{}` · `{}`) {state_label}:\n\n{}",
+            spec.name,
+            spec.toolkit,
+            spec.action,
+            composio::truncate_output(output.trim(), 1200)
+        )
     }
 }
 
@@ -1311,6 +1982,103 @@ fn describe(error: &BotsError) -> String {
             reason.clone()
         }
     }
+}
+
+fn ancestors(agents: &[SessionInfo], session: SessionId) -> Vec<SessionId> {
+    let mut chain = Vec::new();
+    let mut cursor = Some(session);
+    while let Some(id) = cursor {
+        if chain.contains(&id) {
+            break;
+        }
+        chain.push(id);
+        cursor = agents
+            .iter()
+            .find(|info| info.id == id)
+            .and_then(|info| info.parent);
+    }
+    chain
+}
+
+fn update_tool_input(turn: &Turn, call: u64, input: &str) {
+    for part in lock(&turn.log).parts.iter_mut() {
+        if let Part::Tool {
+            call: id,
+            action: Action::ToolCall { input: slot, .. },
+            ..
+        } = part
+            && *id == call
+            && slot.is_empty()
+        {
+            *slot = input.to_owned();
+        }
+    }
+}
+
+fn extract_tool_name(update: &Value) -> String {
+    acp::explicit_tool_name(update)
+        .or_else(|| update["title"].as_str())
+        .or_else(|| update["kind"].as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("tool")
+        .to_owned()
+}
+
+fn extract_tool_input(update: &Value, name: &str) -> String {
+    if let Some(raw) = update.get("rawInput").filter(|value| !value.is_null()) {
+        return match raw {
+            Value::String(text) => text.trim().to_owned(),
+            Value::Object(map) if map.is_empty() => String::new(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
+    }
+    update["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| !title.is_empty() && *title != name)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn extract_tool_output(update: &Value) -> Option<String> {
+    let mut blocks = Vec::new();
+    if let Some(items) = update["content"].as_array() {
+        for item in items {
+            if let Some(text) = item["content"]["text"]
+                .as_str()
+                .or_else(|| item["text"].as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+            {
+                blocks.push(text.to_owned());
+            } else if item["type"].as_str() == Some("diff")
+                && let Some(path) = item["path"].as_str()
+            {
+                blocks.push(format!("edited {path}"));
+            }
+        }
+    }
+    if !blocks.is_empty() {
+        return Some(truncate_output(&blocks.join("\n")));
+    }
+    let raw = update.get("rawOutput").filter(|value| !value.is_null())?;
+    let formatted = match raw {
+        Value::String(text) => text.trim().to_owned(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    };
+    (!formatted.is_empty()).then(|| truncate_output(&formatted))
+}
+
+fn truncate_output(text: &str) -> String {
+    if text.len() <= MAX_TOOL_OUTPUT_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_TOOL_OUTPUT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
 }
 
 fn now_ms() -> u64 {

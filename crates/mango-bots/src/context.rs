@@ -1,19 +1,32 @@
 use std::fmt::Write;
 
-use mango_protocol::bots::{BotSpec, ChatMessage, Effort, Model, Part, Role};
+use mango_protocol::bots::{Bot, ChatMessage, Effort, Model, Part, Role};
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
 
 pub(crate) const RECENT_MESSAGES: u32 = 20;
 const RECENT_BYTES: usize = 8 * 1024;
+const COMPACTION_SUMMARY_BYTES: usize = 1536;
+const COMPACTION_SNIPPET_CHARS: usize = 120;
 
-pub(crate) fn system_prompt(spec: &BotSpec) -> String {
+pub(crate) fn system_prompt(bot: &Bot) -> String {
+    let spec = &bot.spec;
     let mut prompt = format!(
-        "You are {}, a bot in mango, the owner's workspace for coding agents. You talk with the \
-         owner in a chat. You act only through the mango tools: list the owner's agents, prompt \
-         them, read and wait for their terminals, show artifacts in the chat, keep a memory, and \
-         use your own browser display. You have no shell and no file access.",
-        spec.name
+        "You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. You \
+         talk with the owner in a chat. You can use the mango tools to list the owner's agents, \
+         delegate tasks to them with prompt_agent, read and wait for their terminals, search the \
+         web with web_search, read public web pages with web_fetch, invoke connected Composio MCP \
+         tools (composio_list, composio_execute), show artifacts in the chat, keep a memory, and \
+         use your own browser display.\n\n\
+         Autonomous delegation and tool use: whenever the owner asks to send, run, or delegate \
+         a task, inspect available agents with agents first, then offer or delegate to the right \
+         agent via prompt_agent (non-blocking), or handle the request directly with your own \
+         tools when appropriate. prompt_agent sends the task and returns immediately so you stay \
+         free to assist the owner. Do not call wait_agent after delegating unless the owner \
+         explicitly asks you to wait. Delegated agents are automatically instructed to report \
+         back via `mango report {} \"<message>\"` only on critical events (failures, an opened \
+         PR, or blockers), never intermediate progress updates.",
+        spec.name, bot.id.0, bot.id.0
     );
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
@@ -27,6 +40,24 @@ pub(crate) fn system_prompt(spec: &BotSpec) -> String {
         .ok();
     }
     prompt
+}
+
+pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
+    format!(
+        "{text}\n\n\
+         [Delegated by Mango bot \"{}\" (id: {}). Report back ONLY on critical events \
+         (failure, PR opened, or blocker; never send intermediate progress updates) using: \
+         mango report {} \"<message>\"]",
+        bot.spec.name, bot.id.0, bot.id.0
+    )
+}
+
+pub(crate) fn with_reports(reports: &[ChatMessage], text: &str) -> String {
+    let formatted = conversation(reports);
+    if formatted.is_empty() {
+        return text.to_owned();
+    }
+    format!("<mango-reports>\n{formatted}\n</mango-reports>\n\n{text}")
 }
 
 pub(crate) fn system_prompt_mode(initialized: &Value) -> Option<&'static str> {
@@ -68,31 +99,108 @@ pub(crate) fn first_prompt(
     format!("<mango-context>\n{}</mango-context>\n\n{text}", context)
 }
 
+pub(crate) fn compaction_summary(
+    previous: Option<&ChatMessage>,
+    messages: &[ChatMessage],
+) -> String {
+    let mut snippets = Vec::new();
+    for message in messages {
+        let text = collapse_whitespace(&message_text(message));
+        if text.is_empty() {
+            continue;
+        }
+        let excerpt = truncate_chars(&text, COMPACTION_SNIPPET_CHARS);
+        let item = match &message.role {
+            Role::User => format!("Owner: {excerpt}"),
+            Role::Bot => format!("Bot: {excerpt}"),
+            Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
+            Role::Compaction => continue,
+        };
+        snippets.push(item);
+    }
+    let count = messages.len();
+    let mut summary = if snippets.is_empty() {
+        format!("Compacted {count} messages after inactivity")
+    } else {
+        format!(
+            "Compacted {count} messages after inactivity: {}",
+            snippets.join("; ")
+        )
+    };
+    if let Some(previous) = previous {
+        let prior = collapse_whitespace(&message_text(previous));
+        if !prior.is_empty() {
+            let prior = truncate_chars(&prior, 240);
+            summary.push_str(" | Earlier: ");
+            summary.push_str(&prior);
+        }
+    }
+    truncate_bytes(&summary, COMPACTION_SUMMARY_BYTES)
+}
+
+fn message_text(message: &ChatMessage) -> String {
+    message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text(text) => Some(text.as_str()),
+            Part::Reasoning(_) | Part::Tool { .. } => None,
+        })
+        .collect()
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+fn truncate_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let target = max_bytes.saturating_sub(3);
+    let mut end = target;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
 fn conversation(recent: &[ChatMessage]) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut used = 0;
     for message in recent.iter().rev() {
-        let said: String = message
-            .parts
-            .iter()
-            .filter_map(|part| match part {
-                Part::Text(text) => Some(text.as_str()),
-                Part::Reasoning(_) | Part::Tool { .. } => None,
-            })
-            .collect();
-        if said.trim().is_empty() {
+        let said = message_text(message);
+        let trimmed = said.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let speaker = match message.role {
-            Role::User => "Owner",
-            Role::Bot => "You",
+        let is_compaction = matches!(message.role, Role::Compaction);
+        let line = match &message.role {
+            Role::User => format!("Owner: {trimmed}"),
+            Role::Bot => format!("You: {trimmed}"),
+            Role::Agent { session, name, .. } => {
+                format!("Agent {name} (#{}) reported: {trimmed}", session.0)
+            }
+            Role::Compaction => format!("Previous conversation summary: {trimmed}"),
         };
-        let line = format!("{speaker}: {}", said.trim());
         used += line.len();
-        if used > RECENT_BYTES {
+        if used > RECENT_BYTES && !lines.is_empty() {
             break;
         }
         lines.push(line);
+        if is_compaction {
+            break;
+        }
     }
     lines.reverse();
     lines.join("\n")
@@ -331,5 +439,34 @@ mod tests {
         assert!(!prompt.contains("hmm"));
         assert!(prompt.ends_with("\n\nnext"));
         assert_eq!(first_prompt(None, &[], &[], "only"), "only");
+    }
+
+    #[test]
+    fn conversation_stops_at_the_latest_compaction_summary() {
+        let recent = vec![
+            ChatMessage {
+                role: Role::User,
+                parts: vec![Part::Text("old secret before compaction".to_owned())],
+                sent_at_ms: 1,
+            },
+            ChatMessage {
+                role: Role::Compaction,
+                parts: vec![Part::Text(
+                    "Compacted 4 messages after inactivity: auth fix".to_owned(),
+                )],
+                sent_at_ms: 2,
+            },
+            ChatMessage {
+                role: Role::User,
+                parts: vec![Part::Text("follow up".to_owned())],
+                sent_at_ms: 3,
+            },
+        ];
+        let prompt = first_prompt(None, &[], &recent, "now");
+        assert!(prompt.contains(
+            "Previous conversation summary: Compacted 4 messages after inactivity: auth fix"
+        ));
+        assert!(prompt.contains("Owner: follow up"));
+        assert!(!prompt.contains("old secret before compaction"));
     }
 }

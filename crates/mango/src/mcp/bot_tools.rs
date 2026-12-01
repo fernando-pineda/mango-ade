@@ -28,7 +28,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "prompt_agent",
-            description: "Type a prompt into a top-level agent's terminal and press Enter, as the owner would.",
+            description: "Delegate a task or prompt to a top-level agent's terminal and press Enter. Returns immediately without blocking so you stay free; the agent is automatically authorized and instructed to report critical outcomes (failures, opened PR, blockers) back via `mango report`.",
             input_schema: || {
                 object(
                     json!({
@@ -171,6 +171,50 @@ pub fn tools() -> Vec<Tool> {
             call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::Screenshot)),
         },
         Tool {
+            name: "web_search",
+            description: "Search the public web and return titles, URLs, and snippets.",
+            input_schema: || {
+                object(
+                    json!({
+                        "query": { "type": "string", "minLength": 1 },
+                        "max_results": { "type": "integer", "minimum": 1, "maximum": 10 },
+                    }),
+                    &["query"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| {
+                act_with(arguments, |search: WebSearch| {
+                    Ok(Action::WebSearch {
+                        query: search.query,
+                        max_results: search.max_results.unwrap_or(5),
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "web_fetch",
+            description: "Fetch a public http or https web page and return its readable text.",
+            input_schema: || {
+                object(
+                    json!({ "url": { "type": "string", "minLength": 1 } }),
+                    &["url"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| {
+                act_with(arguments, |fetch: WebFetch| {
+                    Ok(Action::WebFetch { url: fetch.url })
+                })
+            },
+        },
+        Tool {
             name: "computer",
             description: "Act on your own display: click or move at x,y (pixels from the top-left of the screenshot), type text, press a key combination such as ctrl+l or Return, or scroll at x,y.",
             input_schema: || {
@@ -191,6 +235,35 @@ pub fn tools() -> Vec<Tool> {
                 ..WRITES
             },
             call: |arguments| act_with(arguments, computer),
+        },
+        Tool {
+            name: "composio_list",
+            description: "List connected Composio MCP integrations and their available actions for this bot.",
+            input_schema: || object(json!({}), &[]),
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::ComposioList)),
+        },
+        Tool {
+            name: "composio_execute",
+            description: "Execute a connected Composio MCP action directly using the bot's authorized integration.",
+            input_schema: || {
+                object(
+                    json!({
+                        "toolkit": { "type": "string", "minLength": 1, "description": "Composio toolkit slug, e.g. github or slack." },
+                        "action": { "type": "string", "minLength": 1, "description": "Composio action slug, e.g. GITHUB_LIST_ISSUES." },
+                        "params": { "type": "object", "description": "JSON object of input arguments for the action." },
+                    }),
+                    &["toolkit", "action"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| act_with(arguments, composio_execute),
         },
     ]
 }
@@ -299,6 +372,19 @@ struct BrowserOpen {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebSearch {
+    query: String,
+    max_results: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebFetch {
+    url: String,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ComputerAction {
     Click,
@@ -362,4 +448,22 @@ fn computer(arguments: ComputerArguments) -> Result<Action, CommandError> {
         }
     };
     Ok(Action::Computer(computer))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComposioExecuteArguments {
+    toolkit: String,
+    action: String,
+    params: Option<Map<String, Value>>,
+}
+
+fn composio_execute(arguments: ComposioExecuteArguments) -> Result<Action, CommandError> {
+    let params_json = serde_json::to_string(&Value::Object(arguments.params.unwrap_or_default()))
+        .map_err(|error| CommandError::Refused(error.to_string()))?;
+    Ok(Action::ComposioExecute {
+        toolkit: arguments.toolkit,
+        action: arguments.action,
+        params_json,
+    })
 }

@@ -1,7 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core"
+import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import * as v from "valibot"
 
-import type { PlaceId } from "@/lib/ipc"
+import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 
 const avatarSchema = v.object({ shape: v.string(), color: v.string() })
 
@@ -61,6 +62,16 @@ export const actionSchema = v.variant("name", [
   v.object({ name: v.literal("browser_open"), url: v.string() }),
   v.object({ name: v.literal("screenshot") }),
   v.object({ name: v.literal("computer"), summary: v.string() }),
+  v.object({ name: v.literal("web_search"), query: v.string(), max_results: v.number() }),
+  v.object({ name: v.literal("web_fetch"), url: v.string() }),
+  v.object({ name: v.literal("tool_call"), tool: v.string(), input: v.string() }),
+  v.object({ name: v.literal("composio_list") }),
+  v.object({
+    name: v.literal("composio_execute"),
+    toolkit: v.string(),
+    action: v.string(),
+    params_json: v.string(),
+  }),
 ])
 
 export const outcomeSchema = v.variant("type", [
@@ -75,10 +86,26 @@ const partSchema = v.variant("type", [
   v.object({ type: v.literal("tool"), call: v.number(), action: actionSchema, outcome: v.nullable(outcomeSchema) }),
 ])
 
+const agentOriginSchema = v.object({
+  session: v.number(),
+  name: v.string(),
+  program: v.nullable(v.string()),
+})
+
+const eventKindSchema = v.picklist(["agent-report", "compaction"])
+
 const messageSchema = v.object({
-  role: v.picklist(["user", "assistant"]),
+  role: v.picklist(["user", "assistant", "system"]),
   parts: v.array(partSchema),
   sentAtMs: v.number(),
+  agent: v.optional(agentOriginSchema),
+  kind: v.optional(eventKindSchema),
+})
+
+const botReportSchema = v.object({
+  place: placeIdSchema,
+  bot: v.number(),
+  message: messageSchema,
 })
 
 const historySchema = v.object({
@@ -104,9 +131,18 @@ export type Effort = v.InferOutput<typeof effortSchema>
 export type Model = v.InferOutput<typeof modelSchema>
 export type BotAction = v.InferOutput<typeof actionSchema>
 export type BotOutcome = v.InferOutput<typeof outcomeSchema>
+export type AgentOrigin = v.InferOutput<typeof agentOriginSchema>
+export type BotEventKind = v.InferOutput<typeof eventKindSchema>
 export type StoredMessage = v.InferOutput<typeof messageSchema>
 export type StoredHistory = v.InferOutput<typeof historySchema>
 export type BotChunk = v.InferOutput<typeof chunkSchema>
+export type BotReportEvent = v.InferOutput<typeof botReportSchema>
+
+export function onBotReport(handler: (report: BotReportEvent) => void): Promise<UnlistenFn> {
+  return listen("bot-report", (event) => {
+    handler(v.parse(botReportSchema, event.payload))
+  })
+}
 
 export async function listBots(place: PlaceId): Promise<ListedBot[]> {
   return v.parse(v.array(listedSchema), await invoke("bots", { place }))
@@ -158,10 +194,6 @@ export async function subscribeToBot(place: PlaceId, bot: number, onChunk: (chun
 
 export async function stopBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("stop_bot", { place, bot })
-}
-
-export async function clearBot(place: PlaceId, bot: number): Promise<void> {
-  await invoke("clear_bot", { place, bot })
 }
 
 export async function botMemory(place: PlaceId, bot: number): Promise<string[]> {

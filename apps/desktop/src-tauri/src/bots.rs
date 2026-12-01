@@ -1,15 +1,22 @@
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use mango_client::ClientError;
 use mango_protocol::bots::{
-    Action, ArtifactKind, Bot, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest,
-    BotsResponse, ChatMessage, Computer, Effort, ListedBot, Model, Outcome, Part, Provider,
-    ProviderStatus, Role, ScrollDirection,
+    Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotSpec, Bots,
+    BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioActionInfo, ComposioAuthLink,
+    ComposioConnectionState, ComposioIntegration, ComposioOverview, Computer, DiscoveredMcp,
+    Effort, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role, ScrollDirection,
+    TaskRunStatus,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
+use tokio::task::JoinHandle;
 
+use crate::config::PlaceId;
 use crate::keep_alive::KeepAlive;
-use crate::place::{CommandError, Connector};
+use crate::place::{CommandError, Connector, RETRY};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -56,6 +63,23 @@ pub enum ActionDto {
     Screenshot,
     Computer {
         summary: String,
+    },
+    WebSearch {
+        query: String,
+        max_results: u32,
+    },
+    WebFetch {
+        url: String,
+    },
+    ToolCall {
+        tool: String,
+        input: String,
+    },
+    ComposioList,
+    ComposioExecute {
+        toolkit: String,
+        action: String,
+        params_json: String,
     },
 }
 
@@ -158,11 +182,33 @@ impl From<Provider> for ProviderDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentOriginDto {
+    session: u64,
+    name: String,
+    program: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageDto {
     role: &'static str,
     parts: Vec<PartDto>,
     sent_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<AgentOriginDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotReportDto {
+    pub place: PlaceId,
+    pub bot: u64,
+    pub message: MessageDto,
+}
+
+pub type PublishBotReport = Arc<dyn Fn(&BotReportDto) + Send + Sync>;
 
 impl From<Action> for ActionDto {
     fn from(action: Action) -> Self {
@@ -197,6 +243,198 @@ impl From<Action> for ActionDto {
             Action::Computer(computer) => Self::Computer {
                 summary: summary(&computer),
             },
+            Action::WebSearch { query, max_results } => Self::WebSearch { query, max_results },
+            Action::WebFetch { url } => Self::WebFetch { url },
+            Action::ToolCall { name, input } => Self::ToolCall { tool: name, input },
+            Action::ComposioList => Self::ComposioList,
+            Action::ComposioExecute {
+                toolkit,
+                action,
+                params_json,
+            } => Self::ComposioExecute {
+                toolkit,
+                action,
+                params_json,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredMcpDto {
+    name: String,
+    toolkit: String,
+    source: String,
+    transport: String,
+    target: String,
+}
+
+impl From<DiscoveredMcp> for DiscoveredMcpDto {
+    fn from(item: DiscoveredMcp) -> Self {
+        Self {
+            name: item.name,
+            toolkit: item.toolkit,
+            source: item.source,
+            transport: item.transport,
+            target: item.target,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposioIntegrationDto {
+    toolkit: String,
+    label: String,
+    logo: Option<String>,
+    description: Option<String>,
+    category: Option<String>,
+    detected_from: Vec<String>,
+    state: &'static str,
+    connected_account_id: Option<String>,
+    auth_config_id: Option<String>,
+}
+
+impl From<ComposioIntegration> for ComposioIntegrationDto {
+    fn from(item: ComposioIntegration) -> Self {
+        Self {
+            toolkit: item.toolkit,
+            label: item.label,
+            logo: item.logo,
+            description: item.description,
+            category: item.category,
+            detected_from: item.detected_from,
+            state: match item.state {
+                ComposioConnectionState::Connected => "connected",
+                ComposioConnectionState::Pending => "pending",
+                ComposioConnectionState::Disconnected => "disconnected",
+            },
+            connected_account_id: item.connected_account_id,
+            auth_config_id: item.auth_config_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposioOverviewDto {
+    configured: bool,
+    vault_entry: String,
+    detected_mcps: Vec<DiscoveredMcpDto>,
+    integrations: Vec<ComposioIntegrationDto>,
+    error: Option<String>,
+}
+
+impl From<ComposioOverview> for ComposioOverviewDto {
+    fn from(overview: ComposioOverview) -> Self {
+        Self {
+            configured: overview.configured,
+            vault_entry: overview.vault_entry,
+            detected_mcps: overview.detected_mcps.into_iter().map(Into::into).collect(),
+            integrations: overview.integrations.into_iter().map(Into::into).collect(),
+            error: overview.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposioAuthLinkDto {
+    toolkit: String,
+    redirect_url: String,
+    connected_account_id: Option<String>,
+}
+
+impl From<ComposioAuthLink> for ComposioAuthLinkDto {
+    fn from(link: ComposioAuthLink) -> Self {
+        Self {
+            toolkit: link.toolkit,
+            redirect_url: link.redirect_url,
+            connected_account_id: link.connected_account_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposioActionInfoDto {
+    slug: String,
+    name: String,
+    description: String,
+    toolkit: String,
+}
+
+impl From<ComposioActionInfo> for ComposioActionInfoDto {
+    fn from(info: ComposioActionInfo) -> Self {
+        Self {
+            slug: info.slug,
+            name: info.name,
+            description: info.description,
+            toolkit: info.toolkit,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomatedTaskSpecInput {
+    name: String,
+    toolkit: String,
+    action: String,
+    params_json: String,
+    schedule_secs: u64,
+    enabled: bool,
+}
+
+impl From<AutomatedTaskSpecInput> for AutomatedTaskSpec {
+    fn from(input: AutomatedTaskSpecInput) -> Self {
+        Self {
+            name: input.name,
+            toolkit: input.toolkit,
+            action: input.action,
+            params_json: input.params_json,
+            schedule_secs: input.schedule_secs,
+            enabled: input.enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomatedTaskDto {
+    id: u64,
+    bot_id: u64,
+    name: String,
+    toolkit: String,
+    action: String,
+    params_json: String,
+    schedule_secs: u64,
+    enabled: bool,
+    last_run_ms: Option<u64>,
+    last_status: &'static str,
+    last_output: Option<String>,
+}
+
+impl From<AutomatedTask> for AutomatedTaskDto {
+    fn from(task: AutomatedTask) -> Self {
+        Self {
+            id: task.id,
+            bot_id: task.bot.0,
+            name: task.spec.name,
+            toolkit: task.spec.toolkit,
+            action: task.spec.action,
+            params_json: task.spec.params_json,
+            schedule_secs: task.spec.schedule_secs,
+            enabled: task.spec.enabled,
+            last_run_ms: task.last_run_ms,
+            last_status: match task.last_status {
+                TaskRunStatus::Idle => "idle",
+                TaskRunStatus::Running => "running",
+                TaskRunStatus::Succeeded => "succeeded",
+                TaskRunStatus::Failed => "failed",
+            },
+            last_output: task.last_output,
         }
     }
 }
@@ -231,23 +469,22 @@ impl From<Outcome> for OutcomeDto {
     }
 }
 
-impl From<BotEvent> for ChunkDto {
-    fn from(event: BotEvent) -> Self {
-        match event {
-            BotEvent::Text(delta) => Self::Text { delta },
-            BotEvent::Reasoning(delta) => Self::Reasoning { delta },
-            BotEvent::ToolStarted { call, action } => Self::ToolStarted {
-                call,
-                action: action.into(),
-            },
-            BotEvent::ToolEnded { call, outcome } => Self::ToolEnded {
-                call,
-                outcome: outcome.into(),
-            },
-            BotEvent::Finished => Self::Finished,
-            BotEvent::Failed(message) => Self::Failed { message },
-        }
-    }
+fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
+    Some(match event {
+        BotEvent::Text(delta) => ChunkDto::Text { delta },
+        BotEvent::Reasoning(delta) => ChunkDto::Reasoning { delta },
+        BotEvent::ToolStarted { call, action } => ChunkDto::ToolStarted {
+            call,
+            action: action.into(),
+        },
+        BotEvent::ToolEnded { call, outcome } => ChunkDto::ToolEnded {
+            call,
+            outcome: outcome.into(),
+        },
+        BotEvent::Finished => ChunkDto::Finished,
+        BotEvent::Failed(message) => ChunkDto::Failed { message },
+        BotEvent::Report { .. } => return None,
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -282,13 +519,30 @@ impl From<Part> for PartDto {
 
 impl From<ChatMessage> for MessageDto {
     fn from(message: ChatMessage) -> Self {
+        let (role, agent, kind) = match message.role {
+            Role::User => ("user", None, None),
+            Role::Bot => ("assistant", None, None),
+            Role::Agent {
+                session,
+                name,
+                program,
+            } => (
+                "system",
+                Some(AgentOriginDto {
+                    session: session.0,
+                    name,
+                    program,
+                }),
+                Some("agent-report"),
+            ),
+            Role::Compaction => ("system", None, Some("compaction")),
+        };
         Self {
-            role: match message.role {
-                Role::User => "user",
-                Role::Bot => "assistant",
-            },
+            role,
             parts: message.parts.into_iter().map(PartDto::from).collect(),
             sent_at_ms: message.sent_at_ms,
+            agent,
+            kind,
         }
     }
 }
@@ -378,6 +632,123 @@ pub async fn screen(connector: &Connector, bot: u64) -> Result<String, CommandEr
     }
 }
 
+pub async fn composio_status(
+    connector: &Connector,
+    bot: u64,
+) -> Result<ComposioOverviewDto, CommandError> {
+    match request(connector, BotsRequest::ComposioStatus(BotId(bot))).await? {
+        BotsResponse::ComposioStatus(overview) => Ok(overview.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn composio_connect(
+    connector: &Connector,
+    bot: u64,
+    toolkit: String,
+) -> Result<ComposioAuthLinkDto, CommandError> {
+    match request(
+        connector,
+        BotsRequest::ComposioConnect {
+            bot: BotId(bot),
+            toolkit,
+        },
+    )
+    .await?
+    {
+        BotsResponse::ComposioAuthLink(link) => Ok(link.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn composio_actions(
+    connector: &Connector,
+    bot: u64,
+    toolkit: String,
+) -> Result<Vec<ComposioActionInfoDto>, CommandError> {
+    match request(
+        connector,
+        BotsRequest::ComposioActions {
+            bot: BotId(bot),
+            toolkit,
+        },
+    )
+    .await?
+    {
+        BotsResponse::ComposioActions(actions) => Ok(actions.into_iter().map(Into::into).collect()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn list_tasks(
+    connector: &Connector,
+    bot: u64,
+) -> Result<Vec<AutomatedTaskDto>, CommandError> {
+    match request(connector, BotsRequest::ListTasks(BotId(bot))).await? {
+        BotsResponse::Tasks(tasks) => Ok(tasks.into_iter().map(Into::into).collect()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn create_task(
+    connector: &Connector,
+    bot: u64,
+    spec: AutomatedTaskSpecInput,
+) -> Result<AutomatedTaskDto, CommandError> {
+    match request(
+        connector,
+        BotsRequest::CreateTask {
+            bot: BotId(bot),
+            spec: spec.into(),
+        },
+    )
+    .await?
+    {
+        BotsResponse::Task(task) => Ok(task.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn update_task(
+    connector: &Connector,
+    bot: u64,
+    task: u64,
+    spec: AutomatedTaskSpecInput,
+) -> Result<AutomatedTaskDto, CommandError> {
+    match request(
+        connector,
+        BotsRequest::UpdateTask {
+            bot: BotId(bot),
+            task,
+            spec: spec.into(),
+        },
+    )
+    .await?
+    {
+        BotsResponse::Task(task) => Ok(task.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn run_task(
+    connector: &Connector,
+    bot: u64,
+    task: u64,
+) -> Result<AutomatedTaskDto, CommandError> {
+    match request(
+        connector,
+        BotsRequest::RunTask {
+            bot: BotId(bot),
+            task,
+        },
+    )
+    .await?
+    {
+        BotsResponse::Task(task) => Ok(task.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
 pub async fn accepted(connector: &Connector, body: BotsRequest) -> Result<(), CommandError> {
     match request(connector, body).await? {
         BotsResponse::Accepted => Ok(()),
@@ -452,7 +823,9 @@ async fn forward_chunks(
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
     while let Some(event) = events.next().await {
-        let chunk = ChunkDto::from(event?);
+        let Some(chunk) = event_chunk(event?) else {
+            continue;
+        };
         let last = matches!(chunk, ChunkDto::Finished | ChunkDto::Failed { .. });
         chunks
             .send(chunk)
@@ -464,6 +837,53 @@ async fn forward_chunks(
     Err(CommandError::Refused(
         "the daemon closed the reply".to_owned(),
     ))
+}
+
+pub fn watch_reports(
+    place: PlaceId,
+    connector: Connector,
+    publish: PublishBotReport,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last_reason = String::new();
+        loop {
+            let reason = follow_reports(place, &connector, &publish)
+                .await
+                .to_string();
+            if reason != last_reason {
+                eprintln!("bot reports from {place:?} stopped: {reason}");
+                last_reason = reason;
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+    })
+}
+
+async fn follow_reports(
+    place: PlaceId,
+    connector: &Connector,
+    publish: &PublishBotReport,
+) -> ClientError {
+    let mut client = match connector.connect().await {
+        Ok(client) => client,
+        Err(error) => return error,
+    };
+    let mut events = match client.request_stream::<Bots>(BotsRequest::Watch).await {
+        Ok((_, events)) => events,
+        Err(error) => return error,
+    };
+    loop {
+        match events.next().await {
+            Some(Ok(BotEvent::Report { bot, message })) => publish(&BotReportDto {
+                place,
+                bot: bot.0,
+                message: message.into(),
+            }),
+            Some(Ok(_)) => return ClientError::UnexpectedFrame,
+            Some(Err(error)) => return error,
+            None => return ClientError::Closed,
+        }
+    }
 }
 
 async fn request(connector: &Connector, body: BotsRequest) -> Result<BotsResponse, CommandError> {

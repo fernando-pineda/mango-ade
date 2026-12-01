@@ -4,6 +4,7 @@ use std::io;
 use mango_client::{Client, ClientError};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use mango_display::family::{Display, DisplayError, DisplayRequest, DisplayResponse};
+use mango_protocol::bots::{BotId, Bots, BotsError, BotsRequest, BotsResponse};
 use mango_protocol::bus::{Bus, BusError, BusRequest, BusResponse};
 use mango_protocol::session::{
     Session, SessionError, SessionId, SessionKey, SessionRequest, SessionResponse,
@@ -105,6 +106,20 @@ impl From<SessionError> for CommandError {
     }
 }
 
+impl From<BotsError> for CommandError {
+    fn from(error: BotsError) -> Self {
+        Self::Refused(match error {
+            BotsError::NotFound(bot) => format!("no bot {}", bot.0),
+            BotsError::UnknownProvider(provider) => format!("unknown provider {provider}"),
+            BotsError::Unusable { provider, reason } => format!("{provider} cannot run: {reason}"),
+            BotsError::Busy(bot) => format!("bot {} is busy", bot.0),
+            BotsError::Agent(reason) | BotsError::Refused(reason) | BotsError::Storage(reason) => {
+                reason
+            }
+        })
+    }
+}
+
 impl From<BusError> for CommandError {
     fn from(error: BusError) -> Self {
         Self::Refused(match error {
@@ -140,6 +155,13 @@ pub fn parse_session(value: &str) -> Result<SessionId, String> {
         .map_err(|_| format!("expected a numeric session id, got {value:?}"))
 }
 
+pub fn parse_bot(value: &str) -> Result<BotId, String> {
+    value
+        .parse()
+        .map(BotId)
+        .map_err(|_| format!("expected a numeric bot id, got {value:?}"))
+}
+
 pub fn current_session() -> Result<Option<SessionId>, CommandError> {
     env::var(SESSION_VARIABLE)
         .ok()
@@ -157,6 +179,16 @@ pub async fn session_request(
 ) -> Result<SessionResponse, CommandError> {
     match client.request::<Session>(request).await? {
         SessionResponse::Error(error) => Err(error.into()),
+        response => Ok(response),
+    }
+}
+
+pub async fn bots_request(
+    client: &mut Client,
+    request: BotsRequest,
+) -> Result<BotsResponse, CommandError> {
+    match client.request::<Bots>(request).await? {
+        BotsResponse::Error(error) => Err(error.into()),
         response => Ok(response),
     }
 }

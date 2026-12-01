@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 
+import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { BrushIcon } from "@/components/animate-ui/icons/brush"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
@@ -11,15 +11,24 @@ import type { PlaceId } from "@/lib/ipc"
 import { useBotHistory } from "./background-sync"
 import { BotChat } from "./chat"
 import { effortLabel } from "./effort"
+import { ComposioDialog } from "./composio-dialog"
 import { saveBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
-import { botDeletionStore, botEditorStore, botsStore, chatRevisionStore, clearChat, loadProviders, refreshBots, shownBotStore } from "./store"
+import {
+  botDeletionStore,
+  botEditorStore,
+  botsStore,
+  chatRevisionStore,
+  loadProviders,
+  refreshBots,
+  shownBotStore,
+} from "./store"
+
 
 function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; providers: readonly Provider[] | null }) {
   const version = chatRevisionStore.use((current) => current)
   const [screenOpen, setScreenOpen] = useState(false)
-  const [clearing, setClearing] = useState(false)
-  const [clearFailure, setClearFailure] = useState<string | null>(null)
+  const [composioOpen, setComposioOpen] = useState(false)
   const [savingEffort, setSavingEffort] = useState(false)
   const [effortFailure, setEffortFailure] = useState<string | null>(null)
   const history = useBotHistory(place, bot.id, version)
@@ -40,31 +49,22 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
 
   const actions = (
     <div className="flex shrink-0 items-center gap-1">
-      <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={() => { setScreenOpen(true) }}>
-        <MaximizeIcon animateOnHover size={14} />
-      </Button>
       <Button
-        aria-label="Clear conversation"
-        disabled={clearing}
-        size="icon-sm"
-        title="Clear conversation"
+        aria-label="Connect MCPs"
+        data-connect-mcps=""
+        size="sm"
+        title="Connect MCPs and automated tasks"
         type="button"
-        variant="ghost"
+        variant="outline"
         onClick={() => {
-          setClearing(true)
-          setClearFailure(null)
-          clearChat(place, bot.id).then(
-            () => {
-              setClearing(false)
-            },
-            (failure: unknown) => {
-              setClearing(false)
-              setClearFailure(`Could not clear: ${String(failure)}`)
-            },
-          )
+          setComposioOpen(true)
         }}
       >
-        <BrushIcon animateOnHover size={14} />
+        <BlocksIcon animateOnHover size={14} />
+        Connect MCPs
+      </Button>
+      <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={() => { setScreenOpen(true) }}>
+        <MaximizeIcon animateOnHover size={14} />
       </Button>
       <Button aria-label="Edit bot" size="icon-sm" title="Edit bot" type="button" variant="ghost" onClick={() => { botEditorStore.set({ place, bot }) }}>
         <PencilIcon animateOnHover size={14} />
@@ -86,7 +86,7 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
         place={place}
         replying={history.loaded.replying}
         savingEffort={savingEffort}
-        subtitle={clearFailure ?? effortFailure ?? (history.error === null ? subtitle : `Could not refresh: ${history.error}`)}
+        subtitle={effortFailure ?? (history.error === null ? subtitle : `Could not refresh: ${history.error}`)}
         onEffortChange={(nextEffort) => {
           setSavingEffort(true)
           setEffortFailure(null)
@@ -104,6 +104,7 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
         }}
       />
       <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
+      <ComposioDialog bot={bot} open={composioOpen} place={place} onOpenChange={setComposioOpen} />
     </>
   )
 }

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react"
-import type { ChatStatus, UIMessage } from "ai"
+import type { ChatStatus } from "ai"
 
 import type { PlaceId } from "@/lib/ipc"
 
-import { historyToUi, storedToUi, type UiHistory } from "./chunks"
+import { historyToUi, storedToUi, type BotUIMessage, type UiHistory } from "./chunks"
 import { botHistory, stopBot } from "./ipc"
 import { refreshBots } from "./store"
 
@@ -44,8 +44,8 @@ type SyncOptions = {
   place: PlaceId
   bot: number
   status: ChatStatus
-  initialReplying: UIMessage | null
-  setMessages: (messages: UIMessage[] | ((messages: UIMessage[]) => UIMessage[])) => void
+  initialReplying: BotUIMessage | null
+  setMessages: (messages: BotUIMessage[] | ((messages: BotUIMessage[]) => BotUIMessage[])) => void
   resumeStream: () => Promise<void>
   stop: () => Promise<void>
   clearError: () => void
@@ -64,8 +64,8 @@ export function useBotBackgroundSync({
   resumeStream,
   stop,
   clearError,
-}: SyncOptions): UIMessage | null {
-  const [watchingReplying, setWatchingReplying] = useState<UIMessage | null>(initialReplying)
+}: SyncOptions): BotUIMessage | null {
+  const [watchingReplying, setWatchingReplying] = useState<BotUIMessage | null>(initialReplying)
   const statusRef = useRef<ChatStatus>(status)
   const previousStatusRef = useRef<ChatStatus>(status)
   const syncingRef = useRef(false)

@@ -1,6 +1,7 @@
-import type { UIMessage, UIMessageChunk } from "ai"
+import type { UIMessageChunk } from "ai"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import type { BotUIMessage } from "./chunks"
 import type { BotChunk } from "./ipc"
 
 const ipcMock = vi.hoisted(() => ({
@@ -45,7 +46,7 @@ describe("botTransport", () => {
 
     const transport = botTransport("local", 7)
     const controller = new AbortController()
-    const messages: UIMessage[] = [{ id: "u1", role: "user", parts: [{ type: "text", text: "work in background" }] }]
+    const messages: BotUIMessage[] = [{ id: "u1", role: "user", parts: [{ type: "text", text: "work in background" }] }]
     const stream = await transport.sendMessages({
       chatId: "local-7",
       messages,

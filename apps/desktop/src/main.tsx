@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 
 import { splitBeside } from "@/actions"
 import { App } from "@/app"
+import { startBotReports } from "@/bots/store"
 import "@/index.css"
 import { onSplit } from "@/lib/ipc"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
@@ -36,11 +37,15 @@ onSplit(splitBeside).catch((error: unknown) => {
   console.error(error)
 })
 
+startBotReports().catch((error: unknown) => {
+  console.error(error)
+})
+
 if (!IS_MOBILE) startAppZoom().catch(report)
 
 startMods().catch(report)
 
-if (!IS_MOBILE) startNotifications().catch(report)
+startNotifications().catch(report)
 
 if (IS_MAC && !IS_MOBILE) watchFullscreen().catch(report)
 

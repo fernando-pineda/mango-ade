@@ -1,16 +1,25 @@
-import { useMemo, useRef, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useChat } from "@ai-sdk/react"
-import type { ChatStatus, UIMessage } from "ai"
+import type { ChatStatus } from "ai"
 import { motion, useReducedMotion } from "motion/react"
 import type { AvatarState } from "open-bot-avatar"
 
-import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PauseIcon } from "@/components/animate-ui/icons/pause"
+import { formatPromptWithAttachments } from "@/components/ai-elements/prompt-attachments"
+import {
+  PromptInput,
+  PromptInputAttachButton,
+  PromptInputAttachments,
+  PromptInputBody,
+  PromptInputSlashButton,
+  PromptInputSubmit,
+  PromptInputTextarea,
+  PromptInputToolbar,
+  PromptInputTools,
+  type PromptInputMessage,
+} from "@/components/ai-elements/prompt-input"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { Message, MessageContent } from "@/components/ui/message"
 import {
   MessageScroller,
@@ -27,14 +36,19 @@ import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
 
 import { BotAvatar } from "./bot-avatar"
 import { stopBotTurn, useBotBackgroundSync } from "./background-sync"
+import { ChatEventNotice } from "./chat-event-notice"
+import { appendReport, type BotUIMessage } from "./chunks"
+import { botSlashCommands } from "./commands"
+import { useBotDraft } from "./drafts"
 import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
 import type { Bot, Effort } from "./ipc"
 import { AssistantParts } from "./parts"
+import { subscribeBotReport } from "./store"
 import { botTransport } from "./transport"
 
 const MotionMessageScrollerItem = motion.create(MessageScrollerItem)
 
-export function avatarState(status: ChatStatus, messages: readonly UIMessage[], replying: boolean): AvatarState {
+export function avatarState(status: ChatStatus, messages: readonly BotUIMessage[], replying: boolean): AvatarState {
   if (status === "error") return "blocked"
   if (replying && status === "ready") return "working"
   if (status === "submitted") return "thinking"
@@ -43,7 +57,7 @@ export function avatarState(status: ChatStatus, messages: readonly UIMessage[], 
   return last?.type === "reasoning" ? "thinking" : "working"
 }
 
-function userMessageText(message: UIMessage): string {
+export function userMessageText(message: BotUIMessage): string {
   return message.parts
     .filter((part) => part.type === "text")
     .map((part) => part.text)
@@ -64,15 +78,15 @@ export function BotChat({
   place: PlaceId
   bot: Bot
   efforts: readonly Effort[]
-  history: UIMessage[]
-  replying: UIMessage | null
+  history: BotUIMessage[]
+  replying: BotUIMessage | null
   savingEffort: boolean
   subtitle: string
   actions: ReactNode
   onEffortChange: (effort: string | null) => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
-  const { messages, sendMessage, setMessages, status, error, stop, resumeStream, clearError } = useChat({
+  const { messages, setMessages, sendMessage, status, error, stop, resumeStream, clearError } = useChat<BotUIMessage>({
     id: `${place}-${String(bot.id)}`,
     messages: history,
     transport,
@@ -87,23 +101,44 @@ export function BotChat({
     stop,
     clearError,
   })
-  const [draft, setDraft] = useState("")
+  useEffect(
+    () =>
+      subscribeBotReport(place, bot.id, (report) => {
+        setMessages((current) => appendReport(current, report))
+      }),
+    [place, bot.id, setMessages],
+  )
+  const { text: draft, clear: clearDraft, updateText, textareaRef, syncSelection } = useBotDraft(place, bot.id)
   const [stopFailure, setStopFailure] = useState<string | null>(null)
-  const formRef = useRef<HTMLFormElement>(null)
   const shouldReduceMotion = useReducedMotion()
   const running = status === "submitted" || status === "streaming"
   const watching = activeReplying !== null && !running && status !== "error"
   const state = avatarState(status, messages, watching)
   const busy = running || watching
-  const canSend = draft.trim().length > 0 && !busy
   const choices = effortChoices(efforts, bot.spec.effort)
   const showEffort = efforts.length > 0 || bot.spec.effort !== null
   const currentEffort = effortLabel(efforts, bot.spec.effort)
   const showEmpty = messages.length === 0 && !watching && stopFailure === null && error === undefined
+  const commands = useMemo(() => botSlashCommands(), [])
+  const initialHistory = useMemo(
+    () =>
+      history
+        .filter((message) => message.role === "user")
+        .map(userMessageText)
+        .filter((entry) => entry.trim().length > 0),
+    [history],
+  )
 
   function handleStop() {
     if (!busy) return
     stopBotTurn(place, bot.id, running, stop, setStopFailure)
+  }
+
+  async function handleSubmit({ text, files }: PromptInputMessage) {
+    const payload = await formatPromptWithAttachments(text, files)
+    if (payload.length === 0) return
+    clearDraft()
+    void sendMessage({ text: payload })
   }
 
   return (
@@ -155,6 +190,16 @@ export function BotChat({
                             </MessageContent>
                           </Message>
                         </MotionMessageScrollerItem>
+                      ) : message.role === "system" ? (
+                        <MotionMessageScrollerItem
+                          key={message.id}
+                          animate="animate"
+                          initial={shouldReduceMotion ? false : "initial"}
+                          messageId={message.id}
+                          variants={MESSAGE_ANIMATIONS["slide-up"].variants}
+                        >
+                          <ChatEventNotice message={message} />
+                        </MotionMessageScrollerItem>
                       ) : (
                         <MessageScrollerItem key={message.id} messageId={message.id}>
                           <Message>
@@ -195,96 +240,72 @@ export function BotChat({
             )}
           </div>
           <div className="shrink-0 p-3">
-            <form
-              ref={formRef}
-              className="w-full"
-              onSubmit={(event) => {
-                event.preventDefault()
-                if (!canSend) return
-                const trimmed = draft.trim()
-                setDraft("")
-                void sendMessage({ text: trimmed })
-              }}
+            <PromptInput
+              busy={busy}
+              commands={commands}
+              initialHistory={initialHistory}
+              value={draft}
+              onSubmit={handleSubmit}
+              onValueChange={updateText}
             >
-              <InputGroup>
-                <InputGroupTextarea
+              <PromptInputBody>
+                <PromptInputAttachments />
+                <PromptInputTextarea
+                  ref={textareaRef}
                   aria-label={`Message ${bot.spec.name}`}
-                  className="max-h-48 min-h-14"
-                  placeholder={`Message ${bot.spec.name}`}
-                  value={draft}
-                  onChange={(event) => {
-                    setDraft(event.target.value)
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
-                    event.preventDefault()
-                    if (canSend) formRef.current?.requestSubmit()
-                  }}
+                  placeholder={`Message ${bot.spec.name} (type / for commands)`}
+                  onKeyUp={syncSelection}
+                  onMouseUp={syncSelection}
+                  onSelect={syncSelection}
                 />
-                <InputGroupAddon align="block-end" className="pt-1">
-                  <div className="flex min-w-0 items-center gap-2">
-                    {showEffort ? (
-                      <Select
-                        disabled={busy || savingEffort}
-                        value={bot.spec.effort ?? DEFAULT_EFFORT}
-                        onValueChange={(next) => {
-                          if (typeof next !== "string") return
-                          onEffortChange(next === DEFAULT_EFFORT ? null : next)
-                        }}
-                      >
-                        <SelectTrigger aria-label="Effort" className="h-7 w-auto gap-1.5 rounded-md px-2 text-xs">
-                          <SelectValue>{currentEffort === null ? "Effort: Default" : `Effort: ${currentEffort}`}</SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          {choices.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    ) : null}
-                    <span className="truncate text-[11px] text-muted-foreground">Enter to send, Shift+Enter for a new line</span>
-                  </div>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        busy ? (
-                          <InputGroupButton
-                            aria-label="Stop"
-                            className="ml-auto"
-                            size="icon-sm"
-                            type="button"
-                            variant="default"
-                            onClick={handleStop}
-                          />
-                        ) : (
-                          <InputGroupButton
-                            aria-label="Send"
-                            className="ml-auto"
-                            disabled={!canSend}
-                            size="icon-sm"
-                            type="submit"
-                            variant="default"
-                          />
-                        )
-                      }
+              </PromptInputBody>
+              <PromptInputToolbar>
+                <PromptInputTools>
+                  <PromptInputAttachButton />
+                  <PromptInputSlashButton />
+                  {showEffort ? (
+                    <Select
+                      disabled={busy || savingEffort}
+                      value={bot.spec.effort ?? DEFAULT_EFFORT}
+                      onValueChange={(next) => {
+                        if (typeof next !== "string") return
+                        onEffortChange(next === DEFAULT_EFFORT ? null : next)
+                      }}
                     >
-                      {status === "submitted" ? (
-                        <LoaderIcon animate loop size={14} />
-                      ) : busy ? (
-                        <PauseIcon size={14} />
-                      ) : (
-                        <ArrowUpIcon animateOnHover size={14} />
-                      )}
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      <p>{busy ? "Stop" : "Send"}</p>
-                    </TooltipContent>
-                  </Tooltip>
-                </InputGroupAddon>
-              </InputGroup>
-            </form>
+                      <SelectTrigger aria-label="Effort" className="h-7 w-auto gap-1.5 rounded-md px-2 text-xs">
+                        <SelectValue>{currentEffort === null ? "Effort: Default" : `Effort: ${currentEffort}`}</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {choices.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : null}
+                  <span className="hidden truncate text-[11px] text-muted-foreground sm:inline">
+                    Enter to send · Shift+Enter newline · ↑/↓ history
+                  </span>
+                </PromptInputTools>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <PromptInputSubmit
+                        busy={busy}
+                        sendLabel="Send"
+                        status={status}
+                        stopLabel="Stop"
+                        onStop={handleStop}
+                      />
+                    }
+                  />
+                  <TooltipContent>
+                    <p>{busy ? "Stop" : "Send"}</p>
+                  </TooltipContent>
+                </Tooltip>
+              </PromptInputToolbar>
+            </PromptInput>
           </div>
         </div>
       </MessageScrollerProvider>

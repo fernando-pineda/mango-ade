@@ -256,12 +256,12 @@ export function MobileDrawer({
   return (
     <AnimatePresence initial={false}>
       {open ? (
-        <div className="fixed inset-0 z-40 flex" data-slot="mobile-drawer">
+        <div className="absolute inset-0 z-40 flex" data-slot="mobile-drawer">
           <motion.button
             key="drawer-backdrop"
             animate={{ opacity: 1 }}
             aria-label="Close navigation drawer"
-            className="fixed inset-0 bg-black/70 backdrop-blur-[2px]"
+            className="absolute inset-0 bg-black/70 backdrop-blur-[2px]"
             data-mobile-drawer-backdrop
             exit={{ opacity: 0 }}
             initial={{ opacity: 0 }}
