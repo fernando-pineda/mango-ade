@@ -35,15 +35,22 @@ function createChunkStream(
   abortSignal: AbortSignal | undefined,
   initial: readonly BotChunk[],
   attach: (deliver: (chunk: BotChunk) => void, fail: (failure: Error) => void) => void,
+  onDetach?: () => void,
 ): ReadableStream<UIMessageChunk> {
   const convert = chunkConverter()
   let reading = true
   let activeController: ReadableStreamDefaultController<UIMessageChunk> | null = null
 
-  const detach = () => {
-    if (!reading) return
+  const release = () => {
+    if (!reading) return false
     reading = false
     abortSignal?.removeEventListener("abort", detach)
+    onDetach?.()
+    return true
+  }
+
+  const detach = () => {
+    if (!release()) return
     try {
       activeController?.close()
     } catch {
@@ -64,16 +71,13 @@ function createChunkStream(
         if (!reading) return
         for (const converted of convert(chunk)) controller.enqueue(converted)
         if (isLast(chunk)) {
-          reading = false
-          abortSignal?.removeEventListener("abort", detach)
+          release()
           controller.close()
         }
       }
 
       const fail = (failure: Error) => {
-        if (!reading) return
-        reading = false
-        abortSignal?.removeEventListener("abort", detach)
+        if (!release()) return
         controller.error(failure)
       }
 
@@ -85,8 +89,7 @@ function createChunkStream(
       attach(deliver, fail)
     },
     cancel() {
-      reading = false
-      abortSignal?.removeEventListener("abort", detach)
+      release()
     },
   })
 }
@@ -108,17 +111,32 @@ export function botTransport(place: PlaceId, bot: number): ChatTransport<BotUIMe
       if (abortSignal?.aborted) return null
       const buffered: BotChunk[] = []
       let forward: ((chunk: BotChunk) => void) | null = null
+      let detached = false
+      const cleanup = () => {
+        detached = true
+        forward = null
+        buffered.length = 0
+      }
       const active = await subscribeToBot(place, bot, (chunk) => {
+        if (detached) return
         if (forward !== null) {
           forward(chunk)
         } else {
           buffered.push(chunk)
         }
       })
-      if (!active || abortSignal?.aborted) return null
-      return createChunkStream(abortSignal, buffered, (deliver) => {
-        forward = deliver
-      })
+      if (!active || abortSignal?.aborted) {
+        cleanup()
+        return null
+      }
+      return createChunkStream(
+        abortSignal,
+        buffered,
+        (deliver) => {
+          forward = deliver
+        },
+        cleanup,
+      )
     },
   }
 }

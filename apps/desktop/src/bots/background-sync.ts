@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { ChatStatus } from "ai"
 
-import type { PlaceId } from "@/lib/ipc"
+import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
+import { placesStore } from "@/state/places"
 
 import { appendReport, historyToUi, storedToUi, type BotUIMessage, type UiHistory } from "./chunks"
 import { botHistory, stopBot, type StoredHistory, type StoredMessage } from "./ipc"
@@ -74,6 +75,7 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
   let generation = 0
   let pendingReportAttach = false
   let previousStatus = actions.getStatus()
+  let previousPlaceStatus: PlaceSnapshot["status"]["kind"] | null = null
   const isStopping = () => actions.isStopping?.() ?? false
 
   const settleAfterStream = async () => {
@@ -212,6 +214,14 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
     void syncFromDaemon(wasHidden)
   }
 
+  const onPlaceStatusChange = (nextStatus: PlaceSnapshot["status"]["kind"] | null) => {
+    const previous = previousPlaceStatus
+    previousPlaceStatus = nextStatus
+    if (nextStatus === "connected" && previous !== null && previous !== "connected") {
+      void syncFromDaemon(true)
+    }
+  }
+
   return {
     attachInitial,
     attachFromReport,
@@ -219,6 +229,7 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
     onReport,
     onStatusChange,
     onVisibilityChange,
+    onPlaceStatusChange,
   }
 }
 
@@ -285,6 +296,13 @@ export function useBotBackgroundSync({
       void controller.syncFromDaemon(true)
     }
 
+    const placeStatus = (): PlaceSnapshot["status"]["kind"] | null =>
+      placesStore.get().places.find((known) => known.place === place)?.status.kind ?? null
+    controller.onPlaceStatusChange(placeStatus())
+    const unsubPlaces = placesStore.subscribe(() => {
+      controller.onPlaceStatusChange(placeStatus())
+    })
+
     document.addEventListener("visibilitychange", controller.onVisibilityChange)
     window.addEventListener("focus", onFocus)
     window.addEventListener("online", onOnline)
@@ -294,6 +312,7 @@ export function useBotBackgroundSync({
       lifecycle.abort()
       if (controllerRef.current === controller) controllerRef.current = null
       unsubReport()
+      unsubPlaces()
       document.removeEventListener("visibilitychange", controller.onVisibilityChange)
       window.removeEventListener("focus", onFocus)
       window.removeEventListener("online", onOnline)

@@ -20,7 +20,9 @@ use tokio::sync::{mpsc, oneshot};
 use crate::attach::{self, Attachments, Size};
 use crate::config::{PlaceConfig, PlaceId, Target};
 use crate::files;
-use crate::place::{CommandError, NewSession, PlaceSnapshot, PlaceStatus, Places, Update};
+use crate::place::{
+    CommandError, NewSession, PlaceSnapshot, PlaceStatus, Places, SessionState, Update,
+};
 use crate::test_daemon::{NoNetwork, TimelineSender, serve_mismatch, session_services};
 use crate::watch::{Edge, Split};
 use crate::zoom::{Zoom, ZoomChange};
@@ -1161,4 +1163,97 @@ async fn mobile_attach_presence_and_desktop_takeover_flow_through_places() {
     }
 
     attachments.detach(mobile_attachment);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attachment_to_worker_that_exits_while_disconnected_sends_ended_and_cleans_up() {
+    let host = Host::new();
+    let trigger = host.dir.join("stop-worker");
+    let daemon = Daemon::sessions(&host).await;
+    let parent = host.create_info("exec cat").await;
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    let SessionResponse::Created(worker) = client
+        .request::<Session>(SessionRequest::Create {
+            parent: Some(parent.id),
+            name: "multi-provider-cli".to_owned(),
+            cwd: None,
+            command: command(&format!(
+                "while [ ! -f '{}' ]; do sleep 0.05; done; exit 0",
+                trigger.display()
+            )),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("worker create failed");
+    };
+    assert_eq!(
+        client
+            .request::<Session>(SessionRequest::Status {
+                session: worker.id,
+                state: mango_protocol::session::AgentState::Working,
+                text: Some("building".to_owned()),
+            })
+            .await
+            .unwrap(),
+        SessionResponse::Accepted
+    );
+
+    let mut watch = Watch::local(&host.socket());
+    watch
+        .until(|snapshot| {
+            is_connected(snapshot)
+                && snapshot
+                    .sessions
+                    .iter()
+                    .any(|entry| entry.id == worker.id.0 && entry.running)
+        })
+        .await;
+    let attachments = Attachments::default();
+    let mut frames = watch.attach(&attachments, worker.id);
+    frames.until_tag(attach::SNAPSHOT).await;
+    assert_eq!(attachments.len(), 1);
+
+    let worker_holder = parent_pid(worker.pid).unwrap();
+    daemon.stop().await;
+    watch
+        .until(|snapshot| matches!(snapshot.status, PlaceStatus::Lost { .. }))
+        .await;
+    frames.until_tag(attach::LOST).await;
+
+    std::fs::write(&trigger, b"stop").unwrap();
+    within(async {
+        while is_alive(worker.pid) || is_alive(worker_holder) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    let daemon = Daemon::sessions(&host).await;
+    let reconnected = watch
+        .until(|snapshot| {
+            is_connected(snapshot)
+                && snapshot.sessions.iter().any(|entry| {
+                    entry.id == worker.id.0
+                        && !entry.running
+                        && entry.state == Some(SessionState::Done)
+                })
+        })
+        .await;
+    assert_eq!(reconnected.sessions.len(), 2);
+
+    frames.until_tag(attach::ENDED).await;
+    within(async {
+        while attachments.len() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    watch.places.close(PlaceId::Local, worker.id).await.unwrap();
+    let after_close = watch
+        .until(|snapshot| is_connected(snapshot) && listed(snapshot) == [parent.id.0])
+        .await;
+    assert_eq!(listed(&after_close), [parent.id.0]);
+    daemon.stop().await;
 }

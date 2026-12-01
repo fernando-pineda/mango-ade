@@ -2,7 +2,9 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
 
-use mango_protocol::session::{SessionInfo, SessionResponse};
+use mango_protocol::session::{
+    AgentState, ReportedStatus, Session, SessionInfo, SessionRequest, SessionResponse,
+};
 
 use crate::support::{
     Host, Rendered, attach, contains, is_alive, output_until, snapshot_containing, wait_until,
@@ -224,4 +226,146 @@ async fn a_rename_survives_a_daemon_restart() {
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].id, agent.id);
     assert_eq!(after[0].name, "renamed");
+}
+
+#[tokio::test]
+async fn closing_a_session_whose_holder_dies_does_not_relaunch_it() {
+    let mut host = Host::start().await;
+    let parent = host.create(None, "Mango ADE", "exec cat").await;
+    let child = host
+        .create(
+            Some(parent.id),
+            "multi-provider-cli",
+            "trap '' HUP TERM; exec sleep 600",
+        )
+        .await;
+    wait_until(|| host.holder_of(child.pid).is_some()).await;
+    let holder = host.holder_of(child.pid).unwrap();
+    assert!(host.owns(holder));
+
+    let mut closer = host.client().await;
+    let close_task = tokio::spawn(async move {
+        closer
+            .request::<Session>(SessionRequest::Close {
+                session: child.id,
+                tree: false,
+            })
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    if is_alive(holder) && host.owns(holder) {
+        kill_session_processes_holder_only(holder);
+    }
+
+    let response = tokio::time::timeout(Duration::from_secs(10), close_task)
+        .await
+        .expect("close should not hang after holder dies")
+        .unwrap();
+    assert_eq!(response, SessionResponse::Closed(vec![child.id]));
+
+    wait_until(|| !is_alive(child.pid) && !is_alive(holder)).await;
+    let listed = host.list().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, parent.id);
+    assert!(is_alive(parent.pid));
+}
+
+#[tokio::test]
+async fn worker_exited_while_daemon_was_down_is_reconciled_done_and_closed_cleanly() {
+    let mut host = Host::start().await;
+    let trigger = host
+        .spec_of(mango_protocol::session::SessionId(1))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("worker-stop");
+    let parent = host.create(None, "Mango ADE", "exec cat").await;
+    let worker = host
+        .create(
+            Some(parent.id),
+            "multi-provider-cli",
+            &format!(
+                "while [ ! -f '{}' ]; do sleep 0.05; done; exit 0",
+                trigger.display()
+            ),
+        )
+        .await;
+    let mut client = host.client().await;
+    assert_eq!(
+        client
+            .request::<Session>(SessionRequest::Status {
+                session: worker.id,
+                state: AgentState::Working,
+                text: Some("running".to_owned()),
+            })
+            .await
+            .unwrap(),
+        SessionResponse::Accepted
+    );
+    wait_until(|| host.holder_of(worker.pid).is_some()).await;
+    let worker_holder = host.holder_of(worker.pid).unwrap();
+
+    host.kill_daemon();
+    std::fs::write(&trigger, b"stop").unwrap();
+    wait_until(|| !is_alive(worker.pid) && !is_alive(worker_holder)).await;
+    host.start_daemon().await;
+
+    let listed = host.list().await;
+    assert_eq!(listed.len(), 2);
+    let reconciled = listed.iter().find(|info| info.id == worker.id).unwrap();
+    assert_eq!(reconciled.pid, 0);
+    assert_eq!(
+        reconciled.status,
+        Some(ReportedStatus {
+            state: AgentState::Done,
+            text: None,
+        })
+    );
+
+    assert_eq!(host.close(worker.id, true).await, vec![worker.id]);
+    let remaining = host.list().await;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, parent.id);
+}
+
+#[tokio::test]
+async fn closing_tree_removes_exited_reported_worker_along_with_parent() {
+    let mut host = Host::start().await;
+    let parent = host.create(None, "Mango ADE", "exec cat").await;
+    let worker = host
+        .create(Some(parent.id), "multi-provider-cli", "sleep 0.2")
+        .await;
+    let mut client = host.client().await;
+    assert_eq!(
+        client
+            .request::<Session>(SessionRequest::Status {
+                session: worker.id,
+                state: AgentState::Working,
+                text: None,
+            })
+            .await
+            .unwrap(),
+        SessionResponse::Accepted
+    );
+    wait_until(|| !is_alive(worker.pid)).await;
+    let worker_exited = || async {
+        host.list()
+            .await
+            .into_iter()
+            .any(|info| info.id == worker.id && info.pid == 0)
+    };
+    for _ in 0..100 {
+        if worker_exited().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(worker_exited().await);
+
+    let mut closed = host.close(parent.id, true).await;
+    closed.sort_by_key(|id| id.0);
+    assert_eq!(closed, vec![parent.id, worker.id]);
+    assert!(host.list().await.is_empty());
 }

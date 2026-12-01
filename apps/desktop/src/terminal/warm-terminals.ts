@@ -259,6 +259,7 @@ function open(
   let pendingResize = false
   let attachment: number | null = null
   let disposed = false
+  let finished = false
   let replays = 0
   const pendingInserts: string[] = []
   const insert = (text: string) => {
@@ -280,8 +281,15 @@ function open(
     } else if (tag === FRAME_LOST) {
       setCondition(key, "lost")
     } else if (tag === FRAME_ENDED) {
+      finished = true
+      if (attachment !== null) {
+        const id = attachment
+        attachment = null
+        detach(id).catch(report)
+      }
       setCondition(key, "ended")
     } else if (tag === FRAME_TAKEN_OVER) {
+      finished = true
       if (attachment !== null) {
         const id = attachment
         attachment = null
@@ -295,17 +303,24 @@ function open(
     attaching = true
     pendingResize = false
     const sent = { cols: term.cols, rows: term.rows }
-    attach(place, session, sent, onFrame, { mobile }).then((id) => {
-      if (disposed) {
-        void detach(id).catch(report)
-        return
-      }
-      attachment = id
-      if (!suppressResize && (pendingResize || term.cols !== sent.cols || term.rows !== sent.rows)) {
-        pendingResize = false
-        resize(id, { cols: term.cols, rows: term.rows }).catch(report)
-      }
-    }, report)
+    attach(place, session, sent, onFrame, { mobile }).then(
+      (id) => {
+        if (disposed || finished) {
+          void detach(id).catch(report)
+          return
+        }
+        attachment = id
+        if (!suppressResize && (pendingResize || term.cols !== sent.cols || term.rows !== sent.rows)) {
+          pendingResize = false
+          resize(id, { cols: term.cols, rows: term.rows }).catch(report)
+        }
+      },
+      (error: unknown) => {
+        attaching = false
+        if (!disposed) setCondition(key, "lost")
+        report(error)
+      },
+    )
   }
 
   let fittedBox: Box | null = null

@@ -147,4 +147,47 @@ describe("botTransport", () => {
     expect(ipcMock.stopBot).toHaveBeenCalledWith("local", 7)
     expect(onSettled).toHaveBeenCalledTimes(1)
   })
+
+  it("discards incoming chunks when reconnectToStream aborts before resolving or after cancel", async () => {
+    const captured: {
+      deliver: ((chunk: BotChunk) => void) | null
+      resolveSub: ((active: boolean) => void) | null
+    } = { deliver: null, resolveSub: null }
+    ipcMock.subscribeToBot.mockImplementation((_place, _bot, onChunk) => {
+      captured.deliver = onChunk
+      return new Promise<boolean>((resolve) => {
+        captured.resolveSub = resolve
+      })
+    })
+
+    const transport = botTransport("host", 9)
+    const controller = new AbortController()
+    const pending = transport.reconnectToStream({ chatId: "host-9", abortSignal: controller.signal })
+
+    captured.deliver?.({ type: "text", delta: "before-abort" })
+    controller.abort()
+    captured.resolveSub?.(true)
+
+    const stream = await pending
+    expect(stream).toBeNull()
+
+    captured.deliver?.({ type: "text", delta: "after-abort" })
+    captured.deliver?.({ type: "finished" })
+
+    const secondDeliver: { fn: ((chunk: BotChunk) => void) | null } = { fn: null }
+    ipcMock.subscribeToBot.mockImplementationOnce((_place, _bot, onChunk) => {
+      secondDeliver.fn = onChunk
+      onChunk({ type: "text", delta: "live" })
+      return Promise.resolve(true)
+    })
+    const activeStream = await transport.reconnectToStream({ chatId: "host-9" })
+    if (activeStream === null) throw new Error("expected an active stream")
+    const reader = activeStream.getReader()
+    const first = await reader.read()
+    expect(first.done).toBe(false)
+    await reader.cancel()
+    expect(() => {
+      secondDeliver.fn?.({ type: "text", delta: "ignored-after-cancel" })
+    }).not.toThrow()
+  })
 })
