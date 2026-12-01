@@ -177,11 +177,19 @@ export async function botHistory(place: PlaceId, bot: number): Promise<StoredHis
 }
 
 export async function sendToBot(place: PlaceId, bot: number, text: string, onChunk: (chunk: BotChunk) => void): Promise<void> {
-  const chunks = new Channel<unknown>()
+  const chunks = new Channel<BotChunk>()
   chunks.onmessage = (chunk) => {
     onChunk(v.parse(chunkSchema, chunk))
   }
   await invoke("send_to_bot", { place, bot, text, chunks })
+}
+
+export async function subscribeToBot(place: PlaceId, bot: number, onChunk: (chunk: BotChunk) => void): Promise<boolean> {
+  const chunks = new Channel<BotChunk>()
+  chunks.onmessage = (chunk) => {
+    onChunk(v.parse(chunkSchema, chunk))
+  }
+  return v.parse(v.boolean(), await invoke("subscribe_bot", { place, bot, chunks }))
 }
 
 export async function stopBot(place: PlaceId, bot: number): Promise<void> {

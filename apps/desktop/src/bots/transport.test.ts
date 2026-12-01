@@ -1,0 +1,112 @@
+import type { UIMessageChunk } from "ai"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import type { BotUIMessage } from "./chunks"
+import type { BotChunk } from "./ipc"
+
+const ipcMock = vi.hoisted(() => ({
+  sendToBot: vi.fn<(place: string, bot: number, text: string, onChunk: (chunk: BotChunk) => void) => Promise<void>>(),
+  subscribeToBot: vi.fn<(place: string, bot: number, onChunk: (chunk: BotChunk) => void) => Promise<boolean>>(),
+  stopBot: vi.fn<(place: string, bot: number) => Promise<void>>(),
+  botHistory: vi.fn(),
+}))
+
+vi.mock("./ipc", () => ({
+  sendToBot: ipcMock.sendToBot,
+  subscribeToBot: ipcMock.subscribeToBot,
+  stopBot: ipcMock.stopBot,
+  botHistory: ipcMock.botHistory,
+}))
+
+import { stopBotTurn } from "./background-sync"
+import { botTransport } from "./transport"
+
+async function drain(stream: ReadableStream<UIMessageChunk>): Promise<UIMessageChunk[]> {
+  const reader = stream.getReader()
+  const chunks: UIMessageChunk[] = []
+  for (;;) {
+    const next = await reader.read()
+    if (next.done) return chunks
+    chunks.push(next.value)
+  }
+}
+
+describe("botTransport", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ipcMock.stopBot.mockResolvedValue(undefined)
+  })
+
+  it("detaches locally on abort without calling stopBot on the daemon", async () => {
+    const captured: { deliver: ((chunk: BotChunk) => void) | null } = { deliver: null }
+    ipcMock.sendToBot.mockImplementation((_place, _bot, _text, onChunk) => {
+      captured.deliver = onChunk
+      return new Promise(() => {})
+    })
+
+    const transport = botTransport("local", 7)
+    const controller = new AbortController()
+    const messages: BotUIMessage[] = [{ id: "u1", role: "user", parts: [{ type: "text", text: "work in background" }] }]
+    const stream = await transport.sendMessages({
+      chatId: "local-7",
+      messages,
+      abortSignal: controller.signal,
+      trigger: "submit-message",
+      messageId: undefined,
+    })
+
+    const readAll = drain(stream)
+    captured.deliver?.({ type: "text", delta: "starting" })
+    controller.abort()
+    captured.deliver?.({ type: "text", delta: "ignored after detach" })
+
+    const chunks = await readAll
+    expect(chunks.some((chunk) => chunk.type === "text-delta" && chunk.delta === "starting")).toBe(true)
+    expect(chunks.some((chunk) => chunk.type === "text-delta" && chunk.delta === "ignored after detach")).toBe(false)
+    expect(ipcMock.stopBot).not.toHaveBeenCalled()
+  })
+
+  it("returns null from reconnectToStream when the daemon bot is idle", async () => {
+    ipcMock.subscribeToBot.mockResolvedValue(false)
+    const transport = botTransport("local", 7)
+    const stream = await transport.reconnectToStream({ chatId: "local-7" })
+    expect(stream).toBeNull()
+    expect(transport.resumeStreamIsReplay).toBe(true)
+  })
+
+  it("replays buffered and live chunks on reconnectToStream and never stops the daemon on abort", async () => {
+    const captured: { deliver: ((chunk: BotChunk) => void) | null } = { deliver: null }
+    ipcMock.subscribeToBot.mockImplementation((_place, _bot, onChunk) => {
+      onChunk({ type: "text", delta: "replayed " })
+      captured.deliver = onChunk
+      return Promise.resolve(true)
+    })
+
+    const transport = botTransport("local", 7)
+    const stream = await transport.reconnectToStream({ chatId: "local-7" })
+    expect(stream).not.toBeNull()
+    if (stream === null) return
+
+    const readAll = drain(stream)
+    captured.deliver?.({ type: "text", delta: "live" })
+    captured.deliver?.({ type: "finished" })
+
+    const chunks = await readAll
+    const deltas = chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.delta)
+    expect(deltas).toEqual(["replayed ", "live"])
+    expect(chunks.at(-1)?.type).toBe("finish")
+    expect(ipcMock.stopBot).not.toHaveBeenCalled()
+  })
+
+  it("calls stopBot explicitly only through stopBotTurn", async () => {
+    const stopLocal = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const onFailure = vi.fn<(message: string | null) => void>()
+
+    stopBotTurn("local", 7, true, stopLocal, onFailure)
+    await Promise.resolve()
+
+    expect(onFailure).toHaveBeenCalledWith(null)
+    expect(stopLocal).toHaveBeenCalledTimes(1)
+    expect(ipcMock.stopBot).toHaveBeenCalledWith("local", 7)
+  })
+})

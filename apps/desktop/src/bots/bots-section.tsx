@@ -43,8 +43,12 @@ function useBotsRefresh(places: readonly PlaceId[]) {
     }
     refresh()
     const timer = setInterval(refresh, BOTS_INTERVAL_MS)
+    window.addEventListener("focus", refresh)
+    window.addEventListener("online", refresh)
     return () => {
       clearInterval(timer)
+      window.removeEventListener("focus", refresh)
+      window.removeEventListener("online", refresh)
     }
   }, [key, visible])
 }

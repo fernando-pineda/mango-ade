@@ -39,6 +39,7 @@ const AUTH_REQUIRED: i64 = -32000;
 const NEEDS_LOGIN: &str = "it needs a login; Settings > Providers shows the command to run";
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const HISTORY: u32 = 100;
+const TURN_EVENT_CAPACITY: usize = 4096;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 const MAX_ACP_TOOLS: usize = 128;
@@ -161,14 +162,19 @@ struct Running {
     system_sent: bool,
 }
 
+struct TurnLog {
+    parts: Vec<Part>,
+    terminal: Option<BotEvent>,
+    events: broadcast::Sender<BotEvent>,
+}
+
 struct AcpTool {
     call: u64,
     ended: bool,
 }
 
 struct Turn {
-    events: EventSink<Bots>,
-    parts: Mutex<Vec<Part>>,
+    log: Mutex<TurnLog>,
     acp_tools: Mutex<HashMap<String, AcpTool>>,
     ignored_acp_tools: Mutex<HashSet<String>>,
     stop: CancellationToken,
@@ -179,15 +185,72 @@ struct Turn {
 }
 
 impl Turn {
+    fn new() -> Self {
+        let (events, _) = broadcast::channel(TURN_EVENT_CAPACITY);
+        Self {
+            log: Mutex::new(TurnLog {
+                parts: Vec::new(),
+                terminal: None,
+                events,
+            }),
+            acp_tools: Mutex::new(HashMap::new()),
+            ignored_acp_tools: Mutex::new(HashSet::new()),
+            stop: CancellationToken::new(),
+            discard: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+            next_call: AtomicU64::new(1),
+            ended: CancellationToken::new(),
+        }
+    }
+
+    fn active_parts(&self) -> Option<Vec<Part>> {
+        let log = lock(&self.log);
+        log.terminal.is_none().then(|| log.parts.clone())
+    }
+
+    fn snapshot_parts(&self) -> Vec<Part> {
+        lock(&self.log).parts.clone()
+    }
+
+    fn subscribe(&self) -> (Vec<BotEvent>, Option<broadcast::Receiver<BotEvent>>) {
+        let log = lock(&self.log);
+        let mut replay = parts_to_events(&log.parts);
+        match &log.terminal {
+            Some(terminal) => {
+                replay.push(terminal.clone());
+                (replay, None)
+            }
+            None => (replay, Some(log.events.subscribe())),
+        }
+    }
+
     fn push_text(&self, reasoning: bool, delta: &str) {
-        let mut parts = lock(&self.parts);
-        match (parts.last_mut(), reasoning) {
+        let mut log = lock(&self.log);
+        match (log.parts.last_mut(), reasoning) {
             (Some(Part::Text(text)), false) | (Some(Part::Reasoning(text)), true) => {
                 text.push_str(delta)
             }
-            (_, false) => parts.push(Part::Text(delta.to_owned())),
-            (_, true) => parts.push(Part::Reasoning(delta.to_owned())),
+            (_, false) => log.parts.push(Part::Text(delta.to_owned())),
+            (_, true) => log.parts.push(Part::Reasoning(delta.to_owned())),
         }
+        let event = if reasoning {
+            BotEvent::Reasoning(delta.to_owned())
+        } else {
+            BotEvent::Text(delta.to_owned())
+        };
+        let _ = log.events.send(event);
+    }
+
+    fn start_tool(&self, action: Action) -> u64 {
+        let call = self.next_call.fetch_add(1, Ordering::Relaxed);
+        let mut log = lock(&self.log);
+        log.parts.push(Part::Tool {
+            call,
+            action: action.clone(),
+            outcome: None,
+        });
+        let _ = log.events.send(BotEvent::ToolStarted { call, action });
+        call
     }
 
     fn end_tool(&self, call: u64, outcome: &Outcome) {
@@ -195,7 +258,8 @@ impl Turn {
             Outcome::Image { .. } => Outcome::Text("screenshot taken".to_owned()),
             outcome => outcome.clone(),
         };
-        for part in lock(&self.parts).iter_mut() {
+        let mut log = lock(&self.log);
+        for part in &mut log.parts {
             if let Part::Tool {
                 call: id,
                 outcome: slot,
@@ -206,11 +270,87 @@ impl Turn {
                 *slot = Some(stored.clone());
             }
         }
+        let _ = log.events.send(BotEvent::ToolEnded {
+            call,
+            outcome: outcome.clone(),
+        });
     }
 
-    async fn emit(&self, event: BotEvent) {
-        if let Err(SendError::Encode(error)) = self.events.send(event).await {
+    fn emit_live(&self, event: BotEvent) {
+        let _ = lock(&self.log).events.send(event);
+    }
+
+    fn finish(&self, terminal: BotEvent) {
+        let mut log = lock(&self.log);
+        log.terminal = Some(terminal.clone());
+        let _ = log.events.send(terminal);
+    }
+}
+
+fn parts_to_events(parts: &[Part]) -> Vec<BotEvent> {
+    let mut events = Vec::new();
+    for part in parts {
+        match part {
+            Part::Text(text) => events.push(BotEvent::Text(text.clone())),
+            Part::Reasoning(text) => events.push(BotEvent::Reasoning(text.clone())),
+            Part::Tool {
+                call,
+                action,
+                outcome,
+            } => {
+                events.push(BotEvent::ToolStarted {
+                    call: *call,
+                    action: action.clone(),
+                });
+                if let Some(outcome) = outcome {
+                    events.push(BotEvent::ToolEnded {
+                        call: *call,
+                        outcome: outcome.clone(),
+                    });
+                }
+            }
+        }
+    }
+    events
+}
+
+async fn send_event(sink: &EventSink<Bots>, event: BotEvent) -> bool {
+    match sink.send(event).await {
+        Ok(()) => true,
+        Err(SendError::ChannelClosed) => false,
+        Err(SendError::Encode(error)) => {
             eprintln!("bots event encoding failed: {error}");
+            true
+        }
+    }
+}
+
+async fn forward_events(
+    sink: EventSink<Bots>,
+    replay: Vec<BotEvent>,
+    live: Option<broadcast::Receiver<BotEvent>>,
+) {
+    for event in replay {
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        if !send_event(&sink, event).await || last {
+            return;
+        }
+    }
+    let Some(mut rx) = live else {
+        return;
+    };
+    loop {
+        tokio::select! {
+            () = sink.closed() => break,
+            received = rx.recv() => match received {
+                Ok(event) => {
+                    let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+                    if !send_event(&sink, event).await || last {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
         }
     }
 }
@@ -287,6 +427,7 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::Delete(bot) => shared.delete(bot).await,
             BotsRequest::History(bot) => shared.history(bot),
             BotsRequest::Send { bot, text } => shared.clone().send(bot, text, events),
+            BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot)),
             BotsRequest::Clear(bot) => shared.clear(bot),
             BotsRequest::Memory(bot) => shared.memory(bot),
@@ -613,7 +754,7 @@ impl<H: Host> Shared<H> {
             .bots
             .get(&bot)
             .and_then(|state| state.turn.as_ref())
-            .map(|turn| lock(&turn.parts).clone());
+            .and_then(|turn| turn.active_parts());
         Ok(BotsResponse::History { messages, replying })
     }
 
@@ -794,17 +935,8 @@ impl<H: Host> Shared<H> {
             return Err(BotsError::Refused("the message is too long".to_owned()));
         }
         let bot = self.store.bot(bot)?;
-        let turn = Arc::new(Turn {
-            events,
-            parts: Mutex::new(Vec::new()),
-            acp_tools: Mutex::new(HashMap::new()),
-            ignored_acp_tools: Mutex::new(HashSet::new()),
-            stop: CancellationToken::new(),
-            discard: AtomicBool::new(false),
-            timed_out: AtomicBool::new(false),
-            next_call: AtomicU64::new(1),
-            ended: CancellationToken::new(),
-        });
+        let turn = Arc::new(Turn::new());
+        let (replay, rx) = turn.subscribe();
         {
             let mut live = self.live();
             let state = live.bots.entry(bot.id).or_default();
@@ -814,7 +946,23 @@ impl<H: Host> Shared<H> {
             state.idle += 1;
             state.turn = Some(turn.clone());
         }
+        tokio::spawn(forward_events(events, replay, rx));
         tokio::spawn(self.turn(bot, text, turn));
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn subscribe(&self, bot: BotId, events: EventSink<Bots>) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let turn = self
+            .live()
+            .bots
+            .get(&bot)
+            .and_then(|state| state.turn.clone());
+        let Some(turn) = turn else {
+            return Ok(BotsResponse::Idle);
+        };
+        let (replay, rx) = turn.subscribe();
+        tokio::spawn(forward_events(events, replay, rx));
         Ok(BotsResponse::Accepted)
     }
 
@@ -847,7 +995,7 @@ impl<H: Host> Shared<H> {
                 MAX_TURN.as_secs() / 60
             ));
         }
-        let mut parts = std::mem::take(&mut *lock(&turn.parts));
+        let mut parts = turn.snapshot_parts();
         if let Err(error) = &outcome {
             parts.push(Part::Text(format!("\n\n[{error}]")));
         }
@@ -861,15 +1009,14 @@ impl<H: Host> Shared<H> {
                 eprintln!("bots cannot store a reply of bot {}: {error:?}", bot.id.0);
             }
         }
-        turn.emit(match outcome {
-            Ok(()) => BotEvent::Finished,
-            Err(error) => BotEvent::Failed(error),
-        })
-        .await;
         let idle = self.live().bots.get_mut(&bot.id).map(|state| {
             state.turn = None;
             state.idle += 1;
             state.idle
+        });
+        turn.finish(match outcome {
+            Ok(()) => BotEvent::Finished,
+            Err(error) => BotEvent::Failed(error),
         });
         turn.ended.cancel();
         if let Some(idle) = idle {
@@ -1028,7 +1175,7 @@ impl<H: Host> Shared<H> {
                 }
             };
             tokio::select! {
-                Some(update) = running.updates.recv() => self.apply(turn, &update).await,
+                Some(update) = running.updates.recv() => self.apply(turn, &update),
                 result = &mut request => break result.map(|_| ()),
                 () = turn.stop.cancelled(), if cancelled_at.is_none() => {
                     running.agent.notify("session/cancel", json!({ "sessionId": running.session }));
@@ -1038,7 +1185,7 @@ impl<H: Host> Shared<H> {
             }
         };
         while let Ok(update) = running.updates.try_recv() {
-            self.apply(turn, &update).await;
+            self.apply(turn, &update);
         }
         result
     }
@@ -1118,7 +1265,7 @@ impl<H: Host> Shared<H> {
         })
     }
 
-    async fn apply(&self, turn: &Turn, update: &Value) {
+    fn apply(&self, turn: &Turn, update: &Value) {
         let update = &update["update"];
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => {
@@ -1126,23 +1273,21 @@ impl<H: Host> Shared<H> {
                     return;
                 };
                 turn.push_text(false, delta);
-                turn.emit(BotEvent::Text(delta.to_owned())).await;
             }
             Some("agent_thought_chunk") => {
                 let Some(delta) = update["content"]["text"].as_str() else {
                     return;
                 };
                 turn.push_text(true, delta);
-                turn.emit(BotEvent::Reasoning(delta.to_owned())).await;
             }
             Some("tool_call" | "tool_call_update") => {
-                self.apply_tool_update(turn, update).await;
+                self.apply_tool_update(turn, update);
             }
             _ => {}
         }
     }
 
-    async fn apply_tool_update(&self, turn: &Turn, update: &Value) {
+    fn apply_tool_update(&self, turn: &Turn, update: &Value) {
         let Some(call_id) = update["toolCallId"].as_str() else {
             return;
         };
@@ -1162,32 +1307,23 @@ impl<H: Host> Shared<H> {
         let name = extract_tool_name(update);
         let input = extract_tool_input(update, &name);
         let status = update["status"].as_str();
-        let (call, started_action) = {
+        let call = {
             let mut tools = lock(&turn.acp_tools);
             if let Some(existing) = tools.get(call_id) {
                 let call = existing.call;
                 if !input.is_empty() {
                     update_tool_input(turn, call, &input);
                 }
-                (call, None)
+                call
             } else {
                 if tools.len() >= MAX_ACP_TOOLS {
                     tools.clear();
                 }
-                let call = turn.next_call.fetch_add(1, Ordering::Relaxed);
-                let action = Action::ToolCall { name, input };
-                lock(&turn.parts).push(Part::Tool {
-                    call,
-                    action: action.clone(),
-                    outcome: None,
-                });
+                let call = turn.start_tool(Action::ToolCall { name, input });
                 tools.insert(call_id.to_owned(), AcpTool { call, ended: false });
-                (call, Some(action))
+                call
             }
         };
-        if let Some(action) = started_action {
-            turn.emit(BotEvent::ToolStarted { call, action }).await;
-        }
         if matches!(status, Some("completed" | "failed")) {
             let should_end = {
                 let mut tools = lock(&turn.acp_tools);
@@ -1207,7 +1343,6 @@ impl<H: Host> Shared<H> {
                     Outcome::Text(output.unwrap_or_else(|| "done".to_owned()))
                 };
                 turn.end_tool(call, &outcome);
-                turn.emit(BotEvent::ToolEnded { call, outcome }).await;
             }
         }
     }
@@ -1226,27 +1361,12 @@ impl<H: Host> Shared<H> {
                 .ok_or_else(|| BotsError::Refused("no reply is running".to_owned()))?;
             (bot, turn)
         };
-        let call = turn.next_call.fetch_add(1, Ordering::Relaxed);
-        lock(&turn.parts).push(Part::Tool {
-            call,
-            action: action.clone(),
-            outcome: None,
-        });
-        turn.emit(BotEvent::ToolStarted {
-            call,
-            action: action.clone(),
-        })
-        .await;
+        let call = turn.start_tool(action.clone());
         let outcome = tokio::select! {
             outcome = self.perform(bot, action) => outcome.unwrap_or_else(Outcome::Failed),
             () = turn.stop.cancelled() => Outcome::Failed("stopped by the owner".to_owned()),
         };
         turn.end_tool(call, &outcome);
-        turn.emit(BotEvent::ToolEnded {
-            call,
-            outcome: outcome.clone(),
-        })
-        .await;
         Ok(BotsResponse::Acted(outcome))
     }
 
@@ -1583,10 +1703,9 @@ impl<H: Host> Shared<H> {
             .and_then(|state| state.turn.clone());
         if let Some(turn) = active_turn {
             let call = turn.next_call.fetch_add(1, Ordering::Relaxed);
-            turn.emit(BotEvent::ToolStarted { call, action }).await;
-            turn.emit(BotEvent::ToolEnded { call, outcome }).await;
-            turn.emit(BotEvent::Text(format!("\n\n{summary_text}")))
-                .await;
+            turn.emit_live(BotEvent::ToolStarted { call, action });
+            turn.emit_live(BotEvent::ToolEnded { call, outcome });
+            turn.emit_live(BotEvent::Text(format!("\n\n{summary_text}")));
         }
         Ok(updated)
     }
@@ -1882,7 +2001,7 @@ fn ancestors(agents: &[SessionInfo], session: SessionId) -> Vec<SessionId> {
 }
 
 fn update_tool_input(turn: &Turn, call: u64, input: &str) {
-    for part in lock(&turn.parts).iter_mut() {
+    for part in lock(&turn.log).parts.iter_mut() {
         if let Part::Tool {
             call: id,
             action: Action::ToolCall { input: slot, .. },

@@ -7,6 +7,7 @@ mod file_browser;
 mod files;
 mod host;
 mod input;
+mod keep_alive;
 mod links;
 #[cfg(not(target_os = "ios"))]
 mod local_daemon;
@@ -33,6 +34,7 @@ use crate::attach::Attachments;
 use crate::bots::{BotReportDto, PublishBotReport};
 use crate::display::Viewers;
 use crate::file_browser::{PublishTransfer, TransferDto, Transfers};
+use crate::keep_alive::KeepAlive;
 use crate::place::{PlaceSnapshot, Places, Publish};
 use crate::watch::{PublishSplit, Split};
 use crate::zoom::Zoom;
@@ -94,6 +96,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             });
             app.manage(places);
+            app.manage(KeepAlive::default());
             app.manage(Attachments::default());
             app.manage(Viewers::default());
             app.manage(Transfers::new(publish_transfer));
@@ -184,6 +187,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::delete_bot,
             commands::bot_history,
             commands::send_to_bot,
+            commands::subscribe_bot,
             commands::stop_bot,
             commands::bot_memory,
             commands::set_bot_memory,

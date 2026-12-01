@@ -35,12 +35,13 @@ import type { PlaceId } from "@/lib/ipc"
 import { MESSAGE_ANIMATIONS } from "@/lib/message-animations"
 
 import { BotAvatar } from "./bot-avatar"
+import { stopBotTurn, useBotBackgroundSync } from "./background-sync"
 import { ChatEventNotice } from "./chat-event-notice"
 import { appendReport, type BotUIMessage } from "./chunks"
 import { botSlashCommands } from "./commands"
 import { useBotDraft } from "./drafts"
 import { DEFAULT_EFFORT, effortChoices, effortLabel } from "./effort"
-import { stopBot, type Bot, type Effort } from "./ipc"
+import type { Bot, Effort } from "./ipc"
 import { AssistantParts } from "./parts"
 import { subscribeBotReport } from "./store"
 import { botTransport } from "./transport"
@@ -85,10 +86,20 @@ export function BotChat({
   onEffortChange: (effort: string | null) => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
-  const { messages, setMessages, sendMessage, status, error, stop } = useChat<BotUIMessage>({
+  const { messages, setMessages, sendMessage, status, error, stop, resumeStream, clearError } = useChat<BotUIMessage>({
     id: `${place}-${String(bot.id)}`,
     messages: history,
     transport,
+  })
+  const activeReplying = useBotBackgroundSync({
+    place,
+    bot: bot.id,
+    status,
+    initialReplying: replying,
+    setMessages,
+    resumeStream,
+    stop,
+    clearError,
   })
   useEffect(
     () =>
@@ -101,7 +112,7 @@ export function BotChat({
   const [stopFailure, setStopFailure] = useState<string | null>(null)
   const shouldReduceMotion = useReducedMotion()
   const running = status === "submitted" || status === "streaming"
-  const watching = replying !== null && !running && status !== "error"
+  const watching = activeReplying !== null && !running && status !== "error"
   const state = avatarState(status, messages, watching)
   const busy = running || watching
   const choices = effortChoices(efforts, bot.spec.effort)
@@ -119,15 +130,8 @@ export function BotChat({
   )
 
   function handleStop() {
-    if (running) {
-      void stop()
-      return
-    }
-    if (!watching) return
-    setStopFailure(null)
-    stopBot(place, bot.id).catch((failure: unknown) => {
-      setStopFailure(`Could not stop the bot: ${String(failure)}`)
-    })
+    if (!busy) return
+    stopBotTurn(place, bot.id, running, stop, setStopFailure)
   }
 
   async function handleSubmit({ text, files }: PromptInputMessage) {
@@ -207,10 +211,10 @@ export function BotChat({
                       ),
                     )}
                     {watching ? (
-                      <MessageScrollerItem key={replying.id} messageId={replying.id}>
+                      <MessageScrollerItem key={activeReplying.id} messageId={activeReplying.id}>
                         <Message>
                           <MessageContent className="gap-3">
-                            <AssistantParts parts={replying.parts} streaming />
+                            <AssistantParts parts={activeReplying.parts} streaming />
                           </MessageContent>
                         </Message>
                       </MessageScrollerItem>

@@ -1212,6 +1212,169 @@ async fn optional_vault_env_and_fallback_login_command_work_together() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn dropped_client_stream_does_not_stop_turn_and_persists_full_reply() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    assert_eq!(
+        host.request(BotsRequest::Subscribe(bot)).await,
+        BotsResponse::Idle
+    );
+    assert_eq!(
+        host.request(BotsRequest::Subscribe(BotId(999_999))).await,
+        BotsResponse::Error(BotsError::NotFound(BotId(999_999)))
+    );
+
+    let gate = host.dir.join("background-drop.gate");
+    {
+        let mut initial = host.client().await;
+        let (response, mut events) = initial
+            .request_stream::<Bots>(BotsRequest::Send {
+                bot,
+                text: format!("background {}", gate.display()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response, BotsResponse::Accepted);
+
+        while let Some(event) = events.next().await {
+            let event = event.unwrap();
+            if matches!(&event, BotEvent::Text(text) if text == "midway ") {
+                break;
+            }
+            assert!(
+                !matches!(event, BotEvent::Finished | BotEvent::Failed(_)),
+                "turn ended before midway: {event:?}"
+            );
+        }
+    }
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(host.replying(bot).await);
+
+    std::fs::write(&gate, "go").unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while host.replying(bot).await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "background turn did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let BotsResponse::History { messages, replying } =
+        host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    assert_eq!(replying, None);
+    let reply = messages.last().expect("bot reply persisted");
+    assert_eq!(reply.role, Role::Bot);
+    let text: String = reply
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "starting midway done in background");
+    let tool_count = reply
+        .parts
+        .iter()
+        .filter(|part| {
+            matches!(
+                part,
+                Part::Tool {
+                    outcome: Some(Outcome::Text(_)),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(tool_count, 2);
+    assert_eq!(
+        host.request(BotsRequest::Memory(bot)).await,
+        BotsResponse::Memory(vec!["step one".to_owned(), "step two".to_owned()])
+    );
+    assert_eq!(
+        host.request(BotsRequest::Subscribe(bot)).await,
+        BotsResponse::Idle
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subscribe_mid_turn_replays_parts_and_streams_remaining_events() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let gate = host.dir.join("background-subscribe.gate");
+
+    {
+        let mut initial = host.client().await;
+        let (response, mut initial_events) = initial
+            .request_stream::<Bots>(BotsRequest::Send {
+                bot,
+                text: format!("background {}", gate.display()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response, BotsResponse::Accepted);
+
+        while let Some(event) = initial_events.next().await {
+            let event = event.unwrap();
+            if matches!(&event, BotEvent::Text(text) if text == "midway ") {
+                break;
+            }
+            assert!(
+                !matches!(event, BotEvent::Finished | BotEvent::Failed(_)),
+                "turn ended before midway: {event:?}"
+            );
+        }
+    }
+
+    let mut reconnected = host.client().await;
+    let (sub_response, mut sub_events) = reconnected
+        .request_stream::<Bots>(BotsRequest::Subscribe(bot))
+        .await
+        .unwrap();
+    assert_eq!(sub_response, BotsResponse::Accepted);
+
+    let mut seen = Vec::new();
+    let mut released = false;
+    while let Some(event) = sub_events.next().await {
+        let event = event.unwrap();
+        let is_midway = matches!(&event, BotEvent::Text(text) if text.contains("midway"));
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        seen.push(event);
+        if is_midway && !released {
+            released = true;
+            std::fs::write(&gate, "go").unwrap();
+        }
+        if last {
+            break;
+        }
+    }
+
+    assert!(
+        released,
+        "reconnected subscriber did not receive replayed midway text: {seen:?}"
+    );
+    assert_eq!(seen.last(), Some(&BotEvent::Finished));
+    assert_eq!(said(&seen), "starting midway done in background");
+    let started_tools: Vec<&str> = seen
+        .iter()
+        .filter_map(|event| match event {
+            BotEvent::ToolStarted {
+                action: Action::Remember(text),
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started_tools, vec!["step one", "step two"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to_end() {
     let mut host = Host::start();
     let bot = create(&host, None).await;

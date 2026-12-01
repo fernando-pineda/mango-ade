@@ -311,6 +311,7 @@ pub enum BotsRequest {
         bot: BotId,
         text: String,
     },
+    Subscribe(BotId),
     Stop(BotId),
     Clear(BotId),
     Memory(BotId),
@@ -370,6 +371,7 @@ pub enum BotsResponse {
     Models(Vec<Model>),
     Bot(Bot),
     Accepted,
+    Idle,
     History {
         messages: Vec<ChatMessage>,
         replying: Option<Vec<Part>>,

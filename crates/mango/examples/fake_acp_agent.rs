@@ -435,6 +435,24 @@ impl Agent {
                 let visible: Vec<String> = std::env::vars().map(|(name, _)| name).collect();
                 self.say(&format!("env: {}", visible.join(",")));
             }
+            "background" => {
+                let gate = Path::new(rest);
+                self.think("planning background work");
+                self.say("starting ");
+                self.call("remember", json!({ "text": "step one" }));
+                self.say("midway ");
+                while !gate.exists() {
+                    if let Ok(message) = self
+                        .incoming
+                        .recv_timeout(std::time::Duration::from_millis(20))
+                        && message["method"] == "session/cancel"
+                    {
+                        return Ok("cancelled");
+                    }
+                }
+                self.call("remember", json!({ "text": "step two" }));
+                self.say("done in background");
+            }
             "hang" => {
                 self.say("hanging");
                 loop {
