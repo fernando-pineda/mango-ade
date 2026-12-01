@@ -40,7 +40,7 @@ if (!IS_MOBILE) startAppZoom().catch(report)
 
 startMods().catch(report)
 
-if (!IS_MOBILE) startNotifications().catch(report)
+startNotifications().catch(report)
 
 if (IS_MAC && !IS_MOBILE) watchFullscreen().catch(report)
 
