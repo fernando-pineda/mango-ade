@@ -2,18 +2,22 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { BotStatusAvatar, avatarToIndicatorState } from "./bot-avatar"
+import { BotView } from "./bot-view"
 import { BotChat } from "./chat"
-import type { BotUIMessage } from "./chunks"
+import { historyToUi, type BotUIMessage } from "./chunks"
 import { BOT_DRAFTS_STORAGE_KEY, clearBotDraft, getBotDraft, setBotDraft } from "./drafts"
 import type { Bot, Effort } from "./ipc"
 import { BotQueuePanel } from "./queue-panel"
 import {
+  botsStore,
   clearCachedBotHistory,
   dispatchBotReport,
   getCachedBotHistory,
+  resetBotHistoryCache,
   resolveBotAvatarState,
   setCachedBotHistory,
   setLiveBotAvatarState,
+  shownBotStore,
 } from "./store"
 
 const TEST_BOT: Bot = {
@@ -70,6 +74,7 @@ describe("BotChat", () => {
     vi.stubGlobal("localStorage", createMemoryStorage())
     clearBotDraft("local", TEST_BOT.id)
     clearBotDraft("local", SECOND_BOT.id)
+    resetBotHistoryCache()
     clearCachedBotHistory("local", TEST_BOT.id)
     setLiveBotAvatarState("local", TEST_BOT.id, null)
     localStorage.removeItem(BOT_DRAFTS_STORAGE_KEY)
@@ -590,11 +595,10 @@ describe("BotChat", () => {
     expect(html).not.toContain("[contain-intrinsic-size:auto_10rem]")
   })
 
-  it("caches per-bot history across version and updates cache on bot-report", () => {
+  it("caches per-bot history and updates cache on bot-report", () => {
     const initial: BotUIMessage[] = [{ id: "u1", role: "user", parts: [{ type: "text", text: "Hi" }] }]
-    setCachedBotHistory("local", TEST_BOT.id, 0, { messages: initial, replying: null })
-    expect(getCachedBotHistory("local", TEST_BOT.id, 0)?.messages).toHaveLength(1)
-    expect(getCachedBotHistory("local", TEST_BOT.id, 1)).toBeNull()
+    setCachedBotHistory("local", TEST_BOT.id, { messages: initial, replying: null })
+    expect(getCachedBotHistory("local", TEST_BOT.id)?.messages).toHaveLength(1)
 
     dispatchBotReport({
       place: "local",
@@ -607,7 +611,7 @@ describe("BotChat", () => {
         sentAtMs: 5000,
       },
     })
-    const updated = getCachedBotHistory("local", TEST_BOT.id, 0)
+    const updated = getCachedBotHistory("local", TEST_BOT.id)
     expect(updated?.messages).toHaveLength(2)
     expect(updated?.messages[1]?.role).toBe("system")
   })
@@ -686,5 +690,81 @@ describe("BotChat", () => {
     )
     expect(idleHtml).toContain('data-bot-avatar-state="idle"')
     expect(idleHtml).not.toContain('data-bot-working-ring=""')
+  })
+})
+
+describe("BotView history cache rendering", () => {
+  beforeEach(() => {
+    resetBotHistoryCache()
+    shownBotStore.set(null)
+    botsStore.set(new Map())
+  })
+
+  it("shows Loading only for cold cache and renders cached messages immediately when switching across Mac and VPS bots", () => {
+    const macBot = { ...TEST_BOT, id: 1, spec: { ...TEST_BOT.spec, name: "MacBot" } }
+    const vpsBot = { ...TEST_BOT, id: 1, spec: { ...TEST_BOT.spec, name: "VpsBot" } }
+    const coldBot = { ...SECOND_BOT, id: 2, spec: { ...TEST_BOT.spec, name: "ColdVpsBot" } }
+
+    botsStore.set(
+      new Map([
+        [
+          "local",
+          {
+            bots: [{ bot: macBot, replying: false, unseenReports: 0 }],
+            providers: [{ id: "demo", label: "Demo", restricted: false, status: { state: "ready" }, efforts: [...TEST_EFFORTS] }],
+            error: null,
+            providersError: null,
+          },
+        ],
+        [
+          "host",
+          {
+            bots: [
+              { bot: vpsBot, replying: false, unseenReports: 0 },
+              { bot: coldBot, replying: false, unseenReports: 0 },
+            ],
+            providers: [{ id: "demo", label: "Demo", restricted: false, status: { state: "ready" }, efforts: [...TEST_EFFORTS] }],
+            error: null,
+            providersError: null,
+          },
+        ],
+      ]),
+    )
+
+    shownBotStore.set({ place: "host", bot: 2 })
+    const coldHtml = renderToStaticMarkup(<BotView />)
+    expect(coldHtml).toContain("Loading…")
+
+    setCachedBotHistory(
+      "local",
+      1,
+      historyToUi({
+        messages: [{ role: "assistant", parts: [{ type: "text", text: "Mac cached message" }], sentAtMs: 1000 }],
+        replying: null,
+      }),
+    )
+    setCachedBotHistory(
+      "host",
+      1,
+      historyToUi({
+        messages: [{ role: "assistant", parts: [{ type: "text", text: "VPS cached message" }], sentAtMs: 2000 }],
+        replying: null,
+      }),
+    )
+
+    shownBotStore.set({ place: "local", bot: 1 })
+    const macHtml = renderToStaticMarkup(<BotView />)
+    expect(macHtml).toContain("Mac cached message")
+    expect(macHtml).not.toContain("Loading…")
+
+    shownBotStore.set({ place: "host", bot: 1 })
+    const vpsHtml = renderToStaticMarkup(<BotView />)
+    expect(vpsHtml).toContain("VPS cached message")
+    expect(vpsHtml).not.toContain("Loading…")
+
+    shownBotStore.set({ place: "local", bot: 1 })
+    const backToMacHtml = renderToStaticMarkup(<BotView />)
+    expect(backToMacHtml).toContain("Mac cached message")
+    expect(backToMacHtml).not.toContain("Loading…")
   })
 })

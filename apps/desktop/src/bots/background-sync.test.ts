@@ -1,5 +1,9 @@
+import { act, createElement } from "react"
+import { createRoot } from "react-dom/client"
 import type { ChatStatus } from "ai"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import type { PlaceId } from "@/lib/ipc"
 
 vi.mock("./ipc", () => ({
   botHistory: vi.fn(),
@@ -12,9 +16,24 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-import { createBotSyncController, type BotSyncActions } from "./background-sync"
-import type { BotUIMessage } from "./chunks"
-import type { StoredHistory, StoredMessage } from "./ipc"
+import {
+  createBotSyncController,
+  useBotBackgroundSync,
+  useBotHistory,
+  type BotSyncActions,
+  type LoadedBotHistory,
+} from "./background-sync"
+import { historyToUi, type BotUIMessage } from "./chunks"
+import { botHistory, deleteBot, listBots, type StoredHistory, type StoredMessage } from "./ipc"
+import {
+  chatRevisionStore,
+  dispatchBotReport,
+  getCachedBotHistory,
+  keepPlaces,
+  removeBot,
+  resetBotHistoryCache,
+  setCachedBotHistory,
+} from "./store"
 
 function reportMessage(text: string, sentAtMs = 1000): StoredMessage {
   return {
@@ -228,6 +247,430 @@ describe("bot background sync report auto-attach", () => {
       type: "text",
       text: "Finished while offline.",
       state: "done",
+    })
+  })
+
+})
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {}
+  let reject: (reason?: unknown) => void = () => {}
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done
+    reject = fail
+  })
+  return { promise, resolve, reject }
+}
+
+function userMessage(text: string, sentAtMs = 500): StoredMessage {
+  return {
+    role: "user",
+    parts: [{ type: "text", text }],
+    sentAtMs,
+  }
+}
+
+function createDomStub() {
+  const noop = () => {}
+  const FakeIFrame = function FakeIFrame() {}
+  const win = {
+    event: undefined,
+    addEventListener: noop,
+    removeEventListener: noop,
+    HTMLIFrameElement: FakeIFrame,
+  }
+  const createNode = () => ({
+    nodeType: 1,
+    style: {},
+    setAttribute: noop,
+    removeAttribute: noop,
+    addEventListener: noop,
+    removeEventListener: noop,
+    appendChild: noop,
+    removeChild: noop,
+    insertBefore: noop,
+    childNodes: [] as unknown[],
+  })
+  const doc = {
+    defaultView: win,
+    visibilityState: "visible",
+    createElement: createNode,
+    createTextNode: (value: string) => ({ nodeType: 3, nodeValue: value }),
+    createComment: (value: string) => ({ nodeType: 8, nodeValue: value }),
+    addEventListener: noop,
+    removeEventListener: noop,
+  }
+  const container = {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: doc,
+    childNodes: [] as unknown[],
+    addEventListener: noop,
+    removeEventListener: noop,
+    appendChild(node: unknown) {
+      this.childNodes.push(node)
+      return node
+    },
+    removeChild(node: unknown) {
+      return node
+    },
+    insertBefore(node: unknown) {
+      return node
+    },
+  }
+  return { win, doc, container }
+}
+
+function mountHistoryProbe() {
+  const { win, doc, container } = createDomStub()
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  vi.stubGlobal("window", win)
+  vi.stubGlobal("document", doc)
+
+  const snapshots: Array<LoadedBotHistory | null> = []
+  let latest: LoadedBotHistory | null = null
+
+  function Probe({ place, bot, version }: { place: PlaceId; bot: number; version: number }) {
+    const result = useBotHistory(place, bot, version)
+    snapshots.push(result)
+    latest = result
+    return null
+  }
+
+  const root = createRoot(container as unknown as HTMLElement)
+  return {
+    snapshots,
+    latest: () => latest,
+    render: async (place: PlaceId, bot: number, version: number) => {
+      await act(async () => {
+        root.render(createElement(Probe, { place, bot, version }))
+        await Promise.resolve()
+      })
+    },
+    unmount: async () => {
+      await act(async () => {
+        root.unmount()
+        await Promise.resolve()
+      })
+    },
+  }
+}
+
+describe("useBotHistory stale-while-revalidate cache", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    resetBotHistoryCache()
+    chatRevisionStore.set(0)
+    vi.mocked(deleteBot).mockResolvedValue(undefined)
+    vi.mocked(listBots).mockResolvedValue([])
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("returns null while loading on cold cache, then caches and renders resolved history", async () => {
+    const pending = deferred<StoredHistory>()
+    vi.mocked(botHistory).mockReturnValueOnce(pending.promise)
+
+    const probe = mountHistoryProbe()
+    await probe.render("local", 1, 0)
+
+    expect(probe.snapshots[0]).toBeNull()
+    expect(probe.latest()).toBeNull()
+    expect(botHistory).toHaveBeenCalledWith("local", 1)
+
+    await act(async () => {
+      pending.resolve({ messages: [userMessage("Hello Mac"), botMessage("Mac reply")], replying: null })
+      await flush()
+    })
+
+    expect(probe.latest()).not.toBeNull()
+    expect(probe.latest()?.key).toBe("local-1-0")
+    expect(probe.latest()?.error).toBeNull()
+    expect(probe.latest()?.loaded?.messages).toHaveLength(2)
+    expect(getCachedBotHistory("local", 1)?.messages).toHaveLength(2)
+
+    await probe.unmount()
+  })
+
+  it("renders warm cache immediately without null flash when switching between places and bots while refreshing in background", async () => {
+    const macInitial: StoredHistory = { messages: [botMessage("Mac history")], replying: null }
+    const vpsInitial: StoredHistory = { messages: [botMessage("VPS history")], replying: null }
+    const macFresh = deferred<StoredHistory>()
+    const vpsSecond = deferred<StoredHistory>()
+
+    vi.mocked(botHistory)
+      .mockResolvedValueOnce(macInitial)
+      .mockResolvedValueOnce(vpsInitial)
+      .mockReturnValueOnce(macFresh.promise)
+      .mockReturnValueOnce(vpsSecond.promise)
+
+    const probe = mountHistoryProbe()
+    await probe.render("local", 1, 0)
+    await act(async () => {
+      await flush()
+    })
+    expect(probe.latest()?.loaded?.messages[0]?.parts[0]).toEqual({ type: "text", text: "Mac history", state: "done" })
+
+    await probe.render("host", 1, 0)
+    await act(async () => {
+      await flush()
+    })
+    expect(probe.latest()?.loaded?.messages[0]?.parts[0]).toEqual({ type: "text", text: "VPS history", state: "done" })
+
+    const beforeSwitchCount = probe.snapshots.length
+    await probe.render("local", 1, 0)
+    const switchSnapshots = probe.snapshots.slice(beforeSwitchCount)
+    expect(switchSnapshots.length).toBeGreaterThan(0)
+    expect(switchSnapshots.every((entry) => entry !== null && entry.loaded !== null)).toBe(true)
+    expect(switchSnapshots[0]?.loaded?.messages[0]?.parts[0]).toEqual({
+      type: "text",
+      text: "Mac history",
+      state: "done",
+    })
+
+    await act(async () => {
+      macFresh.resolve({
+        messages: [botMessage("Mac history"), botMessage("Mac updated reply")],
+        replying: null,
+      })
+      await flush()
+    })
+
+    expect(probe.latest()?.loaded?.messages).toHaveLength(2)
+    expect(probe.latest()?.loaded?.messages[1]?.parts[0]).toEqual({
+      type: "text",
+      text: "Mac updated reply",
+      state: "done",
+    })
+
+    const beforeHostSwitchCount = probe.snapshots.length
+    await probe.render("host", 1, 0)
+    const hostSwitchSnapshots = probe.snapshots.slice(beforeHostSwitchCount)
+    expect(hostSwitchSnapshots[0]?.loaded?.messages[0]?.parts[0]).toEqual({
+      type: "text",
+      text: "VPS history",
+      state: "done",
+    })
+
+    await act(async () => {
+      vpsSecond.resolve(vpsInitial)
+      await flush()
+    })
+
+    await probe.unmount()
+  })
+
+  it("ignores stale out-of-order IPC responses across rapid switches", async () => {
+    const firstMac = deferred<StoredHistory>()
+    const firstVps = deferred<StoredHistory>()
+    const secondMac = deferred<StoredHistory>()
+
+    vi.mocked(botHistory)
+      .mockReturnValueOnce(firstMac.promise)
+      .mockReturnValueOnce(firstVps.promise)
+      .mockReturnValueOnce(secondMac.promise)
+
+    const probe = mountHistoryProbe()
+    await probe.render("local", 1, 0)
+    await probe.render("host", 2, 0)
+    await probe.render("local", 1, 0)
+
+    await act(async () => {
+      secondMac.resolve({ messages: [botMessage("Newest Mac message")], replying: null })
+      await flush()
+    })
+    expect(probe.latest()?.loaded?.messages[0]?.parts[0]).toEqual({
+      type: "text",
+      text: "Newest Mac message",
+      state: "done",
+    })
+
+    await act(async () => {
+      firstVps.resolve({ messages: [botMessage("Stale VPS message")], replying: null })
+      firstMac.resolve({ messages: [botMessage("Stale Mac message")], replying: null })
+      await flush()
+    })
+
+    expect(probe.latest()?.loaded?.messages[0]?.parts[0]).toEqual({
+      type: "text",
+      text: "Newest Mac message",
+      state: "done",
+    })
+    expect(getCachedBotHistory("host", 2)).toBeNull()
+
+    await probe.unmount()
+  })
+
+  it("keeps cached content visible when background refresh rejects", async () => {
+    setCachedBotHistory("host", 5, historyToUi({ messages: [botMessage("Cached VPS reply")], replying: null }))
+    const failedRefresh = deferred<StoredHistory>()
+    vi.mocked(botHistory).mockReturnValueOnce(failedRefresh.promise)
+
+    const probe = mountHistoryProbe()
+    await probe.render("host", 5, 0)
+
+    expect(probe.latest()?.loaded?.messages[0]?.parts[0]).toEqual({
+      type: "text",
+      text: "Cached VPS reply",
+      state: "done",
+    })
+    expect(probe.latest()?.error).toBeNull()
+
+    await act(async () => {
+      failedRefresh.reject(new Error("QUIC timeout"))
+      await flush()
+    })
+
+    expect(probe.latest()?.loaded?.messages[0]?.parts[0]).toEqual({
+      type: "text",
+      text: "Cached VPS reply",
+      state: "done",
+    })
+    expect(probe.latest()?.error).toContain("QUIC timeout")
+
+    await probe.unmount()
+  })
+
+  it("refreshes and updates cache on chatRevisionStore version bump without null flash", async () => {
+    setCachedBotHistory("local", 3, historyToUi({ messages: [botMessage("Before task run")], replying: null }))
+    const initialRefresh = deferred<StoredHistory>()
+    const bumpedRefresh = deferred<StoredHistory>()
+    vi.mocked(botHistory)
+      .mockReturnValueOnce(initialRefresh.promise)
+      .mockReturnValueOnce(bumpedRefresh.promise)
+
+    const probe = mountHistoryProbe()
+    await probe.render("local", 3, 0)
+    await act(async () => {
+      initialRefresh.resolve({ messages: [botMessage("Before task run")], replying: null })
+      await flush()
+    })
+
+    const beforeBumpCount = probe.snapshots.length
+    await probe.render("local", 3, 1)
+    const bumpSnapshots = probe.snapshots.slice(beforeBumpCount)
+    expect(bumpSnapshots[0]?.key).toBe("local-3-1")
+    expect(bumpSnapshots[0]?.loaded?.messages[0]?.parts[0]).toEqual({
+      type: "text",
+      text: "Before task run",
+      state: "done",
+    })
+
+    await act(async () => {
+      bumpedRefresh.resolve({
+        messages: [botMessage("Before task run"), userMessage("Automated task prompt")],
+        replying: [{ type: "text", text: "Running task..." }],
+      })
+      await flush()
+    })
+
+    expect(probe.latest()?.loaded?.messages).toHaveLength(2)
+    expect(probe.latest()?.loaded?.replying).not.toBeNull()
+    expect(getCachedBotHistory("local", 3)?.messages).toHaveLength(2)
+
+    await probe.unmount()
+  })
+
+  it("clears cache entries on removeBot, keepPlaces, and updates warm cache on dispatchBotReport", async () => {
+    setCachedBotHistory("local", 1, historyToUi({ messages: [botMessage("Local 1")], replying: null }))
+    setCachedBotHistory("host", 1, historyToUi({ messages: [botMessage("Host 1")], replying: null }))
+
+    dispatchBotReport({
+      place: "local",
+      bot: 1,
+      message: reportMessage("Worker report"),
+    })
+    expect(getCachedBotHistory("local", 1)?.messages).toHaveLength(2)
+
+    dispatchBotReport({
+      place: "local",
+      bot: 99,
+      message: reportMessage("Cold bot report"),
+    })
+    expect(getCachedBotHistory("local", 99)).toBeNull()
+
+    await removeBot("local", 1)
+    expect(getCachedBotHistory("local", 1)).toBeNull()
+    expect(getCachedBotHistory("host", 1)).not.toBeNull()
+
+    keepPlaces(["local"])
+    expect(getCachedBotHistory("host", 1)).toBeNull()
+  })
+
+  it("syncs updated history prop into useChat when idle and avoids clobbering active streams", async () => {
+    const { win, doc, container } = createDomStub()
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+    vi.stubGlobal("window", win)
+    vi.stubGlobal("document", doc)
+
+    let currentMessages: BotUIMessage[] = historyToUi({ messages: [botMessage("Initial")], replying: null }).messages
+    const setMessages = vi.fn((update: BotUIMessage[] | ((prev: BotUIMessage[]) => BotUIMessage[])) => {
+      currentMessages = typeof update === "function" ? update(currentMessages) : update
+    })
+    const resumeStream = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const stop = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const clearError = vi.fn<() => void>()
+
+    function SyncProbe({
+      status,
+      messages,
+      history,
+    }: {
+      status: ChatStatus
+      messages: BotUIMessage[]
+      history: BotUIMessage[]
+    }) {
+      useBotBackgroundSync({
+        place: "local",
+        bot: 7,
+        status,
+        messages,
+        history,
+        initialReplying: null,
+        setMessages,
+        resumeStream,
+        stop,
+        clearError,
+      })
+      return null
+    }
+
+    const root = createRoot(container as unknown as HTMLElement)
+    const renderSync = async (status: ChatStatus, messages: BotUIMessage[], history: BotUIMessage[]) => {
+      await act(async () => {
+        root.render(createElement(SyncProbe, { status, messages, history }))
+        await Promise.resolve()
+      })
+    }
+
+    const initialHistory = currentMessages
+    await renderSync("ready", initialHistory, initialHistory)
+    expect(setMessages).not.toHaveBeenCalled()
+
+    const refreshedHistory = historyToUi({
+      messages: [botMessage("Initial"), botMessage("Refreshed")],
+      replying: null,
+    }).messages
+    await renderSync("ready", initialHistory, refreshedHistory)
+    expect(setMessages).toHaveBeenCalledWith(refreshedHistory)
+
+    setMessages.mockClear()
+    const streamingMessages = historyToUi({
+      messages: [botMessage("Initial"), userMessage("Live prompt"), botMessage("Partial")],
+      replying: null,
+    }).messages
+    const staleHistory = historyToUi({ messages: [botMessage("Older")], replying: null }).messages
+    await renderSync("streaming", streamingMessages, staleHistory)
+    expect(setMessages).not.toHaveBeenCalled()
+
+    await renderSync("ready", streamingMessages, staleHistory)
+    expect(getCachedBotHistory("local", 7)?.messages).toHaveLength(3)
+
+    await act(async () => {
+      root.unmount()
+      await Promise.resolve()
     })
   })
 })

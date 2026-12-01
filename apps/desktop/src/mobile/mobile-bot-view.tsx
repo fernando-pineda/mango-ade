@@ -77,8 +77,7 @@ function MobileBotChat({
     bot: bot.id,
     status,
     messages,
-    revalidatedHistory: history,
-    revalidatedReplying: replying,
+    history,
     initialReplying: replying,
     setMessages,
     resumeStream,
@@ -336,7 +335,7 @@ function LoadedBotPane({
       place={place}
       revalidated={history.revalidated}
       replying={history.loaded.replying}
-      subtitle={subtitle}
+      subtitle={history.error === null ? subtitle : `Could not refresh: ${history.error}`}
       onOpenDrawer={onOpenDrawer}
     />
   )
