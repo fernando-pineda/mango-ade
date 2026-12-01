@@ -1,0 +1,650 @@
+use std::collections::HashMap;
+use std::fs::DirBuilder;
+use std::net::SocketAddr;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mango_bots::{BotsConfig, BotsService, COMPOSIO_VAULT_ENTRY, Host};
+use mango_client::Client;
+use mango_daemon::{DaemonConfig, Services, serve_until};
+use mango_protocol::bots::{
+    Action, AutomatedTaskSpec, Avatar, Bot, BotId, BotSpec, Bots, BotsRequest, BotsResponse,
+    ComposioConnectionState, Computer, Outcome, Part, Role, TaskRunStatus,
+};
+use mango_protocol::session::{SessionId, SessionInfo};
+use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+
+struct NoNetwork;
+
+impl IdentitySource for NoNetwork {
+    async fn local(&self) -> Result<LocalNode, IdentityError> {
+        Err(IdentityError::NotRunning("Stopped".to_owned()))
+    }
+
+    async fn whois(&self, _peer: SocketAddr) -> Result<Option<UserId>, IdentityError> {
+        Ok(None)
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeHost {
+    secrets: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl FakeHost {
+    fn set_secret(&self, key: &str, value: &str) {
+        self.secrets
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), value.to_owned());
+    }
+}
+
+impl Host for FakeHost {
+    async fn agents(&self) -> Result<Vec<SessionInfo>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn prompt(&self, _agent: SessionId, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn read(&self, _agent: SessionId, _lines: u32) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    async fn browse(&self, _bot: BotId, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn screenshot(&self, _bot: BotId) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn open_screen(&self, _bot: BotId) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
+
+    async fn computer(&self, _bot: BotId, _action: Computer) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn close_display(&self, _bot: BotId) {}
+
+    async fn password(&self, entry: &str) -> Result<Option<String>, String> {
+        Ok(self.secrets.lock().unwrap().get(entry).cloned())
+    }
+
+    async fn login_env(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    async fn read_login_env_again(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+}
+
+#[derive(Default)]
+struct MockComposioState {
+    expected_api_key: String,
+    auth_configs: HashMap<String, String>,
+    accounts: Vec<MockAccount>,
+    executed: Vec<(String, Value)>,
+}
+
+#[derive(Clone)]
+struct MockAccount {
+    id: String,
+    user_id: String,
+    toolkit: String,
+    status: String,
+    auth_config_id: String,
+}
+
+struct MockComposioServer {
+    base_url: String,
+    state: Arc<Mutex<MockComposioState>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockComposioServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+impl MockComposioServer {
+    async fn start(expected_api_key: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(MockComposioState {
+            expected_api_key: expected_api_key.to_owned(),
+            ..MockComposioState::default()
+        }));
+        let shared = state.clone();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let state = shared.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_length = 0usize;
+                    loop {
+                        let Ok(read) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..read]);
+                        if header_end.is_none()
+                            && let Some(pos) =
+                                buf.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let headers = String::from_utf8_lossy(&buf[..pos]);
+                            for line in headers.lines() {
+                                if let Some((name, value)) = line.split_once(':')
+                                    && name.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_length = value.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_length
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else {
+                        return;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                    let body = String::from_utf8_lossy(&buf[end..end + content_length]).to_string();
+                    let (status, payload) = route_mock(&state, &head, &body);
+                    let response_body = payload.to_string();
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                        response_body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        Self {
+            base_url: format!("http://{addr}/api/v3"),
+            state,
+            handle,
+        }
+    }
+
+    fn activate_account(&self, connected_account_id: &str) {
+        let mut guard = self.state.lock().unwrap();
+        for account in &mut guard.accounts {
+            if account.id == connected_account_id {
+                account.status = "ACTIVE".to_owned();
+            }
+        }
+    }
+}
+
+fn route_mock(
+    state: &Arc<Mutex<MockComposioState>>,
+    head: &str,
+    body: &str,
+) -> (&'static str, Value) {
+    let mut lines = head.lines();
+    let request_line = lines.next().unwrap_or_default();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let target = parts.next().unwrap_or_default();
+    let api_key = lines.find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("x-api-key")
+            .then(|| value.trim().to_owned())
+    });
+    let mut guard = state.lock().unwrap();
+    if api_key.as_deref() != Some(guard.expected_api_key.as_str()) {
+        return ("401 Unauthorized", json!({ "message": "invalid api key" }));
+    }
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let query_param = |key: &str| {
+        query.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            (k == key).then_some(v)
+        })
+    };
+    let json_body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    match (method, path) {
+        ("GET", "/api/v3/connected_accounts") => {
+            let user_id = query_param("user_ids").unwrap_or_default();
+            let items: Vec<Value> = guard
+                .accounts
+                .iter()
+                .filter(|account| user_id.is_empty() || account.user_id == user_id)
+                .map(|account| {
+                    json!({
+                        "id": account.id,
+                        "status": account.status,
+                        "toolkit": { "slug": account.toolkit },
+                        "auth_config": { "id": account.auth_config_id },
+                    })
+                })
+                .collect();
+            ("200 OK", json!({ "items": items }))
+        }
+        ("GET", "/api/v3/toolkits") => (
+            "200 OK",
+            json!({
+                "items": [
+                    { "slug": "github", "name": "GitHub" },
+                    { "slug": "linear", "name": "Linear" }
+                ]
+            }),
+        ),
+        ("GET", "/api/v3/auth_configs") => {
+            let toolkit = query_param("toolkit_slug").unwrap_or_default();
+            let items: Vec<Value> = guard
+                .auth_configs
+                .get(toolkit)
+                .map(|id| vec![json!({ "id": id, "toolkit": { "slug": toolkit } })])
+                .unwrap_or_default();
+            ("200 OK", json!({ "items": items }))
+        }
+        ("POST", "/api/v3/auth_configs") => {
+            let toolkit = json_body
+                .pointer("/toolkit/slug")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned();
+            let id = format!("ac_{toolkit}_1");
+            guard.auth_configs.insert(toolkit, id.clone());
+            ("200 OK", json!({ "auth_config": { "id": id } }))
+        }
+        ("POST", "/api/v3/connected_accounts/link") => {
+            let auth_config_id = json_body["auth_config_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let user_id = json_body["user_id"].as_str().unwrap_or_default().to_owned();
+            let toolkit = guard
+                .auth_configs
+                .iter()
+                .find_map(|(slug, id)| (id == &auth_config_id).then(|| slug.clone()))
+                .unwrap_or_else(|| "github".to_owned());
+            let id = format!("ca_{}_{}", toolkit, guard.accounts.len() + 1);
+            guard.accounts.push(MockAccount {
+                id: id.clone(),
+                user_id,
+                toolkit: toolkit.clone(),
+                status: "INITIATED".to_owned(),
+                auth_config_id,
+            });
+            (
+                "200 OK",
+                json!({
+                    "redirect_url": format!("https://connect.composio.dev/link/{id}"),
+                    "connected_account_id": id,
+                }),
+            )
+        }
+        ("GET", "/api/v3/tools") => {
+            let toolkit = query_param("toolkit_slug").unwrap_or("github");
+            (
+                "200 OK",
+                json!({
+                    "items": [
+                        {
+                            "slug": format!("{}_LIST_ITEMS", toolkit.to_ascii_uppercase()),
+                            "name": "List items",
+                            "description": "Lists recent items",
+                            "toolkit": { "slug": toolkit }
+                        }
+                    ]
+                }),
+            )
+        }
+        ("POST", path) if path.starts_with("/api/v3/tools/execute/") => {
+            let slug = path.trim_start_matches("/api/v3/tools/execute/").to_owned();
+            guard.executed.push((slug.clone(), json_body.clone()));
+            (
+                "200 OK",
+                json!({
+                    "successful": true,
+                    "data": {
+                        "action": slug,
+                        "count": 3,
+                        "account": json_body.get("connected_account_id")
+                    }
+                }),
+            )
+        }
+        _ => (
+            "404 Not Found",
+            json!({ "message": format!("unhandled {method} {path}") }),
+        ),
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+        DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn test_bot_spec(name: &str) -> BotSpec {
+    BotSpec {
+        name: name.to_owned(),
+        avatar: Avatar {
+            shape: "mug".to_owned(),
+            color: "#ff6a1a".to_owned(),
+        },
+        provider: "demo".to_owned(),
+        model: None,
+        effort: None,
+        soul: String::new(),
+        instructions: String::new(),
+    }
+}
+
+async fn send(client: &mut Client, request: BotsRequest) -> BotsResponse {
+    client.request::<Bots>(request).await.unwrap()
+}
+
+async fn create_bot(client: &mut Client, name: &str) -> Bot {
+    match send(client, BotsRequest::Create(test_bot_spec(name))).await {
+        BotsResponse::Bot(bot) => bot,
+        other => panic!("expected Bot response, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
+    let temp = TempDir::new("mbt");
+    let home = temp.0.join("home");
+    std::fs::create_dir_all(home.join(".config/mango")).unwrap();
+    std::fs::write(
+        home.join(".config/mango/mcp.json"),
+        json!({
+            "mcpServers": {
+                "github-mcp": { "command": "npx", "args": ["-y", "github-server"] },
+                "slack": { "url": "https://mcp.example.com/slack" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let server = MockComposioServer::start("test-composio-secret").await;
+    let host = FakeHost::default();
+    let socket = temp.0.join("mango.sock");
+    let service = BotsService::open(
+        BotsConfig {
+            state_dir: temp.0.join("state"),
+            providers_file: temp.0.join("providers.toml"),
+            mango_program: PathBuf::from("mango"),
+            daemon_socket: socket.clone(),
+            composio_base_url: Some(server.base_url.clone()),
+            mcp_home: Some(home),
+            task_poll_interval: Some(Duration::from_millis(80)),
+        },
+        host.clone(),
+    )
+    .unwrap();
+    let services = Services::new().with(service).unwrap();
+    let (shutdown, stopped) = oneshot::channel();
+    let daemon_task = tokio::spawn(serve_until(
+        DaemonConfig {
+            socket: socket.clone(),
+            quic_port: None,
+        },
+        NoNetwork,
+        services,
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !socket.exists() {
+        if daemon_task.is_finished() {
+            let outcome = daemon_task.await.unwrap();
+            panic!("daemon exited before creating socket: {outcome:?}");
+        }
+        assert!(tokio::time::Instant::now() < wait_deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut client = Client::connect_unix(&socket).await.unwrap();
+    let bot = create_bot(&mut client, "OpsBot").await;
+
+    let initial = match send(&mut client, BotsRequest::ComposioStatus(bot.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    assert!(!initial.configured);
+    assert_eq!(initial.vault_entry, COMPOSIO_VAULT_ENTRY);
+    assert_eq!(initial.detected_mcps.len(), 2);
+    assert!(
+        initial
+            .integrations
+            .iter()
+            .any(|item| item.toolkit == "github")
+    );
+    assert!(
+        initial
+            .integrations
+            .iter()
+            .any(|item| item.toolkit == "slack")
+    );
+
+    host.set_secret(COMPOSIO_VAULT_ENTRY, "test-composio-secret");
+
+    let link = match send(
+        &mut client,
+        BotsRequest::ComposioConnect {
+            bot: bot.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioAuthLink(link) => link,
+        other => panic!("expected ComposioAuthLink, got {other:?}"),
+    };
+    assert_eq!(link.toolkit, "github");
+    assert!(
+        link.redirect_url
+            .starts_with("https://connect.composio.dev/link/")
+    );
+    let account_id = link.connected_account_id.clone().expect("account id");
+
+    let pending = match send(&mut client, BotsRequest::ComposioStatus(bot.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    assert!(pending.configured);
+    let github_pending = pending
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(github_pending.state, ComposioConnectionState::Pending);
+
+    server.activate_account(&account_id);
+
+    let connected = match send(&mut client, BotsRequest::ComposioStatus(bot.id)).await {
+        BotsResponse::ComposioStatus(overview) => overview,
+        other => panic!("expected ComposioStatus, got {other:?}"),
+    };
+    let github_connected = connected
+        .integrations
+        .iter()
+        .find(|item| item.toolkit == "github")
+        .unwrap();
+    assert_eq!(github_connected.state, ComposioConnectionState::Connected);
+    assert_eq!(
+        github_connected.connected_account_id.as_deref(),
+        Some(account_id.as_str())
+    );
+
+    let actions = match send(
+        &mut client,
+        BotsRequest::ComposioActions {
+            bot: bot.id,
+            toolkit: "github".to_owned(),
+        },
+    )
+    .await
+    {
+        BotsResponse::ComposioActions(actions) => actions,
+        other => panic!("expected ComposioActions, got {other:?}"),
+    };
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].slug, "GITHUB_LIST_ITEMS");
+
+    let manual_task = match send(
+        &mut client,
+        BotsRequest::CreateTask {
+            bot: bot.id,
+            spec: AutomatedTaskSpec {
+                name: "Sync issues".to_owned(),
+                toolkit: "github".to_owned(),
+                action: "GITHUB_LIST_ITEMS".to_owned(),
+                params_json: r#"{"repo":"mango-ade"}"#.to_owned(),
+                schedule_secs: 0,
+                enabled: false,
+            },
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    assert_eq!(manual_task.last_status, TaskRunStatus::Idle);
+
+    let executed = match send(
+        &mut client,
+        BotsRequest::RunTask {
+            bot: bot.id,
+            task: manual_task.id,
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task after RunTask, got {other:?}"),
+    };
+    assert_eq!(executed.last_status, TaskRunStatus::Succeeded);
+    assert!(executed.last_run_ms.is_some());
+    assert!(
+        executed
+            .last_output
+            .as_deref()
+            .unwrap_or_default()
+            .contains("GITHUB_LIST_ITEMS")
+    );
+
+    let scheduled_task = match send(
+        &mut client,
+        BotsRequest::CreateTask {
+            bot: bot.id,
+            spec: AutomatedTaskSpec {
+                name: "Hourly check".to_owned(),
+                toolkit: "github".to_owned(),
+                action: "GITHUB_LIST_ITEMS".to_owned(),
+                params_json: r#"{"state":"open"}"#.to_owned(),
+                schedule_secs: 60,
+                enabled: true,
+            },
+        },
+    )
+    .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected scheduled Task, got {other:?}"),
+    };
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let tasks = match send(&mut client, BotsRequest::ListTasks(bot.id)).await {
+            BotsResponse::Tasks(tasks) => tasks,
+            other => panic!("expected Tasks, got {other:?}"),
+        };
+        let found = tasks
+            .iter()
+            .find(|task| task.id == scheduled_task.id)
+            .unwrap();
+        if found.last_status == TaskRunStatus::Succeeded {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "scheduled task did not fire in time: {found:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let history = match send(&mut client, BotsRequest::History(bot.id)).await {
+        BotsResponse::History { messages, .. } => messages,
+        other => panic!("expected History, got {other:?}"),
+    };
+    assert!(history.len() >= 2);
+    assert!(history.iter().all(|message| message.role == Role::Bot));
+    assert!(history.iter().any(|message| {
+        message.parts.iter().any(|part| {
+            matches!(
+                part,
+                Part::Tool {
+                    action: Action::ComposioExecute { toolkit, action, .. },
+                    outcome: Some(Outcome::Text(_)),
+                    ..
+                } if toolkit == "github" && action == "GITHUB_LIST_ITEMS"
+            )
+        }) && message
+            .parts
+            .iter()
+            .any(|part| matches!(part, Part::Text(text) if text.contains("Hourly check")))
+    }));
+
+    let executed_calls = server.state.lock().unwrap().executed.clone();
+    assert!(executed_calls.len() >= 2);
+    assert_eq!(
+        executed_calls[0].1["connected_account_id"],
+        Value::String(account_id)
+    );
+
+    let deleted = send(
+        &mut client,
+        BotsRequest::DeleteTask {
+            bot: bot.id,
+            task: manual_task.id,
+        },
+    )
+    .await;
+    assert_eq!(deleted, BotsResponse::Accepted);
+
+    let _ = shutdown.send(());
+    let _ = daemon_task.await;
+}

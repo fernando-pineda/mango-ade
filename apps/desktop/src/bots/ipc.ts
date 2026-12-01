@@ -61,6 +61,13 @@ export const actionSchema = v.variant("name", [
   v.object({ name: v.literal("browser_open"), url: v.string() }),
   v.object({ name: v.literal("screenshot") }),
   v.object({ name: v.literal("computer"), summary: v.string() }),
+  v.object({ name: v.literal("composio_list") }),
+  v.object({
+    name: v.literal("composio_execute"),
+    toolkit: v.string(),
+    action: v.string(),
+    params_json: v.string(),
+  }),
 ])
 
 export const outcomeSchema = v.variant("type", [

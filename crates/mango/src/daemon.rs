@@ -117,6 +117,9 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             providers_file,
             mango_program,
             daemon_socket: socket.clone(),
+            composio_base_url: None,
+            mcp_home: None,
+            task_poll_interval: None,
         },
         BotHost {
             sessions: sessions.clone(),

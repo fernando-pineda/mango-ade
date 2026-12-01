@@ -1,7 +1,10 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use mango_protocol::bots::{Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage, Role};
+use mango_protocol::bots::{
+    AutomatedTask, AutomatedTaskSpec, Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage, Role,
+    TaskRunStatus,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const SCHEMA: &str = "
@@ -30,9 +33,24 @@ CREATE TABLE IF NOT EXISTS memory (
     bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS automated_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    toolkit TEXT NOT NULL,
+    action TEXT NOT NULL,
+    params_json TEXT NOT NULL,
+    schedule_secs INTEGER NOT NULL,
+    enabled INTEGER NOT NULL,
+    last_run_ms INTEGER,
+    last_status TEXT NOT NULL DEFAULT 'idle',
+    last_output TEXT
+);
+CREATE INDEX IF NOT EXISTS automated_tasks_by_bot ON automated_tasks (bot, id);
 ";
 
 const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions";
+const TASK_COLUMNS: &str = "id, bot, name, toolkit, action, params_json, schedule_secs, enabled, last_run_ms, last_status, last_output";
 
 pub(crate) struct Store(Mutex<Connection>);
 
@@ -203,6 +221,142 @@ impl Store {
         transaction.commit().map_err(storage)
     }
 
+    pub(crate) fn tasks(&self, bot: BotId) -> Result<Vec<AutomatedTask>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM automated_tasks WHERE bot = ?1 ORDER BY id"
+            ))
+            .map_err(storage)?;
+        let rows = statement.query_map([bot.0], task_row).map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn task(&self, bot: BotId, id: u64) -> Result<AutomatedTask, BotsError> {
+        self.connection()
+            .query_row(
+                &format!("SELECT {TASK_COLUMNS} FROM automated_tasks WHERE bot = ?1 AND id = ?2"),
+                params![bot.0, id],
+                task_row,
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or_else(|| BotsError::Refused(format!("there is no automated task {id}")))
+    }
+
+    pub(crate) fn due_tasks(&self, now_ms: u64) -> Result<Vec<AutomatedTask>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM automated_tasks
+                 WHERE enabled = 1 AND schedule_secs > 0
+                   AND (last_run_ms IS NULL OR last_run_ms + schedule_secs * 1000 <= ?1)
+                 ORDER BY id"
+            ))
+            .map_err(storage)?;
+        let rows = statement.query_map([now_ms], task_row).map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn create_task(
+        &self,
+        bot: BotId,
+        spec: AutomatedTaskSpec,
+    ) -> Result<AutomatedTask, BotsError> {
+        let connection = self.connection();
+        connection
+            .execute(
+                "INSERT INTO automated_tasks (bot, name, toolkit, action, params_json, schedule_secs, enabled, last_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'idle')",
+                params![
+                    bot.0,
+                    spec.name,
+                    spec.toolkit,
+                    spec.action,
+                    spec.params_json,
+                    spec.schedule_secs,
+                    i64::from(spec.enabled),
+                ],
+            )
+            .map_err(storage)?;
+        let id = u64::try_from(connection.last_insert_rowid()).map_err(storage)?;
+        Ok(AutomatedTask {
+            id,
+            bot,
+            spec,
+            last_run_ms: None,
+            last_status: TaskRunStatus::Idle,
+            last_output: None,
+        })
+    }
+
+    pub(crate) fn update_task(
+        &self,
+        bot: BotId,
+        id: u64,
+        spec: AutomatedTaskSpec,
+    ) -> Result<AutomatedTask, BotsError> {
+        let changed = self
+            .connection()
+            .execute(
+                "UPDATE automated_tasks
+                 SET name = ?3, toolkit = ?4, action = ?5, params_json = ?6, schedule_secs = ?7, enabled = ?8
+                 WHERE bot = ?1 AND id = ?2",
+                params![
+                    bot.0,
+                    id,
+                    spec.name,
+                    spec.toolkit,
+                    spec.action,
+                    spec.params_json,
+                    spec.schedule_secs,
+                    i64::from(spec.enabled),
+                ],
+            )
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::Refused(format!(
+                "there is no automated task {id}"
+            )));
+        }
+        self.task(bot, id)
+    }
+
+    pub(crate) fn delete_task(&self, bot: BotId, id: u64) -> Result<(), BotsError> {
+        let changed = self
+            .connection()
+            .execute(
+                "DELETE FROM automated_tasks WHERE bot = ?1 AND id = ?2",
+                params![bot.0, id],
+            )
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::Refused(format!(
+                "there is no automated task {id}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_task_run(
+        &self,
+        bot: BotId,
+        id: u64,
+        ran_at_ms: Option<u64>,
+        status: TaskRunStatus,
+        output: Option<&str>,
+    ) -> Result<AutomatedTask, BotsError> {
+        self.connection()
+            .execute(
+                "UPDATE automated_tasks
+                 SET last_run_ms = COALESCE(?3, last_run_ms), last_status = ?4, last_output = ?5
+                 WHERE bot = ?1 AND id = ?2",
+                params![bot.0, id, ran_at_ms, status_as_str(status), output],
+            )
+            .map_err(storage)?;
+        self.task(bot, id)
+    }
+
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -234,6 +388,43 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             soul: row.get(7)?,
             instructions: row.get(8)?,
         },
+    })
+}
+
+fn status_as_str(status: TaskRunStatus) -> &'static str {
+    match status {
+        TaskRunStatus::Idle => "idle",
+        TaskRunStatus::Running => "running",
+        TaskRunStatus::Succeeded => "succeeded",
+        TaskRunStatus::Failed => "failed",
+    }
+}
+
+fn parse_status(value: &str) -> TaskRunStatus {
+    match value {
+        "running" => TaskRunStatus::Running,
+        "succeeded" => TaskRunStatus::Succeeded,
+        "failed" => TaskRunStatus::Failed,
+        _ => TaskRunStatus::Idle,
+    }
+}
+
+fn task_row(row: &Row<'_>) -> rusqlite::Result<AutomatedTask> {
+    let status: String = row.get(9)?;
+    Ok(AutomatedTask {
+        id: row.get(0)?,
+        bot: BotId(row.get(1)?),
+        spec: AutomatedTaskSpec {
+            name: row.get(2)?,
+            toolkit: row.get(3)?,
+            action: row.get(4)?,
+            params_json: row.get(5)?,
+            schedule_secs: row.get(6)?,
+            enabled: row.get::<_, i64>(7)? != 0,
+        },
+        last_run_ms: row.get(8)?,
+        last_status: parse_status(&status),
+        last_output: row.get(10)?,
     })
 }
 

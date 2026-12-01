@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 
+import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { BrushIcon } from "@/components/animate-ui/icons/brush"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
@@ -12,6 +13,7 @@ import { BotChat } from "./chat"
 import { historyToUi, type UiHistory } from "./chunks"
 import { effortLabel } from "./effort"
 import { botHistory, saveBot, type Bot, type Provider } from "./ipc"
+import { ComposioDialog } from "./composio-dialog"
 import { ScreenDialog } from "./screen-dialog"
 import { botDeletionStore, botEditorStore, botsStore, chatRevisionStore, clearChat, loadProviders, refreshBots, shownBotStore } from "./store"
 
@@ -20,10 +22,12 @@ const WATCH_INTERVAL_MS = 1500
 type History = { key: string; loaded: UiHistory | null; revision: number; error: string | null }
 
 function useHistory(place: PlaceId, bot: number, version: number): History | null {
-  const key = `${place}-${String(bot)}-${String(version)}`
+  const botKey = `${place}-${String(bot)}`
+  const key = `${botKey}-${String(version)}`
   const [history, setHistory] = useState<History | null>(null)
   const [tick, setTick] = useState(0)
-  const replying = history?.key === key && history.loaded?.replying != null
+  const sameBot = history !== null && history.key.startsWith(`${botKey}-`)
+  const replying = sameBot && history.loaded?.replying != null
   useEffect(() => {
     let current = true
     botHistory(place, bot).then(
@@ -33,7 +37,7 @@ function useHistory(place: PlaceId, bot: number, version: number): History | nul
       (failure: unknown) => {
         if (!current) return
         setHistory((previous) =>
-          previous?.key === key && previous.loaded !== null
+          previous?.key.startsWith(`${botKey}-`) && previous.loaded !== null
             ? { ...previous, error: String(failure) }
             : { key, loaded: null, revision: 0, error: String(failure) },
         )
@@ -42,7 +46,7 @@ function useHistory(place: PlaceId, bot: number, version: number): History | nul
     return () => {
       current = false
     }
-  }, [place, bot, key, tick])
+  }, [place, bot, botKey, key, tick])
   useEffect(() => {
     if (!replying) return
     const timer = setTimeout(() => {
@@ -52,12 +56,13 @@ function useHistory(place: PlaceId, bot: number, version: number): History | nul
       clearTimeout(timer)
     }
   }, [replying, history])
-  return history?.key === key ? history : null
+  return sameBot ? history : null
 }
 
 function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; providers: readonly Provider[] | null }) {
   const version = chatRevisionStore.use((current) => current)
   const [screenOpen, setScreenOpen] = useState(false)
+  const [composioOpen, setComposioOpen] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [clearFailure, setClearFailure] = useState<string | null>(null)
   const [savingEffort, setSavingEffort] = useState(false)
@@ -80,6 +85,20 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
 
   const actions = (
     <div className="flex shrink-0 items-center gap-1">
+      <Button
+        aria-label="Conectar MCPs"
+        data-connect-mcps=""
+        size="sm"
+        title="Conectar MCPs y tareas automatizadas"
+        type="button"
+        variant="outline"
+        onClick={() => {
+          setComposioOpen(true)
+        }}
+      >
+        <BlocksIcon animateOnHover size={14} />
+        Conectar MCPs
+      </Button>
       <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={() => { setScreenOpen(true) }}>
         <MaximizeIcon animateOnHover size={14} />
       </Button>
@@ -144,6 +163,7 @@ function ChatPane({ place, bot, providers }: { place: PlaceId; bot: Bot; provide
         }}
       />
       <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
+      <ComposioDialog bot={bot} open={composioOpen} place={place} onOpenChange={setComposioOpen} />
     </>
   )
 }

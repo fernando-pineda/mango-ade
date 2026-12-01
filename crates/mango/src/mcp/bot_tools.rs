@@ -192,6 +192,35 @@ pub fn tools() -> Vec<Tool> {
             },
             call: |arguments| act_with(arguments, computer),
         },
+        Tool {
+            name: "composio_list",
+            description: "List connected Composio MCP integrations and their available actions for this bot.",
+            input_schema: || object(json!({}), &[]),
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::ComposioList)),
+        },
+        Tool {
+            name: "composio_execute",
+            description: "Execute a connected Composio MCP action directly using the bot's authorized integration.",
+            input_schema: || {
+                object(
+                    json!({
+                        "toolkit": { "type": "string", "minLength": 1, "description": "Composio toolkit slug, e.g. github or slack." },
+                        "action": { "type": "string", "minLength": 1, "description": "Composio action slug, e.g. GITHUB_LIST_ISSUES." },
+                        "params": { "type": "object", "description": "JSON object of input arguments for the action." },
+                    }),
+                    &["toolkit", "action"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| act_with(arguments, composio_execute),
+        },
     ]
 }
 
@@ -362,4 +391,22 @@ fn computer(arguments: ComputerArguments) -> Result<Action, CommandError> {
         }
     };
     Ok(Action::Computer(computer))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComposioExecuteArguments {
+    toolkit: String,
+    action: String,
+    params: Option<Map<String, Value>>,
+}
+
+fn composio_execute(arguments: ComposioExecuteArguments) -> Result<Action, CommandError> {
+    let params_json = serde_json::to_string(&Value::Object(arguments.params.unwrap_or_default()))
+        .map_err(|error| CommandError::Refused(error.to_string()))?;
+    Ok(Action::ComposioExecute {
+        toolkit: arguments.toolkit,
+        action: arguments.action,
+        params_json,
+    })
 }

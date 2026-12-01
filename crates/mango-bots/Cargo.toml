@@ -14,6 +14,8 @@ futures-util.workspace = true
 getrandom.workspace = true
 mango-daemon.workspace = true
 mango-protocol.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
@@ -25,3 +27,7 @@ tokio-util.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 url = "2.5.9"
+
+[dev-dependencies]
+mango-client.workspace = true
+mango-transport.workspace = true

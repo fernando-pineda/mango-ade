@@ -38,6 +38,8 @@ const MANGO_TOOLS: &[&str] = &[
     "browser_open",
     "screenshot",
     "computer",
+    "composio_list",
+    "composio_execute",
 ];
 
 #[derive(Debug, Clone, thiserror::Error)]

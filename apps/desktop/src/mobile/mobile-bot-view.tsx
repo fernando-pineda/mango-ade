@@ -7,6 +7,7 @@ import { avatarState } from "@/bots/chat"
 import { historyToUi, type UiHistory } from "@/bots/chunks"
 import { botHistory, stopBot, type Bot, type Provider } from "@/bots/ipc"
 import { AssistantParts } from "@/bots/parts"
+import { ComposioDialog } from "@/bots/composio-dialog"
 import { ScreenDialog } from "@/bots/screen-dialog"
 import {
   botDeletionStore,
@@ -30,6 +31,7 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { BrushIcon } from "@/components/animate-ui/icons/brush"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
@@ -45,10 +47,12 @@ const WATCH_INTERVAL_MS = 1500
 type LoadedHistory = { key: string; loaded: UiHistory | null; revision: number; error: string | null }
 
 function useBotHistory(place: PlaceId, bot: number, version: number): LoadedHistory | null {
-  const key = `${place}-${String(bot)}-${String(version)}`
+  const botKey = `${place}-${String(bot)}`
+  const key = `${botKey}-${String(version)}`
   const [history, setHistory] = useState<LoadedHistory | null>(null)
   const [tick, setTick] = useState(0)
-  const replying = history?.key === key && history.loaded?.replying != null
+  const sameBot = history !== null && history.key.startsWith(`${botKey}-`)
+  const replying = sameBot && history.loaded?.replying != null
 
   useEffect(() => {
     let active = true
@@ -66,7 +70,7 @@ function useBotHistory(place: PlaceId, bot: number, version: number): LoadedHist
       (failure: unknown) => {
         if (!active) return
         setHistory((previous) =>
-          previous?.key === key && previous.loaded !== null
+          previous?.key.startsWith(`${botKey}-`) && previous.loaded !== null
             ? { ...previous, error: String(failure) }
             : { key, loaded: null, revision: 0, error: String(failure) },
         )
@@ -75,7 +79,7 @@ function useBotHistory(place: PlaceId, bot: number, version: number): LoadedHist
     return () => {
       active = false
     }
-  }, [place, bot, key, tick])
+  }, [place, bot, botKey, key, tick])
 
   useEffect(() => {
     if (!replying) return
@@ -87,7 +91,7 @@ function useBotHistory(place: PlaceId, bot: number, version: number): LoadedHist
     }
   }, [replying, history])
 
-  return history?.key === key ? history : null
+  return sameBot ? history : null
 }
 
 function MobileBotChat({
@@ -112,6 +116,7 @@ function MobileBotChat({
     transport,
   })
   const [screenOpen, setScreenOpen] = useState(false)
+  const [composioOpen, setComposioOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const running = status === "submitted" || status === "streaming"
   const watching = replying !== null && !running && status !== "error"
@@ -119,6 +124,14 @@ function MobileBotChat({
   const busy = running || watching
 
   const actions: ComposerAction[] = [
+    {
+      id: "composio",
+      label: "Conectar MCPs",
+      icon: <BlocksIcon size={14} />,
+      onSelect: () => {
+        setComposioOpen(true)
+      },
+    },
     {
       id: "screen",
       label: "View screen",
@@ -167,6 +180,20 @@ function MobileBotChat({
             leadingExtra={<BotAvatar avatar={bot.spec.avatar} size={28} state={state} />}
             subtitle={subtitle}
             title={bot.spec.name}
+            trailing={
+              <button
+                aria-label="Conectar MCPs"
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 text-[12px] font-medium text-white transition-colors active:bg-white/[0.14]"
+                data-connect-mcps=""
+                type="button"
+                onClick={() => {
+                  setComposioOpen(true)
+                }}
+              >
+                <BlocksIcon size={14} />
+                <span>Conectar MCPs</span>
+              </button>
+            }
             onOpenDrawer={onOpenDrawer}
           />
 
@@ -259,6 +286,7 @@ function MobileBotChat({
       />
 
           <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
+      <ComposioDialog bot={bot} open={composioOpen} place={place} onOpenChange={setComposioOpen} />
         </div>
       </MessageScrollerProvider>
     </TooltipProvider>

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react"
 import type { DynamicToolUIPart, UIMessage } from "ai"
 import * as v from "valibot"
 
+import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { CircleCheckIcon } from "@/components/animate-ui/icons/circle-check"
 import { CircleXIcon } from "@/components/animate-ui/icons/circle-x"
 import { EyeIcon } from "@/components/animate-ui/icons/eye"
@@ -73,6 +74,10 @@ function toolTitle(action: BotAction): string {
       return "Screenshot"
     case "computer":
       return action.summary
+    case "composio_list":
+      return "List connected MCPs"
+    case "composio_execute":
+      return `${action.toolkit} · ${action.action}`
   }
 }
 
@@ -95,6 +100,9 @@ function toolIcon(action: BotAction | null, status: "running" | "error" | undefi
       return <SparklesIcon size={14} />
     case "show_artifact":
       return <FileIcon size={14} />
+    case "composio_list":
+    case "composio_execute":
+      return <BlocksIcon size={14} />
     default:
       return <HammerIcon size={14} />
   }
