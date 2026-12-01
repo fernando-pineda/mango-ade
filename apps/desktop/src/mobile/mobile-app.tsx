@@ -3,7 +3,9 @@ import { lazy, Suspense, useCallback, useMemo, useState } from "react"
 import { BotDialogs } from "@/bots/bot-dialogs"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
+import { quickReplyStore, timelineStore } from "@/notifications/targets"
 import { useSettings } from "@/settings/use-settings"
+import { closeRequestStore } from "@/state/close-confirmation"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { openSession, workspaceStore } from "@/state/workspace"
@@ -12,28 +14,30 @@ import { TimelineDialog } from "@/timeline/timeline-dialog"
 import { MobileAgentView } from "./mobile-agent-view"
 import { MobileDrawer } from "./mobile-drawer"
 import { MobileHostSetup } from "./mobile-host-setup"
-import { hostPlace, hostSessions, needsHostSetup, resolveActiveMobileSession } from "./mobile-places"
+import { hostPlace, hostSessions, needsHostSetup, resolveActiveMobileSession, workspaceSelectedKey } from "./mobile-places"
 import { MobileFilesScreen, MobileNewAgentDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
-import { useLeftEdgeSwipe } from "./mobile-viewport"
+import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
 
 const MobileBotView = lazy(() => import("./mobile-bot-view").then((module) => ({ default: module.MobileBotView })))
 
 export function MobileApp() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [newAgentOpen, setNewAgentOpen] = useState(false)
-  const [selectedKey, setSelectedKey] = useState<SessionKey | null>(null)
+  const [selection, setSelection] = useState<{ key: SessionKey; workspaceKey: SessionKey | null } | null>(null)
   const [settings, reloadSettings] = useSettings()
   const places = placesStore.use((state) => state.places)
   const allSessions = placesStore.use((state) => state.sessions)
-  const workspaceActive = workspaceStore.use((state) => state.active)
+  const workspaceKey = workspaceStore.use(workspaceSelectedKey)
+  const closeOpen = closeRequestStore.use((request) => request !== null)
+  const timelineOpen = timelineStore.use((target) => target !== null)
+  const quickReplyOpen = quickReplyStore.use((target) => target !== null)
   const view = viewStore.use((current) => current)
 
   const host = hostPlace(places)
   const sessions = useMemo(() => hostSessions(allSessions), [allSessions])
-  const activeSession = useMemo(
-    () => resolveActiveMobileSession(sessions, selectedKey ?? workspaceActive),
-    [sessions, selectedKey, workspaceActive],
-  )
+  const requestedKey = selection !== null && selection.workspaceKey === workspaceKey ? selection.key : workspaceKey
+  const activeSession = useMemo(() => resolveActiveMobileSession(sessions, requestedKey), [sessions, requestedKey])
+  const terminalCovered = drawerOpen || newAgentOpen || closeOpen || timelineOpen || quickReplyOpen
 
   const openDrawer = useCallback(() => {
     setDrawerOpen(true)
@@ -44,11 +48,12 @@ export function MobileApp() {
   }, [])
 
   const selectSession = useCallback((entry: SessionEntry) => {
-    setSelectedKey(entry.key)
     openSession(entry.agentKey, entry.key)
+    setSelection({ key: entry.key, workspaceKey: workspaceSelectedKey(workspaceStore.get()) })
     viewStore.set("terminals")
   }, [])
 
+  useMobileViewportLock()
   useLeftEdgeSwipe(!drawerOpen, openDrawer)
 
   const onboarding = needsHostSetup(places, settings) && view === "terminals"
@@ -61,6 +66,7 @@ export function MobileApp() {
         <MobileAgentView
           active={activeSession}
           host={host}
+          resizePaused={terminalCovered}
           sessions={sessions}
           onNewAgent={() => {
             setNewAgentOpen(true)

@@ -180,6 +180,7 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
                           entry={row.entry}
                           guides={row.guides}
                           hasChildren={row.hasChildren}
+                          mobileViewing={row.mobileViewing}
                           now={now}
                           selected={selected === row.entry.key}
                           unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}

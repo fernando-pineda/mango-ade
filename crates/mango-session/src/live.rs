@@ -13,7 +13,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_util::bytes::Bytes;
 
 use crate::clock::now_ms;
@@ -27,10 +27,27 @@ const CLOSE_ACK: Duration = Duration::from_secs(1);
 type Frames = SplitStream<Channel<UnixStream>>;
 type PendingReplies = Arc<Mutex<Option<HashMap<u64, Pending>>>>;
 
+pub(crate) struct MobileViewer {
+    live: Arc<Live>,
+    generation: u64,
+}
+
+impl Drop for MobileViewer {
+    fn drop(&mut self) {
+        self.live.release_mobile(self.generation);
+    }
+}
+
+struct MobileState {
+    generation: u64,
+    viewers: usize,
+}
+
 pub(crate) enum Pending {
     Snapshot {
         reply: oneshot::Sender<Snapshot>,
         events: EventSink<Session>,
+        mobile: Option<(MobileViewer, watch::Receiver<u64>)>,
     },
     Text(oneshot::Sender<String>),
     Closing(oneshot::Sender<()>),
@@ -134,10 +151,18 @@ pub(crate) struct Live {
     next_request: AtomicU64,
     closing: AtomicBool,
     ended: watch::Sender<bool>,
+    mobile: Mutex<MobileState>,
+    takeover: watch::Sender<u64>,
+    watch: broadcast::Sender<SessionEvent>,
 }
 
 impl Live {
-    pub(crate) fn new(id: SessionId, dir: SessionDir, connection: &Connection) -> Self {
+    pub(crate) fn new(
+        id: SessionId,
+        dir: SessionDir,
+        connection: &Connection,
+        watch: broadcast::Sender<SessionEvent>,
+    ) -> Self {
         Self {
             id,
             dir,
@@ -148,6 +173,78 @@ impl Live {
             next_request: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             ended: watch::Sender::new(false),
+            mobile: Mutex::new(MobileState {
+                generation: 0,
+                viewers: 0,
+            }),
+            takeover: watch::Sender::new(0),
+            watch,
+        }
+    }
+
+    fn mobile(&self) -> MutexGuard<'_, MobileState> {
+        self.mobile.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn is_mobile_viewing(&self) -> bool {
+        self.mobile().viewers > 0
+    }
+
+    pub(crate) fn attach_mobile(self: &Arc<Self>) -> (MobileViewer, watch::Receiver<u64>) {
+        let (generation, became_viewing, taken_over) = {
+            let mut state = self.mobile();
+            state.viewers += 1;
+            let mut taken_over = self.takeover.subscribe();
+            taken_over.borrow_and_update();
+            (state.generation, state.viewers == 1, taken_over)
+        };
+        if became_viewing {
+            let _ = self.watch.send(SessionEvent::MobileViewing {
+                session: self.id,
+                viewing: true,
+            });
+        }
+        (
+            MobileViewer {
+                live: self.clone(),
+                generation,
+            },
+            taken_over,
+        )
+    }
+
+    fn release_mobile(&self, generation: u64) {
+        let became_idle = {
+            let mut state = self.mobile();
+            if state.generation != generation || state.viewers == 0 {
+                false
+            } else {
+                state.viewers -= 1;
+                state.viewers == 0
+            }
+        };
+        if became_idle {
+            let _ = self.watch.send(SessionEvent::MobileViewing {
+                session: self.id,
+                viewing: false,
+            });
+        }
+    }
+
+    pub(crate) fn takeover_mobile(&self) {
+        let had_viewers = {
+            let mut state = self.mobile();
+            state.generation = state.generation.wrapping_add(1);
+            let had = state.viewers > 0;
+            state.viewers = 0;
+            self.takeover.send_replace(state.generation);
+            had
+        };
+        if had_viewers {
+            let _ = self.watch.send(SessionEvent::MobileViewing {
+                session: self.id,
+                viewing: false,
+            });
         }
     }
 
@@ -251,12 +348,42 @@ struct Subscriber {
 }
 
 impl Subscriber {
-    fn spawn(sink: EventSink<Session>) -> Self {
+    fn spawn(
+        session: SessionId,
+        sink: EventSink<Session>,
+        mobile: Option<(MobileViewer, watch::Receiver<u64>)>,
+    ) -> Self {
         let (events, mut queue) = mpsc::channel(SUBSCRIBER_QUEUE);
         tokio::spawn(async move {
-            while let Some(event) = queue.recv().await {
-                if sink.send(event).await.is_err() {
-                    return;
+            if let Some((_mobile, mut taken_over)) = mobile {
+                loop {
+                    tokio::select! {
+                        () = sink.closed() => return,
+                        changed = taken_over.changed() => {
+                            if changed.is_ok() {
+                                let _ = sink.send(SessionEvent::TakenOver { session }).await;
+                            }
+                            return;
+                        }
+                        event = queue.recv() => {
+                            let Some(event) = event else { return };
+                            if sink.send(event).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            } else {
+                loop {
+                    tokio::select! {
+                        () = sink.closed() => return,
+                        event = queue.recv() => {
+                            let Some(event) = event else { return };
+                            if sink.send(event).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -333,9 +460,14 @@ impl Supervisor {
                     .retain(|subscriber| subscriber.output(session, &bytes));
             }
             FromHolder::Snapshot { id, snapshot } => match self.take_pending(id) {
-                Some(Pending::Snapshot { reply, events }) => {
+                Some(Pending::Snapshot {
+                    reply,
+                    events,
+                    mobile,
+                }) => {
                     if reply.send(snapshot).is_ok() {
-                        self.subscribers.push(Subscriber::spawn(events));
+                        self.subscribers
+                            .push(Subscriber::spawn(session, events, mobile));
                     }
                 }
                 _ => eprintln!("unexpected snapshot {id} from session {}", session.0),

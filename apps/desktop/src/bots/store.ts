@@ -2,6 +2,7 @@ import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { viewStore } from "@/state/view"
 
+import { clearBotDraft } from "./drafts"
 import {
   botProviders,
   checkBotProviders,
@@ -101,8 +102,10 @@ export function showBot(place: PlaceId, bot: number) {
   viewStore.set("bots")
 }
 
+
 export async function removeBot(place: PlaceId, bot: number) {
   await deleteBot(place, bot)
+  clearBotDraft(place, bot)
   if (isShown(place, bot)) viewStore.set("terminals")
   await refreshBots(place)
 }

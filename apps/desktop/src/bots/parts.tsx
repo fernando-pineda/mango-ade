@@ -9,6 +9,7 @@ import { FileIcon } from "@/components/animate-ui/icons/file"
 import { GlobeIcon } from "@/components/animate-ui/icons/globe"
 import { HammerIcon } from "@/components/animate-ui/icons/hammer"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
+import { SearchIcon } from "@/components/animate-ui/icons/search"
 import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { Markdown } from "@/components/markdown"
@@ -73,6 +74,12 @@ function toolTitle(action: BotAction): string {
       return "Screenshot"
     case "computer":
       return action.summary
+    case "web_search":
+      return `Search "${action.query}"`
+    case "web_fetch":
+      return `Fetch ${action.url}`
+    case "tool_call":
+      return action.tool
   }
 }
 
@@ -80,6 +87,9 @@ function toolIcon(action: BotAction | null, status: "running" | "error" | undefi
   if (status === "running") return <LoaderIcon animate loop size={14} />
   if (status === "error") return <CircleXIcon size={14} />
   switch (action?.name) {
+    case "web_search":
+      return <SearchIcon size={14} />
+    case "web_fetch":
     case "browser_open":
       return <GlobeIcon size={14} />
     case "screenshot":
@@ -100,7 +110,16 @@ function toolIcon(action: BotAction | null, status: "running" | "error" | undefi
   }
 }
 
-function formatInput(input: unknown): string | null {
+function formatInput(action: BotAction | null, input: unknown): string | null {
+  if (action?.name === "tool_call") {
+    const raw = action.input.trim()
+    if (raw.length === 0) return null
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2)
+    } catch {
+      return raw
+    }
+  }
   if (input === undefined || input === null) return null
   if (typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0) return null
   return JSON.stringify(input, null, 2)
@@ -170,7 +189,7 @@ function ToolRow({ part, streaming }: { part: DynamicToolUIPart; streaming: bool
   const done = part.state === "output-available"
   const status = failed ? "error" : done ? undefined : streaming ? "running" : "error"
   const title = action === null ? `Unknown tool ${part.toolName}` : toolTitle(action)
-  const inputText = formatInput(part.input)
+  const inputText = formatInput(action, part.input)
   const errorText = part.state === "output-error" ? part.errorText : part.state === "output-denied" ? "Tool call denied." : null
   const hasDetails = inputText !== null || errorText !== null || outcome !== null
 

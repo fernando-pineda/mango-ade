@@ -174,6 +174,9 @@ pub enum Action {
     Browse(String),
     Screenshot,
     Computer(Computer),
+    WebSearch { query: String, max_results: u32 },
+    WebFetch { url: String },
+    ToolCall { name: String, input: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

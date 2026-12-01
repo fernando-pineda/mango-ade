@@ -1,12 +1,63 @@
+import { useState } from "react"
+
 import { BellIcon } from "@/components/animate-ui/icons/bell"
+import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
+import { HaloButton } from "@/components/ui/halo-button"
 import { Switch } from "@/components/ui/switch"
-import { notificationsEnabledStore } from "@/notifications/notification-setting"
+import { IS_MAC, IS_MOBILE } from "@/lib/platform"
+import { report } from "@/lib/report"
+import {
+  notificationPermissionStore,
+  notificationsEnabledStore,
+  type NotificationPermissionStatus,
+} from "@/notifications/notification-setting"
+import { refreshNotificationPermission, requestNotificationPermission } from "@/notifications/notifications"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
 
+function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boolean, mac: boolean) {
+  if (permission === "denied") {
+    return {
+      title: "Notifications are blocked",
+      detail: mobile
+        ? "Enable notifications for Mango in iOS Settings > Notifications > Mango."
+        : mac
+          ? "Enable notifications for Mango in System Settings > Notifications > Mango."
+          : "Allow notifications for Mango in system settings.",
+      action: "Check again",
+      loadingText: "Checking…",
+      icon: <TriangleAlertIcon className="text-amber-400" size={16} />,
+    }
+  }
+  if (permission === "default") {
+    return {
+      title: "Permission needed",
+      detail: "Allow notifications so Mango can alert you when an agent waits or finishes.",
+      action: "Allow",
+      loadingText: "Requesting…",
+      icon: <BellIcon size={16} />,
+    }
+  }
+  return null
+}
+
 export function NotificationsSection() {
   const enabled = notificationsEnabledStore.use((value) => value)
+  const permission = notificationPermissionStore.use((value) => value)
+  const [requesting, setRequesting] = useState(false)
+  const notice = enabled ? permissionRowCopy(permission, IS_MOBILE, IS_MAC) : null
+
+  const syncPermission = (mode: "request" | "refresh") => {
+    setRequesting(true)
+    const run = mode === "refresh" && IS_MAC && !IS_MOBILE ? refreshNotificationPermission : requestNotificationPermission
+    run()
+      .catch(report)
+      .finally(() => {
+        setRequesting(false)
+      })
+  }
+
   return (
     <div className="max-w-2xl">
       <SectionTitle detail="A system notification when an agent you are not looking at waits for you or finishes." title="Notifications" />
@@ -22,9 +73,30 @@ export function NotificationsSection() {
             data-setting="notifications"
             onCheckedChange={(checked) => {
               notificationsEnabledStore.set(checked)
+              if (checked && permission !== "granted") syncPermission(permission === "denied" ? "refresh" : "request")
             }}
           />
         </SettingsRow>
+        {notice === null ? null : (
+          <SettingsRow
+            data-notification-permission={permission}
+            detail={notice.detail}
+            icon={notice.icon}
+            title={notice.title}
+          >
+            <HaloButton
+              disabled={requesting}
+              isLoading={requesting}
+              loadingText={notice.loadingText}
+              type="button"
+              onClick={() => {
+                syncPermission(permission === "denied" ? "refresh" : "request")
+              }}
+            >
+              {notice.action}
+            </HaloButton>
+          </SettingsRow>
+        )}
       </SettingsGroup>
     </div>
   )

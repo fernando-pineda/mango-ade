@@ -57,6 +57,31 @@ describe("historyToUi", () => {
     const { replying } = historyToUi({ messages: [], replying: [{ type: "tool", call: 1, action: { name: "agents" }, outcome: null }] })
     expect(replying?.parts[0]).toMatchObject({ type: "dynamic-tool", toolName: "agents", state: "input-available" })
   })
+
+  it("maps web_search, web_fetch, and external tool_call chunks", () => {
+    const convert = chunkConverter()
+    const chunks = [
+      ...convert({ type: "tool-started", call: 1, action: { name: "web_search", query: "rust", max_results: 5 } }),
+      ...convert({ type: "tool-ended", call: 1, outcome: { type: "text", text: "1. Rust" } }),
+      ...convert({ type: "tool-started", call: 2, action: { name: "tool_call", tool: "custom_fetch", input: "{}" } }),
+      ...convert({ type: "tool-ended", call: 2, outcome: { type: "text", text: "ok" } }),
+      ...convert({ type: "finished" }),
+    ]
+    expect(chunks).toContainEqual({
+      type: "tool-input-available",
+      toolCallId: "1",
+      toolName: "web_search",
+      input: { query: "rust", max_results: 5 },
+      dynamic: true,
+    })
+    expect(chunks).toContainEqual({
+      type: "tool-input-available",
+      toolCallId: "2",
+      toolName: "tool_call",
+      input: { tool: "custom_fetch", input: "{}" },
+      dynamic: true,
+    })
+  })
 })
 
 describe("chat events", () => {

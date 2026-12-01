@@ -61,6 +61,17 @@ pub enum ActionDto {
     Computer {
         summary: String,
     },
+    WebSearch {
+        query: String,
+        max_results: u32,
+    },
+    WebFetch {
+        url: String,
+    },
+    ToolCall {
+        tool: String,
+        input: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,6 +234,9 @@ impl From<Action> for ActionDto {
             Action::Computer(computer) => Self::Computer {
                 summary: summary(&computer),
             },
+            Action::WebSearch { query, max_results } => Self::WebSearch { query, max_results },
+            Action::WebFetch { url } => Self::WebFetch { url },
+            Action::ToolCall { name, input } => Self::ToolCall { tool: name, input },
         }
     }
 }

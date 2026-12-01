@@ -1,0 +1,138 @@
+{
+  "desktop": {
+    "width": 1440,
+    "height": 900,
+    "scale": 2,
+    "typingSteps": 10,
+    "botPrompt": "Spin up api-worker and ui-worker on VPS, run checks",
+    "coords": {
+      "releaseRow": {
+        "x": 144,
+        "y": 184,
+        "box": {
+          "x": 6,
+          "y": 170,
+          "width": 275,
+          "height": 28
+        }
+      },
+      "newTabBtn": {
+        "x": 439,
+        "y": 20,
+        "box": {
+          "x": 427,
+          "y": 8,
+          "width": 24,
+          "height": 24
+        }
+      },
+      "newBrowserItem": {
+        "x": 507,
+        "y": 90,
+        "box": {
+          "x": 432,
+          "y": 74,
+          "width": 150,
+          "height": 32
+        }
+      },
+      "takeControlBtn": {
+        "x": 1384,
+        "y": 60,
+        "box": {
+          "x": 1337,
+          "y": 46,
+          "width": 93,
+          "height": 28
+        }
+      },
+      "shipperRow": {
+        "x": 144,
+        "y": 402,
+        "box": {
+          "x": 6,
+          "y": 388,
+          "width": 275,
+          "height": 28
+        }
+      },
+      "botComposer": {
+        "x": 864,
+        "y": 787,
+        "box": {
+          "x": 301,
+          "y": 759,
+          "width": 1126,
+          "height": 56
+        }
+      },
+      "botSendBtn": {
+        "x": 1401,
+        "y": 835,
+        "box": {
+          "x": 1385,
+          "y": 819,
+          "width": 32,
+          "height": 32
+        }
+      },
+      "apiWorkerRow": {
+        "x": 144,
+        "y": 244,
+        "box": {
+          "x": 6,
+          "y": 230,
+          "width": 275,
+          "height": 28
+        }
+      }
+    }
+  },
+  "mobile": {
+    "width": 390,
+    "height": 844,
+    "scale": 3,
+    "coords": {
+      "drawerToggle": {
+        "x": 30,
+        "y": 80,
+        "box": {
+          "x": 12,
+          "y": 62,
+          "width": 36,
+          "height": 36
+        }
+      },
+      "drawerShipper": {
+        "x": 142,
+        "y": 460,
+        "box": {
+          "x": 48,
+          "y": 450,
+          "width": 189,
+          "height": 21
+        }
+      },
+      "drawerFiles": {
+        "x": 56,
+        "y": 789,
+        "box": {
+          "x": 8,
+          "y": 763,
+          "width": 96,
+          "height": 54
+        }
+      },
+      "composerToggle": {
+        "x": 39,
+        "y": 807,
+        "box": {
+          "x": 21,
+          "y": 789,
+          "width": 36,
+          "height": 36
+        }
+      }
+    }
+  }
+}

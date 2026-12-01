@@ -23,6 +23,7 @@ use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto
 use crate::links;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
+use crate::permissions::{self, NotificationPermission};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto};
 use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
@@ -104,6 +105,7 @@ pub async fn list_folders(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn attach(
     places: State<'_, Places>,
     attachments: State<'_, Attachments>,
@@ -111,12 +113,14 @@ pub async fn attach(
     session: u64,
     cols: u16,
     rows: u16,
+    mobile: Option<bool>,
     output: Channel<InvokeResponseBody>,
 ) -> Result<u64, CommandError> {
     let size = terminal_size(cols, rows)?;
     let connector = places.connector(place)?;
+    let is_mobile = mobile.unwrap_or(cfg!(target_os = "ios"));
     let sink = Arc::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
-    Ok(attachments.attach(place, connector, SessionId(session), size, sink))
+    Ok(attachments.attach(place, connector, SessionId(session), size, is_mobile, sink))
 }
 
 #[tauri::command]
@@ -205,6 +209,21 @@ pub async fn resize(
 ) -> Result<(), CommandError> {
     let (place, session) = attachments.resize(attachment, terminal_size(cols, rows)?)?;
     places.resize(place, session, cols, rows).await
+}
+
+#[tauri::command]
+pub async fn takeover_session(
+    places: State<'_, Places>,
+    attachments: State<'_, Attachments>,
+    place: PlaceId,
+    session: u64,
+    cols: u16,
+    rows: u16,
+) -> Result<(), CommandError> {
+    let size = terminal_size(cols, rows)?;
+    let session = SessionId(session);
+    attachments.update_session_size(place, session, size);
+    places.takeover(place, session, cols, rows).await
 }
 
 #[tauri::command]
@@ -479,6 +498,16 @@ pub struct SettingsDto {
     file: Settings,
     app_version: &'static str,
     protocol_version: u16,
+}
+
+#[tauri::command]
+pub async fn notification_permission_status() -> NotificationPermission {
+    permissions::notification_permission_status().await
+}
+
+#[tauri::command]
+pub async fn request_notification_permission() -> NotificationPermission {
+    permissions::request_notification_permission().await
 }
 
 #[tauri::command]

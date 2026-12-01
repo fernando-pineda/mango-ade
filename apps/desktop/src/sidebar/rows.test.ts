@@ -14,7 +14,7 @@ function entry(id: number, parent: number | null, state: Session["state"] = null
     placeLabel: "local",
     parentKey: parent === null ? null : `local:${String(parent)}`,
     agentKey: `local:${String(parent ?? id)}`,
-    session: { id, parent, name: `s${String(id)}`, cwd: "/", state, statusText: null, lastActivityMs, program: null, running: true },
+    session: { id, parent, name: `s${String(id)}`, cwd: "/", state, statusText: null, lastActivityMs, program: null, running: true, mobileViewing: false },
   }
 }
 
@@ -68,5 +68,18 @@ describe("sidebar rows", () => {
 
   it("keeps an agent that never reported in Idle even right after output", () => {
     expect(sectionOf(entry(1, null, null, NOW).session, false)).toBe("idle")
+  })
+
+  it("marks mobileViewing on the viewed row and on a collapsed parent when a child is viewed on mobile", () => {
+    const parent = entry(1, null, "working")
+    const child = { ...entry(2, 1, "working"), session: { ...entry(2, 1, "working").session, mobileViewing: true } }
+
+    const expanded = sidebarRows([parent, child], new Set(), new Set())
+    expect(expanded[1]).toMatchObject({ kind: "session", mobileViewing: false })
+    expect(expanded[2]).toMatchObject({ kind: "session", mobileViewing: true })
+
+    const collapsed = sidebarRows([parent, child], new Set(), new Set(["local:1"]))
+    expect(collapsed).toHaveLength(2)
+    expect(collapsed[1]).toMatchObject({ kind: "session", collapsed: true, mobileViewing: true })
   })
 })

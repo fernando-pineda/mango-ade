@@ -2,9 +2,11 @@ import { useChat } from "@ai-sdk/react"
 import { useEffect, useMemo, useState } from "react"
 
 import { BotAvatar } from "@/bots/bot-avatar"
+import { avatarState, userMessageText } from "@/bots/chat"
 import { ChatEventNotice } from "@/bots/chat-event-notice"
-import { avatarState } from "@/bots/chat"
 import { appendReport, historyToUi, type BotUIMessage, type UiHistory } from "@/bots/chunks"
+import { botSlashCommands } from "@/bots/commands"
+import { formatPromptWithAttachments } from "@/components/ai-elements/prompt-attachments"
 import { botHistory, stopBot, type Bot, type Provider } from "@/bots/ipc"
 import { AssistantParts } from "@/bots/parts"
 import { ScreenDialog } from "@/bots/screen-dialog"
@@ -152,6 +154,15 @@ function MobileBotChat({
   ]
 
   const showEmpty = messages.length === 0 && !watching && actionError === null && error === undefined
+  const botCommands = useMemo(() => botSlashCommands(), [])
+  const initialHistory = useMemo(
+    () =>
+      history
+        .filter((message) => message.role === "user")
+        .map(userMessageText)
+        .filter((entry) => entry.trim().length > 0),
+    [history],
+  )
 
   return (
     <TooltipProvider>
@@ -242,7 +253,10 @@ function MobileBotChat({
       <MobileComposer
         actions={actions}
         busy={busy}
+        commands={botCommands}
+        initialHistory={initialHistory}
         placeholder={`Message ${bot.spec.name}`}
+        status={status}
         onStop={() => {
           setActionError(null)
           void stop()
@@ -250,9 +264,11 @@ function MobileBotChat({
             setActionError(`Could not stop: ${String(failure)}`)
           })
         }}
-        onSubmit={async (text) => {
+        onSubmit={async ({ text, files }) => {
           setActionError(null)
-          await sendMessage({ text })
+          const payload = await formatPromptWithAttachments(text, files)
+          if (payload.length === 0) return
+          await sendMessage({ text: payload })
         }}
       />
 

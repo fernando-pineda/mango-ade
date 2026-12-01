@@ -5,7 +5,12 @@ import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import { HaloButton } from "@/components/ui/halo-button"
-import { sendInput, type PlaceSnapshot } from "@/lib/ipc"
+import {
+  formatTerminalFallbackAttachments,
+  splitNativeAttachmentPaths,
+} from "@/components/ai-elements/prompt-attachments"
+import type { PromptInputCommand, PromptInputMessage } from "@/components/ai-elements/prompt-input"
+import { pasteFiles, sendInput, type PlaceSnapshot } from "@/lib/ipc"
 import { isConnected, placeText } from "@/lib/place-status"
 import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
@@ -21,10 +26,20 @@ import { MobileHeader } from "./mobile-header"
 import { agentFamily, encodeTerminalPrompt, encodeTouchKey } from "./mobile-places"
 import { MobileTerminal } from "./mobile-terminal"
 
+const SESSION_COMMANDS: readonly PromptInputCommand[] = [
+  { id: "clear", name: "clear", description: "Clear terminal output", insert: "/clear" },
+  { id: "help", name: "help", description: "Show available commands", insert: "/help" },
+  { id: "compact", name: "compact", description: "Compact conversation context", insert: "/compact" },
+  { id: "status", name: "status", description: "Check current session status", insert: "/status" },
+  { id: "plan", name: "plan", description: "Draft a step-by-step plan", insert: "/plan " },
+  { id: "review", name: "review", description: "Review pending code changes", insert: "/review " },
+]
+
 export function MobileAgentView({
   host,
   sessions,
   active,
+  resizePaused = false,
   onOpenDrawer,
   onSelectSession,
   onNewAgent,
@@ -33,6 +48,7 @@ export function MobileAgentView({
   host: PlaceSnapshot | undefined
   sessions: ReadonlyMap<SessionKey, SessionEntry>
   active: SessionEntry | null
+  resizePaused?: boolean
   onOpenDrawer: () => void
   onSelectSession: (entry: SessionEntry) => void
   onNewAgent: () => void
@@ -164,15 +180,34 @@ export function MobileAgentView({
         </div>
       ) : null}
 
-      <MobileTerminal place={active.place} session={active.session.id} />
+      <MobileTerminal paused={resizePaused} place={active.place} session={active.session.id} />
 
       <MobileComposer
         actions={actions}
+        commands={SESSION_COMMANDS}
         disabled={!active.session.running}
         placeholder={active.session.running ? `Message ${active.session.name}` : "Session ended"}
         showTouchKeys
-        onSubmit={(text) => {
-          sendInput(active.place, active.session.id, encodeTerminalPrompt(text)).catch(report)
+        onSubmit={async ({ text, files }: PromptInputMessage) => {
+          const parts: string[] = []
+          if (files.length > 0) {
+            const { nativePaths, fallbackFiles } = splitNativeAttachmentPaths(files)
+            if (nativePaths.length > 0) {
+              const pasted = await pasteFiles(active.place, active.session.id, nativePaths, () => {}).catch((failure: unknown) => {
+                report(failure)
+                return ""
+              })
+              if (pasted.trim().length > 0) parts.push(pasted.trim())
+            }
+            if (fallbackFiles.length > 0) {
+              const fallback = formatTerminalFallbackAttachments(fallbackFiles)
+              if (fallback.length > 0) parts.push(fallback)
+            }
+          }
+          if (text.length > 0) parts.push(text)
+          const combined = parts.join(" ").trim()
+          if (combined.length === 0) return
+          sendInput(active.place, active.session.id, encodeTerminalPrompt(combined)).catch(report)
         }}
         onTouchKey={(key) => {
           sendInput(active.place, active.session.id, encodeTouchKey(key.sequence)).catch(report)

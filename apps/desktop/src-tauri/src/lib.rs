@@ -12,6 +12,7 @@ mod links;
 mod local_daemon;
 mod mods;
 mod paste;
+mod permissions;
 mod place;
 #[cfg(test)]
 mod test_daemon;
@@ -130,6 +131,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::attach,
             commands::detach,
             commands::resize,
+            commands::takeover_session,
             commands::send_input,
             commands::display_watch,
             commands::display_unwatch,
@@ -161,6 +163,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::zoom,
             commands::zoom_level,
             commands::settings,
+            commands::notification_permission_status,
+            commands::request_notification_permission,
             commands::save_host,
             commands::save_skill_folders,
             commands::save_usage_shown,

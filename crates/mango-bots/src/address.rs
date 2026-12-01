@@ -1,17 +1,23 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use url::{Host, Url};
 
 pub(crate) async fn public_web_address(text: &str) -> Result<Url, String> {
+    resolve_public_web_address(text).await.map(|(url, _)| url)
+}
+
+pub(crate) async fn resolve_public_web_address(
+    text: &str,
+) -> Result<(Url, Vec<SocketAddr>), String> {
     let url =
         Url::parse(text).map_err(|error| format!("{text:?} is not a web address: {error}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("only http and https addresses can be opened".to_owned());
     }
     let port = url.port_or_known_default().unwrap_or(443);
-    let addresses: Vec<IpAddr> = match url.host() {
-        Some(Host::Ipv4(address)) => vec![IpAddr::V4(address)],
-        Some(Host::Ipv6(address)) => vec![IpAddr::V6(address)],
+    let addresses: Vec<SocketAddr> = match url.host() {
+        Some(Host::Ipv4(address)) => vec![SocketAddr::new(IpAddr::V4(address), port)],
+        Some(Host::Ipv6(address)) => vec![SocketAddr::new(IpAddr::V6(address), port)],
         Some(Host::Domain(domain)) => {
             let domain = domain.trim_end_matches('.').to_ascii_lowercase();
             if domain == "localhost" || domain.ends_with(".localhost") || domain.ends_with(".local")
@@ -21,15 +27,14 @@ pub(crate) async fn public_web_address(text: &str) -> Result<Url, String> {
             tokio::net::lookup_host((domain.as_str(), port))
                 .await
                 .map_err(|error| format!("cannot resolve {domain}: {error}"))?
-                .map(|address| address.ip())
                 .collect()
         }
         None => return Err(format!("{text:?} has no host")),
     };
-    if addresses.is_empty() || !addresses.iter().all(is_public) {
+    if addresses.is_empty() || !addresses.iter().all(|address| is_public(&address.ip())) {
         return Err(local_refused());
     }
-    Ok(url)
+    Ok((url, addresses))
 }
 
 fn local_refused() -> String {

@@ -6,8 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
 
 [lib]
 name = "mango_desktop"
@@ -34,6 +37,12 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
 toml = { workspace = true, features = ["display"] }
 toml_edit.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSBundle", "NSError", "NSString", "std"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["UNNotificationSettings", "UNUserNotificationCenter", "bitflags", "block2", "std"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = "3.7.0"

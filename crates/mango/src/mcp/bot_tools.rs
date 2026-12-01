@@ -171,6 +171,50 @@ pub fn tools() -> Vec<Tool> {
             call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::Screenshot)),
         },
         Tool {
+            name: "web_search",
+            description: "Search the public web and return titles, URLs, and snippets.",
+            input_schema: || {
+                object(
+                    json!({
+                        "query": { "type": "string", "minLength": 1 },
+                        "max_results": { "type": "integer", "minimum": 1, "maximum": 10 },
+                    }),
+                    &["query"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| {
+                act_with(arguments, |search: WebSearch| {
+                    Ok(Action::WebSearch {
+                        query: search.query,
+                        max_results: search.max_results.unwrap_or(5),
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "web_fetch",
+            description: "Fetch a public http or https web page and return its readable text.",
+            input_schema: || {
+                object(
+                    json!({ "url": { "type": "string", "minLength": 1 } }),
+                    &["url"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| {
+                act_with(arguments, |fetch: WebFetch| {
+                    Ok(Action::WebFetch { url: fetch.url })
+                })
+            },
+        },
+        Tool {
             name: "computer",
             description: "Act on your own display: click or move at x,y (pixels from the top-left of the screenshot), type text, press a key combination such as ctrl+l or Return, or scroll at x,y.",
             input_schema: || {
@@ -295,6 +339,19 @@ struct Forget {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserOpen {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebSearch {
+    query: String,
+    max_results: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebFetch {
     url: String,
 }
 

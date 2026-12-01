@@ -634,7 +634,7 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,computer"
+        "agents,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer"
     );
 
     let agent = host.reporting_agent();
@@ -1446,4 +1446,102 @@ async fn idle_auto_compaction_summarizes_persists_broadcasts_and_restarts_contex
     assert!(messages.iter().any(|message| {
         message.role == Role::Compaction && message.parts == vec![Part::Text(summary.clone())]
     }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn web_tools_ssrf_and_external_tool_traces_persist_in_history() {
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"open\"\nlabel = \"Open\"\ncommand = \"{}\"\nrestricted = false\nenabled = true\n",
+        fake_provider(),
+        fake_agent().display(),
+    );
+    let host = Host::with_providers(&providers);
+    let restricted_bot = create(&host, None).await;
+
+    let listed = said(&host.turn(restricted_bot, "list-tools").await);
+    assert!(listed.contains("web_search"), "{listed}");
+    assert!(listed.contains("web_fetch"), "{listed}");
+
+    for blocked in [
+        "http://127.0.0.1:8080/",
+        "http://169.254.169.254/latest/meta-data/",
+    ] {
+        let events = host
+            .turn(
+                restricted_bot,
+                &format!("tool web_fetch {{\"url\":\"{blocked}\"}}"),
+            )
+            .await;
+        assert!(matches!(
+            &events[0],
+            BotEvent::ToolStarted { action: Action::WebFetch { url }, .. } if url == blocked
+        ));
+        assert!(matches!(
+            &events[1],
+            BotEvent::ToolEnded { outcome: Outcome::Failed(reason), .. }
+                if reason.contains("cannot be opened")
+        ));
+    }
+
+    let empty_search = host
+        .turn(restricted_bot, "tool web_search {\"query\":\"   \"}")
+        .await;
+    assert!(matches!(
+        &empty_search[0],
+        BotEvent::ToolStarted {
+            action: Action::WebSearch { max_results: 5, .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        &empty_search[1],
+        BotEvent::ToolEnded {
+            outcome: Outcome::Failed(reason),
+            ..
+        } if reason.contains("cannot be empty")
+    ));
+
+    let mut open_spec = spec(None);
+    open_spec.provider = "open".to_owned();
+    let BotsResponse::Bot(open_bot) = host.request(BotsRequest::Create(open_spec)).await else {
+        panic!("create open bot failed");
+    };
+    let events = host.turn(open_bot.id, "external-tool").await;
+    assert_eq!(
+        said(&events),
+        "external-tool: \"selected\"/\"allow_once\" \"selected\"/\"allow_once\""
+    );
+    let started_calls: Vec<&Action> = events
+        .iter()
+        .filter_map(|event| match event {
+            BotEvent::ToolStarted { action, .. } => Some(action),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started_calls.len(), 1, "{events:?}");
+    assert!(matches!(
+        started_calls[0],
+        Action::ToolCall { name, input }
+            if name == "custom_fetch" && input.contains("https://example.com")
+    ));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BotEvent::ToolEnded { outcome: Outcome::Text(text), .. } if text == "fetched 42 lines"
+    )));
+
+    let BotsResponse::History { messages, .. } =
+        host.request(BotsRequest::History(open_bot.id)).await
+    else {
+        panic!("no history");
+    };
+    let bot_reply = messages.last().unwrap();
+    assert_eq!(bot_reply.role, Role::Bot);
+    assert!(bot_reply.parts.iter().any(|part| matches!(
+        part,
+        Part::Tool {
+            action: Action::ToolCall { name, .. },
+            outcome: Some(Outcome::Text(text)),
+            ..
+        } if name == "custom_fetch" && text == "fetched 42 lines"
+    )));
 }
