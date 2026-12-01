@@ -1,16 +1,43 @@
+import { useState, type ReactNode } from "react"
 import type { DynamicToolUIPart, UIMessage } from "ai"
-import { Streamdown } from "streamdown"
 import * as v from "valibot"
 
-import { CopyIcon } from "@/components/animate-ui/icons/copy"
-import { Artifact, ArtifactAction, ArtifactActions, ArtifactContent, ArtifactHeader, ArtifactTitle } from "@/components/ai-elements/artifact"
-import { MessageResponse } from "@/components/ai-elements/message"
-import { Reasoning } from "@/components/ai-elements/reasoning"
-import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput, type ToolState } from "@/components/ai-elements/tool"
+import { CircleCheckIcon } from "@/components/animate-ui/icons/circle-check"
+import { CircleXIcon } from "@/components/animate-ui/icons/circle-x"
+import { EyeIcon } from "@/components/animate-ui/icons/eye"
+import { FileIcon } from "@/components/animate-ui/icons/file"
+import { GlobeIcon } from "@/components/animate-ui/icons/globe"
+import { HammerIcon } from "@/components/animate-ui/icons/hammer"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
+import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
+import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
+import { Markdown } from "@/components/markdown"
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockLine,
+  CodeBlockTitle,
+} from "@/components/ui/code-block"
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/components/ui/trace"
+import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 
-import { actionSchema, outcomeSchema, type BotAction } from "./ipc"
+import { actionSchema, outcomeSchema, type BotAction, type BotOutcome } from "./ipc"
 
 type Part = UIMessage["parts"][number]
+type ReasoningPart = Extract<Part, { type: "reasoning" }>
+type StepPart = ReasoningPart | DynamicToolUIPart
+type ArtifactAction = Extract<BotAction, { name: "show_artifact" }>
 
 function asAction(part: DynamicToolUIPart): BotAction | null {
   const input = typeof part.input === "object" && part.input !== null ? part.input : {}
@@ -18,7 +45,7 @@ function asAction(part: DynamicToolUIPart): BotAction | null {
   return parsed.success ? parsed.output : null
 }
 
-function asOutcome(part: DynamicToolUIPart) {
+function asOutcome(part: DynamicToolUIPart): BotOutcome | null {
   if (part.state !== "output-available") return null
   const parsed = v.safeParse(outcomeSchema, part.output)
   return parsed.success ? parsed.output : null
@@ -49,75 +76,235 @@ function toolTitle(action: BotAction): string {
   }
 }
 
-function toolState(part: DynamicToolUIPart): ToolState {
-  if (part.state === "output-available") return "done"
-  if (part.state === "output-error" || part.state === "output-denied") return "failed"
-  return "running"
+function toolIcon(action: BotAction | null, status: "running" | "error" | undefined): ReactNode {
+  if (status === "running") return <LoaderIcon animate loop size={14} />
+  if (status === "error") return <CircleXIcon size={14} />
+  switch (action?.name) {
+    case "browser_open":
+      return <GlobeIcon size={14} />
+    case "screenshot":
+    case "computer":
+      return <EyeIcon size={14} />
+    case "agents":
+    case "prompt_agent":
+    case "read_agent":
+    case "wait_agent":
+      return <TerminalIcon size={14} />
+    case "remember":
+    case "forget":
+      return <SparklesIcon size={14} />
+    case "show_artifact":
+      return <FileIcon size={14} />
+    default:
+      return <HammerIcon size={14} />
+  }
+}
+
+function formatInput(input: unknown): string | null {
+  if (input === undefined || input === null) return null
+  if (typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0) return null
+  return JSON.stringify(input, null, 2)
 }
 
 function screenshotSource(data: string): string {
   return `data:image/png;base64,${data}`
 }
 
-function ArtifactView({ action }: { action: Extract<BotAction, { name: "show_artifact" }> }) {
+function CodeArtifactContent({ code, language }: { code: string; language: string }) {
+  const lines = useHighlightedCode(code, language)
   return (
-    <Artifact>
-      <ArtifactHeader>
-        <ArtifactTitle>{action.title}</ArtifactTitle>
-        <ArtifactActions>
-          <ArtifactAction
-            label="Copy"
-            onClick={() => {
-              void navigator.clipboard.writeText(action.content)
-            }}
-          >
-            <CopyIcon animateOnHover size={14} />
-          </ArtifactAction>
-        </ArtifactActions>
-      </ArtifactHeader>
-      <ArtifactContent className="max-h-[480px] text-sm">
-        {action.kind === "html" ? (
-          <iframe className="h-[400px] w-full rounded bg-white" sandbox="" srcDoc={action.content} title={action.title} />
-        ) : (
-          <Streamdown>{action.kind === "code" ? `\`\`\`${action.language ?? ""}\n${action.content}\n\`\`\`` : action.content}</Streamdown>
-        )}
-      </ArtifactContent>
-    </Artifact>
+    <CodeBlockContent className="max-h-[480px] scroll-fade-y" lineNumbers>
+      {lines.map((line, index) => (
+        <CodeBlockLine key={index}>{line}</CodeBlockLine>
+      ))}
+    </CodeBlockContent>
   )
 }
 
-function ToolView({ part }: { part: DynamicToolUIPart }) {
+function ArtifactView({ action }: { action: ArtifactAction }) {
+  return (
+    <CodeBlock className="bg-card">
+      <CodeBlockHeader className="border-b pb-2.5">
+        <CodeBlockTitle className="flex items-center gap-2">
+          <FileIcon size={14} />
+          <span className="truncate">{action.title}</span>
+        </CodeBlockTitle>
+        <CodeBlockActions>
+          <CodeBlockCopyButton value={action.content} />
+        </CodeBlockActions>
+      </CodeBlockHeader>
+      {action.kind === "html" ? (
+        <iframe className="h-[400px] w-full bg-white" sandbox="" srcDoc={action.content} title={action.title} />
+      ) : action.kind === "code" ? (
+        <CodeArtifactContent code={action.content} language={action.language ?? ""} />
+      ) : (
+        <div className="max-h-[480px] overflow-y-auto px-3 py-3 text-sm">
+          <Markdown>{action.content}</Markdown>
+        </div>
+      )}
+    </CodeBlock>
+  )
+}
+
+function ReasoningRow({ text, running }: { text: string; running: boolean }) {
+  const [open, setOpen] = useState<boolean>()
+  return (
+    <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={running ? "running" : undefined}>
+          <TraceIcon>
+            {running ? <LoaderIcon animate loop size={14} /> : <CircleCheckIcon size={14} />}
+          </TraceIcon>
+          <TraceTitle>{running ? "Thinking" : "Thought"}</TraceTitle>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent className="whitespace-pre-wrap">{text}</TraceCollapsibleContent>
+    </TraceCollapsible>
+  )
+}
+
+function ToolRow({ part, streaming }: { part: DynamicToolUIPart; streaming: boolean }) {
   const action = asAction(part)
   const outcome = asOutcome(part)
-  if (action?.name === "show_artifact" && outcome !== null) return <ArtifactView action={action} />
+  const failed = part.state === "output-error" || part.state === "output-denied"
+  const done = part.state === "output-available"
+  const status = failed ? "error" : done ? undefined : streaming ? "running" : "error"
+  const title = action === null ? `Unknown tool ${part.toolName}` : toolTitle(action)
+  const inputText = formatInput(part.input)
+  const errorText = part.state === "output-error" ? part.errorText : part.state === "output-denied" ? "Tool call denied." : null
+  const hasDetails = inputText !== null || errorText !== null || outcome !== null
+
+  const line = (
+    <TraceLine status={status}>
+      <TraceIcon>{toolIcon(action, status)}</TraceIcon>
+      <TraceTitle>{title}</TraceTitle>
+    </TraceLine>
+  )
+
+  if (!hasDetails) return line
+
   return (
-    <div className="flex flex-col gap-2">
-      <Tool>
-        <ToolHeader state={toolState(part)} title={action === null ? `Unknown tool ${part.toolName}` : toolTitle(action)} />
-        <ToolContent>
-          <ToolInput input={part.input} />
-          {part.state === "output-error" || outcome !== null ? (
-            <ToolOutput
-              errorText={part.state === "output-error" ? part.errorText : undefined}
-              output={outcome?.type === "text" ? <pre className="p-3 font-mono whitespace-pre-wrap">{outcome.text}</pre> : "Screenshot below."}
-            />
-          ) : null}
-        </ToolContent>
-      </Tool>
-      {outcome?.type === "image" ? <img alt="What the bot's screen showed" className="max-w-full rounded-md border" src={screenshotSource(outcome.data)} /> : null}
-    </div>
+    <TraceCollapsible defaultOpen={outcome?.type === "image"}>
+      <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+      <TraceCollapsibleContent className="flex flex-col gap-2">
+        {inputText === null ? null : (
+          <CodeBlock size="sm">
+            <CodeBlockHeader>
+              <CodeBlockTitle>Parameters</CodeBlockTitle>
+              <CodeBlockActions>
+                <CodeBlockCopyButton value={inputText} />
+              </CodeBlockActions>
+            </CodeBlockHeader>
+            <CodeBlockContent className="max-h-48" wrap>
+              {inputText}
+            </CodeBlockContent>
+          </CodeBlock>
+        )}
+        {errorText === null ? null : (
+          <CodeBlock size="sm" variant="destructive">
+            <CodeBlockHeader>
+              <CodeBlockTitle>Error</CodeBlockTitle>
+              <CodeBlockActions>
+                <CodeBlockCopyButton value={errorText} />
+              </CodeBlockActions>
+            </CodeBlockHeader>
+            <CodeBlockContent className="max-h-64" wrap>
+              {errorText}
+            </CodeBlockContent>
+          </CodeBlock>
+        )}
+        {outcome?.type === "text" ? (
+          <CodeBlock size="sm">
+            <CodeBlockHeader>
+              <CodeBlockTitle>Result</CodeBlockTitle>
+              <CodeBlockActions>
+                <CodeBlockCopyButton value={outcome.text} />
+              </CodeBlockActions>
+            </CodeBlockHeader>
+            <CodeBlockContent className="max-h-64" wrap>
+              {outcome.text}
+            </CodeBlockContent>
+          </CodeBlock>
+        ) : null}
+        {outcome?.type === "image" ? (
+          <img alt="What the bot's screen showed" className="max-h-96 max-w-full self-start rounded-md border" src={screenshotSource(outcome.data)} />
+        ) : null}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   )
 }
 
-export function PartView({ part, role }: { part: Part; role: UIMessage["role"] }) {
-  switch (part.type) {
-    case "text":
-      return role === "user" ? <p className="whitespace-pre-wrap">{part.text}</p> : <MessageResponse>{part.text}</MessageResponse>
-    case "reasoning":
-      return <Reasoning isStreaming={part.state === "streaming"} text={part.text} />
-    case "dynamic-tool":
-      return <ToolView part={part} />
-    default:
-      return null
+function StepRow({ part, streaming }: { part: StepPart; streaming: boolean }) {
+  if (part.type === "reasoning") {
+    return <ReasoningRow running={part.state === "streaming"} text={part.text} />
   }
+  return <ToolRow part={part} streaming={streaming} />
+}
+
+type Segment =
+  | { kind: "trace"; steps: StepPart[] }
+  | { kind: "artifact"; action: ArtifactAction }
+  | { kind: "text"; text: string; isLast: boolean }
+
+function groupParts(parts: readonly Part[]): Segment[] {
+  const segments: Segment[] = []
+  let steps: StepPart[] = []
+  const flush = () => {
+    if (steps.length === 0) return
+    segments.push({ kind: "trace", steps })
+    steps = []
+  }
+
+  for (const [index, part] of parts.entries()) {
+    if (part.type === "reasoning") {
+      steps.push(part)
+      continue
+    }
+    if (part.type === "dynamic-tool") {
+      const action = asAction(part)
+      const outcome = asOutcome(part)
+      if (action?.name === "show_artifact" && outcome !== null && outcome.type !== "failed") {
+        flush()
+        segments.push({ kind: "artifact", action })
+      } else {
+        steps.push(part)
+      }
+      continue
+    }
+    if (part.type === "text") {
+      flush()
+      segments.push({ kind: "text", text: part.text, isLast: index === parts.length - 1 })
+    }
+  }
+
+  flush()
+  return segments
+}
+
+export function AssistantParts({ parts, streaming }: { parts: readonly Part[]; streaming: boolean }) {
+  const segments = groupParts(parts)
+  return (
+    <>
+      {segments.map((segment, index) => {
+        switch (segment.kind) {
+          case "trace":
+            return (
+              <Trace key={`trace-${String(index)}`}>
+                {segment.steps.map((step, stepIndex) => (
+                  <StepRow key={`step-${String(stepIndex)}`} part={step} streaming={streaming} />
+                ))}
+              </Trace>
+            )
+          case "artifact":
+            return <ArtifactView key={`artifact-${String(index)}`} action={segment.action} />
+          case "text":
+            return (
+              <Markdown key={`text-${String(index)}`} isAnimating={streaming && segment.isLast}>
+                {segment.text}
+              </Markdown>
+            )
+        }
+      })}
+    </>
+  )
 }
