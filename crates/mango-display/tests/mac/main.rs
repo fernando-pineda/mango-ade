@@ -23,6 +23,8 @@ use mango_protocol::RequestError;
 use mango_protocol::session::{SessionId, SessionKey};
 use mango_test_support::{Guard, Owner, is_alive};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use xkeysym::{Keysym, key};
 
@@ -803,6 +805,360 @@ async fn multiple_browser_tabs_stream_independent_pages_and_live_titles() {
     );
     assert!(is_alive(pid));
     assert_eq!(harness.pid(agent(1)).await, pid);
+    harness.close(agent(1)).await;
+    gone(pid).await;
+}
+
+struct LocalHttpServer {
+    port: u16,
+    main_headers: oneshot::Receiver<String>,
+    main_report: oneshot::Receiver<serde_json::Value>,
+    popup_headers: oneshot::Receiver<String>,
+    popup_report: oneshot::Receiver<serde_json::Value>,
+}
+
+async fn spawn_fingerprint_server() -> LocalHttpServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (main_hdr_tx, main_headers) = oneshot::channel();
+    let (main_rep_tx, main_report) = oneshot::channel();
+    let (popup_hdr_tx, popup_headers) = oneshot::channel();
+    let (popup_rep_tx, popup_report) = oneshot::channel();
+
+    let main_hdr_tx = Arc::new(std::sync::Mutex::new(Some(main_hdr_tx)));
+    let main_rep_tx = Arc::new(std::sync::Mutex::new(Some(main_rep_tx)));
+    let popup_hdr_tx = Arc::new(std::sync::Mutex::new(Some(popup_hdr_tx)));
+    let popup_rep_tx = Arc::new(std::sync::Mutex::new(Some(popup_rep_tx)));
+
+    let main_html = r#"<!doctype html>
+<html>
+<head><title>Fingerprint Initial</title></head>
+<body style="margin:0;background:#fff">
+<a id="popup-link" href="/popup" target="_blank" style="position:fixed;inset:0;display:block">open</a>
+<script>
+(async () => {
+  let runtimeEnableDetected = false;
+  const origPrepare = Error.prepareStackTrace;
+  Error.prepareStackTrace = () => { runtimeEnableDetected = true; return ""; };
+  console.debug(new Error());
+  Error.prepareStackTrace = origPrepare;
+
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl");
+  const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
+  const webglRenderer = gl ? (ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) : null;
+
+  const he = navigator.userAgentData
+    ? await navigator.userAgentData.getHighEntropyValues(["architecture","bitness","fullVersionList","platform","platformVersion","mobile","model","wow64"])
+    : null;
+  await new Promise(resolve => {
+    const check = () => (window.outerWidth > 0 && window.outerHeight > 0)
+      ? resolve()
+      : setTimeout(check, 20);
+    check();
+  });
+
+  const report = {
+    webdriver: navigator.webdriver,
+    webdriverOwn: !!Object.getOwnPropertyDescriptor(navigator, "webdriver"),
+    userAgent: navigator.userAgent,
+    appVersion: navigator.appVersion,
+    platform: navigator.platform,
+    languages: navigator.languages,
+    brands: navigator.userAgentData ? navigator.userAgentData.brands : null,
+    highEntropy: he,
+    runtimeEnableDetected,
+    mangoTitleGlobal: typeof window.__mangoTitle,
+    hasWindowChrome: typeof window.chrome === "object" && window.chrome !== null,
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+    outerWidth: window.outerWidth,
+    outerHeight: window.outerHeight,
+    screenWidth: screen.width,
+    screenHeight: screen.height,
+    hasFocus: document.hasFocus(),
+    webglRenderer,
+  };
+  await fetch("/report", { method: "POST", body: JSON.stringify(report) });
+  setTimeout(() => { document.title = "Fingerprint Updated"; }, 150);
+})();
+</script>
+</body>
+</html>"#;
+
+    let popup_html = r#"<!doctype html>
+<html>
+<head><title>Popup Clean</title></head>
+<body style="margin:0;background:#008000">
+<script>
+(() => {
+  let runtimeEnableDetected = false;
+  const origPrepare = Error.prepareStackTrace;
+  Error.prepareStackTrace = () => { runtimeEnableDetected = true; return ""; };
+  console.debug(new Error());
+  Error.prepareStackTrace = origPrepare;
+  fetch("/popup-report", {
+    method: "POST",
+    body: JSON.stringify({
+      webdriver: navigator.webdriver,
+      userAgent: navigator.userAgent,
+      runtimeEnableDetected,
+      mangoTitleGlobal: typeof window.__mangoTitle,
+    }),
+  });
+})();
+</script>
+</body>
+</html>"#;
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let main_hdr_tx = main_hdr_tx.clone();
+            let main_rep_tx = main_rep_tx.clone();
+            let popup_hdr_tx = popup_hdr_tx.clone();
+            let popup_rep_tx = popup_rep_tx.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                let content_len = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_len {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let body = &buf[header_end..header_end + content_len];
+                let first_line = head.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let (status, resp_headers, resp_body) = match path {
+                    "/" => {
+                        if let Some(tx) = main_hdr_tx.lock().unwrap().take() {
+                            let _ = tx.send(head.clone());
+                        }
+                        (
+                            "200 OK",
+                            "Content-Type: text/html\r\nAccept-CH: Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version, Sec-CH-UA-Arch\r\n",
+                            main_html.as_bytes(),
+                        )
+                    }
+                    "/popup" => {
+                        if let Some(tx) = popup_hdr_tx.lock().unwrap().take() {
+                            let _ = tx.send(head.clone());
+                        }
+                        (
+                            "200 OK",
+                            "Content-Type: text/html\r\n",
+                            popup_html.as_bytes(),
+                        )
+                    }
+                    "/report" => {
+                        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(body)
+                            && let Some(tx) = main_rep_tx.lock().unwrap().take()
+                        {
+                            let _ = tx.send(json);
+                        }
+                        ("200 OK", "Content-Type: text/plain\r\n", b"ok".as_slice())
+                    }
+                    "/popup-report" => {
+                        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(body)
+                            && let Some(tx) = popup_rep_tx.lock().unwrap().take()
+                        {
+                            let _ = tx.send(json);
+                        }
+                        ("200 OK", "Content-Type: text/plain\r\n", b"ok".as_slice())
+                    }
+                    _ => (
+                        "404 Not Found",
+                        "Content-Type: text/plain\r\n",
+                        b"not found".as_slice(),
+                    ),
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\n{resp_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.write_all(resp_body).await;
+            });
+        }
+    });
+
+    LocalHttpServer {
+        port,
+        main_headers,
+        main_report,
+        popup_headers,
+        popup_report,
+    }
+}
+
+fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    headers.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.eq_ignore_ascii_case(name).then_some(v.trim())
+    })
+}
+
+#[tokio::test]
+async fn browser_hides_automation_and_headless_fingerprints() {
+    let Some(mut harness) = Harness::start().await else {
+        return;
+    };
+    let server = spawn_fingerprint_server().await;
+    let url = format!("http://127.0.0.1:{}/", server.port);
+    let (_, mut events) = harness.watch(agent(1)).await;
+    let opened = harness
+        .request(DisplayRequest::OpenUrl {
+            target: agent(1),
+            url,
+            profile: None,
+        })
+        .await;
+    assert_eq!(opened, DisplayResponse::Opened);
+    let pid = harness.pid(agent(1)).await;
+    harness.guard.adopt(pid);
+
+    let main_headers = tokio::time::timeout(EVENT_TIMEOUT, server.main_headers)
+        .await
+        .expect("main HTTP request timeout")
+        .unwrap();
+    let main_ua = header_value(&main_headers, "user-agent").expect("missing User-Agent");
+    assert!(main_ua.contains("Chrome/"), "{main_ua}");
+    assert!(!main_ua.contains("HeadlessChrome"), "{main_ua}");
+    let sec_ch_ua = header_value(&main_headers, "sec-ch-ua").expect("missing Sec-CH-UA");
+    assert!(sec_ch_ua.contains("Google Chrome"), "{sec_ch_ua}");
+    assert!(sec_ch_ua.contains("Chromium"), "{sec_ch_ua}");
+    assert!(!sec_ch_ua.contains("HeadlessChrome"), "{sec_ch_ua}");
+    assert_eq!(
+        header_value(&main_headers, "sec-ch-ua-platform"),
+        Some("\"macOS\"")
+    );
+
+    let report = tokio::time::timeout(EVENT_TIMEOUT, server.main_report)
+        .await
+        .expect("main fingerprint report timeout")
+        .unwrap();
+    assert_eq!(report["webdriver"], false, "{report}");
+    assert_eq!(report["webdriverOwn"], false, "{report}");
+    assert_eq!(report["runtimeEnableDetected"], false, "{report}");
+    assert_eq!(report["mangoTitleGlobal"], "undefined", "{report}");
+    assert_eq!(report["hasWindowChrome"], true, "{report}");
+    assert_eq!(report["platform"], "MacIntel", "{report}");
+    assert_eq!(report["languages"], serde_json::json!(["en-US", "en"]));
+    assert_eq!(report["hasFocus"], true, "{report}");
+
+    let js_ua = report["userAgent"].as_str().unwrap();
+    assert!(js_ua.contains("Chrome/"), "{js_ua}");
+    assert!(!js_ua.contains("HeadlessChrome"), "{js_ua}");
+    let app_ver = report["appVersion"].as_str().unwrap();
+    assert!(!app_ver.contains("HeadlessChrome"), "{app_ver}");
+
+    let brands = report["brands"].as_array().unwrap();
+    assert!(
+        brands.iter().any(|b| b["brand"] == "Google Chrome"),
+        "{brands:?}"
+    );
+    assert!(
+        !brands
+            .iter()
+            .any(|b| b["brand"].as_str().unwrap_or("").contains("Headless")),
+        "{brands:?}"
+    );
+    let he = &report["highEntropy"];
+    assert_eq!(he["platform"], "macOS", "{he}");
+    assert!(
+        !he["architecture"].as_str().unwrap_or("").is_empty(),
+        "{he}"
+    );
+    assert_eq!(he["bitness"], "64", "{he}");
+    assert!(
+        !he["platformVersion"].as_str().unwrap_or("").is_empty(),
+        "{he}"
+    );
+    let full_list = he["fullVersionList"].as_array().unwrap();
+    assert!(
+        full_list.iter().any(|b| b["brand"] == "Google Chrome"),
+        "{full_list:?}"
+    );
+
+    let inner_w = report["innerWidth"].as_u64().unwrap();
+    let inner_h = report["innerHeight"].as_u64().unwrap();
+    let outer_w = report["outerWidth"].as_u64().unwrap();
+    let outer_h = report["outerHeight"].as_u64().unwrap();
+    let screen_w = report["screenWidth"].as_u64().unwrap();
+    let screen_h = report["screenHeight"].as_u64().unwrap();
+    assert_eq!((inner_w, inner_h), (1280, 800), "{report}");
+    assert!(outer_w >= inner_w && outer_h > inner_h, "{report}");
+    assert!(screen_w >= inner_w && screen_h > inner_h, "{report}");
+
+    let renderer = report["webglRenderer"].as_str().unwrap_or("");
+    assert!(!renderer.is_empty(), "{report}");
+    assert!(!renderer.contains("SwiftShader"), "{renderer}");
+
+    wait_page_title(&mut events, "Fingerprint Updated").await;
+
+    let ActionOutput::Screenshot(shot) = harness.act(agent(1), Action::Screenshot).await else {
+        panic!("no screenshot");
+    };
+    assert_eq!((shot.width, shot.height), (1280, 800));
+    assert_eq!(png_size(&shot.png), (1280, 800));
+
+    harness.act(agent(1), click(50, 50)).await;
+    let popup_headers = tokio::time::timeout(EVENT_TIMEOUT, server.popup_headers)
+        .await
+        .expect("popup HTTP request timeout")
+        .unwrap();
+    let popup_http_ua = header_value(&popup_headers, "user-agent").expect("missing popup UA");
+    assert!(popup_http_ua.contains("Chrome/"), "{popup_http_ua}");
+    assert!(!popup_http_ua.contains("HeadlessChrome"), "{popup_http_ua}");
+    let popup_ch = header_value(&popup_headers, "sec-ch-ua").expect("missing popup Sec-CH-UA");
+    assert!(popup_ch.contains("Google Chrome"), "{popup_ch}");
+    assert!(!popup_ch.contains("HeadlessChrome"), "{popup_ch}");
+
+    let popup_report = tokio::time::timeout(EVENT_TIMEOUT, server.popup_report)
+        .await
+        .expect("popup fingerprint report timeout")
+        .unwrap();
+    assert_eq!(popup_report["webdriver"], false, "{popup_report}");
+    assert_eq!(
+        popup_report["runtimeEnableDetected"], false,
+        "{popup_report}"
+    );
+    assert_eq!(
+        popup_report["mangoTitleGlobal"], "undefined",
+        "{popup_report}"
+    );
+    let popup_js_ua = popup_report["userAgent"].as_str().unwrap();
+    assert!(popup_js_ua.contains("Chrome/"), "{popup_js_ua}");
+    assert!(!popup_js_ua.contains("HeadlessChrome"), "{popup_js_ua}");
+
     harness.close(agent(1)).await;
     gone(pid).await;
 }

@@ -3,7 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::time::MissedTickBehavior;
 
 use crate::action::START_SIZE;
 use crate::cdp::{Cdp, Event};
@@ -37,48 +38,18 @@ const EXIT_GRACE: Duration = Duration::from_secs(10);
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(10);
 const CREATE_TAB_TIMEOUT: Duration = Duration::from_secs(10);
 const PRIMARY_TAB: TabId = TabId(0);
-const TITLE_BINDING: &str = "__mangoTitle";
-const TITLE_OBSERVER: &str = r#"(() => {
-  let last = null;
-  const check = () => {
-    const title = document.title || "";
-    if (title !== last) {
-      last = title;
-      if (typeof window.__mangoTitle === "function") window.__mangoTitle(title);
-    }
-  };
-  const start = () => {
-    check();
-    const root = document.head || document.documentElement;
-    if (root) {
-      new MutationObserver(check).observe(root, { subtree: true, childList: true, characterData: true });
-    }
-  };
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", start, { once: true });
-  } else {
-    start();
-  }
-  window.addEventListener("load", check);
-})();"#;
+const TITLE_SYNC_INTERVAL: Duration = Duration::from_millis(200);
+const WINDOW_CHROME_HEIGHT: u16 = 80;
 const PIPE_FDS: &str = r#"exec "$0" "$@" 3<&0 4>&1 0</dev/null 1>&2"#;
-const FLAGS: [&str; 16] = [
+const FLAGS: [&str; 8] = [
     "--headless=new",
     "--remote-debugging-pipe",
     "--use-mock-keychain",
     "--no-first-run",
     "--no-default-browser-check",
-    "--disable-extensions",
-    "--disable-component-update",
-    "--disable-background-networking",
-    "--disable-sync",
-    "--disable-default-apps",
-    "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater",
-    "--metrics-recording-only",
-    "--no-pings",
-    "--disable-gpu",
-    "--hide-scrollbars",
+    "--disable-blink-features=AutomationControlled",
     "--mute-audio",
+    "--window-size=1280,880",
 ];
 const CAPTURE: [&str; 10] = [
     "-hide_banner",
@@ -97,11 +68,24 @@ pub struct Backend;
 
 pub struct Stack {
     program: PathBuf,
+    launch_user_agent: Option<String>,
+    platform_version: String,
     default_profile: PathBuf,
     log: PathBuf,
     instance: Mutex<Option<Instance>>,
     current: Arc<Current>,
     pointer: Pointer,
+}
+
+#[derive(Clone)]
+struct BrowserIdentity {
+    user_agent: String,
+    full_version: String,
+    major_version: String,
+    grease_brand: String,
+    grease_version: String,
+    platform_version: String,
+    architecture: &'static str,
 }
 
 struct Current {
@@ -111,6 +95,7 @@ struct Current {
     size: watch::Sender<(u16, u16)>,
     gone: watch::Sender<bool>,
     next_id: AtomicU64,
+    identity: StdMutex<Option<BrowserIdentity>>,
     tabs: StdMutex<Tabs>,
     page_updates: watch::Sender<u64>,
 }
@@ -170,6 +155,43 @@ struct Navigated {
     error: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct BrowserVersion {
+    product: String,
+    #[serde(rename = "userAgent")]
+    user_agent: String,
+}
+
+#[derive(Deserialize)]
+struct NavigationHistory {
+    #[serde(rename = "currentIndex")]
+    current_index: usize,
+    entries: Vec<NavigationEntry>,
+}
+
+#[derive(Deserialize)]
+struct NavigationEntry {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct WindowForTarget {
+    #[serde(rename = "windowId")]
+    window_id: i64,
+    bounds: WindowBounds,
+}
+
+#[derive(Deserialize)]
+struct WindowBounds {
+    #[serde(default)]
+    width: i64,
+    #[serde(default)]
+    height: i64,
+}
+
 impl Backend {
     pub fn new(_instance: &str) -> Self {
         Self
@@ -183,8 +205,16 @@ impl Backend {
     ) -> Result<Stack, DisplayError> {
         let program = chrome()?;
         tools::require(FFMPEG)?;
+        let probe_program = program.clone();
+        let (launch_user_agent, platform_version) = tokio::task::spawn_blocking(move || {
+            (chrome_user_agent(&probe_program), macos_platform_version())
+        })
+        .await
+        .unwrap_or_else(|_| (None, "15.0.0".to_owned()));
         let stack = Stack {
             program,
+            launch_user_agent,
+            platform_version,
             default_profile: profile.to_path_buf(),
             log: dir.join(APPS_LOG),
             instance: Mutex::new(None),
@@ -195,6 +225,7 @@ impl Backend {
                 size: watch::Sender::new(START_SIZE),
                 gone: watch::Sender::new(false),
                 next_id: AtomicU64::new(1),
+                identity: StdMutex::new(None),
                 tabs: StdMutex::new(Tabs::default()),
                 page_updates: watch::Sender::new(0),
             }),
@@ -594,12 +625,17 @@ impl Stack {
         let (from_chrome, chrome_writes) = std::io::pipe().map_err(pipe_failed)?;
         let (chrome_reads, to_chrome) = std::io::pipe().map_err(pipe_failed)?;
         let log = append(&self.log)?;
-        let mut child = Command::new("/bin/sh")
+        let mut command = Command::new("/bin/sh");
+        command
             .arg("-c")
             .arg(PIPE_FDS)
             .arg(&self.program)
             .args(FLAGS)
-            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(format!("--user-data-dir={}", profile.display()));
+        if let Some(ua) = &self.launch_user_agent {
+            command.arg(format!("--user-agent={ua}"));
+        }
+        let mut child = command
             .arg("about:blank")
             .stdin(Stdio::from(chrome_reads))
             .stdout(Stdio::from(chrome_writes))
@@ -632,10 +668,17 @@ impl Stack {
             exited,
             kill: Some(kill),
         };
-        let first = match first_page(&cdp, &self.log).await {
-            Ok((target, page)) => show(&page, self.current_size())
-                .await
-                .map(|()| (target, page)),
+        let first = match first_page(&cdp, &self.platform_version, &self.log).await {
+            Ok((target, page, identity)) => {
+                *self
+                    .current
+                    .identity
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(identity);
+                show(&page, self.current_size())
+                    .await
+                    .map(|()| (target, page))
+            }
             Err(error) => Err(error),
         };
         let (target, page) = match first {
@@ -721,66 +764,205 @@ async fn navigate_page(page: &Page, url: &str, log: &Path) -> Result<(), Display
     Ok(())
 }
 
-fn page_info_from_target(info: &TargetInfo) -> PageInfo {
-    let raw_title = if !info.url.is_empty() && info.title == info.url {
+fn normalize_page_info(raw_title: &str, raw_url: &str) -> PageInfo {
+    let title_input = if !raw_url.is_empty() && raw_title == raw_url {
         ""
     } else {
-        info.title.as_str()
+        raw_title
     };
     PageInfo {
-        title: clean_page_title(raw_title),
-        url: (!info.url.is_empty()).then(|| info.url.clone()),
+        title: clean_page_title(title_input),
+        url: (!raw_url.is_empty()).then(|| raw_url.to_owned()),
     }
 }
 
-async fn configure_page(page: &Page) -> Result<(), DisplayError> {
-    page.send("Page.enable", json!({})).await?;
-    page.send("Runtime.enable", json!({})).await?;
-    page.send("Runtime.addBinding", json!({ "name": TITLE_BINDING }))
-        .await?;
-    page.send(
-        "Page.addScriptToEvaluateOnNewDocument",
-        json!({ "source": TITLE_OBSERVER }),
+fn page_info_from_target(info: &TargetInfo) -> PageInfo {
+    normalize_page_info(&info.title, &info.url)
+}
+
+fn merge_page_info(tabs: &mut Tabs, target_id: String, next: PageInfo) -> bool {
+    let entry = tabs.target_info.entry(target_id).or_default();
+    let title = if next.title.is_empty() && entry.url == next.url {
+        entry.title.clone()
+    } else {
+        next.title
+    };
+    let merged = PageInfo {
+        title,
+        url: next.url.or_else(|| entry.url.clone()),
+    };
+    if *entry == merged {
+        return false;
+    }
+    *entry = merged;
+    true
+}
+
+impl BrowserIdentity {
+    async fn fetch(cdp: &Cdp, platform_version: &str) -> Result<Self, DisplayError> {
+        let version: BrowserVersion = cdp.call(None, "Browser.getVersion", json!({})).await?;
+        let full_version = version
+            .product
+            .strip_prefix("Chrome/")
+            .or_else(|| version.product.strip_prefix("HeadlessChrome/"))
+            .unwrap_or(&version.product)
+            .to_owned();
+        let major_num = full_version
+            .split('.')
+            .next()
+            .and_then(|part| part.parse::<usize>().ok())
+            .unwrap_or(130);
+        let major_version = major_num.to_string();
+        let (grease_brand, grease_version) = grease_brand(major_num);
+        let user_agent = version.user_agent.replace("HeadlessChrome/", "Chrome/");
+        Ok(Self {
+            user_agent,
+            full_version,
+            major_version,
+            grease_brand,
+            grease_version,
+            platform_version: platform_version.to_owned(),
+            architecture: if cfg!(target_arch = "aarch64") {
+                "arm"
+            } else {
+                "x86"
+            },
+        })
+    }
+
+    fn override_params(&self) -> Value {
+        json!({
+            "userAgent": self.user_agent,
+            "acceptLanguage": "en-US,en",
+            "userAgentMetadata": {
+                "brands": [
+                    { "brand": "Chromium", "version": self.major_version },
+                    { "brand": self.grease_brand, "version": self.grease_version },
+                    { "brand": "Google Chrome", "version": self.major_version },
+                ],
+                "fullVersionList": [
+                    { "brand": "Chromium", "version": self.full_version },
+                    { "brand": self.grease_brand, "version": format!("{}.0.0.0", self.grease_version) },
+                    { "brand": "Google Chrome", "version": self.full_version },
+                ],
+                "platform": "macOS",
+                "platformVersion": self.platform_version,
+                "architecture": self.architecture,
+                "model": "",
+                "mobile": false,
+                "bitness": "64",
+                "wow64": false,
+            }
+        })
+    }
+}
+
+fn grease_brand(major: usize) -> (String, String) {
+    const CHARS: [char; 11] = [' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'];
+    const VERSIONS: [&str; 3] = ["8", "99", "24"];
+    let c1 = CHARS[major % CHARS.len()];
+    let c2 = CHARS[(major + 1) % CHARS.len()];
+    (
+        format!("Not{c1}A{c2}Brand"),
+        VERSIONS[major % VERSIONS.len()].to_owned(),
     )
-    .await
 }
 
-async fn refresh_page_title(page: Page, current: Arc<Current>) {
-    let result = page
-        .cdp
-        .call::<Value>(
-            Some(&page.session),
-            "Runtime.evaluate",
-            json!({ "expression": "document.title || ''", "returnByValue": true }),
-        )
-        .await;
-    if let Ok(value) = result
-        && let Some(title) = value["result"]["value"].as_str()
-    {
-        update_session_title(&current, &page.session, title);
+fn chrome_user_agent(program: &Path) -> Option<String> {
+    let output = std::process::Command::new(program)
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let major = stdout
+        .split_whitespace()
+        .find_map(|token| token.split('.').next()?.parse::<u32>().ok())?;
+    Some(format!(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    ))
+}
+
+fn macos_platform_version() -> String {
+    let Ok(output) = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+    else {
+        return "15.0.0".to_owned();
+    };
+    if !output.status.success() {
+        return "15.0.0".to_owned();
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let mut parts = raw.trim().split('.').filter(|p| !p.is_empty());
+    let major = parts.next().unwrap_or("15");
+    let minor = parts.next().unwrap_or("0");
+    let patch = parts.next().unwrap_or("0");
+    format!("{major}.{minor}.{patch}")
+}
+
+async fn configure_page(
+    page: &Page,
+    identity: Option<&BrowserIdentity>,
+) -> Result<(), DisplayError> {
+    let page_enable = page.send("Page.enable", json!({}));
+    match identity {
+        Some(identity) => {
+            let set_ua = page.send("Emulation.setUserAgentOverride", identity.override_params());
+            let (enable_res, ua_res) = tokio::join!(page_enable, set_ua);
+            enable_res?;
+            ua_res
+        }
+        None => page_enable.await,
     }
 }
 
-fn update_session_title(current: &Arc<Current>, session: &str, raw_title: &str) {
-    let title = clean_page_title(raw_title);
-    let mut tabs = current.tabs();
-    let target_id = tabs.entries.values().find_map(|entry| {
-        entry
-            .pages
-            .iter()
-            .find(|(_, page)| page.session == session)
-            .map(|(id, _)| id.clone())
-    });
-    let Some(target_id) = target_id else {
+async fn refresh_page_title(cdp: Cdp, session: String, target_id: String, current: Arc<Current>) {
+    let Ok(history) = cdp
+        .call::<NavigationHistory>(Some(&session), "Page.getNavigationHistory", json!({}))
+        .await
+    else {
         return;
     };
-    let info = tabs.target_info.entry(target_id).or_default();
-    if info.title == title {
+    let Some(entry) = history.entries.get(history.current_index) else {
         return;
+    };
+    let next = normalize_page_info(&entry.title, &entry.url);
+    let changed = {
+        let mut tabs = current.tabs();
+        if !tabs.target_to_tab.contains_key(&target_id) {
+            return;
+        }
+        merge_page_info(&mut tabs, target_id, next)
+    };
+    if changed {
+        current.notify_page_updates();
     }
-    info.title = title;
-    drop(tabs);
-    current.notify_page_updates();
+}
+
+async fn sync_target_titles(cdp: Cdp, current: Arc<Current>, in_flight: Arc<AtomicBool>) {
+    if let Ok(targets) = cdp
+        .call::<Targets>(None, "Target.getTargets", json!({}))
+        .await
+    {
+        let changed = {
+            let mut tabs = current.tabs();
+            let mut changed = false;
+            for info in targets.infos {
+                if info.kind == "page" && tabs.target_to_tab.contains_key(&info.id) {
+                    let next = page_info_from_target(&info);
+                    changed |= merge_page_info(&mut tabs, info.id, next);
+                }
+            }
+            changed
+        };
+        if changed {
+            current.notify_page_updates();
+        }
+    }
+    in_flight.store(false, Ordering::Release);
 }
 
 fn chrome() -> Result<PathBuf, DisplayError> {
@@ -807,7 +989,12 @@ fn append(path: &Path) -> Result<File, DisplayError> {
         .map_err(|error| failed(path, error))
 }
 
-async fn first_page(cdp: &Cdp, log: &Path) -> Result<(TargetInfo, Page), DisplayError> {
+async fn first_page(
+    cdp: &Cdp,
+    platform_version: &str,
+    log: &Path,
+) -> Result<(TargetInfo, Page, BrowserIdentity), DisplayError> {
+    let identity = BrowserIdentity::fetch(cdp, platform_version).await?;
     let targets: Targets = cdp.call(None, "Target.getTargets", json!({})).await?;
     let target = targets
         .infos
@@ -824,8 +1011,9 @@ async fn first_page(cdp: &Cdp, log: &Path) -> Result<(TargetInfo, Page), Display
     let page = Page {
         cdp: cdp.clone(),
         session: attached.session,
+        target_id: target.id.clone(),
     };
-    configure_page(&page).await?;
+    configure_page(&page, Some(&identity)).await?;
     cdp.call::<Value>(
         None,
         "Target.setAutoAttach",
@@ -842,16 +1030,37 @@ async fn first_page(cdp: &Cdp, log: &Path) -> Result<(TargetInfo, Page), Display
     {
         log_line(log, &format!("target discovery not enabled: {error}"));
     }
-    Ok((target, page))
+    Ok((target, page, identity))
 }
 
 async fn follow_pages(cdp: Cdp, id: u64, current: Arc<Current>, log: PathBuf) {
     let mut events = cdp.events();
+    let mut sync = tokio::time::interval(TITLE_SYNC_INTERVAL);
+    sync.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let syncing = Arc::new(AtomicBool::new(false));
     loop {
-        let event = match events.recv().await {
-            Ok(event) => event,
-            Err(RecvError::Lagged(_)) => continue,
-            Err(RecvError::Closed) => return,
+        let event = tokio::select! {
+            _ = sync.tick() => {
+                if current.id.load(Ordering::Relaxed) != id {
+                    return;
+                }
+                if syncing
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    tokio::spawn(sync_target_titles(
+                        cdp.clone(),
+                        current.clone(),
+                        syncing.clone(),
+                    ));
+                }
+                continue;
+            }
+            received = events.recv() => match received {
+                Ok(event) => event,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            },
         };
         if current.id.load(Ordering::Relaxed) != id {
             return;
@@ -866,29 +1075,37 @@ async fn follow_pages(cdp: Cdp, id: u64, current: Arc<Current>, log: PathBuf) {
             "Target.targetDestroyed" => {
                 handle_destroyed(&event, &current, &log);
             }
-            "Runtime.bindingCalled" => {
-                if event.params["name"].as_str() == Some(TITLE_BINDING)
-                    && let Some(session) = event.session.as_deref()
-                    && let Some(title) = event.params["payload"].as_str()
-                {
-                    update_session_title(&current, session, title);
-                }
-            }
-            "Page.domContentEventFired"
+            "Page.frameNavigated"
+            | "Page.domContentEventFired"
             | "Page.loadEventFired"
+            | "Page.frameStoppedLoading"
             | "Page.navigatedWithinDocument" => {
-                if let Some(session) = event.session.clone() {
-                    let page = Page {
-                        cdp: cdp.clone(),
+                if let Some(session) = event.session.clone()
+                    && let Some(target_id) = session_target_id(&current, &session)
+                {
+                    tokio::spawn(refresh_page_title(
+                        cdp.clone(),
                         session,
-                    };
-                    tokio::spawn(refresh_page_title(page, current.clone()));
+                        target_id,
+                        current.clone(),
+                    ));
                 }
             }
             "Page.javascriptDialogOpening" => accept_dialog(&cdp, &event, &log),
             _ => {}
         }
     }
+}
+
+fn session_target_id(current: &Arc<Current>, session: &str) -> Option<String> {
+    let tabs = current.tabs();
+    tabs.entries.values().find_map(|entry| {
+        entry
+            .pages
+            .iter()
+            .find(|(_, page)| page.session == session)
+            .map(|(id, _)| id.clone())
+    })
 }
 
 fn handle_attached(cdp: &Cdp, event: &Event, current: &Arc<Current>, log: &Path) {
@@ -901,8 +1118,14 @@ fn handle_attached(cdp: &Cdp, event: &Event, current: &Arc<Current>, log: &Path)
     let page = Page {
         cdp: cdp.clone(),
         session,
+        target_id: info.id.clone(),
     };
     let is_waiting = event.params["waitingForDebugger"].as_bool() == Some(true);
+    let identity = current
+        .identity
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let mut tabs = current.tabs();
     let is_new_page = info.kind == "page" && !tabs.target_to_tab.contains_key(&info.id);
     if !is_new_page {
@@ -911,6 +1134,7 @@ fn handle_attached(cdp: &Cdp, event: &Event, current: &Arc<Current>, log: &Path)
             page,
             false,
             is_waiting,
+            identity,
             log.to_path_buf(),
             None,
         ));
@@ -933,6 +1157,7 @@ fn handle_attached(cdp: &Cdp, event: &Event, current: &Arc<Current>, log: &Path)
             page,
             true,
             is_waiting,
+            identity,
             log.to_path_buf(),
             Some(pending.reply),
         ));
@@ -951,6 +1176,7 @@ fn handle_attached(cdp: &Cdp, event: &Event, current: &Arc<Current>, log: &Path)
         page.clone(),
         true,
         is_waiting,
+        identity,
         log.to_path_buf(),
         None,
     ));
@@ -974,23 +1200,13 @@ fn handle_info_changed(event: &Event, current: &Arc<Current>) {
         return;
     }
     let next = page_info_from_target(&info);
-    let mut tabs = current.tabs();
-    let entry = tabs.target_info.entry(info.id).or_default();
-    let title = if next.title.is_empty() && entry.url == next.url {
-        entry.title.clone()
-    } else {
-        next.title
+    let changed = {
+        let mut tabs = current.tabs();
+        merge_page_info(&mut tabs, info.id, next)
     };
-    let merged = PageInfo {
-        title,
-        url: next.url.or_else(|| entry.url.clone()),
-    };
-    if *entry == merged {
-        return;
+    if changed {
+        current.notify_page_updates();
     }
-    *entry = merged;
-    drop(tabs);
-    current.notify_page_updates();
 }
 
 fn handle_destroyed(event: &Event, current: &Arc<Current>, log: &Path) {
@@ -1037,16 +1253,26 @@ async fn start_attached(
     page: Page,
     is_new_page: bool,
     is_waiting: bool,
+    identity: Option<BrowserIdentity>,
     log: PathBuf,
     reply: Option<oneshot::Sender<Page>>,
 ) {
     let started = async {
-        if is_new_page {
-            configure_page(&page).await?;
-        }
-        if is_waiting {
-            page.send("Runtime.runIfWaitingForDebugger", json!({}))
-                .await?;
+        match (is_new_page, is_waiting) {
+            (true, true) => {
+                let (cfg_res, resume_res) = tokio::join!(
+                    configure_page(&page, identity.as_ref()),
+                    page.send("Runtime.runIfWaitingForDebugger", json!({})),
+                );
+                cfg_res?;
+                resume_res?;
+            }
+            (true, false) => configure_page(&page, identity.as_ref()).await?,
+            (false, true) => {
+                page.send("Runtime.runIfWaitingForDebugger", json!({}))
+                    .await?;
+            }
+            (false, false) => {}
         }
         if !is_new_page {
             page.cdp
@@ -1067,10 +1293,54 @@ async fn start_attached(
     }
 }
 
+fn screen_size(width: u16, height: u16) -> (u16, u16) {
+    const PRESETS: [(u16, u16); 3] = [(1440, 900), (1920, 1080), (2560, 1600)];
+    let needed_height = height.saturating_add(WINDOW_CHROME_HEIGHT);
+    PRESETS
+        .into_iter()
+        .find(|&(screen_w, screen_h)| screen_w >= width && screen_h >= needed_height)
+        .unwrap_or((width, needed_height))
+}
+
 async fn show(page: &Page, (width, height): (u16, u16)) -> Result<(), DisplayError> {
+    let (screen_width, screen_height) = screen_size(width, height);
+    let target_width = i64::from(width);
+    let target_height = i64::from(height.saturating_add(WINDOW_CHROME_HEIGHT));
+    if let Ok(window) = page
+        .cdp
+        .call::<WindowForTarget>(
+            None,
+            "Browser.getWindowForTarget",
+            json!({ "targetId": page.target_id }),
+        )
+        .await
+        && (window.bounds.width != target_width || window.bounds.height != target_height)
+    {
+        let _ = page
+            .cdp
+            .call::<Value>(
+                None,
+                "Browser.setWindowBounds",
+                json!({
+                    "windowId": window.window_id,
+                    "bounds": {
+                        "width": target_width,
+                        "height": target_height,
+                    }
+                }),
+            )
+            .await;
+    }
     page.send(
         "Emulation.setDeviceMetricsOverride",
-        json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false }),
+        json!({
+            "width": width,
+            "height": height,
+            "deviceScaleFactor": 1,
+            "mobile": false,
+            "screenWidth": screen_width,
+            "screenHeight": screen_height,
+        }),
     )
     .await?;
     page.send("Page.bringToFront", json!({})).await

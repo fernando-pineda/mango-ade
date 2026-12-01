@@ -30,6 +30,7 @@ const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
 pub struct Page {
     pub cdp: Cdp,
     pub session: String,
+    pub target_id: String,
 }
 
 pub struct Pointer(Mutex<PointerState>);
