@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { modApi } from "../../api"
 import { BUNDLED } from ".."
-import { UsageBar, type Reading } from "./footer"
+import { ProviderCard, UsageBar, type Reading } from "./footer"
 import { loadMods, type ModSource } from "../../loader"
 import { derive } from "../../store"
 
@@ -41,5 +41,40 @@ describe("usage footer", () => {
     const html = renderToStaticMarkup(<UsageBar providers={usage} readings={readings} />)
     expect(html).toContain('aria-label="Fake"')
     expect(html).toContain("42%")
+  })
+
+  const stubProvider = (id: string, name: string) => ({
+    id,
+    name,
+    icon: () => null,
+    read: () => Promise.resolve([]),
+  })
+
+  it("renders ProviderCard labels in white, threshold colors on percentages, and Updated time", () => {
+    const provider = stubProvider("antigravity", "Antigravity")
+    const reading: Reading = {
+      at: new Date(2026, 10, 30, 16, 30).getTime(),
+      error: null,
+      items: [
+        { label: "5h", text: "69%", percent: 69, detail: "Gemini, 5-hour" },
+        { label: "wk", text: "70%", percent: 70, detail: "Gemini, Weekly" },
+        { label: "3P 5h", text: "90%", percent: 90, detail: "Claude & GPT, 5-hour" },
+        { label: "bal", text: "$1.20", detail: "Balance" },
+      ],
+    }
+    const html = renderToStaticMarkup(<ProviderCard provider={provider} reading={reading} />)
+    expect(html).toContain("grid-cols-[minmax(0,1fr)_auto]")
+    expect(html).toContain('<dt class="text-foreground">Gemini, 5-hour</dt><dd class="text-right whitespace-nowrap tabular-nums text-foreground">69%</dd>')
+    expect(html).toContain('<dt class="text-foreground">Gemini, Weekly</dt><dd class="text-right whitespace-nowrap tabular-nums text-amber-400">70%</dd>')
+    expect(html).toContain('<dt class="text-foreground">Claude &amp; GPT, 5-hour</dt><dd class="text-right whitespace-nowrap tabular-nums text-destructive">90%</dd>')
+    expect(html).toContain('<dt class="text-foreground">Balance</dt><dd class="text-right whitespace-nowrap tabular-nums text-foreground">$1.20</dd>')
+    expect(html).toContain('<dt class="text-muted-foreground">Updated</dt>')
+  })
+
+  it("renders Reading state when no reading exists yet", () => {
+    const provider = stubProvider("claude", "Claude")
+    const html = renderToStaticMarkup(<ProviderCard provider={provider} reading={undefined} />)
+    expect(html).toContain("Reading…")
+    expect(html).not.toContain("<dl")
   })
 })

@@ -1,6 +1,5 @@
-import { useEffect } from "react"
+import { Fragment, useEffect } from "react"
 
-import { Detail } from "@/components/detail"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
@@ -61,33 +60,42 @@ function useReadings(providers: readonly UsageProvider[]): ReadonlyMap<string, R
   return readingsStore.use((readings) => readings)
 }
 
+function usageColor(percent: number | undefined): string {
+  if (percent === undefined || percent < WARM) return "text-foreground"
+  if (percent < HOT) return "text-amber-400"
+  return "text-destructive"
+}
+
 function Value({ item }: { item: UsageItem }) {
-  const percent = item.percent
   return (
     <span className="flex items-center gap-1 whitespace-nowrap">
       <span className="text-muted-foreground">{item.label}</span>
-      <span
-        className={cn(
-          "transition-colors duration-300",
-          percent === undefined || percent < WARM ? "text-foreground" : percent < HOT ? "text-amber-400" : "text-destructive",
-        )}
-      >
-        {item.text}
-      </span>
+      <span className={cn("transition-colors duration-300", usageColor(item.percent))}>{item.text}</span>
     </span>
   )
 }
 
-function ProviderCard({ provider, reading }: { provider: UsageProvider; reading: Reading | undefined }) {
+export function ProviderCard({ provider, reading }: { provider: UsageProvider; reading: Reading | undefined }) {
   return (
     <div className="flex flex-col gap-2 text-[12px]" data-usage-card={provider.id}>
-      <span className="font-medium">{provider.name}</span>
+      <span className="font-medium text-foreground">{provider.name}</span>
       {reading?.error ? <p className="text-destructive">{reading.error}</p> : null}
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-        {reading?.items?.map((item, index) => <Detail key={index} label={item.detail ?? item.label} value={item.text} />)}
-        {reading ? <Detail label="Updated" value={new Date(reading.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} /> : null}
-      </dl>
-      {reading ? null : <p className="text-muted-foreground">Reading…</p>}
+      {reading ? (
+        <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-1">
+          {reading.items?.map((item, index) => (
+            <Fragment key={index}>
+              <dt className="text-foreground">{item.detail ?? item.label}</dt>
+              <dd className={cn("text-right whitespace-nowrap tabular-nums", usageColor(item.percent))}>{item.text}</dd>
+            </Fragment>
+          ))}
+          <dt className="text-muted-foreground">Updated</dt>
+          <dd className="text-right whitespace-nowrap text-muted-foreground tabular-nums">
+            {new Date(reading.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          </dd>
+        </dl>
+      ) : (
+        <p className="text-muted-foreground">Reading…</p>
+      )}
     </div>
   )
 }
@@ -110,7 +118,7 @@ function ProviderUsage({ provider, reading }: { provider: UsageProvider; reading
         {reading?.error ? <span className="text-destructive">!</span> : null}
         {reading?.items?.map((item, index) => <Value key={index} item={item} />)}
       </HoverCardTrigger>
-      <HoverCardContent side="top">
+      <HoverCardContent className="w-auto min-w-64 max-w-sm" side="top">
         <ProviderCard provider={provider} reading={reading} />
       </HoverCardContent>
     </HoverCard>
