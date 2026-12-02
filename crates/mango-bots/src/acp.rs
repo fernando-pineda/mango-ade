@@ -17,7 +17,7 @@ use crate::runners::{self, Prepared, Runner, Runners};
 
 const PROTOCOL_VERSION: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
-const STDERR_TAIL: usize = 2048;
+const STDERR_TAIL: usize = 16 * 1024;
 const MAX_TRACKED_TOOLS: usize = 128;
 const MANGO_TOOL_PREFIXES: &[&str] = &[
     "mcp__mango__",
@@ -558,15 +558,33 @@ fn complete(pending: &Mutex<Pending>, id: &Value, message: &Value) {
                 .get("code")
                 .and_then(Value::as_i64)
                 .unwrap_or_default(),
-            message: error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown error")
-                .to_owned(),
+            message: extract_rpc_error_message(error),
         }),
         None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
     };
     let _ = reply.send(result);
+}
+
+fn extract_rpc_error_message(error: &Value) -> String {
+    let base = error
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("unknown error");
+    let detail = error.get("data").and_then(|data| match data {
+        Value::String(text) => Some(text.trim()),
+        Value::Object(map) => ["details", "detail", "message", "error", "reason"]
+            .into_iter()
+            .find_map(|key| map.get(key).and_then(Value::as_str).map(str::trim)),
+        _ => None,
+    });
+    match detail {
+        Some(detail) if !detail.is_empty() && !base.contains(detail) => {
+            format!("{base}: {detail}")
+        }
+        _ => base.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -766,5 +784,29 @@ mod tests {
             result,
             Err(AcpError::UnsupportedTransport(TransportKind::Direct))
         ));
+    }
+
+    #[test]
+    fn rpc_error_message_includes_data_details_when_present() {
+        assert_eq!(
+            extract_rpc_error_message(&json!({ "code": -32603, "message": "overloaded" })),
+            "overloaded"
+        );
+        assert_eq!(
+            extract_rpc_error_message(&json!({
+                "code": -32603,
+                "message": "Internal error",
+                "data": "Status 520 <!DOCTYPE html><title>520: Web server is returning an unknown error</title></html>"
+            })),
+            "Internal error: Status 520 <!DOCTYPE html><title>520: Web server is returning an unknown error</title></html>"
+        );
+        assert_eq!(
+            extract_rpc_error_message(&json!({
+                "code": -32603,
+                "message": "Internal error",
+                "data": { "details": "502 Bad Gateway" }
+            })),
+            "Internal error: 502 Bad Gateway"
+        );
     }
 }
