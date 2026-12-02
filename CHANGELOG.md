@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Fixes
+
+- **mobile**: open `http://` and `https://` links from bot markdown replies and agent terminals directly in the system browser via `tauri-plugin-opener` without Streamdown's intermediate link-safety dialog
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes
