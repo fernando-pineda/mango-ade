@@ -4,6 +4,10 @@ All notable changes to Mango ADE are documented in this file.
 
 ## Unreleased
 
+### Features
+
+- **push**: add server-side Apple Push Notification service (APNs) delivery backend (`FamilyId::PUSH`, SQLite device store, ES256 JWT signing with 50-minute caching, HTTP/2 delivery, automatic stale-token pruning, and daemon hooks for main agent sessions and bots)
+
 ### Performance
 
 - **transport**: pool and multiplex all desktop/iOS Host RPCs and streams over a single shared QUIC connection instead of opening a new UDP socket and TLS 1.3 handshake per request, and raise QUIC client keep-alive interval from 10s to 20s

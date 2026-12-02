@@ -17,5 +17,6 @@ pub use provider_error::{is_transient_provider_error, sanitize_provider_error};
 pub use providers::TransportKind;
 pub use runners::{Runners, exec_agent};
 pub use service::{
-    BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES, Host, OpenError,
+    BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER,
+    DEFAULT_COMPACT_MIN_MESSAGES, Host, OpenError,
 };

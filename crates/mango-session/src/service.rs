@@ -17,7 +17,7 @@ use rustix::process::Signal;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::clock::now_ms;
-use crate::detection::{combined, read_detected};
+use crate::detection::{Detected, combined, read_detected};
 use crate::dir::SessionDir;
 use crate::foreground::read_program;
 use crate::identity::{self, Holders, Known, key_of, new_key};
@@ -66,9 +66,20 @@ pub struct SessionConfig {
     pub lifecycle: mpsc::UnboundedSender<Lifecycle>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStatusChange {
+    pub session: SessionId,
+    pub parent: Option<SessionId>,
+    pub name: String,
+    pub cwd: String,
+    pub status: ReportedStatus,
+    pub mobile_viewing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lifecycle {
     AgentCreated(SessionId),
+    StatusChanged(SessionStatusChange),
     Ended(SessionId),
 }
 
@@ -548,11 +559,26 @@ impl Shared {
         connection: Connection,
         prompt_ready: bool,
     ) -> Arc<Live> {
+        let dir = self.session_dir(id);
+        let initial_state = self
+            .store
+            .get(id)
+            .ok()
+            .flatten()
+            .and_then(|stored| {
+                combined(
+                    stored.status.as_ref(),
+                    stored.status_at_ms,
+                    read_detected(&dir),
+                )
+            })
+            .map(|status| status.state);
         let live = Arc::new(Live::new(
             id,
-            self.session_dir(id),
+            dir,
             &connection,
             self.watch.clone(),
+            initial_state,
             prompt_ready,
         ));
         self.sessions().insert(id, live.clone());
@@ -566,7 +592,7 @@ impl Shared {
     async fn restore(self: &Arc<Self>, session: &StoredSession) {
         let dir = self.session_dir(session.id);
         if self.exit_recorded(session.id) {
-            self.exited(session.id, &dir);
+            self.exited(session.id, &dir, false, false);
             return;
         }
         let connection = match connect(&dir).await {
@@ -577,7 +603,7 @@ impl Shared {
             }
             Err(ConnectError::Holder(_)) => {
                 if self.exit_recorded(session.id) {
-                    self.exited(session.id, &dir);
+                    self.exited(session.id, &dir, false, false);
                     return;
                 }
                 match self.start_holder(session).await {
@@ -594,8 +620,11 @@ impl Shared {
     }
 
     async fn supervise(self: Arc<Self>, mut supervisor: Supervisor) {
+        let session_id = supervisor.live().id;
         loop {
-            supervisor.relay().await;
+            supervisor
+                .relay(|detected| self.on_detected(session_id, detected))
+                .await;
             match self.recover(supervisor.live()).await {
                 Some(connection) => {
                     supervisor.resume(connection);
@@ -613,7 +642,7 @@ impl Shared {
         if live.is_closing() || !live.dir.exit_marker().exists() {
             self.forget(live.id, &live.dir);
         } else {
-            self.exited(live.id, &live.dir);
+            self.exited(live.id, &live.dir, true, live.is_mobile_viewing());
         }
         live.mark_ended();
     }
@@ -657,37 +686,93 @@ impl Shared {
         }
     }
 
-    fn exited(&self, id: SessionId, dir: &SessionDir) {
-        let (status, status_at_ms) = match self.store.get(id) {
-            Ok(Some(StoredSession {
-                status: Some(status),
-                status_at_ms,
-                ..
-            })) => (status, status_at_ms),
+    fn on_detected(&self, id: SessionId, detected: Detected) {
+        let stored = match self.store.get(id) {
+            Ok(Some(stored)) => stored,
+            _ => return,
+        };
+        let live = match self.sessions().get(&id).cloned() {
+            Some(live) => live,
+            None => return,
+        };
+        let next = combined(stored.status.as_ref(), stored.status_at_ms, Some(detected));
+        let prev = live.swap_state(next.as_ref().map(|status| status.state));
+        if let Some(status) = next {
+            self.emit_status_change(&stored, prev, status, live.is_mobile_viewing());
+        }
+    }
+
+    fn emit_status_change(
+        &self,
+        stored: &StoredSession,
+        prev: Option<AgentState>,
+        status: ReportedStatus,
+        mobile_viewing: bool,
+    ) {
+        if prev == Some(status.state)
+            || !matches!(status.state, AgentState::Waiting | AgentState::Done)
+        {
+            return;
+        }
+        let _ = self
+            .config
+            .lifecycle
+            .send(Lifecycle::StatusChanged(SessionStatusChange {
+                session: stored.id,
+                parent: stored.parent,
+                name: stored.name.clone(),
+                cwd: stored.cwd.to_string_lossy().into_owned(),
+                status,
+                mobile_viewing,
+            }));
+    }
+
+    fn exited(&self, id: SessionId, dir: &SessionDir, notify: bool, mobile_viewing: bool) {
+        let stored = match self.store.get(id) {
+            Ok(Some(stored)) if stored.status.is_some() => stored,
             Ok(_) => return self.forget(id, dir),
             Err(error) => {
                 eprintln!("cannot read session {}: {error}", id.0);
                 return self.forget(id, dir);
             }
         };
+        let Some(status) = stored.status.clone() else {
+            return self.forget(id, dir);
+        };
+        let status_at_ms = stored.status_at_ms;
         self.unregister(id);
-        let shown_done = combined(Some(&status), status_at_ms, read_detected(dir))
+        let shown = combined(Some(&status), status_at_ms, read_detected(dir));
+        let shown_done = shown
+            .as_ref()
             .is_some_and(|shown| shown.state == AgentState::Done);
+        let final_status = if status.state == AgentState::Done {
+            status.clone()
+        } else {
+            ReportedStatus {
+                state: AgentState::Done,
+                text: None,
+            }
+        };
         let marked = if status.state == AgentState::Done {
             if shown_done {
                 Ok(())
             } else {
-                self.store.set_status(id, &status, now_ms(), true)
+                self.store.set_status(id, &final_status, now_ms(), true)
             }
         } else {
-            let done = ReportedStatus {
-                state: AgentState::Done,
-                text: None,
-            };
-            self.store.set_status(id, &done, now_ms(), !shown_done)
+            self.store
+                .set_status(id, &final_status, now_ms(), !shown_done)
         };
         if let Err(error) = marked {
             eprintln!("cannot mark session {} done: {error}", id.0);
+        }
+        if notify {
+            self.emit_status_change(
+                &stored,
+                shown.map(|shown| shown.state),
+                final_status,
+                mobile_viewing,
+            );
         }
         let _ = self.config.lifecycle.send(Lifecycle::Ended(id));
     }
@@ -951,6 +1036,16 @@ impl Shared {
         );
         let changed = shown.as_ref() != Some(&status);
         self.store.set_status(session, &status, now_ms(), changed)?;
+        let live = self.sessions().get(&session).cloned();
+        let (prev_state, mobile_viewing) = match live {
+            Some(live) => (
+                live.swap_state(Some(status.state))
+                    .or_else(|| shown.as_ref().map(|shown| shown.state)),
+                live.is_mobile_viewing(),
+            ),
+            None => (shown.as_ref().map(|shown| shown.state), false),
+        };
+        self.emit_status_change(&stored, prev_state, status, mobile_viewing);
         Ok(SessionResponse::Accepted)
     }
 

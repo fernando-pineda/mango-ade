@@ -120,6 +120,10 @@ impl Host for TestHost {
     async fn read_login_env_again(&self) -> Vec<(String, String)> {
         self.login_env().await
     }
+
+    async fn close_agent(&self, _id: SessionId, _force: bool) -> Result<Vec<SessionId>, String> {
+        Ok(Vec::new())
+    }
 }
 
 struct TempDir(PathBuf);
