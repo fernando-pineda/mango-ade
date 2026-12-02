@@ -1,6 +1,13 @@
 import * as v from "valibot"
 
-import { latestRelease, loadSettings } from "@/lib/ipc"
+import {
+  installAppUpdate,
+  latestRelease,
+  loadSettings,
+  onAppUpdateProgress,
+  updateDaemon,
+  type PlaceId,
+} from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
 import { loadStored } from "@/lib/stored"
@@ -14,11 +21,28 @@ const NUMERIC_PART_RE = /^(0|[1-9]\d*)$/
 
 export type Check = { kind: "release"; tag: string } | { kind: "none" } | { kind: "error"; text: string }
 
+export type AppInstallState =
+  | { kind: "idle" }
+  | {
+      kind: "busy"
+      tag: string
+      phase: "downloading" | "verifying" | "installing" | "relaunching"
+      progressPercent: number | null
+    }
+  | { kind: "error"; tag: string; message: string }
+
+export type DaemonUpdateState =
+  | { kind: "updating"; tag: string }
+  | { kind: "error"; tag: string; message: string }
+  | { kind: "unsupported"; tag: string }
+
 export type UpdatesState = {
   appVersion: string | null
   check: Check | null
   busy: boolean
   dismissedTag: string | null
+  appInstall: AppInstallState
+  daemonUpdates: Partial<Record<PlaceId, DaemonUpdateState>>
 }
 
 type Semver = {
@@ -74,6 +98,7 @@ export function isNewerVersion(latestTag: string, appVersion: string): boolean {
 }
 
 export function availableUpdateTag(state: UpdatesState): string | null {
+  if (state.appInstall.kind !== "idle") return state.appInstall.tag
   if (state.appVersion === null || state.check?.kind !== "release") return null
   const { tag } = state.check
   if (!isNewerVersion(tag, state.appVersion)) return null
@@ -82,6 +107,24 @@ export function availableUpdateTag(state: UpdatesState): string | null {
     return null
   }
   return tag
+}
+
+function normalizeTag(version: string): string {
+  const trimmed = version.trim()
+  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`
+}
+
+export function targetDaemonTag(daemonVersion: string, appVersion: string, check: Check | null): string | null {
+  const candidates = [check?.kind === "release" ? check.tag : null, appVersion]
+    .filter((value): value is string => value !== null && value.trim() !== "")
+    .map(normalizeTag)
+    .filter((tag) => parseSemver(tag) !== null)
+  let newest: string | null = null
+  for (const candidate of candidates) {
+    if (newest === null || isNewerVersion(candidate, newest)) newest = candidate
+  }
+  if (newest === null || !isNewerVersion(newest, daemonVersion)) return null
+  return newest
 }
 
 export function releaseUrl(tag: string): string {
@@ -93,11 +136,91 @@ export const updatesStore = createStore<UpdatesState>({
   check: null,
   busy: false,
   dismissedTag: loadStored(DISMISSED_KEY, v.nullable(v.string()), null),
+  appInstall: { kind: "idle" },
+  daemonUpdates: {},
 })
 
 export function dismissUpdate(tag: string): void {
   localStorage.setItem(DISMISSED_KEY, JSON.stringify(tag))
-  updatesStore.set({ ...updatesStore.get(), dismissedTag: tag })
+  const state = updatesStore.get()
+  const appInstall: AppInstallState = state.appInstall.kind === "busy" ? state.appInstall : { kind: "idle" }
+  updatesStore.set({ ...state, appInstall, dismissedTag: tag })
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export async function startAppUpdate(tag: string): Promise<void> {
+  if (updatesStore.get().appInstall.kind === "busy") return
+  updatesStore.set({
+    ...updatesStore.get(),
+    appInstall: { kind: "busy", tag, phase: "downloading", progressPercent: null },
+  })
+  let unlisten: (() => void) | null = null
+  const stopListening = () => {
+    const stop = unlisten
+    unlisten = null
+    stop?.()
+  }
+  try {
+    unlisten = await onAppUpdateProgress((progress) => {
+      if (progress.tag !== tag) return
+      if (progress.phase === "error") {
+        stopListening()
+        updatesStore.set({
+          ...updatesStore.get(),
+          appInstall: { kind: "error", tag, message: progress.message ?? "Update failed." },
+        })
+        return
+      }
+      updatesStore.set({
+        ...updatesStore.get(),
+        appInstall: {
+          kind: "busy",
+          tag,
+          phase: progress.phase,
+          progressPercent: progress.progressPercent ?? null,
+        },
+      })
+    })
+    await installAppUpdate(tag)
+    const current = updatesStore.get().appInstall
+    if (current.kind !== "busy" || current.phase !== "relaunching") stopListening()
+  } catch (error) {
+    stopListening()
+    updatesStore.set({
+      ...updatesStore.get(),
+      appInstall: { kind: "error", tag, message: errorMessage(error) },
+    })
+  }
+}
+
+function setDaemonUpdate(place: PlaceId, update: DaemonUpdateState | null): void {
+  const state = updatesStore.get()
+  if (update === null) {
+    const daemonUpdates = Object.fromEntries(
+      Object.entries(state.daemonUpdates).filter(([key]) => key !== place),
+    ) as Partial<Record<PlaceId, DaemonUpdateState>>
+    updatesStore.set({ ...state, daemonUpdates })
+    return
+  }
+  updatesStore.set({ ...state, daemonUpdates: { ...state.daemonUpdates, [place]: update } })
+}
+
+export async function startDaemonUpdate(place: PlaceId, tag: string): Promise<void> {
+  if (updatesStore.get().daemonUpdates[place]?.kind === "updating") return
+  setDaemonUpdate(place, { kind: "updating", tag })
+  try {
+    const result = await updateDaemon(place, tag)
+    if (result.kind === "unsupported") {
+      setDaemonUpdate(place, { kind: "unsupported", tag })
+      return
+    }
+    setDaemonUpdate(place, null)
+  } catch (error) {
+    setDaemonUpdate(place, { kind: "error", tag, message: errorMessage(error) })
+  }
 }
 
 let inflight: Promise<void> | null = null

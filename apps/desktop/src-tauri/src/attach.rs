@@ -185,6 +185,14 @@ async fn stream(
             Ok(Stop::SinkGone) => break,
             Ok(Stop::Detached) => {}
             Err(error) => {
+                if connector.is_updating() {
+                    if !*foreground.borrow() && foreground.wait_for(|active| *active).await.is_err()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    continue;
+                }
                 if !lost {
                     eprintln!("attachment to session {} lost: {error}", session.0);
                     if !sink(frame(LOST, &[])) {

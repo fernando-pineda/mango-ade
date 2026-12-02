@@ -69,6 +69,9 @@ export function TerminalPane({
   const shown = useRef<WarmTerminal | null>(null)
   const key = sessionKey(place, session)
   const entry = placesStore.use((state) => state.sessions.get(key))
+  const placeStatus = placesStore.use(
+    (state) => state.places.find((snapshot) => snapshot.place === place)?.status.kind,
+  )
   const mobileViewing = entry?.session.mobileViewing ?? false
   const mobileViewingRef = useRef(mobileViewing)
   const wasMobileViewing = useRef(mobileViewing)
@@ -124,7 +127,7 @@ export function TerminalPane({
   return (
     <div className="relative size-full bg-[#1c1c1c]" style={{ padding: PANE_PADDING_PX }}>
       <div ref={slot} className="size-full" />
-      {condition === "lost" || condition === "ended" ? (
+      {(condition === "lost" && placeStatus !== "updating") || condition === "ended" ? (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/60 text-muted-foreground">
           {condition === "lost" ? "Reconnecting" : "Session ended"}
         </div>

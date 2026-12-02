@@ -32,7 +32,9 @@ use crate::media;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
 use crate::permissions::{self, NotificationPermission};
-use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto, describe};
+use crate::place::{
+    CommandError, DaemonUpdateResult, NewSession, PlaceSnapshot, Places, SessionDto, describe,
+};
 use crate::push::{self, PushEnvironment, PushStatusDto};
 use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
@@ -1073,4 +1075,20 @@ pub async fn compress_attachment(
 #[tauri::command]
 pub fn set_app_foreground(places: State<'_, Places>, active: bool) {
     places.set_foreground(active);
+}
+
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle, tag: String) -> Result<(), CommandError> {
+    crate::app_update::install_app_update(app, tag)
+        .await
+        .map_err(CommandError::Refused)
+}
+
+#[tauri::command]
+pub async fn update_daemon(
+    places: State<'_, Places>,
+    place: PlaceId,
+    tag: String,
+) -> Result<DaemonUpdateResult, CommandError> {
+    places.update_daemon(place, tag).await
 }

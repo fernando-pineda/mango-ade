@@ -21,8 +21,12 @@ describe("shown place", () => {
     expect(shownPlace(places, "local")?.place).toBe("local")
   })
 
-  it("keeps the remembered Host while it connects or reconnects", () => {
-    const states: PlaceSnapshot["status"][] = [{ kind: "connecting" }, { kind: "lost", reason: "reset" }]
+  it("keeps the remembered Host while it connects, updates, or reconnects", () => {
+    const states: PlaceSnapshot["status"][] = [
+      { kind: "connecting" },
+      { kind: "updating", targetVersion: "1.5.0" },
+      { kind: "lost", reason: "reset" },
+    ]
     for (const status of states) {
       expect(shownPlace([snapshot("host", status), snapshot("local", CONNECTED)], "host")?.place).toBe("host")
     }

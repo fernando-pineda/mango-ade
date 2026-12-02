@@ -2,13 +2,45 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { useEffect } from "react"
 
 import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
+import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { XIcon } from "@/components/animate-ui/icons/x"
 import { Button } from "@/components/ui/button"
 import { Item, ItemActions, ItemContent, ItemDescription, ItemFooter, ItemTitle } from "@/components/ui/item"
-import { openUrl } from "@/lib/ipc"
-import { report } from "@/lib/report"
-import { availableUpdateTag, dismissUpdate, releaseUrl, startUpdateChecks, updatesStore } from "@/state/updates"
-import { settingsSectionStore, viewStore } from "@/state/view"
+import { IS_MOBILE } from "@/lib/platform"
+import {
+  availableUpdateTag,
+  dismissUpdate,
+  startAppUpdate,
+  startUpdateChecks,
+  updatesStore,
+  type AppInstallState,
+} from "@/state/updates"
+
+const PHASE_LABEL = {
+  downloading: "Downloading…",
+  verifying: "Verifying…",
+  installing: "Installing…",
+  relaunching: "Relaunching…",
+} as const
+
+function installDescription(appInstall: AppInstallState, versionLabel: string | null): string {
+  if (appInstall.kind === "error") return appInstall.message
+  if (appInstall.kind === "busy") {
+    switch (appInstall.phase) {
+      case "downloading":
+        return appInstall.progressPercent !== null
+          ? `Downloading update… ${String(Math.round(appInstall.progressPercent))}%`
+          : "Downloading update…"
+      case "verifying":
+        return "Verifying update…"
+      case "installing":
+        return "Installing update…"
+      case "relaunching":
+        return "Relaunching Mango…"
+    }
+  }
+  return versionLabel ? `You are running ${versionLabel}.` : ""
+}
 
 export function UpdateToast() {
   const state = updatesStore.use((current) => current)
@@ -16,13 +48,18 @@ export function UpdateToast() {
 
   useEffect(() => startUpdateChecks(), [])
 
+  if (IS_MOBILE) return null
+
   const tag = availableUpdateTag(state)
   const appVersion = state.appVersion
   const versionLabel = appVersion ? (appVersion.startsWith("v") ? appVersion : `v${appVersion}`) : null
+  const appInstall = state.appInstall
+  const busy = appInstall.kind === "busy"
+  const visible = tag !== null && (versionLabel !== null || appInstall.kind !== "idle")
 
   return (
     <AnimatePresence initial={false}>
-      {tag && versionLabel ? (
+      {visible && tag ? (
         <motion.div
           key={tag}
           animate={{ opacity: 1, y: 0 }}
@@ -42,14 +79,21 @@ export function UpdateToast() {
               <ItemTitle className="w-full font-semibold text-foreground leading-snug">
                 {`Mango ${tag} is available`}
               </ItemTitle>
-              <ItemDescription className="line-clamp-none leading-relaxed">
-                {`You are running ${versionLabel}.`}
+              <ItemDescription
+                className={
+                  appInstall.kind === "error"
+                    ? "line-clamp-none leading-relaxed text-destructive"
+                    : "line-clamp-none leading-relaxed"
+                }
+              >
+                {installDescription(appInstall, versionLabel)}
               </ItemDescription>
             </ItemContent>
             <ItemActions className="-mt-1 -mr-1 shrink-0">
               <Button
                 aria-label="Dismiss update notification"
                 className="rounded-full text-muted-foreground hover:text-foreground"
+                disabled={busy}
                 size="icon-xs"
                 type="button"
                 variant="ghost"
@@ -62,25 +106,19 @@ export function UpdateToast() {
             </ItemActions>
             <ItemFooter className="justify-start gap-2 pt-1">
               <Button
+                disabled={busy}
                 size="xs"
                 type="button"
                 onClick={() => {
-                  openUrl(releaseUrl(tag)).catch(report)
+                  void startAppUpdate(tag)
                 }}
               >
-                <CloudDownloadIcon aria-hidden data-icon="inline-start" size={12} />
-                View release
-              </Button>
-              <Button
-                size="xs"
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  settingsSectionStore.set("updates")
-                  viewStore.set("settings")
-                }}
-              >
-                Updates
+                {busy ? (
+                  <LoaderIcon animate loop size={12} />
+                ) : (
+                  <CloudDownloadIcon aria-hidden data-icon="inline-start" size={12} />
+                )}
+                {appInstall.kind === "busy" ? PHASE_LABEL[appInstall.phase] : "Install and relaunch"}
               </Button>
             </ItemFooter>
           </Item>

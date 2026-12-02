@@ -21,7 +21,8 @@ use crate::attach::{self, Attachments, Size};
 use crate::config::{PlaceConfig, PlaceId, Target};
 use crate::files;
 use crate::place::{
-    CommandError, NewSession, PlaceSnapshot, PlaceStatus, Places, SessionState, Update,
+    CommandError, DaemonUpdateResult, NewSession, PlaceSnapshot, PlaceStatus, Places, SessionState,
+    Update,
 };
 use crate::test_daemon::{NoNetwork, TimelineSender, serve_mismatch, session_services};
 use crate::watch::{Edge, Split};
@@ -1256,4 +1257,114 @@ async fn attachment_to_worker_that_exits_while_disconnected_sends_ended_and_clea
         .await;
     assert_eq!(listed(&after_close), [parent.id.0]);
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn update_daemon_reports_unsupported_on_pre_feature_daemon_without_lost_flash() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let mut watch = Watch::local(&host.socket());
+    watch.until(is_connected).await;
+
+    let result = watch
+        .places
+        .update_daemon(PlaceId::Local, "v1.5.0".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(result, DaemonUpdateResult::Unsupported);
+
+    let reconnected = watch.until(is_connected).await;
+    assert!(matches!(reconnected.status, PlaceStatus::Connected { .. }));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn update_daemon_restarts_calmly_without_dropping_session_attachment() {
+    use mango_daemon::{EventSink, Service};
+    use mango_protocol::update::{Update as UpdateFamily, UpdateRequest, UpdateResponse};
+
+    struct FakeUpdater;
+
+    impl Service for FakeUpdater {
+        type Family = UpdateFamily;
+
+        async fn handle(
+            &self,
+            request: UpdateRequest,
+            _events: EventSink<UpdateFamily>,
+        ) -> UpdateResponse {
+            match request {
+                UpdateRequest::Install { tag } => UpdateResponse::AlreadyCurrent {
+                    version: tag.trim_start_matches('v').to_owned(),
+                },
+                UpdateRequest::RestartSelf => UpdateResponse::AlreadyCurrent {
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                },
+            }
+        }
+    }
+
+    let host = Host::new();
+    let (shutdown, stopped) = oneshot::channel::<()>();
+    let socket = host.socket();
+    let state = host.state();
+    let config = DaemonConfig {
+        socket: socket.clone(),
+        quic_port: None,
+    };
+    let (timeline, timeline_events) = mpsc::unbounded_channel();
+    let thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let served = runtime.block_on(async {
+            let services = session_services(
+                &state,
+                &config.socket,
+                holder_program(),
+                timeline,
+                timeline_events,
+            )
+            .await
+            .unwrap()
+            .with(FakeUpdater)
+            .unwrap();
+            serve_until(config, NoNetwork, services, async {
+                let _ = stopped.await;
+            })
+            .await
+        });
+        runtime.shutdown_timeout(Duration::from_secs(1));
+        served
+    });
+    let wait_sock = socket.clone();
+    within(async move {
+        while std::os::unix::net::UnixStream::connect(&wait_sock).is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    let mut watch = Watch::local(&socket);
+    watch.until(is_connected).await;
+
+    let result = watch
+        .places
+        .update_daemon(PlaceId::Local, "v1.4.0".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        result,
+        DaemonUpdateResult::AlreadyCurrent {
+            version: "1.4.0".to_owned()
+        }
+    );
+
+    let after = watch.until(is_connected).await;
+    assert!(matches!(after.status, PlaceStatus::Connected { .. }));
+
+    let _ = shutdown.send(());
+    thread.join().unwrap().unwrap();
 }
