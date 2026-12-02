@@ -7,7 +7,9 @@ use std::time::Duration;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use mango_daemon::EventSink;
-use mango_protocol::session::{AgentState, Session, SessionError, SessionEvent, SessionId, Snapshot};
+use mango_protocol::session::{
+    AgentState, Session, SessionError, SessionEvent, SessionId, Snapshot,
+};
 use mango_protocol::{Channel, channel};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -291,7 +293,6 @@ impl Live {
             }
         }
     }
-
 
     fn mobile(&self) -> MutexGuard<'_, MobileState> {
         self.mobile.lock().unwrap_or_else(PoisonError::into_inner)

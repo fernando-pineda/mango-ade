@@ -231,13 +231,15 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 | `crates/mango-bots` | ACP bot runtime, provider discovery, conversation history, memory, and tool dispatch. |
 | `crates/mango-vault` | Encrypted credential store with secret-safe `run` and `fill` operations. |
 | `crates/mango-files` | Remote directory listing, text/media previews, and streaming file transfers. |
+| `crates/mango-media` | Automatic video/image attachment compression and video review metadata extraction. |
+| `crates/mango-push` | Server-side Apple Push Notification service (APNs) HTTP/2 ES256 delivery and SQLite device registry. |
 | `crates/mango-transport` | Framed Unix socket and Tailscale QUIC transport with TLS pinning. |
 | `crates/mango-protocol` | Versioned request/response schemas shared between CLI, daemon, and desktop/iOS clients. |
 | `crates/mango-client` | Async Rust client used by the CLI and desktop/iOS apps. |
 | `crates/mango-host` | Host system metrics, login-shell environment probing, and OS utilities. |
 | `crates/mango-test-support` | Shared integration test fixtures and harnesses. |
 | `tools/` | Standalone `@mango-ade/tools` npm/Bun package (`bun-tools`, `mango-mem`, rules, skills, adapters, and hooks). See [tools/README.md](tools/README.md). |
-| `docs/` | Release checklist ([docs/release.md](docs/release.md)) and README media assets. |
+| `docs/` | Release checklist ([docs/release.md](docs/release.md)), iOS APNs push setup ([docs/ios-push-notifications.md](docs/ios-push-notifications.md)), and README media assets. |
 | `scripts/` | Repository verification (`scripts/check`) and release gate (`scripts/release-check`). |
 | `skill/` | Agent skill definition (`skill/mango/SKILL.md`) distributed with releases. |
 | `SPEC.md` | Full architecture, security model, caller identity, transport, display, vault, and bot specification. |
@@ -264,7 +266,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v1.3.1** (Tailscale `Peer: null` listener fix and automated GitHub Actions macOS release workflow). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v1.4.0** (iOS APNs remote push notifications, automatic media attachment compression, QUIC connection pooling and iOS battery optimizations, mobile offline resilience and 5xx error recovery, drawer gesture lock, direct external links, and bot tool fixes). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
