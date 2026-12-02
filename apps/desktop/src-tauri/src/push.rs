@@ -30,10 +30,7 @@ pub enum PushRequest {
 pub enum PushResponse {
     Registered,
     Unregistered,
-    Status {
-        configured: bool,
-        device_count: u64,
-    },
+    Status { configured: bool, device_count: u64 },
 }
 
 pub struct Push;
@@ -64,10 +61,7 @@ pub async fn register_device(
     register_device_client(&mut client, token, environment, device_name).await
 }
 
-pub async fn unregister_device(
-    connector: &Connector,
-    token: String,
-) -> Result<bool, CommandError> {
+pub async fn unregister_device(connector: &Connector, token: String) -> Result<bool, CommandError> {
     let mut client = connector.connect().await?;
     unregister_device_client(&mut client, token).await
 }
@@ -142,14 +136,12 @@ async fn send(
 mod tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use mango_client::Client;
     use mango_daemon::{DaemonConfig, EventSink, Service, Services, serve_until};
-    use mango_protocol::{
-        Family, FamilyId, RequestHeader, RequestId, decode_header, encode,
-    };
+    use mango_protocol::{Family, FamilyId, RequestHeader, RequestId, decode_header, encode};
     use tokio::sync::oneshot;
 
     use super::*;
@@ -233,8 +225,14 @@ mod tests {
         assert_eq!(Push::ID, FamilyId(8));
         assert_eq!(Push::VERSION, 1);
 
-        assert_eq!(postcard::to_allocvec(&PushEnvironment::Sandbox).unwrap(), vec![0]);
-        assert_eq!(postcard::to_allocvec(&PushEnvironment::Production).unwrap(), vec![1]);
+        assert_eq!(
+            postcard::to_allocvec(&PushEnvironment::Sandbox).unwrap(),
+            vec![0]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&PushEnvironment::Production).unwrap(),
+            vec![1]
+        );
         assert_eq!(
             serde_json::to_string(&PushEnvironment::Sandbox).unwrap(),
             "\"sandbox\""
