@@ -115,13 +115,14 @@ class MangoPushPlugin: Plugin {
   private var cachedToken: PushTokenPayload?
   private var pendingNotification: PushNotificationPayload?
   private var notificationDelegateProxy: ForwardingNotificationCenterDelegate?
-  private var appDelegateHooked = false
+  private var hookedDelegateClass: AnyClass?
+  private var retainedAppDelegate: UIApplicationDelegate?
 
   override init() {
     super.init()
     MangoPushPlugin.shared = self
     ensureDelegateWrapperInstalled()
-    installAppDelegateHooks()
+    installEarlyAppDelegateHooks()
   }
 
   @objc public override func load(webview: WKWebView) {
@@ -180,6 +181,13 @@ class MangoPushPlugin: Plugin {
     center.delegate = proxy
   }
 
+  private func installEarlyAppDelegateHooks() {
+    guard let delegateClass = NSClassFromString("AppDelegate") else {
+      return
+    }
+    hookAppDelegateClass(delegateClass)
+  }
+
   private func installAppDelegateHooks() {
     guard Thread.isMainThread else {
       DispatchQueue.main.async { [weak self] in
@@ -187,20 +195,28 @@ class MangoPushPlugin: Plugin {
       }
       return
     }
-    guard !appDelegateHooked else { return }
     guard let delegate = UIApplication.shared.delegate,
       let delegateClass: AnyClass = object_getClass(delegate)
     else {
       return
     }
-    appDelegateHooked = true
+    if hookedDelegateClass === delegateClass {
+      return
+    }
 
+    hookAppDelegateClass(delegateClass)
+    retainedAppDelegate = delegate
+    UIApplication.shared.delegate = nil
+    UIApplication.shared.delegate = delegate
+  }
+
+  private func hookAppDelegateClass(_ delegateClass: AnyClass) {
+    if hookedDelegateClass === delegateClass {
+      return
+    }
+    hookedDelegateClass = delegateClass
     hookDidRegisterForRemoteNotifications(on: delegateClass)
     hookDidFailToRegisterForRemoteNotifications(on: delegateClass)
-
-    let retainedDelegate = UIApplication.shared.delegate
-    UIApplication.shared.delegate = nil
-    UIApplication.shared.delegate = retainedDelegate
   }
 
   private func hookDidRegisterForRemoteNotifications(on delegateClass: AnyClass) {
