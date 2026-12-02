@@ -723,4 +723,243 @@ describe("mobile offline resilience", () => {
     expect(html).toContain("Connection lost — reconnecting…")
     expect(html).toContain("Offline — waiting to reconnect")
   })
+
+  it("auto-retries transient 520 cold-load errors with backoff and renders a recoverable mobile chat shell if retries exhaust", async () => {
+    vi.useFakeTimers()
+    const cloudflare520 =
+      "<!DOCTYPE html><html><head><title>api.mistral.ai | 520: Web server is returning an unknown error</title><style>.cf{color:red}</style></head><body><h1>Error 520</h1></body></html>"
+    const harness = createDomHarness()
+    botsStore.set(
+      new Map([
+        [
+          "host",
+          {
+            bots: [{ bot: HOST_BOT, replying: false }],
+            providers: DEMO_PROVIDERS,
+            error: null,
+            providersError: null,
+          },
+        ],
+      ]),
+    )
+    shownBotStore.set({ place: "host", bot: HOST_BOT.id })
+
+    vi.mocked(botHistory)
+      .mockRejectedValueOnce(new Error(cloudflare520))
+      .mockRejectedValueOnce(new Error(cloudflare520))
+      .mockRejectedValueOnce(new Error(cloudflare520))
+      .mockResolvedValueOnce({
+        messages: [
+          { role: "user", parts: [{ type: "text", text: "Recovered history" }], sentAtMs: 1000 },
+        ],
+        replying: null,
+      } satisfies StoredHistory)
+
+    const root = createRoot(harness.container)
+    try {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+
+      expect(botHistory).toHaveBeenCalledTimes(1)
+      expect(harness.find((el) => el.getAttribute("data-screen") === "mobile-bot")).not.toBeNull()
+      expect(harness.find((el) => el.getAttribute("data-mobile-connection-status") !== null)).not.toBeNull()
+      expect(harness.text()).toContain("Upstream API error (520)")
+      expect(harness.text()).not.toContain("<!DOCTYPE")
+      expect(harness.text()).not.toContain("<style>")
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+        await flush()
+      })
+      expect(botHistory).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000)
+        await flush()
+      })
+      expect(botHistory).toHaveBeenCalledTimes(3)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000)
+        await flush()
+      })
+      expect(botHistory).toHaveBeenCalledTimes(3)
+
+      const retryButton = harness.find((el) => el.getAttribute("data-bot-error-retry") !== null)
+      expect(retryButton).not.toBeNull()
+      expect(retryButton?.disabled).toBe(false)
+
+      await act(async () => {
+        retryButton?.click()
+        await flush()
+      })
+
+      expect(botHistory).toHaveBeenCalledTimes(4)
+      expect(harness.text()).toContain("Recovered history")
+    } finally {
+      vi.useRealTimers()
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+    }
+  })
+
+  it("renders a sanitized inline error card with Retry and Dismiss for raw 520 HTML and timeouts while keeping chat and composer visible", async () => {
+    const cloudflare520 =
+      "<!DOCTYPE html><html><head><title>api.mistral.ai | 520: Web server is returning an unknown error</title><style>body{margin:0}</style></head><body>Web server is returning an unknown error</body></html>"
+    const harness = createDomHarness()
+    botsStore.set(
+      new Map([
+        [
+          "host",
+          {
+            bots: [{ bot: HOST_BOT, replying: false }],
+            providers: DEMO_PROVIDERS,
+            error: null,
+            providersError: null,
+          },
+        ],
+      ]),
+    )
+    shownBotStore.set({ place: "host", bot: HOST_BOT.id })
+    setBotDraft("host", HOST_BOT.id, { text: "Check deploy status", selectionStart: 19, selectionEnd: 19 })
+    setCachedBotHistory("host", HOST_BOT.id, {
+      messages: [
+        { id: "u-1", role: "user", parts: [{ type: "text", text: "Existing message" }] },
+        {
+          id: "a-1",
+          role: "assistant",
+          parts: [{ type: "text", text: `Partial answer
+
+[${cloudflare520}]` }],
+        },
+      ],
+      replying: null,
+    })
+    vi.mocked(botHistory).mockResolvedValue({
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "Existing message" }], sentAtMs: 1000 },
+        { role: "assistant", parts: [{ type: "text", text: `Partial answer
+
+[${cloudflare520}]` }], sentAtMs: 2000 },
+      ],
+      replying: null,
+    } satisfies StoredHistory)
+
+    vi.mocked(sendToBot)
+      .mockImplementationOnce(
+        async (_place: string, _bot: number, _text: string, _images: readonly unknown[], onChunk: (chunk: BotChunk) => void) => {
+          await Promise.resolve()
+          onChunk({ type: "failed", message: cloudflare520 })
+        },
+      )
+      .mockImplementationOnce(
+        async (_place: string, _bot: number, _text: string, _images: readonly unknown[], onChunk: (chunk: BotChunk) => void) => {
+          await Promise.resolve()
+          onChunk({ type: "failed", message: "request failed: ETIMEDOUT" })
+        },
+      )
+      .mockImplementationOnce(
+        async (_place: string, _bot: number, _text: string, _images: readonly unknown[], onChunk: (chunk: BotChunk) => void) => {
+          await Promise.resolve()
+          onChunk({ type: "text", delta: "Deploy looks healthy." })
+          onChunk({ type: "finished" })
+        },
+      )
+
+    const root = createRoot(harness.container)
+    try {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+
+      expect(harness.text()).toContain("Existing message")
+      expect(harness.text()).toContain("Partial answer")
+      expect(harness.text()).toContain("Upstream API error (520)")
+      expect(harness.text()).not.toContain("<!DOCTYPE")
+      expect(harness.text()).not.toContain("body{margin:0}")
+      expect(harness.find((el) => el.getAttribute("data-slot") === "mobile-composer")).not.toBeNull()
+
+      const form = harness.find((el) => el.tagName === "FORM")
+      expect(form).not.toBeNull()
+      await act(async () => {
+        form?.dispatchEvent({
+          type: "submit",
+          bubbles: true,
+          cancelable: true,
+          defaultPrevented: false,
+          preventDefault() {},
+        })
+        await flush()
+      })
+
+      expect(sendToBot).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(sendToBot).mock.calls[0]?.[2]).toBe("Check deploy status")
+      expect(harness.text()).toContain("Existing message")
+      expect(harness.text()).toContain("Check deploy status")
+      expect(harness.text()).toContain("Upstream API error (520)")
+      expect(harness.text()).not.toContain("<!DOCTYPE")
+      expect(harness.find((el) => el.getAttribute("data-slot") === "mobile-composer")).not.toBeNull()
+
+      const retryBtn = harness.findAll((el) => el.getAttribute("data-bot-error-retry") !== null).at(-1)
+      expect(retryBtn).toBeDefined()
+      await act(async () => {
+        retryBtn?.click()
+        await flush()
+      })
+
+      expect(sendToBot).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(sendToBot).mock.calls[1]?.[2]).toBe("Check deploy status")
+      expect(harness.text()).toContain("Request timed out")
+
+      const retryTimeoutBtn = harness.findAll((el) => el.getAttribute("data-bot-error-retry") !== null).at(-1)
+      await act(async () => {
+        retryTimeoutBtn?.click()
+        await flush()
+      })
+
+      expect(sendToBot).toHaveBeenCalledTimes(3)
+      expect(vi.mocked(sendToBot).mock.calls[2]?.[2]).toBe("Check deploy status")
+      expect(harness.text()).toContain("Deploy looks healthy.")
+
+      await act(async () => {
+        setBotDraft("host", HOST_BOT.id, { text: "Second prompt", selectionStart: 13, selectionEnd: 13 })
+        await flush()
+      })
+      vi.mocked(sendToBot).mockImplementationOnce(
+        async (_place: string, _bot: number, _text: string, _images: readonly unknown[], onChunk: (chunk: BotChunk) => void) => {
+          await Promise.resolve()
+          onChunk({ type: "failed", message: "request failed: ETIMEDOUT" })
+        },
+      )
+      await act(async () => {
+        form?.dispatchEvent({
+          type: "submit",
+          bubbles: true,
+          cancelable: true,
+          defaultPrevented: false,
+          preventDefault() {},
+        })
+        await flush()
+      })
+      expect(harness.find((el) => el.getAttribute("data-message-id") === "mobile-chat-error")).not.toBeNull()
+
+      const dismissBtn = harness.find((el) => el.getAttribute("data-bot-error-dismiss") !== null)
+      expect(dismissBtn).not.toBeNull()
+      await act(async () => {
+        dismissBtn?.click()
+        await flush()
+      })
+      expect(harness.find((el) => el.getAttribute("data-message-id") === "mobile-chat-error")).toBeNull()
+    } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+    }
+  })
 })

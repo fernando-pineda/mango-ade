@@ -81,19 +81,31 @@ export function textOfUserMessage(message: BotUIMessage): string {
     .join("\n")
 }
 
+export function payloadFromUserMessage(message: BotUIMessage): { text: string; files: FileUIPart[] } | null {
+  if (message.role !== "user") return null
+  const text = textOfUserMessage(message)
+  const files = message.parts.filter((part): part is FileUIPart => part.type === "file")
+  if (text.length === 0 && files.length === 0) return null
+  return { text, files }
+}
+
 export function dispatchPreparedBotMessage(
   sendMessage: (
-    message: { text: string; files?: FileUIPart[] } | { files: FileUIPart[] },
+    message:
+      | { text: string; files?: FileUIPart[]; messageId?: string }
+      | { files: FileUIPart[]; messageId?: string },
   ) => Promise<void>,
   payload: { text: string; files: FileUIPart[] },
+  messageId?: string,
 ): Promise<void> {
+  const target = messageId === undefined ? {} : { messageId }
   if (payload.text.length > 0 && payload.files.length > 0) {
-    return sendMessage({ text: payload.text, files: payload.files })
+    return sendMessage({ text: payload.text, files: payload.files, ...target })
   }
   if (payload.files.length > 0) {
-    return sendMessage({ files: payload.files })
+    return sendMessage({ files: payload.files, ...target })
   }
-  return sendMessage({ text: payload.text })
+  return sendMessage({ text: payload.text, ...target })
 }
 
 export function ImageLightboxBody({ image }: { image: PreviewImage | null }) {

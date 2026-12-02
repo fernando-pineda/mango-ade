@@ -69,6 +69,8 @@ export type LoadedBotHistory = {
   loaded: UiHistory | null
   error: string | null
   revalidated: boolean
+  retrying: boolean
+  retry: () => void
 }
 
 export function useBotHistory(place: PlaceId, bot: number, version: number): LoadedBotHistory | null {
@@ -77,8 +79,14 @@ export function useBotHistory(place: PlaceId, bot: number, version: number): Loa
   const cached = botHistoryStore.use((current) => current.get(cacheKey) ?? null)
   const [failure, setFailure] = useState<{ key: string; error: string } | null>(null)
   const [revalidatedKey, setRevalidatedKey] = useState<string | null>(null)
+  const [retryingKey, setRetryingKey] = useState<string | null>(null)
   const [retryToken, setRetryToken] = useState(0)
   const needsRetryRef = useRef(false)
+
+  const retry = useCallback(() => {
+    setRetryingKey(key)
+    setRetryToken((token) => token + 1)
+  }, [key])
 
   useEffect(() => {
     needsRetryRef.current = cached === null || (failure !== null && failure.key === key)
@@ -90,7 +98,7 @@ export function useBotHistory(place: PlaceId, bot: number, version: number): Loa
     let previousStatus = placeStatus()
     const triggerRetry = () => {
       if (needsRetryRef.current && isPlaceOnline(place)) {
-        setRetryToken((token) => token + 1)
+        retry()
       }
     }
     const unsubPlaces = placesStore.subscribe(() => {
@@ -106,7 +114,7 @@ export function useBotHistory(place: PlaceId, bot: number, version: number): Loa
       unsubPlaces()
       window.removeEventListener("online", triggerRetry)
     }
-  }, [place])
+  }, [place, retry])
 
   useEffect(() => {
     let active = true
@@ -116,23 +124,31 @@ export function useBotHistory(place: PlaceId, bot: number, version: number): Loa
         if (!active) return
         if (!setCachedBotHistory(place, bot, historyToUi(stored), seq)) return
         setFailure((previous) => (previous?.key === key ? null : previous))
+        setRetryingKey((previous) => (previous === key ? null : previous))
         setRevalidatedKey(key)
       },
       (reason: unknown) => {
         if (!active || seq !== currentBotHistorySeq(place, bot)) return
         setFailure({ key, error: String(reason) })
+        setRetryingKey((previous) => (previous === key ? null : previous))
         setRevalidatedKey(key)
       },
     )
     return () => {
       active = false
-      setFailure((previous) => (previous?.key === key ? null : previous))
     }
   }, [place, bot, version, key, retryToken])
 
   const error = failure?.key === key ? failure.error : null
   if (cached === null && error === null) return null
-  return { key, loaded: cached, error, revalidated: revalidatedKey === key }
+  return {
+    key,
+    loaded: cached,
+    error,
+    revalidated: revalidatedKey === key,
+    retrying: retryingKey === key,
+    retry,
+  }
 }
 
 type SyncOptions = {
@@ -713,7 +729,9 @@ export function useBotChatLifecycle({
         if (!queued.ok) actionsRef.current.onError(queued.error)
         return
       }
-      void actionsRef.current.sendPrepared(payload)
+      void actionsRef.current.sendPrepared(payload).catch((failure: unknown) => {
+        actionsRef.current.onError(String(failure))
+      })
     },
     [bot, place],
   )

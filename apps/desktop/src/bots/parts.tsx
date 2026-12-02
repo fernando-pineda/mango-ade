@@ -36,6 +36,8 @@ import {
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 
 import { CollapsibleText } from "./collapsible-text"
+import { BotApiErrorCard } from "./error-card"
+import { splitAssistantErrorSuffix } from "./error-format"
 import { actionSchema, outcomeSchema, type BotAction, type BotOutcome } from "./ipc"
 
 type Part = UIMessage["parts"][number]
@@ -454,7 +456,17 @@ function groupParts(parts: readonly Part[]): Segment[] {
   return segments
 }
 
-export function AssistantParts({ parts, streaming }: { parts: readonly Part[]; streaming: boolean }) {
+export function AssistantParts({
+  parts,
+  streaming,
+  tone = "desktop",
+  onRetryError,
+}: {
+  parts: readonly Part[]
+  streaming: boolean
+  tone?: "desktop" | "mobile"
+  onRetryError?: () => void
+}) {
   const segments = groupParts(parts)
   return (
     <>
@@ -470,14 +482,24 @@ export function AssistantParts({ parts, streaming }: { parts: readonly Part[]; s
             )
           case "artifact":
             return <ArtifactView key={`artifact-${String(index)}`} action={segment.action} />
-          case "text":
+          case "text": {
+            const { body, errorRaw } = splitAssistantErrorSuffix(segment.text)
+            const retryHandler = segment.isLast && !streaming ? onRetryError : undefined
             return (
-              <CollapsibleText key={`text-${String(index)}`} fadeClassName="from-background" text={segment.text}>
-                <Markdown isAnimating={streaming && segment.isLast}>
-                  {segment.text}
-                </Markdown>
-              </CollapsibleText>
+              <div key={`text-${String(index)}`} className="min-w-0 space-y-2">
+                {body.length > 0 ? (
+                  <CollapsibleText fadeClassName="from-background" text={body}>
+                    <Markdown isAnimating={streaming && segment.isLast && errorRaw === null}>
+                      {body}
+                    </Markdown>
+                  </CollapsibleText>
+                ) : null}
+                {errorRaw !== null ? (
+                  <BotApiErrorCard error={errorRaw} tone={tone} onRetry={retryHandler} />
+                ) : null}
+              </div>
             )
+          }
         }
       })}
     </>

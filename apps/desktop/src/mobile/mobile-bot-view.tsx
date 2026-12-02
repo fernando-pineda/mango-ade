@@ -1,6 +1,5 @@
 import { useChat } from "@ai-sdk/react"
-import { useCallback, useEffect, useMemo, useState } from "react"
-import type { FileUIPart } from "ai"
+import { useEffect, useMemo, useState } from "react"
 
 import { useBotBackgroundSync, useBotChatLifecycle, useBotHistory, useNetworkOnline } from "@/bots/background-sync"
 import { BotStatusAvatar } from "@/bots/bot-avatar"
@@ -10,7 +9,10 @@ import type { BotUIMessage } from "@/bots/chunks"
 import { botSlashCommands } from "@/bots/commands"
 import { useBotDraft } from "@/bots/drafts"
 import type { Bot, Provider } from "@/bots/ipc"
-import { dispatchPreparedBotMessage, UserMessageContent } from "@/bots/user-message-content"
+import { BotApiErrorCard } from "@/bots/error-card"
+import { COLD_LOAD_RETRY_DELAYS_MS, formatBotApiError } from "@/bots/error-format"
+import { useBotErrorRecovery } from "@/bots/error-recovery"
+import { UserMessageContent } from "@/bots/user-message-content"
 import { AssistantParts } from "@/bots/parts"
 import { BotQueuePanel } from "@/bots/queue-panel"
 import { ComposioDialog } from "@/bots/composio-dialog"
@@ -101,10 +103,17 @@ function MobileBotChat({
   const pendingSyncBusy = !revalidated && listedReplying && !running && status !== "error"
   const state = avatarState(status, messages, watching || pendingSyncBusy)
   const busy = running || watching || pendingSyncBusy
-  const sendPrepared = useCallback(
-    (payload: { text: string; files: FileUIPart[] }) => dispatchPreparedBotMessage(sendMessage, payload),
-    [sendMessage],
-  )
+  const { sendPrepared, activeError, retryFailedMessage, dismissError, onRetryAssistantError } =
+    useBotErrorRecovery({
+      messages,
+      error,
+      actionError,
+      setActionError,
+      sendMessage,
+      clearError,
+      busy,
+      offline,
+    })
   const { queue, submitMessage, pauseBeforeStop, pauseQueue, resumeQueue, clearQueue, removeQueuedItem } =
     useBotChatLifecycle({
       place,
@@ -161,7 +170,7 @@ function MobileBotChat({
     },
   ]
 
-  const showEmpty = messages.length === 0 && !watching && actionError === null && error === undefined
+  const showEmpty = messages.length === 0 && !watching && activeError === null
   const botCommands = useMemo(() => botSlashCommands(), [])
   const initialHistory = useMemo(
     () =>
@@ -238,7 +247,12 @@ function MobileBotChat({
                         <MessageScrollerItem key={itemKey} messageId={message.id}>
                           <Message>
                             <MessageContent className="gap-3 text-[14px] text-white/95 select-text">
-                              <AssistantParts parts={message.parts} streaming={busy && message === messages.at(-1)} />
+                              <AssistantParts
+                                parts={message.parts}
+                                streaming={busy && message === messages.at(-1)}
+                                tone="mobile"
+                                onRetryError={message === messages.at(-1) ? onRetryAssistantError : undefined}
+                              />
                             </MessageContent>
                           </Message>
                         </MessageScrollerItem>
@@ -253,18 +267,15 @@ function MobileBotChat({
                         </Message>
                       </MessageScrollerItem>
                     ) : null}
-                    {actionError ? (
-                      <MessageScrollerItem messageId="mobile-action-error">
-                        <p className="text-[13px] break-words text-red-400 select-text" role="alert">
-                          {actionError}
-                        </p>
-                      </MessageScrollerItem>
-                    ) : null}
-                    {error ? (
+                    {activeError !== null ? (
                       <MessageScrollerItem messageId="mobile-chat-error">
-                        <p className="text-[13px] break-words text-red-400 select-text" role="alert">
-                          {error.message}
-                        </p>
+                        <BotApiErrorCard
+                          error={activeError}
+                          retryDisabled={offline || busy}
+                          tone="mobile"
+                          onDismiss={dismissError}
+                          onRetry={retryFailedMessage}
+                        />
                       </MessageScrollerItem>
                     ) : null}
                   </MessageScrollerContent>
@@ -340,13 +351,43 @@ function LoadedBotPane({
 }) {
   const version = chatRevisionStore.use((current) => current)
   const history = useBotHistory(place, bot.id, version)
+  const [coldRetry, setColdRetry] = useState<{ key: string; attempts: number }>({ key: "", attempts: 0 })
+  const botScopeKey = `${place}-${String(bot.id)}`
+  const retryAttempts = coldRetry.key === botScopeKey ? coldRetry.attempts : 0
+  const coldError = history !== null && history.loaded === null ? history.error : null
+  const coldErrorFormatted = coldError === null ? null : formatBotApiError(coldError)
+  const autoRetryDelayMs =
+    !offline &&
+    coldErrorFormatted?.retryable === true &&
+    retryAttempts < COLD_LOAD_RETRY_DELAYS_MS.length
+      ? (COLD_LOAD_RETRY_DELAYS_MS[retryAttempts] ?? null)
+      : null
+  const retryHistory = history !== null && history.loaded === null && coldError !== null ? history.retry : null
+  const historyRetrying = history?.retrying ?? false
+
+  useEffect(() => {
+    if (retryHistory === null || autoRetryDelayMs === null || historyRetrying) return
+    const timer = globalThis.setTimeout(() => {
+      setColdRetry({ key: botScopeKey, attempts: retryAttempts + 1 })
+      retryHistory()
+    }, autoRetryDelayMs)
+    return () => {
+      globalThis.clearTimeout(timer)
+    }
+  }, [autoRetryDelayMs, botScopeKey, historyRetrying, retryAttempts, retryHistory])
+
   const provider = providers?.find((candidate) => candidate.id === bot.spec.provider)?.label ?? bot.spec.provider
   const subtitle = bot.spec.model === null ? provider : `${provider} · ${bot.spec.model}`
 
   if (history === null) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col bg-black">
-        <MobileHeader subtitle={subtitle} title={bot.spec.name} onOpenDrawer={onOpenDrawer} />
+      <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state="thinking" data-screen="mobile-bot">
+        <MobileHeader
+          leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state="thinking" />}
+          subtitle={subtitle}
+          title={bot.spec.name}
+          onOpenDrawer={onOpenDrawer}
+        />
         <MobileOfflineBanner message={offlineMessage} />
         <p className="px-4 py-4 text-white/50">
           {offline ? "Offline — waiting to load chat history…" : "Loading…"}
@@ -356,22 +397,64 @@ function LoadedBotPane({
   }
 
   if (history.loaded === null) {
+    const shellState = offline ? "idle" : history.retrying || autoRetryDelayMs !== null ? "thinking" : "blocked"
+    const connectionStatusText = offline
+      ? "Offline — waiting for Host to reconnect"
+      : history.retrying
+        ? "Host connected · Retrying…"
+        : autoRetryDelayMs !== null
+          ? "Host connected · Retrying automatically…"
+          : "Host connected · Could not load chat"
+
     return (
-      <div className="flex min-h-0 flex-1 flex-col bg-black">
-        <MobileHeader subtitle={subtitle} title={bot.spec.name} onOpenDrawer={onOpenDrawer} />
+      <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={shellState} data-screen="mobile-bot">
+        <MobileHeader
+          leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={shellState} />}
+          subtitle={subtitle}
+          title={bot.spec.name}
+          onOpenDrawer={onOpenDrawer}
+        />
         <MobileOfflineBanner message={offlineMessage} />
-        {offline ? (
-          <p className="px-4 py-4 text-white/50" role="status">
-            Offline — waiting for Host to reconnect…
-          </p>
-        ) : (
-          <p className="px-4 py-4 break-words text-red-400" role="alert">
-            {history.error}
-          </p>
-        )}
+        <div className="flex min-h-0 flex-1 flex-col justify-center gap-3 px-4 py-6">
+          <div
+            className="flex items-center gap-2 text-[12px] text-white/65"
+            data-mobile-connection-status=""
+            role="status"
+          >
+            <span
+              className={cn(
+                "size-2 shrink-0 rounded-full",
+                offline || history.retrying || autoRetryDelayMs !== null ? "bg-amber-400" : "bg-red-400",
+              )}
+            />
+            <span>{connectionStatusText}</span>
+          </div>
+          {history.error !== null ? (
+            <BotApiErrorCard
+              error={history.error}
+              retrying={history.retrying}
+              retryDisabled={offline}
+              statusLabel={
+                offline
+                  ? "Waiting for connection"
+                  : history.retrying
+                    ? "Retrying…"
+                    : autoRetryDelayMs !== null
+                      ? `Retrying in ${String(Math.round(autoRetryDelayMs / 1000))}s…`
+                      : null
+              }
+              tone="mobile"
+              onRetry={() => {
+                history.retry()
+              }}
+            />
+          ) : null}
+        </div>
       </div>
     )
   }
+
+  const refreshError = history.error === null || offline ? null : formatBotApiError(history.error).summary
 
   return (
     <MobileBotChat
@@ -384,7 +467,7 @@ function LoadedBotPane({
       place={place}
       revalidated={history.revalidated}
       replying={history.loaded.replying}
-      subtitle={history.error === null || offline ? subtitle : `Could not refresh: ${history.error}`}
+      subtitle={refreshError === null ? subtitle : `Could not refresh: ${refreshError}`}
       onOpenDrawer={onOpenDrawer}
     />
   )
