@@ -35,11 +35,21 @@ const statusSchema = v.variant("kind", [
   v.object({ kind: v.literal("invalid"), reason: v.string() }),
 ])
 
+export const protocolWarningSchema = v.object({
+  family: v.string(),
+  client: v.number(),
+  daemon: v.number(),
+  update: v.picklist(["app", "daemon"]),
+  compatibilityMode: v.boolean(),
+  message: v.string(),
+})
+
 const placeSnapshotSchema = v.object({
   place: placeIdSchema,
   label: v.string(),
   status: statusSchema,
   sessions: v.array(sessionSchema),
+  protocolWarning: v.optional(v.nullable(protocolWarningSchema)),
 })
 
 const splitSchema = v.object({
@@ -56,6 +66,7 @@ const browserOpenedSchema = v.object({
 
 export type PlaceId = v.InferOutput<typeof placeIdSchema>
 export type Session = v.InferOutput<typeof sessionSchema>
+export type ProtocolWarning = v.InferOutput<typeof protocolWarningSchema>
 export type PlaceSnapshot = v.InferOutput<typeof placeSnapshotSchema>
 export type SplitRequest = v.InferOutput<typeof splitSchema>
 export type BrowserOpenedEvent = v.InferOutput<typeof browserOpenedSchema>

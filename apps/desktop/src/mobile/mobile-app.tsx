@@ -16,6 +16,7 @@ import { openSession, workspaceStore } from "@/state/workspace"
 import { TimelineDialog } from "@/timeline/timeline-dialog"
 
 import { MobileAgentView } from "./mobile-agent-view"
+import { MobileCompatibilityNotice } from "./mobile-compatibility-notice"
 import { MobileDrawer } from "./mobile-drawer"
 import { MobileHostSetup } from "./mobile-host-setup"
 import { hostPlace, hostSessions, needsHostSetup, resolveActiveMobileSession, workspaceSelectedKey } from "./mobile-places"
@@ -132,6 +133,7 @@ export function MobileApp() {
       <CloseDialog />
       <BotDialogs />
       <CallOverlay mobile />
+      <MobileCompatibilityNotice host={host} />
       <BotNotificationToasts className="mobile-safe-top fixed inset-x-3 top-2 z-40" />
       <QuickReplyDialog />
       <TimelineDialog />

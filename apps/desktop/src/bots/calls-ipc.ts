@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import * as v from "valibot"
 
-import { placeIdSchema, type PlaceId } from "@/lib/ipc"
+import { placeIdSchema, protocolWarningSchema, type PlaceId } from "@/lib/ipc"
 
 export const voiceProviderSchema = v.picklist(["fish-audio", "eleven-labs", "mistral"])
 export const sttProviderSchema = v.picklist(["auto", "fish-audio", "eleven-labs", "open-ai", "mistral"])
@@ -27,6 +27,7 @@ const voiceSettingsSchema = v.object({
   hasElevenlabsApiKey: v.boolean(),
   hasOpenaiApiKey: v.boolean(),
   hasMistralApiKey: v.boolean(),
+  protocolWarning: v.optional(v.nullable(protocolWarningSchema)),
 })
 
 const voiceOptionSchema = v.object({

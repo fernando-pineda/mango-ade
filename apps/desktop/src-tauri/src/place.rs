@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -129,6 +129,51 @@ pub enum Update {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtocolWarningDto {
+    pub family: String,
+    pub client: u16,
+    pub daemon: u16,
+    pub update: Update,
+    pub compatibility_mode: bool,
+    pub message: String,
+}
+
+pub type ReportProtocolWarning = Arc<dyn Fn(&str, Option<ProtocolWarningDto>) + Send + Sync>;
+
+pub(crate) fn protocol_warning(
+    family: &str,
+    mismatch: mango_protocol::FamilyVersionMismatch,
+    compatibility_mode: bool,
+) -> ProtocolWarningDto {
+    let side = mismatch.side_to_update();
+    let label = match family {
+        "calls" => "Voice calls",
+        "bots" => "Bots",
+        other => other,
+    };
+    let message = if compatibility_mode {
+        format!(
+            "{label} are running in v{} compatibility mode (app v{}). Update this daemon to enable newer features such as Mistral TTS.",
+            mismatch.daemon, mismatch.client
+        )
+    } else {
+        format!(
+            "{label} protocol mismatch (app v{}, daemon v{}). Update the {side} to restore full features.",
+            mismatch.client, mismatch.daemon
+        )
+    };
+    ProtocolWarningDto {
+        family: family.to_owned(),
+        client: mismatch.client,
+        daemon: mismatch.daemon,
+        update: update_for(side),
+        compatibility_mode,
+        message,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -206,6 +251,7 @@ pub struct PlaceSnapshot {
     pub label: String,
     pub status: PlaceStatus,
     pub sessions: Vec<SessionDto>,
+    pub protocol_warning: Option<ProtocolWarningDto>,
 }
 
 pub type Publish = Arc<dyn Fn(&PlaceSnapshot) + Send + Sync>;
@@ -253,6 +299,19 @@ pub struct Connector {
 }
 
 impl Connector {
+    #[cfg(all(test, not(target_os = "ios")))]
+    pub(crate) fn local_for_test(socket: std::path::PathBuf) -> Self {
+        let (_fg_tx, foreground) = sync_watch::channel(true);
+        let (_upd_tx, updating) = sync_watch::channel(None);
+        Self {
+            target: Target::Unix(socket),
+            gate: Arc::new(Semaphore::new(1)),
+            quic: Arc::default(),
+            foreground,
+            updating,
+        }
+    }
+
     pub fn foreground(&self) -> sync_watch::Receiver<bool> {
         self.foreground.clone()
     }
@@ -403,6 +462,7 @@ impl Places {
             live: Mutex::default(),
             board: Board {
                 snapshots: Arc::default(),
+                warnings: Arc::default(),
                 publish,
             },
             publish_split,
@@ -526,15 +586,21 @@ impl Places {
             self.publish_browser_opened.clone(),
             publish_mobile_viewing,
         );
+        let warning_board = self.board.clone();
+        let report_protocol_warning: ReportProtocolWarning = Arc::new(move |family, warning| {
+            warning_board.set_protocol_warning(place_id, family, warning);
+        });
         let watching_reports = bots::watch_reports(
             config.id,
             connector.clone(),
             self.publish_bot_report.clone(),
+            report_protocol_warning.clone(),
         );
         let watching_calls = calls::watch_calls(
             config.id,
             connector.clone(),
             self.publish_call_event.clone(),
+            report_protocol_warning,
             self.foreground.subscribe(),
         );
         let place = Arc::new(Place {
@@ -570,6 +636,15 @@ impl Places {
 
     pub fn connector(&self, place: PlaceId) -> Result<Connector, CommandError> {
         Ok(self.place(place)?.connector.clone())
+    }
+
+    pub fn set_protocol_warning(
+        &self,
+        place: PlaceId,
+        family: &str,
+        warning: Option<ProtocolWarningDto>,
+    ) {
+        self.board.set_protocol_warning(place, family, warning);
     }
 
     pub fn connected_places(&self) -> Vec<(PlaceId, String, Connector)> {
@@ -841,6 +916,7 @@ impl Places {
 #[derive(Clone)]
 struct Board {
     snapshots: Arc<Mutex<HashMap<PlaceId, PlaceSnapshot>>>,
+    warnings: Arc<Mutex<HashMap<PlaceId, BTreeMap<String, ProtocolWarningDto>>>>,
     publish: Publish,
 }
 
@@ -852,11 +928,16 @@ impl Board {
     }
 
     fn insert(&self, place: PlaceId, label: String, status: PlaceStatus) {
+        self.warnings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&place);
         let snapshot = PlaceSnapshot {
             place,
             label,
             status,
             sessions: Vec::new(),
+            protocol_warning: None,
         };
         self.lock().insert(place, snapshot.clone());
         (self.publish)(&snapshot);
@@ -909,6 +990,30 @@ impl Board {
             {
                 entry.mobile_viewing = viewing;
             }
+        });
+    }
+
+    fn set_protocol_warning(
+        &self,
+        place: PlaceId,
+        family: &str,
+        warning: Option<ProtocolWarningDto>,
+    ) {
+        let active = {
+            let mut all = self.warnings.lock().unwrap_or_else(PoisonError::into_inner);
+            let per_place = all.entry(place).or_default();
+            match warning {
+                Some(entry) => {
+                    per_place.insert(family.to_owned(), entry);
+                }
+                None => {
+                    per_place.remove(family);
+                }
+            }
+            per_place.values().next().cloned()
+        };
+        self.update(place, |snapshot| {
+            snapshot.protocol_warning = active;
         });
     }
 }
@@ -1407,7 +1512,9 @@ fn status_after(error: &ClientError, was_connected: bool) -> PlaceStatus {
                 update: update_for(mismatch.side_to_update()),
             }
         }
-        ClientError::Failure(RequestError::FamilyVersionMismatch(mismatch)) => {
+        ClientError::Failure(RequestError::FamilyVersionMismatch(mismatch))
+            if mismatch.family == FamilyId::SESSION =>
+        {
             PlaceStatus::Mismatch {
                 client: mismatch.client,
                 daemon: mismatch.daemon,
@@ -1426,7 +1533,7 @@ fn status_after(error: &ClientError, was_connected: bool) -> PlaceStatus {
     }
 }
 
-fn update_for(side: Side) -> Update {
+pub(crate) fn update_for(side: Side) -> Update {
     match side {
         Side::Client => Update::App,
         Side::Daemon => Update::Daemon,
@@ -1439,7 +1546,10 @@ mod tests {
 
     use tokio::sync::watch as sync_watch;
 
-    use super::{Backoff, MAX_RETRY, RETRY, wait_retry};
+    use mango_client::ClientError;
+    use mango_protocol::{FamilyId, FamilyVersionMismatch, RequestError};
+
+    use super::{Backoff, MAX_RETRY, PlaceStatus, RETRY, Update, status_after, wait_retry};
 
     #[test]
     fn backoff_doubles_up_to_cap_and_resets() {
@@ -1477,5 +1587,34 @@ mod tests {
             .expect("waiter task succeeded");
         assert!(resumed);
         assert_eq!(next, RETRY);
+    }
+
+    #[test]
+    fn status_after_only_marks_mismatch_for_session_family_not_secondary_families() {
+        let session_mismatch =
+            ClientError::Failure(RequestError::FamilyVersionMismatch(FamilyVersionMismatch {
+                family: FamilyId::SESSION,
+                client: 2,
+                daemon: 1,
+            }));
+        assert_eq!(
+            status_after(&session_mismatch, true),
+            PlaceStatus::Mismatch {
+                client: 2,
+                daemon: 1,
+                update: Update::Daemon,
+            }
+        );
+
+        let calls_mismatch =
+            ClientError::Failure(RequestError::FamilyVersionMismatch(FamilyVersionMismatch {
+                family: FamilyId::CALLS,
+                client: 2,
+                daemon: 1,
+            }));
+        assert!(matches!(
+            status_after(&calls_mismatch, true),
+            PlaceStatus::Lost { .. }
+        ));
     }
 }

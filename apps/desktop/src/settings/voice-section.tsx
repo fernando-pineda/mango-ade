@@ -14,6 +14,7 @@ import {
 import { updateCachedVoiceSettings } from "@/bots/calls-store"
 import { BellIcon } from "@/components/animate-ui/icons/bell"
 import { CheckIcon } from "@/components/animate-ui/icons/check"
+import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
 import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
@@ -29,6 +30,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
+import { openUpdatesSettings } from "@/state/compatibility"
 import { placesStore } from "@/state/places"
 
 import { SectionTitle } from "./section"
@@ -233,13 +235,32 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
     return (
       <SettingsGroup data-voice-settings={snapshot.place} title={snapshot.label}>
         <SettingsRow
-          detail="Update the Mango daemon on this machine to enable bot voice calls."
+          detail={
+            loaded.protocolWarning?.message ??
+            "Update the Mango daemon on this machine to enable bot voice calls."
+          }
           icon={<TriangleAlertIcon className="text-amber-400" size={16} />}
           title="Voice calls not supported by this daemon"
-        />
+        >
+          <Button
+            size="sm"
+            type="button"
+            variant="outline"
+            onClick={() => {
+              openUpdatesSettings()
+            }}
+          >
+            <CloudDownloadIcon aria-hidden data-icon="inline-start" size={13} />
+            Open Updates
+          </Button>
+        </SettingsRow>
       </SettingsGroup>
     )
   }
+
+  const compatibilityWarning =
+    loaded.protocolWarning?.compatibilityMode ? loaded.protocolWarning : null
+  const v1Compatibility = compatibilityWarning !== null
 
   const activeVoiceId = selectedVoiceId
   const setActiveVoiceId =
@@ -265,6 +286,30 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
 
   return (
     <div className="space-y-4" data-voice-settings={snapshot.place}>
+      {compatibilityWarning !== null ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[12.5px] text-amber-950 dark:text-amber-200"
+          data-voice-compatibility-notice={snapshot.place}
+          role="status"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <TriangleAlertIcon aria-hidden className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" size={15} />
+            <p className="min-w-0 leading-relaxed">{compatibilityWarning.message}</p>
+          </div>
+          <Button
+            className="text-foreground"
+            size="xs"
+            type="button"
+            variant="outline"
+            onClick={() => {
+              openUpdatesSettings()
+            }}
+          >
+            <CloudDownloadIcon aria-hidden data-icon="inline-start" size={12} />
+            Open Updates
+          </Button>
+        </div>
+      ) : null}
       <SettingsGroup title={`${snapshot.label} · Providers`}>
         <SettingsRow
           detail="Allow bots with calling enabled to ring you and let you start live voice calls."
@@ -291,7 +336,9 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
             <SelectContent>
               <SelectItem value="fish-audio">Fish Audio</SelectItem>
               <SelectItem value="eleven-labs">ElevenLabs</SelectItem>
-              <SelectItem value="mistral">Mistral (Voxtral)</SelectItem>
+              <SelectItem disabled={v1Compatibility} value="mistral">
+                {v1Compatibility ? "Mistral (Voxtral · update daemon)" : "Mistral (Voxtral)"}
+              </SelectItem>
             </SelectContent>
           </Select>
         </SettingsRow>
@@ -380,7 +427,13 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         ) : null}
 
         <SettingsRow
-          detail={loaded.hasMistralApiKey ? "Saved in Mango Vault." : "Required for Mistral Voxtral TTS / STT."}
+          detail={
+            loaded.hasMistralApiKey
+              ? "Saved in Mango Vault."
+              : v1Compatibility
+                ? "Used for Mistral Voxtral STT (Mistral TTS requires updating this daemon)."
+                : "Required for Mistral Voxtral TTS / STT."
+          }
           icon={<KeyIcon size={16} />}
           title="Mistral API key"
         >

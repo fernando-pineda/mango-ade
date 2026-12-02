@@ -1100,7 +1100,9 @@ pub async fn voice_settings(
     places: State<'_, Places>,
     place: PlaceId,
 ) -> Result<calls::VoiceSettingsDto, CommandError> {
-    calls::get_voice_settings(&places.connector(place)?).await
+    let dto = calls::get_voice_settings(&places.connector(place)?).await?;
+    places.set_protocol_warning(place, "calls", dto.protocol_warning.clone());
+    Ok(dto)
 }
 
 #[tauri::command]
@@ -1109,7 +1111,9 @@ pub async fn save_voice_settings(
     place: PlaceId,
     settings: calls::VoiceSettingsUpdateInput,
 ) -> Result<calls::VoiceSettingsDto, CommandError> {
-    calls::save_voice_settings(&places.connector(place)?, settings).await
+    let dto = calls::save_voice_settings(&places.connector(place)?, settings).await?;
+    places.set_protocol_warning(place, "calls", dto.protocol_warning.clone());
+    Ok(dto)
 }
 
 #[tauri::command]

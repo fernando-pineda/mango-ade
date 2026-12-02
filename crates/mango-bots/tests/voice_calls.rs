@@ -17,6 +17,9 @@ use mango_protocol::calls::{
     CallDirection, CallEndReason, CallEvent, CallSpeaker, CallState, Calls, CallsRequest,
     CallsResponse, SttProvider, VoiceProvider, VoiceSettingsUpdate,
 };
+use mango_protocol::calls_v1::{
+    CallsRequestV1, CallsResponseV1, CallsV1, VoiceProviderV1, VoiceSettingsUpdateV1,
+};
 use mango_protocol::session::{SessionId, SessionInfo};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1136,6 +1139,180 @@ restricted = true
         .await
         .unwrap();
     assert!(allowed.contains("ringing"), "{allowed}");
+
+    let _ = shutdown_tx.send(());
+    let _ = server.await;
+    mock_handle.abort();
+}
+
+#[tokio::test]
+async fn single_daemon_serves_calls_v1_and_v2_concurrently_and_preserves_mistral_settings() {
+    let temp = TempDir::new("dual-calls");
+    let (voice_url, mock_handle) = spawn_voice_mock_server().await;
+    let log_path = temp.0.join("capture.jsonl");
+    let script = write_acp_script(&temp.0, false, &log_path);
+    let providers_path = temp.0.join("providers.toml");
+    std::fs::write(
+        &providers_path,
+        format!(
+            "[[provider]]\nid = \"capture\"\nlabel = \"Capture\"\ncommand = \"{}\"\ntransport = \"acp\"\nrestricted = true\nenabled = true\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+
+    let socket = temp.0.join("daemon.sock");
+    let host = TestHost::default();
+    let bots = BotsService::open_with_voice_options(
+        BotsConfig {
+            state_dir: temp.0.join("bots"),
+            providers_file: providers_path,
+            mango_program: write_mango_wrapper(&temp.0),
+            daemon_socket: socket.clone(),
+            composio_base_url: None,
+            mcp_home: None,
+            task_poll_interval: None,
+            compact_after: Duration::from_secs(3600),
+            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+        },
+        host,
+        VoiceEndpoints {
+            fish_base_url: voice_url.clone(),
+            elevenlabs_base_url: voice_url.clone(),
+            openai_base_url: voice_url.clone(),
+            mistral_base_url: voice_url,
+        },
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    let calls_v2 = bots.calls_service();
+    let calls_v1 = bots.calls_v1_service();
+    let services = Services::new()
+        .with(bots)
+        .unwrap()
+        .with(calls_v2)
+        .unwrap()
+        .with(calls_v1)
+        .unwrap();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let server = tokio::spawn(serve_until(
+        DaemonConfig {
+            socket: socket.clone(),
+            quic_port: None,
+        },
+        NoNetwork,
+        services,
+        async {
+            let _ = shutdown_rx.await;
+        },
+    ));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let mut v2_client = Client::connect_unix(&socket).await.unwrap();
+    let mut v1_client = Client::connect_unix(&socket).await.unwrap();
+
+    let saved_v2 = v2_client
+        .request::<Calls>(CallsRequest::SaveVoiceSettings(Box::new(
+            VoiceSettingsUpdate {
+                enabled: true,
+                tts_provider: VoiceProvider::Mistral,
+                stt_provider: SttProvider::Auto,
+                fish_voice_id: Some("fish-1".to_owned()),
+                fish_model: Some("s2.1-pro".to_owned()),
+                elevenlabs_voice_id: None,
+                elevenlabs_model: None,
+                mistral_voice_id: Some("en_paul_neutral".to_owned()),
+                mistral_model: Some("voxtral-mini-tts-3".to_owned()),
+                quiet_hours_enabled: false,
+                quiet_hours_start: "22:00".to_owned(),
+                quiet_hours_end: "08:00".to_owned(),
+                max_call_duration_secs: 600,
+                default_cooldown_secs: 300,
+                fish_api_key: Some("fish-secret".to_owned()),
+                elevenlabs_api_key: None,
+                openai_api_key: None,
+                mistral_api_key: Some("mistral-secret".to_owned()),
+            },
+        )))
+        .await
+        .unwrap();
+    let CallsResponse::VoiceSettings(v2_settings) = saved_v2 else {
+        panic!("expected v2 VoiceSettings");
+    };
+    assert_eq!(v2_settings.tts_provider, VoiceProvider::Mistral);
+    assert_eq!(
+        v2_settings.mistral_voice_id.as_deref(),
+        Some("en_paul_neutral")
+    );
+    assert!(v2_settings.has_mistral_api_key);
+
+    let fetched_v1 = v1_client
+        .request::<CallsV1>(CallsRequestV1::GetVoiceSettings)
+        .await
+        .unwrap();
+    let CallsResponseV1::VoiceSettings(v1_settings) = fetched_v1 else {
+        panic!("expected v1 VoiceSettings");
+    };
+    assert!(v1_settings.enabled);
+    assert_eq!(v1_settings.fish_voice_id.as_deref(), Some("fish-1"));
+    assert!(v1_settings.has_fish_api_key);
+    assert!(v1_settings.has_mistral_api_key);
+
+    let updated_v1 = v1_client
+        .request::<CallsV1>(CallsRequestV1::SaveVoiceSettings(Box::new(
+            VoiceSettingsUpdateV1 {
+                enabled: true,
+                tts_provider: VoiceProviderV1::FishAudio,
+                stt_provider: SttProvider::Auto,
+                fish_voice_id: Some("fish-2".to_owned()),
+                fish_model: Some("s2.1-pro".to_owned()),
+                elevenlabs_voice_id: None,
+                elevenlabs_model: None,
+                quiet_hours_enabled: true,
+                quiet_hours_start: "23:00".to_owned(),
+                quiet_hours_end: "07:00".to_owned(),
+                max_call_duration_secs: 450,
+                default_cooldown_secs: 120,
+                fish_api_key: None,
+                elevenlabs_api_key: None,
+                openai_api_key: None,
+                mistral_api_key: None,
+            },
+        )))
+        .await
+        .unwrap();
+    assert!(matches!(updated_v1, CallsResponseV1::VoiceSettings(_)));
+
+    let reread_v2 = v2_client
+        .request::<Calls>(CallsRequest::GetVoiceSettings)
+        .await
+        .unwrap();
+    let CallsResponse::VoiceSettings(after_v1_save) = reread_v2 else {
+        panic!("expected v2 VoiceSettings after v1 save");
+    };
+    assert_eq!(after_v1_save.tts_provider, VoiceProvider::Mistral);
+    assert_eq!(after_v1_save.fish_voice_id.as_deref(), Some("fish-2"));
+    assert_eq!(
+        after_v1_save.mistral_voice_id.as_deref(),
+        Some("en_paul_neutral")
+    );
+    assert_eq!(
+        after_v1_save.mistral_model.as_deref(),
+        Some("voxtral-mini-tts-3")
+    );
+    assert!(after_v1_save.has_mistral_api_key);
+
+    let voices_v1 = v1_client
+        .request::<CallsV1>(CallsRequestV1::ListVoices {
+            provider: VoiceProviderV1::FishAudio,
+        })
+        .await
+        .unwrap();
+    let CallsResponseV1::Voices(voices) = voices_v1 else {
+        panic!("expected v1 Voices");
+    };
+    assert_eq!(voices.len(), 1);
+    assert_eq!(voices[0].id, "fish-voice-1");
 
     let _ = shutdown_tx.send(());
     let _ = server.await;
