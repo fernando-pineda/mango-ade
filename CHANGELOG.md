@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to Mango ADE are documented in this file.
+
+## v1.3.0 (2026-12-01)
+
+### Features
+
+- **bots**: add default initial instructions and per-bot turn reminders with explicit user-priority override (#109, `05c64ef`)
+- **bots**: support video attachment delivery and playback preview (#107, `003e3e3`)
+- **bots**: replace loose header buttons with a single expandable actions menu (#106, `df1fdf0`)
+- **bots**: collapse very long text blocks with `Show more` / `Show less` toggle (#105, `4716de4`)
+- **bots**: add completion, report, and failure OS + in-app toast notifications and eager background chat preloading (#104, `c248ba9`)
+- **bots**: add cross-machine bot discovery and messaging over Tailscale QUIC (`mango bots list`, `mango bots send`, `bots` and `message_bot` MCP tools, multi-place routing) (#101, `a69322b`)
+- **bots**: collapse consecutive repeated tool rows in chat (#98, `a983f28`)
+- **bots**: reorder sidebar above Agents and add large responsive pinned bots grid (#103, `6282f34`)
+- **bots**: scope Composio MCP connectors per bot with disconnect support (#96, `600b30b`)
+- **bots**: group sidebar into `Waiting`, `Working`, `Done`, and `Idle` sections and track unseen indicator (#99, `565b42b`)
+
+### Fixes
+
+- **display**: fix embedded browser `@` input (Shift/Option/AltGr), canvas focus, and clipboard paste (#108, `a90053f`)
+- **bots**: enable message text selection and polish composer focus UX (#102, `c41b8e0`)
+- **bots**: implement sticky-to-bottom scroll for desktop and mobile chat (#100, `fc8d5c3`)
+
+### Documentation & Tooling
+
+- **release**: enforce mandatory `README.md` updates via `docs/release.md` and `scripts/release-check` (#97, `dfab091`)
+- **tools**: bump `@mango-ade/tools` to `0.4.0` (`5eac492`)
+
+## v1.2.0 (2026-12-01)
+
+### Features
+
+- **bots**: redesign desktop chat composer to Gemini pill layout (#95, `3281952`)
+- **bots**: add stale-while-revalidate bot chat history cache (#94, `f0975e9`)
+- **providers**: add multi-provider CLI support across Mango and `@mango-ade/tools` (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`) (#91, `6c6a0fa`)
+- **install**: harden macOS codesigning, `install.sh`, and daemon diagnostics (#90, `ca26e1b`)
+- **bots**: allow bots (`create_agent`) and CLI (`mango spawn-agent`) to spawn top-level agent sessions (#87, `8effc76`)
+- **desktop**: replace `HaloInput` and `HaloButton` with shadcn `Input`, `InputGroup`, and `Button` (#92, `dc8423b`; #89, `d08bb00`)
+
+### Fixes
+
+- **session**: reconcile worker close and reconnect lifecycles (#93, `96f45d1`)
+- **bots**: restore scroll position, FIFO queue ordering, and sidebar indicator (#88, `e97865b`)
+- **tests**: avoid PATH-dependent `sleep` in fake Codex CLI script (`3005beb`)
