@@ -2693,11 +2693,13 @@ dependencies = [
  "objc2-foundation",
  "objc2-user-notifications",
  "png",
+ "postcard",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
+ "tauri-plugin-mango-push",
  "tauri-plugin-notification",
  "thiserror 2.0.21",
  "tokio",
@@ -4868,6 +4870,17 @@ checksum = "9be5ed8d94c33afe8377e885119069f6508780659271d0a25cfc54d441f2bc81"
 dependencies = [
  "arboard",
  "log",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-plugin-mango-push"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
  "tauri",

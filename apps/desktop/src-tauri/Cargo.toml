@@ -32,6 +32,7 @@ png = "0.18.1"
 serde.workspace = true
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-clipboard-manager = "2.5.0"
+tauri-plugin-mango-push = { path = "plugins/tauri-plugin-mango-push" }
 tauri-plugin-notification = "2.8.1"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
@@ -53,5 +54,6 @@ mango-bus.workspace = true
 mango-daemon.workspace = true
 mango-session = { path = "../../../crates/mango-session" }
 mango-test-support.workspace = true
+postcard.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

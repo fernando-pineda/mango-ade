@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Features
+
+- **ios**: add native APNs remote push registration, entitlements, forwarding `UNUserNotificationCenterDelegate` plugin (`tauri-plugin-mango-push`), `FamilyId(8)` RPC device sync, and agent/bot notification tap routing
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes
