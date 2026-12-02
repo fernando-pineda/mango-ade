@@ -111,6 +111,8 @@ pub async fn run_holder(dir: &Path) -> Result<(), HolderError> {
         writer,
         pending_input: VecDeque::new(),
         pending_bytes: 0,
+        bytes_written: 0,
+        pending_pastes: VecDeque::new(),
         link: None,
         pid,
         last_output_ms: now_ms(),
@@ -258,6 +260,8 @@ struct Holder {
     writer: OwnedWritePty,
     pending_input: VecDeque<Vec<u8>>,
     pending_bytes: usize,
+    bytes_written: u64,
+    pending_pastes: VecDeque<(u64, u64)>,
     link: Option<Link>,
     pid: u32,
     last_output_ms: u64,
@@ -367,10 +371,11 @@ impl Holder {
     }
 
     fn publish_state(&mut self) {
-        if let Some(detected) = self.detector.refresh(now_ms())
-            && let Err(error) = write_detected(&self.dir, detected)
-        {
-            eprintln!("cannot record the session state: {error}");
+        if let Some(detected) = self.detector.refresh(now_ms()) {
+            if let Err(error) = write_detected(&self.dir, detected) {
+                eprintln!("cannot record the session state: {error}");
+            }
+            self.forward(&FromHolder::Detected(detected));
         }
     }
 
@@ -383,6 +388,7 @@ impl Holder {
         match written {
             Ok(count) => {
                 self.pending_bytes -= count;
+                self.bytes_written += count as u64;
                 let Some(front) = self.pending_input.front_mut() else {
                     return;
                 };
@@ -391,16 +397,32 @@ impl Holder {
                 } else {
                     front.drain(..count);
                 }
+                self.acknowledge_pastes();
             }
             Err(error) => {
                 eprintln!("pty write failed, dropping pending input: {error}");
                 self.pending_input.clear();
                 self.pending_bytes = 0;
+                while let Some((_, id)) = self.pending_pastes.pop_front() {
+                    self.forward(&FromHolder::Pasted { id, queued: false });
+                }
+            }
+        }
+    }
+
+    fn acknowledge_pastes(&mut self) {
+        while let Some(&(target, id)) = self.pending_pastes.front() {
+            if self.bytes_written >= target {
+                self.pending_pastes.pop_front();
+                self.forward(&FromHolder::Pasted { id, queued: true });
+            } else {
+                break;
             }
         }
     }
 
     fn drop_link(&mut self) {
+        self.pending_pastes.clear();
         if let Some(link) = self.link.take() {
             link.abort();
         }
@@ -463,10 +485,15 @@ impl Holder {
                 self.detector.client(Instant::now());
                 let bytes = self.screen.paste_bytes(&text);
                 let queued = self.pending_bytes + bytes.len() <= MAX_PENDING_INPUT;
-                if queued {
+                if !queued {
+                    self.forward(&FromHolder::Pasted { id, queued: false });
+                } else if bytes.is_empty() && self.pending_bytes == 0 {
+                    self.forward(&FromHolder::Pasted { id, queued: true });
+                } else {
                     self.queue_input(bytes);
+                    let target = self.bytes_written + self.pending_bytes as u64;
+                    self.pending_pastes.push_back((target, id));
                 }
-                self.forward(&FromHolder::Pasted { id, queued });
             }
             ToHolder::Resize { cols, rows } => self.resize(cols, rows),
             ToHolder::Read { id, last } => {

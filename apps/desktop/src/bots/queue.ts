@@ -236,6 +236,20 @@ export function clearBotQueue(place: PlaceId, botId: number): void {
   commitQueues(next)
 }
 
+export function clearPlaceBotQueues(place: PlaceId): void {
+  const prefix = `${place}:`
+  const current = botQueuesStore.get()
+  let changed = false
+  const next = new Map(current)
+  for (const key of current.keys()) {
+    if (key.startsWith(prefix)) {
+      next.delete(key)
+      changed = true
+    }
+  }
+  if (changed) commitQueues(next)
+}
+
 export function pauseBotQueue(place: PlaceId, botId: number): void {
   const key = botQueueKey(place, botId)
   const current = botQueuesStore.get()

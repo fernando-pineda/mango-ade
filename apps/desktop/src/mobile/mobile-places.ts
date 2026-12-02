@@ -1,5 +1,6 @@
 import { findPane } from "@/layout/tree"
 import type { PlaceSnapshot, Settings } from "@/lib/ipc"
+import { placeText } from "@/lib/place-status"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import type { AgentLayout } from "@/state/workspace"
 
@@ -93,4 +94,23 @@ export function encodeTerminalPrompt(text: string): Uint8Array {
 
 export function encodeTouchKey(sequence: string): Uint8Array {
   return encoder.encode(sequence)
+}
+
+export function offlineBannerMessage(online: boolean, host: PlaceSnapshot | undefined): string | null {
+  if (!online) return "Offline — reconnecting…"
+  if (host === undefined) return "Connecting to Host…"
+  switch (host.status.kind) {
+    case "connected":
+      return null
+    case "lost":
+      return "Connection lost — reconnecting…"
+    case "unreachable":
+      return "Host unreachable — retrying…"
+    case "connecting":
+      return "Connecting to Host…"
+    case "mismatch":
+    case "unsupported":
+    case "invalid":
+      return `${host.label} — ${placeText(host)}`
+  }
 }

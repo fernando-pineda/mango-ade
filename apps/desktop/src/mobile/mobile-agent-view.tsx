@@ -1,5 +1,7 @@
 import { useMemo } from "react"
 
+import { useNetworkOnline } from "@/bots/background-sync"
+
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
@@ -22,8 +24,8 @@ import type { SessionEntry, SessionKey } from "@/state/places"
 import { workspaceStore } from "@/state/workspace"
 
 import { MobileComposer, type ComposerAction } from "./mobile-composer"
-import { MobileHeader } from "./mobile-header"
-import { agentFamily, encodeTerminalPrompt, encodeTouchKey } from "./mobile-places"
+import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
+import { agentFamily, encodeTerminalPrompt, encodeTouchKey, offlineBannerMessage } from "./mobile-places"
 import { MobileTerminal } from "./mobile-terminal"
 
 const SESSION_COMMANDS: readonly PromptInputCommand[] = [
@@ -54,9 +56,12 @@ export function MobileAgentView({
   onNewAgent: () => void
   onOpenSettings: () => void
 }) {
+  const online = useNetworkOnline()
   const seen = workspaceStore.use((state) => state.seen)
   const family = useMemo(() => (active === null ? [] : agentFamily(sessions, active)), [sessions, active])
-  const hostConnected = isConnected(host)
+  const offlineMessage = offlineBannerMessage(online, host)
+  const offline = offlineMessage !== null
+  const hostConnected = isConnected(host) && online
 
   if (active === null) {
     return (
@@ -78,6 +83,8 @@ export function MobileAgentView({
           }
           onOpenDrawer={onOpenDrawer}
         />
+
+        <MobileOfflineBanner message={offlineMessage} />
 
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
           <div className="flex size-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-[#111114] text-white/70">
@@ -122,6 +129,7 @@ export function MobileAgentView({
       id: "new-agent",
       label: "New agent",
       icon: <PlusIcon size={14} />,
+      disabled: offline,
       onSelect: onNewAgent,
     },
     {
@@ -129,6 +137,7 @@ export function MobileAgentView({
       label: "Close session",
       icon: <Trash2Icon size={14} />,
       destructive: true,
+      disabled: offline,
       onSelect: () => {
         requestClose(active.key)
       },
@@ -144,7 +153,8 @@ export function MobileAgentView({
         trailing={
           <button
             aria-label="New agent"
-            className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
+            className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1] disabled:pointer-events-none disabled:opacity-40"
+            disabled={offline}
             type="button"
             onClick={onNewAgent}
           >
@@ -153,6 +163,8 @@ export function MobileAgentView({
         }
         onOpenDrawer={onOpenDrawer}
       />
+
+      <MobileOfflineBanner message={offlineMessage} />
 
       {family.length > 1 ? (
         <div
@@ -189,8 +201,14 @@ export function MobileAgentView({
       <MobileComposer
         actions={actions}
         commands={SESSION_COMMANDS}
-        disabled={!active.session.running}
-        placeholder={active.session.running ? `Message ${active.session.name}` : "Session ended"}
+        disabled={!active.session.running || offline}
+        placeholder={
+          offline
+            ? "Offline — waiting to reconnect"
+            : active.session.running
+              ? `Message ${active.session.name}`
+              : "Session ended"
+        }
         showTouchKeys
         onSubmit={async ({ text, files }: PromptInputMessage) => {
           const parts: string[] = []

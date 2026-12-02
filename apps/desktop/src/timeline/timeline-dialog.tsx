@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { sessionTimeline, type PlaceId, type TimelineEntry } from "@/lib/ipc"
+import { useDocumentVisible } from "@/lib/visibility"
 import { timelineStore } from "@/notifications/targets"
 import { placesStore, sessionKey, type SessionEntry } from "@/state/places"
 
@@ -20,7 +21,9 @@ const KIND_LABEL: Record<TimelineEntry["kind"], string> = {
 
 function useTimeline(place: PlaceId, session: number): Loaded | null {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
+  const visible = useDocumentVisible()
   useEffect(() => {
+    if (!visible) return
     let cancelled = false
     const load = () => {
       sessionTimeline(place, session).then(
@@ -38,7 +41,7 @@ function useTimeline(place: PlaceId, session: number): Loaded | null {
       cancelled = true
       clearInterval(timer)
     }
-  }, [place, session])
+  }, [place, session, visible])
   return loaded
 }
 

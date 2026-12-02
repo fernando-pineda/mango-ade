@@ -12,6 +12,11 @@
     "notification:allow-notify",
     "notification:allow-register-action-types",
     "notification:allow-register-listener",
-    "notification:allow-remove-listener"
+    "notification:allow-remove-listener",
+    "mango-push:allow-register-remote-notifications",
+    "mango-push:allow-get-push-token",
+    "mango-push:allow-get-initial-push-notification",
+    "mango-push:allow-register-listener",
+    "mango-push:allow-remove-listener"
   ]
 }

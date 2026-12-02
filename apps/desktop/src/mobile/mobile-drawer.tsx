@@ -1,11 +1,14 @@
-import { AnimatePresence, motion, type PanInfo } from "motion/react"
-import { Fragment, useEffect, useMemo } from "react"
+import { AnimatePresence, motion } from "motion/react"
+import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 
+import { useNetworkOnline } from "@/bots/background-sync"
 import { avatarToIndicatorState, BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import type { ListedBot } from "@/bots/ipc"
+import { clearPlaceBotQueues } from "@/bots/queue"
 import {
-  BOTS_INTERVAL_MS,
+  MOBILE_BOTS_ACTIVE_INTERVAL_MS,
+  MOBILE_BOTS_IDLE_INTERVAL_MS,
   botAvatarStateStore,
   botEditorStore,
   botsStore,
@@ -38,9 +41,13 @@ import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 
-import { hostPlace, hostSessions } from "./mobile-places"
+import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
+import { MobileOfflineBanner } from "./mobile-header"
+import { hostPlace, hostSessions, offlineBannerMessage } from "./mobile-places"
 
 const DRAWER_WIDTH = 312
+const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
+const IDLE_DRAG = { offset: 0, dragging: false }
 const ROW_START = 10
 const INDENT = 16
 const ICON = 15
@@ -191,35 +198,42 @@ const FOOTER_ITEMS: readonly { id: Extract<View, "files" | "vault" | "settings">
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ]
 
-function useHostBotsRefresh(connected: boolean) {
+function useHostBotsRefresh(connected: boolean, hostConfigured: boolean, fast: boolean) {
   const visible = useDocumentVisible()
   useEffect(() => {
-    if (!connected) {
+    if (!hostConfigured) {
       keepPlaces([])
+      clearPlaceBotQueues("host")
+      if (shownBotStore.get()?.place === "host") shownBotStore.set(null)
       return
     }
     keepPlaces(["host"])
-    if (!visible) return
+    if (!connected || !visible) return
     const refresh = () => {
       void refreshBots("host")
     }
     refresh()
-    const timer = setInterval(refresh, BOTS_INTERVAL_MS)
+    const interval = fast ? MOBILE_BOTS_ACTIVE_INTERVAL_MS : MOBILE_BOTS_IDLE_INTERVAL_MS
+    const timer = setInterval(refresh, interval)
+    window.addEventListener("focus", refresh)
+    window.addEventListener("online", refresh)
     return () => {
       clearInterval(timer)
+      window.removeEventListener("focus", refresh)
+      window.removeEventListener("online", refresh)
     }
-  }, [connected, visible])
+  }, [connected, hostConfigured, visible, fast])
 }
 
-export function MobileDrawer({
-  open,
+function MobileDrawerContent({
   activeSessionKey,
+  hostConfigured = true,
   onClose,
   onSelectSession,
   onNewAgent,
 }: {
-  open: boolean
   activeSessionKey: SessionKey | null
+  hostConfigured?: boolean
   onClose: () => void
   onSelectSession: (entry: SessionEntry) => void
   onNewAgent: () => void
@@ -236,32 +250,49 @@ export function MobileDrawer({
   const botsByPlace = botsStore.use((current) => current)
   const now = useNow()
 
+  const online = useNetworkOnline()
   const host = hostPlace(places)
   const hostConnected = isConnected(host)
-  useHostBotsRefresh(hostConnected)
-
+  const hostOnline = online && hostConnected
+  const offlineMessage = hostConfigured ? offlineBannerMessage(online, host) : null
   const filteredSessions = useMemo(() => hostSessions(sessions), [sessions])
   const rows = useMemo(() => sidebarRows(filteredSessions.values(), pinned, collapsed), [filteredSessions, pinned, collapsed])
   const hostBots = botsByPlace.get("host")
-  const bots = hostConnected ? (hostBots?.bots ?? []) : []
+  const bots = hostBots?.bots ?? []
 
   useEffect(() => {
-    if (hostConnected && bots.length === 0 && hostBots?.providers == null) {
+    if (hostOnline && bots.length === 0 && hostBots?.providers == null) {
       void loadProviders("host")
     }
-  }, [hostConnected, bots.length, hostBots?.providers])
+  }, [hostOnline, bots.length, hostBots?.providers])
 
   const noReadyProvider =
-    hostConnected && hostBots?.providers != null && usableProviders(hostBots.providers).length === 0
+    hostOnline && hostBots?.providers != null && usableProviders(hostBots.providers).length === 0
 
-  const handleDragEnd = (_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    if (info.offset.x < -72 || info.velocity.x < -300) onClose()
-  }
+  const panelRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  const [dragState, setDragState] = useState(IDLE_DRAG)
+
+  useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
+
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!panel) return
+    return attachMobileDrawerGesture(panel, {
+      getWidth: () => panel.getBoundingClientRect().width || DRAWER_WIDTH,
+      onOffsetChange: (offset, dragging) => {
+        setDragState({ offset, dragging })
+      },
+      onClose: () => {
+        onCloseRef.current()
+      },
+    })
+  }, [])
 
   return (
-    <AnimatePresence initial={false}>
-      {open ? (
-        <div className="absolute inset-0 z-40 flex" data-slot="mobile-drawer">
+    <div className="absolute inset-0 z-40 flex" data-slot="mobile-drawer">
           <motion.button
             key="drawer-backdrop"
             animate={{ opacity: 1 }}
@@ -276,17 +307,14 @@ export function MobileDrawer({
           />
 
           <motion.aside
+            ref={panelRef}
             key="drawer-panel"
-            animate={{ x: 0 }}
+            animate={{ x: dragState.offset }}
             className="mobile-safe-top mobile-safe-bottom relative z-10 flex h-full w-[min(84vw,312px)] flex-col border-r border-white/[0.09] bg-[#08080a] text-white shadow-[12px_0_40px_rgba(0,0,0,0.85)]"
             data-mobile-drawer-panel
-            drag="x"
-            dragConstraints={{ left: -DRAWER_WIDTH, right: 0 }}
-            dragElastic={0.08}
-            exit={{ x: -DRAWER_WIDTH }}
+            exit={{ x: -DRAWER_WIDTH, transition: DRAWER_SPRING }}
             initial={{ x: -DRAWER_WIDTH }}
-            transition={{ type: "spring", stiffness: 420, damping: 38, mass: 0.85 }}
-            onDragEnd={handleDragEnd}
+            transition={dragState.dragging ? { duration: 0 } : DRAWER_SPRING}
           >
             <div className="flex h-13 shrink-0 items-center justify-between px-4">
               <div className="flex items-center gap-2.5">
@@ -309,14 +337,16 @@ export function MobileDrawer({
               </button>
             </div>
 
-            <div className="mobile-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+            <MobileOfflineBanner message={offlineMessage} />
+
+            <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3">
               <div className="flex h-10 items-center justify-between px-2">
                 <span className="text-[14px] font-medium text-white">Agents</span>
                 <button
                   aria-label="New agent"
                   className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
                   data-mobile-new-agent
-                  disabled={!hostConnected}
+                  disabled={!hostOnline}
                   type="button"
                   onClick={() => {
                     onClose()
@@ -373,7 +403,7 @@ export function MobileDrawer({
                     aria-label="New bot"
                     className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
                     data-mobile-new-bot
-                    disabled={!hostConnected}
+                    disabled={!hostOnline}
                     type="button"
                     onClick={() => {
                       botEditorStore.set({ place: "host", bot: null })
@@ -386,7 +416,11 @@ export function MobileDrawer({
 
                 <div className="flex flex-col gap-0.5" data-section="mobile-bots">
                   {bots.length === 0 ? (
-                    noReadyProvider ? (
+                    !hostOnline ? (
+                      <p className="px-2.5 py-1.5 text-[13px] text-white/45">
+                        {host ? `${host.label} is ${placeText(host)}.` : (offlineMessage ?? "Offline — reconnecting…")}
+                      </p>
+                    ) : noReadyProvider ? (
                       <NoReadyProvider className="px-2.5 py-1.5" />
                     ) : (
                       <p className="px-2.5 py-1.5 text-[13px] text-white/45">No bots yet.</p>
@@ -405,7 +439,7 @@ export function MobileDrawer({
                       />
                     ))
                   )}
-                  {hostBots?.error ? (
+                  {hostOnline && hostBots?.error ? (
                     <p className="px-2.5 py-1 text-[12px] break-words text-red-400" role="alert">
                       {hostBots.error}
                     </p>
@@ -442,6 +476,42 @@ export function MobileDrawer({
             </nav>
           </motion.aside>
         </div>
+  )
+}
+
+export function MobileDrawer({
+  open,
+  activeSessionKey,
+  hostConfigured = true,
+  onClose,
+  onSelectSession,
+  onNewAgent,
+}: {
+  open: boolean
+  activeSessionKey: SessionKey | null
+  hostConfigured?: boolean
+  onClose: () => void
+  onSelectSession: (entry: SessionEntry) => void
+  onNewAgent: () => void
+}) {
+  const online = useNetworkOnline()
+  const hostConnected = placesStore.use((state) => isConnected(hostPlace(state.places)))
+  const view = viewStore.use((current) => current)
+  const anyReplying = botsStore.use((current) => current.get("host")?.bots.some((entry) => entry.replying) ?? false)
+
+  useHostBotsRefresh(online && hostConnected, hostConfigured, open || view === "bots" || anyReplying)
+
+  return (
+    <AnimatePresence initial={false}>
+      {open ? (
+        <MobileDrawerContent
+          key="mobile-drawer"
+          activeSessionKey={activeSessionKey}
+          hostConfigured={hostConfigured}
+          onClose={onClose}
+          onNewAgent={onNewAgent}
+          onSelectSession={onSelectSession}
+        />
       ) : null}
     </AnimatePresence>
   )

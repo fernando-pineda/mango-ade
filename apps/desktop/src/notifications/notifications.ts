@@ -24,6 +24,7 @@ import {
   notificationsEnabledStore,
   type ResolvedNotificationPermission,
 } from "./notification-setting"
+import { startPushNotifications } from "./push"
 import { quickReplyStore } from "./targets"
 
 const REPLY = "reply"
@@ -221,6 +222,7 @@ function deliverOsNotification(options: Parameters<typeof sendNotification>[0]):
 
 export async function startNotifications(mobile = IS_MOBILE, mac = IS_MAC): Promise<() => void> {
   await syncInitialPermission(mobile, mac)
+  const stopPush = await startPushNotifications(mobile)
   const focusListeners = new Set<(focused: boolean) => void>()
   const tracker = await startFocusTracker(mobile, (focused) => {
     for (const listener of focusListeners) listener(focused)
@@ -270,5 +272,6 @@ export async function startNotifications(mobile = IS_MOBILE, mac = IS_MAC): Prom
     stopBotNotifications()
     tracker.dispose()
     stopActions?.()
+    stopPush()
   }
 }

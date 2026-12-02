@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 
 import { newAgent } from "@/actions"
+import { useNetworkOnline } from "@/bots/background-sync"
 import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
 import { BellIcon } from "@/components/animate-ui/icons/bell"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
@@ -40,7 +41,7 @@ import {
   type Settings,
   type VaultEntry,
 } from "@/lib/ipc"
-import { isConnected, placeText } from "@/lib/place-status"
+import { placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import type { Icon } from "@/mods/api"
 import { AgentsSection } from "@/settings/agents-section"
@@ -54,9 +55,9 @@ import { EntryDialog } from "@/vault/entry-dialog"
 import { EntryList, type EntryActions } from "@/vault/entry-list"
 import { useVaultEntries } from "@/vault/use-vault-entries"
 
-import { MobileHeader } from "./mobile-header"
+import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { MobileHostSetup } from "./mobile-host-setup"
-import { hostPlace } from "./mobile-places"
+import { hostPlace, offlineBannerMessage } from "./mobile-places"
 
 export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const [name, setName] = useState("")
@@ -389,15 +390,24 @@ function HostFilesBrowser({ home }: { home: string }) {
 }
 
 export function MobileFilesScreen({ onOpenDrawer }: { onOpenDrawer: () => void }) {
+  const online = useNetworkOnline()
   const host = placesStore.use((state) => hostPlace(state.places))
-  const connected = isConnected(host)
+  const offlineMessage = offlineBannerMessage(online, host)
+  const connected = offlineMessage === null
   const home = usePlaceHome(connected ? "host" : undefined)
 
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-files">
       <MobileHeader subtitle={host ? host.label : "Host"} title="Files" onOpenDrawer={onOpenDrawer} />
+      <MobileOfflineBanner message={offlineMessage} />
       {!connected ? (
-        <p className="p-4 text-white/50">{host ? `${host.label} is ${placeText(host)}.` : "Connect to Host to browse files."}</p>
+        <p className="p-4 text-white/50">
+          {!online
+            ? "Offline — connect to browse files."
+            : host
+              ? `${host.label} is ${placeText(host)}.`
+              : "Connect to Host to browse files."}
+        </p>
       ) : home === null ? (
         <p className="p-4 text-white/50">Loading…</p>
       ) : (
@@ -408,8 +418,10 @@ export function MobileFilesScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
 }
 
 export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }) {
+  const online = useNetworkOnline()
   const host = placesStore.use((state) => hostPlace(state.places))
-  const connected = isConnected(host)
+  const offlineMessage = offlineBannerMessage(online, host)
+  const connected = offlineMessage === null
   const { loaded, reload } = useVaultEntries(connected ? "host" : undefined, connected)
   const [query, setQuery] = useState("")
   const [revealed, setRevealed] = useState<ReadonlyMap<string, string>>(new Map())
@@ -495,8 +507,16 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
         onOpenDrawer={onOpenDrawer}
       />
 
+      <MobileOfflineBanner message={offlineMessage} />
+
       {!connected ? (
-        <p className="p-4 text-white/50">{host ? `${host.label} is ${placeText(host)}.` : "Connect to Host to view Vault."}</p>
+        <p className="p-4 text-white/50">
+          {!online
+            ? "Offline — connect to view Vault."
+            : host
+              ? `${host.label} is ${placeText(host)}.`
+              : "Connect to Host to view Vault."}
+        </p>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3 p-3.5">
           <InputGroup>

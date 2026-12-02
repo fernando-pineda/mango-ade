@@ -25,7 +25,7 @@ const ALPN: &[u8] = b"mango/1";
 const SERVER_NAME: &str = "mango";
 const MAX_PENDING_INCOMING: usize = 64;
 const MAX_PENDING_PER_SOURCE: usize = 4;
-const KEEP_ALIVE: Duration = Duration::from_secs(10);
+const KEEP_ALIVE: Duration = Duration::from_secs(20);
 const PRIVATE_FILE_MODE: u32 = 0o600;
 
 #[derive(Debug, thiserror::Error)]
@@ -139,11 +139,24 @@ async fn read_file(path: &Path) -> Result<Vec<u8>, QuicError> {
         })
 }
 
+#[derive(Clone)]
 pub struct QuicConnection(Connection);
 
 impl QuicConnection {
     pub fn remote_address(&self) -> SocketAddr {
         self.0.remote_address()
+    }
+
+    pub fn stable_id(&self) -> usize {
+        self.0.stable_id()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.0.close_reason().is_some()
+    }
+
+    pub fn close(&self) {
+        self.0.close(0u32.into(), b"closed");
     }
 
     pub async fn accept_channel(&self) -> Result<Join<RecvStream, SendStream>, QuicError> {

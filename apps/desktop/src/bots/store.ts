@@ -3,6 +3,7 @@ import * as v from "valibot"
 
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
+import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { prunePinnedBots } from "@/state/workspace"
 
@@ -39,6 +40,8 @@ import {
 } from "./queue"
 
 export const BOTS_INTERVAL_MS = 1500
+export const MOBILE_BOTS_ACTIVE_INTERVAL_MS = 5_000
+export const MOBILE_BOTS_IDLE_INTERVAL_MS = 15_000
 export const BOT_SEEN_STORAGE_KEY = "mango.bot-seen.v1"
 export const BOT_ACTIVITY_STORAGE_KEY = "mango.bot-activity.v1"
 
@@ -136,6 +139,18 @@ export const botActivityStore = createStore<Readonly<Record<string, number>>>(
 )
 
 const historySeqs = new Map<string, number>()
+
+export function isNavigatorOnline(): boolean {
+  if (typeof navigator === "undefined") return true
+  const onLine: unknown = navigator.onLine
+  return onLine !== false
+}
+
+export function isPlaceOnline(place: PlaceId): boolean {
+  if (!isNavigatorOnline()) return false
+  const snapshot = placesStore.get().places.find((known) => known.place === place)
+  return snapshot === undefined || snapshot.status.kind === "connected"
+}
 
 export function botKey(place: PlaceId, bot: number): string {
   return `${place}:${String(bot)}`
@@ -359,11 +374,11 @@ function queuedItemToStoredMessage(item: BotQueueItem): StoredMessage {
 }
 
 async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<void> {
-  if (!claimBotDispatch(place, bot)) return
+  if (!isPlaceOnline(place) || !claimBotDispatch(place, bot)) return
   try {
     const latest = await botHistory(place, bot)
     setCachedBotHistory(place, bot, historyToUi(latest))
-    if (latest.replying !== null || isBotChatMounted(place, bot)) return
+    if (!isPlaceOnline(place) || latest.replying !== null || isBotChatMounted(place, bot)) return
     const queue = getBotQueue(place, bot)
     if (queue.paused || queue.items.length === 0) return
     const next = dequeueBotMessage(place, bot)
@@ -401,8 +416,10 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
       }
     } catch (failure: unknown) {
       if (!streamState.sawChunk) requeueFrontBotMessage(place, bot, next)
-      pauseBotQueue(place, bot)
-      emitBotFailure(place, bot, failure instanceof Error ? failure.message : String(failure))
+      if (isPlaceOnline(place)) {
+        pauseBotQueue(place, bot)
+        emitBotFailure(place, bot, failure instanceof Error ? failure.message : String(failure))
+      }
     } finally {
       if (!isBotChatMounted(place, bot)) setLiveBotAvatarState(place, bot, null)
       try {
@@ -416,11 +433,12 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
     return
   } finally {
     releaseBotDispatch(place, bot)
-    void refreshBots(place)
+    if (isPlaceOnline(place)) void refreshBots(place)
   }
 }
 
 export function processBackgroundBotQueues(place: PlaceId): void {
+  if (!isPlaceOnline(place)) return
   const bots = botsStore.get().get(place)?.bots ?? []
   for (const listed of bots) {
     if (listed.replying) continue
@@ -431,9 +449,15 @@ export function processBackgroundBotQueues(place: PlaceId): void {
   }
 }
 
+function sameListedBots(previous: readonly ListedBot[], next: readonly ListedBot[]): boolean {
+  if (previous.length !== next.length) return false
+  return JSON.stringify(previous) === JSON.stringify(next)
+}
+
 export async function refreshBots(place: PlaceId) {
   try {
-    const previous = botsStore.get().get(place)?.bots ?? []
+    const previousState = botsStore.get().get(place)
+    const previous = previousState?.bots ?? []
     const previousReplying = new Map(previous.map((entry) => [entry.bot.id, entry.replying]))
     const bots = await listBots(place)
     for (const listed of bots) {
@@ -445,10 +469,15 @@ export async function refreshBots(place: PlaceId) {
     const liveIds = new Set(bots.map((listed) => listed.bot.id))
     prunePlaceBotTimestamps(place, liveIds)
     prunePinnedBots(place, liveIds)
-    update(place, (previousState) => ({ ...previousState, bots, error: null }))
+    if (previousState === undefined || previousState.error !== null || !sameListedBots(previous, bots)) {
+      update(place, (state) => ({ ...state, bots, error: null }))
+    }
     processBackgroundBotQueues(place)
   } catch (failure) {
-    update(place, (previousState) => ({ ...previousState, error: String(failure) }))
+    const message = String(failure)
+    if (botsStore.get().get(place)?.error !== message) {
+      update(place, (state) => ({ ...state, error: message }))
+    }
   }
 }
 

@@ -13,6 +13,7 @@ use mango_daemon::{Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence
 use mango_files::FilesService;
 use mango_host::{HostService, RunPath};
 use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
+use mango_push::{AgentNotification, PushService};
 use mango_session::{HolderCommand, Lifecycle, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
     ConfigPathError, HostCredentialPaths, QUIC_PORT, SocketPathError, StateRootError, TailscaleCli,
@@ -52,6 +53,8 @@ pub enum DaemonCommandError {
     Bus(#[from] mango_bus::OpenError),
     #[error(transparent)]
     Bots(#[from] mango_bots::OpenError),
+    #[error(transparent)]
+    Push(#[from] mango_push::OpenError),
     #[error(transparent)]
     Registry(#[from] DuplicateFamily),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -94,6 +97,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
     let sessions_for_run = sessions.clone();
     let (timeline, timeline_events) = mpsc::unbounded_channel();
     tokio::spawn(record_timeline(sessions.clone(), timeline_events));
+    let push = PushService::open(&root.join("push"), &config_file)?;
     let services = Services::new()
         .with(BusService::open(
             &root.join("bus"),
@@ -101,7 +105,8 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         )?)?
         .with(sessions.clone())?
         .with(files.clone())?
-        .with(HostService::with_run_path(run_path(sessions_for_run)))?;
+        .with(HostService::with_run_path(run_path(sessions_for_run)))?
+        .with(push.clone())?;
     let (services, displays) = if args.local && !cfg!(target_os = "macos") {
         let services = services.with(VaultService::new(vault_dir.clone(), NoDisplay, timeline))?;
         (services, Displays::none())
@@ -141,6 +146,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
                 config_file,
                 HostCredentialPaths::beside(&socket),
             )),
+            push: push.clone(),
         },
     )?;
     let identities = Identities {
@@ -149,7 +155,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         bots: bots.runners(),
     };
     let services = services.with(bots)?.identify_with(identities);
-    tokio::spawn(follow_sessions(files, displays, lifecycle_events));
+    tokio::spawn(follow_sessions(files, displays, push, lifecycle_events));
     let config = DaemonConfig {
         socket,
         quic_port: (!args.local).then_some(QUIC_PORT),
@@ -200,11 +206,22 @@ impl Callers for Identities {
 async fn follow_sessions(
     files: FilesService,
     displays: Displays,
+    push: PushService,
     mut lifecycle: mpsc::UnboundedReceiver<Lifecycle>,
 ) {
     while let Some(event) = lifecycle.recv().await {
         match event {
             Lifecycle::AgentCreated(session) => displays.start_agent(session).await,
+            Lifecycle::StatusChanged(change) => {
+                push.notify_agent(AgentNotification {
+                    session: change.session,
+                    parent: change.parent,
+                    name: change.name,
+                    cwd: change.cwd,
+                    status: change.status,
+                    mobile_viewing: change.mobile_viewing,
+                });
+            }
             Lifecycle::Ended(session) => {
                 if let Err(error) = files.remove_pastes(session).await {
                     eprintln!("cannot remove the pastes of session {}: {error}", session.0);
