@@ -26,6 +26,7 @@ All notable changes to Mango ADE are documented in this file.
 - **mobile**: open `http://` and `https://` links from bot markdown replies and agent terminals directly in the system browser via `tauri-plugin-opener` without Streamdown's intermediate link-safety dialog
 - **mobile**: preserve the Host bot list, active bot chat, cached messages, and composer drafts across transient disconnects and network switches, show an offline status banner while disabling network-dependent actions, queue bot messages locally while offline, and automatically resync history and flush queued sends upon reconnect
 - **bots**: sanitize raw HTML/Cloudflare 5xx error pages (520/502/503/504) and timeouts into compact inline error cards with Retry and Dismiss, and add transient cold-load backoff retries with a recoverable mobile chat shell
+- **mobile**: prevent horizontal drawer overscroll and lock vertical list scroll before horizontal drawer drag
 ## v1.3.1 (2026-12-01)
 
 ### Fixes
