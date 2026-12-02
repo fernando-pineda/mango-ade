@@ -24,7 +24,11 @@ CREATE TABLE IF NOT EXISTS bots (
     effort TEXT,
     soul TEXT NOT NULL,
     instructions TEXT NOT NULL,
-    turn_reminder TEXT NOT NULL DEFAULT ''
+    turn_reminder TEXT NOT NULL DEFAULT '',
+    calls_enabled INTEGER NOT NULL DEFAULT 0,
+    call_rules TEXT NOT NULL DEFAULT '',
+    voice_id TEXT,
+    call_cooldown_secs INTEGER
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -80,8 +84,7 @@ CREATE INDEX IF NOT EXISTS composio_connections_by_bot_toolkit
     ON composio_connections (bot, toolkit, updated_at_ms DESC, id DESC);
 ";
 
-const BOT_COLUMNS: &str =
-    "id, name, shape, color, provider, model, effort, soul, instructions, turn_reminder";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, turn_reminder, calls_enabled, call_rules, voice_id, call_cooldown_secs";
 const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,8 +133,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, turn_reminder)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, turn_reminder, calls_enabled, call_rules, voice_id, call_cooldown_secs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -141,7 +144,11 @@ impl Store {
                     spec.effort,
                     spec.soul,
                     spec.instructions,
-                    spec.turn_reminder
+                    spec.turn_reminder,
+                    i64::from(spec.calls_enabled),
+                    spec.call_rules,
+                    spec.voice_id,
+                    spec.call_cooldown_secs.map(i64::from)
                 ],
             )
             .map_err(storage)?;
@@ -154,7 +161,8 @@ impl Store {
             .connection()
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
-                 effort = ?7, soul = ?8, instructions = ?9, turn_reminder = ?10 WHERE id = ?1",
+                 effort = ?7, soul = ?8, instructions = ?9, turn_reminder = ?10,
+                 calls_enabled = ?11, call_rules = ?12, voice_id = ?13, call_cooldown_secs = ?14 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -165,7 +173,11 @@ impl Store {
                     spec.effort,
                     spec.soul,
                     spec.instructions,
-                    spec.turn_reminder
+                    spec.turn_reminder,
+                    i64::from(spec.calls_enabled),
+                    spec.call_rules,
+                    spec.voice_id,
+                    spec.call_cooldown_secs.map(i64::from)
                 ],
             )
             .map_err(storage)?;
@@ -183,6 +195,37 @@ impl Store {
         if changed == 0 {
             return Err(BotsError::NotFound(id));
         }
+        Ok(())
+    }
+
+    pub(crate) fn get_meta(&self, key: &str) -> Result<Option<String>, BotsError> {
+        self.connection()
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(storage)
+    }
+
+    pub(crate) fn local_minutes_of_day(&self) -> Option<u32> {
+        self.connection()
+            .query_row(
+                "SELECT CAST(strftime('%H', 'now', 'localtime') AS INTEGER) * 60 + CAST(strftime('%M', 'now', 'localtime') AS INTEGER)",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .ok()
+            .and_then(|value| u32::try_from(value).ok())
+    }
+
+    pub(crate) fn set_meta(&self, key: &str, value: &str) -> Result<(), BotsError> {
+        self.connection()
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(storage)?;
         Ok(())
     }
 
@@ -839,6 +882,15 @@ fn composio_binding(row: &Row<'_>) -> rusqlite::Result<BotComposioBinding> {
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "effort", "TEXT")?;
     add_column_if_missing(connection, "bots", "turn_reminder", "TEXT")?;
+    add_column_if_missing(
+        connection,
+        "bots",
+        "calls_enabled",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(connection, "bots", "call_rules", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(connection, "bots", "voice_id", "TEXT")?;
+    add_column_if_missing(connection, "bots", "call_cooldown_secs", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
@@ -926,6 +978,12 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             soul: row.get(7)?,
             instructions: row.get(8)?,
             turn_reminder: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+            calls_enabled: row.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
+            call_rules: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+            voice_id: row.get(12)?,
+            call_cooldown_secs: row
+                .get::<_, Option<i64>>(13)?
+                .and_then(|value| u32::try_from(value).ok()),
         },
     })
 }
@@ -991,6 +1049,10 @@ mod tests {
             soul: String::new(),
             instructions: String::new(),
             turn_reminder: String::new(),
+            calls_enabled: false,
+            call_rules: String::new(),
+            voice_id: None,
+            call_cooldown_secs: None,
         }
     }
 

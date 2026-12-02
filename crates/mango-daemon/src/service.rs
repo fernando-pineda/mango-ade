@@ -62,6 +62,17 @@ impl<F> Clone for EventSink<F> {
 }
 
 impl<F: Family> EventSink<F> {
+    pub fn detached() -> Self {
+        let (outbox, _) = mpsc::channel(1);
+        let (_queued, response_queued) = watch::channel(true);
+        Self {
+            id: RequestId(0),
+            outbox,
+            response_queued,
+            family: PhantomData,
+        }
+    }
+
     pub async fn send(&self, event: F::Event) -> Result<(), SendError> {
         let frame = encode(&ReplyHeader::Event { id: self.id }, &event)?;
         let mut response_queued = self.response_queued.clone();

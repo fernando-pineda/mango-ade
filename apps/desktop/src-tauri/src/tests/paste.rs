@@ -22,6 +22,7 @@ fn connector(host: &Host, place: PlaceId) -> Connector {
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
     )
     .connector(place)
     .unwrap()

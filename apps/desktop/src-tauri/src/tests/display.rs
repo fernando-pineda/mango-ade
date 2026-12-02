@@ -73,6 +73,7 @@ fn host_places(socket: &Path) -> Places {
         Arc::new(|_: &Split| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
     )
 }
 

@@ -281,6 +281,7 @@ impl Watch {
             Arc::new(|_: &Split| {}),
             Arc::new(|_: &BrowserOpened| {}),
             Arc::new(|_: &_| {}),
+            Arc::new(|_: &_| {}),
         );
         Self { places, updates }
     }

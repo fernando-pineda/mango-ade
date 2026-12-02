@@ -357,6 +357,10 @@ fn spec_with_effort(model: Option<&str>, effort: Option<&str>) -> BotSpec {
         soul: "cheerful".to_owned(),
         instructions: "be brief".to_owned(),
         turn_reminder: String::new(),
+        calls_enabled: false,
+        call_rules: String::new(),
+        voice_id: None,
+        call_cooldown_secs: None,
     }
 }
 
@@ -415,7 +419,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     let first = host.turn(bot, "context").await;
     assert_eq!(
         said(&first),
-        "model=\"fake-large\" effort=\"high\" system=\"override\" first=false"
+        "model=\"fake-large\" effort=\"high\" system=\"override\" first=true"
     );
     assert_eq!(first.last(), Some(&BotEvent::Finished));
     let echoed = host.turn(bot, "echo hello there").await;
@@ -666,7 +670,7 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,bots,message_bot"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,bots,message_bot,call_user"
     );
 
     let agent = host.reporting_agent();
@@ -3033,6 +3037,10 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
         soul: String::new(),
         instructions: String::new(),
         turn_reminder: String::new(),
+        calls_enabled: false,
+        call_rules: String::new(),
+        voice_id: None,
+        call_cooldown_secs: None,
     };
     let BotsResponse::Bot(created) = host
         .request(BotsRequest::Create(default_spec.clone()))
@@ -3145,6 +3153,10 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
             soul: String::new(),
             instructions: String::new(),
             turn_reminder: String::new(),
+            calls_enabled: false,
+            call_rules: String::new(),
+            voice_id: None,
+            call_cooldown_secs: None,
         }))
         .await
     else {

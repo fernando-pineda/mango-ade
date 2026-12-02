@@ -27,6 +27,7 @@ fn places(host: &Host, place: PlaceId) -> Places {
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
     )
 }
 
