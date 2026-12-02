@@ -21,6 +21,7 @@ mod send;
 mod session;
 mod status;
 mod update;
+mod updater;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -103,6 +104,11 @@ enum CliError {
         program: PathBuf,
         source: std::io::Error,
     },
+    #[error("cannot exec the restarted daemon {program}: {source}")]
+    ExecDaemon {
+        program: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 impl CliError {
@@ -113,7 +119,8 @@ impl CliError {
             | Self::Daemon(_)
             | Self::Holder(_)
             | Self::Ping(_)
-            | Self::BotAgent { .. } => 1,
+            | Self::BotAgent { .. }
+            | Self::ExecDaemon { .. } => 1,
         }
     }
 }
@@ -131,37 +138,55 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> Result<(), CliError> {
     let runtime = runtime(&command).map_err(CliError::Runtime)?;
-    runtime.block_on(async {
-        match command {
-            Command::Daemon(args) => daemon::run(args).await?,
-            Command::Holder { dir } => mango_session::run_holder(&dir).await?,
-            Command::Ping(args) => ping::run(args).await?,
-            Command::Session(command) => session::run(command).await?,
-            Command::Bots(command) => bots::run(command).await?,
-            Command::SpawnAgent(args) => session::spawn_agent(args).await?,
-            Command::Providers(args) => session::run_providers(args).await?,
-            Command::Status(args) => status::run(args).await?,
-            Command::Send(args) => send::run(args).await?,
-            Command::Report(args) => report::run(args).await?,
-            Command::Inbox(args) => inbox::run(args).await?,
-            Command::Read(args) => read::run(args).await?,
-            Command::Layout(command) => layout::run(command).await?,
-            Command::Secret(command) => secret::run(command).await?,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Command::Browser(BrowserCommand::Open(args)) => browser::open(args).await?,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Command::Computer(command) => computer::run(command).await?,
-            Command::Doctor(args) => doctor::run(args).await?,
-            Command::Update(args) => update::run(args).await?,
-            Command::Mcp => mcp::run().await?,
-            Command::BotTools => mcp::run_bot_tools().await?,
-            Command::BotAgent { program, args } => {
-                let source = mango_bots::exec_agent(&program, &args);
-                return Err(CliError::BotAgent { program, source });
+    match command {
+        Command::Daemon(args) => {
+            let outcome = runtime.block_on(daemon::run(args))?;
+            runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+            match outcome {
+                daemon::DaemonOutcome::Done => Ok(()),
+                daemon::DaemonOutcome::ExecRestart { program, args } => {
+                    use std::os::unix::process::CommandExt;
+                    let source = std::process::Command::new(&program).args(&args).exec();
+                    Err(CliError::ExecDaemon { program, source })
+                }
             }
         }
-        Ok(())
-    })
+        command => {
+            runtime.block_on(async {
+                match command {
+                    Command::Daemon(_) => unreachable!("daemon command handled above"),
+                    Command::Holder { dir } => mango_session::run_holder(&dir).await?,
+                    Command::Ping(args) => ping::run(args).await?,
+                    Command::Session(command) => session::run(command).await?,
+                    Command::Bots(command) => bots::run(command).await?,
+                    Command::SpawnAgent(args) => session::spawn_agent(args).await?,
+                    Command::Providers(args) => session::run_providers(args).await?,
+                    Command::Status(args) => status::run(args).await?,
+                    Command::Send(args) => send::run(args).await?,
+                    Command::Report(args) => report::run(args).await?,
+                    Command::Inbox(args) => inbox::run(args).await?,
+                    Command::Read(args) => read::run(args).await?,
+                    Command::Layout(command) => layout::run(command).await?,
+                    Command::Secret(command) => secret::run(command).await?,
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    Command::Browser(BrowserCommand::Open(args)) => browser::open(args).await?,
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    Command::Computer(command) => computer::run(command).await?,
+                    Command::Doctor(args) => doctor::run(args).await?,
+                    Command::Update(args) => update::run(args).await?,
+                    Command::Mcp => mcp::run().await?,
+                    Command::BotTools => mcp::run_bot_tools().await?,
+                    Command::BotAgent { program, args } => {
+                        let source = mango_bots::exec_agent(&program, &args);
+                        return Err(CliError::BotAgent { program, source });
+                    }
+                }
+                Ok(())
+            })?;
+            drop(runtime);
+            Ok(())
+        }
+    }
 }
 
 fn runtime(command: &Command) -> std::io::Result<Runtime> {

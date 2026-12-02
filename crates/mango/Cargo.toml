@@ -27,14 +27,17 @@ mango-push.workspace = true
 mango-session.workspace = true
 mango-transport.workspace = true
 mango-vault.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-std", "io-util", "process", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "process", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 mango-test-support.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 mango-display.workspace = true
