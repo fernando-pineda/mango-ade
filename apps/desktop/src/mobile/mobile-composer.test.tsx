@@ -20,6 +20,18 @@ describe("MobileComposer floating overlay sheet", () => {
     expect(html).toContain("absolute")
     expect(html).toContain("bottom-full")
   })
+
+  it("omits the quick-actions plus toggle when neither touch keys nor actions are provided", () => {
+    const html = renderToStaticMarkup(
+      <MobileComposer
+        placeholder="Message Ops Assistant"
+        onSubmit={() => {}}
+      />,
+    )
+    expect(html).not.toContain("data-composer-toggle")
+    expect(html).not.toContain('data-slot="mobile-composer-sheet"')
+    expect(html).toContain('aria-label="Attach files"')
+  })
 })
 
 describe("computeVisualViewportMetrics", () => {

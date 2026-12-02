@@ -15,8 +15,10 @@ import { useBotErrorRecovery } from "@/bots/error-recovery"
 import { UserMessageContent } from "@/bots/user-message-content"
 import { AssistantParts } from "@/bots/parts"
 import { BotQueuePanel } from "@/bots/queue-panel"
+import { BotHeaderMenu } from "@/bots/header-menu"
 import { ComposioDialog } from "@/bots/composio-dialog"
 import { ScreenDialog } from "@/bots/screen-dialog"
+import { TasksDialog } from "@/bots/tasks-dialog"
 import {
   botDeletionStore,
   botEditorStore,
@@ -39,16 +41,12 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
-import { PencilIcon } from "@/components/animate-ui/icons/pencil"
-import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import type { PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
 import { placesStore } from "@/state/places"
 
-import { MobileComposer, type ComposerAction } from "./mobile-composer"
+import { MobileComposer } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { hostPlace, offlineBannerMessage } from "./mobile-places"
 
@@ -97,6 +95,7 @@ function MobileBotChat({
   const { text: draft, clear: clearDraft, updateText } = useBotDraft(place, bot.id)
   const [screenOpen, setScreenOpen] = useState(false)
   const [composioOpen, setComposioOpen] = useState(false)
+  const [tasksOpen, setTasksOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const running = status === "submitted" || status === "streaming"
   const watching = activeReplying !== null && !running && status !== "error"
@@ -130,46 +129,6 @@ function MobileBotChat({
       onError: setActionError,
     })
 
-  const actions: ComposerAction[] = [
-    {
-      id: "composio",
-      label: "Connect MCPs",
-      icon: <BlocksIcon size={14} />,
-      disabled: offline,
-      onSelect: () => {
-        setComposioOpen(true)
-      },
-    },
-    {
-      id: "screen",
-      label: "View screen",
-      icon: <MaximizeIcon size={14} />,
-      disabled: offline,
-      onSelect: () => {
-        setScreenOpen(true)
-      },
-    },
-    {
-      id: "edit",
-      label: "Edit bot",
-      icon: <PencilIcon size={14} />,
-      disabled: offline,
-      onSelect: () => {
-        botEditorStore.set({ place, bot })
-      },
-    },
-    {
-      id: "delete",
-      label: "Delete bot",
-      icon: <Trash2Icon size={14} />,
-      destructive: true,
-      disabled: offline,
-      onSelect: () => {
-        botDeletionStore.set({ place, bot })
-      },
-    },
-  ]
-
   const showEmpty = messages.length === 0 && !watching && activeError === null
   const botCommands = useMemo(() => botSlashCommands(), [])
   const initialHistory = useMemo(
@@ -190,19 +149,25 @@ function MobileBotChat({
             subtitle={subtitle}
             title={bot.spec.name}
             trailing={
-              <button
-                aria-label="Connect MCPs"
-                className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 text-[12px] font-medium text-white transition-colors active:bg-white/[0.14] disabled:pointer-events-none disabled:opacity-40"
-                data-connect-mcps=""
+              <BotHeaderMenu
                 disabled={offline}
-                type="button"
-                onClick={() => {
+                tone="mobile"
+                onDeleteBot={() => {
+                  botDeletionStore.set({ place, bot })
+                }}
+                onEditBot={() => {
+                  botEditorStore.set({ place, bot })
+                }}
+                onOpenConnectMcps={() => {
                   setComposioOpen(true)
                 }}
-              >
-                <BlocksIcon size={14} />
-                <span>Connect MCPs</span>
-              </button>
+                onOpenScreen={() => {
+                  setScreenOpen(true)
+                }}
+                onOpenTasks={() => {
+                  setTasksOpen(true)
+                }}
+              />
             }
             onOpenDrawer={onOpenDrawer}
           />
@@ -306,7 +271,6 @@ function MobileBotChat({
       />
 
       <MobileComposer
-        actions={actions}
         allowSubmitWhileBusy
         busy={busy}
         commands={botCommands}
@@ -325,7 +289,8 @@ function MobileBotChat({
       />
 
           <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
-      <ComposioDialog bot={bot} open={composioOpen} place={place} onOpenChange={setComposioOpen} />
+          <ComposioDialog bot={bot} open={composioOpen} place={place} onOpenChange={setComposioOpen} />
+          <TasksDialog bot={bot} open={tasksOpen} place={place} onOpenChange={setTasksOpen} />
         </div>
       </MessageScrollerProvider>
     </TooltipProvider>
