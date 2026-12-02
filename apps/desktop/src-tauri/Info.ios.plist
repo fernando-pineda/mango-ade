@@ -8,6 +8,8 @@
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Mango connects to your private Mango daemon over Tailscale.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Mango uses the microphone for live voice calls with your bots.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

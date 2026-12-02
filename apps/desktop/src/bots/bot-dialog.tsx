@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { HaloSegmented } from "@/components/ui/halo-segmented"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
 import type { PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
 import { settingsSectionStore, viewStore } from "@/state/view"
@@ -173,6 +174,12 @@ export function BotForm({
   const [turnReminder, setTurnReminder] = useState(
     editing === null ? DEFAULT_TURN_REMINDER : editing.spec.turn_reminder,
   )
+  const [callsEnabled, setCallsEnabled] = useState(editing?.spec.calls_enabled ?? false)
+  const [callRules, setCallRules] = useState(editing?.spec.call_rules ?? "")
+  const [voiceId, setVoiceId] = useState(editing?.spec.voice_id ?? "")
+  const [callCooldownSecs, setCallCooldownSecs] = useState(
+    editing?.spec.call_cooldown_secs != null ? String(editing.spec.call_cooldown_secs) : "",
+  )
   const [memory, setMemory] = useMemory(place, editing?.id ?? null)
   const instructionsId = useId()
   const turnReminderId = useId()
@@ -200,6 +207,10 @@ export function BotForm({
         soul,
         instructions,
         turn_reminder: turnReminder,
+        calls_enabled: callsEnabled,
+        call_rules: callRules,
+        voice_id: voiceId.trim() || null,
+        call_cooldown_secs: callCooldownSecs.trim() === "" ? null : Math.max(0, Number.parseInt(callCooldownSecs, 10) || 0),
       }
       const bot = await saveBot(place, editing?.id ?? null, spec)
       if (memory.text !== null && memory.text !== memory.saved) {
@@ -385,6 +396,58 @@ export function BotForm({
             }}
           />
         </PromptField>
+        <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/20 p-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[13px] font-medium">Voice calls</span>
+              <span className="text-[11.5px] text-muted-foreground">
+                Allow this bot to ring you when its calling rules apply.
+              </span>
+            </div>
+            <Switch
+              aria-label="Allow this bot to call me"
+              checked={callsEnabled}
+              data-bot-field="calls_enabled"
+              onCheckedChange={setCallsEnabled}
+            />
+          </div>
+          <FieldLabel label="When should this bot call you?">
+            <Textarea
+              className="max-h-28"
+              name="call_rules"
+              placeholder="Call me only for urgent production alerts, failed deployments, or when I ask you to ring me."
+              rows={2}
+              value={callRules}
+              onChange={(event) => {
+                setCallRules(event.target.value)
+              }}
+            />
+          </FieldLabel>
+          <div className="grid grid-cols-2 gap-3">
+            <FieldLabel label="Voice ID override (optional)">
+              <Input
+                name="voice_id"
+                placeholder="Uses Settings > Voice default"
+                value={voiceId}
+                onChange={(event) => {
+                  setVoiceId(event.target.value)
+                }}
+              />
+            </FieldLabel>
+            <FieldLabel label="Cooldown override (seconds)">
+              <Input
+                min={0}
+                name="call_cooldown_secs"
+                placeholder="Default from Settings"
+                type="number"
+                value={callCooldownSecs}
+                onChange={(event) => {
+                  setCallCooldownSecs(event.target.value)
+                }}
+              />
+            </FieldLabel>
+          </div>
+        </div>
         <FieldLabel label="Memory, one fact per line">
           <Textarea
             disabled={memory.text === null}

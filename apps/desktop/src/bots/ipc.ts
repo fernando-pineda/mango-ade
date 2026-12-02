@@ -15,6 +15,10 @@ const specSchema = v.object({
   soul: v.string(),
   instructions: v.string(),
   turn_reminder: v.optional(v.string(), ""),
+  calls_enabled: v.optional(v.boolean()),
+  call_rules: v.optional(v.string()),
+  voice_id: v.optional(v.nullable(v.string())),
+  call_cooldown_secs: v.optional(v.nullable(v.number())),
 })
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })
@@ -79,6 +83,11 @@ export const actionSchema = v.variant("name", [
     toolkit: v.string(),
     action: v.string(),
     params_json: v.string(),
+  }),
+  v.object({
+    name: v.literal("call_user"),
+    reason: v.string(),
+    opening_line: v.string(),
   }),
   v.object({
     name: v.literal("create_agent"),

@@ -22,6 +22,9 @@ private struct PushNotificationPayload: Encodable {
   let place: String
   let session: UInt64?
   let bot: UInt64?
+  let callId: String?
+  let botName: String?
+  let reason: String?
 }
 
 private final class ForwardingNotificationCenterDelegate: NSObject, UNUserNotificationCenterDelegate {
@@ -310,7 +313,7 @@ class MangoPushPlugin: Plugin {
 
   private func parsePushPayload(userInfo: [AnyHashable: Any]) -> PushNotificationPayload? {
     guard let kind = userInfo["kind"] as? String,
-      kind == "agent" || kind == "bot"
+      kind == "agent" || kind == "bot" || kind == "call"
     else {
       return nil
     }
@@ -320,15 +323,35 @@ class MangoPushPlugin: Plugin {
       .flatMap { $0.isEmpty ? nil : $0 } ?? "host"
     let session = extractUInt64(userInfo["session"])
     let bot = extractUInt64(userInfo["bot"])
+    let callId =
+      (userInfo["call_id"] as? String)
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .flatMap { $0.isEmpty ? nil : $0 }
+    let botName =
+      (userInfo["bot_name"] as? String)
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .flatMap { $0.isEmpty ? nil : $0 }
+    let reason =
+      (userInfo["reason"] as? String)
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .flatMap { $0.isEmpty ? nil : $0 }
 
     if kind == "agent" && session == nil {
       return nil
     }
-    if kind == "bot" && bot == nil {
+    if (kind == "bot" || kind == "call") && bot == nil {
       return nil
     }
 
-    return PushNotificationPayload(kind: kind, place: place, session: session, bot: bot)
+    return PushNotificationPayload(
+      kind: kind,
+      place: place,
+      session: session,
+      bot: bot,
+      callId: callId,
+      botName: botName,
+      reason: reason
+    )
   }
 
   private func extractUInt64(_ value: Any?) -> UInt64? {

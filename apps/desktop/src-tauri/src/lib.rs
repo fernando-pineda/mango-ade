@@ -1,6 +1,7 @@
 mod app_update;
 mod attach;
 mod bots;
+mod calls;
 mod commands;
 mod config;
 mod display;
@@ -35,6 +36,7 @@ use tauri::{Emitter, Manager};
 
 use crate::attach::Attachments;
 use crate::bots::{BotReportDto, PublishBotReport};
+use crate::calls::{CallEventDto, PublishCallEvent};
 use crate::display::Viewers;
 use crate::file_browser::{PublishTransfer, TransferDto, Transfers};
 use crate::keep_alive::KeepAlive;
@@ -104,6 +106,12 @@ pub fn run() -> Result<(), tauri::Error> {
                     eprintln!("bot report not delivered: {error}");
                 }
             });
+            let handle = app.handle().clone();
+            let publish_call_event: PublishCallEvent = Arc::new(move |event: &CallEventDto| {
+                if let Err(error) = handle.emit("call-event", event) {
+                    eprintln!("call event not delivered: {error}");
+                }
+            });
             let places = tauri::async_runtime::block_on(async {
                 Places::start(
                     config::load(),
@@ -111,6 +119,7 @@ pub fn run() -> Result<(), tauri::Error> {
                     publish_split,
                     publish_browser_opened,
                     publish_bot_report,
+                    publish_call_event,
                 )
             });
             let handle = app.handle().clone();
@@ -240,6 +249,17 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::set_app_foreground,
             commands::install_app_update,
             commands::update_daemon,
+            commands::voice_settings,
+            commands::save_voice_settings,
+            commands::voice_list_voices,
+            commands::voice_test,
+            commands::active_call,
+            commands::start_user_call,
+            commands::answer_call,
+            commands::decline_call,
+            commands::end_call,
+            commands::send_call_audio_turn,
+            commands::send_call_text_turn,
         ])
         .run(tauri::generate_context!())
 }
