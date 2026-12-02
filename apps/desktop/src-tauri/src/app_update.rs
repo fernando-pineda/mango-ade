@@ -46,14 +46,6 @@ const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_APP_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 #[cfg(target_os = "macos")]
 const MAX_REDIRECTS: usize = 5;
-#[cfg(target_os = "macos")]
-const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-#[cfg(target_os = "macos")]
-const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-#[cfg(target_os = "macos")]
-const MAX_APP_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
-#[cfg(target_os = "macos")]
-const MAX_REDIRECTS: usize = 5;
 #[cfg(any(target_os = "macos", test))]
 const ALLOWED_GITHUB_HOSTS: &[&str] = &[
     "github.com",
