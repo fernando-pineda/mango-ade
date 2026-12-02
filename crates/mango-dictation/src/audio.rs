@@ -156,7 +156,7 @@ mod native {
     use std::time::{Duration, Instant};
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::{FromSample, SampleFormat};
+    use cpal::{Sample, SampleFormat};
 
     use super::{
         InputDeviceInfo, LevelCallback, TARGET_SAMPLE_RATE, compute_rms_level, downmix_to_mono,
