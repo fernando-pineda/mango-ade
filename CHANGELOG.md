@@ -2,11 +2,22 @@
 
 All notable changes to Mango ADE are documented in this file.
 
-## Unreleased
+## v1.5.0 (2026-12-02)
 
 ### Features
 
+- **dictation**: add system-wide speech-to-text dictation (`crates/mango-dictation`), macOS non-activating floating overlay window, local Parakeet TDT 0.6B v3 INT8 ONNX transcription with idle RAM unload, cloud OpenAI-compatible STT providers, and `Settings > Dictation`
+- **bots**: add two-way in-app bot voice calls (`FamilyId::CALLS = 10`, desktop and iOS call overlay, `Settings > Voice` provider/voice testing, TTS/STT turns) and bot compaction durability
+- **updates**: add one-click macOS `Mango.app` bundle self-update and fail-closed in-place daemon auto-updates (`FamilyId::UPDATE = 9`, `SHA256SUMS.txt` verification, POSIX `exec` restart preserving live `mango holder` sessions, calm `Updating` reconnect state, and `Settings > Updates` controls)
+- **browser**: broadcast `SessionEvent::BrowserOpened` to auto-open an agent's primary browser tab on `open_url`, fix `+ -> New browser tab` primary-tab handling, and clarify interactive browser login guidance in `skill/mango/SKILL.md`
 - **terminal**: add client clipboard access via OSC 52 read/write (suppressed during snapshot replay, UTF-8 safe, size-capped) and native terminal selection copy (`Cmd+C` on macOS, `Ctrl+Shift+C` on Linux/Windows, and native copy events) backed by Tauri `clipboard_read_text` / `clipboard_write_text` commands across macOS, Linux, Windows, and iOS with `navigator.clipboard` fallback
+- **mobile**: move mobile bot actions into a desktop-style header menu
+
+### Fixes
+
+- **session**: add built-in agent bypass-permission launch defaults, prevent trust and permission prompt hangs, and notify bots when agent sessions enter the waiting state
+- **ios**: avoid deallocating the `UIApplication` delegate in `MangoPushPlugin` and specify unit return type in `run_mobile_plugin` for Rust 2024
+- **docs**: clarify `mango send` inbox-only semantics in `skill/mango/SKILL.md`
 
 ## v1.4.0 (2026-12-01)
 

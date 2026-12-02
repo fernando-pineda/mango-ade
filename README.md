@@ -231,6 +231,7 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 | `crates/mango-bots` | ACP bot runtime, provider discovery, conversation history, memory, and tool dispatch. |
 | `crates/mango-vault` | Encrypted credential store with secret-safe `run` and `fill` operations. |
 | `crates/mango-files` | Remote directory listing, text/media previews, and streaming file transfers. |
+| `crates/mango-dictation` | System-wide speech-to-text dictation with local ONNX and cloud STT providers. |
 | `crates/mango-media` | Automatic video/image attachment compression and video review metadata extraction. |
 | `crates/mango-push` | Server-side Apple Push Notification service (APNs) HTTP/2 ES256 delivery and SQLite device registry. |
 | `crates/mango-transport` | Framed Unix socket and Tailscale QUIC transport with TLS pinning. |
@@ -266,7 +267,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v1.4.0** (iOS APNs remote push notifications, automatic media attachment compression, QUIC connection pooling and iOS battery optimizations, mobile offline resilience and 5xx error recovery, drawer gesture lock, direct external links, and bot tool fixes). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v1.5.0** (system-wide speech-to-text dictation, two-way in-app bot voice calls and compaction durability, one-click app and in-place daemon auto-updates, automatic agent browser tabs, OSC 52 terminal clipboard and native copy, mobile bot header menu, agent trust/permission prompt gating, and iOS push plugin stability fix). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
