@@ -171,6 +171,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
         },
     )?;
     let calls = bots.calls_service();
+    let calls_v1 = bots.calls_v1_service();
     let identities = Identities {
         displays: displays.clone(),
         sessions,
@@ -180,6 +181,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
     let services = services
         .with(bots)?
         .with(calls)?
+        .with(calls_v1)?
         .with(UpdateService::new(restart.clone(), program.clone()))?
         .identify_with(identities);
     tokio::spawn(follow_sessions(

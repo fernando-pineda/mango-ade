@@ -98,6 +98,7 @@ pub struct DuplicateFamily(pub FamilyId);
 type Call = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub(crate) trait ErasedService: Send + Sync {
+    #[cfg(test)]
     fn version(&self) -> u16;
     fn call(
         self: Arc<Self>,
@@ -109,6 +110,7 @@ pub(crate) trait ErasedService: Send + Sync {
 }
 
 impl<S: Service> ErasedService for S {
+    #[cfg(test)]
     fn version(&self) -> u16 {
         S::Family::VERSION
     }
@@ -163,7 +165,7 @@ pub(crate) async fn reply_failure(
 }
 
 pub struct Services {
-    by_family: HashMap<FamilyId, Arc<dyn ErasedService>>,
+    by_family: HashMap<(FamilyId, u16), Arc<dyn ErasedService>>,
     callers: Option<Arc<dyn Callers>>,
 }
 
@@ -171,7 +173,7 @@ impl Services {
     pub fn new() -> Self {
         let core: Arc<dyn ErasedService> = Arc::new(CoreService);
         Self {
-            by_family: HashMap::from([(Core::ID, core)]),
+            by_family: HashMap::from([((Core::ID, Core::VERSION), core)]),
             callers: None,
         }
     }
@@ -205,11 +207,11 @@ impl Services {
     }
 
     pub fn with<S: Service>(mut self, service: S) -> Result<Self, DuplicateFamily> {
-        let family = S::Family::ID;
-        if self.by_family.contains_key(&family) {
-            return Err(DuplicateFamily(family));
+        let key = (S::Family::ID, S::Family::VERSION);
+        if self.by_family.contains_key(&key) {
+            return Err(DuplicateFamily(S::Family::ID));
         }
-        self.by_family.insert(family, Arc::new(service));
+        self.by_family.insert(key, Arc::new(service));
         Ok(self)
     }
 
@@ -218,19 +220,25 @@ impl Services {
         family: FamilyId,
         client_version: u16,
     ) -> Result<Arc<dyn ErasedService>, RequestError> {
-        let service = self
-            .by_family
-            .get(&family)
-            .ok_or(RequestError::UnsupportedFamily(family))?;
-        let daemon_version = service.version();
-        if daemon_version != client_version {
-            return Err(RequestError::FamilyVersionMismatch(FamilyVersionMismatch {
-                family,
-                client: client_version,
-                daemon: daemon_version,
-            }));
+        if let Some(service) = self.by_family.get(&(family, client_version)) {
+            return Ok(service.clone());
         }
-        Ok(service.clone())
+        let highest = self
+            .by_family
+            .keys()
+            .filter(|(registered, _)| *registered == family)
+            .map(|(_, version)| *version)
+            .max();
+        match highest {
+            Some(daemon_version) => {
+                Err(RequestError::FamilyVersionMismatch(FamilyVersionMismatch {
+                    family,
+                    client: client_version,
+                    daemon: daemon_version,
+                }))
+            }
+            None => Err(RequestError::UnsupportedFamily(family)),
+        }
     }
 }
 
@@ -307,5 +315,79 @@ mod tests {
         async fn handle(&self, _request: CoreRequest, _events: EventSink<Core>) -> CoreResponse {
             CoreResponse::Pong
         }
+    }
+
+    enum DemoV1 {}
+
+    impl Family for DemoV1 {
+        const ID: FamilyId = FamilyId(99);
+        const VERSION: u16 = 1;
+        type Request = CoreRequest;
+        type Response = CoreResponse;
+        type Event = mango_protocol::NoEvent;
+    }
+
+    enum DemoV2 {}
+
+    impl Family for DemoV2 {
+        const ID: FamilyId = FamilyId(99);
+        const VERSION: u16 = 2;
+        type Request = CoreRequest;
+        type Response = CoreResponse;
+        type Event = mango_protocol::NoEvent;
+    }
+
+    struct DemoV1Service;
+
+    impl Service for DemoV1Service {
+        type Family = DemoV1;
+
+        async fn handle(&self, _request: CoreRequest, _events: EventSink<DemoV1>) -> CoreResponse {
+            CoreResponse::Pong
+        }
+    }
+
+    struct DemoV2Service;
+
+    impl Service for DemoV2Service {
+        type Family = DemoV2;
+
+        async fn handle(&self, _request: CoreRequest, _events: EventSink<DemoV2>) -> CoreResponse {
+            CoreResponse::Pong
+        }
+    }
+
+    #[test]
+    fn routes_multiple_versions_of_same_family_and_reports_highest_on_mismatch() {
+        let services = Services::new()
+            .with(DemoV1Service)
+            .unwrap()
+            .with(DemoV2Service)
+            .unwrap();
+
+        assert_eq!(services.route(FamilyId(99), 1).unwrap().version(), 1);
+        assert_eq!(services.route(FamilyId(99), 2).unwrap().version(), 2);
+
+        let mismatch = match services.route(FamilyId(99), 3) {
+            Err(error) => error,
+            Ok(_) => panic!("expected mismatch for unregistered version 3"),
+        };
+        assert_eq!(
+            mismatch,
+            RequestError::FamilyVersionMismatch(FamilyVersionMismatch {
+                family: FamilyId(99),
+                client: 3,
+                daemon: 2,
+            })
+        );
+
+        let unsupported = match services.route(FamilyId(100), 1) {
+            Err(error) => error,
+            Ok(_) => panic!("expected unsupported family for unregistered family 100"),
+        };
+        assert_eq!(unsupported, RequestError::UnsupportedFamily(FamilyId(100)));
+
+        let duplicate = services.with(DemoV1Service);
+        assert!(matches!(duplicate, Err(DuplicateFamily(FamilyId(99)))));
     }
 }

@@ -669,4 +669,62 @@ describe("VoiceSection Mistral TTS and Desktop Call button navigation", () => {
       })
     }
   })
+
+  it("keeps Fish Audio and ElevenLabs editable in Calls v1 compatibility mode with an inline update notice", async () => {
+    const compatSettings: VoiceSettings = {
+      ...MISTRAL_SETTINGS,
+      ttsProvider: "fish-audio",
+      sttProvider: "auto",
+      fishVoiceId: "fish-legacy-1",
+      hasFishApiKey: true,
+      hasMistralApiKey: false,
+      protocolWarning: {
+        family: "calls",
+        client: 2,
+        daemon: 1,
+        update: "daemon",
+        compatibilityMode: true,
+        message:
+          "Voice calls are running in v1 compatibility mode (app v2). Update this daemon to enable newer features such as Mistral TTS.",
+      },
+    }
+    getVoiceSettingsMock.mockResolvedValue(compatSettings)
+    saveVoiceSettingsMock.mockResolvedValue(compatSettings)
+
+    const root = createRoot(harness.container as unknown as HTMLElement)
+    try {
+      await act(async () => {
+        root.render(<VoiceSection />)
+        await flush()
+      })
+
+      const notice = harness.container.querySelector('[data-voice-compatibility-notice="host"]')
+      expect(notice).not.toBeNull()
+      expect(notice?.textContent).toContain("v1 compatibility mode")
+      expect(notice?.textContent).toContain("Open Updates")
+
+      const mistralKeyInput = harness.container.querySelector('[aria-label="Mistral API key"]')
+      expect(mistralKeyInput).not.toBeNull()
+      expect(mistralKeyInput?.getAttribute("disabled")).toBeNull()
+
+      const saveButton = harness.container.querySelector("[data-voice-save]")
+      expect(saveButton).not.toBeNull()
+      await act(async () => {
+        saveButton?.click()
+        await flush()
+      })
+      expect(saveVoiceSettingsMock).toHaveBeenCalledWith(
+        "host",
+        expect.objectContaining({
+          ttsProvider: "fish-audio",
+          fishVoiceId: "fish-legacy-1",
+        }),
+      )
+    } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+    }
+  })
 })

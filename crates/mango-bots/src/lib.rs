@@ -1,6 +1,7 @@
 mod acp;
 mod address;
 mod calls;
+mod calls_v1;
 mod composio;
 mod context;
 mod peers;
@@ -13,6 +14,7 @@ mod voice;
 mod web_search;
 
 pub use calls::CallsService;
+pub use calls_v1::CallsV1Service;
 pub use composio::COMPOSIO_VAULT_ENTRY;
 pub use mango_protocol::bots::{DEFAULT_INITIAL_INSTRUCTIONS, DEFAULT_TURN_REMINDER};
 pub use peers::{ConfiguredPeer, local_hostname, read_configured_peers, read_local_place_name};

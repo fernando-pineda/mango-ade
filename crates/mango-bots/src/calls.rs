@@ -117,6 +117,10 @@ impl CallsHub {
         self.runtime.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<CallEvent> {
+        self.events.subscribe()
+    }
+
     fn broadcast(&self, snapshot: &CallSnapshot) {
         let _ = self.events.send(CallEvent::Updated(snapshot.clone()));
     }
@@ -130,7 +134,7 @@ impl<H: Host> CallsService<H> {
         Self(bots)
     }
 
-    async fn respond(&self, request: CallsRequest) -> Result<CallsResponse, CallsError> {
+    pub(crate) async fn respond(&self, request: CallsRequest) -> Result<CallsResponse, CallsError> {
         match request {
             CallsRequest::GetVoiceSettings => {
                 let settings = self.0.voice_settings().await?;
@@ -196,34 +200,41 @@ impl<H: Host> CallsService<H> {
     }
 }
 
+pub(crate) fn spawn_watch_events<H: Host, F: mango_protocol::Family<Event = CallEvent>>(
+    bots: &BotsService<H>,
+    events: EventSink<F>,
+) {
+    let mut rx = bots.calls_hub().subscribe();
+    let current = bots.active_call();
+    tokio::spawn(async move {
+        if let Some(snapshot) = current
+            && events.send(CallEvent::Updated(snapshot)).await.is_err()
+        {
+            return;
+        }
+        loop {
+            tokio::select! {
+                () = events.closed() => break,
+                received = rx.recv() => match received {
+                    Ok(event) => {
+                        if events.send(event).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    });
+}
+
 impl<H: Host> Service for CallsService<H> {
     type Family = Calls;
 
     async fn handle(&self, request: CallsRequest, events: EventSink<Calls>) -> CallsResponse {
         if matches!(request, CallsRequest::Watch) {
-            let mut rx = self.0.calls_hub().events.subscribe();
-            let current = self.0.active_call();
-            tokio::spawn(async move {
-                if let Some(snapshot) = current
-                    && events.send(CallEvent::Updated(snapshot)).await.is_err()
-                {
-                    return;
-                }
-                loop {
-                    tokio::select! {
-                        () = events.closed() => break,
-                        received = rx.recv() => match received {
-                            Ok(event) => {
-                                if events.send(event).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
-                }
-            });
+            spawn_watch_events(&self.0, events);
             return CallsResponse::Accepted;
         }
         self.respond(request)

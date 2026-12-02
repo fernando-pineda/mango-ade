@@ -16,7 +16,9 @@ use tokio::task::JoinHandle;
 
 use crate::config::PlaceId;
 use crate::keep_alive::KeepAlive;
-use crate::place::{Backoff, CommandError, Connector, wait_retry};
+use crate::place::{
+    Backoff, CommandError, Connector, ReportProtocolWarning, protocol_warning, wait_retry,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -1057,6 +1059,7 @@ pub fn watch_reports(
     place: PlaceId,
     connector: Connector,
     publish: PublishBotReport,
+    report_warning: ReportProtocolWarning,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_reason = String::new();
@@ -1069,7 +1072,7 @@ pub fn watch_reports(
                 }
                 backoff.reset();
             }
-            let reason = follow_reports(place, &connector, &publish, &mut backoff)
+            let reason = follow_reports(place, &connector, &publish, &report_warning, &mut backoff)
                 .await
                 .to_string();
             if reason != last_reason {
@@ -1087,6 +1090,7 @@ async fn follow_reports(
     place: PlaceId,
     connector: &Connector,
     publish: &PublishBotReport,
+    report_warning: &ReportProtocolWarning,
     backoff: &mut Backoff,
 ) -> ClientError {
     let mut client = match connector.connect().await {
@@ -1094,7 +1098,18 @@ async fn follow_reports(
         Err(error) => return error,
     };
     let mut events = match client.request_stream::<Bots>(BotsRequest::Watch).await {
-        Ok((_, events)) => events,
+        Ok((_, events)) => {
+            report_warning("bots", None);
+            events
+        }
+        Err(ClientError::Failure(mango_protocol::RequestError::FamilyVersionMismatch(
+            mismatch,
+        ))) => {
+            report_warning("bots", Some(protocol_warning("bots", mismatch, false)));
+            return ClientError::Failure(mango_protocol::RequestError::FamilyVersionMismatch(
+                mismatch,
+            ));
+        }
         Err(error) => return error,
     };
     backoff.reset();
