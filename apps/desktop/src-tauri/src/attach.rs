@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::config::PlaceId;
-use crate::place::{CommandError, Connector, RETRY};
+use crate::place::{Backoff, CommandError, Connector, wait_retry};
 
 pub const SNAPSHOT: u8 = 0;
 pub const OUTPUT: u8 = 1;
@@ -160,8 +160,20 @@ async fn stream(
     sink: FrameSink,
 ) {
     let mut lost = false;
+    let mut backoff = Backoff::default();
+    let mut foreground = connector.foreground();
     loop {
-        match follow(&connector, session, &size, mobile, &sink, &mut lost).await {
+        match follow(
+            &connector,
+            session,
+            &size,
+            mobile,
+            &sink,
+            &mut lost,
+            &mut backoff,
+        )
+        .await
+        {
             Ok(Stop::Ended) => {
                 sink(frame(ENDED, &[]));
                 break;
@@ -180,7 +192,9 @@ async fn stream(
                     }
                     lost = true;
                 }
-                tokio::time::sleep(RETRY).await;
+                if !wait_retry(&mut backoff, &mut foreground).await {
+                    break;
+                }
             }
         }
     }
@@ -198,6 +212,7 @@ async fn follow(
     mobile: bool,
     sink: &FrameSink,
     lost: &mut bool,
+    backoff: &mut Backoff,
 ) -> Result<Stop, Broken> {
     let mut client = connector.connect().await?;
     let Size { cols, rows } = *size.borrow();
@@ -219,6 +234,7 @@ async fn follow(
         return Ok(Stop::SinkGone);
     }
     *lost = false;
+    backoff.reset();
     while let Some(event) = events.next().await {
         match event? {
             SessionEvent::Output { bytes, .. } => {

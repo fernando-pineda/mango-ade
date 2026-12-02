@@ -8,8 +8,11 @@ use mango_protocol::session::{
     AgentState, Session, SessionError, SessionId, SessionInfo, SessionRequest, SessionResponse,
 };
 use mango_protocol::{FamilyId, HandshakeError, RequestError, Side};
+use mango_transport::QuicConnection;
 use serde::Serialize;
-use tokio::sync::{Semaphore, mpsc, oneshot};
+#[cfg(not(target_os = "ios"))]
+use tokio::sync::Semaphore;
+use tokio::sync::{mpsc, oneshot, watch as sync_watch};
 use tokio::task::JoinHandle;
 
 use crate::attach::Attachments;
@@ -19,8 +22,65 @@ use crate::input::{self, InputChunk};
 use crate::watch::{self, PublishSplit};
 
 pub const RETRY: Duration = Duration::from_secs(1);
+const MAX_RETRY: Duration = Duration::from_secs(30);
+#[cfg(not(target_os = "ios"))]
 const LIST_INTERVAL: Duration = Duration::from_secs(1);
+#[cfg(target_os = "ios")]
+const IOS_ACTIVE_LIST_INTERVAL: Duration = Duration::from_secs(3);
+#[cfg(target_os = "ios")]
+const IOS_IDLE_LIST_INTERVAL: Duration = Duration::from_secs(10);
 const COMMAND_QUEUE: usize = 64;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff {
+    delay: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self { delay: RETRY }
+    }
+}
+
+impl Backoff {
+    pub fn next_delay(&mut self) -> Duration {
+        let current = self.delay;
+        self.delay = self.delay.saturating_mul(2).min(MAX_RETRY);
+        current
+    }
+
+    pub fn reset(&mut self) {
+        self.delay = RETRY;
+    }
+}
+
+pub async fn wait_retry(
+    backoff: &mut Backoff,
+    foreground: &mut sync_watch::Receiver<bool>,
+) -> bool {
+    if !*foreground.borrow() {
+        if foreground.wait_for(|active| *active).await.is_err() {
+            return false;
+        }
+        backoff.reset();
+        return true;
+    }
+    let delay = backoff.next_delay();
+    tokio::select! {
+        () = tokio::time::sleep(delay) => true,
+        changed = foreground.changed() => {
+            if changed.is_err() {
+                return false;
+            }
+            if *foreground.borrow() || foreground.wait_for(|active| *active).await.is_ok() {
+                backoff.reset();
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
@@ -158,17 +218,81 @@ impl Serialize for CommandError {
 #[derive(Clone)]
 pub struct Connector {
     target: Target,
+    #[cfg(not(target_os = "ios"))]
     gate: Arc<Semaphore>,
+    quic: Arc<tokio::sync::Mutex<Option<QuicConnection>>>,
+    foreground: sync_watch::Receiver<bool>,
 }
 
 impl Connector {
+    pub fn foreground(&self) -> sync_watch::Receiver<bool> {
+        self.foreground.clone()
+    }
+
+    pub async fn close_quic(&self) {
+        if let Some(conn) = self.quic.lock().await.take() {
+            conn.close();
+        }
+    }
+
     pub async fn connect(&self) -> Result<Client, ClientError> {
-        let _turn = self
-            .gate
-            .acquire()
-            .await
-            .expect("connector gate is never closed");
-        self.target.connect().await
+        match &self.target {
+            #[cfg(not(target_os = "ios"))]
+            Target::Unix(path) => {
+                let _turn = self
+                    .gate
+                    .acquire()
+                    .await
+                    .expect("connector gate is never closed");
+                Client::connect_unix(path).await
+            }
+            Target::Quic {
+                address,
+                credential,
+            } => {
+                let existing = {
+                    let guard = self.quic.lock().await;
+                    guard.as_ref().filter(|conn| !conn.is_closed()).cloned()
+                };
+                if let Some(conn) = existing {
+                    match Client::from_quic(conn.clone()).await {
+                        Ok(client) => return Ok(client),
+                        Err(_) => {
+                            let mut guard = self.quic.lock().await;
+                            if guard
+                                .as_ref()
+                                .is_some_and(|cached| cached.stable_id() == conn.stable_id())
+                            {
+                                *guard = None;
+                            }
+                        }
+                    }
+                }
+                let conn = {
+                    let mut guard = self.quic.lock().await;
+                    if let Some(cached) = guard.as_ref().filter(|conn| !conn.is_closed()) {
+                        cached.clone()
+                    } else {
+                        let fresh = config::open_quic(*address, credential).await?;
+                        *guard = Some(fresh.clone());
+                        fresh
+                    }
+                };
+                match Client::from_quic(conn.clone()).await {
+                    Ok(client) => Ok(client),
+                    Err(error) => {
+                        let mut guard = self.quic.lock().await;
+                        if guard
+                            .as_ref()
+                            .is_some_and(|cached| cached.stable_id() == conn.stable_id())
+                        {
+                            *guard = None;
+                        }
+                        Err(error)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -223,6 +347,7 @@ pub struct Places {
     publish_split: PublishSplit,
     publish_bot_report: PublishBotReport,
     config_writes: tokio::sync::Mutex<()>,
+    foreground: sync_watch::Sender<bool>,
 }
 
 impl Places {
@@ -232,6 +357,7 @@ impl Places {
         publish_split: PublishSplit,
         publish_bot_report: PublishBotReport,
     ) -> Self {
+        let (foreground, _) = sync_watch::channel(true);
         let places = Self {
             live: Mutex::default(),
             board: Board {
@@ -241,6 +367,7 @@ impl Places {
             publish_split,
             publish_bot_report,
             config_writes: tokio::sync::Mutex::new(()),
+            foreground,
         };
         for config in configs {
             places.install(config);
@@ -266,6 +393,17 @@ impl Places {
         Ok(saved.moved)
     }
 
+    pub fn set_foreground(&self, active: bool) {
+        let _ = self.foreground.send_if_modified(|current| {
+            if *current == active {
+                false
+            } else {
+                *current = active;
+                true
+            }
+        });
+    }
+
     pub(crate) async fn replace(&self, config: PlaceConfig, attachments: &Attachments) {
         let replaced = self.lock().remove(&config.id);
         if let Some(replaced) = replaced {
@@ -275,6 +413,7 @@ impl Places {
             for task in replaced.tasks {
                 let _ = task.await;
             }
+            replaced.place.connector.close_quic().await;
         }
         attachments.end_place(config.id).await;
         self.install(config);
@@ -315,7 +454,10 @@ impl Places {
             .insert(config.id, config.label, PlaceStatus::Connecting);
         let connector = Connector {
             target,
+            #[cfg(not(target_os = "ios"))]
             gate: Arc::new(Semaphore::new(1)),
+            quic: Arc::default(),
+            foreground: self.foreground.subscribe(),
         };
         let (commands, queued) = mpsc::channel(COMMAND_QUEUE);
         let (input, delivering) = input::start(connector.clone());
@@ -546,6 +688,15 @@ impl Board {
         self.update(place, |snapshot| snapshot.sessions = sessions);
     }
 
+    fn has_working(&self, place: PlaceId) -> bool {
+        self.lock().get(&place).is_some_and(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .any(|session| session.state == Some(SessionState::Working))
+        })
+    }
+
     fn set_mobile_viewing(&self, place: PlaceId, session: SessionId, viewing: bool) {
         self.update(place, |snapshot| {
             if let Some(entry) = snapshot
@@ -564,6 +715,22 @@ enum Exit {
     Failed(ClientError),
 }
 
+fn list_interval(has_working: bool) -> Duration {
+    #[cfg(target_os = "ios")]
+    {
+        if has_working {
+            IOS_ACTIVE_LIST_INTERVAL
+        } else {
+            IOS_IDLE_LIST_INTERVAL
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = has_working;
+        LIST_INTERVAL
+    }
+}
+
 async fn supervise(
     place: PlaceId,
     connector: Connector,
@@ -571,11 +738,20 @@ async fn supervise(
     board: Board,
 ) {
     let mut was_connected = false;
+    let mut backoff = Backoff::default();
+    let mut foreground = connector.foreground();
     loop {
+        if !*foreground.borrow() {
+            if !refuse_commands_until_foreground(place, &mut commands, &mut foreground).await {
+                return;
+            }
+            backoff.reset();
+        }
         let error = match connector.connect().await {
             Ok(mut client) => match list(&mut client).await {
                 Ok(sessions) => {
                     was_connected = true;
+                    backoff.reset();
                     let daemon_version = client.welcome().daemon_version.clone();
                     let display = has_display(&mut client).await;
                     board.update(place, |snapshot| {
@@ -585,7 +761,7 @@ async fn supervise(
                         };
                         snapshot.sessions = sessions;
                     });
-                    match serve(place, client, &mut commands, &board).await {
+                    match serve(place, client, &mut commands, &board, &mut foreground).await {
                         Exit::Closed => return,
                         Exit::Failed(error) => error,
                     }
@@ -595,7 +771,7 @@ async fn supervise(
             Err(error) => error,
         };
         board.set_status(place, status_after(&error, was_connected));
-        if !refuse_commands_for(place, &mut commands, RETRY).await {
+        if !refuse_commands_for(place, &mut commands, &mut backoff, &mut foreground).await {
             return;
         }
     }
@@ -613,17 +789,39 @@ async fn serve(
     mut client: Client,
     commands: &mut mpsc::Receiver<Command>,
     board: &Board,
+    foreground: &mut sync_watch::Receiver<bool>,
 ) -> Exit {
-    let mut poll =
-        tokio::time::interval_at(tokio::time::Instant::now() + LIST_INTERVAL, LIST_INTERVAL);
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let result = tokio::select! {
-            _ = poll.tick() => refresh(place, &mut client, board).await,
-            command = commands.recv() => match command {
-                Some(command) => run(place, command, &mut client, board).await,
-                None => return Exit::Closed,
-            },
+        let result = if !*foreground.borrow() {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => run(place, command, &mut client, board).await,
+                    None => return Exit::Closed,
+                },
+                changed = foreground.changed() => {
+                    if changed.is_ok() && *foreground.borrow() {
+                        refresh(place, &mut client, board).await
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+        } else {
+            let interval = list_interval(board.has_working(place));
+            tokio::select! {
+                () = tokio::time::sleep(interval) => refresh(place, &mut client, board).await,
+                command = commands.recv() => match command {
+                    Some(command) => run(place, command, &mut client, board).await,
+                    None => return Exit::Closed,
+                },
+                changed = foreground.changed() => {
+                    if changed.is_ok() && *foreground.borrow() {
+                        refresh(place, &mut client, board).await
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
         };
         if let Err(error) = result {
             return Exit::Failed(error);
@@ -764,28 +962,71 @@ async fn request_then_refresh<T>(
     }
 }
 
+fn refuse_command(place: PlaceId, command: Command) {
+    match command {
+        Command::Create { reply, .. } => {
+            let _ = reply.send(Err(CommandError::NotConnected(place)));
+        }
+        Command::Close { reply, .. }
+        | Command::Rename { reply, .. }
+        | Command::Takeover { reply, .. } => {
+            let _ = reply.send(Err(CommandError::NotConnected(place)));
+        }
+        Command::Resize { .. } => {}
+    }
+}
+
+async fn refuse_commands_until_foreground(
+    place: PlaceId,
+    commands: &mut mpsc::Receiver<Command>,
+    foreground: &mut sync_watch::Receiver<bool>,
+) -> bool {
+    while !*foreground.borrow() {
+        tokio::select! {
+            changed = foreground.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+            }
+            command = commands.recv() => match command {
+                Some(command) => refuse_command(place, command),
+                None => return false,
+            },
+        }
+    }
+    true
+}
+
 async fn refuse_commands_for(
     place: PlaceId,
     commands: &mut mpsc::Receiver<Command>,
-    wait: Duration,
+    backoff: &mut Backoff,
+    foreground: &mut sync_watch::Receiver<bool>,
 ) -> bool {
-    let deadline = tokio::time::sleep(wait);
+    if !*foreground.borrow() {
+        let active = refuse_commands_until_foreground(place, commands, foreground).await;
+        backoff.reset();
+        return active;
+    }
+    let deadline = tokio::time::sleep(backoff.next_delay());
     tokio::pin!(deadline);
     loop {
         tokio::select! {
             () = &mut deadline => return true,
+            changed = foreground.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                if *foreground.borrow() {
+                    backoff.reset();
+                    return true;
+                }
+                let active = refuse_commands_until_foreground(place, commands, foreground).await;
+                backoff.reset();
+                return active;
+            }
             command = commands.recv() => match command {
-                Some(Command::Create { reply, .. }) => {
-                    let _ = reply.send(Err(CommandError::NotConnected(place)));
-                }
-                Some(
-                    Command::Close { reply, .. }
-                    | Command::Rename { reply, .. }
-                    | Command::Takeover { reply, .. },
-                ) => {
-                    let _ = reply.send(Err(CommandError::NotConnected(place)));
-                }
-                Some(Command::Resize { .. }) => {}
+                Some(command) => refuse_command(place, command),
                 None => return false,
             },
         }
@@ -840,5 +1081,52 @@ fn update_for(side: Side) -> Update {
     match side {
         Side::Client => Update::App,
         Side::Daemon => Update::Daemon,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::sync::watch as sync_watch;
+
+    use super::{Backoff, MAX_RETRY, RETRY, wait_retry};
+
+    #[test]
+    fn backoff_doubles_up_to_cap_and_resets() {
+        let mut backoff = Backoff::default();
+        assert_eq!(backoff.next_delay(), RETRY);
+        assert_eq!(backoff.next_delay(), RETRY * 2);
+        assert_eq!(backoff.next_delay(), RETRY * 4);
+        assert_eq!(backoff.next_delay(), RETRY * 8);
+        assert_eq!(backoff.next_delay(), RETRY * 16);
+        assert_eq!(backoff.next_delay(), MAX_RETRY);
+        assert_eq!(backoff.next_delay(), MAX_RETRY);
+        backoff.reset();
+        assert_eq!(backoff.next_delay(), RETRY);
+    }
+
+    #[tokio::test]
+    async fn wait_retry_pauses_in_background_and_wakes_immediately_on_foreground() {
+        let (tx, mut rx) = sync_watch::channel(false);
+        let mut backoff = Backoff::default();
+        let _ = backoff.next_delay();
+        let _ = backoff.next_delay();
+
+        let waiter = tokio::spawn(async move {
+            let resumed = wait_retry(&mut backoff, &mut rx).await;
+            (resumed, backoff.next_delay())
+        });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished());
+
+        tx.send_replace(true);
+        let (resumed, next) = tokio::time::timeout(Duration::from_millis(200), waiter)
+            .await
+            .expect("wait_retry should wake immediately on foreground")
+            .expect("waiter task succeeded");
+        assert!(resumed);
+        assert_eq!(next, RETRY);
     }
 }
