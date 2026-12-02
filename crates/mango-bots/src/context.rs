@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 pub(crate) const RECENT_MESSAGES: u32 = 20;
 const RECENT_BYTES: usize = 8 * 1024;
-const COMPACTION_SUMMARY_BYTES: usize = 1536;
-const COMPACTION_SNIPPET_CHARS: usize = 120;
+const COMPACTION_SUMMARY_BYTES: usize = 4096;
+const COMPACTION_SNIPPET_CHARS: usize = 240;
+const COMPACTION_EARLIER_CHARS: usize = 480;
 
 pub(crate) fn system_prompt(bot: &Bot) -> String {
     let spec = &bot.spec;
@@ -46,6 +47,24 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
         effective_instructions(spec)
     )
     .ok();
+    if spec.calls_enabled {
+        let rules = spec.call_rules.trim();
+        let rules_text = if rules.is_empty() {
+            "Only call the owner when they explicitly ask you to call or for urgent issues."
+        } else {
+            rules
+        };
+        write!(
+            prompt,
+            "\n\nVoice calls:\n\
+             You can place an in-app voice call to the owner with `call_user(reason, opening_line)`.\n\
+             Calling rules: {rules_text}\n\
+             Only call `call_user` when these rules are met. Keep `opening_line` short, direct, \
+             natural, and friendly (1 to 2 short sentences, zero markdown or URLs). If a call is \
+             refused by guardrails (quiet hours, cooldown, or busy), fall back to a normal chat message."
+        )
+        .ok();
+    }
     prompt
 }
 
@@ -68,11 +87,46 @@ pub(crate) fn effective_turn_reminder(spec: &BotSpec) -> &str {
 }
 
 pub(crate) fn with_turn_reminder(spec: &BotSpec, text: &str) -> String {
-    let reminder = effective_turn_reminder(spec);
+    let mut reminder = effective_turn_reminder(spec).to_owned();
+    if spec.calls_enabled {
+        let rules = spec.call_rules.trim();
+        let rules_text = if rules.is_empty() {
+            "Call only when explicitly asked or for urgent issues."
+        } else {
+            rules
+        };
+        write!(
+            reminder,
+            "\nVoice call rules (`call_user`): {rules_text} Keep `opening_line` to 1-2 short, friendly sentences without markdown."
+        )
+        .ok();
+    }
     if text.is_empty() {
         format!("<mango-reminder>\n{reminder}\n</mango-reminder>")
     } else {
         format!("<mango-reminder>\n{reminder}\n</mango-reminder>\n\n{text}")
+    }
+}
+
+pub(crate) fn voice_call_turn_prompt(bot_name: &str, user_text: &str, is_opening: bool) -> String {
+    let instructions = format!(
+        "<mango-voice-call>\n\
+         You ({bot_name}) are in a live two-way voice call with the owner. Speak like a real, \
+         quick phone call with a friendly teammate: direct, brief, natural, and warm.\n\
+         STRICT SPOKEN REPLY RULES:\n\
+         - Reply in 1 to 2 short sentences (about 25 to 35 words max unless the owner explicitly asks for more detail).\n\
+         - Zero markdown formatting, no bullet lists, no code blocks, no file paths, and no raw URLs.\n\
+         - Ask at most one clear question at a time.\n\
+         - Put long details, logs, links, or code in the text chat instead of reading them aloud.\n\
+         - Reply in the exact language the owner is speaking.\n\
+         </mango-voice-call>"
+    );
+    if is_opening {
+        format!(
+            "{instructions}\n\nThe owner just called you. Give a warm, brief 1-sentence greeting asking how you can help."
+        )
+    } else {
+        format!("{instructions}\n\nOwner (spoken on call): {user_text}")
     }
 }
 
@@ -168,9 +222,27 @@ pub(crate) fn compaction_summary(
     previous: Option<&ChatMessage>,
     messages: &[ChatMessage],
 ) -> String {
-    let mut snippets = Vec::new();
-    for message in messages {
-        let text = collapse_whitespace(&message_text(message));
+    let count = messages.len();
+    let prefix = format!("Compacted {count} messages after inactivity");
+    let earlier = previous
+        .map(|message| collapse_whitespace(&message_text(message)))
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            format!(
+                " | Earlier: {}",
+                truncate_chars(&text, COMPACTION_EARLIER_CHARS)
+            )
+        });
+    let reserved = prefix.len() + 2 + earlier.as_deref().map_or(0, str::len);
+    let snippet_budget = COMPACTION_SUMMARY_BYTES.saturating_sub(reserved);
+
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for message in messages.iter().rev() {
+        if matches!(message.role, Role::Compaction) {
+            continue;
+        }
+        let text = collapse_whitespace(&compaction_message_text(message));
         if text.is_empty() {
             continue;
         }
@@ -182,26 +254,62 @@ pub(crate) fn compaction_summary(
             Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
             Role::Compaction => continue,
         };
-        snippets.push(item);
-    }
-    let count = messages.len();
-    let mut summary = if snippets.is_empty() {
-        format!("Compacted {count} messages after inactivity")
-    } else {
-        format!(
-            "Compacted {count} messages after inactivity: {}",
-            snippets.join("; ")
-        )
-    };
-    if let Some(previous) = previous {
-        let prior = collapse_whitespace(&message_text(previous));
-        if !prior.is_empty() {
-            let prior = truncate_chars(&prior, 240);
-            summary.push_str(" | Earlier: ");
-            summary.push_str(&prior);
+        let extra = if kept.is_empty() {
+            item.len()
+        } else {
+            item.len() + 2
+        };
+        if used + extra > snippet_budget && !kept.is_empty() {
+            break;
         }
+        used += extra;
+        kept.push(item);
+    }
+    kept.reverse();
+
+    let mut summary = if kept.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}: {}", kept.join("; "))
+    };
+    if let Some(earlier) = earlier {
+        summary.push_str(&earlier);
     }
     truncate_bytes(&summary, COMPACTION_SUMMARY_BYTES)
+}
+
+fn compaction_message_text(message: &ChatMessage) -> String {
+    let base = message_text(message);
+    if !base.trim().is_empty() {
+        return base;
+    }
+    let mut tools = Vec::new();
+    for part in &message.parts {
+        if let Part::Tool { action, .. } = part {
+            let label = match action {
+                mango_protocol::bots::Action::Remember(note) => {
+                    format!("remember({})", truncate_chars(note, 60))
+                }
+                mango_protocol::bots::Action::CallUser { reason, .. } => {
+                    format!("call_user({})", truncate_chars(reason, 60))
+                }
+                mango_protocol::bots::Action::CreateAgent { name, .. } => {
+                    format!("create_agent({name})")
+                }
+                mango_protocol::bots::Action::Prompt { agent, .. } => {
+                    format!("prompt_agent(#{})", agent.0)
+                }
+                mango_protocol::bots::Action::ToolCall { name, .. } => name.clone(),
+                _ => continue,
+            };
+            tools.push(label);
+        }
+    }
+    if tools.is_empty() {
+        String::new()
+    } else {
+        format!("[tools: {}]", tools.join(", "))
+    }
 }
 
 fn image_label(name: Option<&str>, mime_type: &str) -> String {
@@ -666,6 +774,10 @@ mod tests {
                 soul: String::new(),
                 instructions: "   ".to_owned(),
                 turn_reminder: String::new(),
+                calls_enabled: false,
+                call_rules: String::new(),
+                voice_id: None,
+                call_cooldown_secs: Some(300),
             },
         };
         let default_prompt = system_prompt(&bot);
@@ -717,6 +829,10 @@ mod tests {
             soul: String::new(),
             instructions: String::new(),
             turn_reminder: String::new(),
+            calls_enabled: false,
+            call_rules: String::new(),
+            voice_id: None,
+            call_cooldown_secs: Some(300),
         };
         let default_wrapped = with_turn_reminder(&spec, "check tests");
         assert!(default_wrapped.contains("<mango-reminder>"));
@@ -749,5 +865,76 @@ mod tests {
         });
         let legacy_spec: BotSpec = serde_json::from_value(legacy_json).unwrap();
         assert_eq!(legacy_spec.turn_reminder, "");
+        assert!(!legacy_spec.calls_enabled);
+        assert_eq!(legacy_spec.call_rules, "");
+        assert_eq!(legacy_spec.voice_id, None);
+        assert_eq!(legacy_spec.call_cooldown_secs, None);
+    }
+
+    #[test]
+    fn call_rules_inject_into_system_prompt_and_turn_reminder_when_enabled() {
+        let bot = Bot {
+            id: mango_protocol::bots::BotId(9),
+            spec: BotSpec {
+                name: "OnCall".to_owned(),
+                avatar: mango_protocol::bots::Avatar {
+                    shape: "mug".to_owned(),
+                    color: "#ff6a1a".to_owned(),
+                },
+                provider: "demo".to_owned(),
+                model: None,
+                effort: None,
+                soul: "Calm incident responder.".to_owned(),
+                instructions: "Triage alerts fast.".to_owned(),
+                turn_reminder: "Check metrics first.".to_owned(),
+                calls_enabled: true,
+                call_rules: "Call me if prod is down or a deploy fails.".to_owned(),
+                voice_id: Some("voice-abc".to_owned()),
+                call_cooldown_secs: Some(180),
+            },
+        };
+        let sys = system_prompt(&bot);
+        assert!(sys.contains("call_user(reason, opening_line)"));
+        assert!(sys.contains("Call me if prod is down or a deploy fails."));
+
+        let reminder = with_turn_reminder(&bot.spec, "status?");
+        assert!(reminder.contains("Voice call rules (`call_user`)"));
+        assert!(reminder.contains("Call me if prod is down or a deploy fails."));
+
+        let spoken = voice_call_turn_prompt("OnCall", "Is checkout healthy?", false);
+        assert!(spoken.contains("1 to 2 short sentences"));
+        assert!(spoken.contains("Zero markdown"));
+        assert!(spoken.contains("Owner (spoken on call): Is checkout healthy?"));
+    }
+
+    #[test]
+    fn compaction_summary_prioritizes_recent_messages_and_preserves_earlier_context() {
+        let earlier = ChatMessage {
+            role: Role::Compaction,
+            parts: vec![Part::Text(
+                "Earlier decision: stay on blue-green deploy".to_owned(),
+            )],
+            sent_at_ms: 1,
+        };
+        let mut messages = Vec::new();
+        for idx in 0..30 {
+            messages.push(ChatMessage {
+                role: Role::User,
+                parts: vec![Part::Text(format!("Message {idx}: {}", "x".repeat(180)))],
+                sent_at_ms: idx as u64 + 10,
+            });
+        }
+        messages.push(ChatMessage {
+            role: Role::User,
+            parts: vec![Part::Text(
+                "CRITICAL LATEST DECISION: freeze deploys until 15:00".to_owned(),
+            )],
+            sent_at_ms: 100,
+        });
+
+        let summary = compaction_summary(Some(&earlier), &messages);
+        assert!(summary.contains("CRITICAL LATEST DECISION: freeze deploys until 15:00"));
+        assert!(summary.contains("Earlier: Earlier decision: stay on blue-green deploy"));
+        assert!(summary.len() <= COMPACTION_SUMMARY_BYTES);
     }
 }
