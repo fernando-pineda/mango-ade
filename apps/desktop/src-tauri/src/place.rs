@@ -1,12 +1,15 @@
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mango_client::{Client, ClientError};
 use mango_display::family::{Display, DisplayError, DisplayRequest, DisplayResponse, DoctorReport};
 use mango_protocol::session::{
     AgentState, Session, SessionError, SessionId, SessionInfo, SessionRequest, SessionResponse,
 };
+use mango_protocol::update::{Update as UpdateFamily, UpdateRequest, UpdateResponse};
 use mango_protocol::{FamilyId, HandshakeError, RequestError, Side};
 use mango_transport::QuicConnection;
 use serde::Serialize;
@@ -23,6 +26,9 @@ use crate::watch::{self, PublishSplit};
 
 pub const RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
+const UPDATING_RETRY: Duration = Duration::from_millis(150);
+const UPDATING_TIMEOUT: Duration = Duration::from_secs(30);
+const DAEMON_UPDATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(190);
 #[cfg(not(target_os = "ios"))]
 const LIST_INTERVAL: Duration = Duration::from_secs(1);
 #[cfg(target_os = "ios")]
@@ -94,6 +100,9 @@ pub enum PlaceStatus {
         daemon_version: String,
         display: bool,
     },
+    Updating {
+        target_version: Option<String>,
+    },
     Unreachable {
         reason: String,
     },
@@ -116,6 +125,23 @@ pub enum PlaceStatus {
 pub enum Update {
     App,
     Daemon,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DaemonUpdateResult {
+    Updated {
+        from_version: String,
+        to_version: String,
+    },
+    AlreadyCurrent {
+        version: String,
+    },
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -222,11 +248,20 @@ pub struct Connector {
     gate: Arc<Semaphore>,
     quic: Arc<tokio::sync::Mutex<Option<QuicConnection>>>,
     foreground: sync_watch::Receiver<bool>,
+    updating: sync_watch::Receiver<Option<String>>,
 }
 
 impl Connector {
     pub fn foreground(&self) -> sync_watch::Receiver<bool> {
         self.foreground.clone()
+    }
+
+    pub fn is_updating(&self) -> bool {
+        self.updating.borrow().is_some()
+    }
+
+    pub fn updating_target(&self) -> Option<String> {
+        self.updating.borrow().clone()
     }
 
     pub async fn close_quic(&self) {
@@ -334,6 +369,7 @@ struct Place {
     connector: Connector,
     commands: mpsc::Sender<Command>,
     input: mpsc::Sender<InputChunk>,
+    updating: sync_watch::Sender<Option<String>>,
 }
 
 struct Running {
@@ -452,12 +488,14 @@ impl Places {
         };
         self.board
             .insert(config.id, config.label, PlaceStatus::Connecting);
+        let (updating_tx, updating_rx) = sync_watch::channel(None);
         let connector = Connector {
             target,
             #[cfg(not(target_os = "ios"))]
             gate: Arc::new(Semaphore::new(1)),
             quic: Arc::default(),
             foreground: self.foreground.subscribe(),
+            updating: updating_rx,
         };
         let (commands, queued) = mpsc::channel(COMMAND_QUEUE);
         let (input, delivering) = input::start(connector.clone());
@@ -466,6 +504,7 @@ impl Places {
             connector.clone(),
             queued,
             self.board.clone(),
+            updating_tx.clone(),
         ));
         let board = self.board.clone();
         let place_id = config.id;
@@ -488,6 +527,7 @@ impl Places {
             connector,
             commands,
             input,
+            updating: updating_tx,
         });
         self.lock().insert(
             config.id,
@@ -625,6 +665,143 @@ impl Places {
             .map_err(|_| CommandError::NotConnected(place))
     }
 
+    pub async fn update_daemon(
+        &self,
+        place: PlaceId,
+        tag: String,
+    ) -> Result<DaemonUpdateResult, CommandError> {
+        let valid_tag = crate::app_update::validate_tag(&tag)
+            .map_err(CommandError::Refused)?
+            .to_owned();
+        let target_version = crate::app_update::strip_tag_prefix(&valid_tag).to_owned();
+        let place_entry = self.place(place)?;
+        let connector = place_entry.connector.clone();
+        let updating = place_entry.updating.clone();
+
+        let already_updating = !updating.send_if_modified(|current| {
+            if current.is_some() {
+                false
+            } else {
+                *current = Some(target_version.clone());
+                true
+            }
+        });
+        if already_updating {
+            return Err(CommandError::Refused(
+                "An update is already in progress for this daemon.".to_owned(),
+            ));
+        }
+        self.board.set_status(
+            place,
+            PlaceStatus::Updating {
+                target_version: Some(target_version.clone()),
+            },
+        );
+
+        let result = self
+            .run_daemon_update(place, &connector, &valid_tag, &target_version)
+            .await;
+
+        updating.send_replace(None);
+        match result {
+            Ok(outcome) => {
+                if !matches!(outcome, DaemonUpdateResult::Updated { .. }) {
+                    self.restore_connected_or_refresh(place, &connector).await;
+                }
+                Ok(outcome)
+            }
+            Err(error) => {
+                self.restore_connected_or_refresh(place, &connector).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn run_daemon_update(
+        &self,
+        place: PlaceId,
+        connector: &Connector,
+        tag: &str,
+        expected_version: &str,
+    ) -> Result<DaemonUpdateResult, CommandError> {
+        let mut client = connector.connect().await?;
+        let response = match tokio::time::timeout(
+            DAEMON_UPDATE_REQUEST_TIMEOUT,
+            client.request::<UpdateFamily>(UpdateRequest::Install {
+                tag: tag.to_owned(),
+            }),
+        )
+        .await
+        {
+            Ok(Ok(response)) => response,
+            Ok(Err(ClientError::Failure(RequestError::UnsupportedFamily(FamilyId::UPDATE)))) => {
+                return Ok(DaemonUpdateResult::Unsupported);
+            }
+            Ok(Err(error)) => return Err(CommandError::Client(error)),
+            Err(_) => {
+                return Err(CommandError::Refused(
+                    "Timed out waiting for the daemon to download and install the update."
+                        .to_owned(),
+                ));
+            }
+        };
+
+        match response {
+            UpdateResponse::AlreadyCurrent { version } => {
+                Ok(DaemonUpdateResult::AlreadyCurrent { version })
+            }
+            UpdateResponse::Failed { message } => Err(CommandError::Refused(message)),
+            UpdateResponse::Restarting {
+                from_version,
+                to_version: _,
+            } => {
+                drop(client);
+                connector.close_quic().await;
+                let observed = self
+                    .wait_for_restarted_daemon(place, expected_version)
+                    .await?;
+                Ok(DaemonUpdateResult::Updated {
+                    from_version,
+                    to_version: observed,
+                })
+            }
+        }
+    }
+
+    async fn wait_for_restarted_daemon(
+        &self,
+        place: PlaceId,
+        expected_version: &str,
+    ) -> Result<String, CommandError> {
+        let deadline = Instant::now() + UPDATING_TIMEOUT;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        while Instant::now() < deadline {
+            if let Some(PlaceStatus::Connected { daemon_version, .. }) = self.board.status_of(place)
+                && daemon_version == expected_version
+            {
+                return Ok(daemon_version);
+            }
+            tokio::time::sleep(UPDATING_RETRY).await;
+        }
+        Err(CommandError::Refused(format!(
+            "Timed out waiting for daemon to reconnect on version {expected_version}."
+        )))
+    }
+
+    async fn restore_connected_or_refresh(&self, place: PlaceId, connector: &Connector) {
+        if let Ok(mut client) = connector.connect().await {
+            let daemon_version = client.welcome().daemon_version.clone();
+            let display = has_display(&mut client).await;
+            self.board.set_status(
+                place,
+                PlaceStatus::Connected {
+                    daemon_version,
+                    display,
+                },
+            );
+        }
+    }
+
     async fn send(&self, place: PlaceId, command: Command) -> Result<(), CommandError> {
         self.place(place)?
             .commands
@@ -680,6 +857,12 @@ impl Board {
         }
     }
 
+    fn status_of(&self, place: PlaceId) -> Option<PlaceStatus> {
+        self.lock()
+            .get(&place)
+            .map(|snapshot| snapshot.status.clone())
+    }
+
     fn set_status(&self, place: PlaceId, status: PlaceStatus) {
         self.update(place, |snapshot| snapshot.status = status);
     }
@@ -731,15 +914,76 @@ fn list_interval(has_working: bool) -> Duration {
     }
 }
 
+#[cfg(target_os = "macos")]
+static LOCAL_DAEMON_SYNC_ATTEMPTED: AtomicBool = AtomicBool::new(false);
+
+async fn maybe_sync_local_daemon(
+    place: PlaceId,
+    daemon_version: &str,
+    connector: &Connector,
+    board: &Board,
+    updating: &sync_watch::Sender<Option<String>>,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if place != PlaceId::Local {
+            return false;
+        }
+        let app_version = env!("CARGO_PKG_VERSION");
+        if !crate::app_update::is_newer_version(app_version, daemon_version) {
+            return false;
+        }
+        let Some(bundled) = crate::app_update::bundled_daemon_path() else {
+            return false;
+        };
+        if LOCAL_DAEMON_SYNC_ATTEMPTED
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return false;
+        }
+        if !crate::app_update::check_bundled_daemon_matches_app(bundled, app_version).await {
+            return false;
+        }
+        updating.send_replace(Some(app_version.to_owned()));
+        board.set_status(
+            place,
+            PlaceStatus::Updating {
+                target_version: Some(app_version.to_owned()),
+            },
+        );
+        let triggered = match connector.connect().await {
+            Ok(mut client) => matches!(
+                client
+                    .request::<UpdateFamily>(UpdateRequest::RestartSelf)
+                    .await,
+                Ok(UpdateResponse::Restarting { to_version, .. }) if to_version == app_version
+            ),
+            Err(_) => false,
+        };
+        if !triggered {
+            updating.send_replace(None);
+        }
+        triggered
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (place, daemon_version, connector, board, updating);
+        false
+    }
+}
+
 async fn supervise(
     place: PlaceId,
     connector: Connector,
     mut commands: mpsc::Receiver<Command>,
     board: Board,
+    updating: sync_watch::Sender<Option<String>>,
 ) {
     let mut was_connected = false;
     let mut backoff = Backoff::default();
     let mut foreground = connector.foreground();
+    let mut updating_deadline: Option<Instant> = None;
     loop {
         if !*foreground.borrow() {
             if !refuse_commands_until_foreground(place, &mut commands, &mut foreground).await {
@@ -754,13 +998,42 @@ async fn supervise(
                     backoff.reset();
                     let daemon_version = client.welcome().daemon_version.clone();
                     let display = has_display(&mut client).await;
-                    board.update(place, |snapshot| {
-                        snapshot.status = PlaceStatus::Connected {
-                            daemon_version,
-                            display,
-                        };
-                        snapshot.sessions = sessions;
-                    });
+                    let synced = maybe_sync_local_daemon(
+                        place,
+                        &daemon_version,
+                        &connector,
+                        &board,
+                        &updating,
+                    )
+                    .await;
+                    if synced {
+                        updating_deadline = Some(Instant::now() + UPDATING_TIMEOUT);
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        continue;
+                    }
+                    let still_waiting_for_target = connector
+                        .updating_target()
+                        .is_some_and(|target| target != daemon_version);
+                    if still_waiting_for_target
+                        && updating_deadline.is_some_and(|deadline| Instant::now() < deadline)
+                    {
+                        board.update(place, |snapshot| {
+                            snapshot.status = PlaceStatus::Updating {
+                                target_version: connector.updating_target(),
+                            };
+                            snapshot.sessions = sessions;
+                        });
+                    } else {
+                        updating_deadline = None;
+                        updating.send_replace(None);
+                        board.update(place, |snapshot| {
+                            snapshot.status = PlaceStatus::Connected {
+                                daemon_version,
+                                display,
+                            };
+                            snapshot.sessions = sessions;
+                        });
+                    }
                     match serve(place, client, &mut commands, &board, &mut foreground).await {
                         Exit::Closed => return,
                         Exit::Failed(error) => error,
@@ -770,6 +1043,31 @@ async fn supervise(
             },
             Err(error) => error,
         };
+        if let Some(target) = connector.updating_target() {
+            let deadline =
+                *updating_deadline.get_or_insert_with(|| Instant::now() + UPDATING_TIMEOUT);
+            if Instant::now() < deadline {
+                board.set_status(
+                    place,
+                    PlaceStatus::Updating {
+                        target_version: Some(target),
+                    },
+                );
+                if !refuse_commands_for_duration(
+                    place,
+                    &mut commands,
+                    UPDATING_RETRY,
+                    &mut foreground,
+                )
+                .await
+                {
+                    return;
+                }
+                continue;
+            }
+            updating_deadline = None;
+            updating.send_replace(None);
+        }
         board.set_status(place, status_after(&error, was_connected));
         if !refuse_commands_for(place, &mut commands, &mut backoff, &mut foreground).await {
             return;
@@ -995,6 +1293,37 @@ async fn refuse_commands_until_foreground(
         }
     }
     true
+}
+
+async fn refuse_commands_for_duration(
+    place: PlaceId,
+    commands: &mut mpsc::Receiver<Command>,
+    delay: Duration,
+    foreground: &mut sync_watch::Receiver<bool>,
+) -> bool {
+    if !*foreground.borrow() {
+        return refuse_commands_until_foreground(place, commands, foreground).await;
+    }
+    let deadline = tokio::time::sleep(delay);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            () = &mut deadline => return true,
+            changed = foreground.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                if *foreground.borrow() {
+                    return true;
+                }
+                return refuse_commands_until_foreground(place, commands, foreground).await;
+            }
+            command = commands.recv() => match command {
+                Some(command) => refuse_command(place, command),
+                None => return false,
+            },
+        }
+    }
 }
 
 async fn refuse_commands_for(
