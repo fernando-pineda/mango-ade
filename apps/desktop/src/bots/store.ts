@@ -3,6 +3,7 @@ import * as v from "valibot"
 
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
+import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { prunePinnedBots } from "@/state/workspace"
 
@@ -138,6 +139,18 @@ export const botActivityStore = createStore<Readonly<Record<string, number>>>(
 )
 
 const historySeqs = new Map<string, number>()
+
+export function isNavigatorOnline(): boolean {
+  if (typeof navigator === "undefined") return true
+  const onLine: unknown = navigator.onLine
+  return onLine !== false
+}
+
+export function isPlaceOnline(place: PlaceId): boolean {
+  if (!isNavigatorOnline()) return false
+  const snapshot = placesStore.get().places.find((known) => known.place === place)
+  return snapshot === undefined || snapshot.status.kind === "connected"
+}
 
 export function botKey(place: PlaceId, bot: number): string {
   return `${place}:${String(bot)}`
@@ -361,11 +374,11 @@ function queuedItemToStoredMessage(item: BotQueueItem): StoredMessage {
 }
 
 async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<void> {
-  if (!claimBotDispatch(place, bot)) return
+  if (!isPlaceOnline(place) || !claimBotDispatch(place, bot)) return
   try {
     const latest = await botHistory(place, bot)
     setCachedBotHistory(place, bot, historyToUi(latest))
-    if (latest.replying !== null || isBotChatMounted(place, bot)) return
+    if (!isPlaceOnline(place) || latest.replying !== null || isBotChatMounted(place, bot)) return
     const queue = getBotQueue(place, bot)
     if (queue.paused || queue.items.length === 0) return
     const next = dequeueBotMessage(place, bot)
@@ -403,8 +416,10 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
       }
     } catch (failure: unknown) {
       if (!streamState.sawChunk) requeueFrontBotMessage(place, bot, next)
-      pauseBotQueue(place, bot)
-      emitBotFailure(place, bot, failure instanceof Error ? failure.message : String(failure))
+      if (isPlaceOnline(place)) {
+        pauseBotQueue(place, bot)
+        emitBotFailure(place, bot, failure instanceof Error ? failure.message : String(failure))
+      }
     } finally {
       if (!isBotChatMounted(place, bot)) setLiveBotAvatarState(place, bot, null)
       try {
@@ -418,11 +433,12 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
     return
   } finally {
     releaseBotDispatch(place, bot)
-    void refreshBots(place)
+    if (isPlaceOnline(place)) void refreshBots(place)
   }
 }
 
 export function processBackgroundBotQueues(place: PlaceId): void {
+  if (!isPlaceOnline(place)) return
   const bots = botsStore.get().get(place)?.bots ?? []
   for (const listed of bots) {
     if (listed.replying) continue

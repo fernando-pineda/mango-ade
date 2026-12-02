@@ -118,6 +118,7 @@ export function MobileApp() {
 
       <MobileDrawer
         activeSessionKey={activeSession?.key ?? null}
+        hostConfigured={settings === null || settings.host !== null}
         open={drawerOpen}
         onClose={closeDrawer}
         onNewAgent={() => {
