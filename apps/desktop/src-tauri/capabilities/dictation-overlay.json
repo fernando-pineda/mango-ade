@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "dictation-overlay",
+  "platforms": [
+    "macOS",
+    "linux",
+    "windows"
+  ],
+  "windows": [
+    "dictation-overlay"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

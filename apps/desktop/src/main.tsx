@@ -6,6 +6,7 @@ import { browserOpened, splitBeside } from "@/actions"
 import { App } from "@/app"
 import { startBotHistoryPreload } from "@/bots/history-cache"
 import { startBotReports } from "@/bots/store"
+import { DictationOverlayWindow, isDictationOverlayWindow } from "@/dictation/dictation-overlay"
 import "@/index.css"
 import { onBrowserOpened, onSplit } from "@/lib/ipc"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
@@ -25,43 +26,55 @@ function isGone(key: SessionKey): boolean {
   return snapshot?.status.kind === "connected" && !sessions.has(key)
 }
 
-placesStore.subscribe(() => {
-  pruneGone(isGone)
-  disposeGone(isGone)
-})
-
-startPlaces().catch((error: unknown) => {
-  console.error(error)
-})
-
-onSplit(splitBeside).catch((error: unknown) => {
-  console.error(error)
-})
-
-onBrowserOpened(browserOpened).catch((error: unknown) => {
-  console.error(error)
-})
-
-if (!IS_MOBILE) startBotHistoryPreload()
-
-startBotReports().catch((error: unknown) => {
-  console.error(error)
-})
-
-if (!IS_MOBILE) startAppZoom().catch(report)
-
-if (!IS_MOBILE) startMods().catch(report)
-
-startNotifications().catch(report)
-
-if (IS_MAC && !IS_MOBILE) watchFullscreen().catch(report)
-
 const root = document.getElementById("root")
 if (!root) throw new Error("index.html has no #root")
-createRoot(root).render(
-  <StrictMode>
-    <MotionConfig reducedMotion="user">
-      <App />
-    </MotionConfig>
-  </StrictMode>,
-)
+
+if (isDictationOverlayWindow()) {
+  document.documentElement.classList.add("dictation-overlay-window")
+  createRoot(root).render(
+    <StrictMode>
+      <MotionConfig reducedMotion="user">
+        <DictationOverlayWindow />
+      </MotionConfig>
+    </StrictMode>,
+  )
+} else {
+  placesStore.subscribe(() => {
+    pruneGone(isGone)
+    disposeGone(isGone)
+  })
+
+  startPlaces().catch((error: unknown) => {
+    console.error(error)
+  })
+
+  onSplit(splitBeside).catch((error: unknown) => {
+    console.error(error)
+  })
+
+  onBrowserOpened(browserOpened).catch((error: unknown) => {
+    console.error(error)
+  })
+
+  if (!IS_MOBILE) startBotHistoryPreload()
+
+  startBotReports().catch((error: unknown) => {
+    console.error(error)
+  })
+
+  if (!IS_MOBILE) startAppZoom().catch(report)
+
+  if (!IS_MOBILE) startMods().catch(report)
+
+  startNotifications().catch(report)
+
+  if (IS_MAC && !IS_MOBILE) watchFullscreen().catch(report)
+
+  createRoot(root).render(
+    <StrictMode>
+      <MotionConfig reducedMotion="user">
+        <App />
+      </MotionConfig>
+    </StrictMode>,
+  )
+}
