@@ -108,6 +108,8 @@ export function offlineBannerMessage(online: boolean, host: PlaceSnapshot | unde
       return "Host unreachable — retrying…"
     case "connecting":
       return "Connecting to Host…"
+    case "updating":
+      return null
     case "mismatch":
     case "unsupported":
     case "invalid":

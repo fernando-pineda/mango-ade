@@ -6,6 +6,7 @@ import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
 import { BellIcon } from "@/components/animate-ui/icons/bell"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
+import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
 import { EyeIcon } from "@/components/animate-ui/icons/eye"
 import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
 import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
@@ -42,14 +43,17 @@ import {
   type VaultEntry,
 } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
+import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import type { Icon } from "@/mods/api"
 import { AgentsSection } from "@/settings/agents-section"
 import { NotificationsSection } from "@/settings/notifications-section"
 import { ProvidersSection } from "@/settings/providers-section"
 import { SkillSection } from "@/settings/skill-section"
+import { UpdatesSection } from "@/settings/updates-section"
 import { UsageSection } from "@/settings/usage-section"
 import { placesStore } from "@/state/places"
+import { checkForUpdates, updatesStore } from "@/state/updates"
 import { viewStore } from "@/state/view"
 import { EntryDialog } from "@/vault/entry-dialog"
 import { EntryList, type EntryActions } from "@/vault/entry-list"
@@ -579,7 +583,7 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   )
 }
 
-type MobileSettingsTab = "host" | "skill" | "agents" | "providers" | "notifications" | "usage"
+type MobileSettingsTab = "host" | "skill" | "agents" | "providers" | "notifications" | "updates" | "usage"
 
 const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon }[] = [
   { id: "host", label: "Host", icon: CircuitBoardIcon },
@@ -587,6 +591,7 @@ const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon
   { id: "agents", label: "Agents", icon: BotIcon },
   { id: "providers", label: "Providers", icon: LayersIcon },
   { id: "notifications", label: "Alerts", icon: BellIcon },
+  { id: "updates", label: "Updates", icon: CloudDownloadIcon },
   { id: "usage", label: "Usage", icon: GaugeIcon },
 ]
 
@@ -623,6 +628,9 @@ export function MobileSettingsScreen({
               type="button"
               onClick={() => {
                 setTab(id)
+                if (id === "updates" && updatesStore.get().check === null) {
+                  checkForUpdates().catch(report)
+                }
               }}
             >
               <Icon size={13} />
@@ -646,6 +654,8 @@ export function MobileSettingsScreen({
             <ProvidersSection />
           ) : tab === "notifications" ? (
             <NotificationsSection />
+          ) : tab === "updates" ? (
+            <UpdatesSection hideAppUpdate settings={settings} />
           ) : (
             <UsageSection />
           )}

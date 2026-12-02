@@ -23,6 +23,7 @@ function message(snapshot: PlaceSnapshot): { title: string; description: string 
     case "invalid":
       return { title: `${label} is not configured correctly`, description: status.reason }
     case "connecting":
+    case "updating":
     case "connected":
       return null
   }

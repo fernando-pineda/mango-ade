@@ -11,6 +11,7 @@ export function placeDot(snapshot: PlaceSnapshot): string {
     case "connected":
       return "bg-emerald-400"
     case "connecting":
+    case "updating":
     case "lost":
       return "bg-primary"
     case "unreachable":
@@ -28,6 +29,8 @@ export function placeText(snapshot: PlaceSnapshot): string {
       return "connected"
     case "connecting":
       return "connecting"
+    case "updating":
+      return snapshot.status.targetVersion ? `updating to ${snapshot.status.targetVersion}` : "updating"
     case "lost":
       return "reconnecting"
     case "unreachable":

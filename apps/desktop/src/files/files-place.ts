@@ -4,7 +4,11 @@ import { isConnected, placeText } from "@/lib/place-status"
 export type FileAction = { action: "download" | "terminal" | "send"; enabled: boolean }
 
 function isSettling(snapshot: PlaceSnapshot): boolean {
-  return snapshot.status.kind === "connecting" || snapshot.status.kind === "lost"
+  return (
+    snapshot.status.kind === "connecting" ||
+    snapshot.status.kind === "updating" ||
+    snapshot.status.kind === "lost"
+  )
 }
 
 export function shownPlace(places: readonly PlaceSnapshot[], remembered: PlaceId): PlaceSnapshot | undefined {
