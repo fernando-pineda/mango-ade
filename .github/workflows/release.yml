@@ -82,6 +82,7 @@ jobs:
             security list-keychain -d user -s "$keychain_path" login.keychain-db
             security set-key-partition-list -S apple-tool:,apple: -k "$keychain_pass" "$keychain_path"
           fi
+          unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
 
           if [ -n "$APPLE_API_PRIVATE_KEY" ] && [ -z "${APPLE_API_KEY_PATH:-}" ]; then
             api_key_path="$RUNNER_TEMP/AuthKey.p8"
@@ -89,6 +90,12 @@ jobs:
             cleanup_paths+=("$api_key_path")
             export APPLE_API_KEY_PATH="$api_key_path"
           fi
+
+          for var in APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER APPLE_API_PRIVATE_KEY APPLE_API_KEY_PATH APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!var:-}" ]; then
+              unset "$var"
+            fi
+          done
 
           pnpm --dir apps/desktop install --frozen-lockfile
           pnpm --dir apps/desktop bundle
