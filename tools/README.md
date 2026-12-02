@@ -35,7 +35,6 @@ Auth detection checks file presence and environment variable presence only and n
 - **`bun` 1.3.0 or newer on `PATH` (required)**: `@mango-ade/tools` runs its installer, hooks, and tools on Bun. Invoking via `npx @mango-ade/tools@latest` still requires `bun` on `PATH` (plain `npx` without Bun installed is not supported). Install Bun from [https://bun.sh](https://bun.sh).
 - **At least one supported coding agent CLI on `PATH`**: `agy` (Antigravity), `claude` (Claude Code), `codex` (Codex), `opencode` (OpenCode), `cursor-agent` or `agent` (Cursor), or `gemini` (Gemini CLI).
 - **Tool-specific binaries** checked automatically during install and `--doctor`:
-  - `bun-tools`: `rg`, `diff`, `git`
   - `mango-mem`: `git`
   - `coding-best-practices`: `npx`
 
@@ -49,7 +48,7 @@ Install [Bun](https://bun.sh) first, then run the interactive installer to choos
 bunx @mango-ade/tools@latest               # interactive picker (recommended)
 bunx @mango-ade/tools@latest --all         # install all tools for all detected providers
 bunx @mango-ade/tools@latest --all --providers claude,codex
-bunx @mango-ade/tools@latest --tools bun-tools,mango-mem
+bunx @mango-ade/tools@latest --tools mango-mem,mango-ade
 npx @mango-ade/tools@latest --all          # Node shim (still requires bun >= 1.3.0 on PATH)
 ```
 
@@ -61,17 +60,13 @@ From a local checkout of `mango-ade`, `tools/setup.sh` accepts the same argument
 
 > Bun is required on `PATH` even when invoking via `npx`. Always pin `@latest` with `npx` or `bunx` so an older cached version is not reused.
 
-The installer copies the selected tools to `~/.config/mango-tools/`, registers harness hooks and skills, runs self-tests for `bun-tools` and `mango-mem`, and writes launchers to `~/.local/bin/mango-tools` (and `~/.local/bin/mango-mem` when `mango-mem` is selected), falling back to `~/.bun/bin` if needed.
+The installer copies the selected tools to `~/.config/mango-tools/`, registers harness hooks and skills, runs self-tests for `mango-mem`, and writes launchers to `~/.local/bin/mango-tools` (and `~/.local/bin/mango-mem` when `mango-mem` is selected), falling back to `~/.bun/bin` if needed.
 
 ## Screenshots
 
 ### Installer banner and `mango-tools --doctor`
 
 ![mango-tools ASCII banner and doctor checks](docs/installer-doctor.png)
-
-### Batched scripts and factory recipes with `mango-tools run`
-
-![mango-tools run batched execution and factory recipes](docs/bun-tools-run.png)
 
 ### Path-scoped markdown memories with `mango-mem`
 
@@ -81,8 +76,7 @@ The installer copies the selected tools to `~/.config/mango-tools/`, registers h
 
 | Tool | What it installs |
 | --- | --- |
-| `bun-tools` | One Bun script per step for searches, reads, edits, and shell commands, with 7-day edit history, undo, and reusable recipes. Installs skill, session rule, turn reminder, stop check, and a hook gate that allows only `mango-tools run` in the shell and blocks native file tools on project files. |
-| `mango-mem` | Per-project and global markdown memories outside the repository, with `paths:` glob scoping, nested IDs, `mango-mem` CLI, and `bun-tools` `mem.*` helpers. Installs skill, session rule, turn reminder, and stop check. |
+| `mango-mem` | Per-project and global markdown memories outside the repository, with `paths:` glob scoping, nested IDs, and the `mango-mem` CLI. Installs skill, session rule, turn reminder, and stop check. |
 | `mango-ade` | The `mango` skill (`skill/mango/SKILL.md`) for driving Mango sessions, messages, displays, and secrets. Installs skill only. |
 | `de-slop-communication` | Direct, verified writing rules for replies and user-facing messages. Installs skill, session rule, turn reminder, and final-reply stop check. |
 | `coding-best-practices` | Coding rules, stack best-practice skill discovery via `npx skills`, and a per-project review pack. Installs skill, session rule, turn reminder, and stop check. |
@@ -96,83 +90,14 @@ The installer copies the selected tools to `~/.config/mango-tools/`, registers h
 mango-tools --doctor                    # check bun, harness, required binaries, launchers, hooks, skills, mango daemon
 mango-tools --update                    # install the newest npm version with your current tool selection
 mango-tools --off                       # pause rules and gates for every tool (measurements keep running)
-mango-tools --off bun-tools             # pause rules and gates for one tool
+mango-tools --off mango-mem             # pause rules and gates for one tool
 mango-tools --on [tool]                 # resume all tools or one tool
-mango-tools --stats                     # show turns, tool calls per turn, scripts, and recipe usage
-mango-tools --uninstall bun-tools       # remove one tool (saved data stays in ~/.config/mango-tools)
-mango-tools --uninstall                 # remove all tools, hooks, and launchers (keeps recipes, memories, packs)
-mango-tools --uninstall --purge         # remove everything including recipes, memories, history, and stats
+mango-tools --stats                     # show turns and tool calls per turn by active tool set
+mango-tools --uninstall mango-mem       # remove one tool (saved data stays in ~/.config/mango-tools)
+mango-tools --uninstall                 # remove all tools, hooks, and launchers (keeps memories and review packs)
+mango-tools --uninstall --purge         # remove everything including memories, cache, and stats
 mango-tools --help                      # print full usage
 ```
-
-### Batched Scripts (`mango-tools run`)
-
-Run multiple reads, searches, edits, memory lookups, and shell commands in one step. The label after `run` is 2 to 5 words describing the step. Always single-quote `'EOF'` so the shell leaves the script untouched.
-
-```bash
-mango-tools run "Inspect and update greeting" <<'EOF'
-const [hits, testFiles] = await Promise.all([
-  search("greetUser", "src"),
-  files("*.test.ts", "src"),
-])
-await read("src/greet.ts", 1, 60)
-await edit("src/greet.ts", "Hello", "Welcome")
-await run("bun test src/greet.test.ts")
-EOF
-```
-
-Use raw blocks (`<<<NAME` ... `>>>`) before code whenever text contains backticks, quotes, or `${}`:
-
-```bash
-mango-tools run "Update template string" <<'EOF'
-<<<OLD
-  const label = `order-${id}`;
->>>
-<<<NEW
-  const label = `order:${id}`;
->>>
-await edit("src/order.ts", OLD, NEW)
-EOF
-```
-
-Built-in helpers available as globals inside every script:
-
-| Helper | Description |
-| --- | --- |
-| `read(path, from?, to?)` | Read file lines (returns `null` when missing) |
-| `search(pattern, path?, {glob, context, fixed, ignoreCase})` | Ripgrep regex search returning `[{file, line, text}]` |
-| `files(glob, path?)` | List matching non-ignored file paths |
-| `run(cmd, {cwd, env, timeout})` | Execute a shell command, returning `{code, ok, out}` |
-| `edit(path, old, new, {all})` | Exact replace (throws on 0 matches or multiple matches unless `{all: true}`) |
-| `edits(path, [[old, new], ...])` | Atomic multi-edit on one file |
-| `write(path, content)` | Create or overwrite a file |
-| `diff(path?)` | Print `git diff` |
-| `history()` | Show edit runs for the current project, newest first |
-| `undo(n?)` | Revert the last `n` scripts that changed files (default `1`) |
-| `recipes()`, `recipe(name, args)`, `saveRecipe(name, desc, code, opts)` | List, run, or save reusable parameterized scripts |
-| `mem.{ls,get,for,search,set,rm,reindex,dir}(...)` | Query and update `mango-mem` directly inside a script |
-| `print(value)` | Print filtered values after passing `{quiet: true}` to helpers |
-
-#### History, Undo, and Recipes from the Shell
-
-```bash
-mango-tools run history
-mango-tools run undo                    # revert the last file-changing script
-mango-tools run undo 2                  # revert the last 2 file-changing scripts
-mango-tools run recipes                 # list factory and saved recipes
-mango-tools run recipe git-state commits=5
-mango-tools run recipe test-failures cmd="bun test"
-mango-tools run recipe checks '{"cmds":["bun test","tsc --noEmit"]}'
-```
-
-Factory recipes included out of the box:
-
-- `git-state(commits)`: branch, changed files, diff stat, and recent commits in one call
-- `checks(cmds)`: run commands in parallel and print only failures
-- `find-and-read(pattern, path, context)`: search a pattern and print surrounding lines grouped by file
-- `outline(glob, path)`: print file declarations with line numbers
-- `replace-all(old, new, glob, path)`: exact replace across matching files and print diffs
-- `test-failures(cmd, match)`: run tests and print only failing lines and the summary
 
 ### Markdown Memories (`mango-mem` / `mango-tools mem`)
 
@@ -216,12 +141,11 @@ Global flags supported by every `mango-mem` command:
 
 ## Storage Layout
 
-All installed code, memories, recipes, history, and metrics stay outside your repositories:
+All installed code, memories, review packs, and metrics stay outside your repositories:
 
 | Path | Contents |
 | --- | --- |
-| `~/.config/mango-tools/` | Installed tools, `recipes/`, `memory/<project>/`, `packs/<project>/`, `tools.json`, `providers.json` |
-| `~/.cache/mango-tools/history/` | `bun-tools` edit snapshots for undo (kept 7 days) |
+| `~/.config/mango-tools/` | Installed tools, `memory/<project>/`, `packs/<project>/`, `tools.json`, `providers.json` |
 | `~/.local/state/mango-tools/` | Per-conversation measurements used by `mango-tools --stats` |
 | `~/.local/bin/mango-tools` | Launcher script (`~/.bun/bin/mango-tools` fallback) |
 | `~/.local/bin/mango-mem` | Launcher script when `mango-mem` is installed |

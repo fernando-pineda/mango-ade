@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIG, readJson, writeJson } from "./paths.ts";
+import { configDir, readJson, writeJson } from "./paths.ts";
 
 export type Call = { kind: "shell" | "read" | "edit" | "write" | "search" | "other"; name: string; command: string; path: string; harnessPath: boolean };
 export type Verdict = { deny: string } | "allow" | "ask" | undefined;
@@ -41,22 +41,24 @@ export type Tool = {
   stop?: (ctx: Context) => string | null;
 };
 
-export const NAMES = ["bun-tools", "mango-mem", "mango-ade", "de-slop-communication", "coding-best-practices", "mango-orchestration"];
+export const NAMES = ["mango-mem", "mango-ade", "de-slop-communication", "coding-best-practices", "mango-orchestration"];
 export const LEGACY: Record<string, string> = { "memory-md": "mango-mem" };
-const selectionFile = join(CONFIG, "tools.json");
+export const REMOVED: readonly string[] = ["bun-tools"];
+const selectionFile = () => join(configDir(), "tools.json");
 
 export const canonicalTool = (name: string) => LEGACY[name] ?? name;
 
 export const selection = (): Record<string, "on" | "off"> => {
-  const raw: Record<string, "on" | "off"> = readJson(selectionFile, {});
+  const raw: Record<string, "on" | "off"> = readJson(selectionFile(), {});
   const out: Record<string, "on" | "off"> = {};
   for (const [name, state] of Object.entries(raw)) {
     const key = canonicalTool(name);
+    if (!NAMES.includes(key)) continue;
     if (!(key in out) || name === key) out[key] = state;
   }
   return out;
 };
-export const select = (value: Record<string, "on" | "off">) => writeJson(selectionFile, value);
+export const select = (value: Record<string, "on" | "off">) => writeJson(selectionFile(), value);
 
 export async function load(names: string[], root = join(import.meta.dir, "..")): Promise<Tool[]> {
   return Promise.all(names.map(async (name) => (await import(join(root, name, "tool.ts"))).default));
@@ -66,6 +68,5 @@ export const active = () => load(NAMES.filter((name) => selection()[name] === "o
 export const available = (tool: Tool) => !tool.skill || existsSync(tool.skill.file);
 
 export function changesFiles(call: Call) {
-  if (call.kind === "edit" || call.kind === "write") return !call.path.startsWith(CONFIG);
-  return call.kind === "shell" && /\b(edits?|write)\(\s*(?!["'`][^"'`]*\/mango-tools\/)|\brecipe\(\s*["']replace-all/.test(call.command);
+  return (call.kind === "edit" || call.kind === "write") && !call.path.startsWith(configDir());
 }

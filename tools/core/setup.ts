@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalAdapter, detectedAdapters, discoverAdapterIds, loadAdapters } from "../adapters/registry.ts";
@@ -7,7 +7,7 @@ import { link, unlink } from "./launcher.ts";
 import { header } from "./logo.ts";
 import { CACHE, CONFIG, STATE, readJson, tilde, writeJson } from "./paths.ts";
 import { choose } from "./select.ts";
-import { LEGACY, NAMES, available, canonicalTool, load, select, selection, type Adapter } from "./tools.ts";
+import { LEGACY, NAMES, REMOVED, available, canonicalTool, load, select, selection, type Adapter } from "./tools.ts";
 import { bold, dim, step } from "./ui.ts";
 
 const SOURCE = join(import.meta.dir, "..");
@@ -15,7 +15,6 @@ const PACKAGE = readJson(join(SOURCE, "package.json"), {});
 const VERSION = PACKAGE.version;
 const PROVIDERS_FILE = join(CONFIG, "providers.json");
 const USAGE = `usage: mango-tools [--tools a,b | --all] [--providers a,b]  install or change the installed tools
-       mango-tools run "label" <<'EOF'                      run one bun-tools script; also run recipe <name>, recipes, history, undo [n]
        mango-tools mem <cmd> [args]                         manage markdown memories (same as mango-mem)
        mango-tools --update                                 install the newest version from npm with the same tools
        mango-tools --doctor                                 check bun, providers, hooks, skills and the mango daemon
@@ -76,23 +75,15 @@ async function check() {
   return doctor(isInstalled() ? await active() : await load(NAMES, SOURCE), await allAdapters(SOURCE), isInstalled(), PACKAGE);
 }
 
-function selfTest(withBun: boolean, withMem: boolean) {
+function selfTest(withMem: boolean) {
+  if (!withMem) return;
   const dir = mkdtempSync(join(tmpdir(), "mango-tools-"));
   try {
-    if (withBun) {
-      writeFileSync(join(dir, "file.txt"), "one\n");
-      const script = 'await edit("file.txt", "one", "two", {quiet: true})\nif ((await read("file.txt", {quiet: true})) !== "two") throw new Error("edit failed")\nawait undo({quiet: true})';
-      const run = Bun.spawnSync(["bun", join(CONFIG, "bun-tools/run.ts")], { cwd: dir, stdin: Buffer.from(script), env: { ...process.env, XDG_CACHE_HOME: join(dir, "cache") } });
-      const ok = run.exitCode === 0 && readFileSync(join(dir, "file.txt"), "utf8") === "one\n";
-      if (!ok) fail(`bun-tools self-test failed\n${run.stdout}${run.stderr}`);
-    }
-    if (withMem) {
-      const env = { ...process.env, XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state") };
-      const setRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "set", "smoke/test", "hello body", "-d", "smoke", "-p", "src/**", "--cwd", dir], { env });
-      const forRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "for", "src/a.ts", "--cwd", dir, "--json"], { env });
-      if (setRun.exitCode !== 0 || forRun.exitCode !== 0 || !forRun.stdout.toString().includes("smoke/test")) {
-        fail(`mango-mem self-test failed\n${setRun.stdout}${setRun.stderr}\n${forRun.stdout}${forRun.stderr}`);
-      }
+    const env = { ...process.env, XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state") };
+    const setRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "set", "smoke/test", "hello body", "-d", "smoke", "-p", "src/**", "--cwd", dir], { env });
+    const forRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "for", "src/a.ts", "--cwd", dir, "--json"], { env });
+    if (setRun.exitCode !== 0 || forRun.exitCode !== 0 || !forRun.stdout.toString().includes("smoke/test")) {
+      fail(`mango-mem self-test failed\n${setRun.stdout}${setRun.stderr}\n${forRun.stdout}${forRun.stderr}`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -143,12 +134,11 @@ async function install(args: string[]) {
     rmSync(join(CONFIG, name), { recursive: true, force: true });
     cpSync(join(SOURCE, name), join(CONFIG, name), { recursive: true });
   }
-  for (const name of [...NAMES, ...Object.keys(LEGACY)]) rmSync(join(CONFIG, name), { recursive: true, force: true });
+  for (const name of [...NAMES, ...Object.keys(LEGACY), ...REMOVED]) rmSync(join(CONFIG, name), { recursive: true, force: true });
   for (const name of chosen) cpSync(join(SOURCE, name), join(CONFIG, name), { recursive: true });
   for (const tool of tools.filter((tool) => tool.skill && chosen.includes(tool.name))) {
     cpSync(tool.skill!.file, join(CONFIG, tool.name, "SKILL.md"));
   }
-  if (chosen.includes("bun-tools")) mkdirSync(join(CONFIG, "recipes"), { recursive: true });
   select(Object.fromEntries(chosen.map((name) => [name, before[name] ?? "on"])));
   writeJson(PROVIDERS_FILE, targets.map((adapter) => adapter.id));
   step("ok", "tools", `${chosen.length} in ${tilde(CONFIG)}`);
@@ -158,7 +148,7 @@ async function install(args: string[]) {
   step("ok", "launchers", withMem ? "mango-tools, mango-mem" : "mango-tools");
   await apply(false, targets.map((adapter) => adapter.id));
   step("ok", "providers", targets.map((adapter) => adapter.id).join(", "));
-  selfTest(chosen.includes("bun-tools"), withMem);
+  selfTest(withMem);
   step("ok", "self-test", "passed");
 
   if (!(await check())) process.exit(1);
@@ -169,11 +159,7 @@ const [command = "install", ...rest] = Bun.argv.slice(2);
 const target = rest.find((arg) => !arg.startsWith("--"));
 if (command === "--help" || command === "-h") console.log(USAGE);
 else if (command === "--version" || command === "-v") console.log(VERSION);
-else if (command === "run") {
-  const runner = join(SOURCE, "bun-tools/run.ts");
-  if (!existsSync(runner)) fail("bun-tools is not installed");
-  await (await import(runner)).run(rest);
-} else if (command === "mem") {
+else if (command === "mem") {
   const cli = join(SOURCE, "mango-mem/cli.ts");
   if (!existsSync(cli)) fail("mango-mem is not installed");
   process.exit(await (await import(cli)).main(rest));
@@ -211,10 +197,10 @@ else if (command === "--off" || command === "--on") {
     const ids = discoverAdapterIds(isInstalled() ? CONFIG : SOURCE);
     await apply(true);
     unlink();
-    for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js", ...NAMES, ...Object.keys(LEGACY), "tools.json", "providers.json", ...ids.map((id) => `${id}.json`)]) {
+    for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js", ...NAMES, ...Object.keys(LEGACY), ...REMOVED, "tools.json", "providers.json", ...ids.map((id) => `${id}.json`)]) {
       rmSync(join(CONFIG, name), { recursive: true, force: true });
     }
     if (rest.includes("--purge")) for (const dir of [CONFIG, CACHE, STATE]) rmSync(dir, { recursive: true, force: true });
-    console.log(rest.includes("--purge") ? "mango-tools removed with its recipes, memories, history and measurements." : `mango-tools removed. Recipes, memories and review packs stay in ${CONFIG}.`);
+    console.log(rest.includes("--purge") ? "mango-tools removed with its memories, cache and measurements." : `mango-tools removed. Memories and review packs stay in ${CONFIG}.`);
   }
 } else fail(USAGE);
