@@ -17,6 +17,7 @@ mango-daemon = { path = "crates/mango-daemon" }
 mango-display = { path = "crates/mango-display" }
 mango-files = { path = "crates/mango-files" }
 mango-host = { path = "crates/mango-host" }
+mango-media = { path = "crates/mango-media" }
 mango-protocol = { path = "crates/mango-protocol" }
 mango-session = { path = "crates/mango-session" }
 mango-test-support = { path = "crates/mango-test-support" }

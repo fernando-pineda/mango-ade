@@ -11,6 +11,7 @@ mod keep_alive;
 mod links;
 #[cfg(not(target_os = "ios"))]
 mod local_daemon;
+mod media;
 mod mods;
 mod paste;
 mod permissions;
@@ -213,6 +214,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::bot_update_task,
             commands::bot_delete_task,
             commands::bot_run_task,
+            commands::compress_attachment,
         ])
         .run(tauri::generate_context!())
 }

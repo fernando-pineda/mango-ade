@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Features
+
+- **media**: add automatic video/image compression and video review metadata crate (`crates/mango-media`) and `compress_attachment` Tauri command so oversized attachments (> 12 MB video / > 8 MB image) compress cleanly while under-limit files pass through untouched
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes

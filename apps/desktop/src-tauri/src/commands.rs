@@ -28,6 +28,7 @@ use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
 use crate::keep_alive::KeepAlive;
 use crate::links;
+use crate::media;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
 use crate::permissions::{self, NotificationPermission};
@@ -1012,4 +1013,14 @@ pub async fn bot_run_task(
     task: u64,
 ) -> Result<bots::AutomatedTaskDto, CommandError> {
     bots::run_task(&places.connector(place)?, bot, task).await
+}
+
+#[tauri::command]
+pub async fn compress_attachment(
+    name: Option<String>,
+    mime_type: String,
+    bytes: Vec<u8>,
+    max_bytes: Option<usize>,
+) -> Result<media::CompressedAttachmentDto, CommandError> {
+    media::compress_attachment(name, mime_type, bytes, max_bytes).await
 }
