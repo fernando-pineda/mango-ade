@@ -11,10 +11,12 @@ mod keep_alive;
 mod links;
 #[cfg(not(target_os = "ios"))]
 mod local_daemon;
+mod media;
 mod mods;
 mod paste;
 mod permissions;
 mod place;
+mod push;
 #[cfg(test)]
 mod test_daemon;
 #[cfg(test)]
@@ -63,6 +65,9 @@ pub fn run() -> Result<(), tauri::Error> {
             },
         )
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_mango_push::init())
+        .plugin(tauri_plugin_opener::init())
+
         .setup(|app| {
             #[cfg(target_os = "ios")]
             config::set_config_dir(app.path().app_config_dir()?);
@@ -213,6 +218,13 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::bot_update_task,
             commands::bot_delete_task,
             commands::bot_run_task,
+            commands::register_push_device,
+            commands::unregister_push_device,
+            commands::push_status,
+            commands::compress_attachment,
+            commands::set_app_foreground,
+
+
         ])
         .run(tauri::generate_context!())
 }

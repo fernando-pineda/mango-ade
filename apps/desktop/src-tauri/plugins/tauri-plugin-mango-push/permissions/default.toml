@@ -1,0 +1,9 @@
+[default]
+description = "Default permissions for the Mango push plugin."
+permissions = [
+  "allow-register-remote-notifications",
+  "allow-get-push-token",
+  "allow-get-initial-push-notification",
+  "allow-register-listener",
+  "allow-remove-listener",
+]

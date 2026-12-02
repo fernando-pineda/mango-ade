@@ -1,10 +1,12 @@
-import { lazy, Suspense, useCallback, useMemo, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react"
 
 import { BotDialogs } from "@/bots/bot-dialogs"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { BotNotificationToasts } from "@/notifications/bot-toast"
 import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
 import { quickReplyStore, timelineStore } from "@/notifications/targets"
+import { setAppForeground } from "@/lib/ipc"
+import { report } from "@/lib/report"
 import { useSettings } from "@/settings/use-settings"
 import { closeRequestStore } from "@/state/close-confirmation"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
@@ -57,6 +59,30 @@ export function MobileApp() {
   useMobileViewportLock()
   useLeftEdgeSwipe(!drawerOpen, openDrawer)
 
+  useEffect(() => {
+    let lastActive = document.visibilityState !== "hidden"
+    const sync = (active: boolean) => {
+      if (active === lastActive) return
+      lastActive = active
+      setAppForeground(active).catch(report)
+    }
+    const onVisibility = () => {
+      sync(document.visibilityState !== "hidden")
+    }
+    const onHide = () => {
+      sync(false)
+    }
+    setAppForeground(lastActive).catch(report)
+    document.addEventListener("visibilitychange", onVisibility)
+    window.addEventListener("pagehide", onHide)
+    window.addEventListener("pageshow", onVisibility)
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility)
+      window.removeEventListener("pagehide", onHide)
+      window.removeEventListener("pageshow", onVisibility)
+    }
+  }, [])
+
   const onboarding = needsHostSetup(places, settings) && view === "terminals"
 
   return (
@@ -92,6 +118,7 @@ export function MobileApp() {
 
       <MobileDrawer
         activeSessionKey={activeSession?.key ?? null}
+        hostConfigured={settings === null || settings.host !== null}
         open={drawerOpen}
         onClose={closeDrawer}
         onNewAgent={() => {

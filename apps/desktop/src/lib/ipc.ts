@@ -505,6 +505,35 @@ export async function requestNativeNotificationPermission(): Promise<NativeNotif
   return v.parse(notificationPermissionSchema, await invoke("request_notification_permission"))
 }
 
+export const pushEnvironmentSchema = v.picklist(["sandbox", "production"])
+
+export type PushEnvironment = v.InferOutput<typeof pushEnvironmentSchema>
+
+const pushStatusSchema = v.object({
+  supported: v.boolean(),
+  configured: v.boolean(),
+  deviceCount: v.number(),
+})
+
+export type PushStatus = v.InferOutput<typeof pushStatusSchema>
+
+export async function registerPushDevice(
+  place: PlaceId,
+  token: string,
+  environment: PushEnvironment,
+  deviceName: string | null,
+): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("register_push_device", { place, token, environment, deviceName }))
+}
+
+export async function unregisterPushDevice(place: PlaceId, token: string): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("unregister_push_device", { place, token }))
+}
+
+export async function pushStatus(place: PlaceId): Promise<PushStatus> {
+  return v.parse(pushStatusSchema, await invoke("push_status", { place }))
+}
+
 export async function loadSettings(): Promise<Settings> {
   return v.parse(settingsSchema, await invoke("settings"))
 }
@@ -586,6 +615,10 @@ export function onLocalDaemonIssue(
   return listen("local-daemon-issue", (event) => {
     handler(v.parse(v.nullable(daemonStartupIssueSchema), event.payload))
   })
+}
+
+export async function setAppForeground(active: boolean): Promise<void> {
+  await invoke("set_app_foreground", { active })
 }
 
 export async function latestRelease(): Promise<string | null> {

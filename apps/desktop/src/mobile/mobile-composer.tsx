@@ -28,13 +28,17 @@ export type ComposerAction = {
   label: string
   icon: ReactNode
   destructive?: boolean
+  disabled?: boolean
   onSelect: () => void
 }
 
 export function MobileComposer({
   placeholder,
+  value,
+  onValueChange,
   disabled = false,
   busy = false,
+  stopDisabled = false,
   allowSubmitWhileBusy = false,
   status = "ready",
   showTouchKeys = false,
@@ -47,8 +51,11 @@ export function MobileComposer({
   onTouchKey,
 }: {
   placeholder: string
+  value?: string
+  onValueChange?: (value: string) => void
   disabled?: boolean
   busy?: boolean
+  stopDisabled?: boolean
   allowSubmitWhileBusy?: boolean
   status?: PromptInputStatus
   showTouchKeys?: boolean
@@ -112,10 +119,11 @@ export function MobileComposer({
                 <button
                   key={action.id}
                   className={cn(
-                    "flex h-9 items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 text-[13px] font-medium transition-colors active:bg-white/[0.12]",
+                    "flex h-9 items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 text-[13px] font-medium transition-colors active:bg-white/[0.12] disabled:pointer-events-none disabled:opacity-40",
                     action.destructive ? "text-red-400" : "text-white/90",
                   )}
                   data-composer-action={action.id}
+                  disabled={action.disabled}
                   type="button"
                   onClick={() => {
                     setSheetOpen(false)
@@ -146,11 +154,13 @@ export function MobileComposer({
         commands={commands}
         disabled={disabled}
         initialHistory={initialHistory}
+        value={value}
         variant="mobile"
         onSubmit={(message) => {
           setSheetOpen(false)
           return onSubmit(message)
         }}
+        onValueChange={onValueChange}
       >
         <PromptInputBody>
           <PromptInputAttachments />
@@ -195,6 +205,7 @@ export function MobileComposer({
             <PromptInputQueueButton />
             <PromptInputSubmit
               busy={busy}
+              disabled={busy && stopDisabled ? true : undefined}
               sendLabel="Send message"
               status={status}
               stopLabel="Stop response"

@@ -8,6 +8,8 @@ import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
 
 import { useBotHistory } from "./background-sync"
 import { BotChat } from "./chat"
+import { BotApiErrorCard } from "./error-card"
+import { formatBotApiError } from "./error-format"
 import { effortLabel } from "./effort"
 import { BotHeaderMenu } from "./header-menu"
 import { ComposioDialog } from "./composio-dialog"
@@ -82,10 +84,16 @@ function ChatPane({
 
   if (history === null) return <p className="px-4 py-3 text-muted-foreground">Loading…</p>
   if (history.loaded === null) {
-    return (
-      <p className="px-4 py-3 break-words text-destructive" role="alert">
-        {history.error}
-      </p>
+    return history.error === null ? null : (
+      <div className="p-4">
+        <BotApiErrorCard
+          error={history.error}
+          retrying={history.retrying}
+          onRetry={() => {
+            history.retry()
+          }}
+        />
+      </div>
     )
   }
 
@@ -112,7 +120,10 @@ function ChatPane({
         revalidated={history.revalidated}
         replying={history.loaded.replying}
         savingEffort={savingEffort}
-        subtitle={effortFailure ?? (history.error === null ? subtitle : `Could not refresh: ${history.error}`)}
+        subtitle={
+          effortFailure ??
+          (history.error === null ? subtitle : `Could not refresh: ${formatBotApiError(history.error).summary}`)
+        }
         onEffortChange={(nextEffort) => {
           setSavingEffort(true)
           setEffortFailure(null)

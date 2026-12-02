@@ -1,6 +1,6 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import { useChat } from "@ai-sdk/react"
-import type { ChatStatus, FileUIPart } from "ai"
+import type { ChatStatus } from "ai"
 import { motion, useReducedMotion } from "motion/react"
 import type { AvatarState } from "open-bot-avatar"
 
@@ -39,7 +39,9 @@ import { cn } from "@/lib/utils"
 
 import { BotStatusAvatar } from "./bot-avatar"
 import { useBotBackgroundSync, useBotChatLifecycle } from "./background-sync"
-import { dispatchPreparedBotMessage, UserMessageContent } from "./user-message-content"
+import { BotApiErrorCard } from "./error-card"
+import { useBotErrorRecovery } from "./error-recovery"
+import { UserMessageContent } from "./user-message-content"
 import { ChatEventNotice } from "./chat-event-notice"
 import type { BotUIMessage } from "./chunks"
 import { botSlashCommands } from "./commands"
@@ -163,10 +165,16 @@ export function BotChat({
   const pendingSyncBusy = !revalidated && listedReplying && !running && status !== "error"
   const state = avatarState(status, messages, watching || pendingSyncBusy)
   const busy = running || watching || pendingSyncBusy
-  const sendPrepared = useCallback(
-    (payload: { text: string; files: FileUIPart[] }) => dispatchPreparedBotMessage(sendMessage, payload),
-    [sendMessage],
-  )
+  const { sendPrepared, activeError, retryFailedMessage, dismissError, onRetryAssistantError } =
+    useBotErrorRecovery({
+      messages,
+      error,
+      actionError: stopFailure,
+      setActionError: setStopFailure,
+      sendMessage,
+      clearError,
+      busy,
+    })
   const { queue, submitMessage, pauseBeforeStop, pauseQueue, resumeQueue, clearQueue, removeQueuedItem } =
     useBotChatLifecycle({
       place,
@@ -183,7 +191,7 @@ export function BotChat({
   const choices = effortChoices(efforts, bot.spec.effort)
   const showEffort = efforts.length > 0 || bot.spec.effort !== null
   const currentEffort = effortLabel(efforts, bot.spec.effort)
-  const showEmpty = messages.length === 0 && !watching && stopFailure === null && error === undefined
+  const showEmpty = messages.length === 0 && !watching && activeError === null
   const commands = useMemo(() => botSlashCommands(), [])
   const initialHistory = useMemo(
     () =>
@@ -266,7 +274,11 @@ export function BotChat({
                         <MessageScrollerItem key={itemKey} messageId={message.id}>
                           <Message>
                             <MessageContent className="gap-3 select-text">
-                              <AssistantParts parts={message.parts} streaming={busy && message === messages.at(-1)} />
+                              <AssistantParts
+                                parts={message.parts}
+                                streaming={busy && message === messages.at(-1)}
+                                onRetryError={message === messages.at(-1) ? onRetryAssistantError : undefined}
+                              />
                             </MessageContent>
                           </Message>
                         </MessageScrollerItem>
@@ -281,18 +293,14 @@ export function BotChat({
                         </Message>
                       </MessageScrollerItem>
                     ) : null}
-                    {stopFailure === null ? null : (
-                      <MessageScrollerItem messageId="stop-failure">
-                        <p className="text-sm break-words text-destructive select-text" role="alert">
-                          {stopFailure}
-                        </p>
-                      </MessageScrollerItem>
-                    )}
-                    {error === undefined ? null : (
+                    {activeError === null ? null : (
                       <MessageScrollerItem messageId="chat-error">
-                        <p className="text-sm break-words text-destructive select-text" role="alert">
-                          {error.message}
-                        </p>
+                        <BotApiErrorCard
+                          error={activeError}
+                          retryDisabled={busy}
+                          onDismiss={dismissError}
+                          onRetry={retryFailedMessage}
+                        />
                       </MessageScrollerItem>
                     )}
                   </MessageScrollerContent>
