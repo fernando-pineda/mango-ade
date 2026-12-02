@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::{self, AcpError, AgentDriver, Launch};
 use crate::address::public_web_address;
-use crate::calls::CallsHub;
+use crate::calls::{AckGate, CallsHub, fallback_ack_phrase, lock_gate, strip_spoken_prefix};
 use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
 use crate::peers::{format_peer_bots, resolve_target};
@@ -33,6 +33,7 @@ use crate::provider_error::{is_transient_provider_error, sanitize_provider_error
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
 use crate::store::{BotComposioBinding, Store};
+use crate::voice::sanitize_spoken_text;
 use crate::web_search;
 
 const DATABASE: &str = "bots.sqlite3";
@@ -504,6 +505,19 @@ impl<H: Host> BotsService<H> {
         Self::open_inner(config, host, DEFAULT_RETRY_DELAYS.to_vec(), calls)
     }
 
+    #[doc(hidden)]
+    pub fn open_with_voice_and_ack_options(
+        config: BotsConfig,
+        host: H,
+        endpoints: crate::voice::VoiceEndpoints,
+        ring_timeout: Duration,
+        ack_delay: Duration,
+    ) -> Result<Self, OpenError> {
+        let calls = CallsHub::with_full_options(endpoints, ring_timeout, ack_delay)
+            .map_err(OpenError::Voice)?;
+        Self::open_inner(config, host, DEFAULT_RETRY_DELAYS.to_vec(), calls)
+    }
+
     fn open_inner(
         config: BotsConfig,
         host: H,
@@ -574,6 +588,7 @@ impl<H: Host> BotsService<H> {
         bot: &Bot,
         user_text: &str,
         is_opening: bool,
+        call_id: Option<&str>,
     ) -> Result<String, String> {
         let turn = {
             let mut live = self.shared.live();
@@ -604,7 +619,25 @@ impl<H: Host> BotsService<H> {
                 turn.stop.cancel();
             }
         });
+        let ack_gate = Arc::new(Mutex::new(AckGate::default()));
+        let ack_watcher = if !is_opening {
+            call_id.map(|cid| {
+                self.spawn_voice_ack_watcher(&turn, bot, cid, user_text, ack_gate.clone())
+            })
+        } else {
+            None
+        };
+
         let outcome = self.shared.reply(bot, Some(&input), &recent, &turn).await;
+        let spoken_prefix = {
+            let mut gate = lock_gate(&ack_gate);
+            gate.turn_finished = true;
+            if gate.published {
+                gate.pre_tool_prefix.clone()
+            } else {
+                None
+            }
+        };
         limit.abort();
         let parts = turn.snapshot_parts();
         let next_idle = {
@@ -622,6 +655,9 @@ impl<H: Host> BotsService<H> {
             Err(error) => BotEvent::Failed(error.clone()),
         });
         turn.ended.cancel();
+        if let Some(handle) = ack_watcher {
+            handle.abort();
+        }
         if let Some(idle) = next_idle {
             tokio::spawn(self.shared.clone().stop_when_idle(bot.id, idle));
             if !self.shared.config.compact_after.is_zero() {
@@ -629,7 +665,7 @@ impl<H: Host> BotsService<H> {
             }
         }
         outcome?;
-        let reply = parts
+        let full_reply = parts
             .into_iter()
             .filter_map(|part| match part {
                 Part::Text(text) => Some(text),
@@ -637,7 +673,80 @@ impl<H: Host> BotsService<H> {
             })
             .collect::<Vec<_>>()
             .join(" ");
-        Ok(reply.trim().to_owned())
+        let trimmed_full = full_reply.trim();
+        if let Some(prefix) = spoken_prefix {
+            return Ok(strip_spoken_prefix(trimmed_full, &prefix));
+        }
+        Ok(trimmed_full.to_owned())
+    }
+
+    fn spawn_voice_ack_watcher(
+        &self,
+        turn: &Turn,
+        bot: &Bot,
+        call_id: &str,
+        user_text: &str,
+        ack_gate: Arc<Mutex<AckGate>>,
+    ) -> tokio::task::JoinHandle<()> {
+        let (_, live_rx) = turn.subscribe();
+        let service = self.clone();
+        let bot = bot.clone();
+        let call_id = call_id.to_owned();
+        let user_text = user_text.to_owned();
+        let ack_delay = self.calls_hub().ack_delay();
+        let ended = turn.ended.clone();
+        tokio::spawn(async move {
+            let Some(mut rx) = live_rx else {
+                return;
+            };
+            let mut pre_tool_text = String::new();
+            let delay = tokio::time::sleep(ack_delay);
+            tokio::pin!(delay);
+            let dispatch = |ack_text: String, pre_tool_prefix: Option<String>| {
+                if lock_gate(&ack_gate).turn_finished {
+                    return;
+                }
+                tokio::spawn(async move {
+                    service
+                        .publish_call_spoken_ack(
+                            &call_id,
+                            &bot,
+                            ack_text,
+                            pre_tool_prefix,
+                            ack_gate,
+                        )
+                        .await;
+                });
+            };
+            loop {
+                tokio::select! {
+                    () = ended.cancelled() => return,
+                    () = &mut delay => {
+                        dispatch(fallback_ack_phrase(&user_text).to_owned(), None);
+                        return;
+                    }
+                    received = rx.recv() => match received {
+                        Ok(BotEvent::Text(delta)) => {
+                            pre_tool_text.push_str(&delta);
+                        }
+                        Ok(BotEvent::ToolStarted { .. }) => {
+                            let clean_pre = sanitize_spoken_text(&pre_tool_text);
+                            let (ack_text, pre_tool_prefix) = if !clean_pre.is_empty() {
+                                (clean_pre, Some(pre_tool_text))
+                            } else {
+                                (fallback_ack_phrase(&user_text).to_owned(), None)
+                            };
+                            dispatch(ack_text, pre_tool_prefix);
+                            return;
+                        }
+                        Ok(BotEvent::Finished | BotEvent::Failed(_)) => return,
+                        Ok(_) => {}
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    }
+                }
+            }
+        })
     }
 }
 

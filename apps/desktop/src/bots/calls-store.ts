@@ -58,8 +58,87 @@ export function isVoiceConfigured(settings: VoiceSettings | undefined): boolean 
 }
 
 let stopPlayback: (() => void) | null = null
+let playbackSeq = 0
+let activePlaybackToken = 0
+const clipQueue: AudioClip[] = []
+
+function idlePhaseForActiveCall(state: ActiveCallState): CallLivePhase {
+  return state.busy ? "thinking" : "listening"
+}
+
+function playNextQueuedClip() {
+  if (activePlaybackToken !== 0) return
+  const next = clipQueue.shift()
+  if (next === undefined) {
+    const current = callStore.get()
+    if (current.call?.state === "active" && current.phase === "speaking") {
+      callStore.set({ ...current, phase: idlePhaseForActiveCall(current) })
+    }
+    return
+  }
+  const current = callStore.get()
+  if (current.call?.state !== "active") {
+    clipQueue.length = 0
+    return
+  }
+  callStore.set({ ...current, phase: "speaking", error: null })
+  const token = ++playbackSeq
+  activePlaybackToken = token
+  const handle = playAudioClip(next, {
+    onStart: () => {
+      if (activePlaybackToken !== token) return
+      const active = callStore.get()
+      if (active.call?.state === "active") {
+        callStore.set({ ...active, phase: "speaking", error: null })
+      }
+    },
+    onEnd: () => {
+      if (activePlaybackToken !== token) return
+      activePlaybackToken = 0
+      stopPlayback = null
+      playNextQueuedClip()
+    },
+    onError: (message) => {
+      if (activePlaybackToken !== token) return
+      activePlaybackToken = 0
+      stopPlayback = null
+      const active = callStore.get()
+      if (clipQueue.length > 0 && active.call?.state === "active") {
+        callStore.set({ ...active, error: message })
+        playNextQueuedClip()
+        return
+      }
+      const nextPhase =
+        active.call?.state === "active" && (active.phase === "speaking" || active.phase === "thinking")
+          ? idlePhaseForActiveCall(active)
+          : active.phase
+      callStore.set({ ...active, phase: nextPhase, error: message })
+    },
+  })
+  if (activePlaybackToken === token) {
+    stopPlayback = handle
+  }
+}
+
+function enqueueBotClip(clip: AudioClip | null | undefined) {
+  if (!clip) {
+    if (activePlaybackToken === 0 && clipQueue.length === 0) {
+      const current = callStore.get()
+      if (current.call?.state === "active") {
+        callStore.set({ ...current, phase: idlePhaseForActiveCall(current) })
+      }
+    }
+    return
+  }
+  clipQueue.push(clip)
+  if (activePlaybackToken === 0) {
+    playNextQueuedClip()
+  }
+}
 
 export function stopCurrentSpeech() {
+  clipQueue.length = 0
+  activePlaybackToken = 0
   if (stopPlayback !== null) {
     const fn = stopPlayback
     stopPlayback = null
@@ -67,43 +146,26 @@ export function stopCurrentSpeech() {
   }
   const current = callStore.get()
   if (current.call !== null && current.call.state === "active" && current.phase === "speaking") {
-    callStore.set({ ...current, phase: "listening" })
+    callStore.set({ ...current, phase: idlePhaseForActiveCall(current) })
   }
 }
 
 function playBotClip(clip: AudioClip | null | undefined) {
   stopCurrentSpeech()
-  if (!clip) {
-    const current = callStore.get()
-    if (current.call?.state === "active") {
-      callStore.set({ ...current, phase: "listening" })
-    }
+  enqueueBotClip(clip)
+}
+
+export function applySpokenUpdate(update: { callId: string; text: string; audio: AudioClip }) {
+  const current = callStore.get()
+  if (
+    !current.busy ||
+    current.call === null ||
+    current.call.state !== "active" ||
+    current.call.callId !== update.callId
+  ) {
     return
   }
-  stopPlayback = playAudioClip(clip, {
-    onStart: () => {
-      const current = callStore.get()
-      if (current.call?.state === "active") {
-        callStore.set({ ...current, phase: "speaking", error: null })
-      }
-    },
-    onEnd: () => {
-      stopPlayback = null
-      const current = callStore.get()
-      if (current.call?.state === "active" && current.phase === "speaking") {
-        callStore.set({ ...current, phase: "listening" })
-      }
-    },
-    onError: (message) => {
-      stopPlayback = null
-      const current = callStore.get()
-      const nextPhase =
-        current.call?.state === "active" && (current.phase === "speaking" || current.phase === "thinking")
-          ? "listening"
-          : current.phase
-      callStore.set({ ...current, phase: nextPhase, error: message })
-    },
-  })
+  enqueueBotClip(update.audio)
 }
 
 export function applyCallSnapshot(snapshot: CallSnapshot) {
@@ -266,8 +328,9 @@ export async function submitCallAudioTurn(mimeType: string, audioBase64: string)
     const latest = callStore.get()
     if (latest.call?.callId !== reply.callId) return
     callStore.set({ ...latest, busy: false, error: null })
-    playBotClip(reply.audio)
+    enqueueBotClip(reply.audio)
   } catch (failure: unknown) {
+    stopCurrentSpeech()
     const latest = callStore.get()
     callStore.set({
       ...latest,
@@ -289,8 +352,9 @@ export async function submitCallTextTurn(text: string): Promise<void> {
     const latest = callStore.get()
     if (latest.call?.callId !== reply.callId) return
     callStore.set({ ...latest, busy: false, error: null })
-    playBotClip(reply.audio)
+    enqueueBotClip(reply.audio)
   } catch (failure: unknown) {
+    stopCurrentSpeech()
     const latest = callStore.get()
     callStore.set({
       ...latest,
@@ -329,7 +393,11 @@ export function setCallError(error: string | null) {
 
 export async function startCallEvents(): Promise<() => void> {
   const unlisten = await onCallEvent((event) => {
-    applyCallSnapshot(event.call)
+    if (event.kind === "updated") {
+      applyCallSnapshot(event.call)
+    } else {
+      applySpokenUpdate(event)
+    }
   })
   const connectedPlaces = new Set<PlaceId>()
   const syncConnected = () => {

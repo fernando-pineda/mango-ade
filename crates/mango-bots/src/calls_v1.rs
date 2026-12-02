@@ -67,7 +67,7 @@ impl<H: Host> Service for CallsV1Service<H> {
 
     async fn handle(&self, request: CallsRequestV1, events: EventSink<CallsV1>) -> CallsResponseV1 {
         if matches!(request, CallsRequestV1::Watch) {
-            spawn_watch_events(&self.0.0, events);
+            spawn_watch_events(&self.0.0, events, false);
             return CallsResponseV1::Accepted;
         }
         self.respond(request)

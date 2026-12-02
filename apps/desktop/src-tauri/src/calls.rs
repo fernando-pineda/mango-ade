@@ -391,10 +391,20 @@ impl From<CallTurnReply> for CallTurnReplyDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CallEventDto {
-    pub place: PlaceId,
-    pub call: CallSnapshotDto,
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CallEventDto {
+    #[serde(rename_all = "camelCase")]
+    Updated {
+        place: PlaceId,
+        call: CallSnapshotDto,
+    },
+    #[serde(rename_all = "camelCase")]
+    SpokenUpdate {
+        place: PlaceId,
+        call_id: String,
+        text: String,
+        audio: AudioClipDto,
+    },
 }
 
 fn describe_error(error: CallsError) -> CommandError {
@@ -831,13 +841,29 @@ async fn forward_call_events<F: Family<Event = CallEvent>>(
     publish: &PublishCallEvent,
 ) {
     while let Some(item) = stream.next().await {
-        let Ok(CallEvent::Updated(snapshot)) = item else {
+        let Ok(event) = item else {
             break;
         };
-        publish(&CallEventDto {
-            place,
-            call: CallSnapshotDto::from_protocol(place, snapshot),
-        });
+        match event {
+            CallEvent::Updated(snapshot) => {
+                publish(&CallEventDto::Updated {
+                    place,
+                    call: CallSnapshotDto::from_protocol(place, snapshot),
+                });
+            }
+            CallEvent::SpokenUpdate {
+                call_id,
+                text,
+                audio,
+            } => {
+                publish(&CallEventDto::SpokenUpdate {
+                    place,
+                    call_id,
+                    text,
+                    audio: audio.into(),
+                });
+            }
+        }
     }
 }
 
@@ -1197,5 +1223,55 @@ mod tests {
         let _ = shutdown_tx.send(());
         let _ = server.await;
         let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+    }
+
+    #[test]
+    fn call_event_dto_serializes_tagged_updated_and_spoken_update() {
+        let updated = CallEventDto::Updated {
+            place: PlaceId::Host,
+            call: CallSnapshotDto::from_protocol(
+                PlaceId::Host,
+                CallSnapshot {
+                    call_id: "call-1".to_owned(),
+                    bot: BotId(7),
+                    bot_name: "Ops".to_owned(),
+                    bot_avatar: Avatar {
+                        shape: "circle".to_owned(),
+                        color: "#38bdf8".to_owned(),
+                    },
+                    direction: CallDirection::InboundUser,
+                    state: CallState::Active,
+                    end_reason: None,
+                    reason: "Voice call".to_owned(),
+                    opening_line: "Hey!".to_owned(),
+                    started_at_ms: 1_700_000_000_000,
+                    answered_at_ms: Some(1_700_000_001_000),
+                    ended_at_ms: None,
+                    turns: Vec::new(),
+                },
+            ),
+        };
+        let updated_json = serde_json::to_value(&updated).unwrap();
+        assert_eq!(updated_json["kind"], "updated");
+        assert_eq!(updated_json["place"], "host");
+        assert_eq!(updated_json["call"]["callId"], "call-1");
+
+        let spoken = CallEventDto::SpokenUpdate {
+            place: PlaceId::Host,
+            call_id: "call-1".to_owned(),
+            text: "Sure, checking now.".to_owned(),
+            audio: AudioClip {
+                mime_type: "audio/mpeg".to_owned(),
+                data: vec![1, 2, 3],
+            }
+            .into(),
+        };
+        let spoken_json = serde_json::to_value(&spoken).unwrap();
+        assert_eq!(spoken_json["kind"], "spokenUpdate");
+        assert_eq!(spoken_json["place"], "host");
+        assert_eq!(spoken_json["callId"], "call-1");
+        assert_eq!(spoken_json["text"], "Sure, checking now.");
+        assert_eq!(spoken_json["audio"]["mimeType"], "audio/mpeg");
+        assert_eq!(spoken_json["audio"]["base64"], "AQID");
     }
 }

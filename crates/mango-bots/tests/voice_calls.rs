@@ -674,7 +674,10 @@ async fn voice_call_guardrails_lifecycle_audio_turn_and_history_persistence() {
             .await
             .unwrap()
             .unwrap()
-            .unwrap();
+            .unwrap()
+    else {
+        panic!("expected CallEvent::Updated");
+    };
     assert_eq!(ringing_snap.state, CallState::Ringing);
     assert_eq!(ringing_snap.direction, CallDirection::OutboundBot);
     assert_eq!(
@@ -912,7 +915,10 @@ restricted = true
             .await
             .unwrap()
             .unwrap()
-            .unwrap();
+            .unwrap()
+    else {
+        panic!("expected CallEvent::Updated");
+    };
     assert_eq!(ring1.state, CallState::Ringing);
 
     let CallsResponse::CallEnded(declined) = client
@@ -932,7 +938,10 @@ restricted = true
             .await
             .unwrap()
             .unwrap()
-            .unwrap();
+            .unwrap()
+    else {
+        panic!("expected CallEvent::Updated");
+    };
     assert_eq!(declined_ev.end_reason, Some(CallEndReason::Declined));
 
     let _ = bots_for_trigger
@@ -949,7 +958,10 @@ restricted = true
             .await
             .unwrap()
             .unwrap()
-            .unwrap();
+            .unwrap()
+    else {
+        panic!("expected CallEvent::Updated");
+    };
     assert_eq!(ring2.state, CallState::Ringing);
 
     let CallEvent::Updated(missed) =
@@ -957,7 +969,10 @@ restricted = true
             .await
             .unwrap()
             .unwrap()
-            .unwrap();
+            .unwrap()
+    else {
+        panic!("expected CallEvent::Updated");
+    };
     assert_eq!(missed.call_id, ring2.call_id);
     assert_eq!(missed.state, CallState::Ended);
     assert_eq!(missed.end_reason, Some(CallEndReason::Missed));
@@ -1313,6 +1328,650 @@ async fn single_daemon_serves_calls_v1_and_v2_concurrently_and_preserves_mistral
     };
     assert_eq!(voices.len(), 1);
     assert_eq!(voices[0].id, "fish-voice-1");
+
+    let _ = shutdown_tx.send(());
+    let _ = server.await;
+    mock_handle.abort();
+}
+
+fn write_voice_ack_acp_script(dir: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = r#"#!/usr/bin/env python3
+import json, sys, time
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+def send_text(text):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+def send_tool(call_id, status):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "tool_call", "toolCallId": call_id, "title": "Read", "status": status}}})
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    method = req.get("method")
+    params = req.get("params", {})
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "s-1"}})
+    elif method == "session/prompt":
+        prompt = params.get("prompt", [])
+        text = "\n".join(b.get("text", "") for b in prompt if b.get("type") == "text")
+        if "The owner just called you." in text:
+            send_text("Hey, ready when you are.")
+        elif "MODE_PRETOOL_ONLY" in text:
+            send_text("Sure, checking Downloads now.")
+            send_tool("tc-only", "in_progress")
+            time.sleep(0.35)
+            send_tool("tc-only", "completed")
+        elif "MODE_PRETOOL" in text:
+            send_text("Sure, let me check your Downloads folder right now.")
+            send_tool("tc-1", "in_progress")
+            time.sleep(0.35)
+            send_tool("tc-1", "completed")
+            send_text("Yes, I found notes.txt in your Downloads folder.")
+        elif "MODE_SILENT_TOOL" in text:
+            send_tool("tc-2", "in_progress")
+            time.sleep(0.35)
+            send_tool("tc-2", "completed")
+            send_text("Found one text file in Downloads.")
+        elif "MODE_FAST_NO_TOOL" in text:
+            send_text("All systems are green right now.")
+        elif "MODE_SLOW_STREAMING" in text:
+            send_text("Everything is ")
+            time.sleep(0.45)
+            send_text("green right now.")
+        elif "MODE_END_DURING_TOOL" in text:
+            send_tool("tc-3", "in_progress")
+            time.sleep(0.45)
+            send_tool("tc-3", "completed")
+            send_text("Finished after hangup.")
+        else:
+            send_text("Okay.")
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+"#;
+    let path = dir.join("fake_voice_ack_acp.py");
+    std::fs::write(&path, script).unwrap();
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).unwrap();
+    path
+}
+
+async fn spawn_voice_mock_server_with_tts_delay(
+    tts_delay: Duration,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("POST /v1/tts") && !tts_delay.is_zero() {
+                    tokio::time::sleep(tts_delay).await;
+                }
+                let (status, content_type, body): (&str, &str, Vec<u8>) =
+                    if first_line.starts_with("POST /v1/tts") {
+                        (
+                            "200 OK",
+                            "audio/mpeg",
+                            vec![0xff, 0xfb, 0x90, 0x64, 0x11, 0x22],
+                        )
+                    } else {
+                        ("404 Not Found", "application/json", b"{}".to_vec())
+                    };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_call_emits_immediate_spoken_ack_for_tools_and_slow_turns() {
+    let temp = TempDir::new("call-immediate-ack");
+    let script = write_voice_ack_acp_script(&temp.0);
+    let providers_path = temp.0.join("providers.toml");
+    std::fs::write(
+        &providers_path,
+        format!(
+            "[[provider]]\nid = \"capture\"\nlabel = \"Capture\"\ncommand = \"{}\"\ntransport = \"acp\"\nrestricted = true\nenabled = true\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+
+    let (mock_url, mock_handle) = spawn_voice_mock_server_with_tts_delay(Duration::ZERO).await;
+    let socket = temp.0.join("daemon.sock");
+    let host = TestHost::default();
+    let bots = BotsService::open_with_voice_and_ack_options(
+        BotsConfig {
+            state_dir: temp.0.join("bots"),
+            providers_file: providers_path,
+            mango_program: write_mango_wrapper(&temp.0),
+            daemon_socket: socket.clone(),
+            composio_base_url: None,
+            mcp_home: None,
+            task_poll_interval: None,
+            compact_after: Duration::from_secs(600),
+            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+        },
+        host,
+        VoiceEndpoints {
+            fish_base_url: mock_url,
+            ..VoiceEndpoints::default()
+        },
+        Duration::from_secs(30),
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    let calls = bots.calls_service();
+    let calls_v1 = bots.calls_v1_service();
+    let services = Services::new()
+        .with(bots)
+        .unwrap()
+        .with(calls)
+        .unwrap()
+        .with(calls_v1)
+        .unwrap();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let server = tokio::spawn(serve_until(
+        DaemonConfig {
+            socket: socket.clone(),
+            quic_port: None,
+        },
+        NoNetwork,
+        services,
+        async {
+            let _ = shutdown_rx.await;
+        },
+    ));
+    for _ in 0..300 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut client = Client::connect_unix(&socket).await.unwrap();
+    let BotsResponse::Bot(bot) = client
+        .request::<Bots>(BotsRequest::Create(BotSpec {
+            name: "AckBot".to_owned(),
+            avatar: Avatar {
+                shape: "circle".to_owned(),
+                color: "#38bdf8".to_owned(),
+            },
+            provider: "capture".to_owned(),
+            model: None,
+            effort: None,
+            soul: String::new(),
+            instructions: String::new(),
+            turn_reminder: String::new(),
+            calls_enabled: true,
+            call_rules: String::new(),
+            voice_id: Some("voice-1".to_owned()),
+            call_cooldown_secs: Some(0),
+        }))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Bot");
+    };
+
+    let _ = client
+        .request::<Calls>(CallsRequest::SaveVoiceSettings(Box::new(
+            VoiceSettingsUpdate {
+                enabled: true,
+                tts_provider: VoiceProvider::FishAudio,
+                stt_provider: SttProvider::Auto,
+                fish_voice_id: Some("voice-1".to_owned()),
+                fish_model: None,
+                elevenlabs_voice_id: None,
+                elevenlabs_model: None,
+                mistral_voice_id: None,
+                mistral_model: None,
+                quiet_hours_enabled: false,
+                quiet_hours_start: "22:00".to_owned(),
+                quiet_hours_end: "08:00".to_owned(),
+                max_call_duration_secs: 300,
+                default_cooldown_secs: 0,
+                fish_api_key: Some("fish-secret-test".to_owned()),
+                elevenlabs_api_key: None,
+                openai_api_key: None,
+                mistral_api_key: None,
+            },
+        )))
+        .await
+        .unwrap();
+
+    let CallsResponse::CallStarted { call, .. } = client
+        .request::<Calls>(CallsRequest::StartUserCall { bot: bot.id })
+        .await
+        .unwrap()
+    else {
+        panic!("expected CallStarted");
+    };
+    let call_id = call.call_id;
+
+    let mut watch_client = Client::connect_unix(&socket).await.unwrap();
+    let (watch_resp, mut call_events) = watch_client
+        .request_stream::<Calls>(CallsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(watch_resp, CallsResponse::Accepted);
+    let _ = tokio::time::timeout(Duration::from_secs(2), call_events.next())
+        .await
+        .unwrap();
+
+    let mut watch_v1_client = Client::connect_unix(&socket).await.unwrap();
+    let (watch_v1_resp, mut call_v1_events) = watch_v1_client
+        .request_stream::<CallsV1>(CallsRequestV1::Watch)
+        .await
+        .unwrap();
+    assert_eq!(watch_v1_resp, CallsResponseV1::Accepted);
+    let _ = tokio::time::timeout(Duration::from_secs(2), call_v1_events.next())
+        .await
+        .unwrap();
+
+    let resp_pretool = client
+        .request::<Calls>(CallsRequest::SendTextTurn {
+            call_id: call_id.clone(),
+            text: "MODE_PRETOOL Check Downloads for a text file".to_owned(),
+        })
+        .await
+        .unwrap();
+    let CallsResponse::TurnReply(reply_pretool) = resp_pretool else {
+        panic!("expected TurnReply, got {resp_pretool:?}");
+    };
+    assert_eq!(
+        reply_pretool.bot_text,
+        "Yes, I found notes.txt in your Downloads folder."
+    );
+    let mut spoken_updates = Vec::new();
+    while let Ok(Some(Ok(event))) =
+        tokio::time::timeout(Duration::from_millis(200), call_events.next()).await
+    {
+        if let CallEvent::SpokenUpdate {
+            call_id: cid,
+            text,
+            audio,
+        } = event
+        {
+            assert_eq!(cid, call_id);
+            assert!(!audio.data.is_empty());
+            spoken_updates.push(text);
+        }
+    }
+    assert_eq!(
+        spoken_updates,
+        vec!["Sure, let me check your Downloads folder right now.".to_owned()]
+    );
+    let mut v1_updated = 0usize;
+    let mut v1_spoken = 0usize;
+    while let Ok(Some(Ok(event))) =
+        tokio::time::timeout(Duration::from_millis(200), call_v1_events.next()).await
+    {
+        match event {
+            CallEvent::Updated(_) => v1_updated += 1,
+            CallEvent::SpokenUpdate { .. } => v1_spoken += 1,
+        }
+    }
+    assert!(
+        v1_updated > 0,
+        "expected CallsV1 watch to receive Updated snapshots"
+    );
+    assert_eq!(
+        v1_spoken, 0,
+        "CallsV1 watch must omit SpokenUpdate for legacy v1 wire compatibility"
+    );
+
+    let CallsResponse::TurnReply(reply_pretool_only) = client
+        .request::<Calls>(CallsRequest::SendTextTurn {
+            call_id: call_id.clone(),
+            text: "MODE_PRETOOL_ONLY Check Downloads".to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected TurnReply");
+    };
+    assert_eq!(
+        reply_pretool_only.bot_text,
+        "Got it. Anything else you need?"
+    );
+    let mut spoken_only = Vec::new();
+    while let Ok(Some(Ok(event))) =
+        tokio::time::timeout(Duration::from_millis(200), call_events.next()).await
+    {
+        if let CallEvent::SpokenUpdate { text, .. } = event {
+            spoken_only.push(text);
+        }
+    }
+    assert_eq!(
+        spoken_only,
+        vec!["Sure, checking Downloads now.".to_owned()]
+    );
+
+    let CallsResponse::TurnReply(reply_en) = client
+        .request::<Calls>(CallsRequest::SendTextTurn {
+            call_id: call_id.clone(),
+            text: "MODE_SILENT_TOOL Check my Downloads folder".to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected TurnReply");
+    };
+    assert_eq!(reply_en.bot_text, "Found one text file in Downloads.");
+    let mut spoken_en = Vec::new();
+    while let Ok(Some(Ok(event))) =
+        tokio::time::timeout(Duration::from_millis(200), call_events.next()).await
+    {
+        if let CallEvent::SpokenUpdate { text, .. } = event {
+            spoken_en.push(text);
+        }
+    }
+    assert_eq!(
+        spoken_en,
+        vec!["One moment, let me check that for you right now.".to_owned()]
+    );
+
+    let CallsResponse::TurnReply(reply_es) = client
+        .request::<Calls>(CallsRequest::SendTextTurn {
+            call_id: call_id.clone(),
+            text: "MODE_SILENT_TOOL ¿Puedes revisar si hay un archivo en mis descargas?".to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected TurnReply");
+    };
+    assert_eq!(reply_es.bot_text, "Found one text file in Downloads.");
+    let mut spoken_es = Vec::new();
+    while let Ok(Some(Ok(event))) =
+        tokio::time::timeout(Duration::from_millis(200), call_events.next()).await
+    {
+        if let CallEvent::SpokenUpdate { text, .. } = event {
+            spoken_es.push(text);
+        }
+    }
+    assert_eq!(
+        spoken_es,
+        vec!["Un momento, déjame revisarlo ahora mismo.".to_owned()]
+    );
+
+    let CallsResponse::TurnReply(reply_fast) = client
+        .request::<Calls>(CallsRequest::SendTextTurn {
+            call_id: call_id.clone(),
+            text: "MODE_FAST_NO_TOOL Quick status?".to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected TurnReply");
+    };
+    assert_eq!(reply_fast.bot_text, "All systems are green right now.");
+    let mut spoken_fast = Vec::new();
+    while let Ok(Some(Ok(event))) =
+        tokio::time::timeout(Duration::from_millis(200), call_events.next()).await
+    {
+        if let CallEvent::SpokenUpdate { text, .. } = event {
+            spoken_fast.push(text);
+        }
+    }
+    assert!(
+        spoken_fast.is_empty(),
+        "expected no ack for fast turn, got {spoken_fast:?}"
+    );
+
+    let CallsResponse::TurnReply(reply_slow) = client
+        .request::<Calls>(CallsRequest::SendTextTurn {
+            call_id: call_id.clone(),
+            text: "MODE_SLOW_STREAMING Check status slowly".to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected TurnReply");
+    };
+    assert_eq!(reply_slow.bot_text, "Everything is green right now.");
+    let mut spoken_slow = Vec::new();
+    while let Ok(Some(Ok(event))) =
+        tokio::time::timeout(Duration::from_millis(200), call_events.next()).await
+    {
+        if let CallEvent::SpokenUpdate { text, .. } = event {
+            spoken_slow.push(text);
+        }
+    }
+    assert_eq!(
+        spoken_slow,
+        vec!["One moment, let me check that for you right now.".to_owned()]
+    );
+
+    let _ = shutdown_tx.send(());
+    let _ = server.await;
+    mock_handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn late_tts_ack_is_suppressed_after_turn_finishes_or_call_ends() {
+    let temp = TempDir::new("call-late-ack-suppressed");
+    let script = write_voice_ack_acp_script(&temp.0);
+    let providers_path = temp.0.join("providers.toml");
+    std::fs::write(
+        &providers_path,
+        format!(
+            "[[provider]]\nid = \"capture\"\nlabel = \"Capture\"\ncommand = \"{}\"\ntransport = \"acp\"\nrestricted = true\nenabled = true\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+
+    let (mock_url, mock_handle) =
+        spawn_voice_mock_server_with_tts_delay(Duration::from_millis(600)).await;
+    let socket = temp.0.join("daemon.sock");
+    let host = TestHost::default();
+    let bots = BotsService::open_with_voice_and_ack_options(
+        BotsConfig {
+            state_dir: temp.0.join("bots"),
+            providers_file: providers_path,
+            mango_program: write_mango_wrapper(&temp.0),
+            daemon_socket: socket.clone(),
+            composio_base_url: None,
+            mcp_home: None,
+            task_poll_interval: None,
+            compact_after: Duration::from_secs(600),
+            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+        },
+        host,
+        VoiceEndpoints {
+            fish_base_url: mock_url,
+            ..VoiceEndpoints::default()
+        },
+        Duration::from_secs(30),
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    let calls = bots.calls_service();
+    let services = Services::new().with(bots).unwrap().with(calls).unwrap();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let server = tokio::spawn(serve_until(
+        DaemonConfig {
+            socket: socket.clone(),
+            quic_port: None,
+        },
+        NoNetwork,
+        services,
+        async {
+            let _ = shutdown_rx.await;
+        },
+    ));
+    for _ in 0..300 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut client = Client::connect_unix(&socket).await.unwrap();
+    let BotsResponse::Bot(bot) = client
+        .request::<Bots>(BotsRequest::Create(BotSpec {
+            name: "LateAckBot".to_owned(),
+            avatar: Avatar {
+                shape: "circle".to_owned(),
+                color: "#38bdf8".to_owned(),
+            },
+            provider: "capture".to_owned(),
+            model: None,
+            effort: None,
+            soul: String::new(),
+            instructions: String::new(),
+            turn_reminder: String::new(),
+            calls_enabled: true,
+            call_rules: String::new(),
+            voice_id: Some("voice-1".to_owned()),
+            call_cooldown_secs: Some(0),
+        }))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Bot");
+    };
+
+    let _ = client
+        .request::<Calls>(CallsRequest::SaveVoiceSettings(Box::new(
+            VoiceSettingsUpdate {
+                enabled: true,
+                tts_provider: VoiceProvider::FishAudio,
+                stt_provider: SttProvider::Auto,
+                fish_voice_id: Some("voice-1".to_owned()),
+                fish_model: None,
+                elevenlabs_voice_id: None,
+                elevenlabs_model: None,
+                mistral_voice_id: None,
+                mistral_model: None,
+                quiet_hours_enabled: false,
+                quiet_hours_start: "22:00".to_owned(),
+                quiet_hours_end: "08:00".to_owned(),
+                max_call_duration_secs: 300,
+                default_cooldown_secs: 0,
+                fish_api_key: Some("fish-secret-test".to_owned()),
+                elevenlabs_api_key: None,
+                openai_api_key: None,
+                mistral_api_key: None,
+            },
+        )))
+        .await
+        .unwrap();
+
+    let CallsResponse::CallStarted { call, .. } = client
+        .request::<Calls>(CallsRequest::StartUserCall { bot: bot.id })
+        .await
+        .unwrap()
+    else {
+        panic!("expected CallStarted");
+    };
+    let call_id = call.call_id;
+
+    let mut watch_client = Client::connect_unix(&socket).await.unwrap();
+    let (watch_resp, mut call_events) = watch_client
+        .request_stream::<Calls>(CallsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(watch_resp, CallsResponse::Accepted);
+    let _ = tokio::time::timeout(Duration::from_secs(2), call_events.next())
+        .await
+        .unwrap();
+
+    let CallsResponse::TurnReply(reply) = client
+        .request::<Calls>(CallsRequest::SendTextTurn {
+            call_id: call_id.clone(),
+            text: "MODE_PRETOOL Check Downloads".to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected TurnReply");
+    };
+    assert!(
+        reply
+            .bot_text
+            .contains("Sure, let me check your Downloads folder right now."),
+        "expected full reply when ack was suppressed, got: {}",
+        reply.bot_text
+    );
+    assert!(
+        reply
+            .bot_text
+            .contains("Yes, I found notes.txt in your Downloads folder."),
+        "got: {}",
+        reply.bot_text
+    );
+
+    let mut late_spoken = Vec::new();
+    while let Ok(Some(Ok(event))) =
+        tokio::time::timeout(Duration::from_millis(350), call_events.next()).await
+    {
+        if let CallEvent::SpokenUpdate { text, .. } = event {
+            late_spoken.push(text);
+        }
+    }
+    assert!(
+        late_spoken.is_empty(),
+        "expected late SpokenUpdate to be suppressed after turn finished, got {late_spoken:?}"
+    );
+
+    let mut turn_client = Client::connect_unix(&socket).await.unwrap();
+    let cid_for_turn = call_id.clone();
+    let turn_task = tokio::spawn(async move {
+        turn_client
+            .request::<Calls>(CallsRequest::SendTextTurn {
+                call_id: cid_for_turn,
+                text: "MODE_END_DURING_TOOL Check Downloads".to_owned(),
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let CallsResponse::CallEnded(ended) = client
+        .request::<Calls>(CallsRequest::EndCall {
+            call_id: call_id.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected CallEnded");
+    };
+    assert_eq!(ended.state, CallState::Ended);
+
+    let _ = turn_task.await;
+
+    let mut post_hangup_spoken = Vec::new();
+    while let Ok(Some(Ok(event))) =
+        tokio::time::timeout(Duration::from_millis(700), call_events.next()).await
+    {
+        if let CallEvent::SpokenUpdate { text, .. } = event {
+            post_hangup_spoken.push(text);
+        }
+    }
+    assert!(
+        post_hangup_spoken.is_empty(),
+        "expected SpokenUpdate to be suppressed after hangup, got {post_hangup_spoken:?}"
+    );
 
     let _ = shutdown_tx.send(());
     let _ = server.await;

@@ -239,6 +239,11 @@ pub enum CallsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallEvent {
     Updated(CallSnapshot),
+    SpokenUpdate {
+        call_id: String,
+        text: String,
+        audio: AudioClip,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,5 +326,46 @@ mod tests {
         let encoded = postcard::to_stdvec(&update).unwrap();
         let decoded: CallsRequest = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, update);
+    }
+
+    #[test]
+    fn call_event_keeps_updated_at_discriminant_zero_and_round_trips_spoken_update() {
+        assert_eq!(Calls::VERSION, 2);
+        let snapshot = CallSnapshot {
+            call_id: "call-1".to_owned(),
+            bot: BotId(7),
+            bot_name: "Ops".to_owned(),
+            bot_avatar: Avatar {
+                shape: "circle".to_owned(),
+                color: "#38bdf8".to_owned(),
+            },
+            direction: CallDirection::InboundUser,
+            state: CallState::Active,
+            end_reason: None,
+            reason: "Voice call".to_owned(),
+            opening_line: "Hey!".to_owned(),
+            started_at_ms: 1_700_000_000_000,
+            answered_at_ms: Some(1_700_000_001_000),
+            ended_at_ms: None,
+            turns: Vec::new(),
+        };
+        let updated = CallEvent::Updated(snapshot);
+        let updated_bytes = postcard::to_stdvec(&updated).unwrap();
+        assert_eq!(updated_bytes.first().copied(), Some(0));
+        let decoded_updated: CallEvent = postcard::from_bytes(&updated_bytes).unwrap();
+        assert_eq!(decoded_updated, updated);
+
+        let spoken = CallEvent::SpokenUpdate {
+            call_id: "call-1".to_owned(),
+            text: "Sure, let me check your Downloads folder right now.".to_owned(),
+            audio: AudioClip {
+                mime_type: "audio/mpeg".to_owned(),
+                data: vec![0xff, 0xfb, 0x90, 0x64],
+            },
+        };
+        let spoken_bytes = postcard::to_stdvec(&spoken).unwrap();
+        assert_eq!(spoken_bytes.first().copied(), Some(1));
+        let decoded_spoken: CallEvent = postcard::from_bytes(&spoken_bytes).unwrap();
+        assert_eq!(decoded_spoken, spoken);
     }
 }

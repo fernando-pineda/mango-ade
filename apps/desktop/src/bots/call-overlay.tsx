@@ -53,7 +53,13 @@ function useCallTimer(active: boolean, startedAtMs: number | null): string {
   return formatDuration((now - startedAtMs) / 1000)
 }
 
-function useCallMicrophone(active: boolean, muted: boolean, autoVad: boolean, phase: CallLivePhase) {
+function useCallMicrophone(
+  active: boolean,
+  muted: boolean,
+  autoVad: boolean,
+  phase: CallLivePhase,
+  busy: boolean,
+) {
   const [micReady, setMicReady] = useState(false)
   const [recording, setRecording] = useState(false)
   const [micError, setMicError] = useState<string | null>(null)
@@ -65,6 +71,7 @@ function useCallMicrophone(active: boolean, muted: boolean, autoVad: boolean, ph
   const phaseRef = useRef(phase)
   const mutedRef = useRef(muted)
   const autoVadRef = useRef(autoVad)
+  const busyRef = useRef(busy)
   const busySendRef = useRef(false)
 
   useEffect(() => {
@@ -76,10 +83,13 @@ function useCallMicrophone(active: boolean, muted: boolean, autoVad: boolean, ph
   useEffect(() => {
     autoVadRef.current = autoVad
   }, [autoVad])
+  useEffect(() => {
+    busyRef.current = busy
+  }, [busy])
 
   const startRecording = useCallback(() => {
     const stream = streamRef.current
-    if (!stream || mutedRef.current || recorderRef.current !== null || busySendRef.current) return
+    if (!stream || mutedRef.current || recorderRef.current !== null || busySendRef.current || busyRef.current) return
     if (typeof MediaRecorder === "undefined") {
       setMicError("Audio recording is not supported in this webview. Use text input below.")
       return
@@ -189,7 +199,7 @@ function useCallMicrophone(active: boolean, muted: boolean, autoVad: boolean, ph
           const level = mutedRef.current ? 0 : Math.min(1, rms * 4)
           setCallAudioLevel(level)
 
-          if (!mutedRef.current && autoVadRef.current && !busySendRef.current) {
+          if (!mutedRef.current && autoVadRef.current && !busySendRef.current && !busyRef.current) {
             const now = Date.now()
             if (phaseRef.current === "speaking" && rms > VAD_BARGE_IN_THRESHOLD) {
               stopCurrentSpeech()
@@ -396,6 +406,7 @@ export function ActiveCallPanel({
     muted,
     autoVad,
     phase,
+    busy,
   )
   const [draft, setDraft] = useState("")
   const transcriptRef = useRef<HTMLDivElement | null>(null)
