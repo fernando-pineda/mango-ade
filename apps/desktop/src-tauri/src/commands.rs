@@ -1058,5 +1058,3 @@ pub async fn compress_attachment(
 pub fn set_app_foreground(places: State<'_, Places>, active: bool) {
     places.set_foreground(active);
 }
-
-
