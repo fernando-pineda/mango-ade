@@ -5,7 +5,8 @@ import { avatarToIndicatorState, BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import type { ListedBot } from "@/bots/ipc"
 import {
-  BOTS_INTERVAL_MS,
+  MOBILE_BOTS_ACTIVE_INTERVAL_MS,
+  MOBILE_BOTS_IDLE_INTERVAL_MS,
   botAvatarStateStore,
   botEditorStore,
   botsStore,
@@ -191,7 +192,7 @@ const FOOTER_ITEMS: readonly { id: Extract<View, "files" | "vault" | "settings">
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ]
 
-function useHostBotsRefresh(connected: boolean) {
+function useHostBotsRefresh(connected: boolean, fast: boolean) {
   const visible = useDocumentVisible()
   useEffect(() => {
     if (!connected) {
@@ -204,21 +205,20 @@ function useHostBotsRefresh(connected: boolean) {
       void refreshBots("host")
     }
     refresh()
-    const timer = setInterval(refresh, BOTS_INTERVAL_MS)
+    const interval = fast ? MOBILE_BOTS_ACTIVE_INTERVAL_MS : MOBILE_BOTS_IDLE_INTERVAL_MS
+    const timer = setInterval(refresh, interval)
     return () => {
       clearInterval(timer)
     }
-  }, [connected, visible])
+  }, [connected, visible, fast])
 }
 
-export function MobileDrawer({
-  open,
+function MobileDrawerContent({
   activeSessionKey,
   onClose,
   onSelectSession,
   onNewAgent,
 }: {
-  open: boolean
   activeSessionKey: SessionKey | null
   onClose: () => void
   onSelectSession: (entry: SessionEntry) => void
@@ -238,8 +238,6 @@ export function MobileDrawer({
 
   const host = hostPlace(places)
   const hostConnected = isConnected(host)
-  useHostBotsRefresh(hostConnected)
-
   const filteredSessions = useMemo(() => hostSessions(sessions), [sessions])
   const rows = useMemo(() => sidebarRows(filteredSessions.values(), pinned, collapsed), [filteredSessions, pinned, collapsed])
   const hostBots = botsByPlace.get("host")
@@ -259,9 +257,7 @@ export function MobileDrawer({
   }
 
   return (
-    <AnimatePresence initial={false}>
-      {open ? (
-        <div className="absolute inset-0 z-40 flex" data-slot="mobile-drawer">
+    <div className="absolute inset-0 z-40 flex" data-slot="mobile-drawer">
           <motion.button
             key="drawer-backdrop"
             animate={{ opacity: 1 }}
@@ -442,6 +438,38 @@ export function MobileDrawer({
             </nav>
           </motion.aside>
         </div>
+  )
+}
+
+export function MobileDrawer({
+  open,
+  activeSessionKey,
+  onClose,
+  onSelectSession,
+  onNewAgent,
+}: {
+  open: boolean
+  activeSessionKey: SessionKey | null
+  onClose: () => void
+  onSelectSession: (entry: SessionEntry) => void
+  onNewAgent: () => void
+}) {
+  const hostConnected = placesStore.use((state) => isConnected(hostPlace(state.places)))
+  const view = viewStore.use((current) => current)
+  const anyReplying = botsStore.use((current) => current.get("host")?.bots.some((entry) => entry.replying) ?? false)
+
+  useHostBotsRefresh(hostConnected, open || view === "bots" || anyReplying)
+
+  return (
+    <AnimatePresence initial={false}>
+      {open ? (
+        <MobileDrawerContent
+          key="mobile-drawer"
+          activeSessionKey={activeSessionKey}
+          onClose={onClose}
+          onNewAgent={onNewAgent}
+          onSelectSession={onSelectSession}
+        />
       ) : null}
     </AnimatePresence>
   )

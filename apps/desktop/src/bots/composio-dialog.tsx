@@ -648,11 +648,32 @@ function ComposioDialogScoped({
 
   useEffect(() => {
     if (!open || pollingTarget === null) return
-    const timer = setInterval(() => {
-      void refresh()
-    }, OAUTH_POLL_INTERVAL_MS)
+    let timer: ReturnType<typeof setInterval> | null = null
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    const start = () => {
+      if (timer !== null || document.visibilityState === "hidden") return
+      timer = setInterval(() => {
+        void refresh()
+      }, OAUTH_POLL_INTERVAL_MS)
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        stop()
+      } else {
+        void refresh()
+        start()
+      }
+    }
+    start()
+    document.addEventListener("visibilitychange", onVisibility)
     return () => {
-      clearInterval(timer)
+      stop()
+      document.removeEventListener("visibilitychange", onVisibility)
     }
   }, [open, pollingTarget, refresh])
 

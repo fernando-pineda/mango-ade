@@ -3,7 +3,7 @@ use std::fs::DirBuilder;
 use std::future::Future;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -102,6 +102,14 @@ pub trait Host: Send + Sync + 'static {
         agent: SessionId,
         lines: u32,
     ) -> impl Future<Output = Result<String, String>> + Send;
+    fn close_agent(
+        &self,
+        agent: SessionId,
+        tree: bool,
+    ) -> impl Future<Output = Result<Vec<SessionId>, String>> + Send;
+    fn default_agent_cwd(&self) -> impl Future<Output = Option<PathBuf>> + Send {
+        async { None }
+    }
     fn browse(&self, bot: BotId, url: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn screenshot(&self, bot: BotId) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
     fn open_screen(
@@ -2123,6 +2131,22 @@ impl<H: Host> Shared<H> {
                     Err(error) => Err(describe(&error)),
                 }
             }
+            Action::CloseAgent { agent, tree } => {
+                let closed = self.host.close_agent(agent, tree).await?;
+                let message = match closed.as_slice() {
+                    [] => format!("closed agent {}", agent.0),
+                    [only] => format!("closed agent {}", only.0),
+                    many => {
+                        let ids = many
+                            .iter()
+                            .map(|id| id.0.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("closed agents {ids}")
+                    }
+                };
+                Ok(Outcome::Text(message))
+            }
         }
     }
 
@@ -2669,28 +2693,38 @@ impl<H: Host> Shared<H> {
         if spec.args.iter().any(|arg| arg.contains('\0')) {
             return Err("program arguments cannot contain null bytes".to_owned());
         }
-        let cwd = match spec.cwd {
-            Some(dir) => {
-                let trimmed = dir.trim();
-                if trimmed.is_empty() {
-                    return Err("working directory cannot be empty".to_owned());
-                }
-                Some(trimmed.to_owned())
-            }
-            None => None,
-        };
-        if let Some(parent_id) = spec.parent {
+        let parent_cwd = if let Some(parent_id) = spec.parent {
             let agents = self.host.agents().await?;
-            if !agents.iter().any(|info| info.id == parent_id) {
+            let Some(parent) = agents.iter().find(|info| info.id == parent_id) else {
                 return Err(format!("there is no parent agent {}", parent_id.0));
-            }
-        }
+            };
+            Some(PathBuf::from(&parent.cwd))
+        } else {
+            None
+        };
+        let default_cwd = self.host.default_agent_cwd().await;
+        let home = match std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+            Some(value) => Some(PathBuf::from(value)),
+            None => self
+                .host
+                .login_env()
+                .await
+                .into_iter()
+                .find(|(key, value)| key == "HOME" && !value.is_empty())
+                .map(|(_, value)| PathBuf::from(value)),
+        };
+        let cwd = resolve_agent_cwd(
+            spec.cwd,
+            parent_cwd.as_deref(),
+            default_cwd.as_deref(),
+            home.as_deref(),
+        )?;
         let mut command = Vec::with_capacity(1 + spec.args.len());
         command.push(program.to_owned());
         command.extend(spec.args);
         let created = self
             .host
-            .create_agent(spec.parent, name, cwd.as_deref(), command)
+            .create_agent(spec.parent, name, Some(cwd.as_str()), command)
             .await?;
         self.store
             .record_delegation(bot, created.id, now_ms())
@@ -2817,6 +2851,87 @@ struct NewAgent<'a> {
 
 fn is_agent_not_ready(error: &str) -> bool {
     error.contains("not reading its input") || error.contains("has not reported a status")
+}
+
+fn resolve_agent_cwd(
+    requested: Option<&str>,
+    parent_cwd: Option<&Path>,
+    default_cwd: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<String, String> {
+    if let Some(dir) = requested {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() {
+            return Err("working directory cannot be empty".to_owned());
+        }
+        let expanded = expand_tilde(trimmed, home)?;
+        if expanded.is_absolute() {
+            return Ok(expanded.display().to_string());
+        }
+        if let Some(parent) = parent_cwd {
+            return Ok(parent.join(expanded).display().to_string());
+        }
+        if let Some(base) = default_cwd.filter(|dir| !is_home_or_root(dir, home)) {
+            return Ok(base.join(expanded).display().to_string());
+        }
+        return Err(
+            "working directory must be an absolute project path when no parent or project workspace directory is available"
+                .to_owned(),
+        );
+    }
+    if let Some(parent) = parent_cwd
+        && !parent.as_os_str().is_empty()
+    {
+        return Ok(parent.display().to_string());
+    }
+    if let Some(default_dir) = default_cwd {
+        if !is_home_or_root(default_dir, home) {
+            return Ok(default_dir.display().to_string());
+        }
+        return Err(format!(
+            "working directory (`dir`) is required when creating a top-level agent: refusing to default to `{}`; pass an explicit project directory in `dir`",
+            default_dir.display()
+        ));
+    }
+    Err(
+        "working directory (`dir`) is required when creating a top-level agent; pass an explicit project directory in `dir`"
+            .to_owned(),
+    )
+}
+
+fn expand_tilde(path: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    if path == "~" {
+        return home
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "cannot expand `~`: HOME is not set".to_owned());
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return home
+            .map(|dir| dir.join(rest))
+            .ok_or_else(|| "cannot expand `~/`: HOME is not set".to_owned());
+    }
+    Ok(PathBuf::from(path))
+}
+
+fn is_home_or_root(dir: &Path, home: Option<&Path>) -> bool {
+    if paths_equivalent(dir, Path::new("/")) {
+        return true;
+    }
+    home.is_some_and(|home| paths_equivalent(dir, home))
+}
+
+fn paths_equivalent(left: &Path, right: &Path) -> bool {
+    if normalized_path(left) == normalized_path(right) {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn normalized_path(path: &Path) -> PathBuf {
+    path.components().collect()
 }
 
 fn match_binding_account<'a>(
@@ -3446,5 +3561,44 @@ mod tests {
         assert!(!is_valid_attachment_id("sub/clip.mp4"));
         assert!(!is_valid_attachment_id(".hidden.mp4"));
         assert!(!is_valid_attachment_id(""));
+    }
+
+    #[test]
+    fn resolve_agent_cwd_refuses_home_or_root_default_and_uses_project_or_parent() {
+        let home = Path::new("/home/alice");
+        let project = Path::new("/home/alice/worktrees/app");
+        let parent = Path::new("/home/alice/worktrees/parent");
+
+        let home_err = resolve_agent_cwd(None, None, Some(home), Some(home)).unwrap_err();
+        assert!(home_err.contains("refusing to default"), "{home_err}");
+
+        let root_err = resolve_agent_cwd(None, None, Some(Path::new("/")), Some(home)).unwrap_err();
+        assert!(root_err.contains("refusing to default"), "{root_err}");
+
+        let missing_err = resolve_agent_cwd(None, None, None, Some(home)).unwrap_err();
+        assert!(missing_err.contains("is required"), "{missing_err}");
+
+        assert_eq!(
+            resolve_agent_cwd(None, None, Some(project), Some(home)).unwrap(),
+            "/home/alice/worktrees/app"
+        );
+        assert_eq!(
+            resolve_agent_cwd(None, Some(parent), Some(home), Some(home)).unwrap(),
+            "/home/alice/worktrees/parent"
+        );
+        assert_eq!(
+            resolve_agent_cwd(Some("~/repos/demo"), None, Some(home), Some(home)).unwrap(),
+            "/home/alice/repos/demo"
+        );
+        assert_eq!(
+            resolve_agent_cwd(Some("sub"), Some(parent), Some(home), Some(home)).unwrap(),
+            "/home/alice/worktrees/parent/sub"
+        );
+        assert_eq!(
+            resolve_agent_cwd(Some("sub"), None, Some(project), Some(home)).unwrap(),
+            "/home/alice/worktrees/app/sub"
+        );
+        assert!(resolve_agent_cwd(Some("sub"), None, Some(home), Some(home)).is_err());
+        assert!(resolve_agent_cwd(Some("   "), None, Some(project), Some(home)).is_err());
     }
 }

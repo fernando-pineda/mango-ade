@@ -39,6 +39,8 @@ import {
 } from "./queue"
 
 export const BOTS_INTERVAL_MS = 1500
+export const MOBILE_BOTS_ACTIVE_INTERVAL_MS = 5_000
+export const MOBILE_BOTS_IDLE_INTERVAL_MS = 15_000
 export const BOT_SEEN_STORAGE_KEY = "mango.bot-seen.v1"
 export const BOT_ACTIVITY_STORAGE_KEY = "mango.bot-activity.v1"
 
@@ -431,9 +433,15 @@ export function processBackgroundBotQueues(place: PlaceId): void {
   }
 }
 
+function sameListedBots(previous: readonly ListedBot[], next: readonly ListedBot[]): boolean {
+  if (previous.length !== next.length) return false
+  return JSON.stringify(previous) === JSON.stringify(next)
+}
+
 export async function refreshBots(place: PlaceId) {
   try {
-    const previous = botsStore.get().get(place)?.bots ?? []
+    const previousState = botsStore.get().get(place)
+    const previous = previousState?.bots ?? []
     const previousReplying = new Map(previous.map((entry) => [entry.bot.id, entry.replying]))
     const bots = await listBots(place)
     for (const listed of bots) {
@@ -445,10 +453,15 @@ export async function refreshBots(place: PlaceId) {
     const liveIds = new Set(bots.map((listed) => listed.bot.id))
     prunePlaceBotTimestamps(place, liveIds)
     prunePinnedBots(place, liveIds)
-    update(place, (previousState) => ({ ...previousState, bots, error: null }))
+    if (previousState === undefined || previousState.error !== null || !sameListedBots(previous, bots)) {
+      update(place, (state) => ({ ...state, bots, error: null }))
+    }
     processBackgroundBotQueues(place)
   } catch (failure) {
-    update(place, (previousState) => ({ ...previousState, error: String(failure) }))
+    const message = String(failure)
+    if (botsStore.get().get(place)?.error !== message) {
+      update(place, (state) => ({ ...state, error: message }))
+    }
   }
 }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 use mango_client::{Client, ClientError};
 use mango_daemon::Services;
 use mango_protocol::core::{Core, CoreRequest, CoreResponse};
-use mango_transport::{HostCredentialPaths, IdentityError, QuicError, QuicListener};
+use mango_transport::{HostCredentialPaths, IdentityError, QuicError, QuicListener, connect_quic};
 use quinn::crypto::rustls::QuicClientConfig;
 use quinn::rustls::client::ResolvesClientCert;
 use quinn::rustls::client::danger::{
@@ -401,4 +401,43 @@ async fn network_listener_appears_once_tailscale_is_up() {
     assert!(std::net::UdpSocket::bind(daemon.quic).is_ok());
     tokio::time::sleep(RETRY * 2).await;
     daemon.wait_for_network().await;
+}
+
+#[tokio::test]
+async fn multiple_clients_multiplex_over_a_single_quic_connection() {
+    let (daemon, identity) = daemon_behind_whois(Whois::User(OWNER)).await;
+
+    let connection = connect_quic(&trusting_client(), daemon.quic, &daemon.credential)
+        .await
+        .expect("quic connection established");
+    assert!(!connection.is_closed());
+
+    let mut first = Client::from_quic(connection.clone())
+        .await
+        .expect("first multiplexed client");
+    let mut second = Client::from_quic(connection.clone())
+        .await
+        .expect("second multiplexed client");
+
+    assert_eq!(
+        first.request::<Core>(CoreRequest::Ping).await.unwrap(),
+        CoreResponse::Pong
+    );
+    assert_eq!(
+        second.request::<Core>(CoreRequest::Ping).await.unwrap(),
+        CoreResponse::Pong
+    );
+
+    drop(first);
+    let mut third = Client::from_quic(connection.clone())
+        .await
+        .expect("third sequential multiplexed client");
+    assert_eq!(
+        third.request::<Core>(CoreRequest::Ping).await.unwrap(),
+        CoreResponse::Pong
+    );
+    assert_eq!(identity.whois_calls(), 1);
+
+    connection.close();
+    assert!(connection.is_closed());
 }

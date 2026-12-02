@@ -35,6 +35,9 @@ const MAX_SIZE: u16 = 1000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const SPLIT_QUEUE: usize = 64;
 const CONNECT_RETRY: Duration = Duration::from_secs(1);
+const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(8);
+const STARTUP_QUIET: Duration = Duration::from_millis(400);
+const PASTE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PASTE_SETTLE: Duration = Duration::from_millis(300);
 const AGENT_PROGRAMS: &[&str] = &[
     "agy",
@@ -181,20 +184,26 @@ impl SessionService {
         self.0.create_session(parent, name, cwd, command).await
     }
 
+    pub async fn close_session(
+        &self,
+        session: SessionId,
+        tree: bool,
+    ) -> Result<Vec<SessionId>, SessionError> {
+        self.0.close_session(session, tree).await
+    }
+
     pub async fn paste_and_enter(
         &self,
         session: SessionId,
         text: String,
     ) -> Result<(), PasteError> {
         let live = self.0.session(session)?;
-        let promptable = self
-            .0
-            .store
-            .get(session)
-            .map_err(SessionError::from)?
-            .is_some_and(|stored| {
-                stored.status.is_some()
-                    || live_program(&live.dir, &stored.command)
+        let stored = self.0.store.get(session).map_err(SessionError::from)?;
+        let has_reported_status = stored.as_ref().is_some_and(|item| item.status.is_some());
+        let promptable = has_reported_status
+            || stored.as_ref().is_some_and(|stored| {
+                read_program(&live.dir).is_some_and(|program| is_agent_program(&program))
+                    || command_program(&stored.command)
                         .is_some_and(|program| is_agent_program(&program))
             });
         if !promptable {
@@ -203,14 +212,17 @@ impl SessionService {
         if live.wire() < PASTE_WIRE {
             return Err(PasteError::Outdated);
         }
+        live.wait_until_prompt_ready(has_reported_status, STARTUP_READY_TIMEOUT, STARTUP_QUIET)
+            .await?;
         let (reply, queued) = oneshot::channel();
         live.request(|id| ToHolder::Paste { id, text }, Pending::Pasted(reply))
             .await
             .map_err(|_| SessionError::Interrupted(session))?;
-        if !queued
+        let written = tokio::time::timeout(PASTE_WRITE_TIMEOUT, queued)
             .await
-            .map_err(|_| SessionError::Interrupted(session))?
-        {
+            .map_err(|_| PasteError::NotReading)?
+            .map_err(|_| SessionError::Interrupted(session))?;
+        if !written {
             return Err(PasteError::NotReading);
         }
         tokio::time::sleep(PASTE_SETTLE).await;
@@ -530,12 +542,18 @@ impl Shared {
         })
     }
 
-    fn register(self: &Arc<Self>, id: SessionId, connection: Connection) -> Arc<Live> {
+    fn register(
+        self: &Arc<Self>,
+        id: SessionId,
+        connection: Connection,
+        prompt_ready: bool,
+    ) -> Arc<Live> {
         let live = Arc::new(Live::new(
             id,
             self.session_dir(id),
             &connection,
             self.watch.clone(),
+            prompt_ready,
         ));
         self.sessions().insert(id, live.clone());
         tokio::spawn(
@@ -572,7 +590,7 @@ impl Shared {
                 }
             }
         };
-        self.register(session.id, connection);
+        self.register(session.id, connection, true);
     }
 
     async fn supervise(self: Arc<Self>, mut supervisor: Supervisor) {
@@ -762,7 +780,7 @@ impl Shared {
                 if parent.is_none() {
                     let _ = self.config.lifecycle.send(Lifecycle::AgentCreated(id));
                 }
-                let live = self.register(id, connection);
+                let live = self.register(id, connection, false);
                 Ok(live_info(&stored, &live))
             }
             Err(error) => {
@@ -800,6 +818,16 @@ impl Shared {
     }
 
     async fn close(&self, session: SessionId, tree: bool) -> Outcome {
+        self.close_session(session, tree)
+            .await
+            .map(SessionResponse::Closed)
+    }
+
+    async fn close_session(
+        &self,
+        session: SessionId,
+        tree: bool,
+    ) -> Result<Vec<SessionId>, SessionError> {
         if !self.is_listed(session) {
             return Err(SessionError::NotFound(session));
         }
@@ -838,7 +866,7 @@ impl Shared {
                 self.forget(id, &dir);
             }
         }
-        Ok(SessionResponse::Closed(ids))
+        Ok(ids)
     }
 
     async fn attach(
@@ -1068,14 +1096,12 @@ fn live_info(stored: &StoredSession, live: &Live) -> SessionInfo {
     }
 }
 
-fn live_program(dir: &SessionDir, command: &[String]) -> Option<String> {
-    read_program(dir).or_else(|| {
-        command
-            .first()
-            .and_then(|program| Path::new(program).file_name())
-            .and_then(|name| name.to_str())
-            .map(str::to_owned)
-    })
+fn command_program(command: &[String]) -> Option<String> {
+    command
+        .first()
+        .and_then(|program| Path::new(program).file_name())
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
 }
 
 fn is_agent_program(program: &str) -> bool {
