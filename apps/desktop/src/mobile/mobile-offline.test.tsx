@@ -519,7 +519,9 @@ describe("mobile offline resilience", () => {
     expect(harness.text()).toContain("Saved question")
     expect(harness.text()).toContain("Saved reply")
     expect(harness.find((el) => el.getAttribute("data-mobile-bot") === "host:1")).not.toBeNull()
-    expect(harness.find((el) => el.getAttribute("data-connect-mcps") !== null)?.disabled).toBe(false)
+    expect(harness.find((el) => el.getAttribute("data-connect-mcps") !== null)).toBeNull()
+    expect(harness.find((el) => el.getAttribute("data-composer-toggle") !== null)).toBeNull()
+    expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(false)
 
     await act(async () => {
       placesStore.set({
@@ -541,19 +543,10 @@ describe("mobile offline resilience", () => {
     const bannerAfterLost = harness.find((el) => el.getAttribute("data-mobile-offline-banner") !== null)
     expect(bannerAfterLost).not.toBeNull()
     expect(harness.text()).toContain("Connection lost — reconnecting…")
-    expect(harness.find((el) => el.getAttribute("data-connect-mcps") !== null)?.disabled).toBe(true)
+    expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(true)
+    expect(harness.find((el) => el.getAttribute("data-composer-toggle") !== null)).toBeNull()
     expect(harness.find((el) => el.getAttribute("data-mobile-new-bot") !== null)?.disabled).toBe(true)
     expect(harness.find((el) => el.getAttribute("data-mobile-new-agent") !== null)?.disabled).toBe(true)
-
-    const toggleButton = harness.find((el) => el.getAttribute("data-composer-toggle") !== null)
-    await act(async () => {
-      toggleButton?.click()
-      await flush()
-    })
-    for (const actionId of ["composio", "screen", "edit", "delete"]) {
-      const actionBtn = harness.find((el) => el.getAttribute("data-composer-action") === actionId)
-      expect(actionBtn?.disabled).toBe(true)
-    }
 
     await act(async () => {
       harness.setOnline(false)
@@ -609,7 +602,7 @@ describe("mobile offline resilience", () => {
       await flush()
     })
     expect(harness.find((el) => el.getAttribute("data-mobile-offline-banner") !== null)).toBeNull()
-    expect(harness.find((el) => el.getAttribute("data-connect-mcps") !== null)?.disabled).toBe(false)
+    expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(false)
     expect(harness.find((el) => el.getAttribute("data-mobile-new-bot") !== null)?.disabled).toBe(false)
     expect(harness.text()).toContain("Server catchup")
     expect(vi.mocked(sendToBot).mock.calls[0]?.[2]).toBe("Queued while offline")

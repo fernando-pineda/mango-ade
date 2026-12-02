@@ -3,6 +3,7 @@ import type { ComponentType } from "react"
 import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { ChevronDownIcon } from "@/components/animate-ui/icons/chevron-down"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
+import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
@@ -16,20 +17,24 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { cn } from "@/lib/utils"
 
 export type BotHeaderMenuHandlers = {
   onOpenConnectMcps: () => void
   onOpenTasks: () => void
+  onOpenScreen?: () => void
   onEditBot: () => void
   onDeleteBot: () => void
 }
+
+type PrimaryActionKey = "onOpenConnectMcps" | "onOpenTasks" | "onOpenScreen" | "onEditBot"
 
 type PrimaryAction = {
   id: string
   label: string
   description: string
   icon: ComponentType<{ className?: string; size?: number }>
-  handlerKey: keyof Omit<BotHeaderMenuHandlers, "onDeleteBot">
+  handlerKey: PrimaryActionKey
 }
 
 const PRIMARY_ACTIONS: readonly PrimaryAction[] = [
@@ -48,6 +53,13 @@ const PRIMARY_ACTIONS: readonly PrimaryAction[] = [
     handlerKey: "onOpenTasks",
   },
   {
+    id: "view-screen",
+    label: "View screen",
+    description: "Inspect live bot display",
+    icon: MaximizeIcon,
+    handlerKey: "onOpenScreen",
+  },
+  {
     id: "edit-bot",
     label: "Edit bot",
     description: "Name, model & instructions",
@@ -57,12 +69,24 @@ const PRIMARY_ACTIONS: readonly PrimaryAction[] = [
 ]
 
 export function BotHeaderMenuItems({
+  disabled = false,
+  tone = "desktop",
   onOpenConnectMcps,
   onOpenTasks,
+  onOpenScreen,
   onEditBot,
   onDeleteBot,
-}: BotHeaderMenuHandlers) {
-  const handlers = { onOpenConnectMcps, onOpenTasks, onEditBot }
+}: BotHeaderMenuHandlers & {
+  disabled?: boolean
+  tone?: "desktop" | "mobile"
+}) {
+  const handlers: Record<PrimaryActionKey, (() => void) | undefined> = {
+    onOpenConnectMcps,
+    onOpenTasks,
+    onOpenScreen,
+    onEditBot,
+  }
+  const mobile = tone === "mobile"
 
   return (
     <>
@@ -72,13 +96,19 @@ export function BotHeaderMenuItems({
         </DropdownMenuLabel>
         <DropdownMenuSeparator className="mx-1.5 my-1 bg-white/[0.08]" />
         {PRIMARY_ACTIONS.map((action) => {
+          const handler = handlers[action.handlerKey]
+          if (handler === undefined) return null
           const Icon = action.icon
           return (
             <DropdownMenuItem
               key={action.id}
-              className="items-center gap-2.5 rounded-xl px-2.5 py-2 focus:bg-white/[0.08] data-highlighted:bg-white/[0.08]"
+              className={cn(
+                "items-center gap-2.5 rounded-xl px-2.5 focus:bg-white/[0.08] data-highlighted:bg-white/[0.08]",
+                mobile ? "min-h-11 py-2.5" : "py-2",
+              )}
               data-bot-action={action.id}
-              onClick={handlers[action.handlerKey]}
+              disabled={disabled}
+              onClick={handler}
             >
               <Icon className="text-muted-foreground" size={15} />
               <div className="flex min-w-0 flex-col gap-0.5">
@@ -91,8 +121,12 @@ export function BotHeaderMenuItems({
       </DropdownMenuGroup>
       <DropdownMenuSeparator className="mx-1.5 my-1 bg-white/[0.08]" />
       <DropdownMenuItem
-        className="items-center gap-2.5 rounded-xl px-2.5 py-2 focus:bg-destructive/15 data-highlighted:bg-destructive/15"
+        className={cn(
+          "items-center gap-2.5 rounded-xl px-2.5 focus:bg-destructive/15 data-highlighted:bg-destructive/15",
+          mobile ? "min-h-11 py-2.5" : "py-2",
+        )}
         data-bot-action="delete-bot"
+        disabled={disabled}
         variant="destructive"
         onClick={onDeleteBot}
       >
@@ -105,25 +139,39 @@ export function BotHeaderMenuItems({
 
 export function BotHeaderMenu({
   defaultOpen,
+  disabled = false,
   open,
+  tone = "desktop",
   onOpenChange,
   onOpenConnectMcps,
   onOpenTasks,
+  onOpenScreen,
   onEditBot,
   onDeleteBot,
 }: BotHeaderMenuHandlers & {
   defaultOpen?: boolean
+  disabled?: boolean
   open?: boolean
+  tone?: "desktop" | "mobile"
   onOpenChange?: (open: boolean) => void
 }) {
+  const mobile = tone === "mobile"
+
   return (
-    <DropdownMenu defaultOpen={defaultOpen} open={open} onOpenChange={onOpenChange}>
+    <DropdownMenu defaultOpen={defaultOpen} disabled={disabled} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
+        disabled={disabled}
         render={
           <Button
             aria-label="Bot actions"
-            className="group/actions h-8 gap-1.5 rounded-full border-white/[0.1] bg-white/[0.04] px-3 text-[13px] font-medium text-foreground/90 hover:bg-white/[0.08] hover:text-foreground aria-expanded:bg-white/[0.1]"
+            className={cn(
+              "group/actions gap-1.5 rounded-full font-medium",
+              mobile
+                ? "h-9 border-white/[0.12] bg-white/[0.06] px-3 text-[12.5px] text-white/95 hover:bg-white/[0.1] hover:text-white active:bg-white/[0.14] aria-expanded:bg-white/[0.14]"
+                : "h-8 border-white/[0.1] bg-white/[0.04] px-3 text-[13px] text-foreground/90 hover:bg-white/[0.08] hover:text-foreground aria-expanded:bg-white/[0.1]",
+            )}
             data-bot-actions-trigger=""
+            disabled={disabled}
             size="sm"
             type="button"
             variant="outline"
@@ -139,15 +187,23 @@ export function BotHeaderMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="w-64 rounded-2xl border border-white/[0.1] bg-[#25262a] p-1.5 shadow-2xl"
+        className={cn(
+          "w-64 rounded-2xl border p-1.5 shadow-2xl",
+          mobile
+            ? "max-w-[calc(100vw-24px)] border-white/[0.12] bg-[#16161a]"
+            : "border-white/[0.1] bg-[#25262a]",
+        )}
         data-bot-actions-menu=""
         side="bottom"
         sideOffset={8}
       >
         <BotHeaderMenuItems
+          disabled={disabled}
+          tone={tone}
           onDeleteBot={onDeleteBot}
           onEditBot={onEditBot}
           onOpenConnectMcps={onOpenConnectMcps}
+          onOpenScreen={onOpenScreen}
           onOpenTasks={onOpenTasks}
         />
       </DropdownMenuContent>

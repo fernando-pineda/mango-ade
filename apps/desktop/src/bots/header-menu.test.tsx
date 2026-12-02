@@ -557,6 +557,7 @@ describe("BotHeaderMenu", () => {
     expect(html).toContain("Connect MCPs")
     expect(html).toContain('data-bot-action="automate-tasks"')
     expect(html).toContain("Automate tasks")
+    expect(html).not.toContain('data-bot-action="view-screen"')
     expect(html).toContain('data-bot-action="edit-bot"')
     expect(html).toContain("Edit bot")
     expect(html).toContain('data-bot-action="delete-bot"')
@@ -614,6 +615,81 @@ describe("BotHeaderMenu", () => {
       expect(entry.spy).toHaveBeenCalledTimes(1)
       expect(harness.container.querySelector("[data-bot-actions-trigger]")?.getAttribute("aria-expanded")).toBe("false")
     }
+
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it("includes View screen in mobile mode when onOpenScreen is provided and respects disabled", () => {
+    const html = renderToStaticMarkup(
+      <DropdownMenu open>
+        <BotHeaderMenuItems
+          tone="mobile"
+          onDeleteBot={noop}
+          onEditBot={noop}
+          onOpenConnectMcps={noop}
+          onOpenScreen={noop}
+          onOpenTasks={noop}
+        />
+      </DropdownMenu>,
+    )
+
+    expect(html).toContain('data-bot-action="connect-mcps"')
+    expect(html).toContain('data-bot-action="automate-tasks"')
+    expect(html).toContain('data-bot-action="view-screen"')
+    expect(html).toContain("View screen")
+    expect(html).toContain('data-bot-action="edit-bot"')
+    expect(html).toContain('data-bot-action="delete-bot"')
+
+    const onOpenScreen = vi.fn()
+    const root = createRoot(harness.container as unknown as HTMLElement)
+    act(() => {
+      root.render(
+        <BotHeaderMenu
+          tone="mobile"
+          onDeleteBot={noop}
+          onEditBot={noop}
+          onOpenConnectMcps={noop}
+          onOpenScreen={onOpenScreen}
+          onOpenTasks={noop}
+        />,
+      )
+    })
+
+    const trigger = harness.container.querySelector("[data-bot-actions-trigger]")
+    expect(trigger?.disabled).toBe(false)
+    act(() => {
+      trigger?.click()
+    })
+    const screenItem = harness.doc.querySelector('[data-bot-action="view-screen"]')
+    expect(screenItem).not.toBeNull()
+    act(() => {
+      screenItem?.click()
+    })
+    expect(onOpenScreen).toHaveBeenCalledTimes(1)
+    expect(harness.container.querySelector("[data-bot-actions-trigger]")?.getAttribute("aria-expanded")).toBe("false")
+
+    act(() => {
+      root.render(
+        <BotHeaderMenu
+          disabled
+          tone="mobile"
+          onDeleteBot={noop}
+          onEditBot={noop}
+          onOpenConnectMcps={noop}
+          onOpenScreen={onOpenScreen}
+          onOpenTasks={noop}
+        />,
+      )
+    })
+
+    const disabledTrigger = harness.container.querySelector("[data-bot-actions-trigger]")
+    expect(disabledTrigger?.disabled).toBe(true)
+    act(() => {
+      disabledTrigger?.click()
+    })
+    expect(disabledTrigger?.getAttribute("aria-expanded")).toBe("false")
 
     act(() => {
       root.unmount()
