@@ -11,6 +11,11 @@ All notable changes to Mango ADE are documented in this file.
 - **ios**: reduce mobile bot polling from 1.5s to 5s active / 15s idle, deduplicate unchanged `refreshBots` store updates, skip desktop-only mods, eager bot history preloading, and hover media scanning on mobile
 - **ios**: pause `open-bot-avatar` canvas animations when idle or hidden, stop empty-state icon loop animation, share a single visibility-aware 30s clock timer (mounted in mobile drawer only while open), and pause timeline/Composio polling while hidden
 
+### Fixes
+
+- **bots**: add `close_agent` MCP tool and `Action::CloseAgent` end-to-end so bots can cleanly close agent sessions (and their subtrees) without hitting CLI caller restrictions
+- **bots**: validate and resolve `create_agent` working directories so omitting `dir` inherits the parent session or project directory and refuses to silently default to `$HOME` or `/`
+- **session**: wait for newly spawned agent startup output to settle and confirm paste writes to the PTY before sending Enter so initial `prompt_agent` calls are not discarded by TUI startup `TCSAFLUSH` or unbracketed paste races
 ## v1.3.1 (2026-12-01)
 
 ### Fixes
