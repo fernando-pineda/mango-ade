@@ -2741,7 +2741,11 @@ async fn bot_create_agent_spawns_top_level_and_child_agents_delivers_prompt_and_
         .iter()
         .find(|info| info.name == "prompted-agent")
         .expect("prompted-agent in session ls");
-    host.wait_for_text(prompted_info.id, "args=--fast");
+    let expected_args = format!(
+        "args=--dangerously-skip-permissions --settings {{\"trustedWorkspaces\":[{}]}} --fast",
+        serde_json::to_string(workdir.to_str().unwrap()).unwrap()
+    );
+    host.wait_for_text(prompted_info.id, &expected_args);
     host.wait_for_text(prompted_info.id, "got:Run check");
 
     let mut report_seen = false;
@@ -3443,4 +3447,214 @@ time.sleep(5)
         .await;
     assert_eq!(failed_tool(&prompted), None, "{prompted:?}");
     host.wait_for_text(agent.id, "SUBMITTED:ship the fix");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prompt_agent_and_create_agent_report_trust_dialog_instead_of_swallowing_prompt() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let workdir = host.dir.join("trust-project");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let pasted_log = host.dir.join("swallowed.log");
+    let bin = host.dir.join("trust-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let trust_tui = bin.join("agy");
+    executable(
+        &trust_tui,
+        &format!(
+            "#!/bin/sh\nprintf 'Do you trust the files in this folder?\\n❯ 1. Yes, proceed\\n  2. No, exit\\n'\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done\n",
+            pasted_log.display()
+        ),
+    );
+
+    let created = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "trust-stuck",
+                    "program": trust_tui.to_string_lossy(),
+                    "dir": workdir.to_string_lossy(),
+                    "prompt": "deploy staging",
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&created), None, "{created:?}");
+    let create_output = created
+        .iter()
+        .find_map(|event| match event {
+            BotEvent::ToolEnded {
+                outcome: Outcome::Text(text),
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("create_agent output");
+    assert!(
+        create_output.contains("initial prompt was not delivered")
+            && create_output.contains("workspace trust")
+            && create_output.contains("Do you trust the files in this folder?"),
+        "{create_output}"
+    );
+
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let agent = listed
+        .iter()
+        .find(|info| info.name == "trust-stuck")
+        .expect("trust-stuck in session ls");
+
+    let prompted = host
+        .turn(
+            bot,
+            &format!(
+                "tool prompt_agent {}",
+                serde_json::json!({
+                    "agent": agent.id.0,
+                    "text": "second attempt",
+                })
+            ),
+        )
+        .await;
+    let failure = failed_tool(&prompted).expect("prompt_agent must fail when trust dialog is up");
+    assert!(
+        failure.contains("workspace trust")
+            && failure.contains("Do you trust the files in this folder?"),
+        "{failure}"
+    );
+    assert!(
+        !pasted_log.exists(),
+        "prompt text must never be pasted into an active trust dialog"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_run_permission_prompt_marks_session_waiting_and_wakes_delegating_bot() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let workdir = host.dir.join("perm-project");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let bin = host.dir.join("perm-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let perm_agent = bin.join("agy");
+    executable(
+        &perm_agent,
+        r#"#!/bin/sh
+echo "AGENT_READY"
+IFS= read -r _task
+echo "Running query..."
+sleep 1
+printf "Tool: psql\nAllow running SELECT count(*) FROM orders? (y/n)\n"
+exec cat
+"#,
+    );
+
+    let mut watch_client = host.client().await;
+    let (watch_response, mut watch_events) = watch_client
+        .request_stream::<Bots>(BotsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(watch_response, BotsResponse::Accepted);
+
+    let created = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "sql-worker",
+                    "program": perm_agent.to_string_lossy(),
+                    "dir": workdir.to_string_lossy(),
+                    "prompt": "count orders",
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&created), None, "{created:?}");
+
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let agent = listed
+        .iter()
+        .find(|info| info.name == "sql-worker")
+        .expect("sql-worker in session ls");
+
+    let report_event = tokio::time::timeout(Duration::from_secs(12), watch_events.next())
+        .await
+        .expect("timed out waiting for permission prompt alert to bot")
+        .expect("watch stream ended")
+        .expect("watch event error");
+    match report_event {
+        BotEvent::Report {
+            bot: reported_bot,
+            message:
+                mango_protocol::bots::ChatMessage {
+                    role: Role::Agent { session, name, .. },
+                    parts,
+                    ..
+                },
+        } => {
+            assert_eq!(reported_bot, bot);
+            assert_eq!(session, agent.id);
+            assert_eq!(name, "sql-worker");
+            let text = parts
+                .iter()
+                .find_map(|part| match part {
+                    Part::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            assert!(
+                text.contains("Allow running SELECT count(*) FROM orders? (y/n)"),
+                "{text}"
+            );
+        }
+        other => panic!("unexpected live event: {other:?}"),
+    }
+
+    let listed_after: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let updated = listed_after
+        .iter()
+        .find(|info| info.id == agent.id)
+        .expect("sql-worker still listed");
+    let status = updated.status.as_ref().expect("waiting status set");
+    assert_eq!(status.state, mango_protocol::session::AgentState::Waiting);
+    assert!(
+        status
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains("Allow running SELECT count(*) FROM orders? (y/n)")),
+        "{status:?}"
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while host.replying(bot).await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "bot wake turn for waiting alert did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    let alert_pos = messages
+        .iter()
+        .position(|message| {
+            matches!(&message.role, Role::Agent { session, .. } if *session == agent.id)
+                && message.parts.iter().any(|part| {
+                    matches!(part, Part::Text(text) if text.contains("Allow running SELECT count(*) FROM orders? (y/n)"))
+                })
+        })
+        .expect("missing waiting alert in bot history");
+    assert_eq!(
+        messages.get(alert_pos + 1).map(|message| &message.role),
+        Some(&Role::Bot),
+        "bot should have woken up and responded to the waiting alert"
+    );
 }

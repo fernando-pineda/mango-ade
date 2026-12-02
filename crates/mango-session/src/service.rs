@@ -25,6 +25,7 @@ use crate::launch::{HolderCommand, LaunchError, launch};
 use crate::launch_alias::{Launch, LaunchAliases};
 use crate::live::{ConnectError, Connection, Live, Pending, Supervisor, connect};
 use crate::login_env::{Env, LoginEnv};
+use crate::prompt_gate::{self, PromptKind};
 use crate::scrollback::read_range;
 use crate::store::{NewSession, Store, StoreError, StoredSession};
 use crate::wire::{HolderSpec, PASTE_WIRE, ToHolder, read_spec};
@@ -39,7 +40,11 @@ const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(8);
 const STARTUP_QUIET: Duration = Duration::from_millis(400);
 const PASTE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PASTE_SETTLE: Duration = Duration::from_millis(300);
+const POST_ENTER_CHECK: Duration = Duration::from_millis(250);
+const PROMPT_SCAN_LINES: u32 = 25;
+const WAITING_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const AGENT_PROGRAMS: &[&str] = &[
+    "agent",
     "agy",
     "aider",
     "amp",
@@ -51,7 +56,9 @@ const AGENT_PROGRAMS: &[&str] = &[
     "gemini",
     "goose",
     "kiro",
+    "kiro-cli",
     "opencode",
+    "prime-agent",
     "vibe",
 ];
 
@@ -225,6 +232,16 @@ impl SessionService {
         }
         live.wait_until_prompt_ready(has_reported_status, STARTUP_READY_TIMEOUT, STARTUP_QUIET)
             .await?;
+        if let Ok(before) = self.0.read(session, PROMPT_SCAN_LINES).await
+            && let Some(blocked) = prompt_gate::detect(&before)
+        {
+            live.reset_prompt_ready();
+            return Err(PasteError::BlockedByPrompt {
+                kind: blocked.kind,
+                excerpt: blocked.excerpt,
+            });
+        }
+        let pasted_text = text.clone();
         let (reply, queued) = oneshot::channel();
         live.request(|id| ToHolder::Paste { id, text }, Pending::Pasted(reply))
             .await
@@ -240,6 +257,16 @@ impl SessionService {
         self.0
             .forward(session, ToHolder::Input(b"\r".to_vec()))
             .await?;
+        tokio::time::sleep(POST_ENTER_CHECK).await;
+        if let Ok(after) = self.0.read(session, PROMPT_SCAN_LINES).await
+            && let Some(blocked) = prompt_gate::detect_excluding(&after, Some(&pasted_text))
+        {
+            live.reset_prompt_ready();
+            return Err(PasteError::BlockedByPrompt {
+                kind: blocked.kind,
+                excerpt: blocked.excerpt,
+            });
+        }
         Ok(())
     }
 
@@ -340,6 +367,7 @@ pub enum PasteError {
     NotReporting,
     Outdated,
     NotReading,
+    BlockedByPrompt { kind: PromptKind, excerpt: String },
 }
 
 impl From<SessionError> for PasteError {
@@ -531,7 +559,7 @@ impl Shared {
 
     fn apply_launch_aliases(&self, command: &[String], cwd: &str) -> Launch {
         match LaunchAliases::load(&self.config.config_file) {
-            Ok(aliases) => aliases.apply(command, cwd),
+            Ok(aliases) => aliases.with_defaults().apply(command, cwd),
             Err(error) => {
                 eprintln!("launch aliases ignored: {error}");
                 LaunchAliases::default().apply(command, cwd)
@@ -686,7 +714,7 @@ impl Shared {
         }
     }
 
-    fn on_detected(&self, id: SessionId, detected: Detected) {
+    fn on_detected(self: &Arc<Self>, id: SessionId, detected: Detected) {
         let stored = match self.store.get(id) {
             Ok(Some(stored)) => stored,
             _ => return,
@@ -696,10 +724,50 @@ impl Shared {
             None => return,
         };
         let next = combined(stored.status.as_ref(), stored.status_at_ms, Some(detected));
-        let prev = live.swap_state(next.as_ref().map(|status| status.state));
-        if let Some(status) = next {
-            self.emit_status_change(&stored, prev, status, live.is_mobile_viewing());
+        let next_state = next.as_ref().map(|status| status.state);
+        if next_state != Some(AgentState::Waiting) {
+            live.set_waiting_text(None);
         }
+        let prev = live.swap_state(next_state);
+        let Some(status) = next else {
+            return;
+        };
+        if prev == Some(status.state)
+            || !matches!(status.state, AgentState::Waiting | AgentState::Done)
+        {
+            return;
+        }
+        if status.state == AgentState::Waiting && status.text.is_none() {
+            let shared = self.clone();
+            let live = live.clone();
+            tokio::spawn(async move {
+                let text = match tokio::time::timeout(
+                    WAITING_READ_TIMEOUT,
+                    shared.read(id, PROMPT_SCAN_LINES),
+                )
+                .await
+                {
+                    Ok(Ok(screen)) => prompt_gate::detect(&screen)
+                        .map(|prompt| prompt.status_summary())
+                        .or_else(|| prompt_gate::tail_excerpt(&screen)),
+                    _ => None,
+                };
+                if !live.is_waiting() {
+                    return;
+                }
+                live.set_waiting_text(text.clone());
+                shared.send_status_change(
+                    &stored,
+                    ReportedStatus {
+                        state: AgentState::Waiting,
+                        text,
+                    },
+                    live.is_mobile_viewing(),
+                );
+            });
+            return;
+        }
+        self.send_status_change(&stored, status, live.is_mobile_viewing());
     }
 
     fn emit_status_change(
@@ -714,6 +782,15 @@ impl Shared {
         {
             return;
         }
+        self.send_status_change(stored, status, mobile_viewing);
+    }
+
+    fn send_status_change(
+        &self,
+        stored: &StoredSession,
+        status: ReportedStatus,
+        mobile_viewing: bool,
+    ) {
         let _ = self
             .config
             .lifecycle
@@ -1038,11 +1115,14 @@ impl Shared {
         self.store.set_status(session, &status, now_ms(), changed)?;
         let live = self.sessions().get(&session).cloned();
         let (prev_state, mobile_viewing) = match live {
-            Some(live) => (
-                live.swap_state(Some(status.state))
-                    .or_else(|| shown.as_ref().map(|shown| shown.state)),
-                live.is_mobile_viewing(),
-            ),
+            Some(live) => {
+                live.set_waiting_text(None);
+                (
+                    live.swap_state(Some(status.state))
+                        .or_else(|| shown.as_ref().map(|shown| shown.state)),
+                    live.is_mobile_viewing(),
+                )
+            }
             None => (shown.as_ref().map(|shown| shown.state), false),
         };
         self.emit_status_change(&stored, prev_state, status, mobile_viewing);
@@ -1175,12 +1255,19 @@ fn subtree(sessions: &[StoredSession], root: SessionId) -> Vec<SessionId> {
 }
 
 fn live_info(stored: &StoredSession, live: &Live) -> SessionInfo {
+    let status = combined(
+        stored.status.as_ref(),
+        stored.status_at_ms,
+        read_detected(&live.dir),
+    )
+    .map(|mut status| {
+        if status.state == AgentState::Waiting && status.text.is_none() {
+            status.text = live.waiting_text();
+        }
+        status
+    });
     SessionInfo {
-        status: combined(
-            stored.status.as_ref(),
-            stored.status_at_ms,
-            read_detected(&live.dir),
-        ),
+        status,
         mobile_viewing: live.is_mobile_viewing(),
         ..info(
             stored,

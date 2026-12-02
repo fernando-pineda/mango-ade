@@ -525,6 +525,96 @@ fn a_malformed_launch_table_leaves_sessions_unchanged_and_is_reported() {
     assert!(log.contains("launch aliases ignored"), "{log}");
 }
 
+#[test]
+fn builtin_launch_defaults_apply_without_config_and_can_opt_out() {
+    let mut host = Host::start();
+    let workdir = host.dir.join("work \"quoted\"");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let fake_agy = host.fake_program("agy");
+    let fake_vibe = host.fake_program("vibe");
+
+    let agy_default = host
+        .ok(
+            None,
+            &[
+                "session",
+                "new",
+                "--name",
+                "agy-default",
+                "--cwd",
+                workdir.to_str().unwrap(),
+                "--",
+                fake_agy.to_str().unwrap(),
+            ],
+        )
+        .trim()
+        .to_owned();
+    host.roots.push(agy_default.clone());
+    let expected_settings = format!(
+        "--dangerously-skip-permissions --settings {{\"trustedWorkspaces\":[{}]}}",
+        serde_json::to_string(workdir.to_str().unwrap()).unwrap()
+    );
+    host.wait_for_lines(&agy_default, &[&format!("args={expected_settings}|")]);
+
+    let vibe_default = host.new_session("vibe-default", &[fake_vibe.to_str().unwrap()]);
+    host.wait_for_lines(&vibe_default, &["args=--auto-approve --trust|"]);
+    assert_eq!(launch_aliases_check(&host)["detail"], "0 loaded");
+
+    host.write_config("[launch.vibe]\ndefaults = false\nargs = [\"--model\", \"small\"]\n");
+    let vibe_custom = host.new_session("vibe-custom", &[fake_vibe.to_str().unwrap()]);
+    host.wait_for_lines(&vibe_custom, &["args=--model small|"]);
+    assert_eq!(launch_aliases_check(&host)["detail"], "1 loaded");
+}
+
+#[test]
+fn spawn_agent_refuses_initial_prompt_when_tui_is_stuck_on_trust_dialog() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = Host::start();
+    let workdir = host.dir.join("untrusted");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let gate_cli = host.dir.join("bin/trust-gate-cli");
+    std::fs::create_dir_all(gate_cli.parent().unwrap()).unwrap();
+    let received_log = host.dir.join("received.log");
+    std::fs::write(
+        &gate_cli,
+        format!(
+            "#!/bin/sh\nprintf 'Do you trust the files in this folder?\\n  1. Yes, proceed\\n  2. No, exit\\n'\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done\n",
+            received_log.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&gate_cli).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&gate_cli, perms).unwrap();
+
+    let output = host.run(
+        None,
+        &[
+            "spawn-agent",
+            "--name",
+            "gated",
+            "--program",
+            gate_cli.to_str().unwrap(),
+            "--dir",
+            workdir.to_str().unwrap(),
+            "--prompt",
+            "run tests",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("workspace trust")
+            && stderr.contains("Do you trust the files in this folder?"),
+        "{stderr}"
+    );
+    assert!(
+        !received_log.exists(),
+        "prompt must not be typed into trust dialog"
+    );
+}
+
 const SECRET: &str = "hunter2-correct-horse";
 
 fn store_secret(host: &Host, name: &str) {

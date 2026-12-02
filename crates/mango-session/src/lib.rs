@@ -10,6 +10,7 @@ mod launch_alias;
 mod live;
 mod login_env;
 mod program_status;
+mod prompt_gate;
 pub mod providers;
 mod screen;
 mod scrollback;
@@ -24,6 +25,10 @@ pub use holder::{HolderError, run_holder};
 pub use launch::HolderCommand;
 pub use launch_alias::{LaunchAliasError, LaunchAliases};
 pub use login_env::{LoginEnvStatus, read_login_env_status};
+pub use prompt_gate::{
+    InteractivePrompt, PromptKind, detect as detect_interactive_prompt,
+    detect_excluding as detect_interactive_prompt_excluding,
+};
 pub use service::{
     Lifecycle, PasteError, SessionConfig, SessionService, SessionServiceError, SessionStatusChange,
 };

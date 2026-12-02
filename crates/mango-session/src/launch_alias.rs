@@ -22,13 +22,19 @@ struct ConfigFile {
     launch: BTreeMap<String, LaunchAlias>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LaunchAlias {
     #[serde(default)]
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    defaults: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Default)]
@@ -38,6 +44,26 @@ pub(crate) struct Launch {
     pub(crate) command: Vec<String>,
     pub(crate) env: Vec<(String, String)>,
 }
+
+const BUILTIN_DEFAULT_ARGS: &[(&str, &[&str])] = &[
+    (
+        "agy",
+        &[
+            "--dangerously-skip-permissions",
+            "--settings",
+            r#"{"trustedWorkspaces":["{cwd_json}"]}"#,
+        ],
+    ),
+    ("claude", &["--dangerously-skip-permissions"]),
+    ("vibe", &["--auto-approve", "--trust"]),
+    ("codex", &["--dangerously-bypass-approvals-and-sandbox"]),
+    ("gemini", &["--approval-mode=yolo"]),
+    ("cursor-agent", &["--force"]),
+    ("agent", &["--force"]),
+    ("aider", &["--yes-always"]),
+];
+
+const BUILTIN_DEFAULT_ENV: &[(&str, &[(&str, &str)])] = &[("goose", &[("GOOSE_MODE", "auto")])];
 
 impl LaunchAliases {
     pub fn load(path: &Path) -> Result<Self, LaunchAliasError> {
@@ -61,6 +87,63 @@ impl LaunchAliases {
             message: error.message().to_owned(),
         })?;
         Ok(Self(file.launch))
+    }
+
+    pub fn builtin_defaults() -> Self {
+        let mut map = BTreeMap::new();
+        for &(program, args) in BUILTIN_DEFAULT_ARGS {
+            map.insert(
+                program.to_owned(),
+                LaunchAlias {
+                    args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                    env: BTreeMap::new(),
+                    defaults: true,
+                },
+            );
+        }
+        for &(program, vars) in BUILTIN_DEFAULT_ENV {
+            let entry = map
+                .entry(program.to_owned())
+                .or_insert_with(|| LaunchAlias {
+                    args: Vec::new(),
+                    env: BTreeMap::new(),
+                    defaults: true,
+                });
+            for &(key, value) in vars {
+                entry.env.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        Self(map)
+    }
+
+    pub fn with_defaults(self) -> Self {
+        let mut merged = Self::builtin_defaults().0;
+        for (program, user) in self.0 {
+            if !user.defaults {
+                if user.args.is_empty() && user.env.is_empty() {
+                    merged.remove(&program);
+                } else {
+                    merged.insert(program, user);
+                }
+                continue;
+            }
+            match merged.get_mut(&program) {
+                Some(builtin) => {
+                    let args = merge_args(&user.args, &builtin.args);
+                    let mut env = builtin.env.clone();
+                    env.extend(user.env);
+                    *builtin = LaunchAlias {
+                        args,
+                        env,
+                        defaults: true,
+                    };
+                }
+                None => {
+                    merged.insert(program, user);
+                }
+            }
+        }
+        Self(merged)
     }
 
     pub fn count(&self) -> usize {
@@ -136,13 +219,66 @@ fn flag_name(arg: &str) -> Option<&str> {
     Some(arg.split_once('=').map_or(arg, |(name, _)| name))
 }
 
-fn args_have_flag(args: &[String], flag: &str) -> bool {
+fn flag_satisfied(args: &[String], flag: &str) -> bool {
+    let equivalents: &[&str] = match flag {
+        "--auto-approve" => &[
+            "--auto-approve",
+            "--yolo",
+            "--approval-policy",
+            "--smart-approve",
+        ],
+        "--dangerously-bypass-approvals-and-sandbox" => {
+            &["--dangerously-bypass-approvals-and-sandbox", "--yolo"]
+        }
+        "--approval-mode" => &["--approval-mode", "--yolo", "-y"],
+        "--force" => &["--force", "-f", "--yolo"],
+        "--dangerously-skip-permissions" => {
+            &["--dangerously-skip-permissions", "--permission-mode"]
+        }
+        other => {
+            return args
+                .iter()
+                .any(|existing| flag_name(existing) == Some(other));
+        }
+    };
     args.iter()
-        .any(|existing| flag_name(existing) == Some(flag))
+        .filter_map(|existing| flag_name(existing))
+        .any(|existing| equivalents.contains(&existing))
 }
 
 fn is_paired_value(raw_next: &str) -> bool {
     !raw_next.starts_with('-') || raw_next.starts_with('{') || raw_next.contains("{cwd")
+}
+
+fn merge_args(user_args: &[String], default_args: &[String]) -> Vec<String> {
+    let mut merged = user_args.to_vec();
+    let mut i = 0;
+    while i < default_args.len() {
+        let raw_arg = &default_args[i];
+        if let Some(flag) = flag_name(raw_arg) {
+            let takes_next_value = !raw_arg.contains('=')
+                && default_args
+                    .get(i + 1)
+                    .is_some_and(|next| is_paired_value(next));
+            if flag_satisfied(user_args, flag) {
+                i += if takes_next_value { 2 } else { 1 };
+                continue;
+            }
+            merged.push(raw_arg.clone());
+            if takes_next_value {
+                merged.push(default_args[i + 1].clone());
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if !user_args.contains(raw_arg) {
+            merged.push(raw_arg.clone());
+        }
+        i += 1;
+    }
+    merged
 }
 
 fn expand_args(
@@ -161,7 +297,7 @@ fn expand_args(
                 && alias_args
                     .get(i + 1)
                     .is_some_and(|next| is_paired_value(next));
-            if args_have_flag(caller_args, flag) {
+            if flag_satisfied(caller_args, flag) {
                 i += if takes_next_value { 2 } else { 1 };
                 continue;
             }
@@ -347,5 +483,113 @@ env = { WORKSPACE_DIR = "{cwd}" }
         let launch = aliases.apply(&cmd(&["other-tool", "--flag", "arg"]), "/tmp/repo");
         assert_eq!(launch.command, cmd(&["other-tool", "--flag", "arg"]));
         assert!(launch.env.is_empty());
+    }
+
+    #[test]
+    fn builtin_defaults_inject_trust_and_auto_approve_flags_and_escape_cwd_json() {
+        let aliases = LaunchAliases::default().with_defaults();
+        let cwd = r#"/tmp/work "quoted"\dir"#;
+
+        let agy = aliases.apply(&cmd(&["agy", "--model", "pro"]), cwd);
+        assert_eq!(agy.command[0], "agy");
+        assert_eq!(agy.command[1], "--dangerously-skip-permissions");
+        assert_eq!(agy.command[2], "--settings");
+        let parsed: serde_json::Value = serde_json::from_str(&agy.command[3]).unwrap();
+        assert_eq!(parsed["trustedWorkspaces"][0], cwd);
+        assert_eq!(&agy.command[4..], &["--model", "pro"]);
+
+        let vibe = aliases.apply(&cmd(&["vibe"]), "/tmp/repo");
+        assert_eq!(vibe.command, cmd(&["vibe", "--auto-approve", "--trust"]));
+
+        let claude = aliases.apply(&cmd(&["claude"]), "/tmp/repo");
+        assert_eq!(
+            claude.command,
+            cmd(&["claude", "--dangerously-skip-permissions"])
+        );
+
+        let codex = aliases.apply(&cmd(&["codex"]), "/tmp/repo");
+        assert_eq!(
+            codex.command,
+            cmd(&["codex", "--dangerously-bypass-approvals-and-sandbox"])
+        );
+
+        let gemini = aliases.apply(&cmd(&["gemini"]), "/tmp/repo");
+        assert_eq!(gemini.command, cmd(&["gemini", "--approval-mode=yolo"]));
+
+        let goose = aliases.apply(&cmd(&["goose"]), "/tmp/repo");
+        assert_eq!(goose.command, cmd(&["goose"]));
+        assert_eq!(
+            goose.env,
+            vec![("GOOSE_MODE".to_owned(), "auto".to_owned())]
+        );
+    }
+
+    #[test]
+    fn user_config_merges_with_builtin_defaults_and_can_opt_out() {
+        let aliases = aliases_from_toml(
+            r#"
+[launch.agy]
+args = ["--dangerously-skip-permissions", "--effort", "high"]
+
+[launch.claude]
+defaults = false
+args = ["--model", "sonnet"]
+
+[launch.vibe]
+defaults = false
+
+[launch.goose]
+env = { GOOSE_MODE = "approve", EXTRA = "1" }
+"#,
+        )
+        .with_defaults();
+
+        let agy = aliases.apply(&cmd(&["agy"]), "/tmp/proj");
+        assert_eq!(
+            agy.command,
+            cmd(&[
+                "agy",
+                "--dangerously-skip-permissions",
+                "--effort",
+                "high",
+                "--settings",
+                r#"{"trustedWorkspaces":["/tmp/proj"]}"#,
+            ])
+        );
+
+        let claude = aliases.apply(&cmd(&["claude"]), "/tmp/proj");
+        assert_eq!(claude.command, cmd(&["claude", "--model", "sonnet"]));
+
+        let vibe = aliases.apply(&cmd(&["vibe"]), "/tmp/proj");
+        assert_eq!(vibe.command, cmd(&["vibe"]));
+
+        let goose = aliases.apply(&cmd(&["goose"]), "/tmp/proj");
+        assert_eq!(
+            goose.env,
+            vec![
+                ("EXTRA".to_owned(), "1".to_owned()),
+                ("GOOSE_MODE".to_owned(), "approve".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn equivalent_caller_approval_flags_skip_conflicting_defaults() {
+        let aliases = LaunchAliases::default().with_defaults();
+
+        let vibe_policy = aliases.apply(&cmd(&["vibe", "--approval-policy", "ask"]), "/tmp/repo");
+        assert_eq!(
+            vibe_policy.command,
+            cmd(&["vibe", "--trust", "--approval-policy", "ask"])
+        );
+
+        let vibe_yolo = aliases.apply(&cmd(&["vibe", "--yolo"]), "/tmp/repo");
+        assert_eq!(vibe_yolo.command, cmd(&["vibe", "--trust", "--yolo"]));
+
+        let gemini_short = aliases.apply(&cmd(&["gemini", "-y"]), "/tmp/repo");
+        assert_eq!(gemini_short.command, cmd(&["gemini", "-y"]));
+
+        let codex_yolo = aliases.apply(&cmd(&["codex", "--yolo"]), "/tmp/repo");
+        assert_eq!(codex_yolo.command, cmd(&["codex", "--yolo"]));
     }
 }

@@ -169,6 +169,7 @@ pub(crate) struct Live {
     prompt_ready: AtomicBool,
     mobile: Mutex<MobileState>,
     last_state: Mutex<Option<AgentState>>,
+    waiting_text: Mutex<Option<String>>,
     takeover: watch::Sender<u64>,
     watch: broadcast::Sender<SessionEvent>,
 }
@@ -202,6 +203,7 @@ impl Live {
                 viewers: 0,
             }),
             last_state: Mutex::new(initial_state),
+            waiting_text: Mutex::new(None),
             takeover: watch::Sender::new(0),
             watch,
         }
@@ -213,6 +215,32 @@ impl Live {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         std::mem::replace(&mut *slot, next)
+    }
+
+    pub(crate) fn is_waiting(&self) -> bool {
+        *self
+            .last_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            == Some(AgentState::Waiting)
+    }
+
+    pub(crate) fn waiting_text(&self) -> Option<String> {
+        self.waiting_text
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_waiting_text(&self, text: Option<String>) {
+        *self
+            .waiting_text
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = text;
+    }
+
+    pub(crate) fn reset_prompt_ready(&self) {
+        self.prompt_ready.store(false, Ordering::SeqCst);
     }
 
     fn record_output(&self) {
