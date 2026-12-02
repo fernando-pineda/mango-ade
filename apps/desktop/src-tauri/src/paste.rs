@@ -5,11 +5,15 @@ use mango_client::Client;
 use mango_files::family::{Files, FilesRequest, FilesResponse, MAX_CHUNK, UploadId};
 use mango_protocol::session::SessionId;
 use serde::Serialize;
+use tauri::{AppHandle, Runtime};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::config::PlaceId;
 use crate::files::refused;
 use crate::place::{CommandError, Connector};
+
+pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
 #[cfg_attr(target_os = "ios", allow(dead_code))]
 pub enum Clipboard {
@@ -69,28 +73,70 @@ impl Source {
     }
 }
 
-#[cfg(target_os = "ios")]
-pub fn read_clipboard() -> Result<Clipboard, CommandError> {
-    Ok(Clipboard::Empty)
+pub fn validate_clipboard_text(text: &str) -> Result<(), CommandError> {
+    if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        return Err(CommandError::Refused(
+            "the clipboard text is too large".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn normalize_clipboard_text(text: String) -> Option<String> {
+    if text.is_empty() { None } else { Some(text) }
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn is_empty_clipboard_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("clipboard is empty")
+        || lower.contains("content not available")
+        || lower.contains("not available in the requested format")
+}
+
+pub fn write_clipboard_text<R: Runtime>(
+    app: &AppHandle<R>,
+    text: String,
+) -> Result<(), CommandError> {
+    validate_clipboard_text(&text)?;
+    if text.is_empty() {
+        app.clipboard().clear().map_err(plugin_unavailable)
+    } else {
+        app.clipboard().write_text(text).map_err(plugin_unavailable)
+    }
 }
 
 #[cfg(target_os = "ios")]
-pub fn read_clipboard_text() -> Result<Option<String>, CommandError> {
-    Ok(None)
+pub fn read_clipboard<R: Runtime>(app: &AppHandle<R>) -> Result<Clipboard, CommandError> {
+    Ok(match read_clipboard_text(app)? {
+        Some(text) => Clipboard::Text(text),
+        None => Clipboard::Empty,
+    })
+}
+
+#[cfg(target_os = "ios")]
+pub fn read_clipboard_text<R: Runtime>(app: &AppHandle<R>) -> Result<Option<String>, CommandError> {
+    match app.clipboard().read_text() {
+        Ok(text) => Ok(normalize_clipboard_text(text)),
+        Err(error) if is_empty_clipboard_message(&error.to_string()) => Ok(None),
+        Err(error) => Err(plugin_unavailable(error)),
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
-pub fn read_clipboard_text() -> Result<Option<String>, CommandError> {
+pub fn read_clipboard_text<R: Runtime>(
+    _app: &AppHandle<R>,
+) -> Result<Option<String>, CommandError> {
     let mut clipboard = arboard::Clipboard::new().map_err(unavailable)?;
     match clipboard.get().text() {
-        Ok(text) if !text.is_empty() => Ok(Some(text)),
-        Ok(_) | Err(arboard::Error::ContentNotAvailable) => Ok(None),
+        Ok(text) => Ok(normalize_clipboard_text(text)),
+        Err(arboard::Error::ContentNotAvailable) => Ok(None),
         Err(error) => Err(unavailable(error)),
     }
 }
 
 #[cfg(not(target_os = "ios"))]
-pub fn read_clipboard() -> Result<Clipboard, CommandError> {
+pub fn read_clipboard<R: Runtime>(_app: &AppHandle<R>) -> Result<Clipboard, CommandError> {
     let mut clipboard = arboard::Clipboard::new().map_err(unavailable)?;
     match clipboard.get().file_list() {
         Ok(files) if !files.is_empty() => return Ok(Clipboard::Files(files)),
@@ -338,6 +384,10 @@ fn unix_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis())
+}
+
+fn plugin_unavailable(error: tauri_plugin_clipboard_manager::Error) -> CommandError {
+    CommandError::Refused(format!("the clipboard is unavailable: {error}"))
 }
 
 #[cfg(not(target_os = "ios"))]

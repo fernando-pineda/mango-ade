@@ -335,6 +335,14 @@ function progressChannel(onProgress: (progress: PasteProgress) => void): Channel
   })
 }
 
+export async function readClipboardText(): Promise<string | null> {
+  return v.parse(v.nullable(v.string()), await invoke("clipboard_read_text"))
+}
+
+export async function writeClipboardText(text: string): Promise<void> {
+  await invoke("clipboard_write_text", { text })
+}
+
 export async function pasteClipboard(
   place: PlaceId,
   session: number,

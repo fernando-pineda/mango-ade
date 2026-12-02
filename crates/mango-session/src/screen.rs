@@ -174,4 +174,17 @@ mod paste_tests {
         screen.feed(b"\x1b[?2004h", |_| {});
         assert_eq!(screen.paste_bytes("a\nb"), b"\x1b[200~a\rb\x1b[201~");
     }
+
+    #[test]
+    fn osc52_sequences_are_not_answered_by_holder_or_replayed_in_snapshots() {
+        let mut screen = Screen::new(Size { cols: 80, rows: 24 });
+        assert!(screen.feed(b"\x1b]52;c;SGVsbG8=\x07", |_| {}).is_empty());
+        assert!(screen.feed(b"\x1b]52;c;?\x07", |_| {}).is_empty());
+        assert!(screen.feed(b"\x1b]52;c;?\x1b\\", |_| {}).is_empty());
+        let snapshot = screen.snapshot(0);
+        assert!(
+            !snapshot.screen.windows(4).any(|w| w == b"]52;"),
+            "snapshot must not replay historical OSC 52 sequences"
+        );
+    }
 }

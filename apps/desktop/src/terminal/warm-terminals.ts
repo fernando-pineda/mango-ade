@@ -24,6 +24,7 @@ import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 
+import { createOsc52Handler, createTerminalCopyController, defaultClientClipboard } from "./clipboard"
 import { findLinks, linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink } from "./links"
 import { linkHint, type LinkHint, type MediaPreviewSource } from "./link-hint"
 import { createMediaPreviewCache, extractMediaTargets, mediaInfoForPath } from "./media-preview-cache"
@@ -370,22 +371,40 @@ function open(
     if (replays > 0) return
     sendInput(place, session, binaryBytes(data)).catch(report)
   })
+  const osc52 = term.parser.registerOscHandler(
+    52,
+    createOsc52Handler({
+      clipboard: defaultClientClipboard,
+      isReplaying: () => replays > 0,
+      isDisposed: () => disposed,
+      sendReply: (bytes) => sendInput(place, session, bytes),
+      onError: report,
+    }),
+  )
   const resized = term.onResize((size) => {
     if (suppressResize) return
     if (attachment !== null) resize(attachment, size).catch(report)
     else pendingResize = true
   })
+  const copyController = createTerminalCopyController({
+    hasSelection: () => term.hasSelection(),
+    getSelection: () => term.getSelection(),
+    clipboard: defaultClientClipboard,
+    onError: report,
+  })
   let swallowNativePaste = false
   term.attachCustomKeyEventHandler((event) => {
     const paste = isPasteKey(event)
     if (event.type !== "keypress") swallowNativePaste = paste && event.type === "keydown"
-    if (!paste) return true
-    if (event.type === "keydown") {
-      event.preventDefault()
-      if (event.repeat) return false
-      void runPaste(key, (onProgress) => pasteClipboard(place, session, onProgress), insert)
+    if (paste) {
+      if (event.type === "keydown") {
+        event.preventDefault()
+        if (event.repeat) return false
+        void runPaste(key, (onProgress) => pasteClipboard(place, session, onProgress), insert)
+      }
+      return false
     }
-    return false
+    return copyController.onKeyEvent(event)
   })
   const onNativePaste = (event: ClipboardEvent) => {
     if (!swallowNativePaste) return
@@ -393,7 +412,16 @@ function open(
     event.preventDefault()
     event.stopImmediatePropagation()
   }
+  const onNativeCopy = (event: ClipboardEvent) => {
+    copyController.onNativeCopy(event)
+  }
+  const onBlur = () => {
+    swallowNativePaste = false
+    copyController.reset()
+  }
   host.addEventListener("paste", onNativePaste, true)
+  host.addEventListener("copy", onNativeCopy, true)
+  host.addEventListener("focusout", onBlur, true)
   const links = term.registerLinkProvider(linkProvider(term, place, key, hint))
   const pasteDropped = (paths: string[]) => {
     term.focus()
@@ -465,6 +493,7 @@ function open(
       scanTimer = null
     }
     writeParsed?.dispose()
+    osc52.dispose()
     typed.dispose()
     binary.dispose()
     resized.dispose()
@@ -472,6 +501,8 @@ function open(
     links.dispose()
     hint.dispose()
     host.removeEventListener("paste", onNativePaste, true)
+    host.removeEventListener("copy", onNativeCopy, true)
+    host.removeEventListener("focusout", onBlur, true)
     if (attachment !== null) detach(attachment).catch(report)
     term.dispose()
     host.remove()

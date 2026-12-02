@@ -231,10 +231,11 @@ pub async fn display_input(
 
 #[tauri::command]
 pub async fn display_paste(
+    app: AppHandle,
     viewers: State<'_, Viewers>,
     viewer: u64,
 ) -> Result<PasteOutcome, CommandError> {
-    viewers.paste(viewer).await
+    viewers.paste(app, viewer).await
 }
 
 #[tauri::command]
@@ -377,14 +378,29 @@ pub fn open_url(app: AppHandle, url: String) -> Result<(), CommandError> {
 }
 
 #[tauri::command]
+pub async fn clipboard_read_text(app: AppHandle) -> Result<Option<String>, CommandError> {
+    tokio::task::spawn_blocking(move || paste::read_clipboard_text(&app))
+        .await
+        .map_err(|error| CommandError::Refused(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn clipboard_write_text(app: AppHandle, text: String) -> Result<(), CommandError> {
+    tokio::task::spawn_blocking(move || paste::write_clipboard_text(&app, text))
+        .await
+        .map_err(|error| CommandError::Refused(error.to_string()))?
+}
+
+#[tauri::command]
 pub async fn paste_clipboard(
+    app: AppHandle,
     places: State<'_, Places>,
     place: PlaceId,
     session: u64,
     progress: Channel<PasteProgress>,
 ) -> Result<String, CommandError> {
     let connector = places.connector(place)?;
-    let clipboard = tokio::task::spawn_blocking(paste::read_clipboard)
+    let clipboard = tokio::task::spawn_blocking(move || paste::read_clipboard(&app))
         .await
         .map_err(|error| CommandError::Refused(error.to_string()))??;
     paste::paste(

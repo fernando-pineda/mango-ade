@@ -162,6 +162,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::send_path,
             commands::path_kinds,
             commands::open_url,
+            commands::clipboard_read_text,
+            commands::clipboard_write_text,
             commands::paste_clipboard,
             commands::paste_files,
             commands::start_uploads,

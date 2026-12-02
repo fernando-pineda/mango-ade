@@ -242,10 +242,15 @@ impl Viewers {
         }
     }
 
-    pub async fn paste(&self, id: u64) -> Result<PasteOutcome, CommandError> {
-        let Some(text) = tokio::task::spawn_blocking(crate::paste::read_clipboard_text)
-            .await
-            .map_err(|error| CommandError::Refused(error.to_string()))??
+    pub async fn paste<R: tauri::Runtime>(
+        &self,
+        app: tauri::AppHandle<R>,
+        id: u64,
+    ) -> Result<PasteOutcome, CommandError> {
+        let Some(text) =
+            tokio::task::spawn_blocking(move || crate::paste::read_clipboard_text(&app))
+                .await
+                .map_err(|error| CommandError::Refused(error.to_string()))??
         else {
             return Ok(PasteOutcome::Empty);
         };
