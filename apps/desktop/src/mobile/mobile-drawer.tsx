@@ -1,5 +1,5 @@
-import { AnimatePresence, motion, type PanInfo } from "motion/react"
-import { Fragment, useEffect, useMemo } from "react"
+import { AnimatePresence, motion } from "motion/react"
+import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 
 import { avatarToIndicatorState, BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
@@ -38,9 +38,12 @@ import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 
+import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
 import { hostPlace, hostSessions } from "./mobile-places"
 
 const DRAWER_WIDTH = 312
+const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
+const IDLE_DRAG = { offset: 0, dragging: false }
 const ROW_START = 10
 const INDENT = 16
 const ICON = 15
@@ -254,9 +257,28 @@ export function MobileDrawer({
   const noReadyProvider =
     hostConnected && hostBots?.providers != null && usableProviders(hostBots.providers).length === 0
 
-  const handleDragEnd = (_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    if (info.offset.x < -72 || info.velocity.x < -300) onClose()
-  }
+  const panelRef = useRef<HTMLElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  const [dragState, setDragState] = useState(IDLE_DRAG)
+
+  useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
+
+  useEffect(() => {
+    if (!open) return
+    const panel = panelRef.current
+    if (!panel) return
+    return attachMobileDrawerGesture(panel, {
+      getWidth: () => panel.getBoundingClientRect().width || DRAWER_WIDTH,
+      onOffsetChange: (offset, dragging) => {
+        setDragState({ offset, dragging })
+      },
+      onClose: () => {
+        onCloseRef.current()
+      },
+    })
+  }, [open])
 
   return (
     <AnimatePresence initial={false}>
@@ -276,17 +298,14 @@ export function MobileDrawer({
           />
 
           <motion.aside
+            ref={panelRef}
             key="drawer-panel"
-            animate={{ x: 0 }}
+            animate={{ x: dragState.offset }}
             className="mobile-safe-top mobile-safe-bottom relative z-10 flex h-full w-[min(84vw,312px)] flex-col border-r border-white/[0.09] bg-[#08080a] text-white shadow-[12px_0_40px_rgba(0,0,0,0.85)]"
             data-mobile-drawer-panel
-            drag="x"
-            dragConstraints={{ left: -DRAWER_WIDTH, right: 0 }}
-            dragElastic={0.08}
-            exit={{ x: -DRAWER_WIDTH }}
+            exit={{ x: -DRAWER_WIDTH, transition: DRAWER_SPRING }}
             initial={{ x: -DRAWER_WIDTH }}
-            transition={{ type: "spring", stiffness: 420, damping: 38, mass: 0.85 }}
-            onDragEnd={handleDragEnd}
+            transition={dragState.dragging ? { duration: 0 } : DRAWER_SPRING}
           >
             <div className="flex h-13 shrink-0 items-center justify-between px-4">
               <div className="flex items-center gap-2.5">
@@ -309,7 +328,7 @@ export function MobileDrawer({
               </button>
             </div>
 
-            <div className="mobile-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+            <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3">
               <div className="flex h-10 items-center justify-between px-2">
                 <span className="text-[14px] font-medium text-white">Agents</span>
                 <button

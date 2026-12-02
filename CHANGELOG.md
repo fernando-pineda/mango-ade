@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Fixes
+
+- **mobile**: prevent horizontal drawer overscroll and lock vertical list scroll before horizontal drawer drag
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes
