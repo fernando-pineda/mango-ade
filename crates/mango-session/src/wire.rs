@@ -59,6 +59,7 @@ pub(crate) enum FromHolder {
         id: u64,
         queued: bool,
     },
+    Detected(crate::detection::Detected),
 }
 
 #[derive(Debug, thiserror::Error)]

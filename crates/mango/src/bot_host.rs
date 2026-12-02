@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mango_bots::Host;
+use mango_bots::{BotNotification, BotNotificationKind, Host};
 use mango_protocol::bots::{BotId, Computer, PeerBot};
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{SessionId, SessionInfo};
+use mango_push::{BotPushEvent, BotPushNotification, PushService};
 use mango_session::{PasteError, SessionService};
 use mango_transport::{IdentitySource, TailscaleCli};
 
@@ -17,6 +18,7 @@ pub struct BotHost<I = TailscaleCli> {
     pub displays: Displays,
     pub vault_dir: PathBuf,
     pub peers: Arc<PeerDirectory<I>>,
+    pub push: PushService,
 }
 
 impl<I: IdentitySource> Host for BotHost<I> {
@@ -31,10 +33,29 @@ impl<I: IdentitySource> Host for BotHost<I> {
         cwd: Option<&str>,
         command: Vec<String>,
     ) -> Result<SessionInfo, String> {
+        if let Some(dir) = cwd {
+            let meta = tokio::fs::metadata(dir)
+                .await
+                .map_err(|_| format!("working directory does not exist: {dir}"))?;
+            if !meta.is_dir() {
+                return Err(format!("working directory is not a directory: {dir}"));
+            }
+        }
         self.sessions
             .create_session(parent, name.to_owned(), cwd.map(str::to_owned), command)
             .await
             .map_err(describe)
+    }
+
+    async fn close_agent(&self, agent: SessionId, tree: bool) -> Result<Vec<SessionId>, String> {
+        self.sessions
+            .close_session(agent, tree)
+            .await
+            .map_err(describe)
+    }
+
+    async fn default_agent_cwd(&self) -> Option<PathBuf> {
+        std::env::current_dir().ok()
     }
 
     async fn prompt(&self, agent: SessionId, text: &str) -> Result<(), String> {
@@ -119,6 +140,21 @@ impl<I: IdentitySource> Host for BotHost<I> {
         self.peers
             .send_peer_bot_message(place, bot, from_place, from_bot, from_name, message)
             .await
+    }
+
+    fn notify_bot(&self, notification: BotNotification) {
+        let event = match notification.kind {
+            BotNotificationKind::Finished { snippet } => BotPushEvent::Finished { snippet },
+            BotNotificationKind::Failed { error } => BotPushEvent::Failed { error },
+            BotNotificationKind::AgentReport {
+                agent_name, text, ..
+            } => BotPushEvent::AgentReport { agent_name, text },
+        };
+        self.push.notify_bot(BotPushNotification {
+            bot: notification.bot,
+            bot_name: notification.bot_name,
+            event,
+        });
     }
 }
 

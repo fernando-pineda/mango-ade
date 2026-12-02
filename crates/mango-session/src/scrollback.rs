@@ -60,6 +60,10 @@ impl ScrollbackWriter {
     }
 }
 
+pub(crate) fn has_output(dir: &Path) -> bool {
+    read_range(dir, 0, 0).is_ok_and(|range| range.total > 0)
+}
+
 pub(crate) fn read_range(dir: &Path, start: u64, len: u32) -> io::Result<Range> {
     let starts = segments(dir)?;
     let (Some(&first), Some(&last)) = (starts.first(), starts.last()) else {

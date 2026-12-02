@@ -74,6 +74,10 @@ impl Client {
         credential: &HostCredentialPaths,
     ) -> Result<Self, ClientError> {
         let connection = connect_quic(identity, address, credential).await?;
+        Self::from_quic(connection).await
+    }
+
+    pub async fn from_quic(connection: QuicConnection) -> Result<Self, ClientError> {
         let stream = connection.open_channel().await?;
         Self::handshake(Box::pin(stream), Some(connection), None).await
     }

@@ -163,7 +163,7 @@ function MobileBotChat({
       <MessageScrollerProvider key={`${place}-${String(bot.id)}`} autoScroll>
         <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">
           <MobileHeader
-            leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} />}
+            leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} stillWhenIdle />}
             subtitle={subtitle}
             title={bot.spec.name}
             trailing={
@@ -188,7 +188,7 @@ function MobileBotChat({
               <Empty className="h-full">
                 <EmptyHeader>
                   <EmptyMedia variant="icon">
-                    <BotIcon animate loop size={20} />
+                    <BotIcon animate size={20} />
                   </EmptyMedia>
                   <EmptyTitle>No messages yet</EmptyTitle>
                   <EmptyDescription>Ask {bot.spec.name} to check on your agents or prompt one.</EmptyDescription>
