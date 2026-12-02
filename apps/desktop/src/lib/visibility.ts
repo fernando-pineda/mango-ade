@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react"
 
 export function useDocumentVisible(): boolean {
-  const [visible, setVisible] = useState(() => document.visibilityState === "visible")
+  const [visible, setVisible] = useState(() =>
+    typeof document === "undefined" ? true : document.visibilityState === "visible",
+  )
   useEffect(() => {
+    if (typeof document === "undefined") return
     const update = () => {
       setVisible(document.visibilityState === "visible")
     }

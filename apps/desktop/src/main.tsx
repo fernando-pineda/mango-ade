@@ -38,7 +38,7 @@ onSplit(splitBeside).catch((error: unknown) => {
   console.error(error)
 })
 
-startBotHistoryPreload()
+if (!IS_MOBILE) startBotHistoryPreload()
 
 startBotReports().catch((error: unknown) => {
   console.error(error)
@@ -46,7 +46,7 @@ startBotReports().catch((error: unknown) => {
 
 if (!IS_MOBILE) startAppZoom().catch(report)
 
-startMods().catch(report)
+if (!IS_MOBILE) startMods().catch(report)
 
 startNotifications().catch(report)
 

@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::PlaceId;
 use crate::keep_alive::KeepAlive;
-use crate::place::{CommandError, Connector, RETRY};
+use crate::place::{Backoff, CommandError, Connector, wait_retry};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -1045,15 +1045,25 @@ pub fn watch_reports(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_reason = String::new();
+        let mut backoff = Backoff::default();
+        let mut foreground = connector.foreground();
         loop {
-            let reason = follow_reports(place, &connector, &publish)
+            if !*foreground.borrow() {
+                if foreground.wait_for(|active| *active).await.is_err() {
+                    break;
+                }
+                backoff.reset();
+            }
+            let reason = follow_reports(place, &connector, &publish, &mut backoff)
                 .await
                 .to_string();
             if reason != last_reason {
                 eprintln!("bot reports from {place:?} stopped: {reason}");
                 last_reason = reason;
             }
-            tokio::time::sleep(RETRY).await;
+            if !wait_retry(&mut backoff, &mut foreground).await {
+                break;
+            }
         }
     })
 }
@@ -1062,6 +1072,7 @@ async fn follow_reports(
     place: PlaceId,
     connector: &Connector,
     publish: &PublishBotReport,
+    backoff: &mut Backoff,
 ) -> ClientError {
     let mut client = match connector.connect().await {
         Ok(client) => client,
@@ -1071,6 +1082,7 @@ async fn follow_reports(
         Ok((_, events)) => events,
         Err(error) => return error,
     };
+    backoff.reset();
     loop {
         match events.next().await {
             Some(Ok(BotEvent::Report { bot, message })) => publish(&BotReportDto {
