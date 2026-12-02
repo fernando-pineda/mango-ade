@@ -22,6 +22,7 @@ const sessionSchema = v.object({
 const statusSchema = v.variant("kind", [
   v.object({ kind: v.literal("connecting") }),
   v.object({ kind: v.literal("connected"), daemonVersion: v.string(), display: v.boolean() }),
+  v.object({ kind: v.literal("updating"), targetVersion: v.nullable(v.string()) }),
   v.object({ kind: v.literal("unreachable"), reason: v.string() }),
   v.object({ kind: v.literal("lost"), reason: v.string() }),
   v.object({
@@ -634,4 +635,39 @@ export async function latestRelease(): Promise<string | null> {
   if (response.status === 404) return null
   if (!response.ok) throw new Error(`GitHub answered ${String(response.status)}`)
   return v.parse(releaseSchema, await response.json()).tag_name
+}
+
+const appUpdatePhaseSchema = v.picklist(["downloading", "verifying", "installing", "relaunching", "error"])
+
+const appUpdateProgressSchema = v.object({
+  phase: appUpdatePhaseSchema,
+  tag: v.string(),
+  progressPercent: v.optional(v.nullable(v.number())),
+  downloadedBytes: v.optional(v.nullable(v.number())),
+  totalBytes: v.optional(v.nullable(v.number())),
+  message: v.optional(v.nullable(v.string())),
+})
+
+export type AppUpdateProgress = v.InferOutput<typeof appUpdateProgressSchema>
+
+export async function installAppUpdate(tag: string): Promise<void> {
+  await invoke("install_app_update", { tag })
+}
+
+export function onAppUpdateProgress(handler: (progress: AppUpdateProgress) => void): Promise<UnlistenFn> {
+  return listen("app-update-progress", (event) => {
+    handler(v.parse(appUpdateProgressSchema, event.payload))
+  })
+}
+
+const daemonUpdateResultSchema = v.variant("kind", [
+  v.object({ kind: v.literal("updated"), fromVersion: v.string(), toVersion: v.string() }),
+  v.object({ kind: v.literal("alreadyCurrent"), version: v.string() }),
+  v.object({ kind: v.literal("unsupported") }),
+])
+
+export type DaemonUpdateResult = v.InferOutput<typeof daemonUpdateResultSchema>
+
+export async function updateDaemon(place: PlaceId, tag: string): Promise<DaemonUpdateResult> {
+  return v.parse(daemonUpdateResultSchema, await invoke("update_daemon", { place, tag }))
 }

@@ -3,6 +3,7 @@ use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use mango_transport::{
@@ -10,6 +11,7 @@ use mango_transport::{
 };
 use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::Notify;
 
 use crate::caller::Evidence;
 use crate::channel::{ChannelError, Peer, serve_channel};
@@ -33,6 +35,45 @@ pub enum DaemonError {
     Signal(io::Error),
 }
 
+#[derive(Clone, Default)]
+pub struct RestartSignal {
+    inner: Arc<RestartInner>,
+}
+
+#[derive(Default)]
+struct RestartInner {
+    requested: AtomicBool,
+    notify: Notify,
+}
+
+impl RestartSignal {
+    pub fn request_exec(&self) {
+        self.inner.requested.store(true, Ordering::SeqCst);
+        self.inner.notify.notify_waiters();
+        self.inner.notify.notify_one();
+    }
+
+    pub fn requested(&self) -> bool {
+        self.inner.requested.load(Ordering::SeqCst)
+    }
+
+    pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.inner.notify.notified()
+    }
+
+    pub async fn wait(&self) {
+        while !self.requested() {
+            let notified = self.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.requested() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 pub async fn run<I: IdentitySource>(
     config: DaemonConfig,
     identity: I,
@@ -47,6 +88,26 @@ pub async fn run<I: IdentitySource>(
         }
     };
     serve_until(config, identity, services, shutdown).await
+}
+
+pub async fn run_with_restart<I: IdentitySource>(
+    config: DaemonConfig,
+    identity: I,
+    services: Services,
+    restart: RestartSignal,
+) -> Result<bool, DaemonError> {
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(DaemonError::Signal)?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(DaemonError::Signal)?;
+    let waiter = restart.clone();
+    let shutdown = async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            _ = waiter.wait() => {}
+        }
+    };
+    serve_until(config, identity, services, shutdown).await?;
+    Ok(restart.requested())
 }
 
 pub async fn serve_until<I, F>(
@@ -171,5 +232,34 @@ async fn serve_connection(connection: QuicConnection, services: Arc<Services>) {
 async fn log_channel(serve: impl Future<Output = Result<(), ChannelError>>, origin: impl Display) {
     if let Err(error) = serve.await {
         eprintln!("channel from {origin} closed: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn restart_signal_records_the_request_and_wakes_waiters() {
+        let signal = RestartSignal::default();
+        assert!(!signal.requested());
+        let waiter = signal.clone();
+        let task = tokio::spawn(async move { waiter.wait().await });
+        signal.request_exec();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(signal.requested());
+    }
+
+    #[tokio::test]
+    async fn a_notification_created_before_the_request_is_not_lost() {
+        let signal = RestartSignal::default();
+        let notified = signal.notified();
+        signal.request_exec();
+        tokio::time::timeout(Duration::from_secs(1), notified)
+            .await
+            .unwrap();
     }
 }

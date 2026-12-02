@@ -5,7 +5,7 @@ import { SmartphoneIcon } from "@/components/animate-ui/icons/smartphone"
 import { Button } from "@/components/ui/button"
 import { sendInput, type PlaceId } from "@/lib/ipc"
 import { report } from "@/lib/report"
-import { sessionKey } from "@/state/places"
+import { placesStore, sessionKey } from "@/state/places"
 import { conditions, disposeTerminal, showTerminal, type WarmTerminal } from "@/terminal/warm-terminals"
 
 import { useMobileForeground } from "./mobile-lifecycle"
@@ -48,6 +48,9 @@ export function MobileTerminal({
   const foreground = useMobileForeground()
   const key = sessionKey(place, session)
   const condition = conditions.use((map) => map.get(key) ?? "attaching")
+  const placeStatus = placesStore.use(
+    (state) => state.places.find((snapshot) => snapshot.place === place)?.status.kind,
+  )
 
   useLayoutEffect(() => {
     pausedRef.current = paused
@@ -158,7 +161,7 @@ export function MobileTerminal({
       data-mobile-terminal={key}
     >
       <div ref={slotRef} className="size-full" />
-      {condition === "lost" || condition === "ended" ? (
+      {(condition === "lost" && placeStatus !== "updating") || condition === "ended" ? (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 text-[14px] text-white/60">
           {condition === "lost" ? "Reconnecting…" : "Session ended"}
         </div>

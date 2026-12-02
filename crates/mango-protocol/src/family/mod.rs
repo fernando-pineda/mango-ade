@@ -3,6 +3,7 @@ pub mod bus;
 pub mod core;
 pub mod push;
 pub mod session;
+pub mod update;
 
 use std::fmt;
 
@@ -22,6 +23,7 @@ impl FamilyId {
     pub const HOST: Self = Self(6);
     pub const BOTS: Self = Self(7);
     pub const PUSH: Self = Self(8);
+    pub const UPDATE: Self = Self(9);
 }
 
 impl fmt::Display for FamilyId {

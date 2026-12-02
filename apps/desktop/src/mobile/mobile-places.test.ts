@@ -13,6 +13,7 @@ import {
   hostPlaces,
   hostSessions,
   needsHostSetup,
+  offlineBannerMessage,
   resolveActiveMobileSession,
   TOUCH_KEYS,
 } from "./mobile-places"
@@ -98,6 +99,18 @@ describe("mobile host-only filtering", () => {
     expect(needsHostSetup([], emptySettings)).toBe(true)
     expect(needsHostSetup([], configuredSettings)).toBe(false)
     expect(needsHostSetup([hostSnapshot], emptySettings)).toBe(false)
+  })
+})
+
+describe("mobile offline banner", () => {
+  it("stays calm while the host daemon is updating", () => {
+    const host: PlaceSnapshot = {
+      place: "host",
+      label: "vps",
+      status: { kind: "updating", targetVersion: "1.5.0" },
+      sessions: [],
+    }
+    expect(offlineBannerMessage(true, host)).toBeNull()
   })
 })
 

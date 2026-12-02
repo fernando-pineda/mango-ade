@@ -1,3 +1,4 @@
+mod app_update;
 mod attach;
 mod bots;
 mod commands;
@@ -72,10 +73,10 @@ pub fn run() -> Result<(), tauri::Error> {
             config::set_config_dir(app.path().app_config_dir()?);
             #[cfg(not(target_os = "ios"))]
             {
-                let diagnostics = local_daemon::ensure_running(
-                    app.handle().clone(),
-                    &app.path().resolve_external_bin("mango")?,
-                );
+                let bundled_mango = app.path().resolve_external_bin("mango")?;
+                app_update::set_bundled_daemon_path(bundled_mango.clone());
+                let diagnostics =
+                    local_daemon::ensure_running(app.handle().clone(), &bundled_mango);
                 app.manage(diagnostics);
             }
             let handle = app.handle().clone();
@@ -224,6 +225,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::push_status,
             commands::compress_attachment,
             commands::set_app_foreground,
+            commands::install_app_update,
+            commands::update_daemon,
         ])
         .run(tauri::generate_context!())
 }

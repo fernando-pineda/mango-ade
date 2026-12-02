@@ -9,7 +9,9 @@ use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES, Runners,
 };
 use mango_bus::BusService;
-use mango_daemon::{Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence, Services};
+use mango_daemon::{
+    Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence, RestartSignal, Services,
+};
 use mango_files::FilesService;
 use mango_host::{HostService, RunPath};
 use mango_protocol::session::{AgentState, SessionId, SessionKey, TimelineEvent};
@@ -26,11 +28,21 @@ use crate::bot_host::BotHost;
 use crate::directory::SessionTree;
 use crate::displays::{Displays, NoDisplay};
 use crate::peers::PeerDirectory;
+use crate::updater::{self, UpdateService};
 
 #[derive(Args)]
 pub struct DaemonArgs {
     #[arg(long)]
     local: bool,
+}
+
+#[derive(Debug)]
+pub enum DaemonOutcome {
+    Done,
+    ExecRestart {
+        program: PathBuf,
+        args: Vec<OsString>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -64,12 +76,14 @@ pub enum DaemonCommandError {
     Daemon(#[from] DaemonError),
 }
 
-pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
+pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> {
+    let original_args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let socket = default_socket_path()?;
     let root = default_state_root()?;
     prepare_private_dir(&root)?;
-    let program = std::env::current_exe().map_err(DaemonCommandError::Executable)?;
+    let program = updater::current_exe_canonical().map_err(DaemonCommandError::Executable)?;
     let mango_program = program.clone();
+    let restart = RestartSignal::default();
     let config_file = default_config_path()?;
     let providers_file = config_file.with_file_name("providers.toml");
     let (lifecycle, lifecycle_events) = mpsc::unbounded_channel();
@@ -81,7 +95,7 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
             .filter(|shell| !shell.is_empty())
             .map(PathBuf::from),
         holder: HolderCommand {
-            program,
+            program: program.clone(),
             args: vec![OsString::from("holder")],
         },
         config_file: config_file.clone(),
@@ -155,7 +169,10 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         bots: bots.runners(),
     };
     let bots_for_sessions = bots.clone();
-    let services = services.with(bots)?.identify_with(identities);
+    let services = services
+        .with(bots)?
+        .with(UpdateService::new(restart.clone(), program.clone()))?
+        .identify_with(identities);
     tokio::spawn(follow_sessions(
         files,
         displays,
@@ -167,8 +184,16 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         socket,
         quic_port: (!args.local).then_some(QUIC_PORT),
     };
-    mango_daemon::run(config, TailscaleCli, services).await?;
-    Ok(())
+    let should_restart =
+        mango_daemon::run_with_restart(config, TailscaleCli, services, restart).await?;
+    if should_restart {
+        Ok(DaemonOutcome::ExecRestart {
+            program,
+            args: original_args,
+        })
+    } else {
+        Ok(DaemonOutcome::Done)
+    }
 }
 
 fn run_path(sessions: SessionService) -> RunPath {

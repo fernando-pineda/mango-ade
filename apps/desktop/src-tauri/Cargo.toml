@@ -50,6 +50,10 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 arboard = "3.7.0"
 mango-media.workspace = true
 notify = "9.0.0"
+reqwest.workspace = true
+ring.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 mango-bus.workspace = true
