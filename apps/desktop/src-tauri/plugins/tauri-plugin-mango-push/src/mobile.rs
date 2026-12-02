@@ -7,7 +7,6 @@ use tauri::{
 use crate::models::{PushNotificationPayload, PushTokenPayload};
 
 #[cfg(target_os = "ios")]
-#[allow(unsafe_code)]
 tauri::ios_plugin_binding!(init_plugin_mango_push);
 
 pub fn init<R: Runtime, C: DeserializeOwned>(
@@ -29,7 +28,7 @@ pub struct MangoPush<R: Runtime>(Option<PluginHandle<R>>);
 impl<R: Runtime> MangoPush<R> {
     pub fn register_remote_notifications(&self) -> crate::Result<()> {
         if let Some(handle) = &self.0 {
-            handle.run_mobile_plugin("registerRemoteNotifications", ())?;
+            handle.run_mobile_plugin::<()>("registerRemoteNotifications", ())?;
         }
         Ok(())
     }
