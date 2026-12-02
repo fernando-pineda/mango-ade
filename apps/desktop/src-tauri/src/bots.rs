@@ -89,6 +89,10 @@ pub enum ActionDto {
         parent: Option<u64>,
         prompt: Option<String>,
     },
+    CallUser {
+        reason: String,
+        opening_line: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -315,6 +319,13 @@ impl From<Action> for ActionDto {
             Action::CloseAgent { agent, tree } => Self::ToolCall {
                 tool: format!("close_agent {}", agent.0),
                 input: format!(r#"{{"agent":{},"tree":{tree}}}"#, agent.0),
+            },
+            Action::CallUser {
+                reason,
+                opening_line,
+            } => Self::CallUser {
+                reason,
+                opening_line,
             },
         }
     }

@@ -10,6 +10,7 @@ import { FileIcon } from "@/components/animate-ui/icons/file"
 import { GlobeIcon } from "@/components/animate-ui/icons/globe"
 import { HammerIcon } from "@/components/animate-ui/icons/hammer"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
+import { PhoneIcon } from "./call-icons"
 import { SearchIcon } from "@/components/animate-ui/icons/search"
 import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
@@ -94,6 +95,8 @@ function toolTitle(action: BotAction): string {
       return "List connected MCPs"
     case "composio_execute":
       return `${action.toolkit} · ${action.action}`
+    case "call_user":
+      return `Call you · ${action.reason}`
   }
 }
 
@@ -123,6 +126,8 @@ function toolIcon(action: BotAction | null, status: "running" | "error" | undefi
     case "composio_list":
     case "composio_execute":
       return <BlocksIcon size={14} />
+    case "call_user":
+      return <PhoneIcon size={14} />
     case "tool_call":
       if (action.tool.startsWith("close_agent ")) return <TerminalIcon size={14} />
       return <HammerIcon size={14} />

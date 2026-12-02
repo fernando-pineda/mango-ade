@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 
 use crate::attach::Attachments;
 use crate::bots::{self, PublishBotReport};
+use crate::calls::{self, PublishCallEvent};
 use crate::config::{self, ConfigError, PlaceConfig, PlaceId, Target, UsageCommand};
 use crate::input::{self, InputChunk};
 use crate::watch::{self, PublishBrowserOpened, PublishSplit};
@@ -374,7 +375,7 @@ struct Place {
 
 struct Running {
     place: Arc<Place>,
-    tasks: [JoinHandle<()>; 4],
+    tasks: [JoinHandle<()>; 5],
 }
 
 pub struct Places {
@@ -383,6 +384,7 @@ pub struct Places {
     publish_split: PublishSplit,
     publish_browser_opened: PublishBrowserOpened,
     publish_bot_report: PublishBotReport,
+    publish_call_event: PublishCallEvent,
     config_writes: tokio::sync::Mutex<()>,
     foreground: sync_watch::Sender<bool>,
 }
@@ -394,6 +396,7 @@ impl Places {
         publish_split: PublishSplit,
         publish_browser_opened: PublishBrowserOpened,
         publish_bot_report: PublishBotReport,
+        publish_call_event: PublishCallEvent,
     ) -> Self {
         let (foreground, _) = sync_watch::channel(true);
         let places = Self {
@@ -405,6 +408,7 @@ impl Places {
             publish_split,
             publish_browser_opened,
             publish_bot_report,
+            publish_call_event,
             config_writes: tokio::sync::Mutex::new(()),
             foreground,
         };
@@ -527,6 +531,12 @@ impl Places {
             connector.clone(),
             self.publish_bot_report.clone(),
         );
+        let watching_calls = calls::watch_calls(
+            config.id,
+            connector.clone(),
+            self.publish_call_event.clone(),
+            self.foreground.subscribe(),
+        );
         let place = Arc::new(Place {
             connector,
             commands,
@@ -537,7 +547,13 @@ impl Places {
             config.id,
             Running {
                 place,
-                tasks: [supervising, delivering, watching, watching_reports],
+                tasks: [
+                    supervising,
+                    delivering,
+                    watching,
+                    watching_reports,
+                    watching_calls,
+                ],
             },
         );
     }

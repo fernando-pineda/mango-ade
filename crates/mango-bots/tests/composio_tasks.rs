@@ -599,6 +599,10 @@ fn test_bot_spec(name: &str) -> BotSpec {
         soul: String::new(),
         instructions: String::new(),
         turn_reminder: String::new(),
+        calls_enabled: false,
+        call_rules: String::new(),
+        voice_id: None,
+        call_cooldown_secs: Some(300),
     }
 }
 

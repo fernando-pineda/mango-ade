@@ -161,6 +161,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             sessions: sessions.clone(),
             displays: displays.clone(),
             vault_dir,
+            vault_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             peers: Arc::new(PeerDirectory::new(
                 Arc::new(TailscaleCli),
                 config_file,
@@ -169,6 +170,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             push: push.clone(),
         },
     )?;
+    let calls = bots.calls_service();
     let identities = Identities {
         displays: displays.clone(),
         sessions,
@@ -177,6 +179,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
     let bots_for_sessions = bots.clone();
     let services = services
         .with(bots)?
+        .with(calls)?
         .with(UpdateService::new(restart.clone(), program.clone()))?
         .identify_with(identities);
     tokio::spawn(follow_sessions(

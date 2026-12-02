@@ -1,9 +1,7 @@
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use super::session::SessionId;
-use super::{Family, FamilyId};
+use super::{Family, FamilyId, bytes_or_base64};
 
 pub enum Bots {}
 
@@ -25,7 +23,7 @@ Mango bot reminder: Prefer delegating coding/implementation work to agents (`cre
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 6;
+    const VERSION: u16 = 7;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -51,6 +49,14 @@ pub struct BotSpec {
     pub instructions: String,
     #[serde(default)]
     pub turn_reminder: String,
+    #[serde(default)]
+    pub calls_enabled: bool,
+    #[serde(default)]
+    pub call_rules: String,
+    #[serde(default)]
+    pub voice_id: Option<String>,
+    #[serde(default)]
+    pub call_cooldown_secs: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,52 +148,6 @@ pub struct ChatMessage {
     pub role: Role,
     pub parts: Vec<Part>,
     pub sent_at_ms: u64,
-}
-
-mod bytes_or_base64 {
-    use super::*;
-
-    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        if serializer.is_human_readable() {
-            serializer.serialize_str(&STANDARD.encode(bytes))
-        } else {
-            serde_bytes::serialize(bytes, serializer)
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        if !deserializer.is_human_readable() {
-            return serde_bytes::deserialize(deserializer);
-        }
-        struct BytesOrBase64;
-        impl<'de> serde::de::Visitor<'de> for BytesOrBase64 {
-            type Value = Vec<u8>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a base64 string or byte sequence")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                STANDARD.decode(value).map_err(E::custom)
-            }
-
-            fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> Result<Self::Value, E> {
-                Ok(value.to_vec())
-            }
-
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut out = Vec::new();
-                while let Some(byte) = seq.next_element::<u8>()? {
-                    out.push(byte);
-                }
-                Ok(out)
-            }
-        }
-        deserializer.deserialize_any(BytesOrBase64)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +289,10 @@ pub enum Action {
     CloseAgent {
         agent: SessionId,
         tree: bool,
+    },
+    CallUser {
+        reason: String,
+        opening_line: String,
     },
 }
 
@@ -700,6 +664,10 @@ mod tests {
             soul: "concise".to_owned(),
             instructions: "custom instructions".to_owned(),
             turn_reminder: "custom reminder".to_owned(),
+            calls_enabled: true,
+            call_rules: "Call me if prod goes down.".to_owned(),
+            voice_id: Some("voice-1".to_owned()),
+            call_cooldown_secs: None,
         };
         let create = BotsRequest::Create(spec.clone());
         let encoded = postcard::to_stdvec(&create).unwrap();
@@ -715,5 +683,14 @@ mod tests {
         assert_eq!(encoded[0], 18);
         let decoded: Action = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, close_agent);
+
+        let call_user = Action::CallUser {
+            reason: "Production alert".to_owned(),
+            opening_line: "Hey, prod API is returning 500s. Want me to check?".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&call_user).unwrap();
+        assert_eq!(encoded[0], 19);
+        let decoded: Action = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, call_user);
     }
 }

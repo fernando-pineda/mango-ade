@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::{self, AcpError, AgentDriver, Launch};
 use crate::address::public_web_address;
+use crate::calls::CallsHub;
 use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
 use crate::peers::{format_peer_bots, resolve_target};
@@ -98,6 +99,10 @@ pub enum BotNotificationKind {
         agent_name: String,
         text: String,
     },
+    IncomingCall {
+        call_id: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +152,15 @@ pub trait Host: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), String>> + Send;
     fn close_display(&self, bot: BotId) -> impl Future<Output = ()> + Send;
     fn password(&self, entry: &str) -> impl Future<Output = Result<Option<String>, String>> + Send;
+    fn set_password(
+        &self,
+        entry: &str,
+        value: Option<&str>,
+        note: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        let _ = (entry, value, note);
+        async { Err("vault writes are not supported by this host".to_owned()) }
+    }
     fn login_env(&self) -> impl Future<Output = Vec<(String, String)>> + Send;
     fn read_login_env_again(&self) -> impl Future<Output = Vec<(String, String)>> + Send;
     fn place_name(&self) -> impl Future<Output = String> + Send {
@@ -188,6 +202,8 @@ pub enum OpenError {
     Io { path: PathBuf, source: io::Error },
     #[error("cannot open the bots database: {0}")]
     Storage(#[from] rusqlite::Error),
+    #[error("cannot initialize voice calls: {0}")]
+    Voice(String),
 }
 
 pub struct BotsService<H> {
@@ -208,6 +224,7 @@ struct Shared<H> {
     host: H,
     store: Store,
     composio: ComposioClient,
+    calls: CallsHub,
     live: Mutex<Live>,
     probes: Mutex<HashMap<String, Result<Probe, String>>>,
     running_tasks: Mutex<HashSet<u64>>,
@@ -243,7 +260,6 @@ struct Running {
     session: String,
     key: String,
     primed: bool,
-    system_sent: bool,
     supports_image: bool,
     supports_video: bool,
 }
@@ -474,6 +490,26 @@ impl<H: Host> BotsService<H> {
         host: H,
         retry_delays: Vec<Duration>,
     ) -> Result<Self, OpenError> {
+        let calls = CallsHub::new().map_err(OpenError::Voice)?;
+        Self::open_inner(config, host, retry_delays, calls)
+    }
+
+    pub fn open_with_voice_options(
+        config: BotsConfig,
+        host: H,
+        endpoints: crate::voice::VoiceEndpoints,
+        ring_timeout: Duration,
+    ) -> Result<Self, OpenError> {
+        let calls = CallsHub::with_options(endpoints, ring_timeout).map_err(OpenError::Voice)?;
+        Self::open_inner(config, host, DEFAULT_RETRY_DELAYS.to_vec(), calls)
+    }
+
+    fn open_inner(
+        config: BotsConfig,
+        host: H,
+        retry_delays: Vec<Duration>,
+        calls: CallsHub,
+    ) -> Result<Self, OpenError> {
         private_dir(&config.state_dir).map_err(|source| OpenError::Io {
             path: config.state_dir.clone(),
             source,
@@ -487,6 +523,7 @@ impl<H: Host> BotsService<H> {
             host,
             store,
             composio,
+            calls,
             live: Mutex::new(Live::default()),
             probes: Mutex::new(HashMap::new()),
             running_tasks: Mutex::new(HashSet::new()),
@@ -514,6 +551,93 @@ impl<H: Host> BotsService<H> {
             .clone()
             .notify_agent_waiting(session, name, cwd, text)
             .await;
+    }
+
+    pub(crate) fn bot_store(&self) -> &Store {
+        &self.shared.store
+    }
+
+    pub(crate) fn bot_host(&self) -> &H {
+        &self.shared.host
+    }
+
+    pub(crate) fn calls_hub(&self) -> &CallsHub {
+        &self.shared.calls
+    }
+
+    pub(crate) fn broadcast_bot_report(&self, bot: BotId, message: ChatMessage) {
+        let _ = self.shared.reports.send((bot, message));
+    }
+
+    pub(crate) async fn run_voice_call_turn(
+        &self,
+        bot: &Bot,
+        user_text: &str,
+        is_opening: bool,
+    ) -> Result<String, String> {
+        let turn = {
+            let mut live = self.shared.live();
+            let state = live.bots.entry(bot.id).or_default();
+            if state.turn.is_some() {
+                return Err("the bot is currently busy with another turn".to_owned());
+            }
+            let turn = Arc::new(Turn::new());
+            state.turn = Some(turn.clone());
+            turn
+        };
+        let recent = self
+            .shared
+            .store
+            .history(bot.id, context::RECENT_MESSAGES)
+            .unwrap_or_default();
+        let prompt_body = context::voice_call_turn_prompt(&bot.spec.name, user_text, is_opening);
+        let input = MessageInput {
+            text: prompt_body,
+            images: Vec::new(),
+            videos: Vec::new(),
+        };
+        let limit = tokio::spawn({
+            let turn = turn.clone();
+            async move {
+                tokio::time::sleep(MAX_TURN).await;
+                turn.timed_out.store(true, Ordering::Relaxed);
+                turn.stop.cancel();
+            }
+        });
+        let outcome = self.shared.reply(bot, Some(&input), &recent, &turn).await;
+        limit.abort();
+        let parts = turn.snapshot_parts();
+        let next_idle = {
+            let mut live = self.shared.live();
+            if let Some(state) = live.bots.get_mut(&bot.id) {
+                state.idle += 1;
+                state.turn = None;
+                Some(state.idle)
+            } else {
+                None
+            }
+        };
+        turn.finish(match &outcome {
+            Ok(()) => BotEvent::Finished,
+            Err(error) => BotEvent::Failed(error.clone()),
+        });
+        turn.ended.cancel();
+        if let Some(idle) = next_idle {
+            tokio::spawn(self.shared.clone().stop_when_idle(bot.id, idle));
+            if !self.shared.config.compact_after.is_zero() {
+                tokio::spawn(self.shared.clone().compact_when_idle(bot.id, idle));
+            }
+        }
+        outcome?;
+        let reply = parts
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        Ok(reply.trim().to_owned())
     }
 }
 
@@ -1754,9 +1878,9 @@ impl<H: Host> Shared<H> {
                     return Err(ReplyError::Fatal(describe(&error)));
                 }
             };
-            let system = (!running.system_sent).then(|| context::system_prompt(bot));
+            let system = context::system_prompt(bot);
             let prior_recent = context::without_unseen(recent, unseen);
-            context::first_prompt(system.as_deref(), &memory, &prior_recent, &body)
+            context::first_prompt(Some(&system), &memory, &prior_recent, &body)
         };
         let blocks = match self.prompt_blocks(
             bot.id,
@@ -2056,7 +2180,6 @@ impl<H: Host> Shared<H> {
             session: session_id,
             key,
             primed: false,
-            system_sent: mode.is_some(),
             supports_image,
             supports_video,
         })
@@ -2329,6 +2452,18 @@ impl<H: Host> Shared<H> {
                     }
                 };
                 Ok(Outcome::Text(message))
+            }
+            Action::CallUser {
+                reason,
+                opening_line,
+            } => {
+                let bots_service = BotsService {
+                    shared: self.clone(),
+                };
+                let status = bots_service
+                    .start_bot_call(bot, reason, opening_line)
+                    .await?;
+                Ok(Outcome::Text(status))
             }
         }
     }
