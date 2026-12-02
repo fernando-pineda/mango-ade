@@ -1,11 +1,19 @@
-import { describe, expect, it } from "vitest"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
+  clearAttachmentCompressionNotices,
+  dismissAttachmentCompressionNotice,
   isVideoAttachment,
   normalizedVideoMime,
   prepareBotMessagePayload,
+  type AttachmentCompressor,
   type PromptInputAttachmentFile,
 } from "@/components/ai-elements/prompt-attachments"
+import { PromptInput } from "@/components/ai-elements/prompt-input"
+
+const MIB = 1024 * 1024
 
 function makeAttachment(
   name: string,
@@ -24,7 +32,16 @@ function makeAttachment(
   }
 }
 
-describe("prompt-attachments video support", () => {
+describe("prompt-attachments video & compression support", () => {
+  beforeEach(() => {
+    clearAttachmentCompressionNotices()
+  })
+
+  afterEach(() => {
+    clearAttachmentCompressionNotices()
+    vi.useRealTimers()
+  })
+
   it("converts supported video files to FileUIPart without text stubs and supports extension fallback", async () => {
     const mp4Bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])
     const movBytes = new Uint8Array([1, 2, 3, 4])
@@ -33,14 +50,21 @@ describe("prompt-attachments video support", () => {
     expect(normalizedVideoMime({ mediaType: "application/octet-stream", name: "clip.mov" })).toBe("video/quicktime")
     expect(isVideoAttachment({ mediaType: "video/webm", name: "screen.webm" })).toBe(true)
 
-    const result = await prepareBotMessagePayload("", [
-      makeAttachment("demo.mp4", mp4Bytes, "video/mp4", "v1"),
-      makeAttachment("capture.mov", movBytes, "application/octet-stream", "v2"),
-    ])
+    const compressor = vi.fn<AttachmentCompressor>()
+    const result = await prepareBotMessagePayload(
+      "",
+      [
+        makeAttachment("demo.mp4", mp4Bytes, "video/mp4", "v1"),
+        makeAttachment("capture.mov", movBytes, "application/octet-stream", "v2"),
+      ],
+      { compressor },
+    )
 
+    expect(compressor).not.toHaveBeenCalled()
     expect("error" in result).toBe(false)
     if ("error" in result) return
     expect(result.text).toBe("")
+    expect(result.notices).toEqual([])
     expect(result.files).toEqual([
       {
         type: "file",
@@ -57,7 +81,112 @@ describe("prompt-attachments video support", () => {
     ])
   })
 
-  it("rejects unsupported video formats, empty videos, excess counts, and size limit violations", async () => {
+  it("keeps files already under 8 MB / 12 MB untouched without invoking compressor", async () => {
+    const img = makeAttachment("ok.png", new Uint8Array(7 * MIB), "image/png", "i1")
+    const vid = makeAttachment("ok.mp4", new Uint8Array(4 * MIB), "video/mp4", "v1")
+    const compressor = vi.fn<AttachmentCompressor>()
+
+    const result = await prepareBotMessagePayload("Ready", [img, vid], { compressor })
+
+    expect(compressor).not.toHaveBeenCalled()
+    expect("error" in result).toBe(false)
+    if ("error" in result) return
+    expect(result.notices).toEqual([])
+    expect(result.text).toBe("Ready")
+    expect(result.files).toHaveLength(2)
+  })
+
+  it("compresses a 50 MB video under 12 MB, returns notice, and appends concise video metadata context", async () => {
+    const oversizedVideo = makeAttachment("clip.mp4", new Uint8Array(50 * MIB), "video/mp4", "v1")
+    const compressedBytes = new Uint8Array(Math.round(9.4 * MIB))
+    compressedBytes.fill(5)
+
+    const compressor = vi.fn<AttachmentCompressor>((file, maxBytes, kind) => {
+      expect(kind).toBe("video")
+      expect(maxBytes).toBe(12 * MIB)
+      return Promise.resolve({
+        ok: true,
+        compressed: true,
+        bytes: compressedBytes,
+        mimeType: "video/mp4",
+        name: file.name,
+        originalBytes: file.size,
+        compressedBytes: compressedBytes.byteLength,
+        metadata: { durationSeconds: 42, width: 1920, height: 1080 },
+        notice: "Compressed clip.mp4 from 50.0 MB to 9.4 MB to attach",
+      })
+    })
+
+    const result = await prepareBotMessagePayload("Analyze this bug", [oversizedVideo], { compressor })
+
+    expect(compressor).toHaveBeenCalledTimes(1)
+    expect("error" in result).toBe(false)
+    if ("error" in result) return
+    expect(result.notices).toEqual(["Compressed clip.mp4 from 50.0 MB to 9.4 MB to attach"])
+    expect(result.files).toHaveLength(1)
+    expect(result.files[0]?.mediaType).toBe("video/mp4")
+    expect(result.text).toContain("Analyze this bug")
+    expect(result.text).toContain("[Video metadata: clip.mp4 (1920x1080, 0:42, original 50.0 MB, attached 9.4 MB)]")
+  })
+
+  it("compresses a 10 MB image under 8 MB and returns a transparent notice", async () => {
+    const oversizedImage = makeAttachment("shot.png", new Uint8Array(10 * MIB), "image/png", "i1")
+    const compressedBytes = new Uint8Array(Math.round(3.5 * MIB))
+    compressedBytes.fill(3)
+
+    const compressor = vi.fn<AttachmentCompressor>((file, maxBytes, kind) => {
+      expect(kind).toBe("image")
+      expect(maxBytes).toBe(8 * MIB)
+      return Promise.resolve({
+        ok: true,
+        compressed: true,
+        bytes: compressedBytes,
+        mimeType: "image/jpeg",
+        name: file.name,
+        originalBytes: file.size,
+        compressedBytes: compressedBytes.byteLength,
+        metadata: { width: 2560, height: 1440 },
+        notice: "Compressed shot.png from 10.0 MB to 3.5 MB to attach",
+      })
+    })
+
+    const result = await prepareBotMessagePayload("Review screenshot", [oversizedImage], { compressor })
+
+    expect(compressor).toHaveBeenCalledTimes(1)
+    expect("error" in result).toBe(false)
+    if ("error" in result) return
+    expect(result.notices).toEqual(["Compressed shot.png from 10.0 MB to 3.5 MB to attach"])
+    expect(result.files[0]?.mediaType).toBe("image/jpeg")
+  })
+
+  it("compresses the largest media item(s) proportionally when multiple attachments exceed 12 MB combined", async () => {
+    const img1 = makeAttachment("a.png", new Uint8Array(6 * MIB), "image/png", "i1")
+    const img2 = makeAttachment("b.png", new Uint8Array(6 * MIB), "image/png", "i2")
+    const img3 = makeAttachment("c.png", new Uint8Array(6 * MIB), "image/png", "i3")
+
+    const compressor = vi.fn<AttachmentCompressor>((file, maxBytes) => {
+      const target = Math.min(file.size, maxBytes)
+      const bytes = new Uint8Array(target)
+      return Promise.resolve({
+        ok: true,
+        compressed: true,
+        bytes,
+        mimeType: "image/webp",
+        name: file.name,
+        originalBytes: file.size,
+        compressedBytes: bytes.byteLength,
+      })
+    })
+
+    const result = await prepareBotMessagePayload("Compare", [img1, img2, img3], { compressor })
+
+    expect("error" in result).toBe(false)
+    if ("error" in result) return
+    expect(compressor).toHaveBeenCalledTimes(3)
+    expect(result.notices).toHaveLength(3)
+  })
+
+  it("rejects unsupported video formats, empty videos, excess counts, and files still exceeding 12 MB after compression", async () => {
     const unsupported = await prepareBotMessagePayload("hi", [
       makeAttachment("old.avi", new Uint8Array([1, 2, 3]), "video/x-msvideo"),
     ])
@@ -78,16 +207,25 @@ describe("prompt-attachments video support", () => {
     )
     expect(tooMany).toEqual({ error: "Attach at most 4 videos per message." })
 
-    const oversized = await prepareBotMessagePayload("hi", [
-      makeAttachment("big.mp4", new Uint8Array(12 * 1024 * 1024 + 1), "video/mp4"),
-    ])
-    expect(oversized).toEqual({ error: 'Video "big.mp4" exceeds the 12 MB limit.' })
-
-    const combinedOverflow = await prepareBotMessagePayload("hi", [
-      makeAttachment("shot.png", new Uint8Array(7 * 1024 * 1024), "image/png", "i1"),
-      makeAttachment("clip.mp4", new Uint8Array(6 * 1024 * 1024), "video/mp4", "v1"),
-    ])
-    expect(combinedOverflow).toEqual({ error: "Attached files exceed the 12 MB message limit." })
+    const stillOversized = await prepareBotMessagePayload(
+      "hi",
+      [makeAttachment("big.mp4", new Uint8Array(50 * MIB), "video/mp4")],
+      {
+        compressor: () =>
+          Promise.resolve({
+            ok: false,
+            error:
+              'Video "big.mp4" is still 14.5 MB after compression (from 50.0 MB, 1920x1080, 2:00), exceeding the 12.0 MB limit.',
+            originalBytes: 50 * MIB,
+            resultingBytes: Math.round(14.5 * MIB),
+          }),
+      },
+    )
+    expect("error" in stillOversized).toBe(true)
+    if ("error" in stillOversized) {
+      expect(stillOversized.error).toContain("14.5 MB")
+      expect(stillOversized.error).toContain("12.0 MB")
+    }
   })
 
   it("keeps images and videos as FileUIParts while formatting readable text files inline", async () => {
@@ -103,5 +241,44 @@ describe("prompt-attachments video support", () => {
     expect(result.text).toContain("[Attached file: trace.txt")
     expect(result.text).toContain("error line 1")
     expect(result.text).not.toContain("repro.mp4")
+  })
+
+  it("surfaces compression notice inside desktop and mobile PromptInput and auto-dismisses after 5 seconds", async () => {
+    vi.useFakeTimers()
+
+    const oversizedImage = makeAttachment("hero.png", new Uint8Array(10 * MIB), "image/png", "i1")
+    await prepareBotMessagePayload("Look", [oversizedImage], {
+      compressor: (file) =>
+        Promise.resolve({
+          ok: true,
+          compressed: true,
+          bytes: new Uint8Array(Math.round(3.2 * MIB)),
+          mimeType: "image/jpeg",
+          name: file.name,
+          originalBytes: file.size,
+          compressedBytes: Math.round(3.2 * MIB),
+        }),
+    })
+
+    const desktopHtml = renderToStaticMarkup(
+      createElement(PromptInput, { commands: [], value: "", variant: "pill", onSubmit: () => {}, onValueChange: () => {} }),
+    )
+    expect(desktopHtml).toContain('data-slot="prompt-input-compression-notice"')
+    expect(desktopHtml).toContain("Compressed hero.png from 10.0 MB to 3.2 MB to attach")
+
+    const mobileHtml = renderToStaticMarkup(
+      createElement(PromptInput, { commands: [], value: "", variant: "mobile", onSubmit: () => {}, onValueChange: () => {} }),
+    )
+    expect(mobileHtml).toContain('data-slot="prompt-input-compression-notice"')
+    expect(mobileHtml).toContain("Compressed hero.png from 10.0 MB to 3.2 MB to attach")
+
+    vi.advanceTimersByTime(5000)
+
+    const dismissedHtml = renderToStaticMarkup(
+      createElement(PromptInput, { commands: [], value: "", variant: "pill", onSubmit: () => {}, onValueChange: () => {} }),
+    )
+    expect(dismissedHtml).not.toContain('data-slot="prompt-input-compression-notice"')
+
+    dismissAttachmentCompressionNotice()
   })
 })

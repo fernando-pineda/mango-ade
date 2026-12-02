@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Features
+
+- **attachments**: automatically compress oversized images (> 8 MB) and videos (> 12 MB) via native Tauri `compress_attachment` or client-side canvas fallback, proportionally fit multi-attachment budgets to 12 MB, attach video metadata context, and surface auto-dismissing compression notices in desktop and mobile composers
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes
