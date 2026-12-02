@@ -689,14 +689,12 @@ impl Board {
     }
 
     fn has_working(&self, place: PlaceId) -> bool {
-        self.lock()
-            .get(&place)
-            .is_some_and(|snapshot| {
-                snapshot
-                    .sessions
-                    .iter()
-                    .any(|session| session.state == Some(SessionState::Working))
-            })
+        self.lock().get(&place).is_some_and(|snapshot| {
+            snapshot
+                .sessions
+                .iter()
+                .any(|session| session.state == Some(SessionState::Working))
+        })
     }
 
     fn set_mobile_viewing(&self, place: PlaceId, session: SessionId, viewing: bool) {

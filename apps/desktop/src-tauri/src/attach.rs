@@ -163,7 +163,17 @@ async fn stream(
     let mut backoff = Backoff::default();
     let mut foreground = connector.foreground();
     loop {
-        match follow(&connector, session, &size, mobile, &sink, &mut lost, &mut backoff).await {
+        match follow(
+            &connector,
+            session,
+            &size,
+            mobile,
+            &sink,
+            &mut lost,
+            &mut backoff,
+        )
+        .await
+        {
             Ok(Stop::Ended) => {
                 sink(frame(ENDED, &[]));
                 break;
