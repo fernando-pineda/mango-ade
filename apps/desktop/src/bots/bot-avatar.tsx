@@ -4,6 +4,7 @@ import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom"
 import { fluffy } from "open-bot-avatar/materials/fluffy"
 
 import { cn } from "@/lib/utils"
+import { useDocumentVisible } from "@/lib/visibility"
 import type { IndicatorState } from "@/sidebar/state-indicator"
 
 import type { BotSpec } from "./ipc"
@@ -33,6 +34,8 @@ export function BotAvatar({
 }) {
   const host = useRef<HTMLDivElement>(null)
   const mounted = useRef<MountedAvatar | null>(null)
+  const visible = useDocumentVisible()
+  const effectiveStill = still || !visible
 
   useEffect(
     () => () => {
@@ -43,13 +46,20 @@ export function BotAvatar({
   )
 
   useEffect(() => {
-    const options = { definition: definition(avatar.shape), color: avatar.color, material: fluffy, state, still, label: "" }
+    const options = {
+      definition: definition(avatar.shape),
+      color: avatar.color,
+      material: fluffy,
+      state,
+      still: effectiveStill,
+      label: "",
+    }
     if (mounted.current !== null) {
       mounted.current.update(options)
     } else if (host.current !== null) {
       mounted.current = mountAvatar(host.current, options)
     }
-  }, [avatar.shape, avatar.color, state, still])
+  }, [avatar.shape, avatar.color, state, effectiveStill])
 
   return <div ref={host} aria-hidden className={cn("shrink-0", className)} style={{ width: size, height: size }} />
 }

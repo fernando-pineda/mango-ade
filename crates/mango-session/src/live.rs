@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use mango_daemon::EventSink;
-use mango_protocol::session::{AgentState, Session, SessionEvent, SessionId, Snapshot};
+use mango_protocol::session::{AgentState, Session, SessionError, SessionEvent, SessionId, Snapshot};
 use mango_protocol::{Channel, channel};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -15,11 +15,13 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::bytes::Bytes;
 
 use crate::clock::now_ms;
 use crate::detection::Detected;
 use crate::dir::SessionDir;
+use crate::scrollback;
 use crate::wire::{FromHolder, ToHolder, decode, encode};
 
 const HOLDER_QUEUE: usize = 64;
@@ -145,6 +147,12 @@ async fn write_requests(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct OutputActivity {
+    chunks: u64,
+    last_at: Option<Instant>,
+}
+
 pub(crate) struct Live {
     pub id: SessionId,
     pub dir: SessionDir,
@@ -155,6 +163,8 @@ pub(crate) struct Live {
     next_request: AtomicU64,
     closing: AtomicBool,
     ended: watch::Sender<bool>,
+    output: watch::Sender<OutputActivity>,
+    prompt_ready: AtomicBool,
     mobile: Mutex<MobileState>,
     last_state: Mutex<Option<AgentState>>,
     takeover: watch::Sender<u64>,
@@ -168,6 +178,7 @@ impl Live {
         connection: &Connection,
         watch: broadcast::Sender<SessionEvent>,
         initial_state: Option<AgentState>,
+        prompt_ready: bool,
     ) -> Self {
         Self {
             id,
@@ -179,6 +190,11 @@ impl Live {
             next_request: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             ended: watch::Sender::new(false),
+            output: watch::Sender::new(OutputActivity {
+                chunks: 0,
+                last_at: None,
+            }),
+            prompt_ready: AtomicBool::new(prompt_ready),
             mobile: Mutex::new(MobileState {
                 generation: 0,
                 viewers: 0,
@@ -196,6 +212,86 @@ impl Live {
             .unwrap_or_else(PoisonError::into_inner);
         std::mem::replace(&mut *slot, next)
     }
+
+    fn record_output(&self) {
+        self.output.send_modify(|activity| {
+            activity.chunks = activity.chunks.saturating_add(1);
+            activity.last_at = Some(Instant::now());
+        });
+    }
+
+    pub(crate) async fn wait_until_prompt_ready(
+        &self,
+        has_reported_status: bool,
+        timeout: Duration,
+        quiet: Duration,
+    ) -> Result<(), SessionError> {
+        if self.prompt_ready.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let mut output = self.output.subscribe();
+        let mut ended = self.ended.subscribe();
+        let deadline = Instant::now() + timeout;
+        let scrollback_dir = self.dir.scrollback();
+        loop {
+            if *ended.borrow() || self.is_closing() {
+                return Err(SessionError::NotFound(self.id));
+            }
+            let activity = *output.borrow_and_update();
+            let has_output = activity.chunks > 0 || scrollback::has_output(&scrollback_dir);
+            if has_output {
+                let quiet_until = match activity.last_at {
+                    Some(last) => last + quiet,
+                    None => {
+                        let elapsed =
+                            Duration::from_millis(now_ms().saturating_sub(self.last_output_ms()));
+                        Instant::now() + quiet.saturating_sub(elapsed)
+                    }
+                };
+                let now = Instant::now();
+                if now >= quiet_until || now >= deadline {
+                    self.prompt_ready.store(true, Ordering::SeqCst);
+                    return Ok(());
+                }
+                let wait_until = quiet_until.min(deadline);
+                tokio::select! {
+                    changed = output.changed() => {
+                        if changed.is_err() {
+                            return Err(SessionError::Interrupted(self.id));
+                        }
+                    }
+                    _ = ended.wait_for(|done| *done) => {
+                        return Err(SessionError::NotFound(self.id));
+                    }
+                    () = tokio::time::sleep_until(wait_until) => {
+                        if Instant::now() >= quiet_until || Instant::now() >= deadline {
+                            self.prompt_ready.store(true, Ordering::SeqCst);
+                            return Ok(());
+                        }
+                    }
+                }
+            } else if has_reported_status || Instant::now() >= deadline {
+                self.prompt_ready.store(true, Ordering::SeqCst);
+                return Ok(());
+            } else {
+                tokio::select! {
+                    changed = output.changed() => {
+                        if changed.is_err() {
+                            return Err(SessionError::Interrupted(self.id));
+                        }
+                    }
+                    _ = ended.wait_for(|done| *done) => {
+                        return Err(SessionError::NotFound(self.id));
+                    }
+                    () = tokio::time::sleep_until(deadline) => {
+                        self.prompt_ready.store(true, Ordering::SeqCst);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
 
     fn mobile(&self) -> MutexGuard<'_, MobileState> {
         self.mobile.lock().unwrap_or_else(PoisonError::into_inner)
@@ -487,6 +583,9 @@ impl Supervisor {
         match message {
             FromHolder::Output(bytes) => {
                 self.live.last_output_ms.store(now_ms(), Ordering::SeqCst);
+                if !bytes.is_empty() {
+                    self.live.record_output();
+                }
                 self.subscribers
                     .retain(|subscriber| subscriber.output(session, &bytes));
             }
@@ -617,6 +716,7 @@ mod tests {
             &connection,
             watch,
             None,
+            true,
         ));
         let mut supervisor = Supervisor::new(live.clone(), connection);
         let pending_ref = live.link().pending.clone();

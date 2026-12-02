@@ -446,10 +446,12 @@ function open(
       for (const target of candidates) void mediaPreviews.preload(place, resolve(target))
     })
   }
-  const writeParsed = term.onWriteParsed(() => {
-    if (scanTimer !== null) clearTimeout(scanTimer)
-    scanTimer = setTimeout(scanOutputMedia, MEDIA_SCAN_DEBOUNCE_MS)
-  })
+  const writeParsed = mobile
+    ? null
+    : term.onWriteParsed(() => {
+        if (scanTimer !== null) clearTimeout(scanTimer)
+        scanTimer = setTimeout(scanOutputMedia, MEDIA_SCAN_DEBOUNCE_MS)
+      })
 
   const rendered = term.onRender(() => {
     const cell = cellOf(term)
@@ -462,7 +464,7 @@ function open(
       clearTimeout(scanTimer)
       scanTimer = null
     }
-    writeParsed.dispose()
+    writeParsed?.dispose()
     typed.dispose()
     binary.dispose()
     resized.dispose()

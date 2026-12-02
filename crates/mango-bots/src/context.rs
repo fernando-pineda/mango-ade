@@ -17,8 +17,9 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
     let mut prompt = format!(
         "You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. You \
          talk with the owner in a chat. You can use the mango tools to list the owner's agents, \
-         spawn new agent sessions on demand with create_agent, delegate tasks to them with \
-         prompt_agent, read and wait for their terminals, search the web with web_search, read \
+         spawn new agent sessions in a project directory with create_agent, delegate tasks to them with \
+         prompt_agent, read and wait for their terminals, close finished or unneeded agent sessions with \
+         close_agent, search the web with web_search, read \
          public web pages with web_fetch, invoke connected Composio MCP tools (composio_list, \
          composio_execute), discover and message other bots across this machine and connected peer \
          machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
@@ -674,6 +675,7 @@ mod tests {
             "prompt_agent",
             "read_agent",
             "wait_agent",
+            "close_agent",
             "mango report",
             "web_search",
             "web_fetch",

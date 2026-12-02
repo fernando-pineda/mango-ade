@@ -3,7 +3,7 @@ use std::fs::DirBuilder;
 use std::future::Future;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -28,6 +28,7 @@ use crate::address::public_web_address;
 use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
 use crate::peers::{format_peer_bots, resolve_target};
+use crate::provider_error::{is_transient_provider_error, sanitize_provider_error};
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
 use crate::store::{BotComposioBinding, Store};
@@ -42,6 +43,7 @@ const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
 const NEEDS_LOGIN: &str = "it needs a login; Settings > Providers shows the command to run";
 const STOP_GRACE: Duration = Duration::from_secs(5);
+const DEFAULT_RETRY_DELAYS: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(3)];
 const HISTORY: u32 = 100;
 const TURN_EVENT_CAPACITY: usize = 4096;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
@@ -122,6 +124,14 @@ pub trait Host: Send + Sync + 'static {
         agent: SessionId,
         lines: u32,
     ) -> impl Future<Output = Result<String, String>> + Send;
+    fn close_agent(
+        &self,
+        agent: SessionId,
+        tree: bool,
+    ) -> impl Future<Output = Result<Vec<SessionId>, String>> + Send;
+    fn default_agent_cwd(&self) -> impl Future<Output = Option<PathBuf>> + Send {
+        async { None }
+    }
     fn browse(&self, bot: BotId, url: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn screenshot(&self, bot: BotId) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
     fn open_screen(
@@ -184,6 +194,7 @@ pub struct BotsService<H> {
 
 struct Shared<H> {
     config: BotsConfig,
+    retry_delays: Vec<Duration>,
     host: H,
     store: Store,
     composio: ComposioClient,
@@ -289,6 +300,13 @@ impl Turn {
 
     fn snapshot_parts(&self) -> Vec<Part> {
         lock(&self.log).parts.clone()
+    }
+
+    fn has_output(&self) -> bool {
+        lock(&self.log).parts.iter().any(|part| match part {
+            Part::Text(text) | Part::Reasoning(text) => !text.is_empty(),
+            Part::Tool { .. } | Part::Image { .. } | Part::Video { .. } => true,
+        })
     }
 
     fn subscribe(&self) -> (Vec<BotEvent>, Option<broadcast::Receiver<BotEvent>>) {
@@ -437,6 +455,14 @@ async fn forward_events(
 
 impl<H: Host> BotsService<H> {
     pub fn open(config: BotsConfig, host: H) -> Result<Self, OpenError> {
+        Self::open_with_retry_delays(config, host, DEFAULT_RETRY_DELAYS.to_vec())
+    }
+
+    pub fn open_with_retry_delays(
+        config: BotsConfig,
+        host: H,
+        retry_delays: Vec<Duration>,
+    ) -> Result<Self, OpenError> {
         private_dir(&config.state_dir).map_err(|source| OpenError::Io {
             path: config.state_dir.clone(),
             source,
@@ -446,6 +472,7 @@ impl<H: Host> BotsService<H> {
         let poll_interval = config.task_poll_interval.unwrap_or(DEFAULT_TASK_POLL);
         let shared = Arc::new(Shared {
             config,
+            retry_delays,
             host,
             store,
             composio,
@@ -830,6 +857,26 @@ impl<H: Host> Shared<H> {
             };
         }
         agent_error(error)
+    }
+
+    fn classify_agent_failure(&self, provider: &str, error: AcpError) -> ReplyError {
+        if matches!(
+            error,
+            AcpError::Refused {
+                code: AUTH_REQUIRED,
+                ..
+            }
+        ) {
+            return ReplyError::Fatal(describe(&self.agent_failure(provider, error)));
+        }
+        let transient_eligible = matches!(error, AcpError::Refused { .. } | AcpError::Stopped(_));
+        let raw = error.to_string();
+        let sanitized = sanitize_provider_error(&raw);
+        if transient_eligible && is_transient_provider_error(&raw) {
+            ReplyError::Transient(sanitized)
+        } else {
+            ReplyError::Fatal(sanitized)
+        }
     }
 
     fn create(&self, spec: BotSpec) -> Result<BotsResponse, BotsError> {
@@ -1495,6 +1542,48 @@ impl<H: Host> Shared<H> {
         recent: &[ChatMessage],
         turn: &Turn,
     ) -> Result<(), String> {
+        let unseen = self
+            .live()
+            .bots
+            .get_mut(&bot.id)
+            .map(|state| std::mem::take(&mut state.unseen_reports))
+            .unwrap_or_default();
+        let mut attempt = 0;
+        loop {
+            match self.reply_once(bot, input, recent, &unseen, turn).await {
+                Ok(()) => return Ok(()),
+                Err(ReplyError::Transient(_))
+                    if attempt < self.retry_delays.len()
+                        && !turn.has_output()
+                        && !turn.stop.is_cancelled()
+                        && !turn.discard.load(Ordering::Relaxed)
+                        && !turn.timed_out.load(Ordering::Relaxed) =>
+                {
+                    let delay = self.retry_delays[attempt];
+                    attempt += 1;
+                    tokio::select! {
+                        () = tokio::time::sleep(delay) => {}
+                        () = turn.stop.cancelled() => return Ok(()),
+                    }
+                    if turn.discard.load(Ordering::Relaxed)
+                        || turn.timed_out.load(Ordering::Relaxed)
+                    {
+                        return Ok(());
+                    }
+                }
+                Err(error) => return Err(error.into_message()),
+            }
+        }
+    }
+
+    async fn reply_once(
+        &self,
+        bot: &Bot,
+        input: Option<&MessageInput>,
+        recent: &[ChatMessage],
+        unseen: &[ChatMessage],
+        turn: &Turn,
+    ) -> Result<(), ReplyError> {
         let idle = {
             let mut live = self.live();
             let idle = live
@@ -1512,12 +1601,12 @@ impl<H: Host> Shared<H> {
         let mut running = match idle {
             Some(running) => running,
             None => tokio::select! {
-                started = self.start(bot) => started.map_err(|error| describe(&error))?,
+                started = self.start(bot) => started?,
                 () = turn.stop.cancelled() => return Ok(()),
             },
         };
         if turn.stop.is_cancelled() {
-            if !turn.discard.load(Ordering::Relaxed) {
+            if !turn.discard.load(Ordering::Relaxed) && !running.agent.is_stopped() {
                 let mut live = self.live();
                 if live.keys.contains_key(&running.key) {
                     live.bots.entry(bot.id).or_default().agent = Some(running);
@@ -1527,44 +1616,47 @@ impl<H: Host> Shared<H> {
             }
             return Ok(());
         }
-        let unseen = self
-            .live()
-            .bots
-            .get_mut(&bot.id)
-            .map(|state| std::mem::take(&mut state.unseen_reports))
-            .unwrap_or_default();
         let (body, images, videos) = match input {
             Some(message) => (
-                context::with_reports(&unseen, &message.text),
+                context::with_reports(unseen, &message.text),
                 message.images.as_slice(),
                 message.videos.as_slice(),
             ),
-            None => (context::report_prompt(&unseen), &[][..], &[][..]),
+            None => (context::report_prompt(unseen), &[][..], &[][..]),
         };
         let body = context::with_turn_reminder(&bot.spec, &body);
         let prompt_text = if running.primed {
             body
         } else {
-            let memory = self
-                .store
-                .memory(bot.id)
-                .map_err(|error| describe(&error))?;
+            let memory = match self.store.memory(bot.id) {
+                Ok(memory) => memory,
+                Err(error) => {
+                    self.live().keys.remove(&running.key);
+                    return Err(ReplyError::Fatal(describe(&error)));
+                }
+            };
             let system = (!running.system_sent).then(|| context::system_prompt(bot));
-            let prior_recent = context::without_unseen(recent, &unseen);
+            let prior_recent = context::without_unseen(recent, unseen);
             context::first_prompt(system.as_deref(), &memory, &prior_recent, &body)
         };
-        let blocks = self.prompt_blocks(
+        let blocks = match self.prompt_blocks(
             bot.id,
             running.supports_image,
             running.supports_video,
             prompt_text,
             images,
             videos,
-        )?;
+        ) {
+            Ok(blocks) => blocks,
+            Err(error) => {
+                self.live().keys.remove(&running.key);
+                return Err(ReplyError::Fatal(error));
+            }
+        };
         running.primed = true;
         let result = self.prompt(&mut running, blocks, turn).await;
         match result {
-            Ok(()) if !turn.discard.load(Ordering::Relaxed) => {
+            Ok(()) if !turn.discard.load(Ordering::Relaxed) && !running.agent.is_stopped() => {
                 let mut live = self.live();
                 if live.keys.contains_key(&running.key) {
                     live.bots.entry(bot.id).or_default().agent = Some(running);
@@ -1577,7 +1669,7 @@ impl<H: Host> Shared<H> {
             }
             Err(error) => {
                 self.live().keys.remove(&running.key);
-                Err(describe(&self.agent_failure(&bot.spec.provider, error)))
+                Err(self.classify_agent_failure(&bot.spec.provider, error))
             }
         }
     }
@@ -1753,11 +1845,14 @@ impl<H: Host> Shared<H> {
         result
     }
 
-    async fn start(&self, bot: &Bot) -> Result<Running, BotsError> {
-        let Usable { spec, program, env } = self.usable_provider(&bot.spec.provider).await?;
+    async fn start(&self, bot: &Bot) -> Result<Running, ReplyError> {
+        let Usable { spec, program, env } = self
+            .usable_provider(&bot.spec.provider)
+            .await
+            .map_err(|error| ReplyError::Fatal(describe(&error)))?;
         let workspace = self.workspace(bot.id);
-        private_dir(&workspace).map_err(storage)?;
-        let key = random_key()?;
+        private_dir(&workspace).map_err(|error| ReplyError::Fatal(describe(&storage(error))))?;
+        let key = random_key().map_err(|error| ReplyError::Fatal(describe(&error)))?;
         let (agent, updates) = acp::spawn_driver(
             spec.transport,
             Launch {
@@ -1771,8 +1866,11 @@ impl<H: Host> Shared<H> {
             },
             &self.runners,
         )
-        .map_err(agent_error)?;
-        let initialized = agent.initialize().await.map_err(agent_error)?;
+        .map_err(|error| ReplyError::Fatal(describe(&agent_error(error))))?;
+        let initialized = agent
+            .initialize()
+            .await
+            .map_err(|error| self.classify_agent_failure(&spec.id, error))?;
         let supports_image = initialized["agentCapabilities"]["promptCapabilities"]["image"]
             .as_bool()
             .unwrap_or(false);
@@ -1804,17 +1902,22 @@ impl<H: Host> Shared<H> {
         let session = agent
             .request("session/new", params)
             .await
-            .map_err(|error| self.agent_failure(&spec.id, error))?;
+            .map_err(|error| self.classify_agent_failure(&spec.id, error))?;
         let session_id = session
             .get("sessionId")
             .and_then(Value::as_str)
-            .ok_or_else(|| BotsError::Agent("the agent returned no session".to_owned()))?
+            .ok_or_else(|| ReplyError::Fatal("the agent returned no session".to_owned()))?
             .to_owned();
         let mut updated = None;
         if let Some(model) = &bot.spec.model
             && let Some((method, params)) = context::model_choice(&session, &session_id, model)
         {
-            updated = Some(agent.request(method, params).await.map_err(agent_error)?);
+            updated = Some(
+                agent
+                    .request(method, params)
+                    .await
+                    .map_err(|error| self.classify_agent_failure(&spec.id, error))?,
+            );
         }
         if let Some(effort) = &bot.spec.effort
             && let Some((method, params)) = updated
@@ -1822,7 +1925,10 @@ impl<H: Host> Shared<H> {
                 .and_then(|response| context::effort_choice(response, &session_id, effort))
                 .or_else(|| context::effort_choice(&session, &session_id, effort))
         {
-            agent.request(method, params).await.map_err(agent_error)?;
+            agent
+                .request(method, params)
+                .await
+                .map_err(|error| self.classify_agent_failure(&spec.id, error))?;
         }
         self.live().keys.insert(key.clone(), bot.id);
         Ok(Running {
@@ -2088,6 +2194,22 @@ impl<H: Host> Shared<H> {
                     Ok(_) => Err("unexpected bot delivery response".to_owned()),
                     Err(error) => Err(describe(&error)),
                 }
+            }
+            Action::CloseAgent { agent, tree } => {
+                let closed = self.host.close_agent(agent, tree).await?;
+                let message = match closed.as_slice() {
+                    [] => format!("closed agent {}", agent.0),
+                    [only] => format!("closed agent {}", only.0),
+                    many => {
+                        let ids = many
+                            .iter()
+                            .map(|id| id.0.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("closed agents {ids}")
+                    }
+                };
+                Ok(Outcome::Text(message))
             }
         }
     }
@@ -2635,28 +2757,38 @@ impl<H: Host> Shared<H> {
         if spec.args.iter().any(|arg| arg.contains('\0')) {
             return Err("program arguments cannot contain null bytes".to_owned());
         }
-        let cwd = match spec.cwd {
-            Some(dir) => {
-                let trimmed = dir.trim();
-                if trimmed.is_empty() {
-                    return Err("working directory cannot be empty".to_owned());
-                }
-                Some(trimmed.to_owned())
-            }
-            None => None,
-        };
-        if let Some(parent_id) = spec.parent {
+        let parent_cwd = if let Some(parent_id) = spec.parent {
             let agents = self.host.agents().await?;
-            if !agents.iter().any(|info| info.id == parent_id) {
+            let Some(parent) = agents.iter().find(|info| info.id == parent_id) else {
                 return Err(format!("there is no parent agent {}", parent_id.0));
-            }
-        }
+            };
+            Some(PathBuf::from(&parent.cwd))
+        } else {
+            None
+        };
+        let default_cwd = self.host.default_agent_cwd().await;
+        let home = match std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+            Some(value) => Some(PathBuf::from(value)),
+            None => self
+                .host
+                .login_env()
+                .await
+                .into_iter()
+                .find(|(key, value)| key == "HOME" && !value.is_empty())
+                .map(|(_, value)| PathBuf::from(value)),
+        };
+        let cwd = resolve_agent_cwd(
+            spec.cwd,
+            parent_cwd.as_deref(),
+            default_cwd.as_deref(),
+            home.as_deref(),
+        )?;
         let mut command = Vec::with_capacity(1 + spec.args.len());
         command.push(program.to_owned());
         command.extend(spec.args);
         let created = self
             .host
-            .create_agent(spec.parent, name, cwd.as_deref(), command)
+            .create_agent(spec.parent, name, Some(cwd.as_str()), command)
             .await?;
         self.store
             .record_delegation(bot, created.id, now_ms())
@@ -2783,6 +2915,87 @@ struct NewAgent<'a> {
 
 fn is_agent_not_ready(error: &str) -> bool {
     error.contains("not reading its input") || error.contains("has not reported a status")
+}
+
+fn resolve_agent_cwd(
+    requested: Option<&str>,
+    parent_cwd: Option<&Path>,
+    default_cwd: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<String, String> {
+    if let Some(dir) = requested {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() {
+            return Err("working directory cannot be empty".to_owned());
+        }
+        let expanded = expand_tilde(trimmed, home)?;
+        if expanded.is_absolute() {
+            return Ok(expanded.display().to_string());
+        }
+        if let Some(parent) = parent_cwd {
+            return Ok(parent.join(expanded).display().to_string());
+        }
+        if let Some(base) = default_cwd.filter(|dir| !is_home_or_root(dir, home)) {
+            return Ok(base.join(expanded).display().to_string());
+        }
+        return Err(
+            "working directory must be an absolute project path when no parent or project workspace directory is available"
+                .to_owned(),
+        );
+    }
+    if let Some(parent) = parent_cwd
+        && !parent.as_os_str().is_empty()
+    {
+        return Ok(parent.display().to_string());
+    }
+    if let Some(default_dir) = default_cwd {
+        if !is_home_or_root(default_dir, home) {
+            return Ok(default_dir.display().to_string());
+        }
+        return Err(format!(
+            "working directory (`dir`) is required when creating a top-level agent: refusing to default to `{}`; pass an explicit project directory in `dir`",
+            default_dir.display()
+        ));
+    }
+    Err(
+        "working directory (`dir`) is required when creating a top-level agent; pass an explicit project directory in `dir`"
+            .to_owned(),
+    )
+}
+
+fn expand_tilde(path: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    if path == "~" {
+        return home
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "cannot expand `~`: HOME is not set".to_owned());
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return home
+            .map(|dir| dir.join(rest))
+            .ok_or_else(|| "cannot expand `~/`: HOME is not set".to_owned());
+    }
+    Ok(PathBuf::from(path))
+}
+
+fn is_home_or_root(dir: &Path, home: Option<&Path>) -> bool {
+    if paths_equivalent(dir, Path::new("/")) {
+        return true;
+    }
+    home.is_some_and(|home| paths_equivalent(dir, home))
+}
+
+fn paths_equivalent(left: &Path, right: &Path) -> bool {
+    if normalized_path(left) == normalized_path(right) {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn normalized_path(path: &Path) -> PathBuf {
+    path.components().collect()
 }
 
 fn match_binding_account<'a>(
@@ -3122,8 +3335,21 @@ fn logins(spec: &ProviderSpec, initialized: &Value) -> Vec<Login> {
     }]
 }
 
+enum ReplyError {
+    Transient(String),
+    Fatal(String),
+}
+
+impl ReplyError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Transient(message) | Self::Fatal(message) => message,
+        }
+    }
+}
+
 fn agent_error(error: AcpError) -> BotsError {
-    BotsError::Agent(error.to_string())
+    BotsError::Agent(sanitize_provider_error(&error.to_string()))
 }
 
 fn storage(error: io::Error) -> BotsError {
@@ -3399,5 +3625,44 @@ mod tests {
         assert!(!is_valid_attachment_id("sub/clip.mp4"));
         assert!(!is_valid_attachment_id(".hidden.mp4"));
         assert!(!is_valid_attachment_id(""));
+    }
+
+    #[test]
+    fn resolve_agent_cwd_refuses_home_or_root_default_and_uses_project_or_parent() {
+        let home = Path::new("/home/alice");
+        let project = Path::new("/home/alice/worktrees/app");
+        let parent = Path::new("/home/alice/worktrees/parent");
+
+        let home_err = resolve_agent_cwd(None, None, Some(home), Some(home)).unwrap_err();
+        assert!(home_err.contains("refusing to default"), "{home_err}");
+
+        let root_err = resolve_agent_cwd(None, None, Some(Path::new("/")), Some(home)).unwrap_err();
+        assert!(root_err.contains("refusing to default"), "{root_err}");
+
+        let missing_err = resolve_agent_cwd(None, None, None, Some(home)).unwrap_err();
+        assert!(missing_err.contains("is required"), "{missing_err}");
+
+        assert_eq!(
+            resolve_agent_cwd(None, None, Some(project), Some(home)).unwrap(),
+            "/home/alice/worktrees/app"
+        );
+        assert_eq!(
+            resolve_agent_cwd(None, Some(parent), Some(home), Some(home)).unwrap(),
+            "/home/alice/worktrees/parent"
+        );
+        assert_eq!(
+            resolve_agent_cwd(Some("~/repos/demo"), None, Some(home), Some(home)).unwrap(),
+            "/home/alice/repos/demo"
+        );
+        assert_eq!(
+            resolve_agent_cwd(Some("sub"), Some(parent), Some(home), Some(home)).unwrap(),
+            "/home/alice/worktrees/parent/sub"
+        );
+        assert_eq!(
+            resolve_agent_cwd(Some("sub"), None, Some(project), Some(home)).unwrap(),
+            "/home/alice/worktrees/app/sub"
+        );
+        assert!(resolve_agent_cwd(Some("sub"), None, Some(home), Some(home)).is_err());
+        assert!(resolve_agent_cwd(Some("   "), None, Some(project), Some(home)).is_err());
     }
 }
