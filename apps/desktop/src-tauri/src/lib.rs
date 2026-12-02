@@ -39,7 +39,7 @@ use crate::display::Viewers;
 use crate::file_browser::{PublishTransfer, TransferDto, Transfers};
 use crate::keep_alive::KeepAlive;
 use crate::place::{PlaceSnapshot, Places, Publish};
-use crate::watch::{PublishSplit, Split};
+use crate::watch::{BrowserOpened, PublishBrowserOpened, PublishSplit, Split};
 use crate::zoom::Zoom;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -92,13 +92,26 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             });
             let handle = app.handle().clone();
+            let publish_browser_opened: PublishBrowserOpened =
+                Arc::new(move |opened: &BrowserOpened| {
+                    if let Err(error) = handle.emit("browser-opened", opened) {
+                        eprintln!("browser opened not delivered: {error}");
+                    }
+                });
+            let handle = app.handle().clone();
             let publish_bot_report: PublishBotReport = Arc::new(move |report: &BotReportDto| {
                 if let Err(error) = handle.emit("bot-report", report) {
                     eprintln!("bot report not delivered: {error}");
                 }
             });
             let places = tauri::async_runtime::block_on(async {
-                Places::start(config::load(), publish, publish_split, publish_bot_report)
+                Places::start(
+                    config::load(),
+                    publish,
+                    publish_split,
+                    publish_browser_opened,
+                    publish_bot_report,
+                )
             });
             let handle = app.handle().clone();
             let publish_transfer: PublishTransfer = Arc::new(move |transfer: &TransferDto| {

@@ -140,6 +140,7 @@ pub struct Harness {
     pub client: Client,
     pub state: PathBuf,
     timeline: mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
+    browser_opened: mpsc::UnboundedReceiver<SessionId>,
     pub service: DisplayService,
     daemon: Option<Daemon>,
     _cleanup: Cleanup,
@@ -158,12 +159,13 @@ impl Harness {
         let cleanup = Cleanup {
             state_dir: state.clone(),
         };
-        let (client, service, daemon, timeline) =
+        let (client, service, daemon, timeline, browser_opened) =
             start_daemon(dir.path(), &state, idle_timeout).await;
         Self {
             client,
             state,
             timeline,
+            browser_opened,
             service,
             daemon: Some(daemon),
             _cleanup: cleanup,
@@ -174,16 +176,21 @@ impl Harness {
     pub async fn restart(&mut self, idle_timeout: Duration) {
         self.stop_daemon().await;
         let socket_dir = self.state.parent().unwrap().to_owned();
-        let (client, service, daemon, timeline) =
+        let (client, service, daemon, timeline, browser_opened) =
             start_daemon(&socket_dir, &self.state, idle_timeout).await;
         self.client = client;
         self.timeline = timeline;
+        self.browser_opened = browser_opened;
         self.service = service;
         self.daemon = Some(daemon);
     }
 
     pub fn recorded(&mut self) -> Vec<(SessionId, TimelineEvent)> {
         std::iter::from_fn(|| self.timeline.try_recv().ok()).collect()
+    }
+
+    pub fn browser_opened(&mut self) -> Vec<SessionId> {
+        std::iter::from_fn(|| self.browser_opened.try_recv().ok()).collect()
     }
 
     pub async fn another_client(&self) -> Client {
@@ -399,13 +406,21 @@ async fn start_daemon(
     DisplayService,
     Daemon,
     mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
+    mpsc::UnboundedReceiver<SessionId>,
 ) {
     let socket = dir.join("mango.sock");
     let (recorder, timeline) = mpsc::unbounded_channel();
+    let (browser_opened_tx, browser_opened) = mpsc::unbounded_channel();
     let no_login_path: LoginPath = Arc::new(|| Box::pin(async { None }));
-    let service = DisplayService::new(state.to_owned(), idle_timeout, no_login_path, recorder)
-        .await
-        .unwrap();
+    let service = DisplayService::new(
+        state.to_owned(),
+        idle_timeout,
+        no_login_path,
+        recorder,
+        browser_opened_tx,
+    )
+    .await
+    .unwrap();
     let services = Services::new()
         .with(service.clone())
         .unwrap()
@@ -425,7 +440,13 @@ async fn start_daemon(
     }));
     wait_until(|| socket.exists()).await;
     let client = Client::connect_unix(&socket).await.unwrap();
-    (client, service, Daemon { shutdown, task }, timeline)
+    (
+        client,
+        service,
+        Daemon { shutdown, task },
+        timeline,
+        browser_opened,
+    )
 }
 
 pub fn run_child(test: &str, env: &[(&str, std::ffi::OsString)]) {

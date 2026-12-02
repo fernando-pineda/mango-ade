@@ -2,12 +2,12 @@ import { MotionConfig } from "motion/react"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
-import { splitBeside } from "@/actions"
+import { browserOpened, splitBeside } from "@/actions"
 import { App } from "@/app"
 import { startBotHistoryPreload } from "@/bots/history-cache"
 import { startBotReports } from "@/bots/store"
 import "@/index.css"
-import { onSplit } from "@/lib/ipc"
+import { onBrowserOpened, onSplit } from "@/lib/ipc"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { startMods } from "@/mods/store"
@@ -35,6 +35,10 @@ startPlaces().catch((error: unknown) => {
 })
 
 onSplit(splitBeside).catch((error: unknown) => {
+  console.error(error)
+})
+
+onBrowserOpened(browserOpened).catch((error: unknown) => {
   console.error(error)
 })
 

@@ -111,6 +111,11 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
     let sessions_for_run = sessions.clone();
     let (timeline, timeline_events) = mpsc::unbounded_channel();
     tokio::spawn(record_timeline(sessions.clone(), timeline_events));
+    let (browser_opened, browser_opened_events) = mpsc::unbounded_channel();
+    tokio::spawn(notify_browser_opened(
+        sessions.clone(),
+        browser_opened_events,
+    ));
     let push = PushService::open(&root.join("push"), &config_file)?;
     let services = Services::new()
         .with(BusService::open(
@@ -131,6 +136,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             root.join("display"),
             run_path(sessions.clone()),
             timeline,
+            browser_opened,
         )
         .await?
     };
@@ -209,6 +215,15 @@ async fn record_timeline(
 ) {
     while let Some((session, event)) = events.recv().await {
         sessions.record(session, event);
+    }
+}
+
+async fn notify_browser_opened(
+    sessions: SessionService,
+    mut events: mpsc::UnboundedReceiver<SessionId>,
+) {
+    while let Some(session) = events.recv().await {
+        sessions.notify_browser_opened(session);
     }
 }
 

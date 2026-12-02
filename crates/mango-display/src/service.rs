@@ -49,6 +49,7 @@ struct Inner {
     next_watch: AtomicU64,
     doctor: Mutex<()>,
     timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
+    browser_opened: mpsc::UnboundedSender<SessionId>,
 }
 
 #[derive(Default)]
@@ -77,6 +78,7 @@ impl DisplayService {
         idle_timeout: Duration,
         login_path: LoginPath,
         timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
+        browser_opened: mpsc::UnboundedSender<SessionId>,
     ) -> Result<Self, DisplayError> {
         files::create_private_dir(&state_dir)?;
         let state = State::load_or_create(&state_dir)?;
@@ -91,6 +93,7 @@ impl DisplayService {
             next_watch: AtomicU64::new(1),
             doctor: Mutex::new(()),
             timeline,
+            browser_opened,
         });
         let mut registry = inner.registry.lock().await;
         let mut stale = Vec::new();
@@ -180,6 +183,9 @@ impl DisplayService {
         };
         live.open_chrome(&profile_dir, None, url).await?;
         self.inner.watch_chrome(&live);
+        if let Target::Agent(session) = target {
+            let _ = self.inner.browser_opened.send(session);
+        }
         Ok(())
     }
 

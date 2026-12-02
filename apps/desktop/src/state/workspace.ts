@@ -188,9 +188,29 @@ let lastBrowserTab = 0
 
 export function openBrowserTab(agentKey: SessionKey, session: SessionKey = agentKey) {
   const tabs = tabsOf(current().tabs[agentKey], hasDisplay)
+  const primary: Tab = { kind: "browser", session }
+  const primaryId = tabId(primary)
+  if (!tabs.open.some((known) => tabId(known) === primaryId)) {
+    openTab(agentKey, primary)
+    return
+  }
   const tab = Math.max(nextBrowserTab(tabs), lastBrowserTab + 1)
   lastBrowserTab = tab
   openTab(agentKey, { kind: "browser", session, tab })
+}
+
+export function ensureBrowserTab(agentKey: SessionKey, session: SessionKey = agentKey) {
+  if (!hasDisplay(session)) return
+  const workspace = current()
+  const tabs = tabsOf(workspace.tabs[agentKey], hasDisplay)
+  const primary: Tab = { kind: "browser", session }
+  const primaryId = tabId(primary)
+  if (tabs.open.some((known) => tabId(known) === primaryId)) return
+  const active = workspace.active === agentKey && viewStore.get() === "terminals" ? primaryId : tabs.active
+  workspaceStore.set({
+    ...workspace,
+    tabs: { ...workspace.tabs, [agentKey]: { open: [...tabs.open, primary], active } },
+  })
 }
 
 export function splitPane(paneId: string, edge: Direction, key: SessionKey) {

@@ -63,7 +63,8 @@ mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <
 
 On a Linux host a top-level session gets its own virtual display when it is created; a child session gets one on its first `browser` or `computer` command, or when the owner views it in the app. On a Mac your display is a headless Chrome page that starts on your first `browser` or `computer` command, or when the owner views it, and it ends when that Chrome exits. The owner may resize your display at any time to fit his window, so take a new `computer screenshot` before you click instead of reusing old coordinates. On a Linux host, if you close Chrome, it is started again. It closes when the session ends or after 15 idle minutes. You only ever act on your own display. The owner can watch your display and your Chrome from the app at any time and take control; your input waits while he holds it.
 
-- `browser open` opens the URL in Chrome on your display. `--profile` keeps a named Chrome profile (logins survive); without it the profile is thrown away.
+- `browser open [--profile <name>] <url>` opens the URL in Chrome on your display and opens the browser tab in your session in the Mango desktop app. Always pass `--profile <name>` (for example `--profile <site>` or `--profile owner`) whenever cookies or login state must survive across navigations or future sessions; without `--profile`, the profile is disposable.
+- When you need the owner to sign in, complete 2FA or a CAPTCHA, or interact with a website for your task, you MUST open the URL inside your own Mango browser first with `mango browser open --profile <name> <url>`. NEVER just paste a login URL in chat or terminal and ask the owner to click it: clicking a link opens the owner's local browser, not your Mango display, so your session never receives the cookies or login state.
 - `computer screenshot` writes a PNG of your display and prints its size `<width>x<height>`. Look at it before you click.
 - Coordinates are screen pixels from the top-left corner. `click` without coordinates clicks where the pointer is.
 - `key` takes a combo such as `Return`, `ctrl+l` or `shift+Tab`. `type` types text as-is.
@@ -99,14 +100,20 @@ Use a password:
 mango secret run --env DB_PASSWORD=staging-db -- psql "host=db user=app"
 ```
 
-Log in on a page:
+Log in on a page with a vault secret:
 ```
-mango browser open https://example.com/login
+mango browser open --profile example https://example.com/login
 mango computer screenshot /tmp/login.png
 mango computer click 640 410
 mango secret fill example-login
 mango computer key Return
 ```
+
+Ask the owner to sign in interactively (OAuth, 2FA, CAPTCHA, or no vault secret):
+1. Run `mango browser open --profile <name> <url>` to load the page on your display and open the browser tab in your session in the Mango desktop app. Never just paste the link in chat for the owner to click.
+2. Run `mango computer screenshot /tmp/page.png` and inspect it to confirm the login page loaded cleanly (not an error or blank page).
+3. Tell the owner the page is open in your session's browser tab, ask them to switch to your browser tab and click **Take control** to sign in, and run `mango status waiting "Waiting for login on <site>"`.
+4. Wait for the owner to confirm they signed in; do not loop or repeatedly prompt them before they respond.
 
 ## Exit codes
 

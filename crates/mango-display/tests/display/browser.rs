@@ -441,6 +441,58 @@ async fn multiple_browser_tabs_open_separate_windows_and_report_titles() {
     wait_until(|| chrome_windows(&harness.state, agent(1), number) == 1).await;
 }
 
+#[tokio::test]
+async fn open_url_notifies_browser_opened_only_for_agent_open_url() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Browser {
+                target: agent(1),
+                tab: None,
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    assert_eq!(
+        harness
+            .request(DisplayRequest::Navigate {
+                target: agent(1),
+                tab: None,
+                url: "data:text/html,<title>Nav</title>".to_owned(),
+            })
+            .await,
+        DisplayResponse::Opened
+    );
+    assert!(harness.browser_opened().is_empty());
+
+    assert_eq!(
+        harness
+            .open(
+                Target::Bot(mango_protocol::bots::BotId(7)),
+                "data:text/html,<title>Bot</title>",
+                None
+            )
+            .await,
+        DisplayResponse::Opened
+    );
+    assert!(harness.browser_opened().is_empty());
+
+    assert_eq!(
+        harness
+            .open(agent(1), "data:text/html,<title>Agent</title>", None)
+            .await,
+        DisplayResponse::Opened
+    );
+    assert_eq!(
+        harness.browser_opened(),
+        vec![mango_protocol::session::SessionId(1)]
+    );
+}
+
 async fn save_artifact(harness: &mut Harness, name: &str) {
     let Some(dir) = std::env::var_os("MANGO_E2E_ARTIFACTS") else {
         return;
