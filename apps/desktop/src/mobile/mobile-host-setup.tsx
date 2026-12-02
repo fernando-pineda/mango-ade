@@ -7,6 +7,8 @@ import { MangoLogo } from "@/components/brand/mango-logo"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { clearPlaceBotQueues } from "@/bots/queue"
+import { keepPlaces, shownBotStore } from "@/bots/store"
 import { saveHost, type PlaceSnapshot, type Settings } from "@/lib/ipc"
 import { placeDot, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
@@ -41,6 +43,9 @@ export function MobileHostSetup({
       if (moved) {
         pruneGone(isHostKey)
         disposeGone(isHostKey)
+        keepPlaces([])
+        clearPlaceBotQueues("host")
+        if (shownBotStore.get()?.place === "host") shownBotStore.set(null)
       }
       setFeedback({ ok: true, text: moved ? "Saved. Connecting to Host…" : "Host settings saved." })
       onSaved()

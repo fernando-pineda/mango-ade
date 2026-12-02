@@ -28,12 +28,41 @@ import {
   botKey,
   currentBotHistorySeq,
   emitBotFailure,
+  isNavigatorOnline,
+  isPlaceOnline,
   nextBotHistorySeq,
   refreshBots,
   setCachedBotHistory,
   setLiveBotAvatarState,
   subscribeBotReport,
 } from "./store"
+
+export function useNetworkOnline(): boolean {
+  const [online, setOnline] = useState(() => isNavigatorOnline())
+  useEffect(() => {
+    const setTrue = () => {
+      setOnline(true)
+    }
+    const setFalse = () => {
+      setOnline(false)
+    }
+    window.addEventListener("online", setTrue)
+    window.addEventListener("offline", setFalse)
+    return () => {
+      window.removeEventListener("online", setTrue)
+      window.removeEventListener("offline", setFalse)
+    }
+  }, [])
+  return online
+}
+
+export function usePlaceOnline(place: PlaceId): boolean {
+  const networkOnline = useNetworkOnline()
+  const status = placesStore.use(
+    (state) => state.places.find((known) => known.place === place)?.status.kind ?? null,
+  )
+  return networkOnline && (status === null || status === "connected")
+}
 
 export type LoadedBotHistory = {
   key: string
@@ -48,6 +77,36 @@ export function useBotHistory(place: PlaceId, bot: number, version: number): Loa
   const cached = botHistoryStore.use((current) => current.get(cacheKey) ?? null)
   const [failure, setFailure] = useState<{ key: string; error: string } | null>(null)
   const [revalidatedKey, setRevalidatedKey] = useState<string | null>(null)
+  const [retryToken, setRetryToken] = useState(0)
+  const needsRetryRef = useRef(false)
+
+  useEffect(() => {
+    needsRetryRef.current = cached === null || (failure !== null && failure.key === key)
+  }, [cached, failure, key])
+
+  useEffect(() => {
+    const placeStatus = () =>
+      placesStore.get().places.find((known) => known.place === place)?.status.kind ?? null
+    let previousStatus = placeStatus()
+    const triggerRetry = () => {
+      if (needsRetryRef.current && isPlaceOnline(place)) {
+        setRetryToken((token) => token + 1)
+      }
+    }
+    const unsubPlaces = placesStore.subscribe(() => {
+      const nextStatus = placeStatus()
+      const prev = previousStatus
+      previousStatus = nextStatus
+      if (nextStatus === "connected" && prev !== "connected") {
+        triggerRetry()
+      }
+    })
+    window.addEventListener("online", triggerRetry)
+    return () => {
+      unsubPlaces()
+      window.removeEventListener("online", triggerRetry)
+    }
+  }, [place])
 
   useEffect(() => {
     let active = true
@@ -69,7 +128,7 @@ export function useBotHistory(place: PlaceId, bot: number, version: number): Loa
       active = false
       setFailure((previous) => (previous?.key === key ? null : previous))
     }
-  }, [place, bot, version, key])
+  }, [place, bot, version, key, retryToken])
 
   const error = failure?.key === key ? failure.error : null
   if (cached === null && error === null) return null
@@ -96,6 +155,7 @@ export type BotSyncActions = {
   setMessages: (messages: BotUIMessage[] | ((messages: BotUIMessage[]) => BotUIMessage[])) => void
   setWatchingReplying: (replying: BotUIMessage | null) => void
   onHistorySynced?: (history: UiHistory) => void
+  onSyncingChange?: (syncing: boolean) => void
   resumeStream: () => Promise<void>
   stop: () => Promise<void>
   clearError: () => void
@@ -112,7 +172,9 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
   let hidden = false
   let generation = 0
   let pendingReportAttach = false
+  let pendingResync = false
   let previousStatus = actions.getStatus()
+  let hasInitializedPlaceStatus = false
   let previousPlaceStatus: PlaceSnapshot["status"]["kind"] | null = null
   const isStopping = () => actions.isStopping?.() ?? false
 
@@ -182,10 +244,16 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
   }
 
   const syncFromDaemon = async (forceReconnect: boolean) => {
-    if (syncing || isStopping()) return
+    if (isStopping()) return
+    if (syncing) {
+      if (forceReconnect) pendingResync = true
+      return
+    }
     syncing = true
+    actions.onSyncingChange?.(true)
     try {
       for (;;) {
+        pendingResync = false
         const gen = generation
         void actions.refreshBots(place)
         const stored = await actions.fetchHistory(place, bot)
@@ -221,6 +289,13 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
       return
     } finally {
       syncing = false
+      if (pendingResync && !actions.isUnmounted() && !isStopping()) {
+        pendingResync = false
+        void syncFromDaemon(true)
+      } else {
+        pendingResync = false
+        actions.onSyncingChange?.(false)
+      }
     }
   }
 
@@ -259,9 +334,11 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
   }
 
   const onPlaceStatusChange = (nextStatus: PlaceSnapshot["status"]["kind"] | null) => {
+    const initialized = hasInitializedPlaceStatus
     const previous = previousPlaceStatus
+    hasInitializedPlaceStatus = true
     previousPlaceStatus = nextStatus
-    if (nextStatus === "connected" && previous !== null && previous !== "connected") {
+    if (nextStatus === "connected" && initialized && previous !== "connected") {
       void syncFromDaemon(true)
     }
   }
@@ -310,7 +387,9 @@ export function useBotBackgroundSync({
 }: SyncOptions): {
   activeReplying: BotUIMessage | null
   stopTurn: (onFailure: (message: string | null) => void) => void
+  resyncing: boolean
 } {
+  const [resyncing, setResyncing] = useState(false)
   const [replyingOverride, setReplyingOverride] = useState<{
     base: BotUIMessage | null
     value: BotUIMessage | null
@@ -349,7 +428,7 @@ export function useBotBackgroundSync({
     prevCommittedStatusRef.current = status
     if (!isActiveStatus(status) && isActiveStatus(previous)) {
       if (status === "error") {
-        emitBotFailure(place, bot, "The bot turn failed.")
+        if (isPlaceOnline(place)) emitBotFailure(place, bot, "The bot turn failed.")
       } else {
         lastAppliedHistoryRef.current = messages
         setCachedBotHistory(place, bot, { messages, replying: null })
@@ -386,6 +465,9 @@ export function useBotBackgroundSync({
         lastAppliedHistoryRef.current = synced.messages
         lastAppliedReplyingRef.current = synced.replying
         setCachedBotHistory(place, bot, synced)
+      },
+      onSyncingChange: (next) => {
+        if (!lifecycle.signal.aborted) setResyncing(next)
       },
       resumeStream: () => actionsRef.current.resumeStream(),
       stop: () => actionsRef.current.stop(),
@@ -482,6 +564,7 @@ export function useBotBackgroundSync({
   return {
     activeReplying: isActiveStatus(status) ? null : watchingReplying,
     stopTurn,
+    resyncing,
   }
 }
 
@@ -516,6 +599,8 @@ export function useBotChatLifecycle({
   state,
   revalidated,
   listedReplying,
+  offline = false,
+  holdQueue = false,
   sendPrepared,
   clearDraft,
   onError,
@@ -527,6 +612,8 @@ export function useBotChatLifecycle({
   state: AvatarState
   revalidated: boolean
   listedReplying: boolean
+  offline?: boolean
+  holdQueue?: boolean
   sendPrepared: (payload: { text: string; files: FileUIPart[] }) => Promise<void>
   clearDraft: () => void
   onError: (message: string | null) => void
@@ -541,8 +628,11 @@ export function useBotChatLifecycle({
 } {
   const queue = useBotQueue(place, bot)
   const dispatching = useBotDispatching(place, bot)
+  const placeOnline = usePlaceOnline(place)
+  const effectiveOffline = offline || !placeOnline
   const busyRef = useRef(busy)
   const dispatchingRef = useRef(dispatching)
+  const offlineRef = useRef(effectiveOffline)
   const actionsRef = useRef({ sendPrepared, clearDraft, onError })
 
   useEffect(() => {
@@ -552,6 +642,10 @@ export function useBotChatLifecycle({
   useEffect(() => {
     dispatchingRef.current = dispatching
   }, [dispatching])
+
+  useEffect(() => {
+    offlineRef.current = effectiveOffline
+  }, [effectiveOffline])
 
   useEffect(() => {
     actionsRef.current = { sendPrepared, clearDraft, onError }
@@ -573,7 +667,9 @@ export function useBotChatLifecycle({
   }, [place, bot, state])
 
   useEffect(() => {
-    if (busy || status === "error" || dispatching || queue.paused || queue.items.length === 0) return
+    if (effectiveOffline || holdQueue || busy || status === "error" || dispatching || queue.paused || queue.items.length === 0) {
+      return
+    }
     if (!revalidated && listedReplying) return
     if (!claimBotDispatch(place, bot)) return
 
@@ -592,7 +688,7 @@ export function useBotChatLifecycle({
       .finally(() => {
         releaseBotDispatch(place, bot)
       })
-  }, [bot, busy, dispatching, listedReplying, place, queue.items.length, queue.paused, revalidated, status])
+  }, [bot, busy, dispatching, effectiveOffline, holdQueue, listedReplying, place, queue.items.length, queue.paused, revalidated, status])
 
   const submitMessage = useCallback(
     async ({ text, files }: { text: string; files: readonly PromptInputAttachmentFile[] }) => {
@@ -605,7 +701,14 @@ export function useBotChatLifecycle({
       if (payload.text.length === 0 && payload.files.length === 0) return
       actionsRef.current.clearDraft()
       const current = getBotQueue(place, bot)
-      if (busyRef.current || dispatchingRef.current || current.items.length > 0 || current.paused) {
+      if (
+        offlineRef.current ||
+        !isPlaceOnline(place) ||
+        busyRef.current ||
+        dispatchingRef.current ||
+        current.items.length > 0 ||
+        current.paused
+      ) {
         const queued = enqueueBotMessage(place, bot, payload)
         if (!queued.ok) actionsRef.current.onError(queued.error)
         return

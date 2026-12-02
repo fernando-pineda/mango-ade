@@ -2,12 +2,13 @@ import { useChat } from "@ai-sdk/react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type { FileUIPart } from "ai"
 
-import { useBotBackgroundSync, useBotChatLifecycle, useBotHistory } from "@/bots/background-sync"
+import { useBotBackgroundSync, useBotChatLifecycle, useBotHistory, useNetworkOnline } from "@/bots/background-sync"
 import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { avatarState, BOT_MESSAGE_SELECTION_CLASS, userMessageText } from "@/bots/chat"
 import { ChatEventNotice } from "@/bots/chat-event-notice"
 import type { BotUIMessage } from "@/bots/chunks"
 import { botSlashCommands } from "@/bots/commands"
+import { useBotDraft } from "@/bots/drafts"
 import type { Bot, Provider } from "@/bots/ipc"
 import { dispatchPreparedBotMessage, UserMessageContent } from "@/bots/user-message-content"
 import { AssistantParts } from "@/bots/parts"
@@ -43,9 +44,11 @@ import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import type { PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
+import { placesStore } from "@/state/places"
 
 import { MobileComposer, type ComposerAction } from "./mobile-composer"
-import { MobileHeader } from "./mobile-header"
+import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
+import { hostPlace, offlineBannerMessage } from "./mobile-places"
 
 
 function MobileBotChat({
@@ -56,6 +59,8 @@ function MobileBotChat({
   revalidated,
   listedReplying,
   subtitle,
+  offline,
+  offlineMessage,
   onOpenDrawer,
 }: {
   place: PlaceId
@@ -65,6 +70,8 @@ function MobileBotChat({
   revalidated: boolean
   listedReplying: boolean
   subtitle: string
+  offline: boolean
+  offlineMessage: string | null
   onOpenDrawer: () => void
 }) {
   const transport = useMemo(() => botTransport(place, bot.id), [place, bot.id])
@@ -73,7 +80,7 @@ function MobileBotChat({
     messages: history,
     transport,
   })
-  const { activeReplying, stopTurn } = useBotBackgroundSync({
+  const { activeReplying, stopTurn, resyncing } = useBotBackgroundSync({
     place,
     bot: bot.id,
     status,
@@ -85,6 +92,7 @@ function MobileBotChat({
     stop,
     clearError,
   })
+  const { text: draft, clear: clearDraft, updateText } = useBotDraft(place, bot.id)
   const [screenOpen, setScreenOpen] = useState(false)
   const [composioOpen, setComposioOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -106,8 +114,10 @@ function MobileBotChat({
       state,
       revalidated,
       listedReplying,
+      offline,
+      holdQueue: resyncing,
       sendPrepared,
-      clearDraft: () => {},
+      clearDraft,
       onError: setActionError,
     })
 
@@ -116,6 +126,7 @@ function MobileBotChat({
       id: "composio",
       label: "Connect MCPs",
       icon: <BlocksIcon size={14} />,
+      disabled: offline,
       onSelect: () => {
         setComposioOpen(true)
       },
@@ -124,6 +135,7 @@ function MobileBotChat({
       id: "screen",
       label: "View screen",
       icon: <MaximizeIcon size={14} />,
+      disabled: offline,
       onSelect: () => {
         setScreenOpen(true)
       },
@@ -132,6 +144,7 @@ function MobileBotChat({
       id: "edit",
       label: "Edit bot",
       icon: <PencilIcon size={14} />,
+      disabled: offline,
       onSelect: () => {
         botEditorStore.set({ place, bot })
       },
@@ -141,6 +154,7 @@ function MobileBotChat({
       label: "Delete bot",
       icon: <Trash2Icon size={14} />,
       destructive: true,
+      disabled: offline,
       onSelect: () => {
         botDeletionStore.set({ place, bot })
       },
@@ -169,8 +183,9 @@ function MobileBotChat({
             trailing={
               <button
                 aria-label="Connect MCPs"
-                className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 text-[12px] font-medium text-white transition-colors active:bg-white/[0.14]"
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 text-[12px] font-medium text-white transition-colors active:bg-white/[0.14] disabled:pointer-events-none disabled:opacity-40"
                 data-connect-mcps=""
+                disabled={offline}
                 type="button"
                 onClick={() => {
                   setComposioOpen(true)
@@ -182,6 +197,8 @@ function MobileBotChat({
             }
             onOpenDrawer={onOpenDrawer}
           />
+
+          <MobileOfflineBanner message={offlineMessage} />
 
           <div className="min-h-0 flex-1 bg-black">
             {showEmpty ? (
@@ -257,6 +274,17 @@ function MobileBotChat({
             )}
           </div>
 
+      {offline && queue.items.length > 0 ? (
+        <div
+          className="flex shrink-0 items-center gap-1.5 border-t border-amber-500/20 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200"
+          data-mobile-offline-queue-notice=""
+          role="status"
+        >
+          <span className="size-1.5 shrink-0 rounded-full bg-amber-400" />
+          <span>Pending offline — will send automatically when reconnected</span>
+        </div>
+      ) : null}
+
       <BotQueuePanel
         queue={queue}
         tone="mobile"
@@ -272,14 +300,17 @@ function MobileBotChat({
         busy={busy}
         commands={botCommands}
         initialHistory={initialHistory}
-        placeholder={`Message ${bot.spec.name}`}
+        placeholder={offline ? `Queue message for ${bot.spec.name} (offline)` : `Message ${bot.spec.name}`}
         status={status}
+        stopDisabled={offline}
+        value={draft}
         onStop={() => {
-          if (!busy) return
+          if (!busy || offline) return
           pauseBeforeStop()
           stopTurn(setActionError)
         }}
         onSubmit={submitMessage}
+        onValueChange={updateText}
       />
 
           <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
@@ -295,12 +326,16 @@ function LoadedBotPane({
   bot,
   listedReplying,
   providers,
+  offline,
+  offlineMessage,
   onOpenDrawer,
 }: {
   place: PlaceId
   bot: Bot
   listedReplying: boolean
   providers: readonly Provider[] | null
+  offline: boolean
+  offlineMessage: string | null
   onOpenDrawer: () => void
 }) {
   const version = chatRevisionStore.use((current) => current)
@@ -312,7 +347,10 @@ function LoadedBotPane({
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-black">
         <MobileHeader subtitle={subtitle} title={bot.spec.name} onOpenDrawer={onOpenDrawer} />
-        <p className="px-4 py-4 text-white/50">Loading…</p>
+        <MobileOfflineBanner message={offlineMessage} />
+        <p className="px-4 py-4 text-white/50">
+          {offline ? "Offline — waiting to load chat history…" : "Loading…"}
+        </p>
       </div>
     )
   }
@@ -321,9 +359,16 @@ function LoadedBotPane({
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-black">
         <MobileHeader subtitle={subtitle} title={bot.spec.name} onOpenDrawer={onOpenDrawer} />
-        <p className="px-4 py-4 break-words text-red-400" role="alert">
-          {history.error}
-        </p>
+        <MobileOfflineBanner message={offlineMessage} />
+        {offline ? (
+          <p className="px-4 py-4 text-white/50" role="status">
+            Offline — waiting for Host to reconnect…
+          </p>
+        ) : (
+          <p className="px-4 py-4 break-words text-red-400" role="alert">
+            {history.error}
+          </p>
+        )}
       </div>
     )
   }
@@ -334,31 +379,39 @@ function LoadedBotPane({
       bot={bot}
       history={history.loaded.messages}
       listedReplying={listedReplying}
+      offline={offline}
+      offlineMessage={offlineMessage}
       place={place}
       revalidated={history.revalidated}
       replying={history.loaded.replying}
-      subtitle={history.error === null ? subtitle : `Could not refresh: ${history.error}`}
+      subtitle={history.error === null || offline ? subtitle : `Could not refresh: ${history.error}`}
       onOpenDrawer={onOpenDrawer}
     />
   )
 }
 
 export function MobileBotView({ onOpenDrawer }: { onOpenDrawer: () => void }) {
+  const online = useNetworkOnline()
+  const places = placesStore.use((state) => state.places)
   const shown = shownBotStore.use((current) => current)
   const byPlace = botsStore.use((current) => current)
+  const host = hostPlace(places)
+  const offlineMessage = offlineBannerMessage(online, host)
+  const offline = offlineMessage !== null
   const hostBots = byPlace.get("host")
   const activeListedBot = shown?.place === "host" ? hostBots?.bots.find((listed) => listed.bot.id === shown.bot) ?? null : null
   const activeBot = activeListedBot?.bot ?? null
   const providers = hostBots?.providers ?? null
 
   useEffect(() => {
-    if (activeBot !== null && providers === null) void loadProviders("host")
-  }, [activeBot, providers])
+    if (!offline && activeBot !== null && providers === null) void loadProviders("host")
+  }, [offline, activeBot, providers])
 
   if (activeBot === null) {
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-bot-empty">
         <MobileHeader title="Bots" onOpenDrawer={onOpenDrawer} />
+        <MobileOfflineBanner message={offlineMessage} />
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-white/50">
           <BotIcon size={28} />
           <p className="text-[14px]">Select a bot from the drawer to start chatting.</p>
@@ -371,6 +424,8 @@ export function MobileBotView({ onOpenDrawer }: { onOpenDrawer: () => void }) {
     <LoadedBotPane
       bot={activeBot}
       listedReplying={activeListedBot?.replying ?? false}
+      offline={offline}
+      offlineMessage={offlineMessage}
       place="host"
       providers={providers}
       onOpenDrawer={onOpenDrawer}

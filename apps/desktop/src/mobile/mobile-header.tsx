@@ -44,3 +44,17 @@ export function MobileHeader({
     </header>
   )
 }
+
+export function MobileOfflineBanner({ message }: { message: string | null }) {
+  if (message === null) return null
+  return (
+    <div
+      className="flex shrink-0 items-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-[12px] text-amber-200"
+      data-mobile-offline-banner=""
+      role="status"
+    >
+      <span className="size-1.5 shrink-0 rounded-full bg-amber-400" />
+      <span className="min-w-0 flex-1 truncate">{message}</span>
+    </div>
+  )
+}

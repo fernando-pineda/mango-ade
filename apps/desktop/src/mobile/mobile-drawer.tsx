@@ -1,9 +1,11 @@
 import { AnimatePresence, motion, type PanInfo } from "motion/react"
 import { Fragment, useEffect, useMemo } from "react"
 
+import { useNetworkOnline } from "@/bots/background-sync"
 import { avatarToIndicatorState, BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import type { ListedBot } from "@/bots/ipc"
+import { clearPlaceBotQueues } from "@/bots/queue"
 import {
   BOTS_INTERVAL_MS,
   botAvatarStateStore,
@@ -38,7 +40,8 @@ import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 
-import { hostPlace, hostSessions } from "./mobile-places"
+import { MobileOfflineBanner } from "./mobile-header"
+import { hostPlace, hostSessions, offlineBannerMessage } from "./mobile-places"
 
 const DRAWER_WIDTH = 312
 const ROW_START = 10
@@ -191,35 +194,43 @@ const FOOTER_ITEMS: readonly { id: Extract<View, "files" | "vault" | "settings">
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ]
 
-function useHostBotsRefresh(connected: boolean) {
+function useHostBotsRefresh(connected: boolean, hostConfigured: boolean) {
   const visible = useDocumentVisible()
   useEffect(() => {
-    if (!connected) {
+    if (!hostConfigured) {
       keepPlaces([])
+      clearPlaceBotQueues("host")
+      if (shownBotStore.get()?.place === "host") shownBotStore.set(null)
       return
     }
     keepPlaces(["host"])
-    if (!visible) return
+    if (!connected || !visible) return
     const refresh = () => {
       void refreshBots("host")
     }
     refresh()
     const timer = setInterval(refresh, BOTS_INTERVAL_MS)
+    window.addEventListener("focus", refresh)
+    window.addEventListener("online", refresh)
     return () => {
       clearInterval(timer)
+      window.removeEventListener("focus", refresh)
+      window.removeEventListener("online", refresh)
     }
-  }, [connected, visible])
+  }, [connected, hostConfigured, visible])
 }
 
 export function MobileDrawer({
   open,
   activeSessionKey,
+  hostConfigured = true,
   onClose,
   onSelectSession,
   onNewAgent,
 }: {
   open: boolean
   activeSessionKey: SessionKey | null
+  hostConfigured?: boolean
   onClose: () => void
   onSelectSession: (entry: SessionEntry) => void
   onNewAgent: () => void
@@ -236,23 +247,26 @@ export function MobileDrawer({
   const botsByPlace = botsStore.use((current) => current)
   const now = useNow()
 
+  const online = useNetworkOnline()
   const host = hostPlace(places)
   const hostConnected = isConnected(host)
-  useHostBotsRefresh(hostConnected)
+  const hostOnline = online && hostConnected
+  const offlineMessage = hostConfigured ? offlineBannerMessage(online, host) : null
+  useHostBotsRefresh(hostOnline, hostConfigured)
 
   const filteredSessions = useMemo(() => hostSessions(sessions), [sessions])
   const rows = useMemo(() => sidebarRows(filteredSessions.values(), pinned, collapsed), [filteredSessions, pinned, collapsed])
   const hostBots = botsByPlace.get("host")
-  const bots = hostConnected ? (hostBots?.bots ?? []) : []
+  const bots = hostBots?.bots ?? []
 
   useEffect(() => {
-    if (hostConnected && bots.length === 0 && hostBots?.providers == null) {
+    if (hostOnline && bots.length === 0 && hostBots?.providers == null) {
       void loadProviders("host")
     }
-  }, [hostConnected, bots.length, hostBots?.providers])
+  }, [hostOnline, bots.length, hostBots?.providers])
 
   const noReadyProvider =
-    hostConnected && hostBots?.providers != null && usableProviders(hostBots.providers).length === 0
+    hostOnline && hostBots?.providers != null && usableProviders(hostBots.providers).length === 0
 
   const handleDragEnd = (_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
     if (info.offset.x < -72 || info.velocity.x < -300) onClose()
@@ -309,6 +323,8 @@ export function MobileDrawer({
               </button>
             </div>
 
+            <MobileOfflineBanner message={offlineMessage} />
+
             <div className="mobile-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-3">
               <div className="flex h-10 items-center justify-between px-2">
                 <span className="text-[14px] font-medium text-white">Agents</span>
@@ -316,7 +332,7 @@ export function MobileDrawer({
                   aria-label="New agent"
                   className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
                   data-mobile-new-agent
-                  disabled={!hostConnected}
+                  disabled={!hostOnline}
                   type="button"
                   onClick={() => {
                     onClose()
@@ -373,7 +389,7 @@ export function MobileDrawer({
                     aria-label="New bot"
                     className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
                     data-mobile-new-bot
-                    disabled={!hostConnected}
+                    disabled={!hostOnline}
                     type="button"
                     onClick={() => {
                       botEditorStore.set({ place: "host", bot: null })
@@ -386,7 +402,11 @@ export function MobileDrawer({
 
                 <div className="flex flex-col gap-0.5" data-section="mobile-bots">
                   {bots.length === 0 ? (
-                    noReadyProvider ? (
+                    !hostOnline ? (
+                      <p className="px-2.5 py-1.5 text-[13px] text-white/45">
+                        {host ? `${host.label} is ${placeText(host)}.` : (offlineMessage ?? "Offline — reconnecting…")}
+                      </p>
+                    ) : noReadyProvider ? (
                       <NoReadyProvider className="px-2.5 py-1.5" />
                     ) : (
                       <p className="px-2.5 py-1.5 text-[13px] text-white/45">No bots yet.</p>
@@ -405,7 +425,7 @@ export function MobileDrawer({
                       />
                     ))
                   )}
-                  {hostBots?.error ? (
+                  {hostOnline && hostBots?.error ? (
                     <p className="px-2.5 py-1 text-[12px] break-words text-red-400" role="alert">
                       {hostBots.error}
                     </p>

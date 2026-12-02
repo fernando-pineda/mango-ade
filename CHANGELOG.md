@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Fixes
+
+- **mobile**: preserve the Host bot list, active bot chat, cached messages, and composer drafts across transient disconnects and network switches, show an offline status banner while disabling network-dependent actions, queue bot messages locally while offline, and automatically resync history and flush queued sends upon reconnect
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes
