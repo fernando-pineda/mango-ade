@@ -1013,3 +1013,8 @@ pub async fn bot_run_task(
 ) -> Result<bots::AutomatedTaskDto, CommandError> {
     bots::run_task(&places.connector(place)?, bot, task).await
 }
+
+#[tauri::command]
+pub fn set_app_foreground(places: State<'_, Places>, active: bool) {
+    places.set_foreground(active);
+}

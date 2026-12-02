@@ -2,6 +2,15 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Performance
+
+- **transport**: pool and multiplex all desktop/iOS Host RPCs and streams over a single shared QUIC connection instead of opening a new UDP socket and TLS 1.3 handshake per request, and raise QUIC client keep-alive interval from 10s to 20s
+- **ios**: pause background session polling and reconnect loops when the iOS app is backgrounded (`set_app_foreground`), add exponential reconnect backoff (1s to 30s) across session/watch/bot/attach/display loops, and use adaptive session polling intervals on iOS (3s active / 10s idle)
+- **ios**: reduce mobile bot polling from 1.5s to 5s active / 15s idle, deduplicate unchanged `refreshBots` store updates, skip desktop-only mods, eager bot history preloading, and hover media scanning on mobile
+- **ios**: pause `open-bot-avatar` canvas animations when idle or hidden, stop empty-state icon loop animation, share a single visibility-aware 30s clock timer (mounted in mobile drawer only while open), and pause timeline/Composio polling while hidden
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes

@@ -2,14 +2,14 @@ use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use mango_client::{Client, ClientError};
+use mango_client::ClientError;
 use mango_host::is_skill_folder;
 #[cfg(target_os = "ios")]
 use std::net::Ipv4Addr;
 #[cfg(target_os = "ios")]
 use std::sync::OnceLock;
 
-use mango_transport::{HostCredentialPaths, QUIC_PORT};
+use mango_transport::{HostCredentialPaths, QUIC_PORT, QuicConnection, connect_quic};
 #[cfg(target_os = "ios")]
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 #[cfg(not(target_os = "ios"))]
@@ -86,25 +86,17 @@ pub fn is_tailscale_ip(ip: IpAddr) -> bool {
     }
 }
 
-impl Target {
-    pub async fn connect(&self) -> Result<Client, ClientError> {
-        match self {
-            #[cfg(not(target_os = "ios"))]
-            Self::Unix(path) => Client::connect_unix(path).await,
-            Self::Quic {
-                address,
-                credential,
-            } => {
-                #[cfg(target_os = "ios")]
-                {
-                    Client::connect_quic(&IosTailscaleIdentity, *address, credential).await
-                }
-                #[cfg(not(target_os = "ios"))]
-                {
-                    Client::connect_quic(&TailscaleCli, *address, credential).await
-                }
-            }
-        }
+pub async fn open_quic(
+    address: SocketAddr,
+    credential: &HostCredentialPaths,
+) -> Result<QuicConnection, ClientError> {
+    #[cfg(target_os = "ios")]
+    {
+        Ok(connect_quic(&IosTailscaleIdentity, address, credential).await?)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        Ok(connect_quic(&TailscaleCli, address, credential).await?)
     }
 }
 
