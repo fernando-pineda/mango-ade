@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Features
+
+- **terminal**: add client clipboard access via OSC 52 read/write (suppressed during snapshot replay, UTF-8 safe, size-capped) and native terminal selection copy (`Cmd+C` on macOS, `Ctrl+Shift+C` on Linux/Windows, and native copy events) backed by Tauri `clipboard_read_text` / `clipboard_write_text` commands across macOS, Linux, Windows, and iOS with `navigator.clipboard` fallback
+
 ## v1.4.0 (2026-12-01)
 
 ### Features

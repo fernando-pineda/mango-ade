@@ -283,3 +283,27 @@ async fn a_paste_that_cannot_be_uploaded_returns_an_error_and_uploads_nothing() 
     );
     assert!(pasted_files(&host, session).is_empty());
 }
+
+#[test]
+fn clipboard_text_helpers_validate_size_and_empty_states() {
+    assert!(paste::validate_clipboard_text("").is_ok());
+    assert!(paste::validate_clipboard_text("hello 日本語").is_ok());
+    assert!(paste::validate_clipboard_text(&"a".repeat(paste::MAX_CLIPBOARD_TEXT_BYTES)).is_ok());
+    assert!(matches!(
+        paste::validate_clipboard_text(&"a".repeat(paste::MAX_CLIPBOARD_TEXT_BYTES + 1)),
+        Err(CommandError::Refused(_))
+    ));
+
+    assert_eq!(paste::normalize_clipboard_text(String::new()), None);
+    assert_eq!(
+        paste::normalize_clipboard_text("  line 1\nline 2  ".to_owned()),
+        Some("  line 1\nline 2  ".to_owned())
+    );
+
+    assert!(paste::is_empty_clipboard_message("Clipboard is empty"));
+    assert!(paste::is_empty_clipboard_message(
+        "The clipboard contents were not available in the requested format or the clipboard is empty."
+    ));
+    assert!(paste::is_empty_clipboard_message("Content not available"));
+    assert!(!paste::is_empty_clipboard_message("permission denied"));
+}
