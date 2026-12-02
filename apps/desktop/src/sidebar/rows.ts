@@ -91,9 +91,12 @@ export function botSidebarRows(bots: Iterable<BotEntry>, pinned: ReadonlySet<str
   return rows
 }
 
-export function sectionOf(session: Session, pinned: boolean): Section {
+export function sectionOf(session: Session, pinned: boolean, hasWorkingDescendant = false): Section {
   if (pinned) return "pinned"
-  return session.state ?? "idle"
+  const own = session.state ?? "idle"
+  if (own === "waiting") return "waiting"
+  if (hasWorkingDescendant) return "working"
+  return own
 }
 
 export function sidebarRows(
@@ -112,9 +115,14 @@ export function sidebarRows(
     if (siblings) siblings.push(entry)
     else children.set(entry.parentKey, [entry])
   }
+  const hasWorkingDescendant = (key: SessionKey): boolean => {
+    const nested = children.get(key)
+    if (!nested) return false
+    return nested.some((child) => child.session.state === "working" || hasWorkingDescendant(child.key))
+  }
   const bySection = new Map<Section, SessionEntry[]>(SECTIONS.map((section) => [section.id, []]))
   for (const agent of agents) {
-    bySection.get(sectionOf(agent.session, pinned.has(agent.key)))?.push(agent)
+    bySection.get(sectionOf(agent.session, pinned.has(agent.key), hasWorkingDescendant(agent.key)))?.push(agent)
   }
   const hasMobileDescendant = (key: SessionKey): boolean => {
     const nested = children.get(key)
