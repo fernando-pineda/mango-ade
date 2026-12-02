@@ -334,6 +334,27 @@ impl Store {
         Ok(false)
     }
 
+    pub(crate) fn delegated_bots(&self, sessions: &[SessionId]) -> Result<Vec<BotId>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT bot FROM delegations WHERE session = ?1 ORDER BY delegated_at_ms DESC")
+            .map_err(storage)?;
+        let mut seen = BTreeSet::new();
+        let mut bots = Vec::new();
+        for session in sessions {
+            let rows = statement
+                .query_map([session.0], |row| row.get::<_, u64>(0))
+                .map_err(storage)?;
+            for row in rows {
+                let id = row.map_err(storage)?;
+                if seen.insert(id) {
+                    bots.push(BotId(id));
+                }
+            }
+        }
+        Ok(bots)
+    }
+
     pub(crate) fn clear(&self, id: BotId) -> Result<(), BotsError> {
         self.connection()
             .execute("DELETE FROM messages WHERE bot = ?1", [id.0])
@@ -1017,6 +1038,8 @@ mod tests {
         assert!(store.has_delegation(bot.id, &[child, agent]).unwrap());
         assert!(!store.has_delegation(bot.id, &[child]).unwrap());
         assert!(!store.has_delegation(other.id, &[agent]).unwrap());
+        assert_eq!(store.delegated_bots(&[child, agent]).unwrap(), vec![bot.id]);
+        assert!(store.delegated_bots(&[child]).unwrap().is_empty());
 
         let report = ChatMessage {
             role: Role::Agent {

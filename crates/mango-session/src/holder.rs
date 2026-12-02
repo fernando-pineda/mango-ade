@@ -323,7 +323,12 @@ impl Holder {
                 () = sleep_until_some(quiet_until) => pty_open = false,
                 () = sleep_until_some(self.detector.deadline()) => {
                     let master = &self.master;
-                    self.detector.tick(Instant::now(), || foreground_group(master));
+                    let screen = &self.screen;
+                    self.detector.tick(
+                        Instant::now(),
+                        || foreground_group(master),
+                        || screen.last_lines(25),
+                    );
                     self.publish_state();
                 }
                 accepted = server.accept() => match accepted {
@@ -479,10 +484,12 @@ impl Holder {
             }
             ToHolder::Input(bytes) => {
                 self.detector.client(Instant::now());
+                self.publish_state();
                 self.queue_input(bytes);
             }
             ToHolder::Paste { id, text } => {
                 self.detector.client(Instant::now());
+                self.publish_state();
                 let bytes = self.screen.paste_bytes(&text);
                 let queued = self.pending_bytes + bytes.len() <= MAX_PENDING_INPUT;
                 if !queued {

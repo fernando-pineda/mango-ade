@@ -32,7 +32,9 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
          free to assist the owner. Do not call wait_agent after delegating unless the owner \
          explicitly asks you to wait. Delegated agents are automatically instructed to report \
          back via `mango report {} \"<message>\"` only on critical events (failures, an opened \
-         PR, or blockers), never intermediate progress updates.",
+         PR, or blockers), never intermediate progress updates. If create_agent or prompt_agent \
+         reports that an agent is blocked on an interactive workspace trust, permission, or login \
+         prompt, immediately inform the owner with the prompt details instead of retrying blindly.",
         spec.name, bot.id.0, bot.id.0
     );
     if !spec.soul.trim().is_empty() {
@@ -85,8 +87,9 @@ pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
 }
 
 const REPORT_INSTRUCTION: &str = "A delegated agent sent the report above. Give the owner a \
-    concise update in chat and take follow-up action only if needed. Do not re-delegate the \
-    same task or create an unnecessary loop.";
+    concise update in chat and take follow-up action only if needed. If the agent is waiting for \
+    interactive approval or input, immediately share the exact prompt with the owner and ask how \
+    to proceed. Do not re-delegate the same task or create an unnecessary loop.";
 
 const PEER_BOT_INSTRUCTION: &str = "Another bot sent the message above. Handle the request or \
     give the owner a concise update in chat, and reply via message_bot only when a reply is \

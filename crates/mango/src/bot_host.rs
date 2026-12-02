@@ -75,6 +75,11 @@ impl<I: IdentitySource> Host for BotHost<I> {
                 PasteError::NotReading => {
                     "the agent is not reading its input; nothing was typed".to_owned()
                 }
+                PasteError::BlockedByPrompt { kind, excerpt } => format!(
+                    "session {} is blocked on an interactive {} prompt; the prompt was not delivered. Ask the owner to respond in the terminal.\nTerminal screen:\n{excerpt}",
+                    agent.0,
+                    kind.label()
+                ),
             })
     }
 
