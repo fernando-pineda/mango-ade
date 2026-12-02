@@ -35,8 +35,8 @@ pub fn tools() -> Vec<Tool> {
                         "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Display name for the new agent session." },
                         "program": { "type": "string", "minLength": 1, "description": "Program or executable name to launch in the session." },
                         "args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra CLI arguments passed to the program." },
-                        "dir": { "type": "string", "description": "Optional working directory (alias: cwd). Defaults to the daemon's current directory." },
-                        "cwd": { "type": "string", "description": "Alias for dir: optional working directory." },
+                        "dir": { "type": "string", "description": "Working directory for the agent (alias: cwd). Pass an explicit project directory for top-level agents; defaults to the parent session's directory when parent is set, or the daemon's project directory if not $HOME or /." },
+                        "cwd": { "type": "string", "description": "Alias for dir: working directory for the agent." },
                         "parent": { "type": "integer", "minimum": 0, "description": "Optional parent session id. Omit to create a top-level agent." },
                         "prompt": { "type": "string", "minLength": 1, "description": "Optional initial task/prompt to send immediately after creation." },
                     }),
@@ -108,6 +108,31 @@ pub fn tools() -> Vec<Tool> {
                     Ok(Action::Wait {
                         agent: wait.agent,
                         seconds: wait.seconds.unwrap_or(DEFAULT_WAIT_SECONDS),
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "close_agent",
+            description: "Close an agent terminal session by id (and by default its descendant child sessions).",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0, "description": "Session id of the agent to close." },
+                        "tree": { "type": "boolean", "default": true, "description": "Also close descendant child sessions (default: true)." },
+                    }),
+                    &["agent"],
+                )
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                ..WRITES
+            },
+            call: |arguments| {
+                act_with(arguments, |close: CloseAgent| {
+                    Ok(Action::CloseAgent {
+                        agent: close.agent,
+                        tree: close.tree.unwrap_or(true),
                     })
                 })
             },
@@ -379,6 +404,13 @@ struct ReadAgent {
 struct WaitAgent {
     agent: SessionId,
     seconds: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseAgent {
+    agent: SessionId,
+    tree: Option<bool>,
 }
 
 #[derive(Deserialize)]

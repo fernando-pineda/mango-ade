@@ -36,6 +36,7 @@ const MANGO_TOOLS: &[&str] = &[
     "prompt_agent",
     "read_agent",
     "wait_agent",
+    "close_agent",
     "show_artifact",
     "remember",
     "forget",
@@ -698,6 +699,25 @@ mod tests {
         );
         assert_eq!(
             via_update["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "allow_once" })
+        );
+
+        let close_agent_approval = answer(
+            json!(91),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": {
+                    "toolCallId": "close-1",
+                    "name": "mcp_mango.close_agent",
+                    "kind": "other",
+                },
+                "options": [{ "optionId": "allow_once", "kind": "allow_once" }],
+            })),
+            &empty,
+            true,
+        );
+        assert_eq!(
+            close_agent_approval["result"]["outcome"],
             json!({ "outcome": "selected", "optionId": "allow_once" })
         );
 

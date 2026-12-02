@@ -31,10 +31,29 @@ impl<I: IdentitySource> Host for BotHost<I> {
         cwd: Option<&str>,
         command: Vec<String>,
     ) -> Result<SessionInfo, String> {
+        if let Some(dir) = cwd {
+            let meta = tokio::fs::metadata(dir)
+                .await
+                .map_err(|_| format!("working directory does not exist: {dir}"))?;
+            if !meta.is_dir() {
+                return Err(format!("working directory is not a directory: {dir}"));
+            }
+        }
         self.sessions
             .create_session(parent, name.to_owned(), cwd.map(str::to_owned), command)
             .await
             .map_err(describe)
+    }
+
+    async fn close_agent(&self, agent: SessionId, tree: bool) -> Result<Vec<SessionId>, String> {
+        self.sessions
+            .close_session(agent, tree)
+            .await
+            .map_err(describe)
+    }
+
+    async fn default_agent_cwd(&self) -> Option<PathBuf> {
+        std::env::current_dir().ok()
     }
 
     async fn prompt(&self, agent: SessionId, text: &str) -> Result<(), String> {

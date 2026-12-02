@@ -2,6 +2,14 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Fixes
+
+- **bots**: add `close_agent` MCP tool and `Action::CloseAgent` end-to-end so bots can cleanly close agent sessions (and their subtrees) without hitting CLI caller restrictions
+- **bots**: validate and resolve `create_agent` working directories so omitting `dir` inherits the parent session or project directory and refuses to silently default to `$HOME` or `/`
+- **session**: wait for newly spawned agent startup output to settle and confirm paste writes to the PTY before sending Enter so initial `prompt_agent` calls are not discarded by TUI startup `TCSAFLUSH` or unbracketed paste races
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes

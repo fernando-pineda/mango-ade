@@ -312,6 +312,10 @@ impl From<Action> for ActionDto {
                 tool: format!("message_bot {target}"),
                 input: text,
             },
+            Action::CloseAgent { agent, tree } => Self::ToolCall {
+                tool: format!("close_agent {}", agent.0),
+                input: format!(r#"{{"agent":{},"tree":{tree}}}"#, agent.0),
+            },
         }
     }
 }
@@ -1144,6 +1148,13 @@ mod tests {
                 text: "status?".to_owned(),
             }),
             ActionDto::ToolCall { tool, input } if tool == "message_bot vps:2" && input == "status?"
+        ));
+        assert!(matches!(
+            ActionDto::from(Action::CloseAgent {
+                agent: mango_protocol::session::SessionId(9),
+                tree: true,
+            }),
+            ActionDto::ToolCall { tool, input } if tool == "close_agent 9" && input.contains(r#""tree":true"#)
         ));
     }
 }
