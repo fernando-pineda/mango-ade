@@ -26,7 +26,7 @@ Mango is a native Agentic Development Environment built with Tauri 2 and Rust fo
 - **ACP Bots**: Persistent Agent Client Protocol bots per host featuring a Gemini-style pill composer, sticky-to-bottom scroll, selectable message text, video and image workspace attachments with playable/lightbox previews, collapsed consecutive repeated tool rows, collapsible long text blocks (`Show more` / `Show less`), an expandable header actions menu, stale-while-revalidate history caching with eager background preloading, editable default initial instructions and per-bot turn reminders (with explicit user instructions taking priority), per-bot isolated Composio MCP connectors with disconnect and scheduled tasks, cross-machine bot discovery and messaging over Tailscale QUIC (`mango bots list` / `mango bots send`, `bots` / `message_bot` MCP tools), web search and fetch (`web_search`, `web_fetch`), top-level agent spawning (`create_agent`), proactive replies to worker `mango report` updates, memory, displays, and structured artifacts (`show_artifact`).
 - **Built-in encrypted Vault**: Store credentials once on the host and let agents inject them via environment variables (`mango secret run`) or direct display typing (`mango secret fill`) without ever reading secret values.
 - **Remote Files browser**: Browse host directories, preview text and media files, upload or download transfers, and Cmd+hover file paths directly in terminal output.
-- **`@mango-ade/tools`**: Standalone agent tooling package (`tools/`) bundling `bun-tools` batched script execution, `mango-mem` path-scoped markdown memories, coding rules, and multi-provider lifecycle hooks (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`).
+- **`@mango-ade/tools`**: Standalone agent tooling package (`tools/`) bundling `mango-mem` path-scoped markdown memories, coding rules, skills, and multi-provider lifecycle hooks (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`).
 
 ## Screenshots
 
@@ -44,11 +44,11 @@ Mobile agent terminal with quick composer bar and slide-out drawer for switching
 
 ### `@mango-ade/tools` Terminal
 
-Truecolor installer banner with `mango-tools --doctor` checks and batched script execution via `mango-tools run`.
+Truecolor installer banner with `mango-tools --doctor` checks and path-scoped markdown memories via `mango-mem`.
 
 ![mango-tools ASCII banner and doctor checks](tools/docs/installer-doctor.png)
 
-![mango-tools run batched execution and factory recipes](tools/docs/bun-tools-run.png)
+![mango-mem set, ls, for, and search CLI output](tools/docs/mango-mem-cli.png)
 
 ## Installation
 
@@ -89,7 +89,7 @@ pnpm --dir apps/desktop ios:testflight   # sign and upload to TestFlight via app
 
 ### Agent Tooling (`@mango-ade/tools`)
 
-Install skills, rules, `mango-tools run`, and `mango-mem` independently of the Mango daemon:
+Install skills, rules, and `mango-mem` independently of the Mango daemon:
 
 ```bash
 bunx @mango-ade/tools@latest             # interactive tool picker (always latest)
@@ -188,20 +188,7 @@ mango doctor --json
 mango update
 ```
 
-### `@mango-ade/tools` Workflow (`mango-tools run` and `mango-mem`)
-
-Batch searches, file reads, edits, memory lookups, and shell commands in one Bun invocation:
-
-```bash
-mango-tools run "Inspect and test protocol changes" <<'EOF'
-const [hits, tests] = await Promise.all([
-  search("SessionRequest", "crates"),
-  files("*.rs", "crates/mango-protocol/src"),
-])
-await read("crates/mango-protocol/src/session.rs", 1, 80)
-await run("cargo test -p mango-protocol --locked")
-EOF
-```
+### `@mango-ade/tools` Workflow (`mango-mem`)
 
 Store and retrieve path-scoped markdown memories outside the repository:
 
@@ -214,7 +201,7 @@ mango-mem for crates/mango-daemon/src/lib.rs
 mango-mem search "systemd"
 ```
 
-Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update`, `--off`, `--on`, `--stats`, `--uninstall`), recipes, and hooks lives in [tools/README.md](tools/README.md).
+Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update`, `--off`, `--on`, `--stats`, `--uninstall`), and hooks lives in [tools/README.md](tools/README.md).
 
 ## Repository Layout
 
@@ -239,7 +226,7 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 | `crates/mango-client` | Async Rust client used by the CLI and desktop/iOS apps. |
 | `crates/mango-host` | Host system metrics, login-shell environment probing, and OS utilities. |
 | `crates/mango-test-support` | Shared integration test fixtures and harnesses. |
-| `tools/` | Standalone `@mango-ade/tools` npm/Bun package (`bun-tools`, `mango-mem`, rules, skills, adapters, and hooks). See [tools/README.md](tools/README.md). |
+| `tools/` | Standalone `@mango-ade/tools` npm/Bun package (`mango-mem`, rules, skills, adapters, and hooks). See [tools/README.md](tools/README.md). |
 | `docs/` | Release checklist ([docs/release.md](docs/release.md)), iOS APNs push setup ([docs/ios-push-notifications.md](docs/ios-push-notifications.md)), and README media assets. |
 | `scripts/` | Repository verification (`scripts/check`) and release gate (`scripts/release-check`). |
 | `skill/` | Agent skill definition (`skill/mango/SKILL.md`) distributed with releases. |

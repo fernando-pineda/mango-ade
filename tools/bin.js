@@ -21,7 +21,6 @@ const BUN_ONLY_SUBCOMMANDS = new Set([
   "-h",
   "--version",
   "-v",
-  "run",
   "mem",
   "--uninstall",
   "--off",

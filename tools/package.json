@@ -27,7 +27,6 @@
     "setup.sh",
     "core",
     "adapters",
-    "bun-tools",
     "mango-mem",
     "mango-ade",
     "de-slop-communication",

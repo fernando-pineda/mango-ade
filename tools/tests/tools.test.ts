@@ -1,0 +1,156 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { NAMES, REMOVED, changesFiles, selection } from "../core/tools.ts";
+
+const TOOLS_ROOT = join(import.meta.dir, "..");
+const SETUP_ENTRY = join(TOOLS_ROOT, "core", "setup.ts");
+const BUN_BIN = Bun.which("bun")!;
+const GIT_BIN = Bun.which("git")!;
+
+const ENV_KEYS = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CODEX_HOME", "PATH"];
+
+let tempDir = "";
+let fakeBin = "";
+const savedEnv: Record<string, string | undefined> = {};
+
+function createFakeBin(name: string) {
+  const file = join(fakeBin, name);
+  writeFileSync(file, "#!/bin/sh\nexit 0\n");
+  chmodSync(file, 0o755);
+}
+
+beforeEach(() => {
+  for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+  tempDir = mkdtempSync(join(tmpdir(), "mango-tools-core-"));
+  fakeBin = join(tempDir, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  process.env.HOME = tempDir;
+  process.env.XDG_CONFIG_HOME = join(tempDir, ".config");
+  process.env.XDG_DATA_HOME = join(tempDir, ".local", "share");
+  process.env.XDG_CACHE_HOME = join(tempDir, ".cache");
+  process.env.XDG_STATE_HOME = join(tempDir, ".local", "state");
+  process.env.CODEX_HOME = join(tempDir, ".codex");
+});
+
+afterEach(() => {
+  for (const key of ENV_KEYS) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
+  rmSync(tempDir, { recursive: true, force: true });
+});
+
+describe("tool registry and legacy bun-tools cleanup", () => {
+  test("NAMES excludes bun-tools and REMOVED tracks it for cleanup", () => {
+    expect(NAMES).not.toContain("bun-tools");
+    expect(NAMES).toEqual([
+      "mango-mem",
+      "mango-ade",
+      "de-slop-communication",
+      "coding-best-practices",
+      "mango-orchestration",
+    ]);
+    expect(REMOVED).toContain("bun-tools");
+  });
+
+  test("selection ignores legacy bun-tools entries in tools.json", () => {
+    const configRoot = join(tempDir, ".config", "mango-tools");
+    mkdirSync(configRoot, { recursive: true });
+    writeFileSync(
+      join(configRoot, "tools.json"),
+      JSON.stringify({ "bun-tools": "on", "mango-mem": "on", "memory-md": "off", "mango-ade": "off" }),
+    );
+    expect(selection()).toEqual({ "mango-mem": "on", "mango-ade": "off" });
+  });
+
+  test("changesFiles only matches direct edit and write calls outside config", () => {
+    const configPath = join(tempDir, ".config", "mango-tools", "memory", "proj", "note.md");
+    expect(changesFiles({ kind: "edit", name: "Edit", command: "", path: "/tmp/src/a.ts", harnessPath: false })).toBe(true);
+    expect(changesFiles({ kind: "write", name: "Write", command: "", path: configPath, harnessPath: false })).toBe(false);
+    expect(
+      changesFiles({
+        kind: "shell",
+        name: "Bash",
+        command: 'edit("a.ts", "x", "y")',
+        path: "",
+        harnessPath: false,
+      }),
+    ).toBe(false);
+  });
+
+  test("mango-tools run exits non-zero with usage", () => {
+    const res = Bun.spawnSync([BUN_BIN, SETUP_ENTRY, "run", "test"], {
+      env: { ...process.env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(res.exitCode).not.toBe(0);
+    const stderr = res.stderr.toString();
+    expect(stderr).toContain("usage: mango-tools");
+    expect(stderr).not.toContain("mango-tools run");
+    expect(stderr).not.toContain("bun-tools");
+  });
+
+  test("install removes stale bun-tools directory and omits it from tools.json", () => {
+    createFakeBin("codex");
+    const codexHome = join(tempDir, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    writeFileSync(join(codexHome, "auth.json"), '{"tokens":{}}');
+
+    const configRoot = join(tempDir, ".config", "mango-tools");
+    const staleBunTools = join(configRoot, "bun-tools");
+    mkdirSync(staleBunTools, { recursive: true });
+    writeFileSync(join(staleBunTools, "run.ts"), "// legacy\n");
+    writeFileSync(join(configRoot, "tools.json"), JSON.stringify({ "bun-tools": "on", "mango-mem": "on" }));
+
+    const localBin = join(tempDir, ".local", "bin");
+    mkdirSync(localBin, { recursive: true });
+    const pathEnv = [localBin, fakeBin, dirname(BUN_BIN), dirname(GIT_BIN)].join(delimiter);
+
+    const res = Bun.spawnSync([BUN_BIN, SETUP_ENTRY, "--tools", "mango-mem", "--providers", "codex"], {
+      env: {
+        HOME: tempDir,
+        XDG_CONFIG_HOME: join(tempDir, ".config"),
+        XDG_DATA_HOME: join(tempDir, ".local", "share"),
+        XDG_CACHE_HOME: join(tempDir, ".cache"),
+        XDG_STATE_HOME: join(tempDir, ".local", "state"),
+        CODEX_HOME: codexHome,
+        PATH: pathEnv,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(existsSync(staleBunTools)).toBe(false);
+    expect(existsSync(join(configRoot, "recipes"))).toBe(false);
+    expect(existsSync(join(configRoot, "mango-mem", "cli.ts"))).toBe(true);
+    const saved = JSON.parse(readFileSync(join(configRoot, "tools.json"), "utf8"));
+    expect(saved).toEqual({ "mango-mem": "on" });
+
+    mkdirSync(staleBunTools, { recursive: true });
+    writeFileSync(join(staleBunTools, "run.ts"), "// legacy\n");
+
+    const uninstallRes = Bun.spawnSync([BUN_BIN, SETUP_ENTRY, "--uninstall"], {
+      env: {
+        HOME: tempDir,
+        XDG_CONFIG_HOME: join(tempDir, ".config"),
+        XDG_DATA_HOME: join(tempDir, ".local", "share"),
+        XDG_CACHE_HOME: join(tempDir, ".cache"),
+        XDG_STATE_HOME: join(tempDir, ".local", "state"),
+        CODEX_HOME: codexHome,
+        PATH: pathEnv,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    expect(uninstallRes.exitCode).toBe(0);
+    expect(existsSync(staleBunTools)).toBe(false);
+    const uninstallOut = uninstallRes.stdout.toString().toLowerCase();
+    expect(uninstallOut).not.toContain("recipes");
+    expect(uninstallOut).not.toContain("history");
+  });
+});
