@@ -119,6 +119,12 @@ pub(crate) fn voice_call_turn_prompt(bot_name: &str, user_text: &str, is_opening
          - Ask at most one clear question at a time.\n\
          - Put long details, logs, links, or code in the text chat instead of reading them aloud.\n\
          - Reply in the exact language the owner is speaking.\n\
+         - Whenever fulfilling the owner's request requires inspecting files, running commands/tools, \
+         searching, or doing work that takes more than a couple of seconds, FIRST output one very \
+         short, natural acknowledgment sentence in the owner's language BEFORE invoking your first \
+         tool (e.g., \"Sure, let me check your Downloads folder right now.\" / \"Claro, déjame revisar \
+         tus descargas ahora mismo.\"), then run the tool(s), and then give the short spoken final \
+         result without repeating the acknowledgment.\n\
          </mango-voice-call>"
     );
     if is_opening {
@@ -904,6 +910,8 @@ mod tests {
         let spoken = voice_call_turn_prompt("OnCall", "Is checkout healthy?", false);
         assert!(spoken.contains("1 to 2 short sentences"));
         assert!(spoken.contains("Zero markdown"));
+        assert!(spoken.contains("BEFORE invoking your first tool"));
+        assert!(spoken.contains("without repeating the acknowledgment"));
         assert!(spoken.contains("Owner (spoken on call): Is checkout healthy?"));
     }
 

@@ -83,10 +83,20 @@ const callTurnReplySchema = v.object({
   audio: audioClipSchema,
 })
 
-const callEventSchema = v.object({
-  place: placeIdSchema,
-  call: callSnapshotSchema,
-})
+const callEventSchema = v.variant("kind", [
+  v.object({
+    kind: v.literal("updated"),
+    place: placeIdSchema,
+    call: callSnapshotSchema,
+  }),
+  v.object({
+    kind: v.literal("spokenUpdate"),
+    place: placeIdSchema,
+    callId: v.string(),
+    text: v.string(),
+    audio: audioClipSchema,
+  }),
+])
 
 export type VoiceProvider = v.InferOutput<typeof voiceProviderSchema>
 export type SttProvider = v.InferOutput<typeof sttProviderSchema>

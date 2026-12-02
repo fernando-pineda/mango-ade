@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Service, random_hex};
@@ -25,9 +25,12 @@ use crate::voice::{
 
 const VOICE_SETTINGS_META_KEY: &str = "voice_settings_v1";
 const RING_TIMEOUT: Duration = Duration::from_secs(45);
+const DEFAULT_ACK_DELAY: Duration = Duration::from_millis(2500);
 const CALL_EVENT_CAPACITY: usize = 64;
 const MAX_AUDIO_TURN_BYTES: usize = 10 * 1024 * 1024;
 const EXPLICIT_CALL_REQUEST_WINDOW_MS: u64 = 10 * 60 * 1000;
+const FALLBACK_ACK_EN: &str = "One moment, let me check that for you right now.";
+const FALLBACK_ACK_ES: &str = "Un momento, déjame revisarlo ahora mismo.";
 
 fn default_mistral_tts_model() -> Option<String> {
     Some(DEFAULT_MISTRAL_TTS_MODEL.to_owned())
@@ -86,11 +89,23 @@ struct CallRuntime {
     last_bot_call_ms: HashMap<BotId, u64>,
 }
 
+#[derive(Default)]
+pub(crate) struct AckGate {
+    pub(crate) turn_finished: bool,
+    pub(crate) published: bool,
+    pub(crate) pre_tool_prefix: Option<String>,
+}
+
+pub(crate) fn lock_gate(gate: &Mutex<AckGate>) -> MutexGuard<'_, AckGate> {
+    gate.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(crate) struct CallsHub {
     voice: VoiceClient,
     runtime: Mutex<CallRuntime>,
     events: broadcast::Sender<CallEvent>,
     ring_timeout: Duration,
+    ack_delay: Duration,
 }
 
 impl CallsHub {
@@ -102,6 +117,14 @@ impl CallsHub {
         endpoints: VoiceEndpoints,
         ring_timeout: Duration,
     ) -> Result<Self, String> {
+        Self::with_full_options(endpoints, ring_timeout, DEFAULT_ACK_DELAY)
+    }
+
+    pub(crate) fn with_full_options(
+        endpoints: VoiceEndpoints,
+        ring_timeout: Duration,
+        ack_delay: Duration,
+    ) -> Result<Self, String> {
         let voice = VoiceClient::new(endpoints)
             .map_err(|error| format!("voice client init failed: {error:?}"))?;
         let (events, _) = broadcast::channel(CALL_EVENT_CAPACITY);
@@ -110,7 +133,12 @@ impl CallsHub {
             runtime: Mutex::new(CallRuntime::default()),
             events,
             ring_timeout,
+            ack_delay,
         })
+    }
+
+    pub(crate) fn ack_delay(&self) -> Duration {
+        self.ack_delay
     }
 
     fn lock(&self) -> MutexGuard<'_, CallRuntime> {
@@ -123,6 +151,14 @@ impl CallsHub {
 
     fn broadcast(&self, snapshot: &CallSnapshot) {
         let _ = self.events.send(CallEvent::Updated(snapshot.clone()));
+    }
+
+    fn broadcast_spoken_update(&self, call_id: String, text: String, audio: AudioClip) {
+        let _ = self.events.send(CallEvent::SpokenUpdate {
+            call_id,
+            text,
+            audio,
+        });
     }
 }
 
@@ -203,6 +239,7 @@ impl<H: Host> CallsService<H> {
 pub(crate) fn spawn_watch_events<H: Host, F: mango_protocol::Family<Event = CallEvent>>(
     bots: &BotsService<H>,
     events: EventSink<F>,
+    include_spoken_updates: bool,
 ) {
     let mut rx = bots.calls_hub().subscribe();
     let current = bots.active_call();
@@ -217,6 +254,9 @@ pub(crate) fn spawn_watch_events<H: Host, F: mango_protocol::Family<Event = Call
                 () = events.closed() => break,
                 received = rx.recv() => match received {
                     Ok(event) => {
+                        if !include_spoken_updates && matches!(event, CallEvent::SpokenUpdate { .. }) {
+                            continue;
+                        }
                         if events.send(event).await.is_err() {
                             break;
                         }
@@ -234,7 +274,7 @@ impl<H: Host> Service for CallsService<H> {
 
     async fn handle(&self, request: CallsRequest, events: EventSink<Calls>) -> CallsResponse {
         if matches!(request, CallsRequest::Watch) {
-            spawn_watch_events(&self.0, events);
+            spawn_watch_events(&self.0, events, true);
             return CallsResponse::Accepted;
         }
         self.respond(request)
@@ -620,7 +660,7 @@ impl<H: Host> BotsService<H> {
         let max_duration = Duration::from_secs(u64::from(settings.max_call_duration_secs));
         self.spawn_duration_guard(call_id.clone(), max_duration);
 
-        let greeting = match self.run_voice_call_turn(&bot, "", true).await {
+        let greeting = match self.run_voice_call_turn(&bot, "", true, None).await {
             Ok(reply) => {
                 let clean = sanitize_spoken_text(&reply);
                 if clean.is_empty() {
@@ -828,7 +868,7 @@ impl<H: Host> BotsService<H> {
         }
 
         let raw_reply = self
-            .run_voice_call_turn(&bot, &user_text, false)
+            .run_voice_call_turn(&bot, &user_text, false, Some(call_id))
             .await
             .map_err(CallsError::Bot)?;
         let bot_text = sanitize_spoken_text(&raw_reply);
@@ -860,6 +900,56 @@ impl<H: Host> BotsService<H> {
             user_transcript: user_text,
             bot_text: spoken,
             audio,
+        })
+    }
+
+    pub(crate) async fn publish_call_spoken_ack(
+        &self,
+        call_id: &str,
+        bot: &Bot,
+        text: String,
+        pre_tool_prefix: Option<String>,
+        gate: Arc<Mutex<AckGate>>,
+    ) {
+        if lock_gate(&gate).turn_finished || !self.is_call_active(call_id) {
+            return;
+        }
+        let clean = sanitize_spoken_text(&text);
+        if clean.is_empty() {
+            return;
+        }
+        let Ok(audio) = self.synthesize_for_bot(bot, &clean).await else {
+            return;
+        };
+        let snapshot = {
+            let mut gate_guard = lock_gate(&gate);
+            if gate_guard.turn_finished {
+                return;
+            }
+            let mut runtime = self.calls_hub().lock();
+            let Some(active) = runtime.current.as_mut().filter(|call| {
+                call.snapshot.call_id == call_id && call.snapshot.state == CallState::Active
+            }) else {
+                return;
+            };
+            active.snapshot.turns.push(CallTurn {
+                speaker: CallSpeaker::Bot,
+                text: clean.clone(),
+                at_ms: now_ms(),
+            });
+            gate_guard.published = true;
+            gate_guard.pre_tool_prefix = pre_tool_prefix;
+            active.snapshot.clone()
+        };
+        self.calls_hub().broadcast(&snapshot);
+        self.calls_hub()
+            .broadcast_spoken_update(call_id.to_owned(), clean, audio);
+    }
+
+    fn is_call_active(&self, call_id: &str) -> bool {
+        let runtime = self.calls_hub().lock();
+        runtime.current.as_ref().is_some_and(|call| {
+            call.snapshot.call_id == call_id && call.snapshot.state == CallState::Active
         })
     }
 
@@ -1107,6 +1197,113 @@ fn is_explicit_immediate_call_request(text: &str) -> bool {
         .any(|phrase| lower.contains(phrase))
 }
 
+pub(crate) fn fallback_ack_phrase(user_text: &str) -> &'static str {
+    if looks_like_spanish(user_text) {
+        FALLBACK_ACK_ES
+    } else {
+        FALLBACK_ACK_EN
+    }
+}
+
+fn looks_like_spanish(text: &str) -> bool {
+    if text.chars().any(|c| {
+        matches!(
+            c,
+            'á' | 'é'
+                | 'í'
+                | 'ó'
+                | 'ú'
+                | 'ñ'
+                | 'ü'
+                | '¿'
+                | '¡'
+                | 'Á'
+                | 'É'
+                | 'Í'
+                | 'Ó'
+                | 'Ú'
+                | 'Ñ'
+                | 'Ü'
+        )
+    }) {
+        return true;
+    }
+    const SPANISH_MARKERS: &[&str] = &[
+        "hola",
+        "revisa",
+        "revisar",
+        "revisame",
+        "checa",
+        "checar",
+        "chequea",
+        "descargas",
+        "archivo",
+        "archivos",
+        "carpeta",
+        "carpetas",
+        "puedes",
+        "podrias",
+        "quiero",
+        "necesito",
+        "dime",
+        "tengo",
+        "tienes",
+        "existe",
+        "algun",
+        "alguna",
+        "porque",
+        "como",
+        "donde",
+        "cuando",
+        "cual",
+        "quien",
+        "texto",
+        "favor",
+        "gracias",
+        "buenos",
+        "buenas",
+        "esta",
+        "estan",
+        "esto",
+        "para",
+        "sobre",
+        "ahora",
+    ];
+    let mut hits = 0usize;
+    for raw in text.split(|c: char| !c.is_alphanumeric()) {
+        if raw.is_empty() {
+            continue;
+        }
+        let word = raw.to_lowercase();
+        if SPANISH_MARKERS.contains(&word.as_str()) {
+            hits += 1;
+            if hits >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn strip_spoken_prefix(full_reply: &str, spoken_prefix: &str) -> String {
+    let trimmed_full = full_reply.trim();
+    let trimmed_prefix = spoken_prefix.trim();
+    if trimmed_prefix.is_empty() {
+        return trimmed_full.to_owned();
+    }
+    if let Some(rest) = trimmed_full.strip_prefix(trimmed_prefix) {
+        return rest.trim().to_owned();
+    }
+    let clean_full = sanitize_spoken_text(trimmed_full);
+    let clean_prefix = sanitize_spoken_text(trimmed_prefix);
+    if !clean_prefix.is_empty()
+        && let Some(rest) = clean_full.strip_prefix(&clean_prefix)
+    {
+        return rest.trim().to_owned();
+    }
+    trimmed_full.to_owned()
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1194,6 +1391,41 @@ mod tests {
         assert_eq!(
             default_model(&stored, VoiceProvider::Mistral).as_deref(),
             Some("voxtral-mini-tts-3")
+        );
+    }
+
+    #[test]
+    fn fallback_ack_phrase_matches_user_language() {
+        assert_eq!(
+            fallback_ack_phrase("Can you check if there is a text file in my Downloads folder?"),
+            FALLBACK_ACK_EN
+        );
+        assert_eq!(
+            fallback_ack_phrase("¿Puedes revisar si hay un archivo de texto en mis descargas?"),
+            FALLBACK_ACK_ES
+        );
+        assert_eq!(
+            fallback_ack_phrase("Puedes revisar mis descargas por favor"),
+            FALLBACK_ACK_ES
+        );
+    }
+
+    #[test]
+    fn strip_spoken_prefix_removes_already_spoken_ack() {
+        assert_eq!(
+            strip_spoken_prefix(
+                "Sure, let me check your Downloads folder right now. I found notes.txt in Downloads.",
+                "Sure, let me check your Downloads folder right now."
+            ),
+            "I found notes.txt in Downloads."
+        );
+        assert_eq!(
+            strip_spoken_prefix("Sure, let me check.", "Sure, let me check."),
+            ""
+        );
+        assert_eq!(
+            strip_spoken_prefix("Everything looks healthy.", ""),
+            "Everything looks healthy."
         );
     }
 }
