@@ -1,11 +1,11 @@
 import type { Direction } from "@/layout/tree"
 import { findPane, paneShowing } from "@/layout/tree"
 import { LOGIN_SHELL, shellLine } from "@/lib/command-line"
-import { createSession, renameSession, type PlaceId, type SplitRequest } from "@/lib/ipc"
+import { createSession, renameSession, type BrowserOpenedEvent, type PlaceId, type SplitRequest } from "@/lib/ipc"
 import { withoutTrailingSlash } from "@/dialogs/directory-path"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 import { rememberDir } from "@/state/recent-dirs"
-import { openSession, openTab, placeSession, splitPane, workspaceStore } from "@/state/workspace"
+import { ensureBrowserTab, openSession, openTab, placeSession, splitPane, workspaceStore } from "@/state/workspace"
 
 export async function newAgent(place: PlaceId, name: string, cwd: string | null, line: string): Promise<void> {
   const session = await createSession({ place, parent: null, name, cwd, command: shellLine(line) })
@@ -58,6 +58,13 @@ export function splitBeside({ place, origin, session, edge }: SplitRequest): voi
   const agent = active === null ? undefined : layouts[active]
   const pane = agent && paneShowing(agent.layout, sessionKey(place, origin))
   if (pane) placeSession(pane.id, edge, sessionKey(place, session))
+}
+
+export function browserOpened({ place, session }: BrowserOpenedEvent): void {
+  const key = sessionKey(place, session)
+  const entry = placesStore.get().sessions.get(key)
+  const agentKey = entry?.agentKey ?? key
+  ensureBrowserTab(agentKey, key)
 }
 
 export async function renameTo(key: SessionKey, name: string): Promise<void> {

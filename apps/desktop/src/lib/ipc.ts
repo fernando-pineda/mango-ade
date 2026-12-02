@@ -49,10 +49,16 @@ const splitSchema = v.object({
   edge: v.picklist(["right", "down"]),
 })
 
+const browserOpenedSchema = v.object({
+  place: placeIdSchema,
+  session: v.number(),
+})
+
 export type PlaceId = v.InferOutput<typeof placeIdSchema>
 export type Session = v.InferOutput<typeof sessionSchema>
 export type PlaceSnapshot = v.InferOutput<typeof placeSnapshotSchema>
 export type SplitRequest = v.InferOutput<typeof splitSchema>
+export type BrowserOpenedEvent = v.InferOutput<typeof browserOpenedSchema>
 
 export const FRAME_SNAPSHOT = 0
 export const FRAME_OUTPUT = 1
@@ -73,6 +79,12 @@ export function onPlace(handler: (snapshot: PlaceSnapshot) => void): Promise<Unl
 export function onSplit(handler: (split: SplitRequest) => void): Promise<UnlistenFn> {
   return listen("split", (event) => {
     handler(v.parse(splitSchema, event.payload))
+  })
+}
+
+export function onBrowserOpened(handler: (opened: BrowserOpenedEvent) => void): Promise<UnlistenFn> {
+  return listen("browser-opened", (event) => {
+    handler(v.parse(browserOpenedSchema, event.payload))
   })
 }
 

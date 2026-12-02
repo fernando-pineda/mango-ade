@@ -253,7 +253,9 @@ async fn follow(
             SessionEvent::Ended { .. } => return Ok(Stop::Ended),
             SessionEvent::Detached { .. } => return Ok(Stop::Detached),
             SessionEvent::TakenOver { .. } => return Ok(Stop::TakenOver),
-            SessionEvent::MobileViewing { .. } | SessionEvent::Split { .. } => {
+            SessionEvent::MobileViewing { .. }
+            | SessionEvent::Split { .. }
+            | SessionEvent::BrowserOpened { .. } => {
                 return Err(ClientError::UnexpectedFrame.into());
             }
         }

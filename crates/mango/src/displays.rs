@@ -48,9 +48,16 @@ mod shared {
             state_dir: PathBuf,
             login_path: RunPath,
             timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
+            browser_opened: mpsc::UnboundedSender<SessionId>,
         ) -> Result<(Services, Self), DaemonCommandError> {
-            let displays =
-                DisplayService::new(state_dir, DISPLAY_IDLE, login_path, timeline.clone()).await?;
+            let displays = DisplayService::new(
+                state_dir,
+                DISPLAY_IDLE,
+                login_path,
+                timeline.clone(),
+                browser_opened,
+            )
+            .await?;
             let services = services
                 .with(VaultService::new(
                     vault_dir,
@@ -196,6 +203,7 @@ impl Displays {
         _state_dir: PathBuf,
         _login_path: RunPath,
         timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
+        _browser_opened: mpsc::UnboundedSender<SessionId>,
     ) -> Result<(Services, Self), DaemonCommandError> {
         Ok((
             services.with(VaultService::new(vault_dir, NoDisplay, timeline))?,

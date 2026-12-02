@@ -9,6 +9,7 @@ use crate::config::PlaceId;
 use crate::place::{Backoff, Connector, wait_retry};
 
 pub type PublishSplit = Arc<dyn Fn(&Split) + Send + Sync>;
+pub type PublishBrowserOpened = Arc<dyn Fn(&BrowserOpened) + Send + Sync>;
 pub type PublishMobileViewing = Arc<dyn Fn(SessionId, bool) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -17,6 +18,12 @@ pub struct Split {
     pub origin: u64,
     pub session: u64,
     pub edge: Edge,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowserOpened {
+    pub place: PlaceId,
+    pub session: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -30,6 +37,7 @@ pub fn start(
     place: PlaceId,
     connector: Connector,
     publish: PublishSplit,
+    publish_browser_opened: PublishBrowserOpened,
     publish_mobile_viewing: PublishMobileViewing,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -47,6 +55,7 @@ pub fn start(
                 place,
                 &connector,
                 &publish,
+                &publish_browser_opened,
                 &publish_mobile_viewing,
                 &mut backoff,
             )
@@ -67,6 +76,7 @@ async fn follow(
     place: PlaceId,
     connector: &Connector,
     publish: &PublishSplit,
+    publish_browser_opened: &PublishBrowserOpened,
     publish_mobile_viewing: &PublishMobileViewing,
     backoff: &mut Backoff,
 ) -> ClientError {
@@ -99,6 +109,12 @@ async fn follow(
             }),
             Some(Ok(SessionEvent::MobileViewing { session, viewing })) => {
                 publish_mobile_viewing(session, viewing);
+            }
+            Some(Ok(SessionEvent::BrowserOpened { session })) => {
+                publish_browser_opened(&BrowserOpened {
+                    place,
+                    session: session.0,
+                });
             }
             Some(Ok(_)) => return ClientError::UnexpectedFrame,
             Some(Err(error)) => return error,

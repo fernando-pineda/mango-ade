@@ -29,12 +29,16 @@ const HOST_SESSION: ViewTarget = ViewTarget::Session {
 const POLL: Duration = Duration::from_millis(50);
 const POINTER: OwnerInput = OwnerInput::PointerMove(Point { x: 10, y: 10 });
 
-pub(super) async fn service(state: &Path) -> DisplayService {
+pub(super) async fn service(
+    state: &Path,
+    browser_opened: mpsc::UnboundedSender<SessionId>,
+) -> DisplayService {
     DisplayService::new(
         state.join("displays"),
         IDLE_NEVER,
         Arc::new(|| Box::pin(async { None })),
         mpsc::unbounded_channel().0,
+        browser_opened,
     )
     .await
     .unwrap()
@@ -67,6 +71,7 @@ fn host_places(socket: &Path) -> Places {
         vec![config],
         Arc::new(|_: &PlaceSnapshot| {}),
         Arc::new(|_: &Split| {}),
+        Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
     )
 }

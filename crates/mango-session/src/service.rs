@@ -180,6 +180,13 @@ impl SessionService {
         }
     }
 
+    pub fn notify_browser_opened(&self, session: SessionId) {
+        if !self.0.is_listed(session) {
+            return;
+        }
+        let _ = self.0.watch.send(SessionEvent::BrowserOpened { session });
+    }
+
     pub fn examine(&self, pid: u32) -> Evidence {
         self.0.examine(pid)
     }

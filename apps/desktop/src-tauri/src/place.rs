@@ -22,7 +22,7 @@ use crate::attach::Attachments;
 use crate::bots::{self, PublishBotReport};
 use crate::config::{self, ConfigError, PlaceConfig, PlaceId, Target, UsageCommand};
 use crate::input::{self, InputChunk};
-use crate::watch::{self, PublishSplit};
+use crate::watch::{self, PublishBrowserOpened, PublishSplit};
 
 pub const RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
@@ -381,6 +381,7 @@ pub struct Places {
     live: Mutex<HashMap<PlaceId, Running>>,
     board: Board,
     publish_split: PublishSplit,
+    publish_browser_opened: PublishBrowserOpened,
     publish_bot_report: PublishBotReport,
     config_writes: tokio::sync::Mutex<()>,
     foreground: sync_watch::Sender<bool>,
@@ -391,6 +392,7 @@ impl Places {
         configs: Vec<PlaceConfig>,
         publish: Publish,
         publish_split: PublishSplit,
+        publish_browser_opened: PublishBrowserOpened,
         publish_bot_report: PublishBotReport,
     ) -> Self {
         let (foreground, _) = sync_watch::channel(true);
@@ -401,6 +403,7 @@ impl Places {
                 publish,
             },
             publish_split,
+            publish_browser_opened,
             publish_bot_report,
             config_writes: tokio::sync::Mutex::new(()),
             foreground,
@@ -516,6 +519,7 @@ impl Places {
             config.id,
             connector.clone(),
             self.publish_split.clone(),
+            self.publish_browser_opened.clone(),
             publish_mobile_viewing,
         );
         let watching_reports = bots::watch_reports(

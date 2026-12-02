@@ -216,6 +216,9 @@ pub enum SessionEvent {
         session: SessionId,
         direction: SplitDirection,
     },
+    BrowserOpened {
+        session: SessionId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,4 +230,68 @@ pub enum SessionError {
     Launch(String),
     Storage(String),
     Interrupted(SessionId),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_event_postcard_discriminants_remain_stable() {
+        let cases = [
+            (
+                SessionEvent::Output {
+                    session: SessionId(1),
+                    bytes: b"hi".to_vec(),
+                },
+                0u8,
+            ),
+            (
+                SessionEvent::Ended {
+                    session: SessionId(2),
+                },
+                1u8,
+            ),
+            (
+                SessionEvent::Detached {
+                    session: SessionId(3),
+                },
+                2u8,
+            ),
+            (
+                SessionEvent::TakenOver {
+                    session: SessionId(4),
+                },
+                3u8,
+            ),
+            (
+                SessionEvent::MobileViewing {
+                    session: SessionId(5),
+                    viewing: true,
+                },
+                4u8,
+            ),
+            (
+                SessionEvent::Split {
+                    origin: SessionId(6),
+                    session: SessionId(7),
+                    direction: SplitDirection::Right,
+                },
+                5u8,
+            ),
+            (
+                SessionEvent::BrowserOpened {
+                    session: SessionId(8),
+                },
+                6u8,
+            ),
+        ];
+
+        for (event, discriminant) in cases {
+            let encoded = postcard::to_allocvec(&event).unwrap();
+            assert_eq!(encoded[0], discriminant);
+            let decoded: SessionEvent = postcard::from_bytes(&encoded).unwrap();
+            assert_eq!(decoded, event);
+        }
+    }
 }
