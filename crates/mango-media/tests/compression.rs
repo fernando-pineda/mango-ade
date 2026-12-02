@@ -84,6 +84,17 @@ fn encode_jpeg(img: &RgbImage, quality: u8) -> Vec<u8> {
     out
 }
 
+fn has_ffmpeg_stack() -> bool {
+    Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+        && Command::new("ffprobe")
+            .arg("-version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+}
+
 fn generate_test_video(path: &Path, width: u32, height: u32, duration_secs: u32, codec: &str) {
     let size = format!("{width}x{height}");
     let duration = duration_secs.to_string();
@@ -192,6 +203,10 @@ fn under_limit_video_and_image_pass_through_untouched() {
 
 #[test]
 fn oversized_video_over_12mb_compresses_cleanly_and_extracts_review() {
+    if !has_ffmpeg_stack() {
+        eprintln!("skipping video compression test: ffmpeg/ffprobe not installed");
+        return;
+    }
     let dir = TempDir::new().expect("tempdir");
     let source_path = dir.path().join("oversized.mp4");
     generate_test_video(&source_path, 1280, 720, 4, "raw_h264");
@@ -260,6 +275,10 @@ fn oversized_video_over_12mb_compresses_cleanly_and_extracts_review() {
 
 #[test]
 fn tight_budget_video_downscales_to_fit_target() {
+    if !has_ffmpeg_stack() {
+        eprintln!("skipping video downscale test: ffmpeg/ffprobe not installed");
+        return;
+    }
     let dir = TempDir::new().expect("tempdir");
     let source_path = dir.path().join("fullhd.mp4");
     generate_test_video(&source_path, 1920, 1080, 4, "normal");
@@ -400,6 +419,10 @@ fn tiny_budget_returns_still_too_large_with_exact_sizes() {
         other => panic!("expected MediaError::StillTooLarge, got {other:?}"),
     }
 
+    if !has_ffmpeg_stack() {
+        eprintln!("skipping video StillTooLarge check: ffmpeg/ffprobe not installed");
+        return;
+    }
     let dir = TempDir::new().expect("tempdir");
     let source_path = dir.path().join("short.mp4");
     generate_test_video(&source_path, 640, 360, 2, "normal");
