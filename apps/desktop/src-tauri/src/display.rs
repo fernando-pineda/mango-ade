@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 
 use crate::attach::{FrameSink, frame};
 use crate::config::PlaceId;
-use crate::place::{CommandError, Connector, Places, RETRY};
+use crate::place::{Backoff, CommandError, Connector, Places, wait_retry};
 
 pub const KEY: u8 = 0;
 pub const DELTA: u8 = 1;
@@ -393,9 +393,18 @@ async fn stream(
     sink: FrameSink,
 ) {
     let mut lost = false;
+    let mut backoff = Backoff::default();
+    let mut foreground = connector.foreground();
     loop {
         let stop = follow(
-            &connector, target, tab, browser, &watching, &sink, &mut lost,
+            &connector,
+            target,
+            tab,
+            browser,
+            &watching,
+            &sink,
+            &mut lost,
+            &mut backoff,
         )
         .await;
         watching.publish.send_replace(None);
@@ -417,12 +426,15 @@ async fn stream(
                     }
                     lost = true;
                 }
-                tokio::time::sleep(RETRY).await;
+                if !wait_retry(&mut backoff, &mut foreground).await {
+                    return;
+                }
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn follow(
     connector: &Connector,
     target: Target,
@@ -431,6 +443,7 @@ async fn follow(
     watching: &Watching,
     sink: &FrameSink,
     lost: &mut bool,
+    backoff: &mut Backoff,
 ) -> Result<Stop, ClientError> {
     let mut client = connector.connect().await?;
     let size = *watching.size.borrow();
@@ -457,6 +470,7 @@ async fn follow(
         DisplayResponse::Error(error) => return Ok(Stop::Failed(error.to_string())),
         _ => return Err(ClientError::UnexpectedFrame),
     };
+    backoff.reset();
     watching.started(watch).await;
     if !sink(frame(LIVE, &[])) {
         return Ok(Stop::SinkGone);

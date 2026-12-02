@@ -28,6 +28,7 @@ use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
 use crate::keep_alive::KeepAlive;
 use crate::links;
+use crate::media;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
 use crate::permissions::{self, NotificationPermission};
@@ -371,8 +372,8 @@ pub async fn path_kinds(
 }
 
 #[tauri::command]
-pub fn open_url(url: String) -> Result<(), CommandError> {
-    links::open_url(&url)
+pub fn open_url(app: AppHandle, url: String) -> Result<(), CommandError> {
+    links::open_url(&app, &url)
 }
 
 #[tauri::command]
@@ -1042,3 +1043,20 @@ pub async fn push_status(
 ) -> Result<PushStatusDto, CommandError> {
     push::status(&places.connector(place)?).await
 }
+
+#[tauri::command]
+pub async fn compress_attachment(
+    name: Option<String>,
+    mime_type: String,
+    bytes: Vec<u8>,
+    max_bytes: Option<usize>,
+) -> Result<media::CompressedAttachmentDto, CommandError> {
+    media::compress_attachment(name, mime_type, bytes, max_bytes).await
+}
+
+#[tauri::command]
+pub fn set_app_foreground(places: State<'_, Places>, active: bool) {
+    places.set_foreground(active);
+}
+
+
