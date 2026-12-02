@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Fixes
+
+- **bots**: sanitize HTML upstream error pages (Cloudflare 520/5xx) into concise messages, bound oversized provider errors, and automatically retry transient upstream failures with cancellable exponential backoff before failing a turn
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes
