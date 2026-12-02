@@ -33,6 +33,7 @@ use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
 use crate::permissions::{self, NotificationPermission};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto, describe};
+use crate::push::{self, PushEnvironment, PushStatusDto};
 use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
 #[cfg(not(target_os = "ios"))]
@@ -1016,6 +1017,34 @@ pub async fn bot_run_task(
 }
 
 #[tauri::command]
+pub async fn register_push_device(
+    places: State<'_, Places>,
+    place: PlaceId,
+    token: String,
+    environment: PushEnvironment,
+    device_name: Option<String>,
+) -> Result<bool, CommandError> {
+    push::register_device(&places.connector(place)?, token, environment, device_name).await
+}
+
+#[tauri::command]
+pub async fn unregister_push_device(
+    places: State<'_, Places>,
+    place: PlaceId,
+    token: String,
+) -> Result<bool, CommandError> {
+    push::unregister_device(&places.connector(place)?, token).await
+}
+
+#[tauri::command]
+pub async fn push_status(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<PushStatusDto, CommandError> {
+    push::status(&places.connector(place)?).await
+}
+
+#[tauri::command]
 pub async fn compress_attachment(
     name: Option<String>,
     mime_type: String,
@@ -1029,4 +1058,5 @@ pub async fn compress_attachment(
 pub fn set_app_foreground(places: State<'_, Places>, active: bool) {
     places.set_foreground(active);
 }
+
 

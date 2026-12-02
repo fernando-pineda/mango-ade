@@ -113,6 +113,136 @@ print(json.dumps({"bundle": {"iOS": ios}}))
 PY
 }
 
+apply_entitlements() {
+  local source_entitlements="src-tauri/Mango.ios.entitlements"
+  local apple_dir="src-tauri/gen/apple"
+  local aps_env="${IOS_APS_ENVIRONMENT:-}"
+  if [[ ! -f "$source_entitlements" ]]; then
+    echo "missing iOS entitlements file: $source_entitlements" >&2
+    exit 1
+  fi
+  python3 - "$source_entitlements" "$apple_dir" "$aps_env" <<'PY'
+import pathlib, plistlib, re, sys
+
+src = pathlib.Path(sys.argv[1]).resolve()
+apple_dir = pathlib.Path(sys.argv[2]).resolve()
+aps_env = sys.argv[3].strip()
+target_dir = apple_dir / "mango-desktop_iOS"
+target_dir.mkdir(parents=True, exist_ok=True)
+
+with src.open("rb") as fh:
+    entitlements = plistlib.load(fh)
+
+if aps_env:
+    if aps_env not in ("development", "production"):
+        raise SystemExit(f"invalid IOS_APS_ENVIRONMENT: {aps_env!r}")
+    entitlements["aps-environment"] = aps_env
+
+if "aps-environment" not in entitlements:
+    raise SystemExit(f"{src} missing aps-environment key")
+
+entitlements_rel = "mango-desktop_iOS/Mango.ios.entitlements"
+dst = target_dir / "Mango.ios.entitlements"
+with dst.open("wb") as fh:
+    plistlib.dump(entitlements, fh, fmt=plistlib.FMT_XML)
+
+default_entitlements = target_dir / "mango-desktop_iOS.entitlements"
+if default_entitlements.exists():
+    with default_entitlements.open("rb") as fh:
+        existing = plistlib.load(fh)
+    existing.update(entitlements)
+    with default_entitlements.open("wb") as fh:
+        plistlib.dump(existing, fh, fmt=plistlib.FMT_XML)
+
+project_yml = apple_dir / "project.yml"
+if project_yml.exists():
+    lines = project_yml.read_text(encoding="utf-8").splitlines(keepends=True)
+    updated_yml = False
+    in_ios_target = False
+    ios_indent = None
+    for idx, line in enumerate(lines):
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+        if re.match(r"^mango-desktop_iOS:\s*$", stripped):
+            in_ios_target = True
+            ios_indent = indent
+            continue
+        if in_ios_target and stripped and not stripped.startswith("#") and indent <= ios_indent:
+            in_ios_target = False
+        if in_ios_target and re.match(r"^CODE_SIGN_ENTITLEMENTS\s*:", stripped):
+            lines[idx] = f'{" " * indent}CODE_SIGN_ENTITLEMENTS: {entitlements_rel}\n'
+            updated_yml = True
+            break
+    if not updated_yml:
+        in_ios_target = False
+        in_settings = False
+        ios_indent = None
+        settings_indent = None
+        for idx, line in enumerate(lines):
+            stripped = line.lstrip(" ")
+            indent = len(line) - len(stripped)
+            if re.match(r"^mango-desktop_iOS:\s*$", stripped):
+                in_ios_target = True
+                ios_indent = indent
+                continue
+            if in_ios_target and stripped and not stripped.startswith("#") and indent <= ios_indent:
+                break
+            if in_ios_target and re.match(r"^settings:\s*$", stripped):
+                in_settings = True
+                settings_indent = indent
+                continue
+            if in_settings and stripped and not stripped.startswith("#") and indent <= settings_indent:
+                in_settings = False
+            if in_settings and re.match(r"^base:\s*$", stripped):
+                lines.insert(idx + 1, f'{" " * (indent + 2)}CODE_SIGN_ENTITLEMENTS: {entitlements_rel}\n')
+                updated_yml = True
+                break
+    if not updated_yml:
+        raise SystemExit(f"unable to wire CODE_SIGN_ENTITLEMENTS in {project_yml}")
+    project_yml.write_text("".join(lines), encoding="utf-8")
+
+def patch_pbxproj(pbxproj_path, rel_path):
+    text = pbxproj_path.read_text(encoding="utf-8")
+    patched_blocks = 0
+
+    def patch_block(match):
+        nonlocal patched_blocks
+        block = match.group(0)
+        info_match = re.search(
+            r'^([ \t]*)INFOPLIST_FILE\s*=\s*"?mango-desktop_iOS/Info\.plist"?;\s*$',
+            block,
+            re.MULTILINE,
+        )
+        if not info_match:
+            return block
+        patched_blocks += 1
+        indent = info_match.group(1)
+        if re.search(r'^\s*CODE_SIGN_ENTITLEMENTS\s*=', block, re.MULTILINE):
+            return re.sub(
+                r'^([ \t]*)CODE_SIGN_ENTITLEMENTS\s*=\s*[^;]+;',
+                rf'\1CODE_SIGN_ENTITLEMENTS = "{rel_path}";',
+                block,
+                count=1,
+                flags=re.MULTILINE,
+            )
+        line_end = info_match.end()
+        return (
+            block[:line_end]
+            + f'\n{indent}CODE_SIGN_ENTITLEMENTS = "{rel_path}";'
+            + block[line_end:]
+        )
+
+    updated_text = re.sub(r'buildSettings\s*=\s*\{[^}]*\};', patch_block, text, flags=re.DOTALL)
+    if patched_blocks == 0:
+        raise SystemExit(f"unable to locate mango-desktop_iOS buildSettings in {pbxproj_path}")
+    pbxproj_path.write_text(updated_text, encoding="utf-8")
+
+
+for pbxproj in sorted(apple_dir.glob("*.xcodeproj/project.pbxproj")):
+    patch_pbxproj(pbxproj, entitlements_rel)
+PY
+}
+
 apply_build_number() {
   local plist="src-tauri/gen/apple/mango-desktop_iOS/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$plist"
@@ -141,6 +271,11 @@ for key, val in expected.items():
         raise SystemExit(f"Info.plist mismatch for {key}: got {data.get(key)!r}, expected {val!r}")
 if not data.get("NSLocalNetworkUsageDescription"):
     raise SystemExit("Info.plist missing NSLocalNetworkUsageDescription")
+bg_modes = data.get("UIBackgroundModes")
+if not isinstance(bg_modes, list) or "remote-notification" not in bg_modes:
+    raise SystemExit(
+        f"Info.plist UIBackgroundModes missing 'remote-notification': got {bg_modes!r}"
+    )
 PY
 }
 
@@ -156,6 +291,7 @@ configure_asc_env
 ensure_ios_project
 apply_opaque_icons
 apply_dark_launch_screen
+apply_entitlements
 apply_build_number
 
 config_override="$(build_config_override)"
