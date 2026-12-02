@@ -123,9 +123,16 @@ impl Harness {
         let socket = dir.join("mango.sock");
         let no_login_path: LoginPath = Arc::new(|| Box::pin(async { None }));
         let (timeline, _) = tokio::sync::mpsc::unbounded_channel();
-        let service = DisplayService::new(dir.join("state"), IDLE_NEVER, no_login_path, timeline)
-            .await
-            .unwrap();
+        let (browser_opened, _) = tokio::sync::mpsc::unbounded_channel();
+        let service = DisplayService::new(
+            dir.join("state"),
+            IDLE_NEVER,
+            no_login_path,
+            timeline,
+            browser_opened,
+        )
+        .await
+        .unwrap();
         let services = Services::new()
             .with(service.clone())
             .unwrap()

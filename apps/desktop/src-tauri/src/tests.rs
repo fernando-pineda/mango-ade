@@ -25,7 +25,7 @@ use crate::place::{
     Update,
 };
 use crate::test_daemon::{NoNetwork, TimelineSender, serve_mismatch, session_services};
-use crate::watch::{Edge, Split};
+use crate::watch::{BrowserOpened, Edge, Split};
 use crate::zoom::{Zoom, ZoomChange};
 
 #[cfg(target_os = "linux")]
@@ -136,6 +136,7 @@ fn bus_services(state: &Path) -> Result<Services, String> {
 struct Daemon {
     shutdown: Option<oneshot::Sender<()>>,
     timeline: TimelineSender,
+    browser_opened: mpsc::UnboundedSender<SessionId>,
     thread: Option<std::thread::JoinHandle<Result<(), DaemonError>>>,
 }
 
@@ -161,6 +162,8 @@ impl Daemon {
         };
         let (timeline, timeline_events) = mpsc::unbounded_channel();
         let recorder = timeline.clone();
+        let (browser_opened, browser_opened_events) = mpsc::unbounded_channel();
+        let browser_opened_for_display = browser_opened.clone();
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -176,13 +179,14 @@ impl Daemon {
                         holder_program(),
                         recorder,
                         timeline_events,
+                        browser_opened_events,
                     )
                     .await
                     .unwrap(),
                     Served::Bus => bus_services(&state).unwrap(),
                     #[cfg(target_os = "linux")]
                     Served::Display => Services::new()
-                        .with(display::service(&state).await)
+                        .with(display::service(&state, browser_opened_for_display).await)
                         .unwrap(),
                     #[cfg(target_os = "linux")]
                     Served::SessionsAndDisplay => session_services(
@@ -191,10 +195,11 @@ impl Daemon {
                         holder_program(),
                         recorder,
                         timeline_events,
+                        browser_opened_events,
                     )
                     .await
                     .unwrap()
-                    .with(display::service(&state).await)
+                    .with(display::service(&state, browser_opened_for_display).await)
                     .unwrap(),
                 };
                 serve_until(config, NoNetwork, services, async {
@@ -214,12 +219,17 @@ impl Daemon {
         Self {
             shutdown: Some(shutdown),
             timeline,
+            browser_opened,
             thread: Some(thread),
         }
     }
 
     fn record(&self, session: SessionId, event: TimelineEvent) {
         self.timeline.send((session, event)).unwrap();
+    }
+
+    fn notify_browser_opened(&self, session: SessionId) {
+        self.browser_opened.send(session).unwrap();
     }
 
     async fn sessions(host: &Host) -> Self {
@@ -269,6 +279,7 @@ impl Watch {
                 let _ = sender.send(snapshot.clone());
             }),
             Arc::new(|_: &Split| {}),
+            Arc::new(|_: &BrowserOpened| {}),
             Arc::new(|_: &_| {}),
         );
         Self { places, updates }
@@ -993,6 +1004,7 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
         Arc::new(move |split: &Split| {
             let _ = sender.send(split.clone());
         }),
+        Arc::new(|_: &BrowserOpened| {}),
         Arc::new(|_, _| {}),
     );
     let expected = Split {
@@ -1009,6 +1021,46 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
 
     assert_eq!(first, expected);
     assert_eq!(after_restart, expected);
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_opened_events_reach_the_app() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let session = host.create("exec cat").await;
+    let mut watch = Watch::local(&host.socket());
+    watch.until(is_connected).await;
+    let (sender, mut opened) = mpsc::unbounded_channel();
+    crate::watch::start(
+        PlaceId::Local,
+        watch.places.connector(PlaceId::Local).unwrap(),
+        Arc::new(|_: &Split| {}),
+        Arc::new(move |event: &BrowserOpened| {
+            let _ = sender.send(event.clone());
+        }),
+        Arc::new(|_, _| {}),
+    );
+
+    let received = within(async {
+        loop {
+            daemon.notify_browser_opened(session);
+            if let Ok(Some(event)) =
+                tokio::time::timeout(Duration::from_millis(200), opened.recv()).await
+            {
+                return event;
+            }
+        }
+    })
+    .await;
+
+    assert_eq!(
+        received,
+        BrowserOpened {
+            place: PlaceId::Local,
+            session: session.0,
+        }
+    );
     daemon.stop().await;
 }
 
@@ -1313,6 +1365,7 @@ async fn update_daemon_restarts_calmly_without_dropping_session_attachment() {
         quic_port: None,
     };
     let (timeline, timeline_events) = mpsc::unbounded_channel();
+    let (_browser_opened, browser_opened_events) = mpsc::unbounded_channel();
     let thread = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1326,6 +1379,7 @@ async fn update_daemon_restarts_calmly_without_dropping_session_attachment() {
                 holder_program(),
                 timeline,
                 timeline_events,
+                browser_opened_events,
             )
             .await
             .unwrap()

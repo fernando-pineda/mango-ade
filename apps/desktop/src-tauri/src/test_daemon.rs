@@ -72,6 +72,7 @@ pub async fn session_services(
     holder: PathBuf,
     timeline: TimelineSender,
     mut timeline_events: mpsc::UnboundedReceiver<(SessionId, TimelineEvent)>,
+    mut browser_opened: mpsc::UnboundedReceiver<SessionId>,
 ) -> Result<Services, String> {
     let service = SessionService::start(SessionConfig {
         state_dir: state.to_owned(),
@@ -92,6 +93,12 @@ pub async fn session_services(
     tokio::spawn(async move {
         while let Some((session, event)) = timeline_events.recv().await {
             recorder.record(session, event);
+        }
+    });
+    let browser_notifier = service.clone();
+    tokio::spawn(async move {
+        while let Some(session) = browser_opened.recv().await {
+            browser_notifier.notify_browser_opened(session);
         }
     });
     let vault = VaultService::new(state.join("vault"), NoDisplay, timeline);
