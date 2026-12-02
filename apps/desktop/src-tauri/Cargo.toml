@@ -46,6 +46,7 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = "3.7.0"
+mango-media.workspace = true
 notify = "9.0.0"
 
 [dev-dependencies]
