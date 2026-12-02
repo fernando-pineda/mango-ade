@@ -12,6 +12,7 @@ use crate::dir::{SessionDir, replace_file};
 use crate::program_status::ProgramState;
 
 const REPORTER_CHECK: Duration = Duration::from_secs(1);
+const PROMPT_IDLE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum DetectedState {
@@ -88,7 +89,9 @@ impl Detected {
             } else {
                 self.active_since_ms
             },
-            rest_since_ms: if was_active && !is_active {
+            rest_since_ms: if (was_active && !is_active)
+                || (state == DetectedState::Waiting && self.state != DetectedState::Waiting)
+            {
                 now_ms
             } else {
                 self.rest_since_ms
@@ -102,6 +105,8 @@ pub(crate) struct Detector {
     record: Option<ProgramState>,
     reporter: Option<Option<Pid>>,
     reporter_checked: Instant,
+    prompt_check_at: Option<Instant>,
+    prompt_blocked: bool,
     detected: Detected,
 }
 
@@ -112,6 +117,8 @@ impl Detector {
             record: None,
             reporter: None,
             reporter_checked: now,
+            prompt_check_at: None,
+            prompt_blocked: false,
             detected: Detected::started(now_ms),
         }
     }
@@ -122,10 +129,18 @@ impl Detector {
 
     pub(crate) fn client(&mut self, now: Instant) {
         self.activity.client(now);
+        self.prompt_blocked = false;
+        self.prompt_check_at = None;
     }
 
     pub(crate) fn output(&mut self, now: Instant) {
         self.activity.output(now);
+        if self.activity.is_working() {
+            self.prompt_blocked = false;
+        }
+        if !self.prompt_blocked {
+            self.prompt_check_at = Some(now + PROMPT_IDLE);
+        }
     }
 
     pub(crate) fn report(
@@ -140,6 +155,7 @@ impl Detector {
     }
 
     pub(crate) fn prompt(&mut self) {
+        self.prompt_blocked = false;
         if matches!(
             self.record,
             Some(ProgramState::Working | ProgramState::Blocked)
@@ -152,13 +168,18 @@ impl Detector {
         let check = self
             .reporter
             .map(|_| self.reporter_checked + REPORTER_CHECK);
-        [self.activity.deadline(), check]
+        [self.activity.deadline(), check, self.prompt_check_at]
             .into_iter()
             .flatten()
             .min()
     }
 
-    pub(crate) fn tick(&mut self, now: Instant, foreground: impl FnOnce() -> Option<Pid>) {
+    pub(crate) fn tick(
+        &mut self,
+        now: Instant,
+        foreground: impl FnOnce() -> Option<Pid>,
+        screen_tail: impl FnOnce() -> String,
+    ) {
         self.activity.expire(now);
         if self.reporter.is_some() && now >= self.reporter_checked + REPORTER_CHECK {
             self.reporter_checked = now;
@@ -167,12 +188,20 @@ impl Detector {
                 self.record = None;
             }
         }
+        if self.prompt_check_at.is_some_and(|at| now >= at) {
+            self.prompt_check_at = None;
+            self.prompt_blocked = crate::prompt_gate::detect(&screen_tail()).is_some();
+        }
     }
 
     pub(crate) fn refresh(&mut self, now_ms: u64) -> Option<Detected> {
         let state = match (self.reporter, self.record) {
+            (Some(_), Some(ProgramState::Blocked | ProgramState::Error)) => DetectedState::Waiting,
+            (Some(_), Some(ProgramState::Done)) => DetectedState::Done,
+            (Some(_), _) if self.prompt_blocked => DetectedState::Waiting,
             (Some(_), Some(record)) => record.into(),
             (Some(_), None) => DetectedState::Idle,
+            (None, _) if self.prompt_blocked => DetectedState::Waiting,
             (None, _) if self.activity.is_working() => DetectedState::Working,
             (None, _) => DetectedState::Idle,
         };
@@ -314,5 +343,47 @@ mod tests {
     fn without_a_state_file_the_report_stands() {
         let done = status(AgentState::Done);
         assert_eq!(combined(Some(&done), 100, None), Some(done.clone()));
+    }
+
+    #[test]
+    fn detector_enters_waiting_on_idle_permission_prompt_and_clears_on_client_input() {
+        use std::time::Duration;
+        use tokio::time::Instant;
+
+        use super::{Detector, PROMPT_IDLE};
+
+        let start = Instant::now();
+        let mut detector = Detector::start(start, 1000);
+        detector.output(start + Duration::from_millis(100));
+        assert_eq!(detector.refresh(1100), None);
+
+        let check_at = detector.deadline().expect("prompt check deadline");
+        assert_eq!(check_at, start + Duration::from_millis(100) + PROMPT_IDLE);
+
+        detector.tick(
+            check_at,
+            || None,
+            || "Tool: bash\nAllow running `rm -rf build`? (y/n)".to_owned(),
+        );
+        let waiting = detector
+            .refresh(4100)
+            .expect("should transition to waiting on idle permission prompt");
+        assert_eq!(waiting.state, DetectedState::Waiting);
+        assert_eq!(waiting.rest_since_ms, 4100);
+
+        let working_report = status(AgentState::Working);
+        assert_eq!(
+            combined(Some(&working_report), 2000, Some(waiting)),
+            Some(ReportedStatus {
+                state: AgentState::Waiting,
+                text: None,
+            })
+        );
+
+        detector.client(check_at + Duration::from_millis(200));
+        let cleared = detector
+            .refresh(4300)
+            .expect("client input should clear prompt waiting");
+        assert_eq!(cleared.state, DetectedState::Idle);
     }
 }

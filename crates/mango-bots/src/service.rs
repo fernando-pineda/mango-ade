@@ -69,6 +69,8 @@ const INITIAL_PROMPT_DELAYS_MS: &[u64] = &[100, 150, 250, 400, 500];
 const MAX_TASK_PARAMS_BYTES: usize = 64 * 1024;
 const MAX_TASK_OUTPUT_BYTES: usize = 4096;
 const REPORT_BROADCAST_CAPACITY: usize = 64;
+const WAITING_ALERT_DEDUP: Duration = Duration::from_secs(30);
+const WAITING_ALERT_READ_LINES: u32 = 25;
 const INHERITED_ENV: [&str; 11] = [
     "PATH",
     "HOME",
@@ -192,6 +194,14 @@ pub struct BotsService<H> {
     shared: Arc<Shared<H>>,
 }
 
+impl<H> Clone for BotsService<H> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+        }
+    }
+}
+
 struct Shared<H> {
     config: BotsConfig,
     retry_delays: Vec<Duration>,
@@ -216,6 +226,7 @@ struct Probe {
 struct Live {
     bots: HashMap<BotId, BotState>,
     keys: HashMap<String, BotId>,
+    waiting_alerts: HashMap<(BotId, SessionId), (String, Instant)>,
 }
 
 #[derive(Default)]
@@ -490,6 +501,19 @@ impl<H: Host> BotsService<H> {
 
     pub fn runners(&self) -> Runners {
         self.shared.runners.clone()
+    }
+
+    pub async fn notify_agent_waiting(
+        &self,
+        session: SessionId,
+        name: &str,
+        cwd: &str,
+        text: Option<&str>,
+    ) {
+        self.shared
+            .clone()
+            .notify_agent_waiting(session, name, cwd, text)
+            .await;
     }
 }
 
@@ -1032,6 +1056,101 @@ impl<H: Host> Shared<H> {
             },
         });
         Ok(response)
+    }
+
+    async fn notify_agent_waiting(
+        self: Arc<Self>,
+        session: SessionId,
+        name: &str,
+        cwd: &str,
+        text: Option<&str>,
+    ) {
+        let agents = match self.host.agents().await {
+            Ok(agents) => agents,
+            Err(error) => {
+                eprintln!(
+                    "bots cannot list agents for waiting session {}: {error}",
+                    session.0
+                );
+                return;
+            }
+        };
+        let chain = ancestors(&agents, session);
+        let bots = match self.store.delegated_bots(&chain) {
+            Ok(bots) => bots,
+            Err(error) => {
+                eprintln!(
+                    "bots cannot query delegations for waiting session {}: {error:?}",
+                    session.0
+                );
+                return;
+            }
+        };
+        if bots.is_empty() {
+            return;
+        }
+        let program = agents
+            .iter()
+            .find(|info| info.id == session)
+            .and_then(|info| info.program.clone());
+        let detail = match text.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(detail) => detail.to_owned(),
+            None => self
+                .host
+                .read(session, WAITING_ALERT_READ_LINES)
+                .await
+                .ok()
+                .map(|raw| raw.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "The agent is waiting for interactive input.".to_owned()),
+        };
+        let alert_text = format!(
+            "Agent is waiting for interactive approval/input in {cwd}.\n{detail}\n\
+             Ask the owner how to proceed right away (or inspect with read_agent) before the CLI times out."
+        );
+        let now = Instant::now();
+        for bot in bots {
+            let bot_record = match self.store.bot(bot) {
+                Ok(record) => record,
+                Err(_) => continue,
+            };
+            {
+                let mut live = self.live();
+                let key = (bot, session);
+                if live.waiting_alerts.get(&key).is_some_and(|(last, at)| {
+                    last == &detail && now.duration_since(*at) < WAITING_ALERT_DEDUP
+                }) {
+                    continue;
+                }
+                live.waiting_alerts.insert(key, (detail.clone(), now));
+            }
+            let bot_name = bot_record.spec.name.clone();
+            let entry = ChatMessage {
+                role: Role::Agent {
+                    session,
+                    name: name.to_owned(),
+                    program: program.clone(),
+                },
+                parts: vec![Part::Text(alert_text.clone())],
+                sent_at_ms: now_ms(),
+            };
+            if let Err(error) = self.clone().deliver_incoming(bot_record, entry) {
+                eprintln!(
+                    "bots cannot deliver waiting alert for session {} to bot {}: {error:?}",
+                    session.0, bot.0
+                );
+                continue;
+            }
+            self.host.notify_bot(BotNotification {
+                bot,
+                bot_name,
+                kind: BotNotificationKind::AgentReport {
+                    session,
+                    agent_name: name.to_owned(),
+                    text: alert_text.clone(),
+                },
+            });
+        }
     }
 
     fn deliver_incoming(

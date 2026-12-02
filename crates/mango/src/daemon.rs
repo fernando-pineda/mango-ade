@@ -12,7 +12,7 @@ use mango_bus::BusService;
 use mango_daemon::{Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence, Services};
 use mango_files::FilesService;
 use mango_host::{HostService, RunPath};
-use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
+use mango_protocol::session::{AgentState, SessionId, SessionKey, TimelineEvent};
 use mango_push::{AgentNotification, PushService};
 use mango_session::{HolderCommand, Lifecycle, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
@@ -154,8 +154,15 @@ pub async fn run(args: DaemonArgs) -> Result<(), DaemonCommandError> {
         sessions,
         bots: bots.runners(),
     };
+    let bots_for_sessions = bots.clone();
     let services = services.with(bots)?.identify_with(identities);
-    tokio::spawn(follow_sessions(files, displays, push, lifecycle_events));
+    tokio::spawn(follow_sessions(
+        files,
+        displays,
+        push,
+        bots_for_sessions,
+        lifecycle_events,
+    ));
     let config = DaemonConfig {
         socket,
         quic_port: (!args.local).then_some(QUIC_PORT),
@@ -207,12 +214,24 @@ async fn follow_sessions(
     files: FilesService,
     displays: Displays,
     push: PushService,
+    bots: BotsService<BotHost>,
     mut lifecycle: mpsc::UnboundedReceiver<Lifecycle>,
 ) {
     while let Some(event) = lifecycle.recv().await {
         match event {
             Lifecycle::AgentCreated(session) => displays.start_agent(session).await,
             Lifecycle::StatusChanged(change) => {
+                if change.status.state == AgentState::Waiting {
+                    let bots = bots.clone();
+                    let session = change.session;
+                    let name = change.name.clone();
+                    let cwd = change.cwd.clone();
+                    let text = change.status.text.clone();
+                    tokio::spawn(async move {
+                        bots.notify_agent_waiting(session, &name, &cwd, text.as_deref())
+                            .await;
+                    });
+                }
                 push.notify_agent(AgentNotification {
                     session: change.session,
                     parent: change.parent,

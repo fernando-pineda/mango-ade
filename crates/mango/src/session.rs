@@ -97,13 +97,43 @@ pub async fn spawn_agent(args: SpawnAgentArgs) -> Result<(), CommandError> {
 
 async fn deliver_initial_prompt(session: SessionId, prompt: &str) -> Result<(), CommandError> {
     let mut client = connect().await?;
-    let deadline = Instant::now() + Duration::from_millis(1500);
-    while Instant::now() < deadline {
-        match session_request(&mut client, SessionRequest::Read { session, last: 20 }).await? {
-            SessionResponse::Text(text) if !text.trim().is_empty() => break,
-            SessionResponse::Text(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-            _ => return Err(CommandError::UnexpectedReply),
+    let mut last_screen = String::new();
+    let mut stable_since: Option<Instant> = None;
+    let first_output_deadline = Instant::now() + Duration::from_millis(1500);
+    let ready_deadline = Instant::now() + Duration::from_millis(4000);
+    let quiet = Duration::from_millis(400);
+    loop {
+        let text =
+            match session_request(&mut client, SessionRequest::Read { session, last: 25 }).await? {
+                SessionResponse::Text(text) => text,
+                _ => return Err(CommandError::UnexpectedReply),
+            };
+        let now = Instant::now();
+        if text.trim().is_empty() {
+            if now >= first_output_deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
         }
+        if text != last_screen {
+            last_screen = text;
+            stable_since = Some(now);
+        }
+        if stable_since.is_some_and(|since| now.duration_since(since) >= quiet)
+            || now >= ready_deadline
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if let Some(blocked) = mango_session::detect_interactive_prompt(&last_screen) {
+        return Err(CommandError::Refused(format!(
+            "session {} is blocked on an interactive {} prompt; initial prompt was not delivered.\nTerminal screen:\n{}",
+            session.0,
+            blocked.kind.label(),
+            blocked.excerpt
+        )));
     }
     let normalized = prompt.replace("\r\n", "\r").replace('\n', "\r");
     match session_request(
@@ -128,9 +158,23 @@ async fn deliver_initial_prompt(session: SessionId, prompt: &str) -> Result<(), 
     )
     .await?
     {
-        SessionResponse::Accepted => Ok(()),
-        _ => Err(CommandError::UnexpectedReply),
+        SessionResponse::Accepted => {}
+        _ => return Err(CommandError::UnexpectedReply),
     }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    if let SessionResponse::Text(after) =
+        session_request(&mut client, SessionRequest::Read { session, last: 25 }).await?
+        && let Some(blocked) =
+            mango_session::detect_interactive_prompt_excluding(&after, Some(prompt))
+    {
+        return Err(CommandError::Refused(format!(
+            "session {} is blocked on an interactive {} prompt; initial prompt was intercepted.\nTerminal screen:\n{}",
+            session.0,
+            blocked.kind.label(),
+            blocked.excerpt
+        )));
+    }
+    Ok(())
 }
 
 pub async fn run_providers(args: ProvidersArgs) -> Result<(), CommandError> {

@@ -26,6 +26,7 @@ const MANGO_TOOL_PREFIXES: &[&str] = &[
     "mcp:mango:",
     "mcp/mango/",
     "mango__",
+    "mango_",
     "mango/",
     "mango:",
     "mango.",
@@ -47,6 +48,8 @@ const MANGO_TOOLS: &[&str] = &[
     "web_fetch",
     "composio_list",
     "composio_execute",
+    "bots",
+    "message_bot",
 ];
 const SAFE_WEB_SEARCH_TOOLS: &[&str] =
     &["websearch", "searchweb", "internetsearch", "googlesearch"];
@@ -422,12 +425,32 @@ fn answer(
 ) -> Value {
     match method {
         "session/request_permission" => {
-            let outcome = params
+            let outcome = match params
                 .and_then(|params| tool_approval(params, tool_calls, restricted))
-                .map_or_else(
-                    || json!({ "outcome": "cancelled" }),
-                    |option_id| json!({ "outcome": "selected", "optionId": option_id }),
-                );
+            {
+                Some(option_id) => json!({ "outcome": "selected", "optionId": option_id }),
+                None => {
+                    if let Some(params) = params {
+                        let tool_call = &params["toolCall"];
+                        let cached = tool_call["toolCallId"]
+                            .as_str()
+                            .and_then(|call_id| tool_calls.get(call_id));
+                        let name = explicit_tool_name(tool_call)
+                            .or_else(|| cached.and_then(explicit_tool_name))
+                            .or_else(|| tool_call["title"].as_str())
+                            .or_else(|| cached.and_then(|entry| entry["title"].as_str()))
+                            .unwrap_or("<unknown>");
+                        let kind = tool_call["kind"]
+                            .as_str()
+                            .or_else(|| cached.and_then(|entry| entry["kind"].as_str()))
+                            .unwrap_or("<none>");
+                        eprintln!(
+                            "bots: cancelled ACP permission request (restricted={restricted}, tool={name}, kind={kind})"
+                        );
+                    }
+                    json!({ "outcome": "cancelled" })
+                }
+            };
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -461,11 +484,17 @@ fn tool_approval<'a>(
     let pick = |wanted: &str| {
         options.iter().find_map(|option| {
             (option["kind"].as_str() == Some(wanted))
-                .then(|| option["optionId"].as_str())
+                .then(|| {
+                    option["optionId"]
+                        .as_str()
+                        .or_else(|| option["id"].as_str())
+                })
                 .flatten()
         })
     };
-    pick("allow_once").or_else(|| pick("allow_always"))
+    pick("allow_once")
+        .or_else(|| pick("allow_always"))
+        .or_else(|| pick("allow"))
 }
 
 pub(crate) fn is_mango_tool_update(update: &Value) -> bool {
@@ -473,20 +502,24 @@ pub(crate) fn is_mango_tool_update(update: &Value) -> bool {
 }
 
 fn is_mango_tool(tool_call: &Value, cached: Option<&Value>) -> bool {
-    if !tool_kind_allowed(tool_call) || cached.is_some_and(|cached| !tool_kind_allowed(cached)) {
-        return false;
-    }
     if let Some(name) =
         explicit_tool_name(tool_call).or_else(|| cached.and_then(explicit_tool_name))
     {
         return matches_mango_tool_name(name);
     }
+    if !tool_kind_allowed(tool_call) || cached.is_some_and(|cached| !tool_kind_allowed(cached)) {
+        return false;
+    }
     tool_call["title"]
         .as_str()
         .or_else(|| cached.and_then(|cached| cached["title"].as_str()))
         .is_some_and(|title| {
-            let candidate = title.strip_prefix("Run ").unwrap_or(title);
-            matches_mango_tool_name(candidate)
+            let candidate = title.strip_prefix("Run ").unwrap_or(title).trim();
+            let token = candidate
+                .split(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ':'))
+                .next()
+                .unwrap_or(candidate);
+            matches_mango_tool_name(candidate) || matches_mango_tool_name(token)
         })
 }
 
@@ -807,6 +840,70 @@ mod tests {
                 "data": { "details": "502 Bad Gateway" }
             })),
             "Internal error: 502 Bad Gateway"
+        );
+    }
+
+    #[test]
+    fn all_mango_bot_tools_including_execute_kind_and_peer_tools_are_approved() {
+        let empty = HashMap::new();
+        for tool in MANGO_TOOLS {
+            let reply = answer(
+                json!(101),
+                "session/request_permission",
+                Some(&json!({
+                    "toolCall": {
+                        "toolCallId": format!("call-{tool}"),
+                        "name": format!("mcp__mango__{tool}"),
+                        "kind": "execute",
+                    },
+                    "options": [{ "optionId": "allow_once", "kind": "allow_once" }],
+                })),
+                &empty,
+                true,
+            );
+            assert_eq!(
+                reply["result"]["outcome"],
+                json!({ "outcome": "selected", "optionId": "allow_once" }),
+                "expected mango tool {tool} to be approved"
+            );
+        }
+
+        let title_with_args = answer(
+            json!(102),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": {
+                    "toolCallId": "call-title",
+                    "title": "Run mcp__mango__composio_execute (slack)",
+                    "kind": "other",
+                },
+                "options": [{ "id": "ok", "kind": "allow" }],
+            })),
+            &empty,
+            true,
+        );
+        assert_eq!(
+            title_with_args["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": "ok" })
+        );
+
+        let spoofed_title_execute = answer(
+            json!(103),
+            "session/request_permission",
+            Some(&json!({
+                "toolCall": {
+                    "toolCallId": "call-spoof",
+                    "title": "Run mcp__mango__agents",
+                    "kind": "execute",
+                },
+                "options": [{ "optionId": "allow_once", "kind": "allow_once" }],
+            })),
+            &empty,
+            true,
+        );
+        assert_eq!(
+            spoofed_title_execute["result"]["outcome"]["outcome"],
+            "cancelled"
         );
     }
 }
