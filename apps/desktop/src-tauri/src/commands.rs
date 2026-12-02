@@ -371,8 +371,8 @@ pub async fn path_kinds(
 }
 
 #[tauri::command]
-pub fn open_url(url: String) -> Result<(), CommandError> {
-    links::open_url(&url)
+pub fn open_url(app: AppHandle, url: String) -> Result<(), CommandError> {
+    links::open_url(&app, &url)
 }
 
 #[tauri::command]
