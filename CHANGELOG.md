@@ -2,6 +2,13 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.3.1 (2026-12-01)
+
+### Fixes
+
+- **transport**: accept explicit `null` values for `Peer` and optional peer fields in `tailscale status --json` so the daemon binds its Tailscale QUIC listener reliably (#112, `1d81007`)
+- **release**: unset empty `APPLE_*` secrets before running `pnpm --dir apps/desktop bundle` so ad-hoc macOS release builds succeed in GitHub Actions (#111, `7f6933d`)
+
 ## v1.3.0 (2026-12-01)
 
 ### Features
