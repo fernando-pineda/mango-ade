@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Mango uses the microphone during two-way voice calls with your bots.</string>
+	<string>Mango uses the microphone for two-way voice calls with your bots and system-wide speech-to-text dictation.</string>
 </dict>
 </plist>
