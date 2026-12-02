@@ -15,5 +15,6 @@ pub use peers::{ConfiguredPeer, local_hostname, read_configured_peers, read_loca
 pub use providers::TransportKind;
 pub use runners::{Runners, exec_agent};
 pub use service::{
-    BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES, Host, OpenError,
+    BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER,
+    DEFAULT_COMPACT_MIN_MESSAGES, Host, OpenError,
 };

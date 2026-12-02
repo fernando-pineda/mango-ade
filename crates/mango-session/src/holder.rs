@@ -367,10 +367,11 @@ impl Holder {
     }
 
     fn publish_state(&mut self) {
-        if let Some(detected) = self.detector.refresh(now_ms())
-            && let Err(error) = write_detected(&self.dir, detected)
-        {
-            eprintln!("cannot record the session state: {error}");
+        if let Some(detected) = self.detector.refresh(now_ms()) {
+            if let Err(error) = write_detected(&self.dir, detected) {
+                eprintln!("cannot record the session state: {error}");
+            }
+            self.forward(&FromHolder::Detected(detected));
         }
     }
 

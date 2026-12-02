@@ -64,6 +64,7 @@ async fn log_lifecycle(path: PathBuf, mut events: tokio::sync::mpsc::UnboundedRe
     while let Some(event) = events.recv().await {
         let line = match event {
             Lifecycle::AgentCreated(session) => format!("created {}\n", session.0),
+            Lifecycle::StatusChanged(_) => continue,
             Lifecycle::Ended(session) => format!("ended {}\n", session.0),
         };
         let written = std::fs::OpenOptions::new()

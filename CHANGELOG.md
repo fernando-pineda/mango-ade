@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## Unreleased
+
+### Features
+
+- **push**: add server-side Apple Push Notification service (APNs) delivery backend (`FamilyId::PUSH`, SQLite device store, ES256 JWT signing with 50-minute caching, HTTP/2 delivery, automatic stale-token pruning, and daemon hooks for main agent sessions and bots)
+
 ## v1.3.1 (2026-12-01)
 
 ### Fixes

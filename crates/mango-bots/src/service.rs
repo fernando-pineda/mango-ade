@@ -81,6 +81,28 @@ const INHERITED_ENV: [&str; 11] = [
     "XDG_CACHE_HOME",
 ];
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotNotificationKind {
+    Finished {
+        snippet: Option<String>,
+    },
+    Failed {
+        error: String,
+    },
+    AgentReport {
+        session: SessionId,
+        agent_name: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotNotification {
+    pub bot: BotId,
+    pub bot_name: String,
+    pub kind: BotNotificationKind,
+}
+
 pub trait Host: Send + Sync + 'static {
     fn agents(&self) -> impl Future<Output = Result<Vec<SessionInfo>, String>> + Send;
     fn create_agent(
@@ -133,6 +155,7 @@ pub trait Host: Send + Sync + 'static {
         let _ = (place, bot, from_place, from_bot, from_name, message);
         async { Err("cross-machine bot messaging is not configured".to_owned()) }
     }
+    fn notify_bot(&self, _notification: BotNotification) {}
 }
 
 pub struct BotsConfig {
@@ -940,16 +963,28 @@ impl<H: Host> Shared<H> {
                 session.0, bot.0
             )));
         }
+        let bot_name = bot_record.spec.name.clone();
+        let agent_name = caller.name.clone();
         let entry = ChatMessage {
             role: Role::Agent {
                 session,
-                name: caller.name.clone(),
+                name: agent_name.clone(),
                 program: caller.program.clone(),
             },
             parts: vec![Part::Text(trimmed.to_owned())],
             sent_at_ms: now_ms(),
         };
-        self.deliver_incoming(bot_record, entry)
+        let response = self.clone().deliver_incoming(bot_record, entry)?;
+        self.host.notify_bot(BotNotification {
+            bot,
+            bot_name,
+            kind: BotNotificationKind::AgentReport {
+                session,
+                agent_name,
+                text: trimmed.to_owned(),
+            },
+        });
+        Ok(response)
     }
 
     fn deliver_incoming(
@@ -1307,6 +1342,13 @@ impl<H: Host> Shared<H> {
                 ));
             }
             let mut parts = turn.snapshot_parts();
+            let reply_snippet = parts.iter().rev().find_map(|part| match part {
+                Part::Text(text) => {
+                    let trimmed = text.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                }
+                _ => None,
+            });
             if let Err(error) = &outcome {
                 parts.push(Part::Text(format!("\n\n[{error}]")));
             }
@@ -1320,9 +1362,10 @@ impl<H: Host> Shared<H> {
                     eprintln!("bots cannot store a reply of bot {}: {error:?}", bot.id.0);
                 }
             }
-            let stopped_or_discarded = turn.stop.is_cancelled()
-                || turn.discard.load(Ordering::Relaxed)
-                || turn.timed_out.load(Ordering::Relaxed);
+            let discarded = turn.discard.load(Ordering::Relaxed);
+            let timed_out = turn.timed_out.load(Ordering::Relaxed);
+            let stopped_by_owner = turn.stop.is_cancelled() && !timed_out;
+            let stopped_or_discarded = turn.stop.is_cancelled() || discarded || timed_out;
             let next = {
                 let mut live = self.live();
                 live.bots.get_mut(&bot.id).map(|state| {
@@ -1341,6 +1384,27 @@ impl<H: Host> Shared<H> {
                     }
                 })
             };
+            match &outcome {
+                Ok(()) if !stopped_or_discarded && !matches!(next, Some(Ok(_))) => {
+                    self.host.notify_bot(BotNotification {
+                        bot: bot.id,
+                        bot_name: bot.spec.name.clone(),
+                        kind: BotNotificationKind::Finished {
+                            snippet: reply_snippet,
+                        },
+                    });
+                }
+                Err(error) if !discarded && !stopped_by_owner => {
+                    self.host.notify_bot(BotNotification {
+                        bot: bot.id,
+                        bot_name: bot.spec.name.clone(),
+                        kind: BotNotificationKind::Failed {
+                            error: error.clone(),
+                        },
+                    });
+                }
+                _ => {}
+            }
             turn.finish(match outcome {
                 Ok(()) => BotEvent::Finished,
                 Err(error) => BotEvent::Failed(error),

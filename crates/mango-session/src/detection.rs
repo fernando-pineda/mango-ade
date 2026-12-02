@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use mango_protocol::session::{AgentState, ReportedStatus};
 use rustix::process::Pid;
+use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::activity::Activity;
@@ -12,7 +13,7 @@ use crate::program_status::ProgramState;
 
 const REPORTER_CHECK: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum DetectedState {
     Working,
     Waiting,
@@ -61,7 +62,7 @@ impl From<ProgramState> for DetectedState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Detected {
     pub state: DetectedState,
     pub active_since_ms: u64,

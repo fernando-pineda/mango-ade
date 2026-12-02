@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use mango_daemon::EventSink;
-use mango_protocol::session::{Session, SessionEvent, SessionId, Snapshot};
+use mango_protocol::session::{AgentState, Session, SessionEvent, SessionId, Snapshot};
 use mango_protocol::{Channel, channel};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 use tokio_util::bytes::Bytes;
 
 use crate::clock::now_ms;
+use crate::detection::Detected;
 use crate::dir::SessionDir;
 use crate::wire::{FromHolder, ToHolder, decode, encode};
 
@@ -155,6 +156,7 @@ pub(crate) struct Live {
     closing: AtomicBool,
     ended: watch::Sender<bool>,
     mobile: Mutex<MobileState>,
+    last_state: Mutex<Option<AgentState>>,
     takeover: watch::Sender<u64>,
     watch: broadcast::Sender<SessionEvent>,
 }
@@ -165,6 +167,7 @@ impl Live {
         dir: SessionDir,
         connection: &Connection,
         watch: broadcast::Sender<SessionEvent>,
+        initial_state: Option<AgentState>,
     ) -> Self {
         Self {
             id,
@@ -180,9 +183,18 @@ impl Live {
                 generation: 0,
                 viewers: 0,
             }),
+            last_state: Mutex::new(initial_state),
             takeover: watch::Sender::new(0),
             watch,
         }
+    }
+
+    pub(crate) fn swap_state(&self, next: Option<AgentState>) -> Option<AgentState> {
+        let mut slot = self
+            .last_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *slot, next)
     }
 
     fn mobile(&self) -> MutexGuard<'_, MobileState> {
@@ -442,7 +454,7 @@ impl Supervisor {
         &self.live
     }
 
-    pub(crate) async fn relay(&mut self) {
+    pub(crate) async fn relay(&mut self, mut on_detected: impl FnMut(Detected)) {
         loop {
             let frame = tokio::select! {
                 frame = self.frames.next() => match frame {
@@ -460,7 +472,7 @@ impl Supervisor {
                     break;
                 }
             };
-            self.handle(message);
+            self.handle(message, &mut on_detected);
         }
         self.writer.abort();
         lock(&self.pending).take();
@@ -470,7 +482,7 @@ impl Supervisor {
         lock(&self.pending).as_mut()?.remove(&id)
     }
 
-    fn handle(&mut self, message: FromHolder) {
+    fn handle(&mut self, message: FromHolder, on_detected: &mut impl FnMut(Detected)) {
         let session = self.live.id;
         match message {
             FromHolder::Output(bytes) => {
@@ -515,6 +527,9 @@ impl Supervisor {
                 }
                 _ => eprintln!("unexpected paste reply {id} from session {}", session.0),
             },
+            FromHolder::Detected(detected) => {
+                on_detected(detected);
+            }
             FromHolder::Welcome { .. } | FromHolder::Ready { .. } => {
                 eprintln!("unexpected welcome from session {}", session.0);
             }
@@ -601,6 +616,7 @@ mod tests {
             SessionDir::new(PathBuf::from("/tmp/mango-live-unit")),
             &connection,
             watch,
+            None,
         ));
         let mut supervisor = Supervisor::new(live.clone(), connection);
         let pending_ref = live.link().pending.clone();
@@ -609,7 +625,7 @@ mod tests {
         drop(holder_sink);
 
         let _ = live.send(ToHolder::Close { id: 1 }).await;
-        tokio::time::timeout(Duration::from_secs(2), supervisor.relay())
+        tokio::time::timeout(Duration::from_secs(2), supervisor.relay(|_| {}))
             .await
             .expect("relay should exit when holder writer closes");
 
