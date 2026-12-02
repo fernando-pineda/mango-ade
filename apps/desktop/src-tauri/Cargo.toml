@@ -30,7 +30,7 @@ mango-transport.workspace = true
 mango-vault.workspace = true
 png = "0.18.1"
 serde.workspace = true
-tauri = { version = "2.13.0", features = [] }
+tauri = { version = "2.13.0", features = ["macos-private-api"] }
 tauri-plugin-clipboard-manager = "2.5.0"
 tauri-plugin-mango-push = { path = "plugins/tauri-plugin-mango-push" }
 tauri-plugin-notification = "2.8.1"
@@ -48,6 +48,7 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = "3.7.0"
+mango-dictation.workspace = true
 mango-media.workspace = true
 notify = "9.0.0"
 reqwest.workspace = true
