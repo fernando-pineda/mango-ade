@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::Output;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use tokio::process::Command;
 
 use crate::identity::{IdentityError, IdentitySource, LocalNode, PeerNode, UserId};
@@ -33,13 +33,21 @@ impl IdentitySource for TailscaleCli {
     }
 }
 
+fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 #[derive(Deserialize)]
 struct Status {
     #[serde(rename = "BackendState")]
     backend_state: String,
     #[serde(rename = "Self")]
     node: StatusNode,
-    #[serde(rename = "Peer", default)]
+    #[serde(rename = "Peer", default, deserialize_with = "null_to_default")]
     peers: HashMap<String, PeerStatus>,
 }
 
@@ -47,7 +55,7 @@ struct Status {
 struct StatusNode {
     #[serde(rename = "UserID")]
     user_id: u64,
-    #[serde(rename = "TailscaleIPs")]
+    #[serde(rename = "TailscaleIPs", default, deserialize_with = "null_to_default")]
     tailscale_ips: Vec<IpAddr>,
     #[serde(rename = "Tags")]
     tags: Option<Vec<String>>,
@@ -57,13 +65,13 @@ struct StatusNode {
 struct PeerStatus {
     #[serde(rename = "UserID")]
     user_id: u64,
-    #[serde(rename = "HostName", default)]
+    #[serde(rename = "HostName", default, deserialize_with = "null_to_default")]
     host_name: String,
-    #[serde(rename = "DNSName", default)]
+    #[serde(rename = "DNSName", default, deserialize_with = "null_to_default")]
     dns_name: String,
-    #[serde(rename = "TailscaleIPs", default)]
+    #[serde(rename = "TailscaleIPs", default, deserialize_with = "null_to_default")]
     tailscale_ips: Vec<IpAddr>,
-    #[serde(rename = "Online", default)]
+    #[serde(rename = "Online", default, deserialize_with = "null_to_default")]
     online: bool,
     #[serde(rename = "Tags")]
     tags: Option<Vec<String>>,
@@ -310,6 +318,59 @@ mod tests {
                     online: true,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn status_with_null_peer_map_gives_local_node() {
+        let json = format!(
+            r#"{{"BackendState":"Running","Self":{{"UserID":{OWNER},"TailscaleIPs":["100.64.0.1"],"Tags":null}},"Peer":null}}"#
+        );
+        let local = read_status(&output(0, &json, "")).unwrap();
+        assert_eq!(
+            local,
+            LocalNode {
+                user: UserId(OWNER),
+                ipv4: Ipv4Addr::new(100, 64, 0, 1),
+            }
+        );
+    }
+
+    #[test]
+    fn status_with_null_self_ips_returns_no_ipv4() {
+        let json = format!(
+            r#"{{"BackendState":"Running","Self":{{"UserID":{OWNER},"TailscaleIPs":null}},"Peer":null}}"#
+        );
+        let error = read_status(&output(0, &json, "")).unwrap_err();
+        assert!(matches!(error, IdentityError::NoIpv4));
+    }
+
+    #[test]
+    fn peers_with_null_peer_map_returns_empty_vec() {
+        let json = format!(
+            r#"{{"BackendState":"Running","Self":{{"UserID":{OWNER},"TailscaleIPs":["100.64.0.1"]}},"Peer":null}}"#
+        );
+        let peers = read_peers(&output(0, &json, "")).unwrap();
+        assert!(peers.is_empty());
+    }
+
+    #[test]
+    fn peers_handle_null_optional_fields_gracefully() {
+        let json = format!(
+            r#"{{"BackendState":"Running","Self":{{"UserID":{OWNER},"TailscaleIPs":["100.64.0.1"]}},"Peer":{{
+                "p1":{{"UserID":{OWNER},"HostName":null,"DNSName":null,"TailscaleIPs":null,"Online":true,"Tags":null}},
+                "p2":{{"UserID":{OWNER},"HostName":null,"DNSName":null,"TailscaleIPs":["100.64.0.2"],"Online":null,"Tags":null}},
+                "p3":{{"UserID":{OWNER},"HostName":null,"DNSName":null,"TailscaleIPs":["100.64.0.3"],"Online":true,"Tags":null}}
+            }}}}"#
+        );
+        let peers = read_peers(&output(0, &json, "")).unwrap();
+        assert_eq!(
+            peers,
+            vec![PeerNode {
+                name: "100.64.0.3".to_owned(),
+                ipv4: Ipv4Addr::new(100, 64, 0, 3),
+                online: true,
+            }]
         );
     }
 }
