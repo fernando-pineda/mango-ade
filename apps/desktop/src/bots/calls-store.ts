@@ -47,7 +47,14 @@ export const voiceSettingsCacheStore = createStore<Map<PlaceId, VoiceSettings>>(
 
 export function isVoiceConfigured(settings: VoiceSettings | undefined): boolean {
   if (settings === undefined || !settings.supported || !settings.enabled) return false
-  return settings.ttsProvider === "fish-audio" ? settings.hasFishApiKey : settings.hasElevenlabsApiKey
+  switch (settings.ttsProvider) {
+    case "fish-audio":
+      return settings.hasFishApiKey
+    case "eleven-labs":
+      return settings.hasElevenlabsApiKey
+    case "mistral":
+      return settings.hasMistralApiKey
+  }
 }
 
 let stopPlayback: (() => void) | null = null
@@ -88,8 +95,13 @@ function playBotClip(clip: AudioClip | null | undefined) {
       }
     },
     onError: (message) => {
+      stopPlayback = null
       const current = callStore.get()
-      callStore.set({ ...current, error: message })
+      const nextPhase =
+        current.call?.state === "active" && (current.phase === "speaking" || current.phase === "thinking")
+          ? "listening"
+          : current.phase
+      callStore.set({ ...current, phase: nextPhase, error: message })
     },
   })
 }

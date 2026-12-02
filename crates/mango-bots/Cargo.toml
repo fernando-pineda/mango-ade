@@ -32,3 +32,4 @@ url = "2.5.9"
 [dev-dependencies]
 mango-client.workspace = true
 mango-transport.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

@@ -12,19 +12,52 @@ export function resolveAudioContextConstructor(): (new () => AudioContext) | und
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA"
 
+let sharedAudioContext: AudioContext | null = null
 let sharedPlayer: HTMLAudioElement | null = null
-let activeObjectUrl: string | null = null
+let activeStop: (() => void) | null = null
+
+function getSharedAudioContext(): AudioContext | null {
+  const AudioCtx = resolveAudioContextConstructor()
+  if (AudioCtx === undefined) {
+    sharedAudioContext = null
+    return null
+  }
+  if (sharedAudioContext !== null && sharedAudioContext.state !== "closed") {
+    if (sharedAudioContext instanceof AudioCtx) {
+      return sharedAudioContext
+    }
+    sharedAudioContext = null
+  }
+  try {
+    sharedAudioContext = new AudioCtx()
+    return sharedAudioContext
+  } catch {
+    return null
+  }
+}
 
 function getSharedPlayer(): HTMLAudioElement | null {
   if (typeof window === "undefined" || typeof Audio === "undefined") return null
-  if (sharedPlayer === null) {
+  if (sharedPlayer === null || !(sharedPlayer instanceof Audio)) {
     sharedPlayer = new Audio()
     sharedPlayer.setAttribute("playsinline", "true")
   }
   return sharedPlayer
 }
 
+function stopActivePlayback() {
+  if (activeStop !== null) {
+    const fn = activeStop
+    activeStop = null
+    fn()
+  }
+}
+
 export function unlockCallAudio() {
+  const ctx = getSharedAudioContext()
+  if (ctx !== null && ctx.state === "suspended") {
+    void ctx.resume().catch(() => undefined)
+  }
   const player = getSharedPlayer()
   if (player === null) return
   if (player.src === "") {
@@ -101,43 +134,144 @@ export class RingtonePlayer {
   }
 }
 
+function decodeBase64Buffer(base64: string): ArrayBuffer {
+  const binary = atob(base64)
+  const buffer = new ArrayBuffer(binary.length)
+  const bytes = new Uint8Array(buffer)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return buffer
+}
+
+function decodeAudioBuffer(ctx: AudioContext, data: ArrayBuffer): Promise<AudioBuffer> {
+  return new Promise<AudioBuffer>((resolve, reject) => {
+    let settled = false
+    const onResolve = (decoded: AudioBuffer) => {
+      if (settled) return
+      settled = true
+      resolve(decoded)
+    }
+    const onReject = (reason: unknown) => {
+      if (settled) return
+      settled = true
+      reject(reason instanceof Error ? reason : new Error("Could not decode synthesized voice audio."))
+    }
+    const result: unknown = ctx.decodeAudioData(data, onResolve, onReject)
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      "then" in result &&
+      typeof (result as PromiseLike<AudioBuffer>).then === "function"
+    ) {
+      void (result as PromiseLike<AudioBuffer>).then(onResolve, onReject)
+    }
+  })
+}
+
 export function playAudioClip(
   clip: AudioClip,
   options?: { onStart?: () => void; onEnd?: () => void; onError?: (err: string) => void },
 ): () => void {
+  stopActivePlayback()
+
+  const ctx = getSharedAudioContext()
+  if (ctx !== null && typeof ctx.decodeAudioData === "function") {
+    let audioBuffer: ArrayBuffer
+    try {
+      audioBuffer = decodeBase64Buffer(clip.base64)
+    } catch {
+      options?.onError?.("Invalid synthesized voice audio.")
+      return () => undefined
+    }
+
+    const state: { stopped: boolean; source: AudioBufferSourceNode | null } = {
+      stopped: false,
+      source: null,
+    }
+    const isStopped = (): boolean => state.stopped
+
+    const stop = () => {
+      if (state.stopped) return
+      state.stopped = true
+      if (activeStop === stop) {
+        activeStop = null
+      }
+      if (state.source !== null) {
+        const currentSource = state.source
+        state.source = null
+        currentSource.onended = null
+        try {
+          currentSource.stop()
+        } catch {
+          // Ignore already-stopped source errors.
+        }
+        try {
+          currentSource.disconnect()
+        } catch {
+          // Ignore already-disconnected source errors.
+        }
+      }
+    }
+
+    activeStop = stop
+
+    void (async () => {
+      try {
+        if (ctx.state === "suspended") {
+          await ctx.resume()
+        }
+        if (isStopped()) return
+        const decoded = await decodeAudioBuffer(ctx, audioBuffer.slice(0))
+        if (isStopped()) return
+        const nextSource = ctx.createBufferSource()
+        nextSource.buffer = decoded
+        nextSource.connect(ctx.destination)
+        state.source = nextSource
+        nextSource.onended = () => {
+          if (state.stopped) return
+          state.stopped = true
+          if (activeStop === stop) {
+            activeStop = null
+          }
+          state.source = null
+          options?.onEnd?.()
+        }
+        options?.onStart?.()
+        nextSource.start(0)
+      } catch (err: unknown) {
+        if (isStopped()) return
+        stop()
+        options?.onError?.(err instanceof Error ? err.message : "Could not play synthesized voice audio.")
+      }
+    })()
+
+    return stop
+  }
+
   const audio = getSharedPlayer()
   if (audio === null) {
-    options?.onEnd?.()
+    options?.onError?.("Audio playback is unavailable in this environment.")
     return () => undefined
   }
-  const binary = atob(clip.base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  const blob = new Blob([bytes], { type: clip.mimeType || "audio/mpeg" })
-  const url = URL.createObjectURL(blob)
-  if (activeObjectUrl !== null) {
-    URL.revokeObjectURL(activeObjectUrl)
-  }
-  activeObjectUrl = url
 
   let cleaned = false
   const cleanup = () => {
     if (cleaned) return
     cleaned = true
+    if (activeStop === cleanup) {
+      activeStop = null
+    }
     audio.onended = null
     audio.onerror = null
     audio.pause()
-    if (activeObjectUrl === url) {
-      URL.revokeObjectURL(url)
-      activeObjectUrl = null
-    }
   }
 
+  activeStop = cleanup
+  const mimeType = clip.mimeType || "audio/mpeg"
   audio.pause()
   audio.muted = false
-  audio.src = url
+  audio.src = `data:${mimeType};base64,${clip.base64}`
   audio.onended = () => {
     cleanup()
     options?.onEnd?.()
@@ -145,18 +279,15 @@ export function playAudioClip(
   audio.onerror = () => {
     cleanup()
     options?.onError?.("Could not play synthesized voice audio.")
-    options?.onEnd?.()
   }
   options?.onStart?.()
   void audio.play().catch((err: unknown) => {
+    if (cleaned) return
     cleanup()
     options?.onError?.(err instanceof Error ? err.message : "Audio playback was blocked.")
-    options?.onEnd?.()
   })
 
-  return () => {
-    cleanup()
-  }
+  return cleanup
 }
 
 export async function blobToBase64(blob: Blob): Promise<string> {

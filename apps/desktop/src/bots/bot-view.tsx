@@ -6,6 +6,7 @@ import { PhoneIcon } from "./call-icons"
 import { Button } from "@/components/ui/button"
 import type { PlaceId } from "@/lib/ipc"
 import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
+import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { useBotHistory } from "./background-sync"
 import { callStore, isVoiceConfigured, startCallWithBot, voiceSettingsCacheStore } from "./calls-store"
@@ -35,6 +36,7 @@ import {
 export function BotHeaderActions({
   onStartCall,
   callDisabled = false,
+  callLabel = "Call bot",
   onOpenConnectMcps,
   onOpenTasks,
   onOpenScreen,
@@ -43,6 +45,7 @@ export function BotHeaderActions({
 }: {
   onStartCall?: () => void
   callDisabled?: boolean
+  callLabel?: string
   onOpenConnectMcps: () => void
   onOpenTasks: () => void
   onOpenScreen: () => void
@@ -53,11 +56,11 @@ export function BotHeaderActions({
     <div className="flex shrink-0 items-center gap-1.5">
       {onStartCall ? (
         <Button
-          aria-label="Call bot"
+          aria-label={callLabel}
           data-bot-action="call-bot"
           disabled={callDisabled}
           size="icon-sm"
-          title="Call bot"
+          title={callLabel}
           type="button"
           variant="ghost"
           onClick={onStartCall}
@@ -123,16 +126,18 @@ function ChatPane({
   const actions = (
     <BotHeaderActions
       callDisabled={callBusy}
-      onStartCall={
-        voiceReady
-          ? () => {
-              setCallFailure(null)
-              void startCallWithBot(place, bot.id).catch((failure: unknown) => {
-                setCallFailure(String(failure))
-              })
-            }
-          : undefined
-      }
+      callLabel={voiceReady ? "Call bot" : "Set up voice calls"}
+      onStartCall={() => {
+        if (!voiceReady) {
+          settingsSectionStore.set("voice")
+          viewStore.set("settings")
+          return
+        }
+        setCallFailure(null)
+        void startCallWithBot(place, bot.id).catch((failure: unknown) => {
+          setCallFailure(String(failure))
+        })
+      }}
       onDeleteBot={() => { botDeletionStore.set({ place, bot }) }}
       onEditBot={() => { botEditorStore.set({ place, bot }) }}
       onOpenConnectMcps={() => { setComposioOpen(true) }}

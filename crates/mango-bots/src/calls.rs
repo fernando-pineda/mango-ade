@@ -17,9 +17,10 @@ use tokio::sync::broadcast;
 
 use crate::service::{BotNotification, BotNotificationKind, BotsService, Host};
 use crate::voice::{
-    DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_FISH_TTS_MODEL, DEFAULT_TEST_PHRASE,
-    ELEVENLABS_API_KEY_VAULT_ENTRY, FISH_API_KEY_VAULT_ENTRY, MISTRAL_API_KEY_VAULT_ENTRY,
-    OPENAI_API_KEY_VAULT_ENTRY, VoiceClient, VoiceEndpoints, VoiceSecrets, sanitize_spoken_text,
+    DEFAULT_ELEVENLABS_TTS_MODEL, DEFAULT_FISH_TTS_MODEL, DEFAULT_MISTRAL_TTS_MODEL,
+    DEFAULT_TEST_PHRASE, ELEVENLABS_API_KEY_VAULT_ENTRY, FISH_API_KEY_VAULT_ENTRY,
+    MISTRAL_API_KEY_VAULT_ENTRY, OPENAI_API_KEY_VAULT_ENTRY, VoiceClient, VoiceEndpoints,
+    VoiceSecrets, sanitize_spoken_text,
 };
 
 const VOICE_SETTINGS_META_KEY: &str = "voice_settings_v1";
@@ -27,6 +28,10 @@ const RING_TIMEOUT: Duration = Duration::from_secs(45);
 const CALL_EVENT_CAPACITY: usize = 64;
 const MAX_AUDIO_TURN_BYTES: usize = 10 * 1024 * 1024;
 const EXPLICIT_CALL_REQUEST_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+fn default_mistral_tts_model() -> Option<String> {
+    Some(DEFAULT_MISTRAL_TTS_MODEL.to_owned())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredVoiceSettings {
@@ -37,6 +42,10 @@ struct StoredVoiceSettings {
     fish_model: Option<String>,
     elevenlabs_voice_id: Option<String>,
     elevenlabs_model: Option<String>,
+    #[serde(default)]
+    mistral_voice_id: Option<String>,
+    #[serde(default = "default_mistral_tts_model")]
+    mistral_model: Option<String>,
     quiet_hours_enabled: bool,
     quiet_hours_start: String,
     quiet_hours_end: String,
@@ -54,6 +63,8 @@ impl Default for StoredVoiceSettings {
             fish_model: Some(DEFAULT_FISH_TTS_MODEL.to_owned()),
             elevenlabs_voice_id: None,
             elevenlabs_model: Some(DEFAULT_ELEVENLABS_TTS_MODEL.to_owned()),
+            mistral_voice_id: None,
+            mistral_model: default_mistral_tts_model(),
             quiet_hours_enabled: false,
             quiet_hours_start: DEFAULT_QUIET_HOURS_START.to_owned(),
             quiet_hours_end: DEFAULT_QUIET_HOURS_END.to_owned(),
@@ -126,7 +137,7 @@ impl<H: Host> CallsService<H> {
                 Ok(CallsResponse::VoiceSettings(settings))
             }
             CallsRequest::SaveVoiceSettings(update) => {
-                let settings = self.0.save_voice_settings(update).await?;
+                let settings = self.0.save_voice_settings(*update).await?;
                 Ok(CallsResponse::VoiceSettings(settings))
             }
             CallsRequest::ListVoices { provider } => {
@@ -287,6 +298,8 @@ impl<H: Host> BotsService<H> {
             elevenlabs_voice_id: clean_opt(update.elevenlabs_voice_id),
             elevenlabs_model: clean_opt(update.elevenlabs_model)
                 .or_else(|| Some(DEFAULT_ELEVENLABS_TTS_MODEL.to_owned())),
+            mistral_voice_id: clean_opt(update.mistral_voice_id),
+            mistral_model: clean_opt(update.mistral_model).or_else(default_mistral_tts_model),
             quiet_hours_enabled: update.quiet_hours_enabled,
             quiet_hours_start: update.quiet_hours_start.trim().to_owned(),
             quiet_hours_end: update.quiet_hours_end.trim().to_owned(),
@@ -320,7 +333,7 @@ impl<H: Host> BotsService<H> {
         self.maybe_store_voice_secret(
             MISTRAL_API_KEY_VAULT_ENTRY,
             update.mistral_api_key,
-            "Mistral API key for Mango voice STT",
+            "Mistral API key for Mango voice calls",
         )
         .await?;
 
@@ -934,6 +947,8 @@ fn to_public_settings(stored: &StoredVoiceSettings, secrets: &VoiceSecrets) -> V
         fish_model: stored.fish_model.clone(),
         elevenlabs_voice_id: stored.elevenlabs_voice_id.clone(),
         elevenlabs_model: stored.elevenlabs_model.clone(),
+        mistral_voice_id: stored.mistral_voice_id.clone(),
+        mistral_model: stored.mistral_model.clone(),
         quiet_hours_enabled: stored.quiet_hours_enabled,
         quiet_hours_start: stored.quiet_hours_start.clone(),
         quiet_hours_end: stored.quiet_hours_end.clone(),
@@ -950,6 +965,7 @@ fn has_tts_key(settings: &VoiceSettings) -> bool {
     match settings.tts_provider {
         VoiceProvider::FishAudio => settings.has_fish_api_key,
         VoiceProvider::ElevenLabs => settings.has_elevenlabs_api_key,
+        VoiceProvider::Mistral => settings.has_mistral_api_key,
     }
 }
 
@@ -957,6 +973,7 @@ fn default_voice_id(stored: &StoredVoiceSettings, provider: VoiceProvider) -> Op
     match provider {
         VoiceProvider::FishAudio => stored.fish_voice_id.clone(),
         VoiceProvider::ElevenLabs => stored.elevenlabs_voice_id.clone(),
+        VoiceProvider::Mistral => stored.mistral_voice_id.clone(),
     }
 }
 
@@ -964,6 +981,7 @@ fn default_model(stored: &StoredVoiceSettings, provider: VoiceProvider) -> Optio
     match provider {
         VoiceProvider::FishAudio => stored.fish_model.clone(),
         VoiceProvider::ElevenLabs => stored.elevenlabs_model.clone(),
+        VoiceProvider::Mistral => stored.mistral_model.clone(),
     }
 }
 
@@ -1115,5 +1133,56 @@ mod tests {
             sent_at_ms: now - EXPLICIT_CALL_REQUEST_WINDOW_MS - 1_000,
         }];
         assert!(!recent_owner_asked_to_call(&stale, now));
+    }
+
+    #[test]
+    fn stored_voice_settings_deserializes_v1_json_without_mistral_fields() {
+        let v1_json = r#"{
+            "enabled": true,
+            "tts_provider": "FishAudio",
+            "stt_provider": "Auto",
+            "fish_voice_id": "v-fish",
+            "fish_model": "s2.1-pro",
+            "elevenlabs_voice_id": null,
+            "elevenlabs_model": "eleven_flash_v2_5",
+            "quiet_hours_enabled": false,
+            "quiet_hours_start": "22:00",
+            "quiet_hours_end": "08:00",
+            "max_call_duration_secs": 600,
+            "default_cooldown_secs": 300
+        }"#;
+        let parsed: StoredVoiceSettings = serde_json::from_str(v1_json).unwrap();
+        assert!(parsed.enabled);
+        assert_eq!(parsed.tts_provider, VoiceProvider::FishAudio);
+        assert_eq!(parsed.fish_voice_id.as_deref(), Some("v-fish"));
+        assert_eq!(parsed.mistral_voice_id, None);
+        assert_eq!(
+            parsed.mistral_model.as_deref(),
+            Some(DEFAULT_MISTRAL_TTS_MODEL)
+        );
+    }
+
+    #[test]
+    fn mistral_provider_helpers_resolve_key_voice_and_model() {
+        let stored = StoredVoiceSettings {
+            tts_provider: VoiceProvider::Mistral,
+            mistral_voice_id: Some("en_paul_neutral".to_owned()),
+            mistral_model: Some("voxtral-mini-tts-3".to_owned()),
+            ..StoredVoiceSettings::default()
+        };
+        let secrets = VoiceSecrets {
+            mistral_api_key: Some("mk-123".to_owned()),
+            ..VoiceSecrets::default()
+        };
+        let public = to_public_settings(&stored, &secrets);
+        assert!(has_tts_key(&public));
+        assert_eq!(
+            default_voice_id(&stored, VoiceProvider::Mistral).as_deref(),
+            Some("en_paul_neutral")
+        );
+        assert_eq!(
+            default_model(&stored, VoiceProvider::Mistral).as_deref(),
+            Some("voxtral-mini-tts-3")
+        );
     }
 }

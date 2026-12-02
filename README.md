@@ -254,7 +254,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v1.5.0** (system-wide speech-to-text dictation, two-way in-app bot voice calls and compaction durability, one-click app and in-place daemon auto-updates, automatic agent browser tabs, OSC 52 terminal clipboard and native copy, mobile bot header menu, agent trust/permission prompt gating, and iOS push plugin stability fix). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v1.5.0** (system-wide speech-to-text dictation, two-way in-app bot voice calls with Fish Audio, ElevenLabs, and Mistral Voxtral TTS/STT and compaction durability, one-click app and in-place daemon auto-updates, automatic agent browser tabs, OSC 52 terminal clipboard and native copy, mobile bot header menu, agent trust/permission prompt gating, and iOS push plugin stability fix). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

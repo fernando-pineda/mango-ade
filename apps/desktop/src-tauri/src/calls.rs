@@ -9,7 +9,7 @@ use mango_protocol::calls::{
     CallTurn, CallTurnReply, Calls, CallsError, CallsRequest, CallsResponse, SttProvider,
     VoiceOption, VoiceProvider, VoiceSettings, VoiceSettingsUpdate,
 };
-use mango_protocol::{FamilyId, RequestError};
+use mango_protocol::{FamilyId, FamilyVersionMismatch, RequestError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch as sync_watch;
 use tokio::task::JoinHandle;
@@ -24,6 +24,7 @@ pub type PublishCallEvent = Arc<dyn Fn(&CallEventDto) + Send + Sync>;
 pub enum VoiceProviderDto {
     FishAudio,
     ElevenLabs,
+    Mistral,
 }
 
 impl From<VoiceProvider> for VoiceProviderDto {
@@ -31,6 +32,7 @@ impl From<VoiceProvider> for VoiceProviderDto {
         match value {
             VoiceProvider::FishAudio => Self::FishAudio,
             VoiceProvider::ElevenLabs => Self::ElevenLabs,
+            VoiceProvider::Mistral => Self::Mistral,
         }
     }
 }
@@ -40,6 +42,7 @@ impl From<VoiceProviderDto> for VoiceProvider {
         match value {
             VoiceProviderDto::FishAudio => Self::FishAudio,
             VoiceProviderDto::ElevenLabs => Self::ElevenLabs,
+            VoiceProviderDto::Mistral => Self::Mistral,
         }
     }
 }
@@ -89,6 +92,8 @@ pub struct VoiceSettingsDto {
     pub fish_model: Option<String>,
     pub elevenlabs_voice_id: Option<String>,
     pub elevenlabs_model: Option<String>,
+    pub mistral_voice_id: Option<String>,
+    pub mistral_model: Option<String>,
     pub quiet_hours_enabled: bool,
     pub quiet_hours_start: String,
     pub quiet_hours_end: String,
@@ -111,6 +116,8 @@ impl VoiceSettingsDto {
             fish_model: settings.fish_model,
             elevenlabs_voice_id: settings.elevenlabs_voice_id,
             elevenlabs_model: settings.elevenlabs_model,
+            mistral_voice_id: settings.mistral_voice_id,
+            mistral_model: settings.mistral_model,
             quiet_hours_enabled: settings.quiet_hours_enabled,
             quiet_hours_start: settings.quiet_hours_start,
             quiet_hours_end: settings.quiet_hours_end,
@@ -140,6 +147,10 @@ pub struct VoiceSettingsUpdateInput {
     pub fish_model: Option<String>,
     pub elevenlabs_voice_id: Option<String>,
     pub elevenlabs_model: Option<String>,
+    #[serde(default)]
+    pub mistral_voice_id: Option<String>,
+    #[serde(default)]
+    pub mistral_model: Option<String>,
     pub quiet_hours_enabled: bool,
     pub quiet_hours_start: String,
     pub quiet_hours_end: String,
@@ -161,6 +172,8 @@ impl From<VoiceSettingsUpdateInput> for VoiceSettingsUpdate {
             fish_model: input.fish_model,
             elevenlabs_voice_id: input.elevenlabs_voice_id,
             elevenlabs_model: input.elevenlabs_model,
+            mistral_voice_id: input.mistral_voice_id,
+            mistral_model: input.mistral_model,
             quiet_hours_enabled: input.quiet_hours_enabled,
             quiet_hours_start: input.quiet_hours_start,
             quiet_hours_end: input.quiet_hours_end,
@@ -388,26 +401,47 @@ fn describe_error(error: CallsError) -> CommandError {
 
 const UNSUPPORTED_CALLS_MSG: &str = "this daemon does not support voice calls yet";
 
-async fn send(
-    connector: &Connector,
-    request: CallsRequest,
-) -> Result<Option<CallsResponse>, CommandError> {
+enum CallReply {
+    Response(Box<CallsResponse>),
+    Unsupported,
+    VersionMismatch(FamilyVersionMismatch),
+}
+
+fn version_mismatch_error(mismatch: FamilyVersionMismatch) -> CommandError {
+    CommandError::Refused(format!(
+        "voice calls protocol mismatch (client v{}, daemon v{}); update the {} to continue",
+        mismatch.client,
+        mismatch.daemon,
+        mismatch.side_to_update()
+    ))
+}
+
+async fn send(connector: &Connector, request: CallsRequest) -> Result<CallReply, CommandError> {
     let mut client = connector.connect().await?;
     match client.request::<Calls>(request).await {
         Ok(CallsResponse::Error(error)) => Err(describe_error(error)),
-        Ok(response) => Ok(Some(response)),
-        Err(ClientError::Failure(RequestError::UnsupportedFamily(FamilyId::CALLS))) => Ok(None),
+        Ok(response) => Ok(CallReply::Response(Box::new(response))),
+        Err(ClientError::Failure(RequestError::UnsupportedFamily(FamilyId::CALLS))) => {
+            Ok(CallReply::Unsupported)
+        }
+        Err(ClientError::Failure(RequestError::FamilyVersionMismatch(mismatch)))
+            if mismatch.family == FamilyId::CALLS =>
+        {
+            Ok(CallReply::VersionMismatch(mismatch))
+        }
         Err(error) => Err(CommandError::from(error)),
     }
 }
 
 pub async fn get_voice_settings(connector: &Connector) -> Result<VoiceSettingsDto, CommandError> {
     match send(connector, CallsRequest::GetVoiceSettings).await? {
-        Some(CallsResponse::VoiceSettings(settings)) => {
-            Ok(VoiceSettingsDto::from_protocol(settings))
+        CallReply::Response(response) => match *response {
+            CallsResponse::VoiceSettings(settings) => Ok(VoiceSettingsDto::from_protocol(settings)),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported | CallReply::VersionMismatch(_) => {
+            Ok(VoiceSettingsDto::unsupported())
         }
-        None => Ok(VoiceSettingsDto::unsupported()),
-        Some(_) => Err(CommandError::Unexpected),
     }
 }
 
@@ -415,12 +449,18 @@ pub async fn save_voice_settings(
     connector: &Connector,
     update: VoiceSettingsUpdateInput,
 ) -> Result<VoiceSettingsDto, CommandError> {
-    match send(connector, CallsRequest::SaveVoiceSettings(update.into())).await? {
-        Some(CallsResponse::VoiceSettings(settings)) => {
-            Ok(VoiceSettingsDto::from_protocol(settings))
-        }
-        None => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
-        Some(_) => Err(CommandError::Unexpected),
+    match send(
+        connector,
+        CallsRequest::SaveVoiceSettings(Box::new(update.into())),
+    )
+    .await?
+    {
+        CallReply::Response(response) => match *response {
+            CallsResponse::VoiceSettings(settings) => Ok(VoiceSettingsDto::from_protocol(settings)),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
+        CallReply::VersionMismatch(mismatch) => Err(version_mismatch_error(mismatch)),
     }
 }
 
@@ -436,9 +476,12 @@ pub async fn list_voices(
     )
     .await?
     {
-        Some(CallsResponse::Voices(voices)) => Ok(voices.into_iter().map(Into::into).collect()),
-        None => Ok(Vec::new()),
-        Some(_) => Err(CommandError::Unexpected),
+        CallReply::Response(response) => match *response {
+            CallsResponse::Voices(voices) => Ok(voices.into_iter().map(Into::into).collect()),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported => Ok(Vec::new()),
+        CallReply::VersionMismatch(mismatch) => Err(version_mismatch_error(mismatch)),
     }
 }
 
@@ -460,9 +503,12 @@ pub async fn test_voice(
     )
     .await?
     {
-        Some(CallsResponse::Audio(clip)) => Ok(clip.into()),
-        None => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
-        Some(_) => Err(CommandError::Unexpected),
+        CallReply::Response(response) => match *response {
+            CallsResponse::Audio(clip) => Ok(clip.into()),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
+        CallReply::VersionMismatch(mismatch) => Err(version_mismatch_error(mismatch)),
     }
 }
 
@@ -471,11 +517,13 @@ pub async fn get_active_call(
     place: PlaceId,
 ) -> Result<Option<CallSnapshotDto>, CommandError> {
     match send(connector, CallsRequest::GetActiveCall).await? {
-        Some(CallsResponse::ActiveCall(call)) => {
-            Ok(call.map(|snapshot| CallSnapshotDto::from_protocol(place, snapshot)))
-        }
-        None => Ok(None),
-        Some(_) => Err(CommandError::Unexpected),
+        CallReply::Response(response) => match *response {
+            CallsResponse::ActiveCall(call) => {
+                Ok(call.map(|snapshot| CallSnapshotDto::from_protocol(place, snapshot)))
+            }
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported | CallReply::VersionMismatch(_) => Ok(None),
     }
 }
 
@@ -485,15 +533,18 @@ pub async fn start_user_call(
     bot: u64,
 ) -> Result<CallWithAudioDto, CommandError> {
     match send(connector, CallsRequest::StartUserCall { bot: BotId(bot) }).await? {
-        Some(CallsResponse::CallStarted {
-            call,
-            opening_audio,
-        }) => Ok(CallWithAudioDto {
-            call: CallSnapshotDto::from_protocol(place, call),
-            opening_audio: opening_audio.map(Into::into),
-        }),
-        None => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
-        Some(_) => Err(CommandError::Unexpected),
+        CallReply::Response(response) => match *response {
+            CallsResponse::CallStarted {
+                call,
+                opening_audio,
+            } => Ok(CallWithAudioDto {
+                call: CallSnapshotDto::from_protocol(place, call),
+                opening_audio: opening_audio.map(Into::into),
+            }),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
+        CallReply::VersionMismatch(mismatch) => Err(version_mismatch_error(mismatch)),
     }
 }
 
@@ -503,15 +554,18 @@ pub async fn answer_call(
     call_id: String,
 ) -> Result<CallWithAudioDto, CommandError> {
     match send(connector, CallsRequest::AnswerCall { call_id }).await? {
-        Some(CallsResponse::CallAnswered {
-            call,
-            opening_audio,
-        }) => Ok(CallWithAudioDto {
-            call: CallSnapshotDto::from_protocol(place, call),
-            opening_audio: opening_audio.map(Into::into),
-        }),
-        None => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
-        Some(_) => Err(CommandError::Unexpected),
+        CallReply::Response(response) => match *response {
+            CallsResponse::CallAnswered {
+                call,
+                opening_audio,
+            } => Ok(CallWithAudioDto {
+                call: CallSnapshotDto::from_protocol(place, call),
+                opening_audio: opening_audio.map(Into::into),
+            }),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
+        CallReply::VersionMismatch(mismatch) => Err(version_mismatch_error(mismatch)),
     }
 }
 
@@ -521,9 +575,12 @@ pub async fn decline_call(
     call_id: String,
 ) -> Result<CallSnapshotDto, CommandError> {
     match send(connector, CallsRequest::DeclineCall { call_id }).await? {
-        Some(CallsResponse::CallEnded(call)) => Ok(CallSnapshotDto::from_protocol(place, call)),
-        None => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
-        Some(_) => Err(CommandError::Unexpected),
+        CallReply::Response(response) => match *response {
+            CallsResponse::CallEnded(call) => Ok(CallSnapshotDto::from_protocol(place, call)),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
+        CallReply::VersionMismatch(mismatch) => Err(version_mismatch_error(mismatch)),
     }
 }
 
@@ -533,9 +590,12 @@ pub async fn end_call(
     call_id: String,
 ) -> Result<CallSnapshotDto, CommandError> {
     match send(connector, CallsRequest::EndCall { call_id }).await? {
-        Some(CallsResponse::CallEnded(call)) => Ok(CallSnapshotDto::from_protocol(place, call)),
-        None => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
-        Some(_) => Err(CommandError::Unexpected),
+        CallReply::Response(response) => match *response {
+            CallsResponse::CallEnded(call) => Ok(CallSnapshotDto::from_protocol(place, call)),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
+        CallReply::VersionMismatch(mismatch) => Err(version_mismatch_error(mismatch)),
     }
 }
 
@@ -558,9 +618,12 @@ pub async fn send_call_audio_turn(
     )
     .await?
     {
-        Some(CallsResponse::TurnReply(reply)) => Ok(reply.into()),
-        None => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
-        Some(_) => Err(CommandError::Unexpected),
+        CallReply::Response(response) => match *response {
+            CallsResponse::TurnReply(reply) => Ok(reply.into()),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
+        CallReply::VersionMismatch(mismatch) => Err(version_mismatch_error(mismatch)),
     }
 }
 
@@ -570,9 +633,12 @@ pub async fn send_call_text_turn(
     text: String,
 ) -> Result<CallTurnReplyDto, CommandError> {
     match send(connector, CallsRequest::SendTextTurn { call_id, text }).await? {
-        Some(CallsResponse::TurnReply(reply)) => Ok(reply.into()),
-        None => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
-        Some(_) => Err(CommandError::Unexpected),
+        CallReply::Response(response) => match *response {
+            CallsResponse::TurnReply(reply) => Ok(reply.into()),
+            _ => Err(CommandError::Unexpected),
+        },
+        CallReply::Unsupported => Err(CommandError::Refused(UNSUPPORTED_CALLS_MSG.to_owned())),
+        CallReply::VersionMismatch(mismatch) => Err(version_mismatch_error(mismatch)),
     }
 }
 

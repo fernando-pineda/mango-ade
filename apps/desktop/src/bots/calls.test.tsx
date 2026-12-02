@@ -6,8 +6,8 @@ import { Dialog } from "@/components/ui/dialog"
 import { BotForm } from "./bot-dialog"
 import { BotHeaderActions } from "./bot-view"
 import { ActiveCallPanel, IncomingCallCard } from "./call-overlay"
-import type { CallSnapshot } from "./calls-ipc"
-import { applyCallSnapshot, callStore } from "./calls-store"
+import type { CallSnapshot, VoiceSettings } from "./calls-ipc"
+import { applyCallSnapshot, callStore, isVoiceConfigured } from "./calls-store"
 import type { Bot, Provider } from "./ipc"
 
 const READY_PROVIDERS: readonly Provider[] = [
@@ -165,5 +165,49 @@ describe("Bot voice calls UI and state", () => {
     })
     expect(callStore.get().call).toBeNull()
     expect(callStore.get().phase).toBe("idle")
+  })
+
+  it("checks Mistral API key when Mistral is the configured TTS provider", () => {
+    const base: VoiceSettings = {
+      supported: true,
+      enabled: true,
+      ttsProvider: "mistral",
+      sttProvider: "auto",
+      fishVoiceId: null,
+      fishModel: "s2.1-pro",
+      elevenlabsVoiceId: null,
+      elevenlabsModel: "eleven_flash_v2_5",
+      mistralVoiceId: "en_paul_neutral",
+      mistralModel: "voxtral-mini-tts-3",
+      quietHoursEnabled: false,
+      quietHoursStart: "22:00",
+      quietHoursEnd: "08:00",
+      maxCallDurationSecs: 600,
+      defaultCooldownSecs: 300,
+      hasFishApiKey: false,
+      hasElevenlabsApiKey: false,
+      hasOpenaiApiKey: false,
+      hasMistralApiKey: false,
+    }
+
+    expect(isVoiceConfigured(base)).toBe(false)
+    expect(isVoiceConfigured({ ...base, hasMistralApiKey: true })).toBe(true)
+    expect(isVoiceConfigured({ ...base, hasMistralApiKey: true, enabled: false })).toBe(false)
+  })
+
+  it("supports setup label on always-visible BotHeaderActions call button", () => {
+    const html = renderToStaticMarkup(
+      <BotHeaderActions
+        callLabel="Set up voice calls"
+        onDeleteBot={noop}
+        onEditBot={noop}
+        onOpenConnectMcps={noop}
+        onOpenScreen={noop}
+        onOpenTasks={noop}
+        onStartCall={noop}
+      />,
+    )
+    expect(html).toContain('data-bot-action="call-bot"')
+    expect(html).toContain('aria-label="Set up voice calls"')
   })
 })

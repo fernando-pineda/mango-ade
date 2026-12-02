@@ -4,7 +4,7 @@ import * as v from "valibot"
 
 import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 
-export const voiceProviderSchema = v.picklist(["fish-audio", "eleven-labs"])
+export const voiceProviderSchema = v.picklist(["fish-audio", "eleven-labs", "mistral"])
 export const sttProviderSchema = v.picklist(["auto", "fish-audio", "eleven-labs", "open-ai", "mistral"])
 
 const voiceSettingsSchema = v.object({
@@ -16,6 +16,8 @@ const voiceSettingsSchema = v.object({
   fishModel: v.nullable(v.string()),
   elevenlabsVoiceId: v.nullable(v.string()),
   elevenlabsModel: v.nullable(v.string()),
+  mistralVoiceId: v.nullable(v.string()),
+  mistralModel: v.nullable(v.string()),
   quietHoursEnabled: v.boolean(),
   quietHoursStart: v.string(),
   quietHoursEnd: v.string(),
@@ -104,6 +106,8 @@ export type VoiceSettingsUpdate = {
   fishModel: string | null
   elevenlabsVoiceId: string | null
   elevenlabsModel: string | null
+  mistralVoiceId: string | null
+  mistralModel: string | null
   quietHoursEnabled: boolean
   quietHoursStart: string
   quietHoursEnd: string

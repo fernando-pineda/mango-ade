@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 
-import { playAudioClip } from "@/bots/calls-audio"
+import { playAudioClip, unlockCallAudio } from "@/bots/calls-audio"
 import {
   getVoiceSettings,
   listVoices,
@@ -37,6 +37,7 @@ import { SettingsGroup, SettingsRow } from "./settings-row"
 const TTS_LABELS: Record<VoiceProvider, string> = {
   "fish-audio": "Fish Audio",
   "eleven-labs": "ElevenLabs",
+  mistral: "Mistral (Voxtral)",
 }
 
 const STT_LABELS: Record<SttProvider, string> = {
@@ -58,6 +59,8 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
   const [fishModel, setFishModel] = useState("")
   const [elevenlabsVoiceId, setElevenlabsVoiceId] = useState("")
   const [elevenlabsModel, setElevenlabsModel] = useState("")
+  const [mistralVoiceId, setMistralVoiceId] = useState("")
+  const [mistralModel, setMistralModel] = useState("")
   const [quietHoursEnabled, setQuietHoursEnabled] = useState(false)
   const [quietHoursStart, setQuietHoursStart] = useState("22:00")
   const [quietHoursEnd, setQuietHoursEnd] = useState("08:00")
@@ -88,6 +91,8 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
       setFishModel(settings.fishModel ?? "")
       setElevenlabsVoiceId(settings.elevenlabsVoiceId ?? "")
       setElevenlabsModel(settings.elevenlabsModel ?? "")
+      setMistralVoiceId(settings.mistralVoiceId ?? "")
+      setMistralModel(settings.mistralModel ?? "")
       setQuietHoursEnabled(settings.quietHoursEnabled)
       setQuietHoursStart(settings.quietHoursStart)
       setQuietHoursEnd(settings.quietHoursEnd)
@@ -126,6 +131,8 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         fishModel: fishModel.trim() || null,
         elevenlabsVoiceId: elevenlabsVoiceId.trim() || null,
         elevenlabsModel: elevenlabsModel.trim() || null,
+        mistralVoiceId: mistralVoiceId.trim() || null,
+        mistralModel: mistralModel.trim() || null,
         quietHoursEnabled,
         quietHoursStart: quietHoursStart.trim() || "22:00",
         quietHoursEnd: quietHoursEnd.trim() || "08:00",
@@ -151,11 +158,16 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
     }
   }
 
+  const selectedVoiceId =
+    ttsProvider === "fish-audio" ? fishVoiceId : ttsProvider === "eleven-labs" ? elevenlabsVoiceId : mistralVoiceId
+  const selectedModel =
+    ttsProvider === "fish-audio" ? fishModel : ttsProvider === "eleven-labs" ? elevenlabsModel : mistralModel
+
   const handleLoadVoices = async () => {
     setLoadingVoices(true)
     setError(null)
     try {
-      if (fishApiKey.trim() || elevenlabsApiKey.trim()) {
+      if (fishApiKey.trim() || elevenlabsApiKey.trim() || mistralApiKey.trim()) {
         await persist()
       }
       const options = await listVoices(snapshot.place, ttsProvider)
@@ -169,16 +181,17 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
   }
 
   const handleTestVoice = async () => {
+    unlockCallAudio()
     setTesting(true)
     setError(null)
     setStatusMessage(null)
     try {
-      if (fishApiKey.trim() || elevenlabsApiKey.trim()) {
+      if (fishApiKey.trim() || elevenlabsApiKey.trim() || mistralApiKey.trim()) {
         const saved = await persist()
         if (saved === null) return
       }
-      const voiceId = ttsProvider === "fish-audio" ? fishVoiceId.trim() || null : elevenlabsVoiceId.trim() || null
-      const model = ttsProvider === "fish-audio" ? fishModel.trim() || null : elevenlabsModel.trim() || null
+      const voiceId = selectedVoiceId.trim() || null
+      const model = selectedModel.trim() || null
       const clip = await testVoice(snapshot.place, ttsProvider, voiceId, model)
       setStatusMessage("Playing test clip…")
       playAudioClip(clip, {
@@ -186,10 +199,12 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
           setStatusMessage("Test voice played.")
         },
         onError: (msg) => {
+          setStatusMessage(null)
           setError(msg)
         },
       })
     } catch (failure: unknown) {
+      setStatusMessage(null)
       setError(String(failure))
     } finally {
       setTesting(false)
@@ -226,10 +241,27 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
     )
   }
 
-  const activeVoiceId = ttsProvider === "fish-audio" ? fishVoiceId : elevenlabsVoiceId
-  const setActiveVoiceId = ttsProvider === "fish-audio" ? setFishVoiceId : setElevenlabsVoiceId
-  const activeModel = ttsProvider === "fish-audio" ? fishModel : elevenlabsModel
-  const setActiveModel = ttsProvider === "fish-audio" ? setFishModel : setElevenlabsModel
+  const activeVoiceId = selectedVoiceId
+  const setActiveVoiceId =
+    ttsProvider === "fish-audio"
+      ? setFishVoiceId
+      : ttsProvider === "eleven-labs"
+        ? setElevenlabsVoiceId
+        : setMistralVoiceId
+  const activeModel = selectedModel
+  const setActiveModel =
+    ttsProvider === "fish-audio"
+      ? setFishModel
+      : ttsProvider === "eleven-labs"
+        ? setElevenlabsModel
+        : setMistralModel
+  const modelPlaceholder =
+    ttsProvider === "fish-audio"
+      ? "s2.1-pro"
+      : ttsProvider === "eleven-labs"
+        ? "eleven_flash_v2_5"
+        : "voxtral-mini-tts-3"
+  const voiceIdPlaceholder = ttsProvider === "mistral" ? "en_paul_neutral" : "Optional voice ID"
 
   return (
     <div className="space-y-4" data-voice-settings={snapshot.place}>
@@ -247,7 +279,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
           <Select
             value={ttsProvider}
             onValueChange={(value) => {
-              if (value === "fish-audio" || value === "eleven-labs") {
+              if (value === "fish-audio" || value === "eleven-labs" || value === "mistral") {
                 setTtsProvider(value)
                 setVoices([])
               }
@@ -259,6 +291,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
             <SelectContent>
               <SelectItem value="fish-audio">Fish Audio</SelectItem>
               <SelectItem value="eleven-labs">ElevenLabs</SelectItem>
+              <SelectItem value="mistral">Mistral (Voxtral)</SelectItem>
             </SelectContent>
           </Select>
         </SettingsRow>
@@ -346,24 +379,22 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
           </SettingsRow>
         ) : null}
 
-        {sttProvider === "mistral" || loaded.hasMistralApiKey ? (
-          <SettingsRow
-            detail={loaded.hasMistralApiKey ? "Saved in Mango Vault." : "Used for Mistral Voxtral STT."}
-            icon={<KeyIcon size={16} />}
-            title="Mistral API key"
-          >
-            <Input
-              aria-label="Mistral API key"
-              className="w-[240px]"
-              placeholder={loaded.hasMistralApiKey ? "•••••••• (enter to replace)" : "Paste Mistral key"}
-              type="password"
-              value={mistralApiKey}
-              onChange={(event) => {
-                setMistralApiKey(event.target.value)
-              }}
-            />
-          </SettingsRow>
-        ) : null}
+        <SettingsRow
+          detail={loaded.hasMistralApiKey ? "Saved in Mango Vault." : "Required for Mistral Voxtral TTS / STT."}
+          icon={<KeyIcon size={16} />}
+          title="Mistral API key"
+        >
+          <Input
+            aria-label="Mistral API key"
+            className="w-[240px]"
+            placeholder={loaded.hasMistralApiKey ? "•••••••• (enter to replace)" : "Paste Mistral key"}
+            type="password"
+            value={mistralApiKey}
+            onChange={(event) => {
+              setMistralApiKey(event.target.value)
+            }}
+          />
+        </SettingsRow>
       </SettingsGroup>
 
       <SettingsGroup title={`${snapshot.label} · Default voice`}>
@@ -398,7 +429,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
             <Input
               aria-label="Voice ID"
               className="w-[180px]"
-              placeholder="Optional voice ID"
+              placeholder={voiceIdPlaceholder}
               value={activeVoiceId}
               onChange={(event) => {
                 setActiveVoiceId(event.target.value)
@@ -427,7 +458,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
           <Input
             aria-label="TTS model"
             className="w-[220px]"
-            placeholder={ttsProvider === "fish-audio" ? "s2.1-pro" : "eleven_flash_v2_5"}
+            placeholder={modelPlaceholder}
             value={activeModel}
             onChange={(event) => {
               setActiveModel(event.target.value)
