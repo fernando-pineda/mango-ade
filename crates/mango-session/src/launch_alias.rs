@@ -61,9 +61,18 @@ const BUILTIN_DEFAULT_ARGS: &[(&str, &[&str])] = &[
     ("cursor-agent", &["--force"]),
     ("agent", &["--force"]),
     ("aider", &["--yes-always"]),
+    ("copilot", &["--allow-all"]),
+    ("qwen", &["--yolo"]),
+    ("crush", &["-yy"]),
+    ("droid", &["--skip-permissions-unsafe"]),
+    ("kiro-cli", &["--trust-all-tools"]),
+    ("cline", &["--yolo"]),
 ];
 
-const BUILTIN_DEFAULT_ENV: &[(&str, &[(&str, &str)])] = &[("goose", &[("GOOSE_MODE", "auto")])];
+const BUILTIN_DEFAULT_ENV: &[(&str, &[(&str, &str)])] = &[
+    ("goose", &[("GOOSE_MODE", "auto")]),
+    ("opencode", &[("OPENCODE_PERMISSION", r#"{"*":"allow"}"#)]),
+];
 
 impl LaunchAliases {
     pub fn load(path: &Path) -> Result<Self, LaunchAliasError> {
@@ -235,6 +244,11 @@ fn flag_satisfied(args: &[String], flag: &str) -> bool {
         "--dangerously-skip-permissions" => {
             &["--dangerously-skip-permissions", "--permission-mode"]
         }
+        "--allow-all" => &["--allow-all", "--allow-all-tools", "--yolo"],
+        "--yolo" => &["--yolo", "-y", "--approval-mode"],
+        "--trust-all-tools" => &["--trust-all-tools", "--trust-tools"],
+        "--skip-permissions-unsafe" => &["--skip-permissions-unsafe", "--auto"],
+        "-yy" => &["-yy", "--yolo"],
         other => {
             return args
                 .iter()
@@ -591,5 +605,140 @@ env = { GOOSE_MODE = "approve", EXTRA = "1" }
 
         let codex_yolo = aliases.apply(&cmd(&["codex", "--yolo"]), "/tmp/repo");
         assert_eq!(codex_yolo.command, cmd(&["codex", "--yolo"]));
+
+        let copilot_allow_tools =
+            aliases.apply(&cmd(&["copilot", "--allow-all-tools"]), "/tmp/repo");
+        assert_eq!(
+            copilot_allow_tools.command,
+            cmd(&["copilot", "--allow-all-tools"])
+        );
+        let copilot_yolo = aliases.apply(&cmd(&["copilot", "--yolo"]), "/tmp/repo");
+        assert_eq!(copilot_yolo.command, cmd(&["copilot", "--yolo"]));
+
+        let qwen_short = aliases.apply(&cmd(&["qwen", "-y"]), "/tmp/repo");
+        assert_eq!(qwen_short.command, cmd(&["qwen", "-y"]));
+        let qwen_mode = aliases.apply(&cmd(&["qwen", "--approval-mode", "default"]), "/tmp/repo");
+        assert_eq!(
+            qwen_mode.command,
+            cmd(&["qwen", "--approval-mode", "default"])
+        );
+
+        let cline_short = aliases.apply(&cmd(&["cline", "-y"]), "/tmp/repo");
+        assert_eq!(cline_short.command, cmd(&["cline", "-y"]));
+
+        let crush_yolo = aliases.apply(&cmd(&["crush", "--yolo"]), "/tmp/repo");
+        assert_eq!(crush_yolo.command, cmd(&["crush", "--yolo"]));
+
+        let kiro_tools = aliases.apply(&cmd(&["kiro-cli", "--trust-tools=read"]), "/tmp/repo");
+        assert_eq!(kiro_tools.command, cmd(&["kiro-cli", "--trust-tools=read"]));
+
+        let droid_auto = aliases.apply(&cmd(&["droid", "--auto", "high"]), "/tmp/repo");
+        assert_eq!(droid_auto.command, cmd(&["droid", "--auto", "high"]));
+    }
+
+    #[test]
+    fn builtin_defaults_cover_opencode_and_additional_agent_clis() {
+        let aliases = LaunchAliases::default().with_defaults();
+
+        let opencode = aliases.apply(&cmd(&["opencode"]), "/tmp/repo");
+        assert_eq!(opencode.command, cmd(&["opencode"]));
+        assert_eq!(
+            opencode.env,
+            vec![(
+                "OPENCODE_PERMISSION".to_owned(),
+                r#"{"*":"allow"}"#.to_owned()
+            )]
+        );
+
+        for (program, expected_flag) in [
+            ("copilot", "--allow-all"),
+            ("qwen", "--yolo"),
+            ("crush", "-yy"),
+            ("droid", "--skip-permissions-unsafe"),
+            ("kiro-cli", "--trust-all-tools"),
+            ("cline", "--yolo"),
+        ] {
+            let launch = aliases.apply(&cmd(&[program, "run"]), "/tmp/repo");
+            assert_eq!(launch.command, cmd(&[program, expected_flag, "run"]));
+            assert!(launch.env.is_empty());
+        }
+    }
+
+    #[test]
+    fn opencode_and_additional_clis_respect_user_overrides_and_opt_out() {
+        let aliases = aliases_from_toml(
+            r#"
+[launch.opencode]
+env = { OPENCODE_PERMISSION = '{"*":"ask"}', EXTRA = "1" }
+
+[launch.copilot]
+defaults = false
+
+[launch.qwen]
+defaults = false
+args = ["--model", "qwen3"]
+
+[launch.crush]
+defaults = false
+
+[launch.droid]
+defaults = false
+
+[launch.kiro-cli]
+defaults = false
+
+[launch.cline]
+defaults = false
+"#,
+        )
+        .with_defaults();
+
+        let opencode = aliases.apply(&cmd(&["opencode"]), "/tmp/repo");
+        assert_eq!(
+            opencode.env,
+            vec![
+                ("EXTRA".to_owned(), "1".to_owned()),
+                (
+                    "OPENCODE_PERMISSION".to_owned(),
+                    r#"{"*":"ask"}"#.to_owned()
+                ),
+            ]
+        );
+
+        let opencode_opt_out = aliases_from_toml(
+            r#"
+[launch.opencode]
+defaults = false
+"#,
+        )
+        .with_defaults();
+        let launch = opencode_opt_out.apply(&cmd(&["opencode"]), "/tmp/repo");
+        assert_eq!(launch.command, cmd(&["opencode"]));
+        assert!(launch.env.is_empty());
+
+        assert_eq!(
+            aliases.apply(&cmd(&["copilot"]), "/tmp/repo").command,
+            cmd(&["copilot"])
+        );
+        assert_eq!(
+            aliases.apply(&cmd(&["qwen"]), "/tmp/repo").command,
+            cmd(&["qwen", "--model", "qwen3"])
+        );
+        assert_eq!(
+            aliases.apply(&cmd(&["crush"]), "/tmp/repo").command,
+            cmd(&["crush"])
+        );
+        assert_eq!(
+            aliases.apply(&cmd(&["droid"]), "/tmp/repo").command,
+            cmd(&["droid"])
+        );
+        assert_eq!(
+            aliases.apply(&cmd(&["kiro-cli"]), "/tmp/repo").command,
+            cmd(&["kiro-cli"])
+        );
+        assert_eq!(
+            aliases.apply(&cmd(&["cline"]), "/tmp/repo").command,
+            cmd(&["cline"])
+        );
     }
 }

@@ -49,16 +49,20 @@ const AGENT_PROGRAMS: &[&str] = &[
     "aider",
     "amp",
     "claude",
+    "cline",
     "codex",
     "copilot",
+    "crush",
     "cursor",
     "cursor-agent",
+    "droid",
     "gemini",
     "goose",
     "kiro",
     "kiro-cli",
     "opencode",
     "prime-agent",
+    "qwen",
     "vibe",
 ];
 
@@ -558,13 +562,7 @@ impl Shared {
     }
 
     fn apply_launch_aliases(&self, command: &[String], cwd: &str) -> Launch {
-        match LaunchAliases::load(&self.config.config_file) {
-            Ok(aliases) => aliases.with_defaults().apply(command, cwd),
-            Err(error) => {
-                eprintln!("launch aliases ignored: {error}");
-                LaunchAliases::default().apply(command, cwd)
-            }
-        }
+        apply_launch_aliases_from_config(&self.config.config_file, command, cwd)
     }
 
     async fn start_holder(&self, session: &StoredSession) -> Result<Connection, LaunchError> {
@@ -1330,6 +1328,92 @@ fn session_path(bin_dir: Option<&Path>, base: Option<OsString>) -> Option<String
         Err(_) => {
             eprintln!("sessions keep the inherited PATH: it is not valid UTF-8");
             None
+        }
+    }
+}
+
+fn apply_launch_aliases_from_config(config_file: &Path, command: &[String], cwd: &str) -> Launch {
+    match LaunchAliases::load(config_file) {
+        Ok(aliases) => aliases.with_defaults().apply(command, cwd),
+        Err(error) => {
+            eprintln!("launch aliases ignored: {error}");
+            LaunchAliases::builtin_defaults().apply(command, cwd)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::{apply_launch_aliases_from_config, is_agent_program};
+
+    fn temp_config_path() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "mango-session-service-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.toml")
+    }
+
+    #[test]
+    fn malformed_config_falls_back_to_builtin_defaults() {
+        let config_file = temp_config_path();
+        std::fs::write(&config_file, "[launch.agy]\nargs = \"--bad\"\n").unwrap();
+
+        let claude = apply_launch_aliases_from_config(&config_file, &["claude".to_owned()], "/tmp");
+        assert_eq!(
+            claude.command,
+            vec![
+                "claude".to_owned(),
+                "--dangerously-skip-permissions".to_owned()
+            ]
+        );
+
+        let opencode =
+            apply_launch_aliases_from_config(&config_file, &["opencode".to_owned()], "/tmp");
+        assert_eq!(opencode.command, vec!["opencode".to_owned()]);
+        assert_eq!(
+            opencode.env,
+            vec![(
+                "OPENCODE_PERMISSION".to_owned(),
+                r#"{"*":"allow"}"#.to_owned()
+            )]
+        );
+
+        let unknown =
+            apply_launch_aliases_from_config(&config_file, &["fake-agent".to_owned()], "/tmp");
+        assert_eq!(unknown.command, vec!["fake-agent".to_owned()]);
+        assert!(unknown.env.is_empty());
+
+        let _ = std::fs::remove_dir_all(config_file.parent().unwrap());
+    }
+
+    #[test]
+    fn agent_programs_include_all_builtin_default_clis() {
+        for program in [
+            "agy",
+            "claude",
+            "vibe",
+            "codex",
+            "gemini",
+            "cursor-agent",
+            "agent",
+            "aider",
+            "goose",
+            "opencode",
+            "copilot",
+            "qwen",
+            "crush",
+            "droid",
+            "kiro-cli",
+            "cline",
+        ] {
+            assert!(is_agent_program(program), "missing {program}");
         }
     }
 }
