@@ -12,7 +12,7 @@ pub const DEFAULT_QUIET_HOURS_END: &str = "08:00";
 
 impl Family for Calls {
     const ID: FamilyId = FamilyId::CALLS;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Request = CallsRequest;
     type Response = CallsResponse;
     type Event = CallEvent;
@@ -22,6 +22,7 @@ impl Family for Calls {
 pub enum VoiceProvider {
     FishAudio,
     ElevenLabs,
+    Mistral,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +43,8 @@ pub struct VoiceSettings {
     pub fish_model: Option<String>,
     pub elevenlabs_voice_id: Option<String>,
     pub elevenlabs_model: Option<String>,
+    pub mistral_voice_id: Option<String>,
+    pub mistral_model: Option<String>,
     pub quiet_hours_enabled: bool,
     pub quiet_hours_start: String,
     pub quiet_hours_end: String,
@@ -63,6 +66,8 @@ impl Default for VoiceSettings {
             fish_model: Some("s2.1-pro".to_owned()),
             elevenlabs_voice_id: None,
             elevenlabs_model: Some("eleven_flash_v2_5".to_owned()),
+            mistral_voice_id: None,
+            mistral_model: Some("voxtral-mini-tts-3".to_owned()),
             quiet_hours_enabled: false,
             quiet_hours_start: DEFAULT_QUIET_HOURS_START.to_owned(),
             quiet_hours_end: DEFAULT_QUIET_HOURS_END.to_owned(),
@@ -85,6 +90,8 @@ pub struct VoiceSettingsUpdate {
     pub fish_model: Option<String>,
     pub elevenlabs_voice_id: Option<String>,
     pub elevenlabs_model: Option<String>,
+    pub mistral_voice_id: Option<String>,
+    pub mistral_model: Option<String>,
     pub quiet_hours_enabled: bool,
     pub quiet_hours_start: String,
     pub quiet_hours_end: String,
@@ -173,7 +180,7 @@ pub struct CallTurnReply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CallsRequest {
     GetVoiceSettings,
-    SaveVoiceSettings(VoiceSettingsUpdate),
+    SaveVoiceSettings(Box<VoiceSettingsUpdate>),
     ListVoices {
         provider: VoiceProvider,
     },
@@ -273,5 +280,46 @@ mod tests {
         let encoded = postcard::to_stdvec(&reply).unwrap();
         let decoded: CallsResponse = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, reply);
+    }
+
+    #[test]
+    fn voice_settings_with_mistral_round_trips_over_postcard() {
+        assert_eq!(Calls::VERSION, 2);
+        let settings = VoiceSettings {
+            enabled: true,
+            tts_provider: VoiceProvider::Mistral,
+            stt_provider: SttProvider::Auto,
+            mistral_voice_id: Some("en_paul_neutral".to_owned()),
+            mistral_model: Some("voxtral-mini-tts-3".to_owned()),
+            has_mistral_api_key: true,
+            ..VoiceSettings::default()
+        };
+        let encoded = postcard::to_stdvec(&CallsResponse::VoiceSettings(settings.clone())).unwrap();
+        let decoded: CallsResponse = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, CallsResponse::VoiceSettings(settings));
+
+        let update = CallsRequest::SaveVoiceSettings(Box::new(VoiceSettingsUpdate {
+            enabled: true,
+            tts_provider: VoiceProvider::Mistral,
+            stt_provider: SttProvider::Auto,
+            fish_voice_id: None,
+            fish_model: None,
+            elevenlabs_voice_id: None,
+            elevenlabs_model: None,
+            mistral_voice_id: Some("en_paul_neutral".to_owned()),
+            mistral_model: Some("voxtral-mini-tts-3".to_owned()),
+            quiet_hours_enabled: false,
+            quiet_hours_start: DEFAULT_QUIET_HOURS_START.to_owned(),
+            quiet_hours_end: DEFAULT_QUIET_HOURS_END.to_owned(),
+            max_call_duration_secs: DEFAULT_MAX_CALL_DURATION_SECS,
+            default_cooldown_secs: DEFAULT_CALL_COOLDOWN_SECS,
+            fish_api_key: None,
+            elevenlabs_api_key: None,
+            openai_api_key: None,
+            mistral_api_key: Some("mistral-key".to_owned()),
+        }));
+        let encoded = postcard::to_stdvec(&update).unwrap();
+        let decoded: CallsRequest = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, update);
     }
 }

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use mango_protocol::calls::{
     AudioClip, CallsError, SttProvider, VoiceOption, VoiceProvider, VoiceSettings,
 };
@@ -24,6 +26,8 @@ pub const DEFAULT_ELEVENLABS_TTS_MODEL: &str = "eleven_flash_v2_5";
 pub const DEFAULT_ELEVENLABS_STT_MODEL: &str = "scribe_v2";
 pub const DEFAULT_ELEVENLABS_VOICE_ID: &str = "JBFqnCBsd6RMkjVDRZzb";
 pub const DEFAULT_OPENAI_STT_MODEL: &str = "gpt-4o-mini-transcribe";
+pub const DEFAULT_MISTRAL_TTS_MODEL: &str = "voxtral-mini-tts-3";
+pub const DEFAULT_MISTRAL_VOICE_ID: &str = "en_paul_neutral";
 pub const DEFAULT_MISTRAL_STT_MODEL: &str = "voxtral-mini-latest";
 pub const DEFAULT_TEST_PHRASE: &str = "Hey, this is your Mango bot calling. Voice calls are ready.";
 
@@ -81,6 +85,7 @@ impl VoiceClient {
         match provider {
             VoiceProvider::FishAudio => self.list_fish_voices(secrets).await,
             VoiceProvider::ElevenLabs => self.list_elevenlabs_voices(secrets).await,
+            VoiceProvider::Mistral => self.list_mistral_voices(secrets).await,
         }
     }
 
@@ -102,6 +107,10 @@ impl VoiceClient {
             VoiceProvider::FishAudio => self.synthesize_fish(&text, voice_id, model, secrets).await,
             VoiceProvider::ElevenLabs => {
                 self.synthesize_elevenlabs(&text, voice_id, model, secrets)
+                    .await
+            }
+            VoiceProvider::Mistral => {
+                self.synthesize_mistral(&text, voice_id, model, secrets)
                     .await
             }
         }
@@ -237,6 +246,83 @@ impl VoiceClient {
         Ok(voices)
     }
 
+    async fn list_mistral_voices(
+        &self,
+        secrets: &VoiceSecrets,
+    ) -> Result<Vec<VoiceOption>, CallsError> {
+        let key = require_key(secrets.mistral_api_key.as_deref(), "Mistral")?;
+        let base = self.endpoints.mistral_base_url.trim_end_matches('/');
+        let url = format!("{base}/v1/audio/voices?limit=100");
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|error| CallsError::Provider(format!("Mistral request failed: {error}")))?;
+        let body = read_ok_json(response, "Mistral").await?;
+        let items = body
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let voices = items
+            .into_iter()
+            .filter_map(|item| {
+                let id = item
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        item.get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })?
+                    .to_owned();
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&id)
+                    .to_owned();
+                let languages = item
+                    .get("languages")
+                    .and_then(Value::as_array)
+                    .map(|langs| {
+                        langs
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .filter(|s| !s.is_empty());
+                let gender = item
+                    .get("gender")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let description = match (languages, gender) {
+                    (Some(langs), Some(gender_str)) => Some(format!("{langs} · {gender_str}")),
+                    (Some(langs), None) => Some(langs),
+                    (None, Some(gender_str)) => Some(gender_str),
+                    (None, None) => None,
+                };
+                Some(VoiceOption {
+                    id,
+                    name,
+                    description,
+                })
+            })
+            .collect();
+        Ok(voices)
+    }
+
     async fn synthesize_fish(
         &self,
         text: &str,
@@ -304,6 +390,59 @@ impl VoiceClient {
             .await
             .map_err(|error| CallsError::Provider(format!("ElevenLabs TTS failed: {error}")))?;
         read_ok_audio(response, "ElevenLabs", "audio/mpeg").await
+    }
+
+    async fn synthesize_mistral(
+        &self,
+        text: &str,
+        voice_id: Option<&str>,
+        model: Option<&str>,
+        secrets: &VoiceSecrets,
+    ) -> Result<AudioClip, CallsError> {
+        let key = require_key(secrets.mistral_api_key.as_deref(), "Mistral")?;
+        let voice = voice_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(DEFAULT_MISTRAL_VOICE_ID);
+        let model_id = model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or(DEFAULT_MISTRAL_TTS_MODEL);
+        let base = self.endpoints.mistral_base_url.trim_end_matches('/');
+        let url = format!("{base}/v1/audio/speech");
+        let payload = json!({
+            "model": model_id,
+            "input": text,
+            "response_format": "mp3",
+            "voice_id": voice,
+        });
+        let response = self
+            .http
+            .post(&url)
+            .bearer_auth(key)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|error| CallsError::Provider(format!("Mistral TTS failed: {error}")))?;
+        let body = read_ok_json(response, "Mistral").await?;
+        let audio_b64 = body
+            .get("audio_data")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| CallsError::Provider("Mistral returned empty audio".to_owned()))?;
+        let data = STANDARD.decode(audio_b64).map_err(|error| {
+            CallsError::Provider(format!("Mistral invalid audio_data: {error}"))
+        })?;
+        if data.is_empty() {
+            return Err(CallsError::Provider(
+                "Mistral returned empty audio".to_owned(),
+            ));
+        }
+        Ok(AudioClip {
+            mime_type: "audio/mpeg".to_owned(),
+            data,
+        })
     }
 
     async fn transcribe_fish(
@@ -429,6 +568,10 @@ fn resolve_stt_provider(
                     .elevenlabs_api_key
                     .as_deref()
                     .map(|_| ResolvedStt::ElevenLabs),
+                VoiceProvider::Mistral => secrets
+                    .mistral_api_key
+                    .as_deref()
+                    .map(|_| ResolvedStt::Mistral),
             };
             primary
                 .or_else(|| {
@@ -932,5 +1075,166 @@ mod tests {
         let truncated = sanitize_spoken_text(&long);
         assert!(truncated.len() <= MAX_SPOKEN_CHARS);
         assert!(truncated.ends_with("hello"), "{truncated}");
+    }
+
+    #[tokio::test]
+    async fn mistral_list_voices_tts_and_auto_stt_parse_responses() {
+        let (voices_url, voices_rx) = spawn_mock_http(
+            "200 OK",
+            "application/json",
+            br#"{"items":[{"name":"Paul - Neutral","slug":"en_paul_neutral","id":"uuid-1","languages":["en_us","en_gb"],"gender":"male","type":"preset"},{"name":"Custom Voice","slug":"","id":"uuid-2","languages":[],"gender":"female"},{"name":"","slug":"voice_483","id":"uuid-3"}]}"#.to_vec(),
+        )
+        .await;
+        let client = VoiceClient::new(VoiceEndpoints {
+            mistral_base_url: voices_url,
+            ..VoiceEndpoints::default()
+        })
+        .unwrap();
+        let secrets = VoiceSecrets {
+            fish_api_key: Some("fish-key".to_owned()),
+            mistral_api_key: Some("mistral-secret".to_owned()),
+            ..VoiceSecrets::default()
+        };
+
+        let voices = client
+            .list_voices(VoiceProvider::Mistral, &secrets)
+            .await
+            .unwrap();
+        assert_eq!(voices.len(), 3);
+        assert_eq!(voices[0].id, "en_paul_neutral");
+        assert_eq!(voices[0].name, "Paul - Neutral");
+        assert_eq!(
+            voices[0].description.as_deref(),
+            Some("en_us, en_gb · male")
+        );
+        assert_eq!(voices[1].id, "uuid-2");
+        assert_eq!(voices[1].name, "Custom Voice");
+        assert_eq!(voices[1].description.as_deref(), Some("female"));
+        assert_eq!(voices[2].id, "voice_483");
+        assert_eq!(voices[2].name, "voice_483");
+        assert_eq!(voices[2].description, None);
+        let req = voices_rx.await.unwrap();
+        let req_lower = req.to_ascii_lowercase();
+        assert!(
+            req.starts_with("GET /v1/audio/voices?limit=100 HTTP/1.1"),
+            "{req}"
+        );
+        assert!(
+            req_lower.contains("authorization: bearer mistral-secret"),
+            "{req}"
+        );
+
+        let raw_mp3 = vec![0xff, 0xfb, 0x90, 0x64, 0x00];
+        let encoded_mp3 = STANDARD.encode(&raw_mp3);
+        let (tts_url, tts_rx) = spawn_mock_http(
+            "200 OK",
+            "application/json",
+            format!(r#"{{"audio_data":"{encoded_mp3}"}}"#).into_bytes(),
+        )
+        .await;
+        let client = VoiceClient::new(VoiceEndpoints {
+            mistral_base_url: tts_url,
+            ..VoiceEndpoints::default()
+        })
+        .unwrap();
+
+        let clip = client
+            .synthesize(
+                VoiceProvider::Mistral,
+                None,
+                None,
+                "Deploy is green.",
+                &secrets,
+            )
+            .await
+            .unwrap();
+        assert_eq!(clip.mime_type, "audio/mpeg");
+        assert_eq!(clip.data, raw_mp3);
+        let req = tts_rx.await.unwrap();
+        let req_lower = req.to_ascii_lowercase();
+        assert!(req.starts_with("POST /v1/audio/speech HTTP/1.1"), "{req}");
+        assert!(
+            req_lower.contains("authorization: bearer mistral-secret"),
+            "{req}"
+        );
+        assert!(req.contains(r#""model":"voxtral-mini-tts-3""#), "{req}");
+        assert!(req.contains(r#""voice_id":"en_paul_neutral""#), "{req}");
+        assert!(req.contains(r#""response_format":"mp3""#), "{req}");
+        assert!(req.contains(r#""input":"Deploy is green.""#), "{req}");
+
+        let (stt_url, stt_rx) = spawn_mock_http(
+            "200 OK",
+            "application/json",
+            br#"{"text":"Ship it now"}"#.to_vec(),
+        )
+        .await;
+        let client = VoiceClient::new(VoiceEndpoints {
+            mistral_base_url: stt_url,
+            ..VoiceEndpoints::default()
+        })
+        .unwrap();
+        let settings = VoiceSettings {
+            tts_provider: VoiceProvider::Mistral,
+            stt_provider: SttProvider::Auto,
+            ..VoiceSettings::default()
+        };
+        let transcript = client
+            .transcribe(&settings, b"webm-audio", "audio/webm", &secrets)
+            .await
+            .unwrap();
+        assert_eq!(transcript, "Ship it now");
+        let req = stt_rx.await.unwrap();
+        assert!(
+            req.starts_with("POST /v1/audio/transcriptions HTTP/1.1"),
+            "{req}"
+        );
+        assert!(req.contains("voxtral-mini-latest"), "{req}");
+    }
+
+    #[tokio::test]
+    async fn mistral_tts_handles_http_error_and_empty_audio_data() {
+        let (err_url, _rx) = spawn_mock_http(
+            "400 Bad Request",
+            "application/json",
+            br#"{"message":"Either ref_audio or voice must be provided."}"#.to_vec(),
+        )
+        .await;
+        let client = VoiceClient::new(VoiceEndpoints {
+            mistral_base_url: err_url,
+            ..VoiceEndpoints::default()
+        })
+        .unwrap();
+        let secrets = VoiceSecrets {
+            mistral_api_key: Some("mistral-secret".to_owned()),
+            ..VoiceSecrets::default()
+        };
+        let err = client
+            .synthesize(VoiceProvider::Mistral, None, None, "Hi", &secrets)
+            .await
+            .unwrap_err();
+        match err {
+            CallsError::Provider(msg) => assert!(msg.contains("400"), "{msg}"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        let (empty_url, _rx) = spawn_mock_http(
+            "200 OK",
+            "application/json",
+            br#"{"audio_data":""}"#.to_vec(),
+        )
+        .await;
+        let client = VoiceClient::new(VoiceEndpoints {
+            mistral_base_url: empty_url,
+            ..VoiceEndpoints::default()
+        })
+        .unwrap();
+        let err = client
+            .synthesize(VoiceProvider::Mistral, None, None, "Hi", &secrets)
+            .await
+            .unwrap_err();
+        match err {
+            CallsError::Provider(msg) => assert!(msg.contains("empty audio"), "{msg}"),
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }

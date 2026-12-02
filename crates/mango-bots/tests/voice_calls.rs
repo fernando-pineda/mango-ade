@@ -588,24 +588,28 @@ async fn voice_call_guardrails_lifecycle_audio_turn_and_history_persistence() {
     assert!(err.contains("Settings > Voice"), "{err}");
 
     let CallsResponse::VoiceSettings(saved) = client
-        .request::<Calls>(CallsRequest::SaveVoiceSettings(VoiceSettingsUpdate {
-            enabled: true,
-            tts_provider: VoiceProvider::FishAudio,
-            stt_provider: SttProvider::Auto,
-            fish_voice_id: Some("fish-voice-1".to_owned()),
-            fish_model: Some("s2.1-pro".to_owned()),
-            elevenlabs_voice_id: None,
-            elevenlabs_model: None,
-            quiet_hours_enabled: false,
-            quiet_hours_start: "22:00".to_owned(),
-            quiet_hours_end: "08:00".to_owned(),
-            max_call_duration_secs: 600,
-            default_cooldown_secs: 300,
-            fish_api_key: Some("secret-fish-key-123".to_owned()),
-            elevenlabs_api_key: None,
-            openai_api_key: None,
-            mistral_api_key: None,
-        }))
+        .request::<Calls>(CallsRequest::SaveVoiceSettings(Box::new(
+            VoiceSettingsUpdate {
+                enabled: true,
+                tts_provider: VoiceProvider::FishAudio,
+                stt_provider: SttProvider::Auto,
+                fish_voice_id: Some("fish-voice-1".to_owned()),
+                fish_model: Some("s2.1-pro".to_owned()),
+                elevenlabs_voice_id: None,
+                elevenlabs_model: None,
+                mistral_voice_id: None,
+                mistral_model: None,
+                quiet_hours_enabled: false,
+                quiet_hours_start: "22:00".to_owned(),
+                quiet_hours_end: "08:00".to_owned(),
+                max_call_duration_secs: 600,
+                default_cooldown_secs: 300,
+                fish_api_key: Some("secret-fish-key-123".to_owned()),
+                elevenlabs_api_key: None,
+                openai_api_key: None,
+                mistral_api_key: None,
+            },
+        )))
         .await
         .unwrap()
     else {
@@ -858,24 +862,28 @@ restricted = true
     };
 
     let saved = client
-        .request::<Calls>(CallsRequest::SaveVoiceSettings(VoiceSettingsUpdate {
-            enabled: true,
-            tts_provider: VoiceProvider::FishAudio,
-            stt_provider: SttProvider::Auto,
-            fish_voice_id: Some("voice-1".to_owned()),
-            fish_model: None,
-            elevenlabs_voice_id: None,
-            elevenlabs_model: None,
-            quiet_hours_enabled: false,
-            quiet_hours_start: "22:00".to_owned(),
-            quiet_hours_end: "08:00".to_owned(),
-            max_call_duration_secs: 300,
-            default_cooldown_secs: 0,
-            fish_api_key: Some("fish-secret-test".to_owned()),
-            elevenlabs_api_key: None,
-            openai_api_key: None,
-            mistral_api_key: None,
-        }))
+        .request::<Calls>(CallsRequest::SaveVoiceSettings(Box::new(
+            VoiceSettingsUpdate {
+                enabled: true,
+                tts_provider: VoiceProvider::FishAudio,
+                stt_provider: SttProvider::Auto,
+                fish_voice_id: Some("voice-1".to_owned()),
+                fish_model: None,
+                elevenlabs_voice_id: None,
+                elevenlabs_model: None,
+                mistral_voice_id: None,
+                mistral_model: None,
+                quiet_hours_enabled: false,
+                quiet_hours_start: "22:00".to_owned(),
+                quiet_hours_end: "08:00".to_owned(),
+                max_call_duration_secs: 300,
+                default_cooldown_secs: 0,
+                fish_api_key: Some("fish-secret-test".to_owned()),
+                elevenlabs_api_key: None,
+                openai_api_key: None,
+                mistral_api_key: None,
+            },
+        )))
         .await
         .unwrap();
     assert!(matches!(saved, CallsResponse::VoiceSettings(_)));
@@ -1046,24 +1054,28 @@ restricted = true
     };
 
     let _ = client
-        .request::<Calls>(CallsRequest::SaveVoiceSettings(VoiceSettingsUpdate {
-            enabled: true,
-            tts_provider: VoiceProvider::FishAudio,
-            stt_provider: SttProvider::Auto,
-            fish_voice_id: Some("voice-1".to_owned()),
-            fish_model: None,
-            elevenlabs_voice_id: None,
-            elevenlabs_model: None,
-            quiet_hours_enabled: true,
-            quiet_hours_start: "00:00".to_owned(),
-            quiet_hours_end: "23:59".to_owned(),
-            max_call_duration_secs: 300,
-            default_cooldown_secs: 0,
-            fish_api_key: Some("fish-secret-test".to_owned()),
-            elevenlabs_api_key: None,
-            openai_api_key: None,
-            mistral_api_key: None,
-        }))
+        .request::<Calls>(CallsRequest::SaveVoiceSettings(Box::new(
+            VoiceSettingsUpdate {
+                enabled: true,
+                tts_provider: VoiceProvider::FishAudio,
+                stt_provider: SttProvider::Auto,
+                fish_voice_id: Some("voice-1".to_owned()),
+                fish_model: None,
+                elevenlabs_voice_id: None,
+                elevenlabs_model: None,
+                mistral_voice_id: None,
+                mistral_model: None,
+                quiet_hours_enabled: true,
+                quiet_hours_start: "00:00".to_owned(),
+                quiet_hours_end: "23:59".to_owned(),
+                max_call_duration_secs: 300,
+                default_cooldown_secs: 0,
+                fish_api_key: Some("fish-secret-test".to_owned()),
+                elevenlabs_api_key: None,
+                openai_api_key: None,
+                mistral_api_key: None,
+            },
+        )))
         .await
         .unwrap();
 

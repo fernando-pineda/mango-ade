@@ -56,7 +56,7 @@ import { UsageSection } from "@/settings/usage-section"
 import { VoiceSection } from "@/settings/voice-section"
 import { placesStore } from "@/state/places"
 import { checkForUpdates, updatesStore } from "@/state/updates"
-import { viewStore } from "@/state/view"
+import { settingsSectionStore, viewStore, type SettingsSection } from "@/state/view"
 import { EntryDialog } from "@/vault/entry-dialog"
 import { EntryList, type EntryActions } from "@/vault/entry-list"
 import { useVaultEntries } from "@/vault/use-vault-entries"
@@ -598,6 +598,20 @@ const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon
   { id: "usage", label: "Usage", icon: GaugeIcon },
 ]
 
+function mobileTabForSection(section: SettingsSection): MobileSettingsTab {
+  switch (section) {
+    case "agents":
+    case "providers":
+    case "voice":
+    case "notifications":
+    case "updates":
+    case "usage":
+      return section
+    default:
+      return "host"
+  }
+}
+
 export function MobileSettingsScreen({
   settings,
   host,
@@ -609,7 +623,9 @@ export function MobileSettingsScreen({
   onSaved: () => void
   onOpenDrawer: () => void
 }) {
-  const [tab, setTab] = useState<MobileSettingsTab>("host")
+  const section = settingsSectionStore.use((current) => current)
+  const [showSkill, setShowSkill] = useState(false)
+  const tab: MobileSettingsTab = showSkill && section === "skill" ? "skill" : mobileTabForSection(section)
 
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-settings">
@@ -630,7 +646,8 @@ export function MobileSettingsScreen({
               data-mobile-settings-tab={id}
               type="button"
               onClick={() => {
-                setTab(id)
+                setShowSkill(id === "skill")
+                settingsSectionStore.set(id === "host" ? "machines" : id)
                 if (id === "updates" && updatesStore.get().check === null) {
                   checkForUpdates().catch(report)
                 }
