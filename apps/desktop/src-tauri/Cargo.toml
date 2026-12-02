@@ -32,7 +32,9 @@ png = "0.18.1"
 serde.workspace = true
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-clipboard-manager = "2.5.0"
+tauri-plugin-mango-push = { path = "plugins/tauri-plugin-mango-push" }
 tauri-plugin-notification = "2.8.1"
+tauri-plugin-opener = "2.7.3"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
 toml = { workspace = true, features = ["display"] }
@@ -46,6 +48,7 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = "3.7.0"
+mango-media.workspace = true
 notify = "9.0.0"
 
 [dev-dependencies]
@@ -53,5 +56,6 @@ mango-bus.workspace = true
 mango-daemon.workspace = true
 mango-session = { path = "../../../crates/mango-session" }
 mango-test-support.workspace = true
+postcard.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

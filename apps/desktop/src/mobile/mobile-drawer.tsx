@@ -7,7 +7,8 @@ import { NoReadyProvider } from "@/bots/bot-dialog"
 import type { ListedBot } from "@/bots/ipc"
 import { clearPlaceBotQueues } from "@/bots/queue"
 import {
-  BOTS_INTERVAL_MS,
+  MOBILE_BOTS_ACTIVE_INTERVAL_MS,
+  MOBILE_BOTS_IDLE_INTERVAL_MS,
   botAvatarStateStore,
   botEditorStore,
   botsStore,
@@ -194,7 +195,7 @@ const FOOTER_ITEMS: readonly { id: Extract<View, "files" | "vault" | "settings">
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ]
 
-function useHostBotsRefresh(connected: boolean, hostConfigured: boolean) {
+function useHostBotsRefresh(connected: boolean, hostConfigured: boolean, fast: boolean) {
   const visible = useDocumentVisible()
   useEffect(() => {
     if (!hostConfigured) {
@@ -209,7 +210,8 @@ function useHostBotsRefresh(connected: boolean, hostConfigured: boolean) {
       void refreshBots("host")
     }
     refresh()
-    const timer = setInterval(refresh, BOTS_INTERVAL_MS)
+    const interval = fast ? MOBILE_BOTS_ACTIVE_INTERVAL_MS : MOBILE_BOTS_IDLE_INTERVAL_MS
+    const timer = setInterval(refresh, interval)
     window.addEventListener("focus", refresh)
     window.addEventListener("online", refresh)
     return () => {
@@ -217,18 +219,16 @@ function useHostBotsRefresh(connected: boolean, hostConfigured: boolean) {
       window.removeEventListener("focus", refresh)
       window.removeEventListener("online", refresh)
     }
-  }, [connected, hostConfigured, visible])
+  }, [connected, hostConfigured, visible, fast])
 }
 
-export function MobileDrawer({
-  open,
+function MobileDrawerContent({
   activeSessionKey,
   hostConfigured = true,
   onClose,
   onSelectSession,
   onNewAgent,
 }: {
-  open: boolean
   activeSessionKey: SessionKey | null
   hostConfigured?: boolean
   onClose: () => void
@@ -252,8 +252,6 @@ export function MobileDrawer({
   const hostConnected = isConnected(host)
   const hostOnline = online && hostConnected
   const offlineMessage = hostConfigured ? offlineBannerMessage(online, host) : null
-  useHostBotsRefresh(hostOnline, hostConfigured)
-
   const filteredSessions = useMemo(() => hostSessions(sessions), [sessions])
   const rows = useMemo(() => sidebarRows(filteredSessions.values(), pinned, collapsed), [filteredSessions, pinned, collapsed])
   const hostBots = botsByPlace.get("host")
@@ -273,9 +271,7 @@ export function MobileDrawer({
   }
 
   return (
-    <AnimatePresence initial={false}>
-      {open ? (
-        <div className="absolute inset-0 z-40 flex" data-slot="mobile-drawer">
+    <div className="absolute inset-0 z-40 flex" data-slot="mobile-drawer">
           <motion.button
             key="drawer-backdrop"
             animate={{ opacity: 1 }}
@@ -462,6 +458,42 @@ export function MobileDrawer({
             </nav>
           </motion.aside>
         </div>
+  )
+}
+
+export function MobileDrawer({
+  open,
+  activeSessionKey,
+  hostConfigured = true,
+  onClose,
+  onSelectSession,
+  onNewAgent,
+}: {
+  open: boolean
+  activeSessionKey: SessionKey | null
+  hostConfigured?: boolean
+  onClose: () => void
+  onSelectSession: (entry: SessionEntry) => void
+  onNewAgent: () => void
+}) {
+  const online = useNetworkOnline()
+  const hostConnected = placesStore.use((state) => isConnected(hostPlace(state.places)))
+  const view = viewStore.use((current) => current)
+  const anyReplying = botsStore.use((current) => current.get("host")?.bots.some((entry) => entry.replying) ?? false)
+
+  useHostBotsRefresh(online && hostConnected, hostConfigured, open || view === "bots" || anyReplying)
+
+  return (
+    <AnimatePresence initial={false}>
+      {open ? (
+        <MobileDrawerContent
+          key="mobile-drawer"
+          activeSessionKey={activeSessionKey}
+          hostConfigured={hostConfigured}
+          onClose={onClose}
+          onNewAgent={onNewAgent}
+          onSelectSession={onSelectSession}
+        />
       ) : null}
     </AnimatePresence>
   )

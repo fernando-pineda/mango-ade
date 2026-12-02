@@ -28,10 +28,12 @@ use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
 use crate::keep_alive::KeepAlive;
 use crate::links;
+use crate::media;
 use crate::mods::{self, ModEntry};
 use crate::paste::{self, PasteProgress};
 use crate::permissions::{self, NotificationPermission};
 use crate::place::{CommandError, NewSession, PlaceSnapshot, Places, SessionDto, describe};
+use crate::push::{self, PushEnvironment, PushStatusDto};
 use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
 #[cfg(not(target_os = "ios"))]
@@ -370,8 +372,8 @@ pub async fn path_kinds(
 }
 
 #[tauri::command]
-pub fn open_url(url: String) -> Result<(), CommandError> {
-    links::open_url(&url)
+pub fn open_url(app: AppHandle, url: String) -> Result<(), CommandError> {
+    links::open_url(&app, &url)
 }
 
 #[tauri::command]
@@ -1013,3 +1015,48 @@ pub async fn bot_run_task(
 ) -> Result<bots::AutomatedTaskDto, CommandError> {
     bots::run_task(&places.connector(place)?, bot, task).await
 }
+
+#[tauri::command]
+pub async fn register_push_device(
+    places: State<'_, Places>,
+    place: PlaceId,
+    token: String,
+    environment: PushEnvironment,
+    device_name: Option<String>,
+) -> Result<bool, CommandError> {
+    push::register_device(&places.connector(place)?, token, environment, device_name).await
+}
+
+#[tauri::command]
+pub async fn unregister_push_device(
+    places: State<'_, Places>,
+    place: PlaceId,
+    token: String,
+) -> Result<bool, CommandError> {
+    push::unregister_device(&places.connector(place)?, token).await
+}
+
+#[tauri::command]
+pub async fn push_status(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<PushStatusDto, CommandError> {
+    push::status(&places.connector(place)?).await
+}
+
+#[tauri::command]
+pub async fn compress_attachment(
+    name: Option<String>,
+    mime_type: String,
+    bytes: Vec<u8>,
+    max_bytes: Option<usize>,
+) -> Result<media::CompressedAttachmentDto, CommandError> {
+    media::compress_attachment(name, mime_type, bytes, max_bytes).await
+}
+
+#[tauri::command]
+pub fn set_app_foreground(places: State<'_, Places>, active: bool) {
+    places.set_foreground(active);
+}
+
+

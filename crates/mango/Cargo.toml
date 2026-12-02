@@ -23,6 +23,7 @@ mango-daemon.workspace = true
 mango-files.workspace = true
 mango-host.workspace = true
 mango-protocol.workspace = true
+mango-push.workspace = true
 mango-session.workspace = true
 mango-transport.workspace = true
 mango-vault.workspace = true

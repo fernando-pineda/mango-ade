@@ -86,6 +86,9 @@ function toolTitle(action: BotAction): string {
     case "web_fetch":
       return `Fetch ${action.url}`
     case "tool_call":
+      if (action.tool.startsWith("close_agent ")) {
+        return `Close agent ${action.tool.slice("close_agent ".length)}`
+      }
       return action.tool
     case "composio_list":
       return "List connected MCPs"
@@ -120,6 +123,9 @@ function toolIcon(action: BotAction | null, status: "running" | "error" | undefi
     case "composio_list":
     case "composio_execute":
       return <BlocksIcon size={14} />
+    case "tool_call":
+      if (action.tool.startsWith("close_agent ")) return <TerminalIcon size={14} />
+      return <HammerIcon size={14} />
     default:
       return <HammerIcon size={14} />
   }
