@@ -9,6 +9,7 @@ All notable changes to Mango ADE are documented in this file.
 - **push**: add server-side Apple Push Notification service (APNs) delivery backend (`FamilyId::PUSH`, SQLite device store, ES256 JWT signing with 50-minute caching, HTTP/2 delivery, automatic stale-token pruning, and daemon hooks for main agent sessions and bots)
 - **ios**: add native APNs remote push registration, entitlements, forwarding `UNUserNotificationCenterDelegate` plugin (`tauri-plugin-mango-push`), `FamilyId(8)` RPC device sync, and agent/bot notification tap routing
 - **media**: add automatic video/image compression and video review metadata crate (`crates/mango-media`) and `compress_attachment` Tauri command so oversized attachments (> 12 MB video / > 8 MB image) compress cleanly while under-limit files pass through untouched
+- **attachments**: automatically compress oversized images (> 8 MB) and videos (> 12 MB) via native Tauri `compress_attachment` or client-side canvas fallback, proportionally fit multi-attachment budgets to 12 MB, attach video metadata context, and surface auto-dismissing compression notices in desktop and mobile composers
 
 ### Performance
 

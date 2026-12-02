@@ -1,5 +1,18 @@
 import type { FileUIPart } from "ai"
 
+import { createStore } from "@/lib/store"
+
+import {
+  compressAttachment,
+  formatAttachmentSize,
+  formatCompressionNotice,
+  formatMediaMetadata,
+  type CompressionOutcome,
+  type MediaMetadata,
+} from "./media-compress"
+
+export { formatAttachmentSize }
+
 export type PromptInputAttachmentFile = {
   id: string
   name: string
@@ -10,12 +23,94 @@ export type PromptInputAttachmentFile = {
   path?: string
 }
 
+export type AttachmentCompressionNotice = {
+  id: string
+  message: string
+}
+
+export type AttachmentCompressor = (
+  file: PromptInputAttachmentFile,
+  maxBytes: number,
+  kind: "image" | "video",
+) => Promise<CompressionOutcome>
+
+export type PrepareBotMessageOptions = {
+  compressor?: AttachmentCompressor
+  publishNotices?: boolean
+}
+
+export const COMPRESSION_NOTICE_TIMEOUT_MS = 5000
+
 const MAX_INLINE_TEXT_BYTES = 32_768
 const MAX_BOT_IMAGES_PER_MESSAGE = 8
 const MAX_BOT_IMAGE_BYTES = 8 * 1024 * 1024
 const MAX_BOT_VIDEOS_PER_MESSAGE = 4
 const MAX_BOT_VIDEO_BYTES = 12 * 1024 * 1024
 const MAX_BOT_TOTAL_ATTACHMENT_BYTES = 12 * 1024 * 1024
+
+export const attachmentCompressionNoticeStore = createStore<readonly AttachmentCompressionNotice[]>([])
+
+let noticeSequence = 0
+let activeNoticeTimer: ReturnType<typeof setTimeout> | null = null
+let activeNoticeBatchId = 0
+
+function clearActiveNoticeTimer(): void {
+  if (activeNoticeTimer !== null) {
+    clearTimeout(activeNoticeTimer)
+    activeNoticeTimer = null
+  }
+}
+
+export function publishAttachmentCompressionNotices(
+  notices: readonly string[],
+  durationMs: number = COMPRESSION_NOTICE_TIMEOUT_MS,
+): void {
+  const nonEmpty = notices.filter((entry) => entry.trim().length > 0)
+  if (nonEmpty.length === 0) return
+
+  clearActiveNoticeTimer()
+  activeNoticeBatchId += 1
+  const batchId = activeNoticeBatchId
+
+  const items: AttachmentCompressionNotice[] = nonEmpty.map((message) => {
+    noticeSequence += 1
+    return {
+      id: `compression-notice-${String(noticeSequence)}`,
+      message,
+    }
+  })
+
+  attachmentCompressionNoticeStore.set(items)
+
+  if (durationMs > 0) {
+    activeNoticeTimer = setTimeout(() => {
+      if (activeNoticeBatchId === batchId) {
+        activeNoticeTimer = null
+        attachmentCompressionNoticeStore.set([])
+      }
+    }, durationMs)
+  }
+}
+
+export function dismissAttachmentCompressionNotice(id?: string): void {
+  if (id === undefined) {
+    clearActiveNoticeTimer()
+    activeNoticeBatchId += 1
+    attachmentCompressionNoticeStore.set([])
+    return
+  }
+
+  const remaining = attachmentCompressionNoticeStore.get().filter((item) => item.id !== id)
+  if (remaining.length === 0) {
+    clearActiveNoticeTimer()
+    activeNoticeBatchId += 1
+  }
+  attachmentCompressionNoticeStore.set(remaining)
+}
+
+export function clearAttachmentCompressionNotices(): void {
+  dismissAttachmentCompressionNotice()
+}
 
 const SUPPORTED_BOT_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"])
 const SUPPORTED_BOT_VIDEO_MIMES = new Set([
@@ -81,14 +176,6 @@ const TEXT_EXTENSIONS = new Set([
   ".yml",
   ".zsh",
 ])
-
-export function formatAttachmentSize(bytes: number): string {
-  if (bytes < 1024) return `${String(bytes)} B`
-  const kb = bytes / 1024
-  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`
-  const mb = kb / 1024
-  return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`
-}
 
 export function extractFilePath(file: File): string | undefined {
   if ("path" in file) {
@@ -196,10 +283,39 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+type PreparedMediaEntry = {
+  kind: "image" | "video"
+  item: PromptInputAttachmentFile
+  mimeType: string
+  name: string
+  bytes: Uint8Array
+  originalBytes: number
+  individualMaxBytes: number
+  compressed: boolean
+  metadata?: MediaMetadata
+}
+
+function totalMediaBytes(entries: readonly PreparedMediaEntry[]): number {
+  let total = 0
+  for (const entry of entries) total += entry.bytes.byteLength
+  return total
+}
+
+function applyCompressionOutcome(entry: PreparedMediaEntry, outcome: Extract<CompressionOutcome, { ok: true }>): void {
+  entry.bytes = outcome.bytes
+  entry.mimeType = outcome.mimeType
+  entry.name = outcome.name
+  entry.compressed = entry.compressed || outcome.compressed
+  if (outcome.metadata !== undefined) {
+    entry.metadata = outcome.metadata
+  }
+}
+
 export async function prepareBotMessagePayload(
   text: string,
   files: readonly PromptInputAttachmentFile[],
-): Promise<{ text: string; files: FileUIPart[] } | { error: string }> {
+  options?: PrepareBotMessageOptions,
+): Promise<{ text: string; files: FileUIPart[]; notices: string[] } | { error: string }> {
   const imageItems: Array<{ item: PromptInputAttachmentFile; mimeType: string }> = []
   const videoItems: Array<{ item: PromptInputAttachmentFile; mimeType: string }> = []
   const otherFiles: PromptInputAttachmentFile[] = []
@@ -225,8 +341,8 @@ export async function prepareBotMessagePayload(
     return { error: `Attach at most ${String(MAX_BOT_VIDEOS_PER_MESSAGE)} videos per message.` }
   }
 
-  let totalBytes = 0
-  const mediaParts: FileUIPart[] = []
+  const entries: PreparedMediaEntry[] = []
+
   for (const { item, mimeType } of imageItems) {
     if (!SUPPORTED_BOT_IMAGE_MIMES.has(mimeType)) {
       return { error: `Unsupported image format (${mimeType}). Use PNG, JPEG, WebP, or GIF.` }
@@ -235,18 +351,15 @@ export async function prepareBotMessagePayload(
     if (bytes.byteLength === 0) {
       return { error: `Attached image "${item.name}" is empty.` }
     }
-    if (bytes.byteLength > MAX_BOT_IMAGE_BYTES) {
-      return { error: `Image "${item.name}" exceeds the 8 MB limit.` }
-    }
-    totalBytes += bytes.byteLength
-    if (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
-      return { error: "Attached files exceed the 12 MB message limit." }
-    }
-    mediaParts.push({
-      type: "file",
-      mediaType: mimeType,
-      filename: item.name,
-      url: `data:${mimeType};base64,${bytesToBase64(bytes)}`,
+    entries.push({
+      kind: "image",
+      item,
+      mimeType,
+      name: item.name,
+      bytes,
+      originalBytes: bytes.byteLength,
+      individualMaxBytes: MAX_BOT_IMAGE_BYTES,
+      compressed: false,
     })
   }
 
@@ -258,21 +371,168 @@ export async function prepareBotMessagePayload(
     if (bytes.byteLength === 0) {
       return { error: `Attached video "${item.name}" is empty.` }
     }
-    if (bytes.byteLength > MAX_BOT_VIDEO_BYTES) {
-      return { error: `Video "${item.name}" exceeds the 12 MB limit.` }
-    }
-    totalBytes += bytes.byteLength
-    if (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
-      return { error: "Attached files exceed the 12 MB message limit." }
-    }
-    mediaParts.push({
-      type: "file",
-      mediaType: mimeType,
-      filename: item.name,
-      url: `data:${mimeType};base64,${bytesToBase64(bytes)}`,
+    entries.push({
+      kind: "video",
+      item,
+      mimeType,
+      name: item.name,
+      bytes,
+      originalBytes: bytes.byteLength,
+      individualMaxBytes: MAX_BOT_VIDEO_BYTES,
+      compressed: false,
     })
   }
 
+  const runCompressor: AttachmentCompressor = options?.compressor ?? compressAttachment
+
+  for (const entry of entries) {
+    if (entry.bytes.byteLength <= entry.individualMaxBytes) continue
+
+    const outcome = await runCompressor(
+      { ...entry.item, mediaType: entry.mimeType },
+      entry.individualMaxBytes,
+      entry.kind,
+    )
+    if (!outcome.ok) {
+      return { error: outcome.error }
+    }
+    if (outcome.bytes.byteLength > entry.individualMaxBytes) {
+      const label = entry.kind === "image" ? "Image" : "Video"
+      return {
+        error: `${label} "${entry.item.name}" is still ${formatAttachmentSize(outcome.bytes.byteLength)} after compression, exceeding the ${formatAttachmentSize(entry.individualMaxBytes)} limit.`,
+      }
+    }
+    applyCompressionOutcome(entry, outcome)
+  }
+
+  let totalBytes = totalMediaBytes(entries)
+  if (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
+    const budgetTried = new Set<number>()
+    const failed = new Set<number>()
+    let lastError: string | null = null
+
+    while (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
+      const untried = entries
+        .map((entry, index) => ({ entry, index }))
+        .filter(({ index }) => !budgetTried.has(index) && !failed.has(index))
+        .sort((a, b) => b.entry.bytes.byteLength - a.entry.bytes.byteLength)
+
+      const candidate = untried[0]
+      if (candidate === undefined) break
+
+      const { entry, index } = candidate
+      const otherBytes = totalBytes - entry.bytes.byteLength
+      const remainingForEntry = MAX_BOT_TOTAL_ATTACHMENT_BYTES - otherBytes
+
+      const remainingUntriedBytes = untried.reduce((sum, item) => sum + item.entry.bytes.byteLength, 0)
+      const lockedBudget = MAX_BOT_TOTAL_ATTACHMENT_BYTES - (totalBytes - remainingUntriedBytes)
+      const proportionalTarget =
+        lockedBudget > 0 && remainingUntriedBytes > 0
+          ? Math.max(1, Math.floor((entry.bytes.byteLength * lockedBudget) / remainingUntriedBytes))
+          : Math.max(1, Math.floor((entry.bytes.byteLength * MAX_BOT_TOTAL_ATTACHMENT_BYTES) / totalBytes))
+
+      const rawTarget =
+        remainingForEntry > 0 && remainingForEntry >= Math.floor(entry.bytes.byteLength * 0.4)
+          ? remainingForEntry
+          : proportionalTarget
+      const targetBytes = Math.min(entry.individualMaxBytes, rawTarget)
+
+      budgetTried.add(index)
+      const outcome = await runCompressor(
+        { ...entry.item, mediaType: entry.mimeType },
+        targetBytes,
+        entry.kind,
+      )
+
+      if (!outcome.ok) {
+        failed.add(index)
+        lastError = outcome.error
+        continue
+      }
+
+      if (outcome.bytes.byteLength >= entry.bytes.byteLength || outcome.bytes.byteLength > targetBytes) {
+        if (outcome.bytes.byteLength < entry.bytes.byteLength) {
+          applyCompressionOutcome(entry, outcome)
+          totalBytes = totalMediaBytes(entries)
+        }
+        failed.add(index)
+        lastError = `${entry.kind === "image" ? "Image" : "Video"} "${entry.item.name}" is still ${formatAttachmentSize(outcome.bytes.byteLength)} after compression, exceeding the ${formatAttachmentSize(MAX_BOT_TOTAL_ATTACHMENT_BYTES)} message limit.`
+        continue
+      }
+
+      applyCompressionOutcome(entry, outcome)
+      totalBytes = totalMediaBytes(entries)
+    }
+
+    if (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
+      const squeezable = entries
+        .map((entry, index) => ({ entry, index }))
+        .filter(({ entry, index }) => !failed.has(index) && MAX_BOT_TOTAL_ATTACHMENT_BYTES - (totalBytes - entry.bytes.byteLength) > 0)
+        .sort((a, b) => b.entry.bytes.byteLength - a.entry.bytes.byteLength)
+
+      for (const { entry, index } of squeezable) {
+        if (totalBytes <= MAX_BOT_TOTAL_ATTACHMENT_BYTES) break
+        const targetBytes = Math.min(
+          entry.individualMaxBytes,
+          MAX_BOT_TOTAL_ATTACHMENT_BYTES - (totalBytes - entry.bytes.byteLength),
+        )
+        if (targetBytes <= 0 || targetBytes >= entry.bytes.byteLength) continue
+
+        const outcome = await runCompressor(
+          { ...entry.item, mediaType: entry.mimeType },
+          targetBytes,
+          entry.kind,
+        )
+        if (outcome.ok && outcome.bytes.byteLength < entry.bytes.byteLength) {
+          applyCompressionOutcome(entry, outcome)
+          totalBytes = totalMediaBytes(entries)
+        } else {
+          failed.add(index)
+          if (!outcome.ok) lastError = outcome.error
+        }
+      }
+    }
+
+    if (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
+      return {
+        error:
+          lastError ??
+          `Attached files exceed the ${formatAttachmentSize(MAX_BOT_TOTAL_ATTACHMENT_BYTES)} message limit (${formatAttachmentSize(totalBytes)}).`,
+      }
+    }
+  }
+
+  const mediaParts: FileUIPart[] = []
+  const notices: string[] = []
+  const videoMetadataNotes: string[] = []
+
+  for (const entry of entries) {
+    mediaParts.push({
+      type: "file",
+      mediaType: entry.mimeType,
+      filename: entry.name,
+      url: `data:${entry.mimeType};base64,${bytesToBase64(entry.bytes)}`,
+    })
+
+    if (entry.compressed) {
+      notices.push(formatCompressionNotice(entry.item.name, entry.originalBytes, entry.bytes.byteLength))
+      if (entry.kind === "video") {
+        const metaSummary = formatMediaMetadata(entry.metadata)
+        if (metaSummary !== null) {
+          videoMetadataNotes.push(
+            `[Video metadata: ${entry.item.name} (${metaSummary}, original ${formatAttachmentSize(entry.originalBytes)}, attached ${formatAttachmentSize(entry.bytes.byteLength)})]`,
+          )
+        }
+      }
+    }
+  }
+
   const formattedText = await formatPromptWithAttachments(text, otherFiles)
-  return { text: formattedText, files: mediaParts }
+  const finalText = [formattedText, ...videoMetadataNotes].filter((part) => part.length > 0).join("\n\n")
+
+  if (notices.length > 0 && options?.publishNotices !== false) {
+    publishAttachmentCompressionNotices(notices)
+  }
+
+  return { text: finalText, files: mediaParts, notices }
 }

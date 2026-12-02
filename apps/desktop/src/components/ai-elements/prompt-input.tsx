@@ -20,6 +20,7 @@ import {
 } from "react"
 
 import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
+import { CircleCheckIcon } from "@/components/animate-ui/icons/circle-check"
 import { FileTextIcon } from "@/components/animate-ui/icons/file-text"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PaperclipIcon } from "@/components/animate-ui/icons/paperclip"
@@ -31,6 +32,8 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 import {
+  attachmentCompressionNoticeStore,
+  dismissAttachmentCompressionNotice,
   extractFilePath,
   formatAttachmentSize,
   isVideoAttachment,
@@ -524,6 +527,7 @@ export function PromptInput({
     <PromptInputContext.Provider value={contextValue}>
       <div className="relative w-full" data-slot="prompt-input-root">
         {beforeForm}
+        <PromptInputCompressionNotice />
         <PromptInputSlashMenu />
         <form
           ref={formRef}
@@ -582,6 +586,69 @@ export function PromptInput({
         </form>
       </div>
     </PromptInputContext.Provider>
+  )
+}
+
+export function PromptInputCompressionNotice() {
+  const notices = attachmentCompressionNoticeStore.use((items) => items)
+  const { variant } = usePromptInputContext()
+
+  return (
+    <AnimatePresence initial={false}>
+      {notices.length > 0 ? (
+        <motion.div
+          key="compression-notice"
+          animate={{ opacity: 1, y: 0 }}
+          aria-live="polite"
+          className={cn(
+            "mb-2 flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-xs shadow-sm",
+            variant === "mobile"
+              ? "border-emerald-400/25 bg-[#151c19]/95 text-emerald-100"
+              : variant === "pill"
+                ? "rounded-2xl border-emerald-500/25 bg-[#1d2622]/95 text-emerald-100"
+                : "border-emerald-500/30 bg-emerald-500/10 text-foreground",
+          )}
+          data-slot="prompt-input-compression-notice"
+          exit={{ opacity: 0, y: 4 }}
+          initial={{ opacity: 0, y: 4 }}
+          role="status"
+          transition={CHIP_TRANSITION}
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <CircleCheckIcon
+              aria-hidden
+              className={cn(
+                "mt-0.5 shrink-0",
+                variant === "default" ? "text-emerald-600 dark:text-emerald-400" : "text-emerald-400",
+              )}
+              size={14}
+            />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              {notices.map((notice) => (
+                <p key={notice.id} className="leading-snug break-words" data-compression-notice-item={notice.id}>
+                  {notice.message}
+                </p>
+              ))}
+            </div>
+          </div>
+          <button
+            aria-label="Dismiss compression notice"
+            className={cn(
+              "flex size-5 shrink-0 items-center justify-center rounded-md transition-colors",
+              variant === "default"
+                ? "text-muted-foreground hover:bg-accent hover:text-foreground"
+                : "text-white/60 hover:bg-white/[0.1] hover:text-white",
+            )}
+            type="button"
+            onClick={() => {
+              dismissAttachmentCompressionNotice()
+            }}
+          >
+            <XIcon aria-hidden size={12} />
+          </button>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
   )
 }
 
