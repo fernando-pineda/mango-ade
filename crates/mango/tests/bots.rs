@@ -25,11 +25,16 @@ struct Host {
     daemon: Child,
     guard: Option<Guard>,
     extra_env: Vec<(String, String)>,
+    daemon_cwd: Option<PathBuf>,
 }
 
 impl Host {
     fn start() -> Self {
         Self::with_providers(&fake_provider())
+    }
+
+    fn start_in_home() -> Self {
+        Self::with_options_and_cwd(&fake_provider(), "", &[], |dir| Some(dir.join("home")))
     }
 
     fn with_env(extra_env: &[(&str, &str)]) -> Self {
@@ -45,6 +50,15 @@ impl Host {
     }
 
     fn with_options(providers: &str, login_profile: &str, extra_env: &[(&str, &str)]) -> Self {
+        Self::with_options_and_cwd(providers, login_profile, extra_env, |_| None)
+    }
+
+    fn with_options_and_cwd(
+        providers: &str,
+        login_profile: &str,
+        extra_env: &[(&str, &str)],
+        cwd_fn: impl FnOnce(&Path) -> Option<PathBuf>,
+    ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "mango-bots-test-{}-{}",
@@ -65,19 +79,26 @@ impl Host {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        let daemon = daemon(&dir, &mut guard, &extra_env);
+        let daemon_cwd = cwd_fn(&dir);
+        let daemon = daemon(&dir, &mut guard, &extra_env, daemon_cwd.as_deref());
         Self {
             dir,
             daemon,
             guard: Some(guard),
             extra_env,
+            daemon_cwd,
         }
     }
 
     fn restart(&mut self) {
         self.daemon.kill().unwrap();
         self.daemon.wait().unwrap();
-        self.daemon = daemon(&self.dir, self.guard.as_mut().unwrap(), &self.extra_env);
+        self.daemon = daemon(
+            &self.dir,
+            self.guard.as_mut().unwrap(),
+            &self.extra_env,
+            self.daemon_cwd.as_deref(),
+        );
     }
 
     async fn client(&self) -> Client {
@@ -213,12 +234,20 @@ fn teardown_guard() {
     mango_test_support::guard();
 }
 
-fn daemon(dir: &Path, guard: &mut Guard, extra_env: &[(String, String)]) -> Child {
+fn daemon(
+    dir: &Path,
+    guard: &mut Guard,
+    extra_env: &[(String, String)],
+    daemon_cwd: Option<&Path>,
+) -> Child {
     let mut command = mango(dir);
     command
         .env(CANARY, "visible")
         .env("SHELL", "/bin/bash")
         .env("HOME", dir.join("home"));
+    if let Some(cwd) = daemon_cwd {
+        command.current_dir(cwd);
+    }
     for (key, value) in extra_env {
         command.env(key, value);
     }
@@ -637,7 +666,7 @@ async fn bot_tools_are_a_closed_set_and_prompt_only_top_level_reporting_agents()
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,bots,message_bot"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,bots,message_bot"
     );
 
     let agent = host.reporting_agent();
@@ -3131,4 +3160,287 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
     assert!(nosys_prompts[0].contains(mango_protocol::bots::DEFAULT_TURN_REMINDER));
     assert!(!nosys_prompts[1].contains(mango_protocol::bots::DEFAULT_INITIAL_INSTRUCTIONS));
     assert!(nosys_prompts[1].contains(mango_protocol::bots::DEFAULT_TURN_REMINDER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_close_agent_closes_session_and_subtree() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let workdir = host.dir.join("close-workdir");
+    std::fs::create_dir_all(&workdir).unwrap();
+
+    let spawn_parent = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "parent-close",
+                    "program": "cat",
+                    "dir": workdir.to_string_lossy(),
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&spawn_parent), None, "{spawn_parent:?}");
+
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let parent = listed
+        .iter()
+        .find(|info| info.name == "parent-close")
+        .expect("parent-close in session ls");
+
+    let spawn_child = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "child-close",
+                    "program": "cat",
+                    "parent": parent.id.0,
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&spawn_child), None, "{spawn_child:?}");
+
+    let spawn_solo = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "solo-close",
+                    "program": "cat",
+                    "dir": workdir.to_string_lossy(),
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&spawn_solo), None, "{spawn_solo:?}");
+
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let child = listed
+        .iter()
+        .find(|info| info.name == "child-close")
+        .expect("child-close in session ls");
+    let solo = listed
+        .iter()
+        .find(|info| info.name == "solo-close")
+        .expect("solo-close in session ls");
+
+    let closed_solo = host
+        .turn(
+            bot,
+            &format!(
+                "tool close_agent {}",
+                serde_json::json!({ "agent": solo.id.0, "tree": false })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&closed_solo), None, "{closed_solo:?}");
+    assert!(
+        closed_solo.iter().any(|event| matches!(
+            event,
+            BotEvent::ToolStarted {
+                action: Action::CloseAgent { agent, tree: false },
+                ..
+            } if *agent == solo.id
+        )),
+        "{closed_solo:?}"
+    );
+    assert!(
+        said(&closed_solo).contains(&format!("closed agent {}", solo.id.0)),
+        "{}",
+        said(&closed_solo)
+    );
+
+    let closed_tree = host
+        .turn(
+            bot,
+            &format!(
+                "tool close_agent {}",
+                serde_json::json!({ "agent": parent.id.0 })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&closed_tree), None, "{closed_tree:?}");
+    let tree_reply = said(&closed_tree);
+    assert!(
+        tree_reply.contains(&parent.id.0.to_string()),
+        "{tree_reply}"
+    );
+    assert!(tree_reply.contains(&child.id.0.to_string()), "{tree_reply}");
+
+    let listed_after: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    assert!(
+        listed_after.is_empty(),
+        "all closed sessions should be gone: {listed_after:?}"
+    );
+
+    let missing = host
+        .turn(
+            bot,
+            &format!(
+                "tool close_agent {}",
+                serde_json::json!({ "agent": 999_999 })
+            ),
+        )
+        .await;
+    assert!(failed_tool(&missing).is_some(), "{missing:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_create_agent_refuses_home_default_and_validates_dir() {
+    let host = Host::start_in_home();
+    let bot = create(&host, None).await;
+
+    let omitted = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "home-default",
+                    "program": "cat",
+                })
+            ),
+        )
+        .await;
+    assert!(
+        failed_tool(&omitted).is_some_and(|reason| reason.contains("refusing to default")),
+        "{omitted:?}"
+    );
+
+    let missing_dir = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "missing-dir",
+                    "program": "cat",
+                    "dir": host.dir.join("does-not-exist").to_string_lossy(),
+                })
+            ),
+        )
+        .await;
+    assert!(
+        failed_tool(&missing_dir).is_some_and(|reason| reason.contains("does not exist")),
+        "{missing_dir:?}"
+    );
+
+    let project_dir = host.dir.join("project-repo");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let explicit = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "project-worker",
+                    "program": "cat",
+                    "dir": project_dir.to_string_lossy(),
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&explicit), None, "{explicit:?}");
+
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let worker = listed
+        .iter()
+        .find(|info| info.name == "project-worker")
+        .expect("project-worker in session ls");
+    assert_eq!(worker.cwd, project_dir.to_string_lossy());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_prompt_agent_waits_for_slow_tui_startup_and_tcsaflush() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let workdir = host.dir.join("tui-workdir");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let bin = host.dir.join("tui-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let slow_tui = bin.join("agy");
+    executable(
+        &slow_tui,
+        r#"#!/usr/bin/env python3
+import os, sys, termios, time, tty
+
+# Simulate slow CLI/TUI boot before terminal initialization.
+time.sleep(0.35)
+
+fd = sys.stdin.fileno()
+attrs = termios.tcgetattr(fd)
+# Mirror real TUIs (Ink/Crossterm/Ratatui) that flush unread input on startup.
+termios.tcsetattr(fd, termios.TCSAFLUSH, attrs)
+tty.setraw(fd, when=termios.TCSAFLUSH)
+
+sys.stdout.write("\x1b[?2004hTUI_BOOT_READY\r\n")
+sys.stdout.flush()
+
+buf = b""
+while True:
+    chunk = os.read(fd, 4096)
+    if not chunk:
+        break
+    buf += chunk
+    if b"\x1b[201~" in buf and buf.endswith(b"\r"):
+        start = buf.find(b"\x1b[200~")
+        end = buf.find(b"\x1b[201~")
+        if start != -1 and end > start:
+            payload = buf[start + 6 : end].decode("utf-8", "replace")
+            first_line = payload.split("\r")[0]
+            sys.stdout.write(f"SUBMITTED:{first_line}\r\n")
+            sys.stdout.flush()
+            break
+time.sleep(5)
+"#,
+    );
+
+    let spawned = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "slow-tui",
+                    "program": slow_tui.to_string_lossy(),
+                    "dir": workdir.to_string_lossy(),
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&spawned), None, "{spawned:?}");
+
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let agent = listed
+        .iter()
+        .find(|info| info.name == "slow-tui")
+        .expect("slow-tui in session ls");
+
+    // Immediately prompt without sleeping; paste_and_enter must wait for TUI startup
+    // so TCSAFLUSH does not discard the prompt and bracketed paste + Enter arrive cleanly.
+    let prompted = host
+        .turn(
+            bot,
+            &format!(
+                "tool prompt_agent {}",
+                serde_json::json!({
+                    "agent": agent.id.0,
+                    "text": "ship the fix",
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&prompted), None, "{prompted:?}");
+    host.wait_for_text(agent.id, "SUBMITTED:ship the fix");
 }

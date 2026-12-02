@@ -215,6 +215,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::bot_delete_task,
             commands::bot_run_task,
             commands::compress_attachment,
+            commands::set_app_foreground,
+
         ])
         .run(tauri::generate_context!())
 }

@@ -1024,3 +1024,9 @@ pub async fn compress_attachment(
 ) -> Result<media::CompressedAttachmentDto, CommandError> {
     media::compress_attachment(name, mime_type, bytes, max_bytes).await
 }
+
+#[tauri::command]
+pub fn set_app_foreground(places: State<'_, Places>, active: bool) {
+    places.set_foreground(active);
+}
+

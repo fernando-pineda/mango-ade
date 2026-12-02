@@ -73,6 +73,10 @@ impl Host for FakeHost {
         Ok(String::new())
     }
 
+    async fn close_agent(&self, agent: SessionId, _tree: bool) -> Result<Vec<SessionId>, String> {
+        Ok(vec![agent])
+    }
+
     async fn browse(&self, _bot: BotId, _url: &str) -> Result<(), String> {
         Ok(())
     }

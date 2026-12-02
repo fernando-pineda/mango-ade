@@ -6,7 +6,7 @@ use serde::Serialize;
 use tokio::task::JoinHandle;
 
 use crate::config::PlaceId;
-use crate::place::{Connector, RETRY};
+use crate::place::{Backoff, Connector, wait_retry};
 
 pub type PublishSplit = Arc<dyn Fn(&Split) + Send + Sync>;
 pub type PublishMobileViewing = Arc<dyn Fn(SessionId, bool) + Send + Sync>;
@@ -34,15 +34,31 @@ pub fn start(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_reason = String::new();
+        let mut backoff = Backoff::default();
+        let mut foreground = connector.foreground();
         loop {
-            let reason = follow(place, &connector, &publish, &publish_mobile_viewing)
-                .await
-                .to_string();
+            if !*foreground.borrow() {
+                if foreground.wait_for(|active| *active).await.is_err() {
+                    break;
+                }
+                backoff.reset();
+            }
+            let reason = follow(
+                place,
+                &connector,
+                &publish,
+                &publish_mobile_viewing,
+                &mut backoff,
+            )
+            .await
+            .to_string();
             if reason != last_reason {
                 eprintln!("layout events from {place:?} stopped: {reason}");
                 last_reason = reason;
             }
-            tokio::time::sleep(RETRY).await;
+            if !wait_retry(&mut backoff, &mut foreground).await {
+                break;
+            }
         }
     })
 }
@@ -52,6 +68,7 @@ async fn follow(
     connector: &Connector,
     publish: &PublishSplit,
     publish_mobile_viewing: &PublishMobileViewing,
+    backoff: &mut Backoff,
 ) -> ClientError {
     let mut client = match connector.connect().await {
         Ok(client) => client,
@@ -64,6 +81,7 @@ async fn follow(
         Ok((_, events)) => events,
         Err(error) => return error,
     };
+    backoff.reset();
     loop {
         match events.next().await {
             Some(Ok(SessionEvent::Split {
