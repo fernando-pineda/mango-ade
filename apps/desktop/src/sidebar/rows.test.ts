@@ -72,6 +72,55 @@ describe("sidebar rows", () => {
     expect(sectionOf(entry(1, null, null, NOW).session, false)).toBe("idle")
   })
 
+  it("groups an idle parent under Working while a direct child is working", () => {
+    const rows = sidebarRows([entry(1, null, null), entry(2, 1, "working")], new Set(), new Set())
+    expect(labels(rows)).toEqual(["Working 1", "s1", "-s2"])
+  })
+
+  it("groups a done parent under Working while a direct child is working", () => {
+    const rows = sidebarRows([entry(1, null, "done"), entry(2, 1, "working")], new Set(), new Set())
+    expect(labels(rows)).toEqual(["Working 1", "s1", "-s2"])
+  })
+
+  it("groups an idle or done parent under Working while a nested grandchild is working", () => {
+    const rows = sidebarRows(
+      [
+        entry(1, null, null),
+        entry(2, 1, "done"),
+        entry(3, 2, "working"),
+        entry(4, null, "done"),
+        entry(5, 4, null),
+        entry(6, 5, "working"),
+      ],
+      new Set(),
+      new Set(),
+    )
+    expect(labels(rows)).toEqual(["Working 2", "s1", "-s2", "--s3", "s4", "-s5", "--s6"])
+  })
+
+  it("keeps a waiting parent in Waiting above Working even when a child is working", () => {
+    const rows = sidebarRows(
+      [entry(1, null, "waiting"), entry(2, 1, "working"), entry(3, null, null), entry(4, 3, "working")],
+      new Set(),
+      new Set(),
+    )
+    expect(labels(rows)).toEqual(["Waiting 1", "s1", "-s2", "Working 1", "s3", "-s4"])
+  })
+
+  it("keeps a pinned parent in Pinned even when a child is working", () => {
+    const rows = sidebarRows([entry(1, null, null), entry(2, 1, "working")], new Set(["local:1"]), new Set())
+    expect(labels(rows)).toEqual(["Pinned 1", "s1", "-s2"])
+  })
+
+  it("leaves a done or idle parent in Done or Idle when all children are done or idle", () => {
+    const rows = sidebarRows(
+      [entry(1, null, "done"), entry(2, 1, "done"), entry(3, 1, null), entry(4, null, null), entry(5, 4, "done")],
+      new Set(),
+      new Set(),
+    )
+    expect(labels(rows)).toEqual(["Done 1", "s1", "-s2", "-s3", "Idle 1", "s4", "-s5"])
+  })
+
   it("marks mobileViewing on the viewed row and on a collapsed parent when a child is viewed on mobile", () => {
     const parent = entry(1, null, "working")
     const child = { ...entry(2, 1, "working"), session: { ...entry(2, 1, "working").session, mobileViewing: true } }

@@ -91,6 +91,25 @@ describe("mobile host-only filtering", () => {
     ])
   })
 
+  it("keeps an idle host parent in Working in the mobile drawer while a child worker is working", () => {
+    const hostRoot = makeEntry("host", makeSession({ id: 10, name: "Mango ADE", state: null }))
+    const hostChild = makeEntry("host", makeSession({ id: 11, name: "worker-1", parent: 10, state: "working" }), "host:10", "host:10")
+    const localRoot = makeEntry("local", makeSession({ id: 12, name: "Mac Session", state: "working" }))
+    const sessions = new Map<SessionKey, SessionEntry>([
+      [hostRoot.key, hostRoot],
+      [hostChild.key, hostChild],
+      [localRoot.key, localRoot],
+    ])
+
+    const filtered = hostSessions(sessions)
+    const rows = sidebarRows(filtered.values(), new Set(), new Set())
+    expect(rows.map((row) => (row.kind === "section" ? `section:${row.title}:${String(row.count)}` : `${row.entry.key}@${String(row.depth)}`))).toEqual([
+      "section:Working:1",
+      "host:10@0",
+      "host:11@1",
+    ])
+  })
+
   it("detects when host onboarding is needed", () => {
     const emptySettings: Settings = { host: null, hostError: null, skillFolders: [], appVersion: "0.1.0", protocolVersion: 1 }
     const configuredSettings: Settings = { ...emptySettings, host: { address: "100.64.0.1", name: "vps" } }
