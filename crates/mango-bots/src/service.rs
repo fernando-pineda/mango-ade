@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::DirBuilder;
 use std::future::Future;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -12,10 +12,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
-    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage, BotSpec, BotVideo,
-    Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer,
-    Effort, ListedBot, Login, Model, Outcome, Part, PeerBot, Provider, ProviderStatus, Role,
-    TaskRunStatus,
+    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotFile, BotId, BotImage, BotSpec,
+    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState,
+    Computer, Effort, ListedBot, Login, Model, Outcome, Part, PeerBot, Provider, ProviderStatus,
+    Role, TaskRunStatus,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -55,6 +55,10 @@ const MAX_IMAGES_PER_MESSAGE: usize = 8;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_VIDEOS_PER_MESSAGE: usize = 4;
 const MAX_VIDEO_BYTES: usize = 12 * 1024 * 1024;
+const MAX_DOCUMENTS_PER_MESSAGE: usize = 8;
+const MAX_DOCUMENT_BYTES: usize = 12 * 1024 * 1024;
+const MAX_EMBEDDED_TEXT_BYTES: usize = 256 * 1024;
+const MAX_EMBEDDED_TEXT_TOTAL_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES: usize = 12 * 1024 * 1024;
 const MAX_ATTACHMENT_ID_LEN: usize = 128;
 
@@ -277,17 +281,24 @@ struct BotState {
     unseen_reports: Vec<ChatMessage>,
 }
 
+#[derive(Clone, Copy)]
+struct PromptCaps {
+    image: bool,
+    video: bool,
+    embedded: bool,
+}
+
 struct Running {
     agent: Box<dyn AgentDriver>,
     updates: mpsc::UnboundedReceiver<Value>,
     session: String,
     key: String,
     primed: bool,
-    supports_image: bool,
-    supports_video: bool,
+    caps: PromptCaps,
 }
 
-struct PersistedVideo {
+#[derive(Clone)]
+struct PersistedAttachment {
     mime_type: String,
     name: Option<String>,
     size: u64,
@@ -299,7 +310,8 @@ struct PersistedVideo {
 struct MessageInput {
     text: String,
     images: Vec<BotImage>,
-    videos: Vec<PersistedVideo>,
+    videos: Vec<PersistedAttachment>,
+    files: Vec<PersistedAttachment>,
 }
 
 struct TurnLog {
@@ -355,7 +367,7 @@ impl Turn {
     fn has_output(&self) -> bool {
         lock(&self.log).parts.iter().any(|part| match part {
             Part::Text(text) | Part::Reasoning(text) => !text.is_empty(),
-            Part::Tool { .. } | Part::Image { .. } | Part::Video { .. } => true,
+            Part::Tool { .. } | Part::Image { .. } | Part::Video { .. } | Part::File { .. } => true,
         })
     }
 
@@ -456,7 +468,7 @@ fn parts_to_events(parts: &[Part]) -> Vec<BotEvent> {
                     });
                 }
             }
-            Part::Image { .. } | Part::Video { .. } => {}
+            Part::Image { .. } | Part::Video { .. } | Part::File { .. } => {}
         }
     }
     events
@@ -632,6 +644,7 @@ impl<H: Host> BotsService<H> {
             text: prompt_body,
             images: Vec::new(),
             videos: Vec::new(),
+            files: Vec::new(),
         };
         let limit = tokio::spawn({
             let turn = turn.clone();
@@ -823,14 +836,27 @@ impl<H: Host> Service for BotsService<H> {
             }
             BotsRequest::History(bot) => shared.history(bot),
             BotsRequest::Send { bot, text, images } => {
-                shared.clone().send(bot, text, images, Vec::new(), events)
+                shared
+                    .clone()
+                    .send(bot, text, images, Vec::new(), Vec::new(), events)
             }
             BotsRequest::SendWithAttachments {
                 bot,
                 text,
                 images,
                 videos,
-            } => shared.clone().send(bot, text, images, videos, events),
+            } => shared
+                .clone()
+                .send(bot, text, images, videos, Vec::new(), events),
+            BotsRequest::SendWithFiles {
+                bot,
+                text,
+                images,
+                videos,
+                files,
+            } => shared
+                .clone()
+                .send(bot, text, images, videos, files, events),
             BotsRequest::Attachment { bot, id } => shared.read_attachment(bot, &id),
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
@@ -1619,9 +1645,10 @@ impl<H: Host> Shared<H> {
         text: String,
         images: Vec<BotImage>,
         videos: Vec<BotVideo>,
+        files: Vec<BotFile>,
         events: EventSink<Bots>,
     ) -> Result<BotsResponse, BotsError> {
-        validate_message_input(&text, &images, &videos)?;
+        validate_message_input(&text, &images, &videos, &files)?;
         let bot = self.store.bot(bot)?;
         let turn = Arc::new(Turn::new());
         let (replay, rx) = turn.subscribe();
@@ -1644,6 +1671,16 @@ impl<H: Host> Shared<H> {
                 return Err(error);
             }
         };
+        let persisted_files = match self.persist_file_attachments(bot.id, files) {
+            Ok(persisted) => persisted,
+            Err(error) => {
+                let mut live = self.live();
+                if let Some(state) = live.bots.get_mut(&bot.id) {
+                    state.turn = None;
+                }
+                return Err(error);
+            }
+        };
         tokio::spawn(forward_events(events, replay, rx));
         tokio::spawn(self.run_turn(
             bot,
@@ -1651,6 +1688,7 @@ impl<H: Host> Shared<H> {
                 text,
                 images,
                 videos: persisted_videos,
+                files: persisted_files,
             }),
             turn,
         ));
@@ -1666,22 +1704,30 @@ impl<H: Host> Shared<H> {
             .extension()
             .and_then(|ext| ext.to_str())
             .and_then(attachment_mime_from_extension)
-            .ok_or_else(|| BotsError::Refused("unsupported attachment type".to_owned()))?;
+            .unwrap_or("application/octet-stream");
         let path = self.workspace(bot).join("attachments").join(id);
-        let metadata = match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => metadata,
-            Ok(_) => return Err(BotsError::Refused("attachment not found".to_owned())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(BotsError::Refused("attachment not found".to_owned()));
-            }
-            Err(error) => return Err(storage(error)),
-        };
-        if metadata.len() > MAX_VIDEO_BYTES as u64 {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(&path)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(40) {
+                    BotsError::Refused("attachment not found".to_owned())
+                } else {
+                    storage(error)
+                }
+            })?;
+        let metadata = file.metadata().map_err(storage)?;
+        if !metadata.is_file() {
+            return Err(BotsError::Refused("attachment not found".to_owned()));
+        }
+        if metadata.len() > MAX_DOCUMENT_BYTES as u64 {
             return Err(BotsError::Refused(
                 "attachment exceeds size limit".to_owned(),
             ));
         }
-        let data = std::fs::read(&path).map_err(storage)?;
+        let mut data = Vec::new();
+        io::Read::read_to_end(&mut { file }, &mut data).map_err(storage)?;
         Ok(BotsResponse::Attachment {
             mime_type: mime_type.to_owned(),
             name: Some(id.to_owned()),
@@ -1727,6 +1773,12 @@ impl<H: Host> Shared<H> {
                     name: video.name.clone(),
                     size: video.size,
                     attachment_id: video.attachment_id.clone(),
+                }));
+                user_parts.extend(message.files.iter().map(|file| Part::File {
+                    mime_type: file.mime_type.clone(),
+                    name: file.name.clone(),
+                    size: file.size,
+                    attachment_id: file.attachment_id.clone(),
                 }));
                 if !message.text.is_empty() {
                     user_parts.push(Part::Text(message.text.clone()));
@@ -1987,13 +2039,14 @@ impl<H: Host> Shared<H> {
             }
             return Ok(());
         }
-        let (body, images, videos) = match input {
+        let (body, images, videos, files) = match input {
             Some(message) => (
                 context::with_reports(unseen, &message.text),
                 message.images.as_slice(),
                 message.videos.as_slice(),
+                message.files.as_slice(),
             ),
-            None => (context::report_prompt(unseen), &[][..], &[][..]),
+            None => (context::report_prompt(unseen), &[][..], &[][..], &[][..]),
         };
         let body = context::with_turn_reminder(&bot.spec, &body);
         let prompt_text = if running.primed {
@@ -2010,20 +2063,14 @@ impl<H: Host> Shared<H> {
             let prior_recent = context::without_unseen(recent, unseen);
             context::first_prompt(Some(&system), &memory, &prior_recent, &body)
         };
-        let blocks = match self.prompt_blocks(
-            bot.id,
-            running.supports_image,
-            running.supports_video,
-            prompt_text,
-            images,
-            videos,
-        ) {
-            Ok(blocks) => blocks,
-            Err(error) => {
-                self.live().keys.remove(&running.key);
-                return Err(ReplyError::Fatal(error));
-            }
-        };
+        let blocks =
+            match self.prompt_blocks(bot.id, running.caps, prompt_text, images, videos, files) {
+                Ok(blocks) => blocks,
+                Err(error) => {
+                    self.live().keys.remove(&running.key);
+                    return Err(ReplyError::Fatal(error));
+                }
+            };
         running.primed = true;
         let result = self.prompt(&mut running, blocks, turn).await;
         match result {
@@ -2048,14 +2095,14 @@ impl<H: Host> Shared<H> {
     fn prompt_blocks(
         &self,
         bot: BotId,
-        supports_image: bool,
-        supports_video: bool,
+        caps: PromptCaps,
         prompt_text: String,
         images: &[BotImage],
-        videos: &[PersistedVideo],
+        videos: &[PersistedAttachment],
+        files: &[PersistedAttachment],
     ) -> Result<Vec<Value>, String> {
         let mut notes = Vec::new();
-        if !supports_image && !images.is_empty() {
+        if !caps.image && !images.is_empty() {
             let paths = self.write_workspace_attachments(bot, images)?;
             notes.push(format!(
                 "Attached image files in your workspace (read these files directly):\n{}",
@@ -2090,6 +2137,14 @@ impl<H: Host> Shared<H> {
             ));
         }
 
+        let (file_blocks, file_notes) = file_content_blocks(files, caps.embedded);
+        if !file_notes.is_empty() {
+            notes.push(format!(
+                "Attached files in your workspace (read these files directly):\n{}",
+                file_notes.join("\n")
+            ));
+        }
+
         let combined_text = if notes.is_empty() {
             prompt_text
         } else if prompt_text.trim().is_empty() {
@@ -2100,11 +2155,11 @@ impl<H: Host> Shared<H> {
 
         let mut blocks = Vec::new();
         let has_native_media =
-            (supports_image && !images.is_empty()) || (supports_video && !videos.is_empty());
-        if !combined_text.is_empty() || !has_native_media {
+            (caps.image && !images.is_empty()) || (caps.video && !videos.is_empty());
+        if !combined_text.is_empty() || (!has_native_media && file_blocks.is_empty()) {
             blocks.push(json!({ "type": "text", "text": combined_text }));
         }
-        if supports_image {
+        if caps.image {
             for image in images {
                 blocks.push(json!({
                     "type": "image",
@@ -2113,7 +2168,7 @@ impl<H: Host> Shared<H> {
                 }));
             }
         }
-        if supports_video {
+        if caps.video {
             for video in videos {
                 blocks.push(json!({
                     "type": "video",
@@ -2122,6 +2177,7 @@ impl<H: Host> Shared<H> {
                 }));
             }
         }
+        blocks.extend(file_blocks);
         Ok(blocks)
     }
 
@@ -2129,29 +2185,63 @@ impl<H: Host> Shared<H> {
         &self,
         bot: BotId,
         videos: Vec<BotVideo>,
-    ) -> Result<Vec<PersistedVideo>, BotsError> {
-        if videos.is_empty() {
+    ) -> Result<Vec<PersistedAttachment>, BotsError> {
+        self.persist_attachment_items(
+            bot,
+            videos
+                .into_iter()
+                .map(|video| (video.mime_type, video.name, video.data))
+                .collect(),
+            |mime, _| video_extension(mime).unwrap_or("bin").to_owned(),
+            "video",
+        )
+    }
+
+    fn persist_file_attachments(
+        &self,
+        bot: BotId,
+        files: Vec<BotFile>,
+    ) -> Result<Vec<PersistedAttachment>, BotsError> {
+        self.persist_attachment_items(
+            bot,
+            files
+                .into_iter()
+                .map(|file| (sanitize_mime_type(&file.mime_type), file.name, file.data))
+                .collect(),
+            attachment_extension,
+            "file",
+        )
+    }
+
+    fn persist_attachment_items(
+        &self,
+        bot: BotId,
+        items: Vec<(String, Option<String>, Vec<u8>)>,
+        ext_of: impl Fn(&str, Option<&str>) -> String,
+        default_stem: &'static str,
+    ) -> Result<Vec<PersistedAttachment>, BotsError> {
+        if items.is_empty() {
             return Ok(Vec::new());
         }
         let dir = self.workspace(bot).join("attachments");
         private_dir(&dir).map_err(storage)?;
         let stamp = now_ms();
-        let mut persisted = Vec::with_capacity(videos.len());
-        for video in videos {
-            let ext = video_extension(&video.mime_type).unwrap_or("bin");
+        let mut persisted = Vec::with_capacity(items.len());
+        for (mime_type, name, data) in items {
+            let ext = ext_of(&mime_type, name.as_deref());
             let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
             let filename =
-                safe_attachment_filename(stamp, seq, video.name.as_deref(), ext, "video");
+                safe_attachment_filename(stamp, seq, name.as_deref(), &ext, default_stem);
             let abs_path = dir.join(&filename);
-            std::fs::write(&abs_path, &video.data).map_err(storage)?;
-            let size = video.data.len() as u64;
-            persisted.push(PersistedVideo {
-                mime_type: video.mime_type,
-                name: video.name,
+            std::fs::write(&abs_path, &data).map_err(storage)?;
+            let size = data.len() as u64;
+            persisted.push(PersistedAttachment {
+                mime_type,
+                name,
                 size,
                 attachment_id: filename,
                 abs_path,
-                data: video.data,
+                data,
             });
         }
         Ok(persisted)
@@ -2242,12 +2332,12 @@ impl<H: Host> Shared<H> {
             .initialize()
             .await
             .map_err(|error| self.classify_agent_failure(&spec.id, error))?;
-        let supports_image = initialized["agentCapabilities"]["promptCapabilities"]["image"]
-            .as_bool()
-            .unwrap_or(false);
-        let supports_video = initialized["agentCapabilities"]["promptCapabilities"]["video"]
-            .as_bool()
-            .unwrap_or(false);
+        let capabilities = &initialized["agentCapabilities"]["promptCapabilities"];
+        let caps = PromptCaps {
+            image: capabilities["image"].as_bool().unwrap_or(false),
+            video: capabilities["video"].as_bool().unwrap_or(false),
+            embedded: capabilities["embeddedContext"].as_bool().unwrap_or(false),
+        };
         let mode = context::system_prompt_mode(&initialized);
         let mut params = json!({
             "cwd": workspace,
@@ -2308,8 +2398,7 @@ impl<H: Host> Shared<H> {
             session: session_id,
             key,
             primed: false,
-            supports_image,
-            supports_video,
+            caps,
         })
     }
 
@@ -3519,13 +3608,205 @@ fn attachment_mime_from_extension(ext: &str) -> Option<&'static str> {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "webp" => Some("image/webp"),
         "gif" => Some("image/gif"),
+        "svg" => Some("image/svg+xml"),
         "mp4" => Some("video/mp4"),
         "webm" => Some("video/webm"),
         "mov" => Some("video/quicktime"),
         "mkv" => Some("video/x-matroska"),
         "ogv" | "ogg" => Some("video/ogg"),
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "m4a" => Some("audio/mp4"),
+        "pdf" => Some("application/pdf"),
+        "txt" | "log" => Some("text/plain"),
+        "md" => Some("text/markdown"),
+        "csv" => Some("text/csv"),
+        "json" => Some("application/json"),
+        "xml" => Some("application/xml"),
+        "html" | "htm" => Some("text/html"),
+        "css" => Some("text/css"),
+        "js" | "mjs" => Some("application/javascript"),
+        "ts" | "tsx" => Some("text/plain"),
+        "rs" | "py" | "go" | "java" | "c" | "h" | "cpp" | "rb" | "sh" | "zsh" => Some("text/plain"),
+        "toml" => Some("application/toml"),
+        "yaml" | "yml" => Some("application/yaml"),
+        "doc" => Some("application/msword"),
+        "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "xls" => Some("application/vnd.ms-excel"),
+        "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "ppt" => Some("application/vnd.ms-powerpoint"),
+        "pptx" => Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        "zip" => Some("application/zip"),
+        "tar" => Some("application/x-tar"),
+        "gz" => Some("application/gzip"),
         _ => None,
     }
+}
+
+fn sanitize_mime_type(raw: &str) -> String {
+    let mime = raw.trim();
+    let valid = !mime.is_empty()
+        && mime.len() <= 127
+        && mime.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'/' | b'.' | b'-' | b'_' | b'+' | b'!' | b'#' | b'&' | b'^' | b'$' | b'*'
+                )
+        });
+    if valid {
+        mime.to_owned()
+    } else {
+        "application/octet-stream".to_owned()
+    }
+}
+
+fn attachment_extension(mime_type: &str, name: Option<&str>) -> String {
+    let from_mime = match mime_type {
+        "application/pdf" => Some("pdf"),
+        "application/msword" => Some("doc"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
+        "application/vnd.ms-excel" => Some("xls"),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
+        "application/vnd.ms-powerpoint" => Some("ppt"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => Some("pptx"),
+        "application/zip" => Some("zip"),
+        "application/x-tar" => Some("tar"),
+        "application/gzip" => Some("gz"),
+        "application/json" => Some("json"),
+        "application/xml" => Some("xml"),
+        "application/javascript" => Some("js"),
+        "application/toml" => Some("toml"),
+        "application/yaml" => Some("yaml"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/wav" => Some("wav"),
+        "audio/mp4" => Some("m4a"),
+        _ => None,
+    };
+    let raw = from_mime.map(str::to_owned).or_else(|| {
+        name.and_then(|value| std::path::Path::new(value).extension())
+            .and_then(|ext| ext.to_str())
+            .map(str::to_owned)
+    });
+    let sanitized: String = raw
+        .unwrap_or_else(|| "bin".to_owned())
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .take(10)
+        .collect::<String>()
+        .to_lowercase();
+    if sanitized.is_empty() {
+        "bin".to_owned()
+    } else {
+        sanitized
+    }
+}
+
+const TEXT_PAYLOAD_MIMES: &[&str] = &[
+    "application/json",
+    "application/xml",
+    "application/javascript",
+    "application/x-javascript",
+    "application/toml",
+    "application/yaml",
+    "application/x-yaml",
+    "application/sql",
+    "application/x-sh",
+    "application/xhtml+xml",
+];
+
+const TEXT_PAYLOAD_EXTENSIONS: &[&str] = &[
+    "c", "cc", "cfg", "conf", "cpp", "css", "csv", "diff", "env", "go", "h", "hh", "hpp", "html",
+    "htm", "ini", "java", "js", "json", "jsx", "log", "md", "mjs", "patch", "py", "rb", "rs", "sh",
+    "sql", "svg", "toml", "ts", "tsx", "txt", "xml", "yaml", "yml", "zsh",
+];
+
+fn is_text_payload(mime_type: &str, name: Option<&str>) -> bool {
+    let mime = mime_type.trim().to_lowercase();
+    if mime.starts_with("text/") {
+        return true;
+    }
+    if TEXT_PAYLOAD_MIMES.contains(&mime.as_str()) {
+        return true;
+    }
+    name.and_then(|value| std::path::Path::new(value).extension())
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| TEXT_PAYLOAD_EXTENSIONS.contains(&ext.to_lowercase().as_str()))
+}
+
+fn file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut encoded = String::with_capacity(raw.len() + 8);
+    encoded.push_str("file://");
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+fn file_content_blocks(
+    files: &[PersistedAttachment],
+    supports_embedded: bool,
+) -> (Vec<Value>, Vec<String>) {
+    let mut blocks = Vec::new();
+    let mut notes = Vec::new();
+    let mut text_budget = MAX_EMBEDDED_TEXT_TOTAL_BYTES;
+    for file in files {
+        let display_name = context::sanitize_display_name(
+            file.name
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or(file.attachment_id.as_str()),
+        );
+        let uri = file_uri(&file.abs_path);
+        notes.push(format!(
+            "- attachments/{} (name: {}, mime: {}, size: {} bytes, path: {})",
+            file.attachment_id,
+            display_name,
+            file.mime_type,
+            file.size,
+            file.abs_path.display()
+        ));
+        let text_kind = is_text_payload(&file.mime_type, file.name.as_deref());
+        let text_payload = text_kind
+            && file.data.len() <= MAX_EMBEDDED_TEXT_BYTES
+            && file.data.len() <= text_budget
+            && std::str::from_utf8(&file.data).is_ok();
+        if supports_embedded && text_payload {
+            text_budget = text_budget.saturating_sub(file.data.len());
+            let text = std::str::from_utf8(&file.data).unwrap_or_default();
+            blocks.push(json!({
+                "type": "resource",
+                "resource": {
+                    "uri": uri,
+                    "mimeType": file.mime_type,
+                    "text": text,
+                },
+            }));
+        } else if supports_embedded && !text_kind {
+            blocks.push(json!({
+                "type": "resource",
+                "resource": {
+                    "uri": uri,
+                    "mimeType": file.mime_type,
+                    "blob": STANDARD.encode(&file.data),
+                },
+            }));
+        } else {
+            blocks.push(json!({
+                "type": "resource_link",
+                "uri": uri,
+                "name": display_name,
+                "mimeType": file.mime_type,
+                "size": file.size,
+            }));
+        }
+    }
+    (blocks, notes)
 }
 
 fn is_valid_attachment_id(id: &str) -> bool {
@@ -3572,11 +3853,12 @@ fn validate_message_input(
     text: &str,
     images: &[BotImage],
     videos: &[BotVideo],
+    files: &[BotFile],
 ) -> Result<(), BotsError> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(BotsError::Refused("the message is too long".to_owned()));
     }
-    if text.trim().is_empty() && images.is_empty() && videos.is_empty() {
+    if text.trim().is_empty() && images.is_empty() && videos.is_empty() && files.is_empty() {
         return Err(BotsError::Refused("the message is empty".to_owned()));
     }
     if images.len() > MAX_IMAGES_PER_MESSAGE {
@@ -3587,6 +3869,11 @@ fn validate_message_input(
     if videos.len() > MAX_VIDEOS_PER_MESSAGE {
         return Err(BotsError::Refused(format!(
             "attach at most {MAX_VIDEOS_PER_MESSAGE} videos per message"
+        )));
+    }
+    if files.len() > MAX_DOCUMENTS_PER_MESSAGE {
+        return Err(BotsError::Refused(format!(
+            "attach at most {MAX_DOCUMENTS_PER_MESSAGE} files per message"
         )));
     }
     let mut total = 0usize;
@@ -3628,6 +3915,22 @@ fn validate_message_input(
             ));
         }
         total = total.saturating_add(video.data.len());
+        if total > MAX_TOTAL_ATTACHMENT_BYTES {
+            return Err(BotsError::Refused(
+                "the attached files exceed the 12 MiB message limit".to_owned(),
+            ));
+        }
+    }
+    for file in files {
+        if file.data.is_empty() {
+            return Err(BotsError::Refused("the attached file is empty".to_owned()));
+        }
+        if file.data.len() > MAX_DOCUMENT_BYTES {
+            return Err(BotsError::Refused(
+                "an attached file exceeds the 12 MiB limit".to_owned(),
+            ));
+        }
+        total = total.saturating_add(file.data.len());
         if total > MAX_TOTAL_ATTACHMENT_BYTES {
             return Err(BotsError::Refused(
                 "the attached files exceed the 12 MiB message limit".to_owned(),
@@ -3928,39 +4231,39 @@ mod tests {
             name: Some("a.png".to_owned()),
             data: vec![1, 2, 3],
         };
-        assert!(validate_message_input("", std::slice::from_ref(&ok), &[]).is_ok());
-        assert!(validate_message_input("   ", &[], &[]).is_err());
+        assert!(validate_message_input("", std::slice::from_ref(&ok), &[], &[]).is_ok());
+        assert!(validate_message_input("   ", &[], &[], &[]).is_err());
 
         let bad_mime = BotImage {
             mime_type: "image/svg+xml".to_owned(),
             name: None,
             data: vec![1, 2, 3],
         };
-        assert!(validate_message_input("hi", &[bad_mime], &[]).is_err());
+        assert!(validate_message_input("hi", &[bad_mime], &[], &[]).is_err());
 
         let empty_bytes = BotImage {
             mime_type: "image/png".to_owned(),
             name: None,
             data: Vec::new(),
         };
-        assert!(validate_message_input("hi", &[empty_bytes], &[]).is_err());
+        assert!(validate_message_input("hi", &[empty_bytes], &[], &[]).is_err());
 
         let too_many = vec![ok.clone(); MAX_IMAGES_PER_MESSAGE + 1];
-        assert!(validate_message_input("hi", &too_many, &[]).is_err());
+        assert!(validate_message_input("hi", &too_many, &[], &[]).is_err());
 
         let oversized = BotImage {
             mime_type: "image/jpeg".to_owned(),
             name: None,
             data: vec![0; MAX_IMAGE_BYTES + 1],
         };
-        assert!(validate_message_input("hi", &[oversized], &[]).is_err());
+        assert!(validate_message_input("hi", &[oversized], &[], &[]).is_err());
 
         let ok_video = BotVideo {
             mime_type: "video/mp4".to_owned(),
             name: Some("clip.mp4".to_owned()),
             data: vec![0, 0, 0, 24, b'f', b't', b'y', b'p'],
         };
-        assert!(validate_message_input("", &[], std::slice::from_ref(&ok_video)).is_ok());
+        assert!(validate_message_input("", &[], std::slice::from_ref(&ok_video), &[]).is_ok());
         for mime in [
             "video/mp4",
             "video/webm",
@@ -3973,7 +4276,7 @@ mod tests {
                 name: None,
                 data: vec![1, 2, 3],
             };
-            assert!(validate_message_input("", &[], &[v]).is_ok(), "{mime}");
+            assert!(validate_message_input("", &[], &[v], &[]).is_ok(), "{mime}");
         }
 
         let bad_video_mime = BotVideo {
@@ -3981,24 +4284,24 @@ mod tests {
             name: Some("clip.avi".to_owned()),
             data: vec![1, 2, 3],
         };
-        assert!(validate_message_input("hi", &[], &[bad_video_mime]).is_err());
+        assert!(validate_message_input("hi", &[], &[bad_video_mime], &[]).is_err());
 
         let empty_video = BotVideo {
             mime_type: "video/mp4".to_owned(),
             name: None,
             data: Vec::new(),
         };
-        assert!(validate_message_input("hi", &[], &[empty_video]).is_err());
+        assert!(validate_message_input("hi", &[], &[empty_video], &[]).is_err());
 
         let too_many_videos = vec![ok_video.clone(); MAX_VIDEOS_PER_MESSAGE + 1];
-        assert!(validate_message_input("hi", &[], &too_many_videos).is_err());
+        assert!(validate_message_input("hi", &[], &too_many_videos, &[]).is_err());
 
         let oversized_video = BotVideo {
             mime_type: "video/webm".to_owned(),
             name: None,
             data: vec![0; MAX_VIDEO_BYTES + 1],
         };
-        assert!(validate_message_input("hi", &[], &[oversized_video]).is_err());
+        assert!(validate_message_input("hi", &[], &[oversized_video], &[]).is_err());
 
         let combined_img = BotImage {
             mime_type: "image/png".to_owned(),
@@ -4010,13 +4313,200 @@ mod tests {
             name: None,
             data: vec![0; 6 * 1024 * 1024],
         };
-        assert!(validate_message_input("hi", &[combined_img], &[combined_vid]).is_err());
+        assert!(validate_message_input("hi", &[combined_img], &[combined_vid], &[]).is_err());
 
         assert!(is_valid_attachment_id("1700000000000-0-clip.mp4"));
         assert!(!is_valid_attachment_id("../secret.mp4"));
         assert!(!is_valid_attachment_id("sub/clip.mp4"));
         assert!(!is_valid_attachment_id(".hidden.mp4"));
         assert!(!is_valid_attachment_id(""));
+    }
+
+    #[test]
+    fn validate_message_input_enforces_file_limits() {
+        use mango_protocol::bots::BotFile;
+
+        let ok = BotFile {
+            mime_type: "application/pdf".to_owned(),
+            name: Some("doc.pdf".to_owned()),
+            data: vec![37, 80, 68, 70],
+        };
+        assert!(validate_message_input("", &[], &[], std::slice::from_ref(&ok)).is_ok());
+        assert!(validate_message_input("   ", &[], &[], &[]).is_err());
+
+        let empty = BotFile {
+            mime_type: "text/plain".to_owned(),
+            name: None,
+            data: Vec::new(),
+        };
+        assert!(validate_message_input("hi", &[], &[], &[empty]).is_err());
+
+        let too_many = vec![ok.clone(); MAX_DOCUMENTS_PER_MESSAGE + 1];
+        assert!(validate_message_input("hi", &[], &[], &too_many).is_err());
+
+        let oversized = BotFile {
+            mime_type: "application/zip".to_owned(),
+            name: Some("big.zip".to_owned()),
+            data: vec![0; MAX_DOCUMENT_BYTES + 1],
+        };
+        assert!(validate_message_input("hi", &[], &[], &[oversized]).is_err());
+
+        let img = BotImage {
+            mime_type: "image/png".to_owned(),
+            name: None,
+            data: vec![0; 7 * 1024 * 1024],
+        };
+        let doc = BotFile {
+            mime_type: "application/pdf".to_owned(),
+            name: None,
+            data: vec![0; 6 * 1024 * 1024],
+        };
+        assert!(validate_message_input("hi", &[img], &[], &[doc]).is_err());
+    }
+
+    fn persisted_file(mime: &str, name: Option<&str>, data: Vec<u8>) -> PersistedAttachment {
+        let ext = attachment_extension(mime, name);
+        let attachment_id = safe_attachment_filename(1, 0, name, &ext, "file");
+        let abs_path = PathBuf::from("/tmp/ws/attachments").join(&attachment_id);
+        PersistedAttachment {
+            mime_type: mime.to_owned(),
+            name: name.map(str::to_owned),
+            size: data.len() as u64,
+            attachment_id,
+            abs_path,
+            data,
+        }
+    }
+
+    #[test]
+    fn file_content_blocks_embed_text_and_blob_when_capable_and_link_otherwise() {
+        let text = persisted_file("text/markdown", Some("notes.md"), b"# Hello\n".to_vec());
+        let pdf = persisted_file("application/pdf", Some("doc.pdf"), vec![37, 80, 68, 70, 45]);
+        let zip = persisted_file("application/zip", Some("a.zip"), vec![80, 75, 3, 4]);
+        let files = vec![text.clone(), pdf.clone(), zip.clone()];
+
+        let (blocks, notes) = file_content_blocks(&files, true);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(notes.len(), 3);
+        assert_eq!(blocks[0]["type"], "resource");
+        assert_eq!(blocks[0]["resource"]["text"], "# Hello\n");
+        assert_eq!(blocks[0]["resource"]["mimeType"], "text/markdown");
+        assert!(
+            blocks[0]["resource"]["uri"]
+                .as_str()
+                .unwrap()
+                .starts_with("file:///tmp/ws/attachments/")
+        );
+        assert_eq!(blocks[1]["type"], "resource");
+        assert_eq!(blocks[1]["resource"]["mimeType"], "application/pdf");
+        assert_eq!(
+            blocks[1]["resource"]["blob"],
+            STANDARD.encode([37, 80, 68, 70, 45])
+        );
+        assert_eq!(blocks[2]["type"], "resource");
+        assert!(blocks[2]["resource"]["blob"].is_string());
+        assert!(notes[0].contains("name: notes.md"));
+        assert!(notes[0].contains("mime: text/markdown"));
+        assert!(notes[0].contains("size: 8 bytes"));
+        assert!(notes[0].contains("path: /tmp/ws/attachments/"));
+
+        let (blocks, notes) = file_content_blocks(&files, false);
+        assert_eq!(blocks.len(), 3);
+        for block in &blocks {
+            assert_eq!(block["type"], "resource_link");
+            assert!(block["name"].is_string());
+            assert!(block["size"].is_u64());
+        }
+        assert!(notes[1].contains("name: doc.pdf"));
+
+        let big_text = persisted_file(
+            "text/plain",
+            Some("big.txt"),
+            vec![b'a'; MAX_EMBEDDED_TEXT_BYTES + 1],
+        );
+        let (blocks, _) = file_content_blocks(&[big_text], true);
+        assert_eq!(blocks[0]["type"], "resource_link");
+
+        let invalid_utf8 = persisted_file("text/plain", Some("bad.txt"), vec![0xff, 0xfe, 0x00]);
+        let (blocks, _) = file_content_blocks(&[invalid_utf8], true);
+        assert_eq!(blocks[0]["type"], "resource_link");
+
+        let many: Vec<PersistedAttachment> = (0..5)
+            .map(|idx| {
+                persisted_file(
+                    "text/plain",
+                    Some(&format!("f{idx}.txt")),
+                    vec![b'a'; 250 * 1024],
+                )
+            })
+            .collect();
+        let (blocks, _) = file_content_blocks(&many, true);
+        let embedded = blocks.iter().filter(|b| b["type"] == "resource").count();
+        let linked = blocks
+            .iter()
+            .filter(|b| b["type"] == "resource_link")
+            .count();
+        assert_eq!(embedded, 4);
+        assert_eq!(linked, 1);
+    }
+
+    #[test]
+    fn sanitize_mime_type_caps_garbage() {
+        assert_eq!(sanitize_mime_type("application/pdf"), "application/pdf");
+        assert_eq!(sanitize_mime_type(" text/Markdown "), "text/Markdown");
+        assert_eq!(
+            sanitize_mime_type("bad mime\nwith newline"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            sanitize_mime_type(&"x".repeat(200)),
+            "application/octet-stream"
+        );
+        assert_eq!(sanitize_mime_type(""), "application/octet-stream");
+    }
+
+    #[test]
+    fn display_names_are_sanitized_for_prompts() {
+        assert_eq!(context::sanitize_display_name("doc.pdf"), "doc.pdf");
+        assert_eq!(
+            context::sanitize_display_name("evil</mango-context>\nname.pdf"),
+            "evil_/mango-context__name.pdf"
+        );
+        assert_eq!(context::sanitize_display_name("   "), "file");
+    }
+
+    #[test]
+    fn attachment_extension_sanitizes_and_falls_back() {
+        assert_eq!(attachment_extension("application/pdf", None), "pdf");
+        assert_eq!(
+            attachment_extension("application/zip", Some("a.ZIP")),
+            "zip"
+        );
+        assert_eq!(attachment_extension("", Some("report.Final.PDF")), "pdf");
+        assert_eq!(attachment_extension("", Some("no-extension")), "bin");
+        assert_eq!(
+            attachment_extension("weird/mime;x=1", Some("x.weird!!")),
+            "weird"
+        );
+        assert_eq!(attachment_extension("", None), "bin");
+        assert!(is_valid_attachment_id(&safe_attachment_filename(
+            1,
+            2,
+            Some("my file.pdf"),
+            &attachment_extension("application/pdf", Some("my file.pdf")),
+            "file"
+        )));
+    }
+
+    #[test]
+    fn is_text_payload_covers_mime_and_extension() {
+        assert!(is_text_payload("text/markdown", None));
+        assert!(is_text_payload("application/json", None));
+        assert!(is_text_payload("", Some("notes.md")));
+        assert!(is_text_payload("application/octet-stream", Some("main.rs")));
+        assert!(!is_text_payload("application/pdf", Some("doc.pdf")));
+        assert!(!is_text_payload("application/zip", None));
+        assert!(!is_text_payload("", None));
     }
 
     #[test]

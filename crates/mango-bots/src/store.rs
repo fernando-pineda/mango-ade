@@ -1154,4 +1154,25 @@ mod tests {
         store.add_message(bot.id, &message).unwrap();
         assert_eq!(store.history(bot.id, 10).unwrap(), vec![message]);
     }
+
+    #[test]
+    fn file_parts_round_trip_in_history() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("files")).unwrap();
+        let message = ChatMessage {
+            role: Role::User,
+            parts: vec![
+                Part::File {
+                    mime_type: "application/pdf".to_owned(),
+                    name: Some("report.pdf".to_owned()),
+                    size: 617,
+                    attachment_id: "1700-2-report.pdf".to_owned(),
+                },
+                Part::Text("What does page 1 say?".to_owned()),
+            ],
+            sent_at_ms: 100,
+        };
+        store.add_message(bot.id, &message).unwrap();
+        assert_eq!(store.history(bot.id, 10).unwrap(), vec![message]);
+    }
 }

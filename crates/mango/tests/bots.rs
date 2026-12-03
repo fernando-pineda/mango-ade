@@ -2707,6 +2707,254 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_history() {
+    use mango_protocol::bots::BotFile;
+
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"embedded\"\nlabel = \"Embedded\"\ncommand = \"{}\"\nrestricted = true\n[provider.env]\nFAKE_ACP_EMBEDDED_CAPABLE = \"1\"\n",
+        fake_provider(),
+        fake_agent().display()
+    );
+    let host = Host::with_providers(&providers);
+
+    let mut embedded_spec = spec(None);
+    embedded_spec.provider = "embedded".to_owned();
+    let BotsResponse::Bot(embedded) = host.request(BotsRequest::Create(embedded_spec)).await else {
+        panic!("create embedded failed");
+    };
+    let bot = embedded.id;
+
+    let pdf = vec![37, 80, 68, 70, 45, 49, 46, 52, 37, 37];
+    let md = b"# Notes\nPage one says hello mango.\n".to_vec();
+    let zip = vec![80, 75, 3, 4, 5, 6, 7, 8];
+
+    let mut client = host.client().await;
+    let (response, mut events) = client
+        .request_stream::<Bots>(BotsRequest::SendWithFiles {
+            bot,
+            text: "what does page 1 say?".to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: vec![
+                BotFile {
+                    mime_type: "application/pdf".to_owned(),
+                    name: Some("doc.pdf".to_owned()),
+                    data: pdf.clone(),
+                },
+                BotFile {
+                    mime_type: "text/markdown".to_owned(),
+                    name: Some("notes.md".to_owned()),
+                    data: md.clone(),
+                },
+                BotFile {
+                    mime_type: "application/zip".to_owned(),
+                    name: Some("bundle.zip".to_owned()),
+                    data: zip.clone(),
+                },
+            ],
+        })
+        .await
+        .unwrap();
+    assert_eq!(response, BotsResponse::Accepted);
+    let mut seen = Vec::new();
+    while let Some(event) = events.next().await {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        seen.push(event);
+        if last {
+            break;
+        }
+    }
+    let reply = said(&seen);
+    assert!(reply.contains("resources=3"), "{reply}");
+    assert!(reply.contains("Page one says hello mango."), "{reply}");
+    assert!(reply.contains("application/pdf:"), "{reply}");
+    assert!(reply.contains("application/zip:"), "{reply}");
+    assert!(reply.contains("- attachments/"), "{reply}");
+    assert!(reply.contains("name: doc.pdf"), "{reply}");
+    assert!(reply.contains("size: 10 bytes"), "{reply}");
+
+    let BotsResponse::History {
+        messages,
+        replying: None,
+    } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    let mut file_parts = Vec::new();
+    for part in &messages[0].parts {
+        if let Part::File {
+            mime_type,
+            name,
+            size,
+            attachment_id,
+        } = part
+        {
+            file_parts.push((
+                mime_type.clone(),
+                name.clone(),
+                *size,
+                attachment_id.clone(),
+            ));
+        }
+    }
+    assert_eq!(file_parts.len(), 3, "{:?}", messages[0].parts);
+    assert_eq!(file_parts[0].0, "application/pdf");
+    assert_eq!(file_parts[0].1.as_deref(), Some("doc.pdf"));
+    assert_eq!(file_parts[0].2, pdf.len() as u64);
+    assert!(file_parts[0].3.ends_with("-doc.pdf"), "{}", file_parts[0].3);
+    assert_eq!(file_parts[1].0, "text/markdown");
+    assert_eq!(file_parts[2].0, "application/zip");
+    assert!(
+        file_parts[2].3.ends_with("-bundle.zip"),
+        "{}",
+        file_parts[2].3
+    );
+    assert!(
+        messages[0]
+            .parts
+            .iter()
+            .any(|part| matches!(part, Part::Text(text) if text == "what does page 1 say?"))
+    );
+
+    let pdf_id = file_parts[0].3.clone();
+    let fetched = host
+        .request(BotsRequest::Attachment {
+            bot,
+            id: pdf_id.clone(),
+        })
+        .await;
+    assert_eq!(
+        fetched,
+        BotsResponse::Attachment {
+            mime_type: "application/pdf".to_owned(),
+            name: Some(pdf_id),
+            data: pdf.clone(),
+        }
+    );
+
+    let zip_id = file_parts[2].3.clone();
+    let fetched_zip = host
+        .request(BotsRequest::Attachment {
+            bot,
+            id: zip_id.clone(),
+        })
+        .await;
+    assert_eq!(
+        fetched_zip,
+        BotsResponse::Attachment {
+            mime_type: "application/zip".to_owned(),
+            name: Some(zip_id),
+            data: zip.clone(),
+        }
+    );
+
+    fn find_files(root: &Path, needle: &str, found: &mut Vec<PathBuf>) {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    find_files(&path, needle, found);
+                } else if path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().contains(needle))
+                {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    let mut stored = Vec::new();
+    find_files(&host.dir, "-doc.pdf", &mut stored);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(std::fs::read(&stored[0]).unwrap(), pdf);
+    let mut stored_zip = Vec::new();
+    find_files(&host.dir, "-bundle.zip", &mut stored_zip);
+    assert_eq!(stored_zip.len(), 1, "{stored_zip:?}");
+    assert_eq!(std::fs::read(&stored_zip[0]).unwrap(), zip);
+
+    let mut plain_spec = spec(None);
+    plain_spec.provider = "fake".to_owned();
+    let BotsResponse::Bot(plain) = host.request(BotsRequest::Create(plain_spec)).await else {
+        panic!("create plain failed");
+    };
+    let mut client2 = host.client().await;
+    let (response2, mut events2) = client2
+        .request_stream::<Bots>(BotsRequest::SendWithFiles {
+            bot: plain.id,
+            text: "read the notes".to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: vec![BotFile {
+                mime_type: "text/markdown".to_owned(),
+                name: Some("notes.md".to_owned()),
+                data: md.clone(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(response2, BotsResponse::Accepted);
+    let mut seen2 = Vec::new();
+    while let Some(event) = events2.next().await {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        seen2.push(event);
+        if last {
+            break;
+        }
+    }
+    let link_reply = said(&seen2);
+    assert!(link_reply.contains("resources=1"), "{link_reply}");
+    assert!(link_reply.contains("links="), "{link_reply}");
+    assert!(link_reply.contains("file://"), "{link_reply}");
+    assert!(
+        link_reply.contains("|notes.md|text/markdown"),
+        "{link_reply}"
+    );
+    assert!(link_reply.contains("name: notes.md"), "{link_reply}");
+    assert!(
+        !link_reply.contains("Page one says hello mango."),
+        "{link_reply}"
+    );
+
+    let mut client3 = host.client().await;
+    let (response3, _) = client3
+        .request_stream::<Bots>(BotsRequest::SendWithFiles {
+            bot,
+            text: "too big".to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: vec![BotFile {
+                mime_type: "application/pdf".to_owned(),
+                name: None,
+                data: vec![0; 12 * 1024 * 1024 + 1],
+            }],
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(response3, BotsResponse::Error(BotsError::Refused(_))),
+        "{response3:?}"
+    );
+
+    let mut client4 = host.client().await;
+    let (response4, _) = client4
+        .request_stream::<Bots>(BotsRequest::SendWithFiles {
+            bot,
+            text: "   ".to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(response4, BotsResponse::Error(BotsError::Refused(_))),
+        "{response4:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn stop_waits_for_turn_completion_and_kills_unresponsive_agent_cleanly() {
     let host = Host::start();
     let bot = create(&host, None).await;
