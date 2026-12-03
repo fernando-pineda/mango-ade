@@ -1,10 +1,11 @@
 import type { FileUIPart } from "ai"
 import * as v from "valibot"
 
+import { isSupportedImageMime, isSupportedVideoMime } from "@/components/ai-elements/prompt-attachments"
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 
-import type { BotImageInput, BotVideoInput } from "./ipc"
+import type { BotFileInput, BotImageInput, BotVideoInput } from "./ipc"
 
 export const BOT_QUEUES_STORAGE_KEY = "mango.bot-queues.v1"
 
@@ -127,17 +128,12 @@ function commitQueues(next: ReadonlyMap<string, BotQueueState>): { ok: true } | 
 }
 
 function toQueuedAttachments(files: readonly FileUIPart[]): QueuedBotImage[] {
-  return files.flatMap((file) => {
-    if (!file.mediaType.startsWith("image/") && !file.mediaType.startsWith("video/")) return []
-    return [
-      {
-        type: "file",
-        mediaType: file.mediaType,
-        ...(file.filename !== undefined ? { filename: file.filename } : {}),
-        url: file.url,
-      },
-    ]
-  })
+  return files.map((file) => ({
+    type: "file",
+    mediaType: file.mediaType,
+    ...(file.filename !== undefined ? { filename: file.filename } : {}),
+    url: file.url,
+  }))
 }
 
 export function getBotQueue(place: PlaceId, botId: number): BotQueueState {
@@ -270,10 +266,13 @@ export function resumeBotQueue(place: PlaceId, botId: number): void {
   commitQueues(next)
 }
 
-function toMediaInputs(files: readonly QueuedBotImage[], prefix: "image/" | "video/"): BotImageInput[] {
+function toMediaInputs(
+  files: readonly QueuedBotImage[],
+  matches: (mediaType: string) => boolean,
+): BotImageInput[] {
   const marker = ";base64,"
   return files.flatMap((file) => {
-    if (!file.mediaType.startsWith(prefix)) return []
+    if (!matches(file.mediaType)) return []
     const index = file.url.indexOf(marker)
     return [
       {
@@ -286,11 +285,15 @@ function toMediaInputs(files: readonly QueuedBotImage[], prefix: "image/" | "vid
 }
 
 export function toBotImageInputs(files: readonly QueuedBotImage[]): BotImageInput[] {
-  return toMediaInputs(files, "image/")
+  return toMediaInputs(files, isSupportedImageMime)
 }
 
 export function toBotVideoInputs(files: readonly QueuedBotImage[]): BotVideoInput[] {
-  return toMediaInputs(files, "video/")
+  return toMediaInputs(files, isSupportedVideoMime)
+}
+
+export function toBotFileInputs(files: readonly QueuedBotImage[]): BotFileInput[] {
+  return toMediaInputs(files, (mediaType) => !isSupportedImageMime(mediaType) && !isSupportedVideoMime(mediaType))
 }
 
 const mountedBotChatCounts = new Map<string, number>()

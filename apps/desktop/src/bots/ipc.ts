@@ -126,6 +126,16 @@ const partSchema = v.variant("type", [
     place: v.optional(placeIdSchema),
     bot: v.optional(v.number()),
   }),
+  v.object({
+    type: v.literal("file"),
+    mimeType: v.string(),
+    name: v.optional(v.string()),
+    size: v.number(),
+    attachmentId: v.optional(v.string()),
+    data: v.optional(v.string()),
+    place: v.optional(placeIdSchema),
+    bot: v.optional(v.number()),
+  }),
 ])
 
 export type BotImageInput = {
@@ -135,6 +145,8 @@ export type BotImageInput = {
 }
 
 export type BotVideoInput = BotImageInput
+
+export type BotFileInput = BotImageInput
 
 const agentOriginSchema = v.object({
   session: v.number(),
@@ -245,8 +257,10 @@ export async function deleteBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("delete_bot", { place, bot })
 }
 
-function withVideoOrigin(parts: StoredMessage["parts"], place: PlaceId, bot: number): StoredMessage["parts"] {
-  return parts.map((part) => (part.type === "video" ? { ...part, place, bot } : part))
+function withAttachmentOrigin(parts: StoredMessage["parts"], place: PlaceId, bot: number): StoredMessage["parts"] {
+  return parts.map((part) =>
+    part.type === "video" || part.type === "file" ? { ...part, place, bot } : part,
+  )
 }
 
 export async function botHistory(place: PlaceId, bot: number): Promise<StoredHistory> {
@@ -254,9 +268,9 @@ export async function botHistory(place: PlaceId, bot: number): Promise<StoredHis
   return {
     messages: parsed.messages.map((message) => ({
       ...message,
-      parts: withVideoOrigin(message.parts, place, bot),
+      parts: withAttachmentOrigin(message.parts, place, bot),
     })),
-    replying: parsed.replying === null ? null : withVideoOrigin(parsed.replying, place, bot),
+    replying: parsed.replying === null ? null : withAttachmentOrigin(parsed.replying, place, bot),
   }
 }
 
@@ -271,12 +285,13 @@ export async function sendToBot(
   images: readonly BotImageInput[],
   onChunk: (chunk: BotChunk) => void,
   videos: readonly BotVideoInput[] = [],
+  files: readonly BotFileInput[] = [],
 ): Promise<void> {
   const chunks = new Channel<BotChunk>()
   chunks.onmessage = (chunk) => {
     onChunk(v.parse(chunkSchema, chunk))
   }
-  await invoke("send_to_bot", { place, bot, text, images, videos, chunks })
+  await invoke("send_to_bot", { place, bot, text, images, videos, files, chunks })
 }
 
 export async function subscribeToBot(place: PlaceId, bot: number, onChunk: (chunk: BotChunk) => void): Promise<boolean> {

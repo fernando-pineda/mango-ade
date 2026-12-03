@@ -6,6 +6,7 @@ import type { BotChunk } from "./ipc"
 
 const ipcMock = vi.hoisted(() => ({
   sendToBot: vi.fn<(place: string, bot: number, text: string, images: unknown, onChunk: (chunk: BotChunk) => void) => Promise<void>>(),
+  readBotAttachment: vi.fn<(place: string, bot: number, id: string) => Promise<ArrayBuffer>>(),
   subscribeToBot: vi.fn<(place: string, bot: number, onChunk: (chunk: BotChunk) => void) => Promise<boolean>>(),
   stopBot: vi.fn<(place: string, bot: number) => Promise<void>>(),
   botHistory: vi.fn(),
@@ -13,6 +14,7 @@ const ipcMock = vi.hoisted(() => ({
 
 vi.mock("./ipc", () => ({
   sendToBot: ipcMock.sendToBot,
+  readBotAttachment: ipcMock.readBotAttachment,
   subscribeToBot: ipcMock.subscribeToBot,
   stopBot: ipcMock.stopBot,
   botHistory: ipcMock.botHistory,
@@ -168,6 +170,95 @@ describe("botTransport", () => {
       [{ mimeType: "image/png", name: "shot.png", dataBase64: "AQID" }],
       expect.any(Function),
       [{ mimeType: "video/mp4", name: "clip.mp4", dataBase64: "BAUG" }],
+      [],
+    )
+  })
+
+  it("routes non-media files (pdf, md, unsupported media) to the files argument", async () => {
+    ipcMock.sendToBot.mockImplementation((_place, _bot, _text, _images, onChunk) => {
+      onChunk({ type: "text", delta: "saw files" })
+      onChunk({ type: "finished" })
+      return Promise.resolve()
+    })
+
+    const transport = botTransport("local", 7)
+    const messages: BotUIMessage[] = [
+      {
+        id: "u3",
+        role: "user",
+        parts: [
+          { type: "file", mediaType: "application/pdf", filename: "doc.pdf", url: "data:application/pdf;base64,JVBERg==" },
+          { type: "file", mediaType: "text/markdown", filename: "notes.md", url: "data:text/markdown;base64,IyBOb3Rlcw==" },
+          { type: "file", mediaType: "image/heic", filename: "photo.heic", url: "data:image/heic;base64,AAAA" },
+          { type: "text", text: "Read these" },
+        ],
+      },
+    ]
+    const stream = await transport.sendMessages({
+      chatId: "local-7",
+      messages,
+      abortSignal: undefined,
+      trigger: "submit-message",
+      messageId: undefined,
+    })
+    await drain(stream)
+
+    expect(ipcMock.sendToBot).toHaveBeenCalledWith(
+      "local",
+      7,
+      "Read these",
+      [],
+      expect.any(Function),
+      [],
+      [
+        { mimeType: "application/pdf", name: "doc.pdf", dataBase64: "JVBERg==" },
+        { mimeType: "text/markdown", name: "notes.md", dataBase64: "IyBOb3Rlcw==" },
+        { mimeType: "image/heic", name: "photo.heic", dataBase64: "AAAA" },
+      ],
+    )
+  })
+
+  it("refetches attachment bytes for history-loaded file parts on resend", async () => {
+    ipcMock.sendToBot.mockImplementation((_place, _bot, _text, _images, onChunk) => {
+      onChunk({ type: "finished" })
+      return Promise.resolve()
+    })
+    ipcMock.readBotAttachment.mockResolvedValue(new Uint8Array([37, 80, 68, 70]).buffer)
+
+    const transport = botTransport("local", 7)
+    const messages: BotUIMessage[] = [
+      {
+        id: "u4",
+        role: "user",
+        parts: [
+          {
+            type: "file",
+            mediaType: "application/pdf",
+            filename: "report.pdf",
+            url: "mango-bot-attachment://local/7/1700-0-report.pdf?size=617",
+          },
+          { type: "text", text: "retry this" },
+        ],
+      },
+    ]
+    const stream = await transport.sendMessages({
+      chatId: "local-7",
+      messages,
+      abortSignal: undefined,
+      trigger: "submit-message",
+      messageId: undefined,
+    })
+    await drain(stream)
+
+    expect(ipcMock.readBotAttachment).toHaveBeenCalledWith("local", 7, "1700-0-report.pdf")
+    expect(ipcMock.sendToBot).toHaveBeenCalledWith(
+      "local",
+      7,
+      "retry this",
+      [],
+      expect.any(Function),
+      [],
+      [{ mimeType: "application/pdf", name: "report.pdf", dataBase64: "JVBERg==" }],
     )
   })
 

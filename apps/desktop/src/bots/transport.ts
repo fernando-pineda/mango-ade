@@ -1,9 +1,18 @@
 import type { ChatTransport, UIMessageChunk } from "ai"
 
+import { isSupportedImageMime, isSupportedVideoMime } from "@/components/ai-elements/prompt-attachments"
 import type { PlaceId } from "@/lib/ipc"
 
-import { chunkConverter, isLast, type BotUIMessage } from "./chunks"
-import { sendToBot, subscribeToBot, type BotChunk, type BotImageInput, type BotVideoInput } from "./ipc"
+import { chunkConverter, isLast, parseBotAttachmentUrl, type BotUIMessage } from "./chunks"
+import {
+  readBotAttachment,
+  sendToBot,
+  subscribeToBot,
+  type BotChunk,
+  type BotFileInput,
+  type BotImageInput,
+  type BotVideoInput,
+} from "./ipc"
 
 function extractBase64FromDataUrl(url: string): string {
   const marker = ";base64,"
@@ -11,27 +20,47 @@ function extractBase64FromDataUrl(url: string): string {
   return index >= 0 ? url.slice(index + marker.length) : url
 }
 
-function lastUserPayload(messages: readonly BotUIMessage[]): {
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ""
+  const chunkSize = 0x8000
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
+  }
+  return btoa(binary)
+}
+
+async function attachmentDataBase64(url: string): Promise<string> {
+  if (url.startsWith("data:")) return extractBase64FromDataUrl(url)
+  const ref = parseBotAttachmentUrl(url)
+  if (ref === null) throw new Error("the attachment reference is invalid")
+  const buffer = await readBotAttachment(ref.place, ref.bot, ref.attachmentId)
+  return bytesToBase64(new Uint8Array(buffer))
+}
+
+async function lastUserPayload(messages: readonly BotUIMessage[]): Promise<{
   text: string
   images: BotImageInput[]
   videos: BotVideoInput[]
-} {
+  files: BotFileInput[]
+}> {
   const last = messages.at(-1)
   if (last?.role !== "user") throw new Error("there is no new message to send")
   const text = last.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
   const images: BotImageInput[] = []
   const videos: BotVideoInput[] = []
+  const files: BotFileInput[] = []
   for (const part of last.parts) {
     if (part.type !== "file") continue
     const input = {
       mimeType: part.mediaType,
       ...(part.filename !== undefined ? { name: part.filename } : {}),
-      dataBase64: extractBase64FromDataUrl(part.url),
+      dataBase64: await attachmentDataBase64(part.url),
     }
-    if (part.mediaType.startsWith("image/")) images.push(input)
-    else if (part.mediaType.startsWith("video/")) videos.push(input)
+    if (isSupportedImageMime(part.mediaType)) images.push(input)
+    else if (isSupportedVideoMime(part.mediaType)) videos.push(input)
+    else files.push(input)
   }
-  return { text, images, videos }
+  return { text, images, videos, files }
 }
 
 function createChunkStream(
@@ -100,13 +129,13 @@ function createChunkStream(
 export function botTransport(place: PlaceId, bot: number): ChatTransport<BotUIMessage> {
   return {
     resumeStreamIsReplay: true,
-    sendMessages: ({ messages, abortSignal }) => {
-      const { text, images, videos } = lastUserPayload(messages)
+    sendMessages: async ({ messages, abortSignal }) => {
+      const { text, images, videos, files } = await lastUserPayload(messages)
       return Promise.resolve(
         createChunkStream(abortSignal, [], (deliver, fail) => {
           const request =
-            videos.length > 0
-              ? sendToBot(place, bot, text, images, deliver, videos)
+            videos.length > 0 || files.length > 0
+              ? sendToBot(place, bot, text, images, deliver, videos, files)
               : sendToBot(place, bot, text, images, deliver)
           request.catch((failure: unknown) => {
             fail(failure instanceof Error ? failure : new Error(String(failure)))

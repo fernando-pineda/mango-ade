@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react"
 import type { FileUIPart } from "ai"
 
-import { formatAttachmentSize } from "@/components/ai-elements/prompt-attachments"
+import {
+  formatAttachmentSize,
+  isSupportedImageMime,
+  isSupportedVideoMime,
+} from "@/components/ai-elements/prompt-attachments"
+import { FileTextIcon } from "@/components/animate-ui/icons/file-text"
+import { FileIcon } from "@/components/animate-ui/icons/file"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PlayIcon } from "@/components/animate-ui/icons/play"
 import { XIcon } from "@/components/animate-ui/icons/x"
@@ -64,13 +70,20 @@ function videoFormatBadge(mimeType: string): string {
 
 export function imagePartsOf(message: BotUIMessage): FileUIPart[] {
   return message.parts.filter(
-    (part): part is FileUIPart => part.type === "file" && part.mediaType.startsWith("image/"),
+    (part): part is FileUIPart => part.type === "file" && isSupportedImageMime(part.mediaType),
   )
 }
 
 export function videoPartsOf(message: BotUIMessage): FileUIPart[] {
   return message.parts.filter(
-    (part): part is FileUIPart => part.type === "file" && part.mediaType.startsWith("video/"),
+    (part): part is FileUIPart => part.type === "file" && isSupportedVideoMime(part.mediaType),
+  )
+}
+
+export function filePartsOf(message: BotUIMessage): FileUIPart[] {
+  return message.parts.filter(
+    (part): part is FileUIPart =>
+      part.type === "file" && !isSupportedImageMime(part.mediaType) && !isSupportedVideoMime(part.mediaType),
   )
 }
 
@@ -263,6 +276,72 @@ function UserVideoAttachment({ part, tone }: { part: FileUIPart; tone: "desktop"
   )
 }
 
+const TEXTUAL_MIME_PREFIXES = ["text/", "application/json", "application/xml", "application/javascript", "application/toml", "application/yaml"]
+
+function isTextualMime(mediaType: string): boolean {
+  const mime = mediaType.toLowerCase()
+  return TEXTUAL_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix))
+}
+
+function fileExtensionBadge(name: string, mediaType: string): string {
+  const dot = name.lastIndexOf(".")
+  if (dot > 0 && dot < name.length - 1) return name.slice(dot + 1).toUpperCase().slice(0, 5)
+  if (mediaType === "application/pdf") return "PDF"
+  return "FILE"
+}
+
+function UserFileChip({ part, tone }: { part: FileUIPart; tone: "desktop" | "mobile" }) {
+  const ref = parseBotAttachmentUrl(part.url)
+  const label = part.filename ?? "Attached file"
+  const sizeBytes = ref !== null ? (ref.size > 0 ? ref.size : null) : estimateDataUrlBytes(part.url)
+  const badge = fileExtensionBadge(label, part.mediaType)
+  const Icon = isTextualMime(part.mediaType) ? FileTextIcon : FileIcon
+  const mobile = tone === "mobile"
+
+  return (
+    <div
+      className={cn(
+        "flex w-full max-w-[300px] items-center gap-2.5 rounded-lg border px-2.5 py-2",
+        mobile ? "border-white/15 bg-black/40" : "border-border/70 bg-background/50",
+      )}
+      data-user-file=""
+    >
+      <span
+        className={cn(
+          "flex size-8 shrink-0 items-center justify-center rounded-md",
+          mobile ? "bg-white/10 text-white/80" : "bg-muted text-muted-foreground",
+        )}
+      >
+        <Icon size={15} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span
+          className={cn("truncate text-xs font-medium", mobile ? "text-white/90" : "text-foreground/90")}
+          title={label}
+        >
+          {label}
+        </span>
+        <span
+          className={cn(
+            "flex items-center gap-1.5 text-[11px] tabular-nums",
+            mobile ? "text-white/60" : "text-muted-foreground",
+          )}
+        >
+          {sizeBytes !== null ? <span>{formatAttachmentSize(sizeBytes)}</span> : null}
+          <span
+            className={cn(
+              "rounded px-1 py-0.5 text-[10px] font-medium tracking-wide",
+              mobile ? "bg-white/10 text-white/75" : "bg-muted text-muted-foreground",
+            )}
+          >
+            {badge}
+          </span>
+        </span>
+      </span>
+    </div>
+  )
+}
+
 export function UserMessageContent({
   message,
   tone = "desktop",
@@ -273,6 +352,7 @@ export function UserMessageContent({
   const [preview, setPreview] = useState<PreviewImage | null>(null)
   const images = imagePartsOf(message)
   const videos = videoPartsOf(message)
+  const files = filePartsOf(message)
   const text = textOfUserMessage(message)
   const single = images.length === 1
 
@@ -311,6 +391,13 @@ export function UserMessageContent({
           <div className="flex flex-col gap-2">
             {videos.map((part, index) => (
               <UserVideoAttachment key={`${message.id}-vid-${String(index)}`} part={part} tone={tone} />
+            ))}
+          </div>
+        ) : null}
+        {files.length > 0 ? (
+          <div className="flex flex-col gap-2">
+            {files.map((part, index) => (
+              <UserFileChip key={`${message.id}-file-${String(index)}`} part={part} tone={tone} />
             ))}
           </div>
         ) : null}
