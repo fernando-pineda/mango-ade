@@ -22,6 +22,7 @@ const ENV_KEYS = [
   "CODEX_HOME",
   "GEMINI_HOME",
   "GEMINI_CLI_HOME",
+  "VIBE_HOME",
   "ANTHROPIC_API_KEY",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "OPENAI_API_KEY",
@@ -31,8 +32,13 @@ const ENV_KEYS = [
   "CURSOR_AUTH_TOKEN",
   "GEMINI_API_KEY",
   "GOOGLE_API_KEY",
+  "MISTRAL_API_KEY",
   "MANGO_PROVIDER",
   "MANGO_PARENT",
+  "MANGO_SESSION",
+  "MANGO_SESSION_KEY",
+  "MANGO_SOCK",
+  "MANGO_ROLE",
 ];
 
 let tempDir = "";
@@ -57,7 +63,12 @@ beforeEach(() => {
   process.env.XDG_STATE_HOME = join(tempDir, ".local", "state");
   process.env.PATH = fakeBin;
   for (const key of ENV_KEYS.slice(6)) delete process.env[key];
+  clearMangoEnv();
 });
+
+function clearMangoEnv() {
+  for (const key of ["MANGO_SESSION", "MANGO_SESSION_KEY", "MANGO_PARENT", "MANGO_SOCK", "MANGO_ROLE", "MANGO_PROVIDER"]) delete process.env[key];
+}
 
 afterEach(() => {
   for (const key of ENV_KEYS) {
@@ -68,8 +79,8 @@ afterEach(() => {
 });
 
 describe("adapter registry", () => {
-  test("discovers all six built-in provider adapters in deterministic order", () => {
-    expect(discoverAdapterIds(TOOLS_ROOT)).toEqual(["antigravity", "claude", "codex", "opencode", "cursor", "gemini"]);
+  test("discovers all seven built-in provider adapters in deterministic order", () => {
+    expect(discoverAdapterIds(TOOLS_ROOT)).toEqual(["antigravity", "claude", "codex", "opencode", "cursor", "gemini", "vibe"]);
   });
 
   test("normalizes provider aliases", () => {
@@ -172,9 +183,9 @@ describe("provider adapters install, hooks, skills, and auth", () => {
 });
 
 describe("orchestration provider profiles and doctor", () => {
-  test("loads all six orchestration provider profiles and resolves aliases", () => {
-    expect(listProviders()).toEqual(["antigravity", "claude", "codex", "cursor", "gemini", "opencode"]);
-    for (const id of ["antigravity", "claude", "codex", "cursor", "gemini", "opencode"]) {
+  test("loads all seven orchestration provider profiles and resolves aliases", () => {
+    expect(listProviders()).toEqual(["antigravity", "claude", "codex", "cursor", "gemini", "opencode", "vibe"]);
+    for (const id of ["antigravity", "claude", "codex", "cursor", "gemini", "opencode", "vibe"]) {
       const resolved = resolveProvider(id);
       expect(resolved.id).toBe(id);
       expect(resolved.profile.launch.length).toBeGreaterThan(0);

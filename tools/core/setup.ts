@@ -16,6 +16,7 @@ const VERSION = PACKAGE.version;
 const PROVIDERS_FILE = join(CONFIG, "providers.json");
 const USAGE = `usage: mango-tools [--tools a,b | --all] [--providers a,b]  install or change the installed tools
        mango-tools mem <cmd> [args]                         manage markdown memories (same as mango-mem)
+       mango-tools wiki <cmd> [args]                        manage wiki pages (same as mango-wiki)
        mango-tools --update                                 install the newest version from npm with the same tools
        mango-tools --doctor                                 check bun, providers, hooks, skills and the mango daemon
        mango-tools --off [tool] | --on [tool]               stop or resume the rules of every tool or one, measurements keep running
@@ -75,15 +76,24 @@ async function check() {
   return doctor(isInstalled() ? await active() : await load(NAMES, SOURCE), await allAdapters(SOURCE), isInstalled(), PACKAGE);
 }
 
-function selfTest(withMem: boolean) {
-  if (!withMem) return;
+function selfTest(chosen: readonly string[]) {
+  if (!chosen.includes("mango-mem") && !chosen.includes("mango-wiki")) return;
   const dir = mkdtempSync(join(tmpdir(), "mango-tools-"));
   try {
     const env = { ...process.env, XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state") };
-    const setRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "set", "smoke/test", "hello body", "-d", "smoke", "-p", "src/**", "--cwd", dir], { env });
-    const forRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "for", "src/a.ts", "--cwd", dir, "--json"], { env });
-    if (setRun.exitCode !== 0 || forRun.exitCode !== 0 || !forRun.stdout.toString().includes("smoke/test")) {
-      fail(`mango-mem self-test failed\n${setRun.stdout}${setRun.stderr}\n${forRun.stdout}${forRun.stderr}`);
+    if (chosen.includes("mango-mem")) {
+      const setRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "set", "smoke/test", "hello body", "-d", "smoke", "-p", "src/**", "--cwd", dir], { env });
+      const forRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "for", "src/a.ts", "--cwd", dir, "--json"], { env });
+      if (setRun.exitCode !== 0 || forRun.exitCode !== 0 || !forRun.stdout.toString().includes("smoke/test")) {
+        fail(`mango-mem self-test failed\n${setRun.stdout}${setRun.stderr}\n${forRun.stdout}${forRun.stderr}`);
+      }
+    }
+    if (chosen.includes("mango-wiki")) {
+      const setRun = Bun.spawnSync(["bun", join(CONFIG, "mango-wiki/cli.ts"), "set", "smoke/page", "hello body", "-d", "smoke", "-p", "src/**", "--cwd", dir], { env });
+      const forRun = Bun.spawnSync(["bun", join(CONFIG, "mango-wiki/cli.ts"), "for", "src/a.ts", "--cwd", dir, "--json"], { env });
+      if (setRun.exitCode !== 0 || forRun.exitCode !== 0 || !forRun.stdout.toString().includes("smoke/page")) {
+        fail(`mango-wiki self-test failed\n${setRun.stdout}${setRun.stderr}\n${forRun.stdout}${forRun.stderr}`);
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -130,7 +140,7 @@ async function install(args: string[]) {
 
   console.log(`\n ${bold("Installing")}`);
   mkdirSync(CONFIG, { recursive: true });
-  for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js"]) {
+  for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js", "wiki.js"]) {
     rmSync(join(CONFIG, name), { recursive: true, force: true });
     cpSync(join(SOURCE, name), join(CONFIG, name), { recursive: true });
   }
@@ -142,13 +152,13 @@ async function install(args: string[]) {
   select(Object.fromEntries(chosen.map((name) => [name, before[name] ?? "on"])));
   writeJson(PROVIDERS_FILE, targets.map((adapter) => adapter.id));
   step("ok", "tools", `${chosen.length} in ${tilde(CONFIG)}`);
-  const withMem = chosen.includes("mango-mem");
-  const linkError = link(withMem);
+  const bins = ["mango-tools", ...(chosen.includes("mango-mem") ? ["mango-mem"] : []), ...(chosen.includes("mango-wiki") ? ["mango-wiki"] : [])];
+  const linkError = link(bins);
   if (linkError) fail(linkError);
-  step("ok", "launchers", withMem ? "mango-tools, mango-mem" : "mango-tools");
+  step("ok", "launchers", bins.join(", "));
   await apply(false, targets.map((adapter) => adapter.id));
   step("ok", "providers", targets.map((adapter) => adapter.id).join(", "));
-  selfTest(withMem);
+  selfTest(chosen);
   step("ok", "self-test", "passed");
 
   if (!(await check())) process.exit(1);
@@ -159,9 +169,9 @@ const [command = "install", ...rest] = Bun.argv.slice(2);
 const target = rest.find((arg) => !arg.startsWith("--"));
 if (command === "--help" || command === "-h") console.log(USAGE);
 else if (command === "--version" || command === "-v") console.log(VERSION);
-else if (command === "mem") {
-  const cli = join(SOURCE, "mango-mem/cli.ts");
-  if (!existsSync(cli)) fail("mango-mem is not installed");
+else if (command === "mem" || command === "wiki") {
+  const cli = join(SOURCE, `${command === "mem" ? "mango-mem" : "mango-wiki"}/cli.ts`);
+  if (!existsSync(cli)) fail(`${command === "mem" ? "mango-mem" : "mango-wiki"} is not installed`);
   process.exit(await (await import(cli)).main(rest));
 } else if (command === "--update") latest(["--tools", Object.keys(installed()).join(",")]);
 else if (command === "--doctor" || command === "doctor") process.exit((await check()) ? 0 : 1);
@@ -190,14 +200,14 @@ else if (command === "--off" || command === "--on") {
     delete chosen[name];
     select(chosen);
     await apply();
-    if (name === "mango-mem") unlink(["mango-mem"]);
+    if (name === "mango-mem" || name === "mango-wiki") unlink([name]);
     rmSync(join(CONFIG, name), { recursive: true, force: true });
     console.log(`${name} removed. Its saved data stays in ${CONFIG}.`);
   } else {
     const ids = discoverAdapterIds(isInstalled() ? CONFIG : SOURCE);
     await apply(true);
     unlink();
-    for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js", ...NAMES, ...Object.keys(LEGACY), ...REMOVED, "tools.json", "providers.json", ...ids.map((id) => `${id}.json`)]) {
+    for (const name of ["core", "adapters", "package.json", "bin.js", "mem.js", "wiki.js", ...NAMES, ...Object.keys(LEGACY), ...REMOVED, "tools.json", "providers.json", ...ids.map((id) => `${id}.json`)]) {
       rmSync(join(CONFIG, name), { recursive: true, force: true });
     }
     if (rest.includes("--purge")) for (const dir of [CONFIG, CACHE, STATE]) rmSync(dir, { recursive: true, force: true });

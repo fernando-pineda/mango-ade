@@ -9,7 +9,9 @@ const binDirs = () => [".local/bin", ".bun/bin"].map((dir) => join(process.env.H
 const BINS = [
   { name: "mango-tools", entry: "core/setup.ts" },
   { name: "mango-mem", entry: "mango-mem/cli.ts" },
+  { name: "mango-wiki", entry: "mango-wiki/cli.ts" },
 ] as const;
+const ALL_BINS = BINS.map((item) => item.name);
 
 const onPath = (dir: string) => (process.env.PATH ?? "").split(delimiter).includes(dir);
 const ours = (file: string) => existsSync(file) && readFileSync(file, "utf8").includes(MARK);
@@ -23,16 +25,17 @@ function linkOne(name: string, entry: string) {
   chmodSync(file, 0o755);
 }
 
-export function link(withMem = true) {
-  const targets = withMem ? BINS : BINS.filter((item) => item.name === "mango-tools");
-  for (const item of targets) {
+export function link(names: readonly string[] = ALL_BINS) {
+  for (const name of names) {
+    const item = BINS.find((bin) => bin.name === name);
+    if (!item) continue;
     const err = linkOne(item.name, item.entry);
     if (err) return err;
   }
-  if (!withMem) unlink(["mango-mem"]);
+  for (const name of ALL_BINS) if (!names.includes(name)) unlink([name]);
 }
 
-export function unlink(names: readonly string[] = BINS.map((item) => item.name)) {
+export function unlink(names: readonly string[] = ALL_BINS) {
   const dirs = binDirs();
   for (const name of names) {
     for (const dir of dirs) if (ours(join(dir, name))) rmSync(join(dir, name));
@@ -46,7 +49,6 @@ function checkOne(name: string): Check {
   return ours(found) ? { state: "ok", label: name, detail: tilde(found) } : { state: "warn", label: name, detail: `${tilde(found)} comes first on PATH and is not the installed launcher` };
 }
 
-export function checks(withMem: boolean): Check[] {
-  const targets = withMem ? BINS : BINS.filter((item) => item.name === "mango-tools");
-  return targets.map((item) => checkOne(item.name));
+export function checks(names: readonly string[] = ALL_BINS): Check[] {
+  return names.map((name) => checkOne(name));
 }

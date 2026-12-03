@@ -51,6 +51,7 @@ if (import.meta.main) {
     cwd: String(input.cwd ?? process.cwd()),
     model: String(input.model ?? "claude"),
     turnStart: type === "invocation",
+    mainThread: input.agent_id && input.agent_id !== "main" ? false : undefined,
     call: call(input),
     canContinue: !input.stop_hook_active,
     response: () => String(input.last_assistant_message ?? ""),

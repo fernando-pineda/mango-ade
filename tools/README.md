@@ -27,15 +27,16 @@
 | `opencode` | `opencode` | `~/.config/opencode` | Skills only | OpenCode auth/config file or `OPENCODE_API_KEY` |
 | `cursor` | `cursor-agent` / `agent` | `~/.cursor` | Skills only | Auth file or `CURSOR_API_KEY` / `CURSOR_AUTH_TOKEN` |
 | `gemini` | `gemini` | `$GEMINI_CLI_HOME` or `~/.gemini` | `settings.json` | OAuth/account file or `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
+| `vibe` | `vibe` | `$VIBE_HOME` or `~/.vibe` | `hooks.toml` | Auth file under `$VIBE_HOME` or `MISTRAL_API_KEY` |
 
 Auth detection checks file presence and environment variable presence only and never reads or exposes secret contents.
 
 ## Requirements
 
 - **`bun` 1.3.0 or newer on `PATH` (required)**: `@mango-ade/tools` runs its installer, hooks, and tools on Bun. Invoking via `npx @mango-ade/tools@latest` still requires `bun` on `PATH` (plain `npx` without Bun installed is not supported). Install Bun from [https://bun.sh](https://bun.sh).
-- **At least one supported coding agent CLI on `PATH`**: `agy` (Antigravity), `claude` (Claude Code), `codex` (Codex), `opencode` (OpenCode), `cursor-agent` or `agent` (Cursor), or `gemini` (Gemini CLI).
+- **At least one supported coding agent CLI on `PATH`**: `agy` (Antigravity), `claude` (Claude Code), `codex` (Codex), `opencode` (OpenCode), `cursor-agent` or `agent` (Cursor), `gemini` (Gemini CLI), or `vibe` (Mistral Vibe).
 - **Tool-specific binaries** checked automatically during install and `--doctor`:
-  - `mango-mem`: `git`
+  - `mango-mem`, `mango-wiki`: `git`
   - `coding-best-practices`: `npx`
 
 On startup, `mango-tools` inspects all prerequisites upfront and reports every missing prerequisite together instead of stopping at the first missing binary.
@@ -60,7 +61,7 @@ From a local checkout of `mango-ade`, `tools/setup.sh` accepts the same argument
 
 > Bun is required on `PATH` even when invoking via `npx`. Always pin `@latest` with `npx` or `bunx` so an older cached version is not reused.
 
-The installer copies the selected tools to `~/.config/mango-tools/`, registers harness hooks and skills, runs self-tests for `mango-mem`, and writes launchers to `~/.local/bin/mango-tools` (and `~/.local/bin/mango-mem` when `mango-mem` is selected), falling back to `~/.bun/bin` if needed.
+The installer copies the selected tools to `~/.config/mango-tools/`, registers harness hooks and skills, runs self-tests for `mango-mem` and `mango-wiki`, and writes launchers to `~/.local/bin/mango-tools` (plus `~/.local/bin/mango-mem` and `~/.local/bin/mango-wiki` when those tools are selected), falling back to `~/.bun/bin` if needed.
 
 ## Screenshots
 
@@ -76,11 +77,12 @@ The installer copies the selected tools to `~/.config/mango-tools/`, registers h
 
 | Tool | What it installs |
 | --- | --- |
-| `mango-mem` | Per-project and global markdown memories outside the repository, with `paths:` glob scoping, nested IDs, and the `mango-mem` CLI. Installs skill, session rule, turn reminder, and stop check. |
+| `mango-mem` | Per-project and global markdown memories outside the repository, with `paths:` glob scoping, nested IDs, and the `mango-mem` CLI. Installs skill, session rule, turn reminder, and stop check. At session start, hookable providers inject the brief of memories relevant to the working directory. |
+| `mango-wiki` | Per-project wiki pages outside the repository (`~/.config/mango-tools/wiki/<project>/`), with optional `paths:` scoping, an `INDEX.md` page listed first in `--brief`, non-git ancestor buckets (up to `$HOME`), the `mango-wiki` CLI, and `migrate --from` for the legacy `~/.prime/agent/wiki`. Installs skill and session brief. |
 | `mango-ade` | The `mango` skill (`skill/mango/SKILL.md`) for driving Mango sessions, messages, displays, and secrets. Installs skill only. |
 | `de-slop-communication` | Direct, verified writing rules for replies and user-facing messages. Installs skill, session rule, turn reminder, and final-reply stop check. |
 | `coding-best-practices` | Coding rules, stack best-practice skill discovery via `npx skills`, and a per-project review pack. Installs skill, session rule, turn reminder, and stop check. |
-| `mango-orchestration` | Task triage with a single-session worktree worker model per complexity level and workspace hygiene rules. Installs session rule and turn reminder. Model table lives in `mango-orchestration/providers/<harness>.json`. |
+| `mango-orchestration` | Task triage with a single-session worktree worker model per complexity level and workspace hygiene rules. Installs session rule and turn reminder; on `claude` and `vibe` workers it also drains `mango inbox` after each tool call (PostToolUse/post_tool `additionalContext`), so `mango send <session> "..."` reaches a busy worker. Model table lives in `mango-orchestration/providers/<harness>.json`. |
 
 ## CLI Reference
 
@@ -139,20 +141,59 @@ Global flags supported by every `mango-mem` command:
 - `--json`: emit machine-readable JSON
 - `-h`, `--help`: print command usage
 
+### Wiki Pages (`mango-wiki` / `mango-tools wiki`)
+
+Wiki pages are durable per-project knowledge (lessons, maps, E2E notes) stored outside the repository, keyed by the
+repository's main directory — git worktrees share the main repository's bucket. Pages of non-git ancestor folders up
+to your home directory (the bucket of `$HOME`, then of each plain parent folder) apply to every project below them.
+`INDEX.md` is a regular page listed first in `--brief` output. Both `mango-wiki` and `mango-tools wiki` run the same CLI.
+
+```bash
+# Save a path-scoped page from stdin
+printf "Run e2e with a fresh daemon on a temp socket.\n" | mango-wiki set e2e -d "E2E notes" -p "e2e/**" --stdin
+
+# Load pages that apply to files you are about to touch
+mango-wiki for crates/mango-daemon/src/lib.rs
+mango-wiki for crates/mango-daemon/src/lib.rs --brief
+
+# List, read, search, remove
+mango-wiki ls
+mango-wiki get e2e
+mango-wiki search daytona
+mango-wiki rm old-note
+mango-wiki dir
+
+# One-time migration of the legacy prime-agent wiki (copies, never deletes)
+mango-wiki migrate --from ~/.prime/agent/wiki
+```
+
+Global flags supported by every `mango-wiki` command:
+
+- `--cwd <dir>`: base working directory (defaults to current directory)
+- `--project <dir>`: explicit project directory
+- `--json`: emit machine-readable JSON
+- `-h`, `--help`: print command usage
+
+At session start, `claude` (SessionStart) and `vibe` (`session_start`) hooks inject the `--brief` index of relevant
+memories and wiki pages as `additionalContext` when there is anything relevant; `claude` (PostToolUse) and `vibe`
+(`post_tool`) inject new `mango inbox` messages for worker sessions after each tool call. Messages sent to an idle
+session still need `mango inbox --wait` on the receiving side — the hooks only fire while tools run.
+
 ## Storage Layout
 
-All installed code, memories, review packs, and metrics stay outside your repositories:
+All installed code, memories, wiki pages, review packs, and metrics stay outside your repositories:
 
 | Path | Contents |
 | --- | --- |
-| `~/.config/mango-tools/` | Installed tools, `memory/<project>/`, `packs/<project>/`, `tools.json`, `providers.json` |
+| `~/.config/mango-tools/` | Installed tools, `memory/<project>/`, `wiki/<project>/`, `packs/<project>/`, `tools.json`, `providers.json` |
 | `~/.local/state/mango-tools/` | Per-conversation measurements used by `mango-tools --stats` |
 | `~/.local/bin/mango-tools` | Launcher script (`~/.bun/bin/mango-tools` fallback) |
 | `~/.local/bin/mango-mem` | Launcher script when `mango-mem` is installed |
+| `~/.local/bin/mango-wiki` | Launcher script when `mango-wiki` is installed |
 
 ## Architecture
 
-Provider adapters live under `adapters/` and are discovered dynamically via `adapters/registry.ts`. Hook-capable providers run per-event hook entrypoints (`adapters/antigravity/hooks.ts`, `adapters/claude/hooks.ts`, `adapters/gemini/hooks.ts`) that dispatch into `core/dispatch.ts`. Each tool is a self-contained folder with a `tool.ts` exporting its `session` rule, `reminder` line, optional `gates` / `gate` / `after` / `stop` hooks, binary `needs`, doctor `checks`, and optional `SKILL.md`.
+Provider adapters live under `adapters/` and are discovered dynamically via `adapters/registry.ts`. Hook-capable providers run per-event hook entrypoints (`adapters/antigravity/hooks.ts`, `adapters/claude/hooks.ts`, `adapters/gemini/hooks.ts`, `adapters/vibe/hooks.ts`) that dispatch into `core/dispatch.ts`; the vibe adapter writes `$VIBE_HOME/hooks.toml` (`session_start`, `pre_agent`, `post_tool`), syncs skills to `$VIBE_HOME/skills`, and appends a marked rules block to `$VIBE_HOME/AGENTS.md`. Each tool is a self-contained folder with a `tool.ts` exporting its `session` rule, `reminder` line, optional `gates` / `gate` / `after` / `stop` hooks, binary `needs`, doctor `checks`, and optional `SKILL.md`. `mango-mem` and `mango-wiki` share the generic markdown store in `core/store.ts` (frontmatter, path-glob matching, worktree-aware project buckets via `git rev-parse --git-common-dir` in `core/paths.ts`, and the CLI flag parser in `core/cli.ts`); `core/inbox.ts` provides the non-blocking `mango inbox --json` drain used by the worker inbox hook.
 
 ## Development and Releases
 

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Adapter } from "../core/tools.ts";
 import { resolveBinary } from "./shared.ts";
 
-const PREFERRED_ORDER = ["antigravity", "claude", "codex", "opencode", "cursor", "gemini"];
+const PREFERRED_ORDER = ["antigravity", "claude", "codex", "opencode", "cursor", "gemini", "vibe"];
 const ADAPTER_ALIASES: Record<string, string> = {
   agy: "antigravity",
   "claude-code": "claude",

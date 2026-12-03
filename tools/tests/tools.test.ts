@@ -9,7 +9,22 @@ const SETUP_ENTRY = join(TOOLS_ROOT, "core", "setup.ts");
 const BUN_BIN = Bun.which("bun")!;
 const GIT_BIN = Bun.which("git")!;
 
-const ENV_KEYS = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CODEX_HOME", "PATH"];
+const ENV_KEYS = [
+  "HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
+  "CODEX_HOME",
+  "VIBE_HOME",
+  "MISTRAL_API_KEY",
+  "MANGO_SESSION",
+  "MANGO_SESSION_KEY",
+  "MANGO_PARENT",
+  "MANGO_SOCK",
+  "MANGO_ROLE",
+  "PATH",
+];
 
 let tempDir = "";
 let fakeBin = "";
@@ -32,6 +47,7 @@ beforeEach(() => {
   process.env.XDG_CACHE_HOME = join(tempDir, ".cache");
   process.env.XDG_STATE_HOME = join(tempDir, ".local", "state");
   process.env.CODEX_HOME = join(tempDir, ".codex");
+  for (const key of ["MANGO_SESSION", "MANGO_SESSION_KEY", "MANGO_PARENT", "MANGO_SOCK", "MANGO_ROLE", "VIBE_HOME", "MISTRAL_API_KEY"]) delete process.env[key];
 });
 
 afterEach(() => {
@@ -47,6 +63,7 @@ describe("tool registry and legacy bun-tools cleanup", () => {
     expect(NAMES).not.toContain("bun-tools");
     expect(NAMES).toEqual([
       "mango-mem",
+      "mango-wiki",
       "mango-ade",
       "de-slop-communication",
       "coding-best-practices",
@@ -127,6 +144,7 @@ describe("tool registry and legacy bun-tools cleanup", () => {
     expect(existsSync(staleBunTools)).toBe(false);
     expect(existsSync(join(configRoot, "recipes"))).toBe(false);
     expect(existsSync(join(configRoot, "mango-mem", "cli.ts"))).toBe(true);
+    expect(existsSync(join(configRoot, "wiki.js"))).toBe(true);
     const saved = JSON.parse(readFileSync(join(configRoot, "tools.json"), "utf8"));
     expect(saved).toEqual({ "mango-mem": "on" });
 

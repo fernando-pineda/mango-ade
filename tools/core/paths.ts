@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 const currentHome = () => process.env.HOME || homedir();
 export const configDir = () => join(process.env.XDG_CONFIG_HOME || join(currentHome(), ".config"), "mango-tools");
@@ -10,6 +10,7 @@ export const CONFIG = configDir();
 export const CACHE = cacheDir();
 export const STATE = stateDir();
 export const MEMORY_ROOT = join(CONFIG, "memory");
+export const WIKI_ROOT = join(CONFIG, "wiki");
 
 const SAVED_MARK = ".saved";
 const MAX_SYMLINK_DEPTH = 40;
@@ -67,9 +68,27 @@ export const gitTopLevel = (cwd = process.cwd()) => {
 export const projectRoot = (cwd = process.cwd()) => gitTopLevel(cwd) ?? realPath(dirAnchor(cwd));
 
 export function mainRoot(cwd = process.cwd()) {
-  const common = git(cwd, "--path-format=absolute", "--git-common-dir");
-  if (common?.endsWith("/.git") || common?.endsWith(`${sep}.git`)) return realPath(dirname(common));
+  const anchor = dirAnchor(cwd);
+  // No --path-format=absolute: git older than 2.31 echoes unknown flags with exit 0,
+  // which would corrupt the result. Relative output resolves against the anchor.
+  const common = git(anchor, "--git-common-dir");
+  if (common) {
+    const abs = isAbsolute(common) ? common : resolve(anchor, common);
+    if (basename(abs) === ".git") return realPath(dirname(abs));
+    // A common dir that is not <x>/.git is a bare main repo only when the git dir
+    // itself reports bare; submodules and --separate-git-dir repos keep the old
+    // projectRoot fallback so their existing bucket keys do not move.
+    const bare = Bun.spawnSync(["git", `--git-dir=${abs}`, "rev-parse", "--is-bare-repository"], {
+      cwd: anchor,
+      stderr: "ignore",
+    });
+    if (bare.exitCode === 0 && bare.stdout.toString().trim() === "true") return realPath(abs);
+  }
   return projectRoot(cwd);
+}
+
+export function repoRoots(cwd = process.cwd()): { root: string; main: string } {
+  return { root: projectRoot(cwd), main: mainRoot(cwd) };
 }
 
 export function bucketOfFile(fullPath: string): string | null {

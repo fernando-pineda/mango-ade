@@ -1,4 +1,6 @@
+import { baseFlags, flag, parseArgs, storeFlags, valueFlag, type ParsedArgs } from "../core/cli.ts";
 import { tilde } from "../core/paths.ts";
+import { StoreError } from "../core/store.ts";
 import {
   MemError,
   bucketInfo,
@@ -36,15 +38,7 @@ global flags:
   --json           output JSON
   -h, --help       show this help`;
 
-type ParsedArgs = {
-  command: string;
-  positionals: string[];
-  cwd?: string;
-  project?: string;
-  global: boolean;
-  includeGlobal: boolean;
-  json: boolean;
-  help: boolean;
+type MemArgs = ParsedArgs & {
   type?: string;
   scoped?: boolean;
   full: boolean;
@@ -58,106 +52,50 @@ type ParsedArgs = {
   stdin: boolean;
 };
 
-function parseArgs(argv: string[]): ParsedArgs {
-  const out: ParsedArgs = {
-    command: "",
-    positionals: [],
-    global: false,
-    includeGlobal: true,
-    json: false,
-    help: false,
-    full: false,
-    brief: false,
-    regex: false,
-    paths: [],
-    hasPaths: false,
-    clearPaths: false,
-    stdin: false,
-  };
-  const take = (i: number, flag: string): string => {
-    const val = argv[i + 1];
-    if (val === undefined) throw new MemError(`missing value for ${flag}`, 2);
-    return val;
-  };
-  let rest = false;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (!rest && arg === "--") {
-      rest = true;
-      continue;
-    }
-    if (!rest && (arg === "-h" || arg === "--help")) {
-      out.help = true;
-      continue;
-    }
-    if (!rest && arg.startsWith("-")) {
-      switch (arg) {
-        case "--cwd":
-          out.cwd = take(i++, arg);
-          continue;
-        case "--project":
-          out.project = take(i++, arg);
-          continue;
-        case "-g":
-        case "--global":
-          out.global = true;
-          continue;
-        case "--no-global":
-          out.includeGlobal = false;
-          continue;
-        case "--json":
-          out.json = true;
-          continue;
-        case "-t":
-        case "--type":
-          out.type = take(i++, arg);
-          continue;
-        case "--scoped":
-          out.scoped = true;
-          continue;
-        case "--unscoped":
-          out.scoped = false;
-          continue;
-        case "--full":
-          out.full = true;
-          continue;
-        case "--brief":
-          out.brief = true;
-          continue;
-        case "--regex":
-          out.regex = true;
-          continue;
-        case "-d":
-        case "--description":
-          out.description = take(i++, arg);
-          continue;
-        case "--name":
-          out.name = take(i++, arg);
-          continue;
-        case "-p":
-        case "--path":
-          out.paths.push(take(i++, arg));
-          out.hasPaths = true;
-          continue;
-        case "--clear-paths":
-          out.clearPaths = true;
-          continue;
-        case "--stdin":
-          out.stdin = true;
-          continue;
-        default:
-          throw new MemError(`unknown flag ${arg}`, 2);
-      }
-    }
-    if (!out.command) out.command = arg;
-    else out.positionals.push(arg);
-  }
-  return out;
+function parse(argv: string[]): MemArgs {
+  const parsed = parseArgs(
+    argv,
+    baseFlags({
+      ...storeFlags(),
+      "-g": flag((out) => {
+        out.global = true;
+      }),
+      "--global": flag((out) => {
+        out.global = true;
+      }),
+      "--no-global": flag((out) => {
+        out.includeGlobal = false;
+      }),
+      "-t": valueFlag((out, value) => {
+        out.type = value;
+      }),
+      "--type": valueFlag((out, value) => {
+        out.type = value;
+      }),
+      "--scoped": flag((out) => {
+        out.scoped = true;
+      }),
+      "--unscoped": flag((out) => {
+        out.scoped = false;
+      }),
+      "--clear-paths": flag((out) => {
+        out.clearPaths = true;
+      }),
+    }),
+  ) as MemArgs;
+  parsed.full = Boolean(parsed.full);
+  parsed.brief = Boolean(parsed.brief);
+  parsed.regex = Boolean(parsed.regex);
+  parsed.paths = (parsed.paths as string[] | undefined) ?? [];
+  parsed.hasPaths = Boolean(parsed.hasPaths);
+  parsed.clearPaths = Boolean(parsed.clearPaths);
+  parsed.stdin = Boolean(parsed.stdin);
+  return parsed;
 }
 
 export async function main(argv: string[]): Promise<number> {
   try {
-    const parsed = parseArgs(argv);
+    const parsed = parse(argv);
     if (parsed.help || !parsed.command) {
       console.log(USAGE);
       return parsed.help ? 0 : 2;
@@ -242,7 +180,7 @@ export async function main(argv: string[]): Promise<number> {
       case "reindex": {
         const list = reindexMemories(scope);
         const info = bucketInfo(scope);
-        print(`indexed ${list.length} memories in ${tilde(info.index)}`, list);
+        print(`indexed ${list.length} memories in ${tilde(info.index ?? info.dir)}`, list);
         return 0;
       }
       case "dir": {
@@ -254,7 +192,7 @@ export async function main(argv: string[]): Promise<number> {
         throw new MemError(`unknown command ${JSON.stringify(parsed.command)}`, 2);
     }
   } catch (error) {
-    if (error instanceof MemError) {
+    if (error instanceof StoreError) {
       console.error(error.message);
       return error.code;
     }

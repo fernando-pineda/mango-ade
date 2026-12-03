@@ -1,0 +1,18 @@
+{
+  "launch": "MANGO_ROLE={role} vibe -p '<brief>' --model {model} --output json",
+  "worktreeLaunch": "mango session new --provider vibe --name <task> --cwd <worktree> -- --trust --model {model} \"Read your brief at <path> and start.\"",
+  "default": "mistral-large-4-0",
+  "subagent": "mistral-large-4-0",
+  "levels": {
+    "Low": {
+      "worker": "mistral-large-4-0"
+    },
+    "Medium": {
+      "worker": "mistral-large-4-0"
+    },
+    "Large": {
+      "worker": "mistral-large-4-0"
+    }
+  },
+  "advisor": "mistral-large-4-0"
+}

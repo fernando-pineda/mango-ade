@@ -1,32 +1,25 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { bucketOfFile, markMemorySaved, wasMemorySavedSince } from "../core/paths.ts";
+import { bucketOfFile, dirAnchor, markMemorySaved, slug, wasMemorySavedSince, WIKI_ROOT } from "../core/paths.ts";
 import { type Context, type Tool } from "../core/tools.ts";
-import { GLOBAL_BUCKET, bucketInfo } from "./lib.ts";
+import { GLOBAL_BUCKET, bucketInfo, formatForOutput, memoriesFor } from "./lib.ts";
 
-const INDEX_LINES = 40;
 const WORK_CALLS = 3;
-
-function readIndex(file: string): string[] {
-  if (!existsSync(file)) return [];
-  const text = readFileSync(file, "utf8").trim();
-  return text ? text.split("\n") : [];
-}
 
 function session({ cwd }: Context) {
   const info = bucketInfo({ cwd });
-  const lines = readIndex(info.index);
-  const shown = lines.length > INDEX_LINES ? [...lines.slice(0, INDEX_LINES), `... ${lines.length - INDEX_LINES} more lines; use for/search to find memories ...`] : lines;
-  const globalLines = readIndex(join(GLOBAL_BUCKET, "MEMORY.md"));
   return [
     `mango-mem: project memories live in ${info.dir} (outside the repository). Never write memory files inside the repository.`,
     "Use `mango-mem for <path>`, `mango-mem get <id>`, `mango-mem ls`, `mango-mem search <q>`, `mango-mem set <id> -d \"...\" -t project -p \"src/**\"`, `mango-mem rm <id>`.",
     "Before editing a file or area, check `mango-mem for <path>` so you load path-scoped memories for what you touch.",
     "Save a memory in the same turn when the user states a decision, corrects you or shares a preference, or when you learn a non-code fact (machines, external paths, procedures, constraints). Do not ask first. Update or delete outdated memories instead of adding duplicates; pass `paths` globs when a memory applies to specific directories or files.",
     "Do not save what the code or git history already shows. Full guide: skill mango-mem.",
-    shown.length ? `Index:\n${shown.join("\n")}` : "Index: no memories yet.",
-    ...(globalLines.length ? [`Global index:\n${globalLines.slice(0, 15).join("\n")}`] : []),
   ].join("\n");
+}
+
+function brief({ cwd }: Context) {
+  const { results } = memoriesFor([cwd], { cwd });
+  if (!results.length) return null;
+  return `Memories relevant here (mango-mem for <cwd> --brief):\n${formatForOutput(results, { brief: true })}`;
 }
 
 function reminder() {
@@ -43,12 +36,13 @@ function after({ call, cwd, turn, turnStarted }: Context) {
     }
   }
   const info = bucketInfo({ cwd });
-  if (wasMemorySavedSince([info.dir, GLOBAL_BUCKET], turnStarted)) turn.saved = true;
+  const wikiBucket = join(WIKI_ROOT, slug(info.mainRoot || dirAnchor(cwd)));
+  if (wasMemorySavedSince([info.dir, GLOBAL_BUCKET, wikiBucket], turnStarted)) turn.saved = true;
 }
 
 const stop = ({ turn }: Context) =>
   (turn.calls ?? 0) >= WORK_CALLS && !turn.saved
-    ? `mango-mem: this turn took ${turn.calls} tool calls and saved no memory. Save now via \`mango-mem set\` what a new session would have to find out again: a decision or correction from the user, how to reach a machine or service, where something lives outside the repository, or a procedure that worked. Update the memory that already covers it. If the turn produced nothing of that kind, finish.`
+    ? `mango-mem: this turn took ${turn.calls} tool calls and saved no memory or wiki page. Save now via \`mango-mem set\` (or \`mango-wiki set\` when that tool is installed) what a new session would have to find out again: a decision or correction from the user, how to reach a machine or service, where something lives outside the repository, or a procedure that worked. Update the entry that already covers it. If the turn produced nothing of that kind, finish.`
     : null;
 
 export default {
@@ -57,6 +51,7 @@ export default {
   needs: ["git"],
   skill: { name: "mango-mem", file: join(import.meta.dir, "SKILL.md") },
   session,
+  brief,
   reminder,
   after,
   stop,
