@@ -533,7 +533,6 @@ const TEST_BOT: Bot = {
     effort: null,
     soul: "",
     instructions: "",
-    turn_reminder: "",
   },
 }
 

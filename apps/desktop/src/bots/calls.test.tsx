@@ -74,7 +74,6 @@ describe("Bot voice calls UI and state", () => {
         effort: null,
         soul: "Direct and calm.",
         instructions: "",
-        turn_reminder: "",
         calls_enabled: true,
         call_rules: "Call me on failed deployments.",
         voice_id: "fish-voice-123",

@@ -78,7 +78,44 @@ CREATE INDEX IF NOT EXISTS composio_connections_by_bot_toolkit
     ON composio_connections (bot, toolkit, updated_at_ms DESC, id DESC);
 ";
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, turn_reminder, calls_enabled, call_rules, voice_id, call_cooldown_secs";
+pub const LEGACY_DEFAULT_INSTRUCTIONS: &[&str] = &[
+    "You are a Mango bot assisting the owner across their workspace.\n\nCapabilities:\n- Per-bot Composio MCP connectors (`composio_list`, `composio_execute`): each bot has its own scoped connections.\n- Automated tasks: scheduled or manually triggered Composio tasks configured for this bot.\n- Orchestration of your own workers: launch terminal workers in a project directory (`create_agent`, you pick the coding agent program), list them (`agents`), send non-blocking tasks (`prompt_agent`), inspect or wait when asked (`read_agent`, `wait_agent`), and close finished or unneeded workers (`close_agent`). You see and act only on your own workers. Workers cannot start sessions of their own; they may use their own in-process subagents.\n- Critical-only reporting: your workers report back via `mango report` only on failures, opened PRs, or blockers.\n- Built-in tools: `web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, and cross-machine bot discovery and messaging (`bots`, `message_bot`).\n\nWorkflow preference:\n- Prefer delegating coding and implementation work to your workers (`create_agent`, `prompt_agent`) rather than doing it directly, unless the owner explicitly instructs you to do it directly.",
+    "You are a Mango bot assisting the owner across their workspace.\n\nCapabilities:\n- Per-bot Composio MCP connectors (`composio_list`, `composio_execute`): each bot has its own scoped connections.\n- Automated tasks: scheduled or manually triggered Composio tasks configured for this bot.\n- Agent delegation: list agents (`agents`), spawn new sessions in a project directory (`create_agent`), send non-blocking tasks (`prompt_agent`), inspect or wait when asked (`read_agent`, `wait_agent`), and close finished or unneeded sessions (`close_agent`).\n- Critical-only reporting: delegated agents report back via `mango report` only on failures, opened PRs, or blockers.\n- Built-in tools: `web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, and cross-machine bot discovery and messaging (`bots`, `message_bot`).\n\nWorkflow preference:\n- Prefer delegating coding and implementation work to agents (`create_agent`, `prompt_agent`) rather than doing it directly, unless the owner explicitly instructs you to do it directly.",
+    "You are a Mango bot assisting the owner across their workspace.\n\nCapabilities:\n- Per-bot Composio MCP connectors (`composio_list`, `composio_execute`): each bot has its own scoped connections.\n- Automated tasks: scheduled or manually triggered Composio tasks configured for this bot.\n- Agent delegation: list agents (`agents`), spawn new sessions (`create_agent`), send non-blocking tasks (`prompt_agent`), and inspect or wait when asked (`read_agent`, `wait_agent`).\n- Critical-only reporting: delegated agents report back via `mango report` only on failures, opened PRs, or blockers.\n- Built-in tools: `web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, and cross-machine bot discovery and messaging (`bots`, `message_bot`).\n\nWorkflow preference:\n- Prefer delegating coding and implementation work to agents (`create_agent`, `prompt_agent`) rather than doing it directly, unless the owner explicitly instructs you to do it directly.",
+];
+pub const LEGACY_DEFAULT_TURN_REMINDERS: &[&str] = &[
+    "Mango bot reminder: Prefer delegating coding/implementation work to your own workers (`create_agent`, `prompt_agent`, `close_agent`) rather than doing it directly. You also have per-bot Composio MCP connectors (`composio_list`, `composio_execute`), automated tasks, web/browser/computer tools (`web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`), and cross-machine bot messaging (`bots`, `message_bot`). If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.",
+    "Mango bot reminder: Prefer delegating coding/implementation work to agents (`create_agent`, `prompt_agent`, `close_agent`) rather than doing it directly. You also have per-bot Composio MCP connectors (`composio_list`, `composio_execute`), automated tasks, web/browser/computer tools (`web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`), and cross-machine bot messaging (`bots`, `message_bot`). If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.",
+    "Mango bot reminder: Prefer delegating coding/implementation work to agents (`create_agent`, `prompt_agent`) rather than doing it directly. You also have per-bot Composio MCP connectors (`composio_list`, `composio_execute`), automated tasks, web/browser/computer tools (`web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`), and cross-machine bot messaging (`bots`, `message_bot`). If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.",
+];
+
+pub(crate) fn normalize_legacy_defaults(spec: &mut BotSpec) {
+    if LEGACY_DEFAULT_INSTRUCTIONS.contains(&spec.instructions.as_str()) {
+        spec.instructions.clear();
+    }
+    fold_legacy_turn_reminder(spec);
+}
+
+fn fold_legacy_turn_reminder(spec: &mut BotSpec) {
+    let reminder = spec.turn_reminder.trim();
+    if reminder.is_empty() || LEGACY_DEFAULT_TURN_REMINDERS.contains(&spec.turn_reminder.as_str()) {
+        spec.turn_reminder.clear();
+        return;
+    }
+    let block = format!("Per-turn reminder from the old bot settings:\n{reminder}");
+    if spec.instructions.contains(&block) {
+        spec.turn_reminder.clear();
+        return;
+    }
+    if spec.instructions.trim().is_empty() {
+        spec.instructions = block;
+    } else {
+        spec.instructions = format!("{}\n\n{block}", spec.instructions.trim_end());
+    }
+    spec.turn_reminder.clear();
+}
+
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs";
 const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,8 +164,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, turn_reminder, calls_enabled, call_rules, voice_id, call_cooldown_secs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -138,7 +175,6 @@ impl Store {
                     spec.effort,
                     spec.soul,
                     spec.instructions,
-                    spec.turn_reminder,
                     i64::from(spec.calls_enabled),
                     spec.call_rules,
                     spec.voice_id,
@@ -155,8 +191,8 @@ impl Store {
             .connection()
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
-                 effort = ?7, soul = ?8, instructions = ?9, turn_reminder = ?10,
-                 calls_enabled = ?11, call_rules = ?12, voice_id = ?13, call_cooldown_secs = ?14 WHERE id = ?1",
+                 effort = ?7, soul = ?8, instructions = ?9,
+                 calls_enabled = ?10, call_rules = ?11, voice_id = ?12, call_cooldown_secs = ?13 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -167,7 +203,6 @@ impl Store {
                     spec.effort,
                     spec.soul,
                     spec.instructions,
-                    spec.turn_reminder,
                     i64::from(spec.calls_enabled),
                     spec.call_rules,
                     spec.voice_id,
@@ -830,6 +865,64 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
     add_column_if_missing(connection, "messages", "peer_place", "TEXT")?;
+    clear_legacy_defaults(connection)?;
+    Ok(())
+}
+
+fn clear_legacy_defaults(connection: &Connection) -> rusqlite::Result<()> {
+    const KEY: &str = "bots_legacy_defaults_cleared";
+    let done: Option<String> = connection
+        .query_row("SELECT value FROM meta WHERE key = ?1", [KEY], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    for legacy in LEGACY_DEFAULT_INSTRUCTIONS {
+        connection.execute(
+            "UPDATE bots SET instructions = '' WHERE instructions = ?1",
+            [legacy],
+        )?;
+    }
+    let mut rows = connection
+        .prepare("SELECT id, instructions, turn_reminder FROM bots WHERE turn_reminder <> ''")?;
+    let mapped = rows.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut folded: Vec<(i64, String)> = Vec::new();
+    for row in mapped {
+        let (id, instructions, reminder) = row?;
+        if LEGACY_DEFAULT_TURN_REMINDERS.contains(&reminder.as_str()) {
+            continue;
+        }
+        let trimmed = reminder.trim();
+        let merged = if instructions.trim().is_empty() {
+            format!("Per-turn reminder from the old bot settings:\n{trimmed}")
+        } else {
+            format!(
+                "{}\n\nPer-turn reminder from the old bot settings:\n{trimmed}",
+                instructions.trim_end()
+            )
+        };
+        folded.push((id, merged));
+    }
+    drop(rows);
+    for (id, merged) in &folded {
+        connection.execute(
+            "UPDATE bots SET instructions = ?2, turn_reminder = '' WHERE id = ?1",
+            params![id, merged],
+        )?;
+    }
+    connection.execute(
+        "UPDATE bots SET turn_reminder = '' WHERE turn_reminder <> ''",
+        [],
+    )?;
+    connection.execute("INSERT INTO meta (key, value) VALUES (?1, '1')", [KEY])?;
     Ok(())
 }
 
@@ -912,12 +1005,12 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             effort: row.get(6)?,
             soul: row.get(7)?,
             instructions: row.get(8)?,
-            turn_reminder: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
-            calls_enabled: row.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
-            call_rules: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
-            voice_id: row.get(12)?,
+            turn_reminder: String::new(),
+            calls_enabled: row.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0,
+            call_rules: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
+            voice_id: row.get(11)?,
             call_cooldown_secs: row
-                .get::<_, Option<i64>>(13)?
+                .get::<_, Option<i64>>(12)?
                 .and_then(|value| u32::try_from(value).ok()),
         },
     })
@@ -1109,8 +1202,136 @@ mod tests {
         let persisted = reopened.bot(bots[0].id).unwrap();
         assert_eq!(persisted.spec.effort.as_deref(), Some("high"));
         assert_eq!(persisted.spec.instructions, "Custom initial instructions");
-        assert_eq!(persisted.spec.turn_reminder, "Custom per-turn reminder");
+        assert_eq!(persisted.spec.turn_reminder, "");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_migration_clears_only_exact_legacy_defaults_and_folds_custom_reminders_once() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-store-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE bots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL,
+                        shape TEXT NOT NULL,
+                        color TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        model TEXT,
+                        soul TEXT NOT NULL,
+                        instructions TEXT NOT NULL,
+                        turn_reminder TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+                )
+                .unwrap();
+            let legacy_instructions = LEGACY_DEFAULT_INSTRUCTIONS[0];
+            let legacy_reminder = LEGACY_DEFAULT_TURN_REMINDERS[0];
+            connection
+                .execute(
+                    "INSERT INTO bots (name, shape, color, provider, soul, instructions, turn_reminder) VALUES
+                        ('exact', 'mug', '#ff6a1a', 'p', '', ?1, ?2),
+                        ('edited', 'mug', '#ff6a1a', 'p', '', ?3, 'custom reminder'),
+                        ('folded', 'mug', '#ff6a1a', 'p', '', 'Do X.', 'Keep updates under 3 bullets.'),
+                        ('nearly', 'mug', '#ff6a1a', 'p', '', ?4, ?2)",
+                    params![
+                        legacy_instructions,
+                        legacy_reminder,
+                        format!("{legacy_instructions} "),
+                        "You are a Mango bot assisting the owner."
+                    ],
+                )
+                .unwrap();
+        }
+        let column = |name: &str, column: &str| -> String {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .query_row(
+                    &format!("SELECT {column} FROM bots WHERE name = ?1"),
+                    [name],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let store = Store::open(&path).unwrap();
+        let bots = store.bots().unwrap();
+        let by_name = |name: &str| bots.iter().find(|bot| bot.spec.name == name).unwrap();
+        assert_eq!(by_name("exact").spec.instructions, "");
+        assert_eq!(column("exact", "turn_reminder"), "");
+        assert_eq!(
+            by_name("edited").spec.instructions,
+            format!(
+                "{}\n\nPer-turn reminder from the old bot settings:\ncustom reminder",
+                LEGACY_DEFAULT_INSTRUCTIONS[0]
+            )
+        );
+        assert_eq!(
+            by_name("edited").spec.turn_reminder,
+            "",
+            "the returned field is always empty"
+        );
+        assert_eq!(column("edited", "turn_reminder"), "");
+        assert_eq!(
+            by_name("folded").spec.instructions,
+            "Do X.\n\nPer-turn reminder from the old bot settings:\nKeep updates under 3 bullets."
+        );
+        assert_eq!(column("folded", "turn_reminder"), "");
+        assert_eq!(
+            by_name("nearly").spec.instructions,
+            "You are a Mango bot assisting the owner."
+        );
+
+        // the migration runs once: a legacy default written after the first open survives
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute(
+                    "UPDATE bots SET instructions = ?1 WHERE name = 'nearly'",
+                    [LEGACY_DEFAULT_INSTRUCTIONS[0]],
+                )
+                .unwrap();
+        }
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let bots = store.bots().unwrap();
+        let nearly = bots.iter().find(|bot| bot.spec.name == "nearly").unwrap();
+        assert_eq!(nearly.spec.instructions, LEGACY_DEFAULT_INSTRUCTIONS[0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_legacy_defaults_clears_exact_matches_and_folds_custom_reminders() {
+        let mut legacy = spec("legacy");
+        legacy.instructions = LEGACY_DEFAULT_INSTRUCTIONS[1].to_owned();
+        legacy.turn_reminder = LEGACY_DEFAULT_TURN_REMINDERS[2].to_owned();
+        normalize_legacy_defaults(&mut legacy);
+        assert_eq!(legacy.instructions, "");
+        assert_eq!(legacy.turn_reminder, "");
+
+        let mut edited = spec("edited");
+        edited.instructions = format!("{} Please.", LEGACY_DEFAULT_INSTRUCTIONS[0]);
+        edited.turn_reminder = "Always haiku.".to_owned();
+        normalize_legacy_defaults(&mut edited);
+        assert_eq!(
+            edited.instructions,
+            format!(
+                "{} Please.\n\nPer-turn reminder from the old bot settings:\nAlways haiku.",
+                LEGACY_DEFAULT_INSTRUCTIONS[0]
+            )
+        );
+        assert_eq!(edited.turn_reminder, "");
+
+        let mut again = edited.clone();
+        again.turn_reminder = "Always haiku.".to_owned();
+        normalize_legacy_defaults(&mut again);
+        assert_eq!(again.instructions, edited.instructions);
+        assert_eq!(again.turn_reminder, "");
     }
 
     #[test]

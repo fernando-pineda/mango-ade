@@ -1,9 +1,6 @@
 use std::fmt::Write;
 
-use mango_protocol::bots::{
-    Bot, BotSpec, ChatMessage, DEFAULT_INITIAL_INSTRUCTIONS, DEFAULT_TURN_REMINDER, Effort, Model,
-    Part, Role,
-};
+use mango_protocol::bots::{Bot, ChatMessage, Effort, Model, Part, Role};
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
 
@@ -13,10 +10,23 @@ const COMPACTION_SUMMARY_BYTES: usize = 4096;
 const COMPACTION_SNIPPET_CHARS: usize = 240;
 const COMPACTION_EARLIER_CHARS: usize = 480;
 
+pub(crate) fn base_prompt(bot_id: u64) -> String {
+    format!(
+        "Base rules (always apply, they are not part of the bot's settings):\n\
+         - You are the orchestrator of your own workers; workers are leaves and cannot start sessions of their own. Delegate implementation work to a worker instead of doing it directly, unless the owner explicitly instructs you to do it directly.\n\
+         - Before delegating a task, look up project knowledge with the knowledge tools (`knowledge_for` on the absolute path of the files or directory involved, `knowledge_search`, `knowledge_get`) and pass the relevant parts in the worker brief. Write every worker brief with: the goal, the files the worker owns, how to verify the result (tests, scripts), the deliverable (for example a PR), and how to report: `mango report {bot_id} \"<message>\"` only on failures, an opened PR, or blockers.\n\
+         - After a task closes, save owner decisions and corrections to the memory (`knowledge_save` with kind \"memory\") and lessons or E2E outcomes to the wiki (`knowledge_save` with kind \"wiki\"), with the absolute project path as `path`."
+    )
+}
+
+pub(crate) const TURN_REMINDER: &str = "\
+Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and keep worker reports critical-only via `mango report`. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.";
+
 pub(crate) fn system_prompt(bot: &Bot) -> String {
     let spec = &bot.spec;
     let mut prompt = format!(
-        "You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. You \
+        "{}\n\n\
+         You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. You \
          talk with the owner in a chat and orchestrate your own workers: terminal sessions you \
          launch with create_agent (you choose the coding \
          agent program, its args and the project directory). You see and act only on your own workers: agents lists \
@@ -28,7 +38,9 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
          public web pages with web_fetch, invoke connected Composio MCP tools (composio_list, \
          composio_execute), discover and message other bots across this machine and connected peer \
          machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
-         browser display.\n\n\
+         browser display. Your built-in tools: `web_search`, `web_fetch`, `browser_open`, \
+         `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, `knowledge_for`, \
+         `knowledge_search`, `knowledge_get` and `knowledge_save`.\n\n\
          Orchestration: whenever the owner asks to send, run, or delegate a task, check your \
          workers with agents first, then delegate to a suitable worker via prompt_agent \
          (non-blocking) or launch a new worker with create_agent when none fits, or handle the \
@@ -41,17 +53,18 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
          create_agent or prompt_agent reports that a worker is blocked on an interactive \
          workspace trust, permission, or login prompt, immediately inform the owner with the \
          prompt details instead of retrying blindly.",
-        spec.name, bot.id.0, bot.id.0
+        base_prompt(bot.id.0),
+        spec.name,
+        bot.id.0,
+        bot.id.0
     );
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
     }
-    write!(
-        prompt,
-        "\n\nThe owner's instructions:\n{}",
-        effective_instructions(spec)
-    )
-    .ok();
+    let instructions = spec.instructions.trim();
+    if !instructions.is_empty() {
+        write!(prompt, "\n\nThe owner's instructions:\n{instructions}").ok();
+    }
     if spec.calls_enabled {
         let rules = spec.call_rules.trim();
         let rules_text = if rules.is_empty() {
@@ -73,26 +86,9 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
     prompt
 }
 
-pub(crate) fn effective_instructions(spec: &BotSpec) -> &str {
-    let trimmed = spec.instructions.trim();
-    if trimmed.is_empty() {
-        DEFAULT_INITIAL_INSTRUCTIONS
-    } else {
-        trimmed
-    }
-}
-
-pub(crate) fn effective_turn_reminder(spec: &BotSpec) -> &str {
-    let trimmed = spec.turn_reminder.trim();
-    if trimmed.is_empty() {
-        DEFAULT_TURN_REMINDER
-    } else {
-        trimmed
-    }
-}
-
-pub(crate) fn with_turn_reminder(spec: &BotSpec, text: &str) -> String {
-    let mut reminder = effective_turn_reminder(spec).to_owned();
+pub(crate) fn with_turn_reminder(bot: &Bot, text: &str) -> String {
+    let spec = &bot.spec;
+    let mut reminder = TURN_REMINDER.to_owned();
     if spec.calls_enabled {
         let rules = spec.call_rules.trim();
         let rules_text = if rules.is_empty() {
@@ -595,6 +591,7 @@ pub(crate) fn agents(sessions: &[SessionInfo]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mango_protocol::bots::BotSpec;
 
     #[test]
     fn models_come_from_the_model_config_option_or_the_model_list() {
@@ -833,9 +830,8 @@ mod tests {
         assert!(summary.contains("evil_"));
     }
 
-    #[test]
-    fn system_prompt_falls_back_to_default_initial_instructions_and_honors_custom_override() {
-        let mut bot = Bot {
+    fn ops_bot(instructions: &str, turn_reminder: &str) -> Bot {
+        Bot {
             id: mango_protocol::bots::BotId(7),
             spec: BotSpec {
                 name: "Ops".to_owned(),
@@ -847,26 +843,34 @@ mod tests {
                 model: None,
                 effort: None,
                 soul: String::new(),
-                instructions: "   ".to_owned(),
-                turn_reminder: String::new(),
+                instructions: instructions.to_owned(),
+                turn_reminder: turn_reminder.to_owned(),
                 calls_enabled: false,
                 call_rules: String::new(),
                 voice_id: None,
                 call_cooldown_secs: Some(300),
             },
-        };
-        let default_prompt = system_prompt(&bot);
-        assert!(default_prompt.contains(DEFAULT_INITIAL_INSTRUCTIONS));
+        }
+    }
+
+    #[test]
+    fn the_daemon_base_prompt_is_always_present_and_never_stored_in_the_spec() {
+        let mut bot = ops_bot("   ", "");
+        let empty_prompt = system_prompt(&bot);
+        assert!(empty_prompt.starts_with(&base_prompt(7)));
+        assert!(empty_prompt.contains("You are Ops (bot id: 7)"));
+        assert!(empty_prompt.contains("knowledge_for"));
+        assert!(empty_prompt.contains("knowledge_save"));
+        assert!(empty_prompt.contains("mango report"));
+        assert!(!empty_prompt.contains("The owner's instructions:"));
         for capability in [
             "composio_list",
             "composio_execute",
-            "Automated tasks",
             "create_agent",
             "prompt_agent",
             "read_agent",
             "wait_agent",
             "close_agent",
-            "mango report",
             "web_search",
             "web_fetch",
             "browser_open",
@@ -879,55 +883,40 @@ mod tests {
             "message_bot",
         ] {
             assert!(
-                default_prompt.contains(capability),
-                "missing capability {capability}: {default_prompt}"
+                empty_prompt.contains(capability),
+                "missing capability {capability}: {empty_prompt}"
             );
         }
+        assert!(!bot.spec.instructions.contains("Base rules"));
 
         bot.spec.instructions = "Only summarize release notes.".to_owned();
         let custom_prompt = system_prompt(&bot);
-        assert!(custom_prompt.contains("Only summarize release notes."));
-        assert!(!custom_prompt.contains(DEFAULT_INITIAL_INSTRUCTIONS));
+        assert!(custom_prompt.starts_with(&base_prompt(7)));
+        assert!(custom_prompt.contains("The owner's instructions:\nOnly summarize release notes."));
     }
 
     #[test]
-    fn with_turn_reminder_uses_default_with_override_clause_and_honors_custom_reminder() {
-        let mut spec = BotSpec {
-            name: "Ops".to_owned(),
-            avatar: mango_protocol::bots::Avatar {
-                shape: "mug".to_owned(),
-                color: "#ff6a1a".to_owned(),
-            },
-            provider: "demo".to_owned(),
-            model: None,
-            effort: None,
-            soul: String::new(),
-            instructions: String::new(),
-            turn_reminder: String::new(),
-            calls_enabled: false,
-            call_rules: String::new(),
-            voice_id: None,
-            call_cooldown_secs: Some(300),
-        };
-        let default_wrapped = with_turn_reminder(&spec, "check tests");
+    fn the_turn_reminder_is_a_hidden_daemon_constant_and_the_stored_field_is_ignored() {
+        let bot = ops_bot("", "");
+        let default_wrapped = with_turn_reminder(&bot, "check tests");
         assert!(default_wrapped.contains("<mango-reminder>"));
-        assert!(default_wrapped.contains(DEFAULT_TURN_REMINDER));
+        assert!(default_wrapped.contains(TURN_REMINDER));
         assert!(default_wrapped.contains(
             "If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference."
         ));
         assert!(default_wrapped.ends_with("\n\ncheck tests"));
 
-        let empty_body = with_turn_reminder(&spec, "");
+        let empty_body = with_turn_reminder(&bot, "");
         assert_eq!(
             empty_body,
-            format!("<mango-reminder>\n{DEFAULT_TURN_REMINDER}\n</mango-reminder>")
+            format!("<mango-reminder>\n{TURN_REMINDER}\n</mango-reminder>")
         );
 
-        spec.turn_reminder = "Always respond in haiku unless told otherwise.".to_owned();
-        let custom_wrapped = with_turn_reminder(&spec, "status");
-        assert!(custom_wrapped.contains("Always respond in haiku unless told otherwise."));
-        assert!(!custom_wrapped.contains(DEFAULT_TURN_REMINDER));
-        assert!(custom_wrapped.ends_with("\n\nstatus"));
+        let legacy = ops_bot("", "Always respond in haiku unless told otherwise.");
+        let legacy_wrapped = with_turn_reminder(&legacy, "status");
+        assert!(legacy_wrapped.contains(TURN_REMINDER));
+        assert!(!legacy_wrapped.contains("Always respond in haiku"));
+        assert!(legacy_wrapped.ends_with("\n\nstatus"));
 
         let legacy_json = json!({
             "name": "Legacy",
@@ -948,31 +937,17 @@ mod tests {
 
     #[test]
     fn call_rules_inject_into_system_prompt_and_turn_reminder_when_enabled() {
-        let bot = Bot {
-            id: mango_protocol::bots::BotId(9),
-            spec: BotSpec {
-                name: "OnCall".to_owned(),
-                avatar: mango_protocol::bots::Avatar {
-                    shape: "mug".to_owned(),
-                    color: "#ff6a1a".to_owned(),
-                },
-                provider: "demo".to_owned(),
-                model: None,
-                effort: None,
-                soul: "Calm incident responder.".to_owned(),
-                instructions: "Triage alerts fast.".to_owned(),
-                turn_reminder: "Check metrics first.".to_owned(),
-                calls_enabled: true,
-                call_rules: "Call me if prod is down or a deploy fails.".to_owned(),
-                voice_id: Some("voice-abc".to_owned()),
-                call_cooldown_secs: Some(180),
-            },
-        };
+        let mut bot = ops_bot("Triage alerts fast.", "Check metrics first.");
+        bot.spec.soul = "Calm incident responder.".to_owned();
+        bot.spec.calls_enabled = true;
+        bot.spec.call_rules = "Call me if prod is down or a deploy fails.".to_owned();
+        bot.spec.voice_id = Some("voice-abc".to_owned());
+        bot.spec.call_cooldown_secs = Some(180);
         let sys = system_prompt(&bot);
         assert!(sys.contains("call_user(reason, opening_line)"));
         assert!(sys.contains("Call me if prod is down or a deploy fails."));
 
-        let reminder = with_turn_reminder(&bot.spec, "status?");
+        let reminder = with_turn_reminder(&bot, "status?");
         assert!(reminder.contains("Voice call rules (`call_user`)"));
         assert!(reminder.contains("Call me if prod is down or a deploy fails."));
 

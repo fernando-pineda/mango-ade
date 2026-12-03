@@ -14,7 +14,6 @@ const specSchema = v.object({
   effort: v.nullable(v.string()),
   soul: v.string(),
   instructions: v.string(),
-  turn_reminder: v.optional(v.string(), ""),
   calls_enabled: v.optional(v.boolean()),
   call_rules: v.optional(v.string()),
   voice_id: v.optional(v.nullable(v.string())),

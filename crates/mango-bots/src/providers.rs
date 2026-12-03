@@ -155,7 +155,7 @@ pub(crate) fn set_enabled(owner_file: &Path, id: &str, enabled: bool) -> Result<
     write().map_err(|error: std::io::Error| format!("cannot write {shown}: {error}"))
 }
 
-fn find_program(command: &str, path: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn find_program(command: &str, path: Option<&str>) -> Option<PathBuf> {
     let program = Path::new(command);
     if program.components().count() > 1 {
         return program.is_file().then(|| program.to_owned());

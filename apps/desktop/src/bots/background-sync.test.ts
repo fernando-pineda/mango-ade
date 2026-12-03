@@ -722,7 +722,6 @@ describe("eager background preload of bot chats", () => {
         effort: null,
         soul: "",
         instructions: "",
-        turn_reminder: "",
       },
     })
 
@@ -793,7 +792,6 @@ describe("eager background preload of bot chats", () => {
         effort: null,
         soul: "",
         instructions: "",
-        turn_reminder: "",
       },
     }
 

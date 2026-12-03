@@ -29,6 +29,7 @@ use crate::address::public_web_address;
 use crate::calls::{AckGate, CallsHub, fallback_ack_phrase, lock_gate, strip_spoken_prefix};
 use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
+use crate::knowledge;
 use crate::peers::{format_peer_bots, resolve_target};
 use crate::provider_error::{is_transient_provider_error, sanitize_provider_error};
 use crate::providers::{self, ProviderSpec};
@@ -1194,12 +1195,14 @@ impl<H: Host> Shared<H> {
         }
     }
 
-    fn create(&self, spec: BotSpec) -> Result<BotsResponse, BotsError> {
+    fn create(&self, mut spec: BotSpec) -> Result<BotsResponse, BotsError> {
+        crate::store::normalize_legacy_defaults(&mut spec);
         check_spec(&spec)?;
         Ok(BotsResponse::Bot(self.store.create(spec)?))
     }
 
-    fn update(&self, bot: BotId, spec: BotSpec) -> Result<BotsResponse, BotsError> {
+    fn update(&self, bot: BotId, mut spec: BotSpec) -> Result<BotsResponse, BotsError> {
+        crate::store::normalize_legacy_defaults(&mut spec);
         check_spec(&spec)?;
         let updated = self.store.update(bot, spec)?;
         self.discard_agent(bot);
@@ -2048,7 +2051,7 @@ impl<H: Host> Shared<H> {
             ),
             None => (context::report_prompt(unseen), &[][..], &[][..], &[][..]),
         };
-        let body = context::with_turn_reminder(&bot.spec, &body);
+        let body = context::with_turn_reminder(bot, &body);
         let prompt_text = if running.primed {
             body
         } else {
@@ -2579,8 +2582,12 @@ impl<H: Host> Shared<H> {
                     .map(Outcome::Text)
             }
             Action::WebFetch { url } => web_search::fetch(&url).await.map(Outcome::Text),
-            Action::ToolCall { .. } => {
-                Err("external tool calls cannot be invoked through mango".to_owned())
+            Action::ToolCall { name, input } => {
+                if knowledge::KNOWLEDGE_TOOLS.contains(&name.as_str()) {
+                    self.knowledge(&name, &input).await.map(Outcome::Text)
+                } else {
+                    Err("external tool calls cannot be invoked through mango".to_owned())
+                }
             }
             Action::ComposioList => {
                 let summary = self.composio_tool_list(bot).await?;
@@ -2672,6 +2679,30 @@ impl<H: Host> Shared<H> {
                     .await?;
                 Ok(Outcome::Text(status))
             }
+        }
+    }
+
+    async fn knowledge(&self, tool: &str, input: &str) -> Result<String, String> {
+        let env = self.host.login_env().await;
+        let clis = knowledge::resolve_clis(&env);
+        match tool {
+            "knowledge_for" => {
+                let args = knowledge::parse_args::<knowledge::ForArgs>(tool, input)?;
+                knowledge::knowledge_for(&clis, &env, &args).await
+            }
+            "knowledge_search" => {
+                let args = knowledge::parse_args::<knowledge::SearchArgs>(tool, input)?;
+                knowledge::knowledge_search(&clis, &env, &args).await
+            }
+            "knowledge_get" => {
+                let args = knowledge::parse_args::<knowledge::GetArgs>(tool, input)?;
+                knowledge::knowledge_get(&clis, &env, &args).await
+            }
+            "knowledge_save" => {
+                let args = knowledge::parse_args::<knowledge::SaveArgs>(tool, input)?;
+                knowledge::knowledge_save(&clis, &env, &args).await
+            }
+            other => Err(format!("unknown knowledge tool {other}")),
         }
     }
 
@@ -3944,14 +3975,9 @@ fn check_spec(spec: &BotSpec) -> Result<(), BotsError> {
     if spec.name.trim().is_empty() {
         return Err(BotsError::Refused("a bot needs a name".to_owned()));
     }
-    let long = [
-        &spec.name,
-        &spec.soul,
-        &spec.instructions,
-        &spec.turn_reminder,
-    ]
-    .iter()
-    .any(|text| text.len() > MAX_TEXT_BYTES);
+    let long = [&spec.name, &spec.soul, &spec.instructions]
+        .iter()
+        .any(|text| text.len() > MAX_TEXT_BYTES);
     if long {
         return Err(BotsError::Refused("a bot field is too long".to_owned()));
     }
