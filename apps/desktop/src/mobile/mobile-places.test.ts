@@ -9,11 +9,11 @@ import {
   agentFamily,
   encodeTerminalPrompt,
   encodeTouchKey,
-  hostPlace,
-  hostPlaces,
-  hostSessions,
   needsHostSetup,
   offlineBannerMessage,
+  primaryRemotePlace,
+  remotePlaces,
+  remoteSessions,
   resolveActiveMobileSession,
   TOUCH_KEYS,
 } from "./mobile-places"
@@ -32,7 +32,7 @@ function makeSession(overrides: Partial<Session> & { id: number; name: string })
   }
 }
 
-function makeEntry(place: "host" | "local", session: Session, parentKey: SessionKey | null = null, agentKey?: SessionKey): SessionEntry {
+function makeEntry(place: string, session: Session, parentKey: SessionKey | null = null, agentKey?: SessionKey): SessionEntry {
   const key = `${place}:${String(session.id)}`
   return {
     key,
@@ -53,7 +53,7 @@ describe("mobile platform detection", () => {
   })
 })
 
-describe("mobile host-only filtering", () => {
+describe("mobile remote-only filtering", () => {
   const hostSnapshot: PlaceSnapshot = {
     place: "host",
     label: "vps",
@@ -67,10 +67,10 @@ describe("mobile host-only filtering", () => {
     sessions: [],
   }
 
-  it("keeps only the host place and host sessions", () => {
-    expect(hostPlace([localSnapshot, hostSnapshot])?.label).toBe("vps")
-    expect(hostPlaces([localSnapshot, hostSnapshot])).toEqual([hostSnapshot])
-    expect(hostPlaces([localSnapshot])).toEqual([])
+  it("keeps only remote places and remote sessions", () => {
+    expect(primaryRemotePlace([localSnapshot, hostSnapshot])?.label).toBe("vps")
+    expect(remotePlaces([localSnapshot, hostSnapshot])).toEqual([hostSnapshot])
+    expect(remotePlaces([localSnapshot])).toEqual([])
 
     const hostRoot = makeEntry("host", makeSession({ id: 1, name: "ComSec Shield" }))
     const hostChild = makeEntry("host", makeSession({ id: 2, name: "iso-42001", parent: 1 }), "host:1", "host:1")
@@ -81,7 +81,7 @@ describe("mobile host-only filtering", () => {
       [localRoot.key, localRoot],
     ])
 
-    const filtered = hostSessions(sessions)
+    const filtered = remoteSessions(sessions)
     expect([...filtered.keys()]).toEqual(["host:1", "host:2"])
     const rows = sidebarRows(filtered.values(), new Set(), new Set())
     expect(rows.map((row) => (row.kind === "section" ? `section:${row.title}:${String(row.count)}` : `${row.entry.key}@${String(row.depth)}`))).toEqual([
@@ -101,7 +101,7 @@ describe("mobile host-only filtering", () => {
       [localRoot.key, localRoot],
     ])
 
-    const filtered = hostSessions(sessions)
+    const filtered = remoteSessions(sessions)
     const rows = sidebarRows(filtered.values(), new Set(), new Set())
     expect(rows.map((row) => (row.kind === "section" ? `section:${row.title}:${String(row.count)}` : `${row.entry.key}@${String(row.depth)}`))).toEqual([
       "section:Working:1",
@@ -111,7 +111,15 @@ describe("mobile host-only filtering", () => {
   })
 
   it("detects when host onboarding is needed", () => {
-    const emptySettings: Settings = { host: null, hostError: null, skillFolders: [], appVersion: "0.1.0", protocolVersion: 1 }
+    const emptySettings: Settings = {
+      host: null,
+      hosts: [],
+      hostError: null,
+      localRemoteAccess: false,
+      skillFolders: [],
+      appVersion: "0.1.0",
+      protocolVersion: 1,
+    }
     const configuredSettings: Settings = { ...emptySettings, host: { address: "100.64.0.1", name: "vps" } }
 
     expect(needsHostSetup([], null)).toBe(false)
@@ -155,3 +163,64 @@ describe("mobile session resolution and terminal input encoding", () => {
     expect([...encodeTouchKey(ctrlC?.sequence ?? "")]).toEqual([3])
   })
 })
+
+describe("mobile multi-host places", () => {
+  const host: PlaceSnapshot = {
+    place: "host",
+    label: "vps",
+    status: { kind: "connected", daemonVersion: "1", display: true },
+    sessions: [],
+  }
+  const mac: PlaceSnapshot = {
+    place: "mac",
+    label: "Mac",
+    status: { kind: "connected", daemonVersion: "1", display: false },
+    sessions: [],
+  }
+  const local: PlaceSnapshot = {
+    place: "local",
+    label: "this mac",
+    status: { kind: "connected", daemonVersion: "1", display: false },
+    sessions: [],
+  }
+
+  it("keeps every remote place and session, with the primary remote first", () => {
+    expect(remotePlaces([local, mac, host]).map((snapshot) => snapshot.place)).toEqual(["mac", "host"])
+    expect(primaryRemotePlace([local, mac, host])?.place).toBe("mac")
+    const hostEntry = makeEntry("host", makeSession({ id: 1, name: "vps agent" }))
+    const macEntry = makeEntry("mac", makeSession({ id: 2, name: "Mac agent" }))
+    const localEntry = makeEntry("local", makeSession({ id: 3, name: "Local agent" }))
+    const sessions = new Map<SessionKey, SessionEntry>([
+      [hostEntry.key, hostEntry],
+      [macEntry.key, macEntry],
+      [localEntry.key, localEntry],
+    ])
+    expect([...remoteSessions(sessions).keys()]).toEqual(["host:1", "mac:2"])
+    expect(needsHostSetup([local, mac], { ...emptySettings(), hosts: [] })).toBe(false)
+    expect(
+      needsHostSetup([local], {
+        ...emptySettings(),
+        hosts: [{ id: "mac", address: "100.64.0.8", name: "Mac" }],
+      }),
+    ).toBe(false)
+  })
+
+  it("uses the first remote only when no remote is connected", () => {
+    const offlineMac: PlaceSnapshot = { ...mac, status: { kind: "unreachable", reason: "offline" } }
+    expect(offlineBannerMessage(true, [host, mac])).toBeNull()
+    expect(offlineBannerMessage(true, [offlineMac, local])).toBe("Host unreachable — retrying…")
+    expect(offlineBannerMessage(false, [host, mac])).toBe("Offline — reconnecting…")
+  })
+})
+
+function emptySettings(): Settings {
+  return {
+    host: null,
+    hosts: [],
+    hostError: null,
+    localRemoteAccess: false,
+    skillFolders: [],
+    appVersion: "0.1.0",
+    protocolVersion: 1,
+  }
+}

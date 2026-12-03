@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { FileEntry, PlaceSnapshot } from "@/lib/ipc"
 
-import { fileActions, shownPlace } from "./files-place"
+import { fileActions, hasTransfers, shownPlace } from "./files-place"
 
 const CONNECTED: PlaceSnapshot["status"] = { kind: "connected", daemonVersion: "1.0.0", display: false }
 
@@ -67,6 +67,19 @@ describe("file actions", () => {
     expect(fileActions("local", entry("file"))).toEqual([
       { action: "terminal", enabled: true },
       { action: "send", enabled: true },
+    ])
+  })
+})
+
+describe("remote transfers", () => {
+  it("treats every non-local place as a transfer-capable machine", () => {
+    expect(hasTransfers("host")).toBe(true)
+    expect(hasTransfers("mac")).toBe(true)
+    expect(hasTransfers("local")).toBe(false)
+    expect(fileActions("mac", entry("file")).map((action) => action.action)).toEqual([
+      "download",
+      "terminal",
+      "send",
     ])
   })
 })

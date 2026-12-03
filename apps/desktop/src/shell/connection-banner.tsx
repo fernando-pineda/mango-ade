@@ -1,7 +1,7 @@
 import { AnimatePresence } from "motion/react"
 
 import { HaloPolishedNotification } from "@/components/ui/halo-notification"
-import type { PlaceSnapshot } from "@/lib/ipc"
+import { isLocalPlace, type PlaceSnapshot } from "@/lib/ipc"
 import { BotNotificationToasts } from "@/notifications/bot-toast"
 import { CompatibilityNoticeCard } from "@/shell/compatibility-notice-card"
 import { UpdateToast } from "@/shell/update-toast"
@@ -14,7 +14,9 @@ function message(snapshot: PlaceSnapshot): { title: string; description: string 
     case "lost":
       return { title: `${label} connection lost, reconnecting`, description: status.reason }
     case "unreachable":
-      return snapshot.place === "host" ? { title: `Can't reach ${label}, retrying`, description: status.reason } : null
+      return !isLocalPlace(snapshot.place)
+        ? { title: `Can't reach ${label}, retrying`, description: status.reason }
+        : null
     case "unsupported":
       return { title: `${label} has no session service`, description: "Update the daemon." }
     case "invalid":

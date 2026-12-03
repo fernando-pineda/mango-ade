@@ -20,7 +20,10 @@ function EditorDialog() {
     setChosen(editor.place)
   }
   const connected = places.filter(isConnected)
-  const place = shown?.place ?? (connected.find((snapshot) => snapshot.place === chosen) ?? connected[0])?.place
+  const place =
+    (shown?.bot != null
+      ? shown.place
+      : (connected.find((snapshot) => snapshot.place === chosen) ?? connected[0])?.place) ?? undefined
   const open = editor !== null
   useEffect(() => {
     if (open && place !== undefined) void loadProviders(place)

@@ -1,12 +1,10 @@
 import { runCommand, vaultEntries, type PlaceId } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { createStore } from "@/lib/store"
-import { placesStore } from "@/state/places"
+import { placeRank, placesStore } from "@/state/places"
 
 import { forgetReading } from "./footer"
 import { KINDS, type Kind } from "./providers"
-
-const PLACE_ORDER: readonly PlaceId[] = ["host", "local"]
 
 const PROGRAMS = [...new Set(Object.values(KINDS).flatMap((kind) => kind.standard?.programs ?? []))]
 
@@ -130,7 +128,10 @@ export function recordSettings(settings: UsageSettings) {
 type Scanned = { place: PlaceId; programs: ReadonlySet<string>; vault: ReadonlySet<string> }
 
 function scanned(scans: ReadonlyMap<PlaceId, Scan>): Scanned[] {
-  return PLACE_ORDER.flatMap((place) => {
+  const configured = placesStore.get().places.map((snapshot) => snapshot.place)
+  const known = new Set(configured)
+  const extra = [...scans.keys()].filter((place) => !known.has(place)).toSorted((a, b) => placeRank(a) - placeRank(b))
+  return [...configured, ...extra].flatMap((place) => {
     const result = scans.get(place)
     return result === undefined || "error" in result ? [] : [{ place, ...result }]
   })

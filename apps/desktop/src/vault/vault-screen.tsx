@@ -20,7 +20,7 @@ import { placesStore } from "@/state/places"
 import { vaultRequestStore } from "@/state/view"
 
 import { EntryDialog } from "./entry-dialog"
-import { EntryList, type EntryActions } from "./entry-list"
+import { EntryList, type CopyTarget, type EntryActions } from "./entry-list"
 import { useVaultEntries, type LoadedEntries } from "./use-vault-entries"
 
 type Notice = { tone: "info" | "error"; text: string }
@@ -46,8 +46,9 @@ export function VaultScreen() {
   const current = places.find((snapshot) => snapshot.place === chosen) ?? places[0]
   const place = current?.place
   const connected = isConnected(current)
-  const other = places.find((snapshot) => snapshot.place !== place)
-  const otherLabel = other !== undefined && isConnected(other) ? other.label : null
+  const otherTargets: CopyTarget[] = places.flatMap((snapshot) =>
+    snapshot.place !== place && isConnected(snapshot) ? [{ place: snapshot.place, label: snapshot.label }] : [],
+  )
   const { loaded, reload } = useVaultEntries(place, connected)
   const [query, setQuery] = useState("")
   const [revealed, setRevealed] = useState<Revealed>(NOTHING_REVEALED)
@@ -91,18 +92,19 @@ export function VaultScreen() {
     )
   }
 
-  const copyToOther = async (name: string, replace: boolean) => {
-    const outcome = await copyVaultEntry(place, name, replace)
+  const copyToOther = async (name: string, target: PlaceId, replace: boolean) => {
+    const targetLabel = otherTargets.find((candidate) => candidate.place === target)?.label ?? "the other place"
+    const outcome = await copyVaultEntry(place, target, name, replace)
     if (outcome === "exists") {
       confirm({
-        title: `Replace ${name} in ${otherLabel ?? "the other place"}?`,
-        detail: `${otherLabel ?? "The other place"} already has an entry named ${name}. Its user, password and note will be replaced.`,
+        title: `Replace ${name} in ${targetLabel}?`,
+        detail: `${targetLabel} already has an entry named ${name}. Its user, password and note will be replaced.`,
         action: "Replace",
-        run: () => copyToOther(name, true),
+        run: () => copyToOther(name, target, true),
       })
       return
     }
-    setNotice({ tone: "info", text: `Copied ${name} to ${otherLabel ?? "the other place"}.` })
+    setNotice({ tone: "info", text: `Copied ${name} to ${targetLabel}.` })
   }
 
   const actions: EntryActions = {
@@ -129,8 +131,8 @@ export function VaultScreen() {
     edit: (entry) => {
       setEditor({ open: true, entry, name: "" })
     },
-    copyToOther: (name) => {
-      void attempt(() => copyToOther(name, false))
+    copyToOther: (name, target) => {
+      void attempt(() => copyToOther(name, target, false))
     },
     remove: (name) => {
       confirm({
@@ -205,8 +207,8 @@ export function VaultScreen() {
         connected={connected}
         label={current.label}
         loaded={loaded}
-        otherLabel={otherLabel}
         query={query}
+        targets={otherTargets}
         revealed={shown}
       />
       <EntryDialog
@@ -252,7 +254,7 @@ function VaultBody({
   loaded,
   query,
   revealed,
-  otherLabel,
+  targets,
   actions,
 }: {
   connected: boolean
@@ -260,7 +262,7 @@ function VaultBody({
   loaded: LoadedEntries | null
   query: string
   revealed: ReadonlyMap<string, string>
-  otherLabel: string | null
+  targets: readonly CopyTarget[]
   actions: EntryActions
 }) {
   if (!connected) return <p className="px-4 py-3 text-muted-foreground">{label} is not connected.</p>
@@ -275,5 +277,5 @@ function VaultBody({
   if (loaded.entries.length === 0) return <p className="px-4 py-3 text-muted-foreground">No entries in {label} yet.</p>
   const entries = matching(loaded.entries, query)
   if (entries.length === 0) return <p className="px-4 py-3 break-words text-muted-foreground">No entry matches “{query.trim()}”.</p>
-  return <EntryList actions={actions} entries={entries} otherLabel={otherLabel} revealed={revealed} />
+  return <EntryList actions={actions} entries={entries} revealed={revealed} targets={targets} />
 }

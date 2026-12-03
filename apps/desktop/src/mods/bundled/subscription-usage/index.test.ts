@@ -22,7 +22,7 @@ const ok: RunOutput = { code: 0, stdout: '{"items":[{"label":"5h","percent":42}]
 describe("subscription usage config", () => {
   it("refuses providers it cannot read", () => {
     expect(() => mod({ providers: [{ id: "nobody", place: "host" }] }, ok)).toThrow("provider nobody needs a command")
-    expect(() => mod({ providers: [{ id: "claude", place: "moon" }] }, ok)).toThrow("place")
+    expect(() => mod({ providers: [{ id: "claude", place: "Moon" }] }, ok)).toThrow("place")
     expect(() => mod({ providers: [{ id: "x", place: "host", command: [] }] }, ok)).toThrow("command")
     expect(() => mod({ providers: "claude" }, ok)).toThrow("providers")
   })

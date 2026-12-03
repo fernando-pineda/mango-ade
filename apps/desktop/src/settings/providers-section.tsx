@@ -13,7 +13,7 @@ import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
-import { placeIdSchema, type PlaceId, type PlaceSnapshot } from "@/lib/ipc"
+import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import { placesStore } from "@/state/places"
@@ -219,7 +219,7 @@ export function ProvidersSection() {
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [confirming, setConfirming] = useState(false)
   useEffect(() => {
-    for (const place of placeIdSchema.options.filter((option) => placeKey.split(",").includes(option))) void loadProviders(place)
+    for (const place of placeKey === "" ? [] : placeKey.split(",")) void loadProviders(place)
   }, [placeKey])
   return (
     <div className="max-w-2xl" data-settings="providers">

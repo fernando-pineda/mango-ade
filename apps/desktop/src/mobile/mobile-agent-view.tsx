@@ -38,7 +38,7 @@ const SESSION_COMMANDS: readonly PromptInputCommand[] = [
 ]
 
 export function MobileAgentView({
-  host,
+  places,
   sessions,
   active,
   resizePaused = false,
@@ -47,7 +47,7 @@ export function MobileAgentView({
   onNewAgent,
   onOpenSettings,
 }: {
-  host: PlaceSnapshot | undefined
+  places: readonly PlaceSnapshot[]
   sessions: ReadonlyMap<SessionKey, SessionEntry>
   active: SessionEntry | null
   resizePaused?: boolean
@@ -59,18 +59,28 @@ export function MobileAgentView({
   const online = useNetworkOnline()
   const seen = workspaceStore.use((state) => state.seen)
   const family = useMemo(() => (active === null ? [] : agentFamily(sessions, active)), [sessions, active])
-  const offlineMessage = offlineBannerMessage(online, host)
+  const remotes = places
+  const primary = remotes[0]
+  const anyConnected = remotes.some(isConnected)
+  const activePlace = active === null ? undefined : remotes.find((snapshot) => snapshot.place === active.place)
+  const offlineMessage = offlineBannerMessage(online, active === null ? remotes : activePlace)
   const offline = offlineMessage !== null
-  const hostConnected = isConnected(host) && online
+  const anyOnline = anyConnected && online
 
   if (active === null) {
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-agent-empty">
         <MobileHeader
-          subtitle={host ? `${host.label} · ${placeText(host)}` : "No Host configured"}
+          subtitle={
+            anyConnected
+              ? `${String(remotes.length)} machine${remotes.length === 1 ? "" : "s"}`
+              : primary
+                ? `${primary.label} · ${placeText(primary)}`
+                : "No machines configured"
+          }
           title="Mango"
           trailing={
-            hostConnected ? (
+            anyOnline ? (
               <button
                 aria-label="New agent"
                 className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
@@ -92,23 +102,23 @@ export function MobileAgentView({
           </div>
           <div className="max-w-xs space-y-1">
             <p className="text-[16px] font-medium text-white">
-              {hostConnected ? "No active agents" : host ? `Connecting to ${host.label}` : "No Host configured"}
+              {anyOnline ? "No active agents" : primary ? `Connecting to ${primary.label}` : "No machines configured"}
             </p>
             <p className="text-[13px] text-white/50">
-              {hostConnected
-                ? "Start an agent on your Host or open the drawer to switch views."
-                : host
-                  ? `Host status: ${placeText(host)}.`
-                  : "Add your Tailscale Host address in Settings to connect."}
+              {anyOnline
+                ? "Start an agent on a machine or open the drawer to switch views."
+                : primary
+                  ? `${primary.label} status: ${placeText(primary)}.`
+                  : "Add a Tailscale machine in Settings to connect."}
             </p>
           </div>
-          {hostConnected ? (
+          {anyOnline ? (
             <Button type="button" onClick={onNewAgent}>
               Start agent
             </Button>
           ) : (
             <Button type="button" onClick={onOpenSettings}>
-              Host settings
+              Machine settings
             </Button>
           )}
         </div>

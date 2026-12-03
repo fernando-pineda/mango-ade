@@ -1,6 +1,16 @@
 import { createStore } from "@/lib/store"
 import type { SessionKey } from "@/layout/tree"
-import { loadPlaces, onPlace, type PlaceId, type PlaceSnapshot, type Session } from "@/lib/ipc"
+import {
+  DEFAULT_HOST_PLACE_ID,
+  LOCAL_PLACE_ID,
+  PLACE_ID_PATTERN,
+  loadPlaces,
+  onPlace,
+  onPlaceRemoved,
+  type PlaceId,
+  type PlaceSnapshot,
+  type Session,
+} from "@/lib/ipc"
 
 export type { SessionKey }
 
@@ -19,15 +29,44 @@ type PlacesState = {
   displays: ReadonlySet<PlaceId>
 }
 
-const PLACE_ORDER: Record<PlaceId, number> = { host: 0, local: 1 }
+let remoteOrder: PlaceId[] = []
+
+export function placeRank(place: PlaceId): number {
+  if (place === DEFAULT_HOST_PLACE_ID) return 0
+  if (place === LOCAL_PLACE_ID) return 2
+  return 1
+}
+
+function comparePlaces(a: PlaceSnapshot, b: PlaceSnapshot): number {
+  const rank = placeRank(a.place) - placeRank(b.place)
+  if (rank !== 0) return rank
+  if (placeRank(a.place) !== 1) return 0
+  const aIndex = remoteOrder.indexOf(a.place)
+  const bIndex = remoteOrder.indexOf(b.place)
+  if (aIndex === -1 && bIndex === -1) return 0
+  if (aIndex === -1) return 1
+  if (bIndex === -1) return -1
+  return aIndex - bIndex
+}
+
+function rememberRemotes(places: readonly PlaceSnapshot[]): void {
+  const known = new Set(remoteOrder)
+  for (const snapshot of places) {
+    if (placeRank(snapshot.place) !== 1 || known.has(snapshot.place)) continue
+    remoteOrder.push(snapshot.place)
+    known.add(snapshot.place)
+  }
+}
 
 export function sessionKey(place: PlaceId, id: number): SessionKey {
   return `${place}:${String(id)}`
 }
 
 export function placeOf(key: SessionKey): PlaceId | null {
-  const place = key.slice(0, key.indexOf(":"))
-  return place === "host" || place === "local" ? place : null
+  const separator = key.indexOf(":")
+  if (separator <= 0) return null
+  const place = key.slice(0, separator)
+  return PLACE_ID_PATTERN.test(place) ? place : null
 }
 
 function index(places: readonly PlaceSnapshot[]): ReadonlyMap<SessionKey, SessionEntry> {
@@ -83,19 +122,46 @@ function knownDisplays(displays: ReadonlySet<PlaceId>, snapshot: PlaceSnapshot):
 }
 
 function merge(snapshot: PlaceSnapshot) {
+  rememberRemotes([snapshot])
   const places = [...placesStore.get().places.filter((known) => known.place !== snapshot.place), snapshot].toSorted(
-    (a, b) => PLACE_ORDER[a.place] - PLACE_ORDER[b.place],
+    comparePlaces,
   )
   placesStore.set({ places, sessions: index(places), displays: knownDisplays(placesStore.get().displays, snapshot) })
 }
 
+export function removePlace(place: PlaceId): void {
+  const state = placesStore.get()
+  const places = state.places.filter((snapshot) => snapshot.place !== place)
+  const sessions = new Map(state.sessions)
+  for (const [key, entry] of sessions) {
+    if (entry.place === place) sessions.delete(key)
+  }
+  const displays = new Set(state.displays)
+  displays.delete(place)
+  remoteOrder = remoteOrder.filter((known) => known !== place)
+  placesStore.set({ places, sessions, displays })
+}
+
 export async function startPlaces(): Promise<void> {
   const updated = new Set<PlaceId>()
+  const removed = new Set<PlaceId>()
+  remoteOrder = []
   await onPlace((snapshot) => {
     updated.add(snapshot.place)
+    removed.delete(snapshot.place)
     merge(snapshot)
   })
-  for (const snapshot of await loadPlaces()) {
-    if (!updated.has(snapshot.place)) merge(snapshot)
+  await onPlaceRemoved((place) => {
+    updated.delete(place)
+    removed.add(place)
+    removePlace(place)
+  })
+  const loaded = (await loadPlaces()).filter((snapshot) => !removed.has(snapshot.place))
+  const backendOrder = loaded.map((snapshot) => snapshot.place)
+  const liveOnly = remoteOrder.filter((place) => !backendOrder.includes(place))
+  remoteOrder = [...backendOrder.filter((place) => placeRank(place) === 1), ...liveOnly]
+  rememberRemotes(loaded)
+  for (const snapshot of loaded) {
+    if (!updated.has(snapshot.place) && !removed.has(snapshot.place)) merge(snapshot)
   }
 }

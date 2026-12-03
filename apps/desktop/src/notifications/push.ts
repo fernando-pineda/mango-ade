@@ -2,6 +2,7 @@ import { addPluginListener, invoke, isTauri, type PluginListener } from "@tauri-
 import * as v from "valibot"
 
 import {
+  isLocalPlace,
   placeIdSchema,
   pushEnvironmentSchema,
   registerPushDevice,
@@ -69,6 +70,13 @@ function isPlaceConnected(place: PlaceId): boolean {
   return placesStore.get().places.some((entry) => entry.place === place && entry.status.kind === "connected")
 }
 
+function connectedRemotePlaces(): PlaceId[] {
+  return placesStore
+    .get()
+    .places.filter((entry) => !isLocalPlace(entry.place) && entry.status.kind === "connected")
+    .map((entry) => entry.place)
+}
+
 async function registerRemoteNotifications(): Promise<void> {
   await invoke(`plugin:${PLUGIN}|register_remote_notifications`)
 }
@@ -98,7 +106,7 @@ export async function startPushNotifications(mobile = IS_MOBILE): Promise<() => 
   const state: {
     active: boolean
     currentToken: PushTokenPayload | null
-    registeredKey: string | null
+    registered: Map<PlaceId, { key: string; token: string }>
     pendingUnregisterToken: string | null
     remoteRequested: boolean
     pendingAgentTap: { place: PlaceId; session: number } | null
@@ -106,7 +114,7 @@ export async function startPushNotifications(mobile = IS_MOBILE): Promise<() => 
   } = {
     active: true,
     currentToken: null,
-    registeredKey: null,
+    registered: new Map(),
     pendingUnregisterToken: null,
     remoteRequested: false,
     pendingAgentTap: null,
@@ -159,20 +167,28 @@ export async function startPushNotifications(mobile = IS_MOBILE): Promise<() => 
     if (!isActive()) return
     const enabled = notificationsEnabledStore.get()
     const granted = notificationPermissionStore.get() === "granted"
-    const hostConnected = isPlaceConnected("host")
+    const remotes = connectedRemotePlaces()
+    const connected = new Set(remotes)
 
-    if (!hostConnected) {
-      state.registeredKey = null
+    for (const place of [...state.registered.keys()]) {
+      if (!connected.has(place)) state.registered.delete(place)
     }
 
     if (!enabled) {
       state.remoteRequested = false
-      const tokenToRemove =
-        state.pendingUnregisterToken ??
-        (state.registeredKey !== null ? (state.currentToken?.token ?? null) : null)
-      if (hostConnected && tokenToRemove !== null) {
-        await unregisterPushDevice("host", tokenToRemove)
-        state.registeredKey = null
+      const tokenToRemove = state.pendingUnregisterToken ?? state.currentToken?.token ?? null
+      const results = await Promise.allSettled(
+        remotes.map(async (place) => {
+          const token = state.registered.get(place)?.token ?? tokenToRemove
+          if (token === null) return
+          await unregisterPushDevice(place, token)
+          state.registered.delete(place)
+        }),
+      )
+      for (const result of results) {
+        if (result.status === "rejected") report(result.reason)
+      }
+      if (remotes.length > 0 && results.every((result) => result.status === "fulfilled")) {
         state.pendingUnregisterToken = null
       }
       return
@@ -190,14 +206,21 @@ export async function startPushNotifications(mobile = IS_MOBILE): Promise<() => 
       await registerRemoteNotifications()
     }
 
-    if (!isActive() || !hostConnected || state.currentToken === null) return
+    if (!isActive() || state.currentToken === null) return
 
     const token = state.currentToken
     const nextKey = tokenKey(token)
-    if (state.registeredKey === nextKey) return
-
-    await registerPushDevice("host", token.token, token.environment, token.deviceName)
-    state.registeredKey = nextKey
+    await Promise.all(
+      remotes.map(async (place) => {
+        if (state.registered.get(place)?.key === nextKey) return
+        try {
+          await registerPushDevice(place, token.token, token.environment, token.deviceName)
+          state.registered.set(place, { key: nextKey, token: token.token })
+        } catch (error: unknown) {
+          report(error)
+        }
+      }),
+    )
   }
 
   const enqueueSync = () => {
@@ -247,8 +270,9 @@ export async function startPushNotifications(mobile = IS_MOBILE): Promise<() => 
 
   const unsubscribePlaces = placesStore.subscribe(() => {
     tryResolvePendingAgentTap()
-    if (!isPlaceConnected("host")) {
-      state.registeredKey = null
+    const connected = new Set(connectedRemotePlaces())
+    for (const place of [...state.registered.keys()]) {
+      if (!connected.has(place)) state.registered.delete(place)
     }
     enqueueSync()
   })

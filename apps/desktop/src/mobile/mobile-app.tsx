@@ -19,7 +19,14 @@ import { MobileAgentView } from "./mobile-agent-view"
 import { MobileCompatibilityNotice } from "./mobile-compatibility-notice"
 import { MobileDrawer } from "./mobile-drawer"
 import { MobileHostSetup } from "./mobile-host-setup"
-import { hostPlace, hostSessions, needsHostSetup, resolveActiveMobileSession, workspaceSelectedKey } from "./mobile-places"
+import {
+  needsHostSetup,
+  primaryRemotePlace,
+  remotePlaces,
+  remoteSessions,
+  resolveActiveMobileSession,
+  workspaceSelectedKey,
+} from "./mobile-places"
 import { MobileFilesScreen, MobileNewAgentDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
 import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
 
@@ -38,8 +45,9 @@ export function MobileApp() {
   const quickReplyOpen = quickReplyStore.use((target) => target !== null)
   const view = viewStore.use((current) => current)
 
-  const host = hostPlace(places)
-  const sessions = useMemo(() => hostSessions(allSessions), [allSessions])
+  const remotes = useMemo(() => remotePlaces(places), [places])
+  const host = primaryRemotePlace(remotes)
+  const sessions = useMemo(() => remoteSessions(allSessions), [allSessions])
   const requestedKey = selection !== null && selection.workspaceKey === workspaceKey ? selection.key : workspaceKey
   const activeSession = useMemo(() => resolveActiveMobileSession(sessions, requestedKey), [sessions, requestedKey])
   const terminalCovered = drawerOpen || newAgentOpen || closeOpen || timelineOpen || quickReplyOpen
@@ -94,7 +102,7 @@ export function MobileApp() {
       ) : view === "terminals" ? (
         <MobileAgentView
           active={activeSession}
-          host={host}
+          places={remotes}
           resizePaused={terminalCovered}
           sessions={sessions}
           onNewAgent={() => {
@@ -115,13 +123,15 @@ export function MobileApp() {
       ) : view === "vault" ? (
         <MobileVaultScreen onOpenDrawer={openDrawer} />
       ) : (
-        <MobileSettingsScreen host={host} settings={settings} onOpenDrawer={openDrawer} onSaved={reloadSettings} />
+        <MobileSettingsScreen places={remotes} settings={settings} onOpenDrawer={openDrawer} onSaved={reloadSettings} />
       )}
 
       <MobileDrawer
         activeSessionKey={activeSession?.key ?? null}
-        hostConfigured={settings === null || settings.host !== null}
+        hostConfigured={settings === null || settings.hosts.length > 0 || settings.host !== null}
         open={drawerOpen}
+        places={remotes}
+        sessions={sessions}
         onClose={closeDrawer}
         onNewAgent={() => {
           setNewAgentOpen(true)
@@ -133,7 +143,7 @@ export function MobileApp() {
       <CloseDialog />
       <BotDialogs />
       <CallOverlay mobile />
-      <MobileCompatibilityNotice host={host} />
+      <MobileCompatibilityNotice places={remotes} />
       <BotNotificationToasts className="mobile-safe-top fixed inset-x-3 top-2 z-40" />
       <QuickReplyDialog />
       <TimelineDialog />

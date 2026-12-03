@@ -4,7 +4,7 @@ import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { PlaceIcon } from "@/components/place-icon"
 import { Button } from "@/components/ui/button"
-import { type Settings } from "@/lib/ipc"
+import { isLocalPlace, type Settings } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
@@ -48,7 +48,7 @@ function appInstallLabel(appInstall: AppInstallState): string | null {
 export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: Settings; hideAppUpdate?: boolean }) {
   const places = placesStore.use((state) => state.places)
   const { check, busy, appInstall, daemonUpdates } = updatesStore.use((state) => state)
-  const shownPlaces = IS_MOBILE ? places.filter((snapshot) => snapshot.place === "host") : places
+  const shownPlaces = IS_MOBILE ? places.filter((snapshot) => !isLocalPlace(snapshot.place)) : places
   const checkedTag = check?.kind === "release" && isNewerVersion(check.tag, settings.appVersion) ? check.tag : null
   const appTag = appInstall.kind === "idle" ? checkedTag : appInstall.tag
   const appBusyLabel = appInstallLabel(appInstall)
@@ -89,7 +89,7 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
           const daemonState = daemonUpdates[snapshot.place]
           const updating = snapshot.status.kind === "updating" || daemonState?.kind === "updating"
           const connected = snapshot.status.kind === "connected"
-          const managedByMacApp = IS_MAC && snapshot.place === "local"
+          const managedByMacApp = IS_MAC && isLocalPlace(snapshot.place)
           const daemonTarget =
             snapshot.status.kind === "connected" && !managedByMacApp
               ? targetDaemonTag(snapshot.status.daemonVersion, settings.appVersion, check)

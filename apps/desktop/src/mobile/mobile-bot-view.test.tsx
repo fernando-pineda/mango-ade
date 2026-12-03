@@ -676,10 +676,12 @@ describe("MobileBotView header actions menu", () => {
       await act(async () => {
         root.render(
           <MobileSettingsScreen
-            host={placesStore.get().places[0]}
+            places={placesStore.get().places}
             settings={{
               host: { address: "vps.ts.net:7443", name: "vps" },
+              hosts: [],
               hostError: null,
+              localRemoteAccess: false,
               skillFolders: [],
               appVersion: "1.5.0",
               protocolVersion: 3,

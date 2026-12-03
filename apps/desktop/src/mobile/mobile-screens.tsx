@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import { newAgent } from "@/actions"
 import { useNetworkOnline } from "@/bots/background-sync"
@@ -20,6 +20,7 @@ import { SendIcon } from "@/components/animate-ui/icons/send"
 import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { XIcon } from "@/components/animate-ui/icons/x"
+import { PlaceSwitch } from "@/components/place-switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
 import { ProviderPicker, useAgentProviders } from "@/dialogs/new-agent-dialog"
@@ -35,19 +36,22 @@ import { baseName, pathCrumbs } from "@/files/paths"
 import { SendPathDialog } from "@/files/send-path-dialog"
 import {
   copyPassword,
+  copyVaultEntry,
   deleteVaultEntry,
   listEntries,
   revealPassword,
   type FileEntry,
+  type PlaceId,
   type PlaceSnapshot,
   type Settings,
   type VaultEntry,
 } from "@/lib/ipc"
-import { placeText } from "@/lib/place-status"
+import { isConnected, placeText } from "@/lib/place-status"
 import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import type { Icon } from "@/mods/api"
 import { AgentsSection } from "@/settings/agents-section"
+import { MachinesSection } from "@/settings/machines-section"
 import { NotificationsSection } from "@/settings/notifications-section"
 import { ProvidersSection } from "@/settings/providers-section"
 import { SkillSection } from "@/settings/skill-section"
@@ -62,8 +66,37 @@ import { EntryList, type EntryActions } from "@/vault/entry-list"
 import { useVaultEntries } from "@/vault/use-vault-entries"
 
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
-import { MobileHostSetup } from "./mobile-host-setup"
-import { hostPlace, offlineBannerMessage } from "./mobile-places"
+import { offlineBannerMessage, remotePlaces } from "./mobile-places"
+
+function useRemotePlaces(): PlaceSnapshot[] {
+  const places = placesStore.use((state) => state.places)
+  return useMemo(() => remotePlaces(places), [places])
+}
+
+function useChosenRemote(remotes: readonly PlaceSnapshot[]): {
+  place: PlaceId | null
+  setPlace: (place: PlaceId) => void
+  connected: PlaceSnapshot[]
+} {
+  const [chosen, setChosen] = useState<PlaceId | null>(null)
+  const connected = remotes.filter(isConnected)
+  const remembered = chosen !== null && remotes.some((snapshot) => snapshot.place === chosen) ? chosen : null
+  const place = remembered ?? connected[0]?.place ?? remotes[0]?.place ?? null
+  return { place, setPlace: setChosen, connected }
+}
+
+function RemotePlaceSwitch({
+  remotes,
+  place,
+  onChange,
+}: {
+  remotes: readonly PlaceSnapshot[]
+  place: PlaceId | null
+  onChange: (place: PlaceId) => void
+}) {
+  if (remotes.length <= 1) return null
+  return <PlaceSwitch places={remotes} value={place ?? undefined} onValueChange={onChange} />
+}
 
 export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const [name, setName] = useState("")
@@ -72,9 +105,11 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
   const [line, setLine] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const home = usePlaceHome("host")
-  const { providers, loading } = useAgentProviders(open ? "host" : undefined)
-  const ready = name.trim() !== "" && !busy
+  const remotes = useRemotePlaces()
+  const { place, setPlace } = useChosenRemote(remotes)
+  const home = usePlaceHome(place ?? undefined)
+  const { providers, loading } = useAgentProviders(open ? (place ?? undefined) : undefined)
+  const ready = name.trim() !== "" && place !== null && !busy
 
   const reset = () => {
     setName("")
@@ -90,7 +125,7 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
     setBusy(true)
     setError(null)
     try {
-      await newAgent("host", name.trim(), cwd === "" ? null : cwd, line)
+      await newAgent(place, name.trim(), cwd === "" ? null : cwd, line)
       reset()
       onOpenChange(false)
       viewStore.set("terminals")
@@ -109,7 +144,10 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
       }}
     >
       <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-3xl border-white/[0.11] bg-[#111114] p-5 text-white">
-        <DialogTitle className="mb-4 text-[16px] font-semibold">New agent on Host</DialogTitle>
+        <DialogTitle className="mb-4 text-[16px] font-semibold">
+          New agent{place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}
+        </DialogTitle>
+        <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
         <form
           className="flex flex-col gap-3.5"
           onSubmit={(event) => {
@@ -131,7 +169,11 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
           </label>
           <div className="flex flex-col gap-1.5">
             <span className="text-[12px] text-white/60">Directory</span>
-            <DirectoryField home={home} place="host" value={cwd} onValueChange={setCwd} />
+            {place === null ? (
+              <p className="text-[12px] text-white/50">No machine is connected.</p>
+            ) : (
+              <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
+            )}
           </div>
           <ProviderPicker
             darkSurface
@@ -185,9 +227,9 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
 
 type Listing = { dir: string; entries: readonly FileEntry[]; error: string | null }
 
-function HostFilesBrowser({ home }: { home: string }) {
-  const dir = openFolderStore.use((state) => state.host) ?? home
-  const selection = selectedFileStore.use((state) => state.host)
+function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
+  const dir = openFolderStore.use((state) => state[place]) ?? home
+  const selection = selectedFileStore.use((state) => state[place])
   const showHidden = showHiddenStore.use((value) => value)
   const [listing, setListing] = useState<Listing | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
@@ -197,7 +239,7 @@ function HostFilesBrowser({ home }: { home: string }) {
 
   useEffect(() => {
     let active = true
-    listEntries("host", dir).then(
+    listEntries(place, dir).then(
       (entries) => {
         if (active) setListing({ dir, entries, error: null })
       },
@@ -208,7 +250,7 @@ function HostFilesBrowser({ home }: { home: string }) {
     return () => {
       active = false
     }
-  }, [dir, reloadToken])
+  }, [dir, place, reloadToken])
 
   const shown = listing !== null && listing.dir === dir ? listing : null
   const entries = (shown?.entries ?? []).filter((entry) => showHidden || !entry.name.startsWith("."))
@@ -220,7 +262,7 @@ function HostFilesBrowser({ home }: { home: string }) {
   const openPath = (path: string) => {
     setStatus(null)
     setPreviewOpen(false)
-    openFolderStore.set({ ...openFolderStore.get(), host: path })
+    openFolderStore.set({ ...openFolderStore.get(), [place]: path })
   }
 
   const goUp = () => {
@@ -234,7 +276,7 @@ function HostFilesBrowser({ home }: { home: string }) {
       return
     }
     if (opensAsFolder(entry)) {
-      listEntries("host", path).then(
+      listEntries(place, path).then(
         () => {
           openPath(path)
         },
@@ -244,7 +286,7 @@ function HostFilesBrowser({ home }: { home: string }) {
       )
       return
     }
-    selectedFileStore.set({ ...selectedFileStore.get(), host: { dir, name: entry.name } })
+    selectedFileStore.set({ ...selectedFileStore.get(), [place]: { dir, name: entry.name } })
     setPreviewOpen(true)
   }
 
@@ -318,7 +360,7 @@ function HostFilesBrowser({ home }: { home: string }) {
             selected={selectedName}
             onOpen={openEntry}
             onSelect={(name) => {
-              selectedFileStore.set({ ...selectedFileStore.get(), host: { dir, name } })
+              selectedFileStore.set({ ...selectedFileStore.get(), [place]: { dir, name } })
               const picked = entries.find((entry) => entry.name === name)
               if (picked && !opensAsFolder(picked)) setPreviewOpen(true)
             }}
@@ -336,7 +378,7 @@ function HostFilesBrowser({ home }: { home: string }) {
             type="button"
             onClick={() => {
               const target = selected.kind === "directory" ? selectedPath : dir
-              newAgent("host", baseName(target), target, "").then(
+              newAgent(place, baseName(target), target, "").then(
                 () => {
                   viewStore.set("terminals")
                 },
@@ -379,14 +421,14 @@ function HostFilesBrowser({ home }: { home: string }) {
             </button>
           </div>
           <div className="mobile-scroll min-h-0 flex-1 overflow-auto p-3">
-            <FilePreview entry={selected} path={selectedPath} place="host" />
+            <FilePreview entry={selected} path={selectedPath} place={place} />
           </div>
         </div>
       ) : null}
 
       <SendPathDialog
         path={sendTarget}
-        place="host"
+        place={place}
         onClose={() => {
           setSendTarget(null)
         }}
@@ -397,27 +439,32 @@ function HostFilesBrowser({ home }: { home: string }) {
 
 export function MobileFilesScreen({ onOpenDrawer }: { onOpenDrawer: () => void }) {
   const online = useNetworkOnline()
-  const host = placesStore.use((state) => hostPlace(state.places))
-  const offlineMessage = offlineBannerMessage(online, host)
-  const connected = offlineMessage === null
-  const home = usePlaceHome(connected ? "host" : undefined)
+  const remotes = useRemotePlaces()
+  const { place, setPlace } = useChosenRemote(remotes)
+  const snapshot = remotes.find((candidate) => candidate.place === place)
+  const offlineMessage = offlineBannerMessage(online, place === null ? remotes : snapshot)
+  const connected = online && isConnected(snapshot)
+  const home = usePlaceHome(connected && place !== null ? place : undefined)
 
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-files">
-      <MobileHeader subtitle={host ? host.label : "Host"} title="Files" onOpenDrawer={onOpenDrawer} />
+      <MobileHeader subtitle={snapshot?.label ?? "Machines"} title="Files" onOpenDrawer={onOpenDrawer} />
       <MobileOfflineBanner message={offlineMessage} />
-      {!connected ? (
+      <div className="flex shrink-0 items-center px-4 pt-3">
+        <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
+      </div>
+      {!connected || place === null ? (
         <p className="p-4 text-white/50">
           {!online
             ? "Offline — connect to browse files."
-            : host
-              ? `${host.label} is ${placeText(host)}.`
-              : "Connect to Host to browse files."}
+            : snapshot
+              ? `${snapshot.label} is ${placeText(snapshot)}.`
+              : "Connect a machine to browse files."}
         </p>
       ) : home === null ? (
         <p className="p-4 text-white/50">Loading…</p>
       ) : (
-        <HostFilesBrowser home={home} />
+        <RemoteFilesBrowser home={home} place={place} />
       )}
     </section>
   )
@@ -425,10 +472,12 @@ export function MobileFilesScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
 
 export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }) {
   const online = useNetworkOnline()
-  const host = placesStore.use((state) => hostPlace(state.places))
-  const offlineMessage = offlineBannerMessage(online, host)
-  const connected = offlineMessage === null
-  const { loaded, reload } = useVaultEntries(connected ? "host" : undefined, connected)
+  const remotes = useRemotePlaces()
+  const { place, setPlace } = useChosenRemote(remotes)
+  const snapshot = remotes.find((candidate) => candidate.place === place)
+  const offlineMessage = offlineBannerMessage(online, place === null ? remotes : snapshot)
+  const connected = online && isConnected(snapshot)
+  const { loaded, reload } = useVaultEntries(connected && place !== null ? place : undefined, connected)
   const [query, setQuery] = useState("")
   const [revealed, setRevealed] = useState<ReadonlyMap<string, string>>(new Map())
   const [notice, setNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null)
@@ -438,6 +487,9 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
     confirmation: null,
   })
 
+  const targets = remotes.flatMap((candidate) =>
+    candidate.place !== place && isConnected(candidate) ? [{ place: candidate.place, label: candidate.label }] : [],
+  )
   const entries = (loaded?.entries ?? []).filter((entry) => {
     const needle = query.trim().toLowerCase()
     return needle === "" || entry.name.toLowerCase().includes(needle)
@@ -453,8 +505,28 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
     }
   }
 
+  const copyToOther = async (name: string, target: PlaceId, replace: boolean) => {
+    if (place === null) return
+    const targetLabel = targets.find((candidate) => candidate.place === target)?.label ?? "the other machine"
+    const outcome = await copyVaultEntry(place, target, name, replace)
+    if (outcome === "exists") {
+      setConfirmer({
+        open: true,
+        confirmation: {
+          title: `Replace ${name} in ${targetLabel}?`,
+          detail: `${targetLabel} already has an entry named ${name}. Its user, password and note will be replaced.`,
+          action: "Replace",
+          run: () => copyToOther(name, target, true),
+        },
+      })
+      return
+    }
+    setNotice({ tone: "info", text: `Copied ${name} to ${targetLabel}.` })
+  }
+
   const actions: EntryActions = {
     toggleReveal: (name) => {
+      if (place === null) return
       if (revealed.has(name)) {
         const next = new Map(revealed)
         next.delete(name)
@@ -462,27 +534,32 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
         return
       }
       void attempt(async () => {
-        const password = await revealPassword("host", name)
+        const password = await revealPassword(place, name)
         setRevealed((previous) => new Map(previous).set(name, password))
       })
     },
-    copyPassword: (name) =>
-      attempt(async () => {
-        await copyPassword("host", name)
-      }),
+    copyPassword: (name) => {
+      if (place === null) return Promise.resolve(false)
+      return attempt(async () => {
+        await copyPassword(place, name)
+      })
+    },
     edit: (entry) => {
       setEditor({ open: true, entry })
     },
-    copyToOther: () => {},
+    copyToOther: (name, target) => {
+      void attempt(() => copyToOther(name, target, false))
+    },
     remove: (name) => {
+      if (place === null) return
       setConfirmer({
         open: true,
         confirmation: {
           title: `Delete ${name}?`,
-          detail: `Remove ${name} from ${host?.label ?? "Host"}? This cannot be undone.`,
+          detail: `Remove ${name} from ${snapshot?.label ?? "this machine"}? This cannot be undone.`,
           action: "Delete",
           run: async () => {
-            await deleteVaultEntry("host", name)
+            await deleteVaultEntry(place, name)
             setRevealed(new Map())
             reload()
           },
@@ -494,7 +571,7 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-vault">
       <MobileHeader
-        subtitle={host ? host.label : "Host"}
+        subtitle={snapshot?.label ?? "Machines"}
         title="Vault"
         trailing={
           connected ? (
@@ -515,13 +592,17 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
 
       <MobileOfflineBanner message={offlineMessage} />
 
-      {!connected ? (
+      <div className="flex shrink-0 items-center px-4 pt-3">
+        <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
+      </div>
+
+      {!connected || place === null ? (
         <p className="p-4 text-white/50">
           {!online
             ? "Offline — connect to view Vault."
-            : host
-              ? `${host.label} is ${placeText(host)}.`
-              : "Connect to Host to view Vault."}
+            : snapshot
+              ? `${snapshot.label} is ${placeText(snapshot)}.`
+              : "Connect a machine to view Vault."}
         </p>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3 p-3.5">
@@ -553,26 +634,28 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
             ) : entries.length === 0 ? (
               <p className="p-2 text-white/50">{query.trim() === "" ? "No entries in Vault." : "No matching entries."}</p>
             ) : (
-              <EntryList actions={actions} entries={entries} otherLabel={null} revealed={revealed} />
+              <EntryList actions={actions} entries={entries} revealed={revealed} targets={targets} />
             )}
           </div>
         </div>
       )}
 
-      <EntryDialog
-        editing={editor.entry}
-        initialName=""
-        open={editor.open}
-        place="host"
-        placeLabel={host?.label ?? "Host"}
-        onOpenChange={(open) => {
-          setEditor((previous) => ({ ...previous, open }))
-        }}
-        onSaved={() => {
-          setRevealed(new Map())
-          reload()
-        }}
-      />
+      {place !== null ? (
+        <EntryDialog
+          editing={editor.entry}
+          initialName=""
+          open={editor.open}
+          place={place}
+          placeLabel={snapshot?.label ?? place}
+          onOpenChange={(open) => {
+            setEditor((previous) => ({ ...previous, open }))
+          }}
+          onSaved={() => {
+            setRevealed(new Map())
+            reload()
+          }}
+        />
+      ) : null}
 
       <ConfirmDialog
         confirmation={confirmer.confirmation}
@@ -585,10 +668,10 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   )
 }
 
-type MobileSettingsTab = "host" | "skill" | "agents" | "providers" | "voice" | "notifications" | "updates" | "usage"
+type MobileSettingsTab = "machines" | "skill" | "agents" | "providers" | "voice" | "notifications" | "updates" | "usage"
 
 const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon }[] = [
-  { id: "host", label: "Host", icon: CircuitBoardIcon },
+  { id: "machines", label: "Machines", icon: CircuitBoardIcon },
   { id: "skill", label: "Skill", icon: SparklesIcon },
   { id: "agents", label: "Agents", icon: BotIcon },
   { id: "providers", label: "Providers", icon: LayersIcon },
@@ -608,28 +691,32 @@ function mobileTabForSection(section: SettingsSection): MobileSettingsTab {
     case "usage":
       return section
     default:
-      return "host"
+      return "machines"
   }
 }
 
 export function MobileSettingsScreen({
   settings,
-  host,
+  places,
   onSaved,
   onOpenDrawer,
 }: {
   settings: Settings | null
-  host: PlaceSnapshot | undefined
+  places: readonly PlaceSnapshot[]
   onSaved: () => void
   onOpenDrawer: () => void
 }) {
   const section = settingsSectionStore.use((current) => current)
   const [showSkill, setShowSkill] = useState(false)
   const tab: MobileSettingsTab = showSkill && section === "skill" ? "skill" : mobileTabForSection(section)
+  const remotes = places
+  const connectedCount = remotes.filter(isConnected).length
+  const subtitle =
+    remotes.length === 0 ? "No machines" : `${String(connectedCount)} of ${String(remotes.length)} connected`
 
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-settings">
-      <MobileHeader subtitle="Host only" title="Settings" onOpenDrawer={onOpenDrawer} />
+      <MobileHeader subtitle={subtitle} title="Settings" onOpenDrawer={onOpenDrawer} />
 
       <div className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/[0.08] px-3 py-2.5">
         {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
@@ -647,7 +734,7 @@ export function MobileSettingsScreen({
               type="button"
               onClick={() => {
                 setShowSkill(id === "skill")
-                settingsSectionStore.set(id === "host" ? "machines" : id)
+                settingsSectionStore.set(id)
                 if (id === "updates" && updatesStore.get().check === null) {
                   checkForUpdates().catch(report)
                 }
@@ -660,8 +747,10 @@ export function MobileSettingsScreen({
         })}
       </div>
 
-      {tab === "host" ? (
-        <MobileHostSetup host={host} settings={settings} onSaved={onSaved} />
+      {tab === "machines" ? (
+        <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          {settings === null ? <p className="text-white/50">Loading…</p> : <MachinesSection settings={settings} onSaved={onSaved} />}
+        </div>
       ) : (
         <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
           {settings === null ? (

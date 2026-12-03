@@ -3,16 +3,26 @@ import { describe, expect, it, vi } from "vitest"
 import type { PlaceSnapshot } from "@/lib/ipc"
 
 let push: (snapshot: PlaceSnapshot) => void = () => undefined
+let removed: (place: PlaceSnapshot["place"]) => void = () => undefined
+let load: () => Promise<PlaceSnapshot[]> = () => Promise.resolve([])
 
-vi.mock("@/lib/ipc", () => ({
-  onPlace: (listener: (snapshot: PlaceSnapshot) => void) => {
-    push = listener
-    return Promise.resolve(() => undefined)
-  },
-  loadPlaces: () => Promise.resolve([]),
-}))
+vi.mock("@/lib/ipc", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/ipc")>()
+  return {
+    ...actual,
+    onPlace: (listener: (snapshot: PlaceSnapshot) => void) => {
+      push = listener
+      return Promise.resolve(() => undefined)
+    },
+    onPlaceRemoved: (listener: (place: PlaceSnapshot["place"]) => void) => {
+      removed = listener
+      return Promise.resolve(() => undefined)
+    },
+    loadPlaces: () => load(),
+  }
+})
 
-const { hasDisplay, startPlaces } = await import("@/state/places")
+const { hasDisplay, placeOf, removePlace, startPlaces } = await import("@/state/places")
 
 function host(status: PlaceSnapshot["status"]): PlaceSnapshot {
   return { place: "host", label: "vps", status, sessions: [] }
@@ -112,5 +122,84 @@ describe("places", () => {
     pruneGone((key) => key.startsWith("host:"))
     expect(workspaceStore.get().layouts["host:10"]).toBeUndefined()
     expect(workspaceStore.get().active).toBeNull()
+  })
+
+  it("orders host first, additional remotes in backend order, and local last", async () => {
+    load = () =>
+      Promise.resolve([
+        { place: "local", label: "mac", status: { kind: "connected", daemonVersion: "1", display: false }, sessions: [] },
+        { place: "mac", label: "Mac", status: { kind: "connected", daemonVersion: "1", display: false }, sessions: [] },
+        { place: "host", label: "vps", status: { kind: "connected", daemonVersion: "1", display: false }, sessions: [] },
+      ])
+    await startPlaces()
+    const { placesStore } = await import("@/state/places")
+    expect(placesStore.get().places.map((snapshot) => snapshot.place)).toEqual(["host", "mac", "local"])
+    expect(placeOf("mac:12")).toBe("mac")
+    expect(placeOf("host:12")).toBe("host")
+    expect(placeOf("local:12")).toBe("local")
+    expect(placeOf("bad_place:12")).toBeNull()
+    expect(placeOf("mac")).toBeNull()
+    load = () => Promise.resolve([])
+  })
+
+  it("drops a removed place from places, sessions and displays", async () => {
+    const { placesStore } = await import("@/state/places")
+    await startPlaces()
+    push({
+      place: "mac",
+      label: "Mac",
+      status: { kind: "connected", daemonVersion: "1", display: true },
+      sessions: [
+        {
+          id: 7,
+          parent: null,
+          name: "worker",
+          cwd: "/repo",
+          state: "working",
+          statusText: null,
+          lastActivityMs: 1,
+          program: "agy",
+          running: true,
+          mobileViewing: false,
+        },
+      ],
+    })
+    expect(placesStore.get().sessions.has("mac:7")).toBe(true)
+    expect(placesStore.get().displays.has("mac")).toBe(true)
+    removed("mac")
+    expect(placesStore.get().places.some((snapshot) => snapshot.place === "mac")).toBe(false)
+    expect(placesStore.get().sessions.has("mac:7")).toBe(false)
+    expect(placesStore.get().displays.has("mac")).toBe(false)
+    push({
+      place: "mac",
+      label: "Mac",
+      status: { kind: "connected", daemonVersion: "1", display: true },
+      sessions: [],
+    })
+    removePlace("mac")
+    expect(placesStore.get().places.some((snapshot) => snapshot.place === "mac")).toBe(false)
+  })
+
+  it("does not merge a place removed while the initial load is in flight", async () => {
+    const { placesStore } = await import("@/state/places")
+    let resolveLoad: (snapshots: PlaceSnapshot[]) => void = () => undefined
+    const loadCalled = vi.fn(
+      () =>
+        new Promise<PlaceSnapshot[]>((resolve) => {
+          resolveLoad = resolve
+        }),
+    )
+    load = loadCalled
+    const starting = startPlaces()
+    await vi.waitFor(() => {
+      expect(loadCalled).toHaveBeenCalled()
+    })
+    removed("mac")
+    resolveLoad([
+      { place: "mac", label: "Mac", status: { kind: "connected", daemonVersion: "1", display: false }, sessions: [] },
+    ])
+    await starting
+    expect(placesStore.get().places.some((snapshot) => snapshot.place === "mac")).toBe(false)
+    load = () => Promise.resolve([])
   })
 })

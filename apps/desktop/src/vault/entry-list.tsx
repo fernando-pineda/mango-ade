@@ -9,17 +9,25 @@ import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { SendIcon } from "@/components/animate-ui/icons/send"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
-import type { VaultEntry } from "@/lib/ipc"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import type { PlaceId, VaultEntry } from "@/lib/ipc"
 
 const ROW_HEIGHT = 52
 const COPIED_MS = 1500
 const MASK = "••••••••"
 
+export type CopyTarget = { place: PlaceId; label: string }
+
 export type EntryActions = {
   toggleReveal: (name: string) => void
   copyPassword: (name: string) => Promise<boolean>
   edit: (entry: VaultEntry) => void
-  copyToOther: (name: string) => void
+  copyToOther: (name: string, target: PlaceId) => void
   remove: (name: string) => void
 }
 
@@ -79,15 +87,61 @@ function CopyPasswordAction({ name, copy }: { name: string; copy: EntryActions["
   )
 }
 
+function CopyToOtherAction({ name, targets, copy }: { name: string; targets: readonly CopyTarget[]; copy: EntryActions["copyToOther"] }) {
+  if (targets.length === 0) {
+    return (
+      <RowAction disabled label="No other machine is connected" onClick={() => {}}>
+        <SendIcon size={14} />
+      </RowAction>
+    )
+  }
+  if (targets.length === 1) {
+    return targets.map((target) => (
+      <RowAction
+        key={target.place}
+        label={`Copy to ${target.label}`}
+        onClick={() => {
+          copy(name, target.place)
+        }}
+      >
+        <SendIcon size={14} />
+      </RowAction>
+    ))
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label="Copy to another machine"
+        className="flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        title="Copy to another machine"
+      >
+        <SendIcon size={14} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        {targets.map((target) => (
+          <DropdownMenuItem
+            key={target.place}
+            onClick={() => {
+              copy(name, target.place)
+            }}
+          >
+            {target.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 function EntryRow({
   entry,
   password,
-  otherLabel,
+  targets,
   actions,
 }: {
   entry: VaultEntry
   password: string | undefined
-  otherLabel: string | null
+  targets: readonly CopyTarget[]
   actions: EntryActions
 }) {
   return (
@@ -131,15 +185,7 @@ function EntryRow({
         >
           <PencilIcon animateOnHover size={14} />
         </RowAction>
-        <RowAction
-          disabled={otherLabel === null}
-          label={otherLabel === null ? "The other place is not connected" : `Copy to ${otherLabel}`}
-          onClick={() => {
-            actions.copyToOther(entry.name)
-          }}
-        >
-          <SendIcon animateOnHover size={14} />
-        </RowAction>
+        <CopyToOtherAction copy={actions.copyToOther} name={entry.name} targets={targets} />
         <RowAction
           label="Delete"
           onClick={() => {
@@ -156,12 +202,12 @@ function EntryRow({
 export function EntryList({
   entries,
   revealed,
-  otherLabel,
+  targets,
   actions,
 }: {
   entries: readonly VaultEntry[]
   revealed: ReadonlyMap<string, string>
-  otherLabel: string | null
+  targets: readonly CopyTarget[]
   actions: EntryActions
 }) {
   const scroller = useRef<HTMLDivElement>(null)
@@ -184,7 +230,7 @@ export function EntryList({
               className="absolute inset-x-0 top-0"
               style={{ height: item.size, transform: `translateY(${String(item.start)}px)` }}
             >
-              <EntryRow actions={actions} entry={entry} otherLabel={otherLabel} password={revealed.get(entry.name)} />
+              <EntryRow actions={actions} entry={entry} password={revealed.get(entry.name)} targets={targets} />
             </div>
           )
         })}

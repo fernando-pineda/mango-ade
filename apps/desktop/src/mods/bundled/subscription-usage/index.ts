@@ -1,6 +1,6 @@
 import * as v from "valibot"
 
-import type { PlaceId } from "@/lib/ipc"
+import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 
 import type { Contributions, ModApi, UsageItem, UsageProvider } from "../../api"
 
@@ -8,14 +8,12 @@ import { UsageFooter } from "./footer"
 import { GENERIC, KINDS, type Kind } from "./providers"
 import { recordSettings, recordSource, setupStore, statusOf, watchPlaces } from "./setup"
 
-const placeSchema = v.picklist(["host", "local"])
-
 const configSchema = v.object({
   providers: v.optional(
     v.array(
       v.object({
         id: v.pipe(v.string(), v.nonEmpty()),
-        place: placeSchema,
+        place: placeIdSchema,
         command: v.optional(v.pipe(v.array(v.string()), v.nonEmpty())),
         name: v.optional(v.string()),
       }),
@@ -23,7 +21,7 @@ const configSchema = v.object({
     [],
   ),
   hidden: v.optional(v.array(v.string()), []),
-  commands: v.optional(v.record(v.string(), v.object({ place: placeSchema, command: v.pipe(v.string(), v.nonEmpty()) })), {}),
+  commands: v.optional(v.record(v.string(), v.object({ place: placeIdSchema, command: v.pipe(v.string(), v.nonEmpty()) })), {}),
 })
 
 type Config = v.InferOutput<typeof configSchema>

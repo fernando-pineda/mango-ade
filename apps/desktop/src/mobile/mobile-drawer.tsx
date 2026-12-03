@@ -29,6 +29,7 @@ import { XIcon } from "@/components/animate-ui/icons/x"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { age } from "@/lib/age"
 import { useNow } from "@/lib/clock"
+import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { isConnected, placeDot, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import type { Icon } from "@/mods/api"
@@ -43,7 +44,7 @@ import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 
 import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
 import { MobileOfflineBanner } from "./mobile-header"
-import { hostPlace, hostSessions, offlineBannerMessage } from "./mobile-places"
+import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
 
 const DRAWER_WIDTH = 312
 const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
@@ -160,11 +161,13 @@ function DrawerSessionRow({
 }
 
 function DrawerBotRow({
+  place,
   listed,
   placeLabel,
   selected,
   onSelect,
 }: {
+  place: PlaceId
   listed: ListedBot
   placeLabel: string
   selected: boolean
@@ -172,7 +175,7 @@ function DrawerBotRow({
 }) {
   const { bot } = listed
   const liveMap = botAvatarStateStore.use((current) => current)
-  const avatarState = resolveBotAvatarState("host", bot.id, listed.replying, liveMap)
+  const avatarState = resolveBotAvatarState(place, bot.id, listed.replying, liveMap)
   return (
     <button
       className={cn(
@@ -180,7 +183,7 @@ function DrawerBotRow({
         selected ? "bg-white/[0.1] text-white" : "text-white/90 hover:bg-white/[0.05]",
       )}
       data-bot-state={avatarState}
-      data-mobile-bot={`host:${String(bot.id)}`}
+      data-mobile-bot={`${place}:${String(bot.id)}`}
       type="button"
       onClick={onSelect}
     >
@@ -198,19 +201,27 @@ const FOOTER_ITEMS: readonly { id: Extract<View, "files" | "vault" | "settings">
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ]
 
-function useHostBotsRefresh(connected: boolean, hostConfigured: boolean, fast: boolean) {
+function useRemoteBotsRefresh(remotes: readonly PlaceSnapshot[], hostConfigured: boolean, fast: boolean) {
   const visible = useDocumentVisible()
+  const remoteKey = remotes.map((snapshot) => snapshot.place).join(",")
+  const connectedKey = remotes
+    .filter(isConnected)
+    .map((snapshot) => snapshot.place)
+    .join(",")
   useEffect(() => {
+    const ids = remoteKey === "" ? [] : remoteKey.split(",")
+    const connected = connectedKey === "" ? [] : connectedKey.split(",")
     if (!hostConfigured) {
       keepPlaces([])
-      clearPlaceBotQueues("host")
-      if (shownBotStore.get()?.place === "host") shownBotStore.set(null)
+      for (const place of ids) clearPlaceBotQueues(place)
+      const shown = shownBotStore.get()
+      if (shown !== null && ids.includes(shown.place)) shownBotStore.set(null)
       return
     }
-    keepPlaces(["host"])
-    if (!connected || !visible) return
+    keepPlaces(ids)
+    if (connected.length === 0 || !visible) return
     const refresh = () => {
-      void refreshBots("host")
+      for (const place of connected) void refreshBots(place)
     }
     refresh()
     const interval = fast ? MOBILE_BOTS_ACTIVE_INTERVAL_MS : MOBILE_BOTS_IDLE_INTERVAL_MS
@@ -222,24 +233,30 @@ function useHostBotsRefresh(connected: boolean, hostConfigured: boolean, fast: b
       window.removeEventListener("focus", refresh)
       window.removeEventListener("online", refresh)
     }
-  }, [connected, hostConfigured, visible, fast])
+  }, [remoteKey, connectedKey, hostConfigured, visible, fast])
 }
 
 function MobileDrawerContent({
   activeSessionKey,
   hostConfigured = true,
+  places: placesProp,
+  sessions: sessionsProp,
   onClose,
   onSelectSession,
   onNewAgent,
 }: {
   activeSessionKey: SessionKey | null
   hostConfigured?: boolean
+  places?: readonly PlaceSnapshot[]
+  sessions?: ReadonlyMap<SessionKey, SessionEntry>
   onClose: () => void
   onSelectSession: (entry: SessionEntry) => void
   onNewAgent: () => void
 }) {
-  const places = placesStore.use((state) => state.places)
-  const sessions = placesStore.use((state) => state.sessions)
+  const storePlaces = placesStore.use((state) => state.places)
+  const storeSessions = placesStore.use((state) => state.sessions)
+  const places = placesProp ?? storePlaces
+  const remotes = useMemo(() => remotePlaces(places), [places])
   const pinnedList = workspaceStore.use((state) => state.pinned)
   const collapsedList = workspaceStore.use((state) => state.collapsed)
   const seen = workspaceStore.use((state) => state.seen)
@@ -251,23 +268,43 @@ function MobileDrawerContent({
   const now = useNow()
 
   const online = useNetworkOnline()
-  const host = hostPlace(places)
-  const hostConnected = isConnected(host)
-  const hostOnline = online && hostConnected
-  const offlineMessage = hostConfigured ? offlineBannerMessage(online, host) : null
-  const filteredSessions = useMemo(() => hostSessions(sessions), [sessions])
+  const connected = useMemo(() => remotes.filter(isConnected), [remotes])
+  const anyOnline = online && connected.length > 0
+  const primary = remotes[0]
+  const offlineMessage = hostConfigured ? offlineBannerMessage(online, remotes) : null
+  const filteredSessions = useMemo(
+    () => sessionsProp ?? remoteSessions(storeSessions),
+    [sessionsProp, storeSessions],
+  )
   const rows = useMemo(() => sidebarRows(filteredSessions.values(), pinned, collapsed), [filteredSessions, pinned, collapsed])
-  const hostBots = botsByPlace.get("host")
-  const bots = hostBots?.bots ?? []
+  const botRows = useMemo(
+    () =>
+      remotes.flatMap((snapshot) =>
+        (botsByPlace.get(snapshot.place)?.bots ?? []).map((listed) => ({ snapshot, listed })),
+      ),
+    [remotes, botsByPlace],
+  )
+  const connectedKey = connected.map((snapshot) => snapshot.place).join(",")
+  const providersKey = connected
+    .map((snapshot) => {
+      const loaded = botsByPlace.get(snapshot.place)
+      return `${snapshot.place}:${String(loaded?.bots.length ?? 0)}:${loaded?.providers == null ? "none" : "loaded"}`
+    })
+    .join("|")
 
   useEffect(() => {
-    if (hostOnline && bots.length === 0 && hostBots?.providers == null) {
-      void loadProviders("host")
+    for (const place of connectedKey === "" ? [] : connectedKey.split(",")) {
+      const loaded = botsStore.get().get(place)
+      if ((loaded?.bots.length ?? 0) === 0 && loaded?.providers == null) void loadProviders(place)
     }
-  }, [hostOnline, bots.length, hostBots?.providers])
+  }, [connectedKey, providersKey])
 
   const noReadyProvider =
-    hostOnline && hostBots?.providers != null && usableProviders(hostBots.providers).length === 0
+    connected.length > 0 &&
+    connected.every((snapshot) => {
+      const providers = botsByPlace.get(snapshot.place)?.providers
+      return providers != null && usableProviders(providers).length === 0
+    })
 
   const panelRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
@@ -316,16 +353,20 @@ function MobileDrawerContent({
             initial={{ x: -DRAWER_WIDTH }}
             transition={dragState.dragging ? { duration: 0 } : DRAWER_SPRING}
           >
-            <div className="flex h-13 shrink-0 items-center justify-between px-4">
-              <div className="flex items-center gap-2.5">
+            <div className="flex min-h-13 shrink-0 items-center justify-between gap-2 px-4 py-2">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
                 <MangoLogo className="size-6 shrink-0 text-white" />
                 <span className="text-[17px] font-semibold tracking-tight text-white">Mango</span>
-                {host ? (
-                  <span className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] text-white/60">
-                    <span className={cn("size-1.5 rounded-full", placeDot(host))} />
-                    {host.label}
+                {remotes.map((snapshot) => (
+                  <span
+                    key={snapshot.place}
+                    className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] text-white/60"
+                    data-mobile-place={snapshot.place}
+                  >
+                    <span className={cn("size-1.5 rounded-full", placeDot(snapshot))} />
+                    {snapshot.label}
                   </span>
-                ) : null}
+                ))}
               </div>
               <button
                 aria-label="Close drawer"
@@ -346,7 +387,7 @@ function MobileDrawerContent({
                   aria-label="New agent"
                   className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
                   data-mobile-new-agent
-                  disabled={!hostOnline}
+                  disabled={!anyOnline}
                   type="button"
                   onClick={() => {
                     onClose()
@@ -360,11 +401,13 @@ function MobileDrawerContent({
               <div className="flex flex-col gap-0.5" data-section="mobile-agents">
                 {rows.length === 0 ? (
                   <p className="px-2.5 py-2 text-[13px] text-white/45">
-                    {host === undefined
-                      ? "Configure your Host to see agents."
-                      : hostConnected
-                        ? "No active agents on Host."
-                        : `${host.label} is ${placeText(host)}.`}
+                    {remotes.length === 0
+                      ? "Configure a machine to see agents."
+                      : anyOnline
+                        ? "No active agents."
+                        : primary
+                          ? `${primary.label} is ${placeText(primary)}.`
+                          : "No machines configured."}
                   </p>
                 ) : (
                   rows.map((row) =>
@@ -403,10 +446,13 @@ function MobileDrawerContent({
                     aria-label="New bot"
                     className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
                     data-mobile-new-bot
-                    disabled={!hostOnline}
+                    disabled={!anyOnline}
                     type="button"
                     onClick={() => {
-                      botEditorStore.set({ place: "host", bot: null })
+                      botEditorStore.set({
+                        place: connected.length === 1 ? (connected[0]?.place ?? null) : null,
+                        bot: null,
+                      })
                       onClose()
                     }}
                   >
@@ -415,10 +461,10 @@ function MobileDrawerContent({
                 </div>
 
                 <div className="flex flex-col gap-0.5" data-section="mobile-bots">
-                  {bots.length === 0 ? (
-                    !hostOnline ? (
+                  {botRows.length === 0 ? (
+                    !anyOnline ? (
                       <p className="px-2.5 py-1.5 text-[13px] text-white/45">
-                        {host ? `${host.label} is ${placeText(host)}.` : (offlineMessage ?? "Offline — reconnecting…")}
+                        {primary ? `${primary.label} is ${placeText(primary)}.` : (offlineMessage ?? "Offline — reconnecting…")}
                       </p>
                     ) : noReadyProvider ? (
                       <NoReadyProvider className="px-2.5 py-1.5" />
@@ -426,24 +472,34 @@ function MobileDrawerContent({
                       <p className="px-2.5 py-1.5 text-[13px] text-white/45">No bots yet.</p>
                     )
                   ) : (
-                    bots.map((listed) => (
+                    botRows.map(({ snapshot, listed }) => (
                       <DrawerBotRow
-                        key={listed.bot.id}
+                        key={`${snapshot.place}:${String(listed.bot.id)}`}
                         listed={listed}
-                        placeLabel={host?.label ?? "host"}
-                        selected={view === "bots" && shownBot?.place === "host" && shownBot.bot === listed.bot.id}
+                        place={snapshot.place}
+                        placeLabel={snapshot.label}
+                        selected={
+                          view === "bots" &&
+                          shownBot?.place === snapshot.place &&
+                          shownBot.bot === listed.bot.id
+                        }
                         onSelect={() => {
-                          showBot("host", listed.bot.id)
+                          showBot(snapshot.place, listed.bot.id)
                           onClose()
                         }}
                       />
                     ))
                   )}
-                  {hostOnline && hostBots?.error ? (
-                    <p className="px-2.5 py-1 text-[12px] break-words text-red-400" role="alert">
-                      {hostBots.error}
-                    </p>
-                  ) : null}
+                  {remotes.flatMap((snapshot) => {
+                    const error = botsByPlace.get(snapshot.place)?.error
+                    return error == null
+                      ? []
+                      : [
+                          <p key={snapshot.place} className="px-2.5 py-1 text-[12px] break-words text-red-400" role="alert">
+                            {snapshot.label}: {error}
+                          </p>,
+                        ]
+                  })}
                 </div>
               </div>
             </div>
@@ -483,6 +539,8 @@ export function MobileDrawer({
   open,
   activeSessionKey,
   hostConfigured = true,
+  places,
+  sessions,
   onClose,
   onSelectSession,
   onNewAgent,
@@ -490,16 +548,20 @@ export function MobileDrawer({
   open: boolean
   activeSessionKey: SessionKey | null
   hostConfigured?: boolean
+  places?: readonly PlaceSnapshot[]
+  sessions?: ReadonlyMap<SessionKey, SessionEntry>
   onClose: () => void
   onSelectSession: (entry: SessionEntry) => void
   onNewAgent: () => void
 }) {
-  const online = useNetworkOnline()
-  const hostConnected = placesStore.use((state) => isConnected(hostPlace(state.places)))
+  const storePlaces = placesStore.use((state) => state.places)
+  const remotes = useMemo(() => places ?? remotePlaces(storePlaces), [places, storePlaces])
   const view = viewStore.use((current) => current)
-  const anyReplying = botsStore.use((current) => current.get("host")?.bots.some((entry) => entry.replying) ?? false)
+  const anyReplying = botsStore.use((current) =>
+    remotes.some((snapshot) => current.get(snapshot.place)?.bots.some((entry) => entry.replying) ?? false),
+  )
 
-  useHostBotsRefresh(online && hostConnected, hostConfigured, open || view === "bots" || anyReplying)
+  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || anyReplying)
 
   return (
     <AnimatePresence initial={false}>
@@ -508,6 +570,8 @@ export function MobileDrawer({
           key="mobile-drawer"
           activeSessionKey={activeSessionKey}
           hostConfigured={hostConfigured}
+          places={remotes}
+          sessions={sessions}
           onClose={onClose}
           onNewAgent={onNewAgent}
           onSelectSession={onSelectSession}
