@@ -1,7 +1,14 @@
 import type { Direction } from "@/layout/tree"
 import { findPane, paneShowing } from "@/layout/tree"
 import { LOGIN_SHELL, shellLine } from "@/lib/command-line"
-import { createSession, renameSession, type BrowserOpenedEvent, type PlaceId, type SplitRequest } from "@/lib/ipc"
+import {
+  createBotWorker,
+  createSession,
+  renameSession,
+  type BrowserOpenedEvent,
+  type PlaceId,
+  type SplitRequest,
+} from "@/lib/ipc"
 import { withoutTrailingSlash } from "@/dialogs/directory-path"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 import { rememberDir } from "@/state/recent-dirs"
@@ -9,6 +16,19 @@ import { ensureBrowserTab, openSession, openTab, placeSession, splitPane, worksp
 
 export async function newAgent(place: PlaceId, name: string, cwd: string | null, line: string): Promise<void> {
   const session = await createSession({ place, parent: null, name, cwd, command: shellLine(line) })
+  if (cwd !== null) rememberDir(place, withoutTrailingSlash(cwd))
+  const key = sessionKey(place, session.id)
+  openSession(key, key)
+}
+
+export async function newBotWorker(
+  place: PlaceId,
+  bot: number,
+  name: string,
+  cwd: string | null,
+  line: string,
+): Promise<void> {
+  const session = await createBotWorker({ place, bot, name, cwd, command: shellLine(line) })
   if (cwd !== null) rememberDir(place, withoutTrailingSlash(cwd))
   const key = sessionKey(place, session.id)
   openSession(key, key)

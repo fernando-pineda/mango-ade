@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 
-import { newAgent } from "@/actions"
+import { newAgent, newBotWorker } from "@/actions"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { PlaceSwitch } from "@/components/place-switch"
@@ -219,9 +219,13 @@ function FieldLabel({ label, children }: { label: string; children: React.ReactN
   )
 }
 
-function NewAgentForm({ onDone }: { onDone: () => void }) {
+export type WorkerTarget = { place: PlaceId; bot: number }
+
+function NewAgentForm({ onDone, worker }: { onDone: () => void; worker?: WorkerTarget | null }) {
   const places = placesStore.use((state) => state.places)
-  const [place, setPlace] = useState<PlaceId | undefined>(places.find(isConnected)?.place)
+  const [place, setPlace] = useState<PlaceId | undefined>(
+    worker?.place ?? places.find(isConnected)?.place,
+  )
   const [name, setName] = useState("")
   const [cwd, setCwd] = useState("")
   const [selectedProvider, setSelectedProvider] = useState<string>(CUSTOM_PROVIDER)
@@ -237,7 +241,11 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
     setBusy(true)
     setError(null)
     try {
-      await newAgent(place, name.trim(), cwd === "" ? null : cwd, line)
+      if (worker) {
+        await newBotWorker(worker.place, worker.bot, name.trim(), cwd === "" ? null : cwd, line)
+      } else {
+        await newAgent(place, name.trim(), cwd === "" ? null : cwd, line)
+      }
       onDone()
     } catch (failure) {
       setError(String(failure))
@@ -258,7 +266,11 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
       </FieldLabel>
       <div className="flex flex-col gap-1.5">
         <span className="text-[12px] text-muted-foreground">Place</span>
-        {places.length === 0 ? (
+        {worker ? (
+          <span className="text-[13px]" data-worker-place={worker.place}>
+            {places.find((snapshot) => snapshot.place === worker.place)?.label ?? worker.place}
+          </span>
+        ) : places.length === 0 ? (
           <span className="text-muted-foreground">No place configured.</span>
         ) : (
           <PlaceSwitch
@@ -318,12 +330,24 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
   )
 }
 
-export function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function NewAgentDialog({
+  open,
+  onOpenChange,
+  worker = null,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  worker?: WorkerTarget | null
+}) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[460px] p-5">
-        <DialogTitle className="mb-4 text-[15px] font-medium">New agent</DialogTitle>
+        <DialogTitle className="mb-4 text-[15px] font-medium">
+          {worker ? "New worker" : "New agent"}
+        </DialogTitle>
         <NewAgentForm
+          key={worker ? `${worker.place}:${String(worker.bot)}` : "new-agent"}
+          worker={worker}
           onDone={() => {
             onOpenChange(false)
           }}

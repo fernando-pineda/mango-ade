@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use mango_client::{Client, ClientError};
 use mango_display::family::{Display, DisplayError, DisplayRequest, DisplayResponse, DoctorReport};
 use mango_protocol::session::{
-    AgentState, Session, SessionError, SessionId, SessionInfo, SessionRequest, SessionResponse,
+    AgentState, OwnedSession, Session, SessionError, SessionId, SessionInfo, SessionRequest,
+    SessionResponse,
 };
 use mango_protocol::update::{Update as UpdateFamily, UpdateRequest, UpdateResponse};
 use mango_protocol::{FamilyId, HandshakeError, RequestError, Side};
@@ -211,6 +212,7 @@ pub struct SessionDto {
     pub program: Option<String>,
     pub running: bool,
     pub mobile_viewing: bool,
+    pub owner_bot: Option<u64>,
 }
 
 impl From<AgentState> for SessionState {
@@ -240,7 +242,16 @@ impl From<SessionInfo> for SessionDto {
             last_activity_ms: info.last_activity_ms,
             program: info.program,
             mobile_viewing: info.mobile_viewing,
+            owner_bot: None,
         }
+    }
+}
+
+impl From<OwnedSession> for SessionDto {
+    fn from(owned: OwnedSession) -> Self {
+        let mut dto = Self::from(owned.info);
+        dto.owner_bot = owned.owner_bot.map(|bot| bot.0);
+        dto
     }
 }
 
@@ -1230,63 +1241,67 @@ async fn supervise(
             backoff.reset();
         }
         let error = match connector.connect().await {
-            Ok(mut client) => match list(&mut client).await {
-                Ok(sessions) => {
-                    was_connected = true;
-                    backoff.reset();
-                    let daemon_version = client.welcome().daemon_version.clone();
-                    let display = has_display(&mut client).await;
-                    let synced = maybe_sync_local_daemon(
-                        place.clone(),
-                        &daemon_version,
-                        &connector,
-                        &board,
-                        &updating,
-                    )
-                    .await;
-                    if synced {
-                        updating_deadline = Some(Instant::now() + UPDATING_TIMEOUT);
-                        tokio::time::sleep(Duration::from_millis(120)).await;
-                        continue;
+            Ok(mut client) => {
+                let mut list_owned = true;
+                match list(&mut client, &mut list_owned).await {
+                    Ok(sessions) => {
+                        was_connected = true;
+                        backoff.reset();
+                        let daemon_version = client.welcome().daemon_version.clone();
+                        let display = has_display(&mut client).await;
+                        let synced = maybe_sync_local_daemon(
+                            place.clone(),
+                            &daemon_version,
+                            &connector,
+                            &board,
+                            &updating,
+                        )
+                        .await;
+                        if synced {
+                            updating_deadline = Some(Instant::now() + UPDATING_TIMEOUT);
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                            continue;
+                        }
+                        let still_waiting_for_target = connector
+                            .updating_target()
+                            .is_some_and(|target| target != daemon_version);
+                        if still_waiting_for_target
+                            && updating_deadline.is_some_and(|deadline| Instant::now() < deadline)
+                        {
+                            board.update(place.clone(), |snapshot| {
+                                snapshot.status = PlaceStatus::Updating {
+                                    target_version: connector.updating_target(),
+                                };
+                                snapshot.sessions = sessions;
+                            });
+                        } else {
+                            updating_deadline = None;
+                            updating.send_replace(None);
+                            board.update(place.clone(), |snapshot| {
+                                snapshot.status = PlaceStatus::Connected {
+                                    daemon_version,
+                                    display,
+                                };
+                                snapshot.sessions = sessions;
+                            });
+                        }
+                        match serve(
+                            place.clone(),
+                            client,
+                            &mut commands,
+                            &board,
+                            &mut foreground,
+                            &mut list_owned,
+                        )
+                        .await
+                        {
+                            Exit::Closed => return,
+                            Exit::Failed(error) => error,
+                        }
                     }
-                    let still_waiting_for_target = connector
-                        .updating_target()
-                        .is_some_and(|target| target != daemon_version);
-                    if still_waiting_for_target
-                        && updating_deadline.is_some_and(|deadline| Instant::now() < deadline)
-                    {
-                        board.update(place.clone(), |snapshot| {
-                            snapshot.status = PlaceStatus::Updating {
-                                target_version: connector.updating_target(),
-                            };
-                            snapshot.sessions = sessions;
-                        });
-                    } else {
-                        updating_deadline = None;
-                        updating.send_replace(None);
-                        board.update(place.clone(), |snapshot| {
-                            snapshot.status = PlaceStatus::Connected {
-                                daemon_version,
-                                display,
-                            };
-                            snapshot.sessions = sessions;
-                        });
-                    }
-                    match serve(
-                        place.clone(),
-                        client,
-                        &mut commands,
-                        &board,
-                        &mut foreground,
-                    )
-                    .await
-                    {
-                        Exit::Closed => return,
-                        Exit::Failed(error) => error,
-                    }
+                    Err(error) => error,
                 }
-                Err(error) => error,
-            },
+            }
             Err(error) => error,
         };
         if let Some(target) = connector.updating_target() {
@@ -1334,17 +1349,18 @@ async fn serve(
     commands: &mut mpsc::Receiver<Command>,
     board: &Board,
     foreground: &mut sync_watch::Receiver<bool>,
+    list_owned: &mut bool,
 ) -> Exit {
     loop {
         let result = if !*foreground.borrow() {
             tokio::select! {
                 command = commands.recv() => match command {
-                    Some(command) => run(place.clone(), command, &mut client, board).await,
+                    Some(command) => run(place.clone(), command, &mut client, board, list_owned).await,
                     None => return Exit::Closed,
                 },
                 changed = foreground.changed() => {
                     if changed.is_ok() && *foreground.borrow() {
-                        refresh(place.clone(), &mut client, board).await
+                        refresh(place.clone(), &mut client, board, list_owned).await
                     } else {
                         Ok(())
                     }
@@ -1353,14 +1369,14 @@ async fn serve(
         } else {
             let interval = list_interval(board.has_working(place.clone()));
             tokio::select! {
-                () = tokio::time::sleep(interval) => refresh(place.clone(), &mut client, board).await,
+                () = tokio::time::sleep(interval) => refresh(place.clone(), &mut client, board, list_owned).await,
                 command = commands.recv() => match command {
-                    Some(command) => run(place.clone(), command, &mut client, board).await,
+                    Some(command) => run(place.clone(), command, &mut client, board, list_owned).await,
                     None => return Exit::Closed,
                 },
                 changed = foreground.changed() => {
                     if changed.is_ok() && *foreground.borrow() {
-                        refresh(place.clone(), &mut client, board).await
+                        refresh(place.clone(), &mut client, board, list_owned).await
                     } else {
                         Ok(())
                     }
@@ -1373,7 +1389,24 @@ async fn serve(
     }
 }
 
-async fn list(client: &mut Client) -> Result<Vec<SessionDto>, ClientError> {
+async fn list(client: &mut Client, list_owned: &mut bool) -> Result<Vec<SessionDto>, ClientError> {
+    if !*list_owned {
+        return list_sessions(client).await;
+    }
+    match client.request::<Session>(SessionRequest::ListOwned).await {
+        Ok(SessionResponse::OwnedSessions(sessions)) => {
+            Ok(sessions.into_iter().map(SessionDto::from).collect())
+        }
+        Ok(_) => Err(ClientError::UnexpectedFrame),
+        Err(ClientError::Failure(RequestError::Malformed)) => {
+            *list_owned = false;
+            list_sessions(client).await
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn list_sessions(client: &mut Client) -> Result<Vec<SessionDto>, ClientError> {
     match client.request::<Session>(SessionRequest::List).await? {
         SessionResponse::Sessions(sessions) => {
             Ok(sessions.into_iter().map(SessionDto::from).collect())
@@ -1382,8 +1415,13 @@ async fn list(client: &mut Client) -> Result<Vec<SessionDto>, ClientError> {
     }
 }
 
-async fn refresh(place: PlaceId, client: &mut Client, board: &Board) -> Result<(), ClientError> {
-    let sessions = list(client).await?;
+async fn refresh(
+    place: PlaceId,
+    client: &mut Client,
+    board: &Board,
+    list_owned: &mut bool,
+) -> Result<(), ClientError> {
+    let sessions = list(client, list_owned).await?;
     board.set_sessions(place, sessions);
     Ok(())
 }
@@ -1393,6 +1431,7 @@ async fn run(
     command: Command,
     client: &mut Client,
     board: &Board,
+    list_owned: &mut bool,
 ) -> Result<(), ClientError> {
     match command {
         Command::Create { session, reply } => {
@@ -1406,6 +1445,7 @@ async fn run(
                 place,
                 client,
                 board,
+                list_owned,
                 request,
                 reply,
                 |response| match response {
@@ -1420,9 +1460,15 @@ async fn run(
                 session,
                 tree: true,
             };
-            request_then_refresh(place, client, board, request, reply, |response| {
-                matches!(response, SessionResponse::Closed(_)).then_some(())
-            })
+            request_then_refresh(
+                place,
+                client,
+                board,
+                list_owned,
+                request,
+                reply,
+                |response| matches!(response, SessionResponse::Closed(_)).then_some(()),
+            )
             .await
         }
         Command::Rename {
@@ -1431,9 +1477,15 @@ async fn run(
             reply,
         } => {
             let request = SessionRequest::Rename { session, name };
-            request_then_refresh(place, client, board, request, reply, |response| {
-                (response == SessionResponse::Accepted).then_some(())
-            })
+            request_then_refresh(
+                place,
+                client,
+                board,
+                list_owned,
+                request,
+                reply,
+                |response| (response == SessionResponse::Accepted).then_some(()),
+            )
             .await
         }
         Command::Resize {
@@ -1470,9 +1522,15 @@ async fn run(
                 cols,
                 rows,
             };
-            request_then_refresh(place, client, board, request, reply, |response| {
-                (response == SessionResponse::Accepted).then_some(())
-            })
+            request_then_refresh(
+                place,
+                client,
+                board,
+                list_owned,
+                request,
+                reply,
+                |response| (response == SessionResponse::Accepted).then_some(()),
+            )
             .await
         }
     }
@@ -1482,6 +1540,7 @@ async fn request_then_refresh<T>(
     place: PlaceId,
     client: &mut Client,
     board: &Board,
+    list_owned: &mut bool,
     request: SessionRequest,
     reply: oneshot::Sender<Result<T, CommandError>>,
     read: impl FnOnce(SessionResponse) -> Option<T>,
@@ -1495,7 +1554,7 @@ async fn request_then_refresh<T>(
                 SessionResponse::Error(error) => Err(CommandError::Refused(describe(&error))),
                 response => read(response).ok_or(CommandError::Unexpected),
             };
-            let refreshed = refresh(place.clone(), client, board).await;
+            let refreshed = refresh(place.clone(), client, board, list_owned).await;
             let _ = reply.send(answer);
             refreshed
         }

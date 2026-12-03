@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mango_client::ClientError;
 use mango_display::family::OwnerInput;
+use mango_protocol::RequestError;
 use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot, Model};
 use mango_protocol::session::{
     AgentProviderInfo, ProviderAuthStatus, ProviderTransport, Session, SessionId, SessionRequest,
@@ -65,6 +67,28 @@ pub async fn create_session(
         command,
     };
     places.create(place, session).await
+}
+
+#[tauri::command]
+pub async fn create_bot_worker(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    name: String,
+    cwd: Option<String>,
+    command: Vec<String>,
+) -> Result<SessionDto, CommandError> {
+    let info = bots::create_worker(&places.connector(place.clone())?, bot, name, cwd, command)
+        .await
+        .map_err(|error| match error {
+            CommandError::Client(ClientError::Failure(RequestError::Malformed)) => {
+                CommandError::Refused(format!("Update the daemon on {place} to create workers."))
+            }
+            error => error,
+        })?;
+    let mut session = SessionDto::from(info);
+    session.owner_bot = Some(bot);
+    Ok(session)
 }
 
 #[tauri::command]

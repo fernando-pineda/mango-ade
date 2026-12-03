@@ -2,20 +2,22 @@ import { AnimatePresence, motion } from "motion/react"
 import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 
 import { useNetworkOnline } from "@/bots/background-sync"
-import { avatarToIndicatorState, BotStatusAvatar } from "@/bots/bot-avatar"
+import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
-import type { ListedBot } from "@/bots/ipc"
+import { botMenuActions, collectBotEntries } from "@/bots/bot-row"
 import { clearPlaceBotQueues } from "@/bots/queue"
 import {
   MOBILE_BOTS_ACTIVE_INTERVAL_MS,
   MOBILE_BOTS_IDLE_INTERVAL_MS,
+  botActivityStore,
   botAvatarStateStore,
   botEditorStore,
+  botKey,
+  botSeenStore,
   botsStore,
   keepPlaces,
   loadProviders,
   refreshBots,
-  resolveBotAvatarState,
   showBot,
   shownBotStore,
   usableProviders,
@@ -25,17 +27,19 @@ import { FolderIcon } from "@/components/animate-ui/icons/folder"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
+import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { XIcon } from "@/components/animate-ui/icons/x"
 import { MangoLogo } from "@/components/brand/mango-logo"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { age } from "@/lib/age"
 import { useNow } from "@/lib/clock"
-import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
+import type { PlaceSnapshot, Session } from "@/lib/ipc"
 import { isConnected, placeDot, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import type { Icon } from "@/mods/api"
 import { useDocumentVisible } from "@/lib/visibility"
 import { ProgramIcon } from "@/sidebar/programs"
-import { sidebarRows } from "@/sidebar/rows"
+import { botRollupIndicator, botRollupSection, botRowKey, sidebarRows, visibleSessionRowKey, type BotEntry } from "@/sidebar/rows"
 import { indicatorState } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
@@ -161,37 +165,97 @@ function DrawerSessionRow({
 }
 
 function DrawerBotRow({
-  place,
-  listed,
-  placeLabel,
+  entry,
+  workers,
   selected,
-  onSelect,
+  pinned,
+  hasWorkers,
+  collapsed,
+  onClose,
+  onToggleCollapse,
 }: {
-  place: PlaceId
-  listed: ListedBot
-  placeLabel: string
+  entry: BotEntry
+  workers: readonly Session[]
   selected: boolean
-  onSelect: () => void
+  pinned: boolean
+  hasWorkers: boolean
+  collapsed: boolean
+  onClose: () => void
+  onToggleCollapse: () => void
 }) {
+  const { place, listed, avatarState } = entry
   const { bot } = listed
-  const liveMap = botAvatarStateStore.use((current) => current)
-  const avatarState = resolveBotAvatarState(place, bot.id, listed.replying, liveMap)
+  const rollup = botRollupSection(entry, workers)
+  const openBot = () => {
+    showBot(place, bot.id)
+    onClose()
+  }
   return (
-    <button
+    <div
       className={cn(
-        "flex h-10 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-[14px] transition-colors active:bg-white/[0.1]",
+        "relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-[14px] transition-colors active:bg-white/[0.1]",
         selected ? "bg-white/[0.1] text-white" : "text-white/90 hover:bg-white/[0.05]",
       )}
-      data-bot-state={avatarState}
-      data-mobile-bot={`${place}:${String(bot.id)}`}
-      type="button"
-      onClick={onSelect}
+      data-bot-state={rollup}
+      data-mobile-bot={entry.key}
+      role="button"
+      style={{ paddingLeft: ROW_START }}
+      tabIndex={0}
+      onClick={openBot}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          openBot()
+        }
+      }}
     >
+      <DrawerTreeLines guides={[]} open={hasWorkers && !collapsed} />
       <BotStatusAvatar avatar={bot.spec.avatar} size={20} state={avatarState} stillWhenIdle />
       <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
-      <span className="shrink-0 text-[12px] text-white/45">{placeLabel}</span>
-      <StateIndicator state={avatarToIndicatorState(avatarState)} />
-    </button>
+      <span className="shrink-0 text-[12px] text-white/45">{entry.placeLabel}</span>
+      {hasWorkers ? (
+        <button
+          aria-label={collapsed ? "Expand workers" : "Collapse workers"}
+          className={cn(
+            "flex size-6 shrink-0 items-center justify-center rounded-md text-white/45 transition-transform duration-150 active:bg-white/[0.1]",
+            !collapsed && "rotate-90",
+          )}
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation()
+            onToggleCollapse()
+          }}
+        >
+          <ChevronRightIcon size={13} />
+        </button>
+      ) : null}
+      <StateIndicator state={botRollupIndicator(entry, workers)} />
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          aria-label={`${bot.spec.name} actions`}
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-white/45 active:bg-white/[0.1]"
+          onClick={(event) => {
+            event.stopPropagation()
+          }}
+        >
+          <SettingsIcon size={14} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-44">
+          {botMenuActions(place, bot, pinned).map((action) => (
+            <DropdownMenuItem
+              key={action.id}
+              variant={action.destructive ? "destructive" : undefined}
+              onClick={() => {
+                action.run()
+                if (action.id === "worker") onClose()
+              }}
+            >
+              {action.label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   )
 }
 
@@ -258,6 +322,7 @@ function MobileDrawerContent({
   const places = placesProp ?? storePlaces
   const remotes = useMemo(() => remotePlaces(places), [places])
   const pinnedList = workspaceStore.use((state) => state.pinned)
+  const pinnedBots = workspaceStore.use((state) => state.pinnedBots)
   const collapsedList = workspaceStore.use((state) => state.collapsed)
   const seen = workspaceStore.use((state) => state.seen)
   const pinned = useMemo(() => new Set(pinnedList), [pinnedList])
@@ -265,6 +330,9 @@ function MobileDrawerContent({
   const view = viewStore.use((current) => current)
   const shownBot = shownBotStore.use((current) => current)
   const botsByPlace = botsStore.use((current) => current)
+  const liveMap = botAvatarStateStore.use((current) => current)
+  const activityMap = botActivityStore.use((current) => current)
+  const seenBots = botSeenStore.use((current) => current)
   const now = useNow()
 
   const online = useNetworkOnline()
@@ -276,14 +344,31 @@ function MobileDrawerContent({
     () => sessionsProp ?? remoteSessions(storeSessions),
     [sessionsProp, storeSessions],
   )
-  const rows = useMemo(() => sidebarRows(filteredSessions.values(), pinned, collapsed), [filteredSessions, pinned, collapsed])
-  const botRows = useMemo(
+  const botEntries = useMemo(
     () =>
-      remotes.flatMap((snapshot) =>
-        (botsByPlace.get(snapshot.place)?.bots ?? []).map((listed) => ({ snapshot, listed })),
+      collectBotEntries(
+        remotes,
+        botsByPlace,
+        liveMap,
+        activityMap,
+        seenBots,
+        shownBot,
+        view === "bots",
+        true,
       ),
-    [remotes, botsByPlace],
+    [remotes, botsByPlace, liveMap, activityMap, seenBots, shownBot, view],
   )
+  const rows = useMemo(
+    () => sidebarRows(filteredSessions.values(), pinned, collapsed, botEntries, pinnedBots),
+    [filteredSessions, pinned, collapsed, botEntries, pinnedBots],
+  )
+  const selectedRow = useMemo(() => {
+    if (view === "bots" && shownBot !== null) {
+      return botRowKey(botKey(shownBot.place, shownBot.bot))
+    }
+    if (activeSessionKey === null) return null
+    return visibleSessionRowKey(rows, filteredSessions.values(), activeSessionKey, botEntries)
+  }, [view, shownBot, activeSessionKey, rows, filteredSessions, botEntries])
   const connectedKey = connected.map((snapshot) => snapshot.place).join(",")
   const providersKey = connected
     .map((snapshot) => {
@@ -383,19 +468,37 @@ function MobileDrawerContent({
             <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3">
               <div className="flex h-10 items-center justify-between px-2">
                 <span className="text-[14px] font-medium text-white">Agents</span>
-                <button
-                  aria-label="New agent"
-                  className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
-                  data-mobile-new-agent
-                  disabled={!anyOnline}
-                  type="button"
-                  onClick={() => {
-                    onClose()
-                    onNewAgent()
-                  }}
-                >
-                  <PlusIcon size={16} />
-                </button>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    aria-label="New agent"
+                    className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
+                    data-mobile-new-agent
+                    disabled={!anyOnline}
+                    type="button"
+                    onClick={() => {
+                      onClose()
+                      onNewAgent()
+                    }}
+                  >
+                    <TerminalIcon size={15} />
+                  </button>
+                  <button
+                    aria-label="New bot"
+                    className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
+                    data-mobile-new-bot
+                    disabled={!anyOnline}
+                    type="button"
+                    onClick={() => {
+                      botEditorStore.set({
+                        place: connected.length === 1 ? (connected[0]?.place ?? null) : null,
+                        bot: null,
+                      })
+                      onClose()
+                    }}
+                  >
+                    <PlusIcon size={16} />
+                  </button>
+                </div>
               </div>
 
               <div className="flex flex-col gap-0.5" data-section="mobile-agents">
@@ -419,6 +522,23 @@ function MobileDrawerContent({
                         <span>{row.title}</span>
                         <span className="tabular-nums text-white/35">{row.count}</span>
                       </div>
+                    ) : row.kind === "bot" ? (
+                      <DrawerBotRow
+                        key={row.rowKey}
+                        collapsed={row.collapsed}
+                        entry={row.entry}
+                        hasWorkers={row.hasChildren}
+                        pinned={pinnedBots.includes(row.entry.key)}
+                        selected={selectedRow === row.rowKey}
+                        workers={row.workerKeys.flatMap((workerKey) => {
+                          const worker = filteredSessions.get(workerKey)
+                          return worker ? [worker.session] : []
+                        })}
+                        onClose={onClose}
+                        onToggleCollapse={() => {
+                          toggleCollapsed(row.rowKey)
+                        }}
+                      />
                     ) : (
                       <DrawerSessionRow
                         key={row.entry.key}
@@ -427,7 +547,7 @@ function MobileDrawerContent({
                         guides={row.guides}
                         hasChildren={row.hasChildren}
                         now={now}
-                        selected={view === "terminals" && activeSessionKey === row.entry.key}
+                        selected={selectedRow === row.entry.key}
                         unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
                         onSelect={(entry) => {
                           onSelectSession(entry)
@@ -437,70 +557,19 @@ function MobileDrawerContent({
                     ),
                   )
                 )}
-              </div>
-
-              <div className="mt-4 border-t border-white/[0.08] pt-2">
-                <div className="flex h-10 items-center justify-between px-2">
-                  <span className="text-[14px] font-medium text-white">Bots</span>
-                  <button
-                    aria-label="New bot"
-                    className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
-                    data-mobile-new-bot
-                    disabled={!anyOnline}
-                    type="button"
-                    onClick={() => {
-                      botEditorStore.set({
-                        place: connected.length === 1 ? (connected[0]?.place ?? null) : null,
-                        bot: null,
-                      })
-                      onClose()
-                    }}
-                  >
-                    <PlusIcon size={16} />
-                  </button>
-                </div>
-
-                <div className="flex flex-col gap-0.5" data-section="mobile-bots">
-                  {botRows.length === 0 ? (
-                    !anyOnline ? (
-                      <p className="px-2.5 py-1.5 text-[13px] text-white/45">
-                        {primary ? `${primary.label} is ${placeText(primary)}.` : (offlineMessage ?? "Offline — reconnecting…")}
-                      </p>
-                    ) : noReadyProvider ? (
-                      <NoReadyProvider className="px-2.5 py-1.5" />
-                    ) : (
-                      <p className="px-2.5 py-1.5 text-[13px] text-white/45">No bots yet.</p>
-                    )
-                  ) : (
-                    botRows.map(({ snapshot, listed }) => (
-                      <DrawerBotRow
-                        key={`${snapshot.place}:${String(listed.bot.id)}`}
-                        listed={listed}
-                        place={snapshot.place}
-                        placeLabel={snapshot.label}
-                        selected={
-                          view === "bots" &&
-                          shownBot?.place === snapshot.place &&
-                          shownBot.bot === listed.bot.id
-                        }
-                        onSelect={() => {
-                          showBot(snapshot.place, listed.bot.id)
-                          onClose()
-                        }}
-                      />
-                    ))
-                  )}
-                  {remotes.flatMap((snapshot) => {
-                    const error = botsByPlace.get(snapshot.place)?.error
-                    return error == null
-                      ? []
-                      : [
-                          <p key={snapshot.place} className="px-2.5 py-1 text-[12px] break-words text-red-400" role="alert">
-                            {snapshot.label}: {error}
-                          </p>,
-                        ]
-                  })}
-                </div>
+                {noReadyProvider && botEntries.length === 0 && rows.length === 0 ? (
+                  <NoReadyProvider className="px-2.5 py-1.5" />
+                ) : null}
+                {remotes.flatMap((snapshot) => {
+                  const error = botsByPlace.get(snapshot.place)?.error
+                  return error == null
+                    ? []
+                    : [
+                        <p key={snapshot.place} className="px-2.5 py-1 text-[12px] break-words text-red-400" role="alert">
+                          {snapshot.label}: {error}
+                        </p>,
+                      ]
+                })}
               </div>
             </div>
 

@@ -34,6 +34,7 @@ const sessionSchema = v.object({
   program: v.nullable(v.string()),
   running: v.boolean(),
   mobileViewing: v.boolean(),
+  ownerBot: v.nullable(v.number()),
 })
 
 const statusSchema = v.variant("kind", [
@@ -131,6 +132,16 @@ type NewSession = {
 
 export async function createSession(request: NewSession): Promise<Session> {
   return v.parse(sessionSchema, await invoke("create_session", request))
+}
+
+export async function createBotWorker(request: {
+  place: PlaceId
+  bot: number
+  name: string
+  cwd: string | null
+  command: string[]
+}): Promise<Session> {
+  return v.parse(sessionSchema, await invoke("create_bot_worker", request))
 }
 
 export async function closeSession(place: PlaceId, session: number): Promise<void> {

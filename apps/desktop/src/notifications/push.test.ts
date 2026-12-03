@@ -54,6 +54,7 @@ function makeEntry(id: number, parent: number | null = null): SessionEntry {
       program: null,
       running: true,
       mobileViewing: false,
+      ownerBot: null,
     } satisfies Session,
   }
 }

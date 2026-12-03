@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 
 import { BotDialogs } from "@/bots/bot-dialogs"
 import { CallOverlay } from "@/bots/call-overlay"
+import { botWorkerStore } from "@/bots/store"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { BotNotificationToasts } from "@/notifications/bot-toast"
 import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
@@ -35,6 +36,7 @@ const MobileBotView = lazy(() => import("./mobile-bot-view").then((module) => ({
 export function MobileApp() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [newAgentOpen, setNewAgentOpen] = useState(false)
+  const workerRequest = botWorkerStore.use((current) => current)
   const [selection, setSelection] = useState<{ key: SessionKey; workspaceKey: SessionKey | null } | null>(null)
   const [settings, reloadSettings] = useSettings()
   const places = placesStore.use((state) => state.places)
@@ -50,7 +52,7 @@ export function MobileApp() {
   const sessions = useMemo(() => remoteSessions(allSessions), [allSessions])
   const requestedKey = selection !== null && selection.workspaceKey === workspaceKey ? selection.key : workspaceKey
   const activeSession = useMemo(() => resolveActiveMobileSession(sessions, requestedKey), [sessions, requestedKey])
-  const terminalCovered = drawerOpen || newAgentOpen || closeOpen || timelineOpen || quickReplyOpen
+  const terminalCovered = drawerOpen || newAgentOpen || workerRequest !== null || closeOpen || timelineOpen || quickReplyOpen
 
   const openDrawer = useCallback(() => {
     setDrawerOpen(true)
@@ -139,7 +141,15 @@ export function MobileApp() {
         onSelectSession={selectSession}
       />
 
-      <MobileNewAgentDialog open={newAgentOpen} onOpenChange={setNewAgentOpen} />
+      <MobileNewAgentDialog
+        open={newAgentOpen || workerRequest !== null}
+        worker={workerRequest === null ? null : { place: workerRequest.place, bot: workerRequest.bot.id }}
+        onOpenChange={(open) => {
+          if (open) return
+          setNewAgentOpen(false)
+          botWorkerStore.set(null)
+        }}
+      />
       <CloseDialog />
       <BotDialogs />
       <CallOverlay mobile />

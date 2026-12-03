@@ -71,6 +71,7 @@ function makeEntry(
       program: null,
       running,
       mobileViewing: false,
+      ownerBot: null,
     },
   }
 }

@@ -33,6 +33,7 @@ function entry(
       program: null,
       running: true,
       mobileViewing: false,
+      ownerBot: null,
       ...sessionOverrides,
     },
   }

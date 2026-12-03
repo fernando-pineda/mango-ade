@@ -63,6 +63,7 @@ describe("places", () => {
       program: "agy",
       running,
       mobileViewing: false,
+      ownerBot: null,
     })
 
     const isGone = (key: string) => {
@@ -161,6 +162,7 @@ describe("places", () => {
           program: "agy",
           running: true,
           mobileViewing: false,
+          ownerBot: null,
         },
       ],
     })

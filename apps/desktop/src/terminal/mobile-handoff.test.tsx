@@ -24,6 +24,7 @@ function sampleEntry(mobileViewing: boolean): SessionEntry {
       program: "claude",
       running: true,
       mobileViewing,
+      ownerBot: null,
     },
   }
 }
