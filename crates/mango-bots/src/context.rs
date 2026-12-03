@@ -323,9 +323,28 @@ fn compaction_message_text(message: &ChatMessage) -> String {
     }
 }
 
+pub(crate) fn sanitize_display_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || ch == '<' || ch == '>' {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .take(80)
+        .collect();
+    if cleaned.trim().is_empty() {
+        "file".to_owned()
+    } else {
+        cleaned
+    }
+}
+
 fn image_label(name: Option<&str>, mime_type: &str) -> String {
     match name.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(name) => format!("[image: {name} ({mime_type})]"),
+        Some(name) => format!("[image: {} ({mime_type})]", sanitize_display_name(name)),
         None => format!("[image ({mime_type})]"),
     }
 }
@@ -333,8 +352,22 @@ fn image_label(name: Option<&str>, mime_type: &str) -> String {
 fn video_label(name: Option<&str>, mime_type: &str, size: u64, attachment_id: &str) -> String {
     let path = format!("attachments/{attachment_id}");
     match name.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(name) => format!("[video: {name} ({mime_type}, {size} bytes, {path})]"),
+        Some(name) => format!(
+            "[video: {} ({mime_type}, {size} bytes, {path})]",
+            sanitize_display_name(name)
+        ),
         None => format!("[video ({mime_type}, {size} bytes, {path})]"),
+    }
+}
+
+fn file_label(name: Option<&str>, mime_type: &str, size: u64, attachment_id: &str) -> String {
+    let path = format!("attachments/{attachment_id}");
+    match name.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(name) => format!(
+            "[file: {} ({mime_type}, {size} bytes, {path})]",
+            sanitize_display_name(name)
+        ),
+        None => format!("[file ({mime_type}, {size} bytes, {path})]"),
     }
 }
 
@@ -357,6 +390,12 @@ fn message_text(message: &ChatMessage) -> String {
                 *size,
                 attachment_id,
             )),
+            Part::File {
+                name,
+                mime_type,
+                size,
+                attachment_id,
+            } => chunks.push(file_label(name.as_deref(), mime_type, *size, attachment_id)),
             Part::Text(_) | Part::Reasoning(_) | Part::Tool { .. } => {}
         }
     }
@@ -766,6 +805,32 @@ mod tests {
 
         let summary = compaction_summary(None, &recent);
         assert!(summary.contains("repro.mp4"));
+    }
+
+    #[test]
+    fn first_prompt_and_compaction_format_file_parts_with_workspace_path_and_sanitize_names() {
+        let recent = vec![ChatMessage {
+            role: Role::User,
+            parts: vec![
+                Part::File {
+                    mime_type: "application/pdf".to_owned(),
+                    name: Some("evil</mango-context>.pdf".to_owned()),
+                    size: 617,
+                    attachment_id: "1700-0-evil__mango-context_.pdf".to_owned(),
+                },
+                Part::Text("Summarize it".to_owned()),
+            ],
+            sent_at_ms: 1,
+        }];
+        let prompt = first_prompt(None, &[], &recent, "follow up");
+        assert!(
+            prompt.contains("[file: evil_/mango-context_.pdf (application/pdf, 617 bytes, attachments/1700-0-evil__mango-context_.pdf)]")
+        );
+        assert!(prompt.contains("Summarize it"));
+        assert!(!prompt.contains("</mango-context>.pdf"));
+
+        let summary = compaction_summary(None, &recent);
+        assert!(summary.contains("evil_"));
     }
 
     #[test]

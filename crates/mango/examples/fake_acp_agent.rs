@@ -506,12 +506,15 @@ fn main() {
                     std::env::var("FAKE_ACP_IMAGE_CAPABLE").ok().as_deref() != Some("0");
                 let video_capable =
                     std::env::var("FAKE_ACP_VIDEO_CAPABLE").ok().as_deref() == Some("1");
+                let embedded_capable =
+                    std::env::var("FAKE_ACP_EMBEDDED_CAPABLE").ok().as_deref() == Some("1");
                 let mut initialized = json!({
                     "protocolVersion": 1,
                     "agentCapabilities": {
                         "promptCapabilities": {
                             "image": image_capable,
                             "video": video_capable,
+                            "embeddedContext": embedded_capable,
                         },
                         "sessionCapabilities": { "systemPrompt": { "mode": { "override": {} } } },
                     },
@@ -611,9 +614,15 @@ fn main() {
             }
             "session/prompt" => {
                 let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
+                let embedded_capable =
+                    std::env::var("FAKE_ACP_EMBEDDED_CAPABLE").ok().as_deref() == Some("1");
                 let mut text_parts = Vec::new();
                 let mut image_mimes = Vec::new();
                 let mut video_mimes = Vec::new();
+                let mut resource_texts: Vec<String> = Vec::new();
+                let mut resource_blobs: Vec<String> = Vec::new();
+                let mut resource_links: Vec<String> = Vec::new();
+                let mut bad_block: Option<String> = None;
                 for block in &blocks {
                     match block["type"].as_str() {
                         Some("text") => {
@@ -635,11 +644,57 @@ fn main() {
                                 video_mimes.push(mime.to_owned());
                             }
                         }
-                        _ => {}
+                        Some("resource") => {
+                            if !embedded_capable {
+                                bad_block =
+                                    Some("resource blocks require embeddedContext".to_owned());
+                                continue;
+                            }
+                            let resource = &block["resource"];
+                            let mime = resource["mimeType"].as_str().unwrap_or("unknown");
+                            if let Some(text) = resource["text"].as_str() {
+                                resource_texts.push(text.chars().take(400).collect());
+                            } else if let Some(blob) = resource["blob"].as_str() {
+                                resource_blobs.push(format!("{mime}:{}", blob.len()));
+                            }
+                        }
+                        Some("resource_link") => {
+                            let uri = block["uri"].as_str().unwrap_or("");
+                            let name = block["name"].as_str().unwrap_or("");
+                            let mime = block["mimeType"].as_str().unwrap_or("unknown");
+                            resource_links.push(format!("{uri}|{name}|{mime}"));
+                        }
+                        Some(other) => {
+                            bad_block = Some(format!("unsupported content block {other}"));
+                        }
+                        None => {}
                     }
                 }
+                if let Some(reason) = bad_block {
+                    send(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32602, "message": reason },
+                    }));
+                    continue;
+                }
                 let text = text_parts.join("\n");
-                let outcome = if !video_mimes.is_empty() {
+                let outcome = if !resource_texts.is_empty()
+                    || !resource_blobs.is_empty()
+                    || !resource_links.is_empty()
+                {
+                    let clean_text = text
+                        .rsplit_once("</mango-context>\n\n")
+                        .map_or(text.as_str(), |(_, rest)| rest);
+                    agent.say(&format!(
+                        "resources={} texts={} blobs={} links={} text={clean_text}",
+                        resource_texts.len() + resource_blobs.len() + resource_links.len(),
+                        resource_texts.join("|"),
+                        resource_blobs.join(","),
+                        resource_links.join(","),
+                    ));
+                    Ok("end_turn")
+                } else if !video_mimes.is_empty() {
                     let existing = text
                         .lines()
                         .filter_map(|line| line.strip_prefix("- "))

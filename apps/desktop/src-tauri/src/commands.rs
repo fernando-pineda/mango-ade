@@ -978,6 +978,7 @@ pub async fn send_to_bot(
     text: String,
     images: Option<Vec<bots::MediaAttachmentInput>>,
     videos: Option<Vec<bots::MediaAttachmentInput>>,
+    files: Option<Vec<bots::MediaAttachmentInput>>,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
     let _guard = keep_alive.acquire();
@@ -987,6 +988,7 @@ pub async fn send_to_bot(
         text,
         images.unwrap_or_default(),
         videos.unwrap_or_default(),
+        files.unwrap_or_default(),
         chunks,
     )
     .await

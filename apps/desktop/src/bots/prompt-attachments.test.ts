@@ -186,13 +186,21 @@ describe("prompt-attachments video & compression support", () => {
     expect(result.notices).toHaveLength(3)
   })
 
-  it("rejects unsupported video formats, empty videos, excess counts, and files still exceeding 12 MB after compression", async () => {
+  it("rejects empty videos, excess counts, and files still exceeding 12 MB after compression; unsupported media falls through to files", async () => {
     const unsupported = await prepareBotMessagePayload("hi", [
       makeAttachment("old.avi", new Uint8Array([1, 2, 3]), "video/x-msvideo"),
     ])
-    expect(unsupported).toEqual({
-      error: "Unsupported video format (video/x-msvideo). Use MP4, WebM, MOV, MKV, or OGG.",
-    })
+    expect("error" in unsupported).toBe(false)
+    if ("error" in unsupported) return
+    expect(unsupported.files).toEqual([
+      {
+        type: "file",
+        mediaType: "video/x-msvideo",
+        filename: "old.avi",
+        url: "data:video/x-msvideo;base64,AQID",
+      },
+    ])
+    expect(unsupported.text).toBe("hi")
 
     const empty = await prepareBotMessagePayload("hi", [
       makeAttachment("empty.mp4", new Uint8Array([]), "video/mp4"),
@@ -228,19 +236,84 @@ describe("prompt-attachments video & compression support", () => {
     }
   })
 
-  it("keeps images and videos as FileUIParts while formatting readable text files inline", async () => {
+  it("keeps images and videos as FileUIParts and sends every other file as a FileUIPart without inline text", async () => {
     const png = makeAttachment("frame.png", new Uint8Array([137, 80, 78, 71]), "image/png", "i1")
     const mp4 = makeAttachment("repro.mp4", new Uint8Array([0, 0, 0, 24]), "video/mp4", "v1")
     const log = makeAttachment("trace.txt", new TextEncoder().encode("error line 1"), "text/plain", "t1")
+    const pdf = makeAttachment("doc.pdf", new Uint8Array([37, 80, 68, 70]), "", "f1")
 
-    const result = await prepareBotMessagePayload("Compare these", [png, mp4, log])
+    const result = await prepareBotMessagePayload("Compare these", [png, mp4, log, pdf])
     expect("error" in result).toBe(false)
     if ("error" in result) return
-    expect(result.files.map((part) => part.mediaType)).toEqual(["image/png", "video/mp4"])
-    expect(result.text).toContain("Compare these")
-    expect(result.text).toContain("[Attached file: trace.txt")
-    expect(result.text).toContain("error line 1")
+    expect(result.files.map((part) => part.mediaType)).toEqual([
+      "image/png",
+      "video/mp4",
+      "text/plain",
+      "application/pdf",
+    ])
+    expect(result.files[2]?.url).toBe(`data:text/plain;base64,${btoa("error line 1")}`)
+    expect(result.files[3]?.filename).toBe("doc.pdf")
+    expect(result.text).toBe("Compare these")
+    expect(result.text).not.toContain("[Attached file:")
+    expect(result.text).not.toContain("error line 1")
     expect(result.text).not.toContain("repro.mp4")
+  })
+
+  it("enforces per-file, per-message count, and total limits for non-media files", async () => {
+    const empty = await prepareBotMessagePayload("hi", [
+      makeAttachment("empty.pdf", new Uint8Array([]), "application/pdf"),
+    ])
+    expect(empty).toEqual({ error: 'Attached file "empty.pdf" is empty.' })
+
+    const oversized = await prepareBotMessagePayload("hi", [
+      makeAttachment("big.zip", new Uint8Array(12 * MIB + 1), "application/zip"),
+    ])
+    expect("error" in oversized).toBe(true)
+    if ("error" in oversized) {
+      expect(oversized.error).toContain('File "big.zip"')
+      expect(oversized.error).toContain("12.0 MB per-file limit")
+    }
+
+    const tooMany = await prepareBotMessagePayload(
+      "hi",
+      Array.from({ length: 9 }, (_, idx) =>
+        makeAttachment(`f-${String(idx)}.txt`, new Uint8Array([65]), "text/plain", `f-${String(idx)}`),
+      ),
+    )
+    expect(tooMany).toEqual({ error: "Attach at most 8 files per message." })
+
+    const overTotal = await prepareBotMessagePayload("hi", [
+      makeAttachment("a.pdf", new Uint8Array(7 * MIB), "application/pdf", "a"),
+      makeAttachment("b.pdf", new Uint8Array(6 * MIB), "application/pdf", "b"),
+    ])
+    expect("error" in overTotal).toBe(true)
+    if ("error" in overTotal) {
+      expect(overTotal.error).toContain("exceed the 12.0 MB message limit")
+    }
+
+    const docPlusMedia = await prepareBotMessagePayload(
+      "hi",
+      [
+        makeAttachment("a.pdf", new Uint8Array(7 * MIB), "application/pdf", "a"),
+        makeAttachment("big.png", new Uint8Array(8 * MIB), "image/png", "i1"),
+      ],
+      {
+        compressor: () =>
+          Promise.resolve({
+            ok: true,
+            compressed: true,
+            bytes: new Uint8Array(4 * MIB),
+            mimeType: "image/webp",
+            name: "big.png",
+            originalBytes: 8 * MIB,
+            compressedBytes: 4 * MIB,
+          }),
+      },
+    )
+    expect("error" in docPlusMedia).toBe(false)
+    if ("error" in docPlusMedia) return
+    expect(docPlusMedia.files.map((part) => part.mediaType)).toEqual(["image/webp", "application/pdf"])
+    expect(docPlusMedia.notices).toHaveLength(1)
   })
 
   it("surfaces compression notice inside desktop and mobile PromptInput and auto-dismisses after 5 seconds", async () => {

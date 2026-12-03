@@ -4,11 +4,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::bots::{
-    Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotId, BotImage,
-    BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioActionInfo,
-    ComposioAuthLink, ComposioConnectionState, ComposioIntegration, ComposioOverview, Computer,
-    DiscoveredMcp, Effort, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role,
-    ScrollDirection, TaskRunStatus,
+    Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotFile, BotId,
+    BotImage, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
+    ComposioActionInfo, ComposioAuthLink, ComposioConnectionState, ComposioIntegration,
+    ComposioOverview, Computer, DiscoveredMcp, Effort, ListedBot, Model, Outcome, Part, Provider,
+    ProviderStatus, Role, ScrollDirection, TaskRunStatus,
 };
 use mango_protocol::session::SessionInfo;
 use serde::{Deserialize, Serialize};
@@ -137,6 +137,15 @@ pub enum PartDto {
         data: String,
     },
     Video {
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        size: u64,
+        #[serde(rename = "attachmentId")]
+        attachment_id: String,
+    },
+    File {
         #[serde(rename = "mimeType")]
         mime_type: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -607,6 +616,17 @@ impl From<Part> for PartDto {
                 size,
                 attachment_id,
             },
+            Part::File {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            } => Self::File {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            },
         }
     }
 }
@@ -969,6 +989,7 @@ pub async fn send(
     text: String,
     images: Vec<MediaAttachmentInput>,
     videos: Vec<MediaAttachmentInput>,
+    files: Vec<MediaAttachmentInput>,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
     let decoded_images = images
@@ -993,8 +1014,38 @@ pub async fn send(
             })
         })
         .collect::<Result<Vec<_>, CommandError>>()?;
+    let decoded_files = files
+        .into_iter()
+        .map(|file| {
+            let data = decode_attachment_bytes(&file.data_base64, "file")?;
+            Ok(BotFile {
+                mime_type: file.mime_type,
+                name: file.name,
+                data,
+            })
+        })
+        .collect::<Result<Vec<_>, CommandError>>()?;
     let mut client = connector.connect().await?;
-    let request = if decoded_videos.is_empty() {
+    let has_files = !decoded_files.is_empty();
+    let retry_bundle = has_files
+        .then(|| inline_small_text_files(&text, &decoded_files))
+        .flatten()
+        .map(|fallback_text| {
+            (
+                fallback_text,
+                decoded_images.clone(),
+                decoded_videos.clone(),
+            )
+        });
+    let request = if has_files {
+        BotsRequest::SendWithFiles {
+            bot: BotId(bot),
+            text,
+            images: decoded_images,
+            videos: decoded_videos,
+            files: decoded_files,
+        }
+    } else if decoded_videos.is_empty() {
         BotsRequest::Send {
             bot: BotId(bot),
             text,
@@ -1008,9 +1059,90 @@ pub async fn send(
             videos: decoded_videos,
         }
     };
-    let (response, events) = client.request_stream::<Bots>(request).await?;
+    let (response, events) = match client.request_stream::<Bots>(request).await {
+        Ok(pair) => pair,
+        Err(ClientError::Failure(mango_protocol::RequestError::Malformed)) if has_files => {
+            let Some((fallback_text, images, videos)) = retry_bundle else {
+                return Err(CommandError::Refused(
+                    "this place runs an older Mango that cannot receive files; update it to attach files to bots".to_owned(),
+                ));
+            };
+            let retry = if videos.is_empty() {
+                BotsRequest::Send {
+                    bot: BotId(bot),
+                    text: fallback_text,
+                    images,
+                }
+            } else {
+                BotsRequest::SendWithAttachments {
+                    bot: BotId(bot),
+                    text: fallback_text,
+                    images,
+                    videos,
+                }
+            };
+            client.request_stream::<Bots>(retry).await?
+        }
+        Err(error) => return Err(error.into()),
+    };
     refuse(response)?;
     forward_chunks(events, chunks).await
+}
+
+const MAX_INLINE_FALLBACK_FILE_BYTES: usize = 32 * 1024;
+const INLINE_FALLBACK_TEXT_EXTENSIONS: &[&str] = &[
+    "txt", "md", "csv", "log", "json", "xml", "html", "htm", "css", "js", "mjs", "ts", "tsx", "rs",
+    "py", "go", "java", "c", "h", "cpp", "rb", "sh", "zsh", "sql", "toml", "yaml", "yml", "ini",
+    "cfg", "conf", "env", "diff", "patch", "svg",
+];
+
+fn inline_small_text_files(text: &str, files: &[BotFile]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut blocks = Vec::new();
+    for file in files {
+        let name = file.name.as_deref().unwrap_or("file");
+        let mime = file.mime_type.trim().to_lowercase();
+        let is_text = mime.starts_with("text/")
+            || matches!(
+                mime.as_str(),
+                "application/json"
+                    | "application/xml"
+                    | "application/javascript"
+                    | "application/toml"
+                    | "application/yaml"
+                    | "application/x-yaml"
+                    | "application/sql"
+                    | "application/x-sh"
+            )
+            || name.rsplit('.').next().is_some_and(|ext| {
+                INLINE_FALLBACK_TEXT_EXTENSIONS.contains(&ext.to_lowercase().as_str())
+            });
+        if !is_text || file.data.is_empty() || file.data.len() > MAX_INLINE_FALLBACK_FILE_BYTES {
+            return None;
+        }
+        let Ok(content) = std::str::from_utf8(&file.data) else {
+            return None;
+        };
+        let content = content.trim_end();
+        let mut fence = "```".to_owned();
+        while content.contains(&fence) {
+            fence.push('`');
+        }
+        blocks.push(format!(
+            "[Attached file: {name} ({} bytes)]\n{fence}\n{content}\n{fence}",
+            file.data.len(),
+        ));
+    }
+    let trimmed = text.trim();
+    Some(
+        [trimmed.to_owned(), blocks.join("\n\n")]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    )
 }
 
 pub async fn subscribe(
@@ -1184,6 +1316,35 @@ fn describe(error: BotsError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_small_text_files_builds_a_text_fallback_and_refuses_binaries() {
+        let md = BotFile {
+            mime_type: "text/markdown".to_owned(),
+            name: Some("notes.md".to_owned()),
+            data: b"# hi\n".to_vec(),
+        };
+        let pdf = BotFile {
+            mime_type: "application/pdf".to_owned(),
+            name: Some("doc.pdf".to_owned()),
+            data: vec![37, 80, 68, 70],
+        };
+        let big = BotFile {
+            mime_type: "text/plain".to_owned(),
+            name: Some("big.txt".to_owned()),
+            data: vec![b'a'; MAX_INLINE_FALLBACK_FILE_BYTES + 1],
+        };
+
+        let fallback = inline_small_text_files("read this", std::slice::from_ref(&md)).unwrap();
+        assert!(fallback.contains("read this"));
+        assert!(fallback.contains("[Attached file: notes.md (5 bytes)]"));
+        assert!(fallback.contains("# hi"));
+
+        assert!(inline_small_text_files("hi", &[pdf]).is_none());
+        assert!(inline_small_text_files("hi", &[big]).is_none());
+        assert!(inline_small_text_files("hi", &[]).is_none());
+        assert!(inline_small_text_files("hi", &[md]).is_some());
+    }
 
     #[test]
     fn peer_bot_message_maps_to_system_notice_with_place_and_name() {

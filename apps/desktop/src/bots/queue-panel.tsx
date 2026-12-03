@@ -1,3 +1,4 @@
+import { isSupportedImageMime, isSupportedVideoMime } from "@/components/ai-elements/prompt-attachments"
 import { PauseIcon } from "@/components/animate-ui/icons/pause"
 import { PlayIcon } from "@/components/animate-ui/icons/play"
 import { XIcon } from "@/components/animate-ui/icons/x"
@@ -10,13 +11,17 @@ import type { BotQueueItem, BotQueueState } from "./queue"
 function attachmentCountLabel(files: BotQueueItem["files"]): string {
   let images = 0
   let videos = 0
+  let others = 0
   for (const file of files) {
-    if (file.mediaType.startsWith("video/")) videos += 1
-    else images += 1
+    if (isSupportedVideoMime(file.mediaType)) videos += 1
+    else if (isSupportedImageMime(file.mediaType)) images += 1
+    else others += 1
   }
-  if (videos > 0 && images === 0) return videos === 1 ? "1 video" : `${String(videos)} videos`
-  if (images > 0 && videos === 0) return images === 1 ? "1 image" : `${String(images)} images`
-  return `${String(files.length)} attachments`
+  const parts: string[] = []
+  if (images > 0) parts.push(images === 1 ? "1 image" : `${String(images)} images`)
+  if (videos > 0) parts.push(videos === 1 ? "1 video" : `${String(videos)} videos`)
+  if (others > 0) parts.push(others === 1 ? "1 file" : `${String(others)} files`)
+  return parts.length > 0 ? parts.join(", ") : `${String(files.length)} attachments`
 }
 
 function queueItemSummary(item: BotQueueItem): string {
@@ -26,7 +31,9 @@ function queueItemSummary(item: BotQueueItem): string {
   if (count === 1) {
     const first = item.files[0]
     if (first?.filename !== undefined && first.filename.length > 0) return first.filename
-    return first?.mediaType.startsWith("video/") ? "Video attachment" : "Image attachment"
+    if (isSupportedVideoMime(first?.mediaType ?? "")) return "Video attachment"
+    if (isSupportedImageMime(first?.mediaType ?? "")) return "Image attachment"
+    return "File attachment"
   }
   return attachmentCountLabel(item.files)
 }

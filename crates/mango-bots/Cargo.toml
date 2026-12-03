@@ -18,7 +18,7 @@ mango-protocol.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true

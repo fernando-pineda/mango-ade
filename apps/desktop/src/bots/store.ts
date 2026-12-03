@@ -1,6 +1,7 @@
 import type { AvatarState } from "open-bot-avatar"
 import * as v from "valibot"
 
+import { isSupportedImageMime, isSupportedVideoMime } from "@/components/ai-elements/prompt-attachments"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { placesStore } from "@/state/places"
@@ -34,6 +35,7 @@ import {
   pauseBotQueue,
   releaseBotDispatch,
   requeueFrontBotMessage,
+  toBotFileInputs,
   toBotImageInputs,
   toBotVideoInputs,
   type BotQueueItem,
@@ -353,7 +355,7 @@ function queuedItemToStoredMessage(item: BotQueueItem): StoredMessage {
     const marker = ";base64,"
     const index = file.url.indexOf(marker)
     const data = index >= 0 ? file.url.slice(index + marker.length) : file.url
-    if (file.mediaType.startsWith("video/")) {
+    if (isSupportedVideoMime(file.mediaType)) {
       return {
         type: "video",
         mimeType: file.mediaType,
@@ -362,10 +364,19 @@ function queuedItemToStoredMessage(item: BotQueueItem): StoredMessage {
         data,
       }
     }
+    if (isSupportedImageMime(file.mediaType)) {
+      return {
+        type: "image",
+        mimeType: file.mediaType,
+        ...(file.filename !== undefined ? { name: file.filename } : {}),
+        data,
+      }
+    }
     return {
-      type: "image",
+      type: "file",
       mimeType: file.mediaType,
       ...(file.filename !== undefined ? { name: file.filename } : {}),
+      size: base64ByteLength(data),
       data,
     }
   })
@@ -402,6 +413,7 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
       let failureMessage = "The bot turn failed."
       const images = toBotImageInputs(next.files)
       const videos = toBotVideoInputs(next.files)
+      const files = toBotFileInputs(next.files)
       const onChunk = (chunk: BotChunk) => {
         streamState.sawChunk = true
         if (chunk.type === "failed") {
@@ -409,8 +421,8 @@ async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<
           failureMessage = chunk.message
         }
       }
-      if (videos.length > 0) {
-        await sendToBot(place, bot, next.text, images, onChunk, videos)
+      if (videos.length > 0 || files.length > 0) {
+        await sendToBot(place, bot, next.text, images, onChunk, videos, files)
       } else {
         await sendToBot(place, bot, next.text, images, onChunk)
       }

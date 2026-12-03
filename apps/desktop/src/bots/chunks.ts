@@ -157,6 +157,23 @@ function partsToUi(parts: StoredMessage["parts"], ended: boolean): BotUIMessage[
           url,
         }
       }
+      case "file": {
+        const url =
+          part.data !== undefined
+            ? `data:${part.mimeType};base64,${part.data}`
+            : buildBotAttachmentUrl({
+                place: part.place ?? "local",
+                bot: part.bot ?? 0,
+                attachmentId: part.attachmentId ?? "",
+                size: part.size,
+              })
+        return {
+          type: "file",
+          mediaType: part.mimeType,
+          ...(part.name !== undefined ? { filename: part.name } : {}),
+          url,
+        }
+      }
     }
   })
 }

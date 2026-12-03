@@ -41,11 +41,12 @@ export type PrepareBotMessageOptions = {
 
 export const COMPRESSION_NOTICE_TIMEOUT_MS = 5000
 
-const MAX_INLINE_TEXT_BYTES = 32_768
 const MAX_BOT_IMAGES_PER_MESSAGE = 8
 const MAX_BOT_IMAGE_BYTES = 8 * 1024 * 1024
 const MAX_BOT_VIDEOS_PER_MESSAGE = 4
 const MAX_BOT_VIDEO_BYTES = 12 * 1024 * 1024
+const MAX_BOT_DOCUMENTS_PER_MESSAGE = 8
+const MAX_BOT_DOCUMENT_BYTES = 12 * 1024 * 1024
 const MAX_BOT_TOTAL_ATTACHMENT_BYTES = 12 * 1024 * 1024
 
 export const attachmentCompressionNoticeStore = createStore<readonly AttachmentCompressionNotice[]>([])
@@ -139,43 +140,55 @@ const VIDEO_EXTENSION_MIMES: Readonly<Record<string, string>> = {
   ".ogg": "video/ogg",
 }
 
-const TEXT_EXTENSIONS = new Set([
-  ".c",
-  ".cc",
-  ".cfg",
-  ".conf",
-  ".cpp",
-  ".css",
-  ".csv",
-  ".diff",
-  ".env",
-  ".go",
-  ".h",
-  ".html",
-  ".ini",
-  ".java",
-  ".js",
-  ".json",
-  ".jsx",
-  ".log",
-  ".md",
-  ".mjs",
-  ".patch",
-  ".py",
-  ".rb",
-  ".rs",
-  ".sh",
-  ".sql",
-  ".svg",
-  ".toml",
-  ".ts",
-  ".tsx",
-  ".txt",
-  ".xml",
-  ".yaml",
-  ".yml",
-  ".zsh",
-])
+const DOCUMENT_EXTENSION_MIMES: Readonly<Record<string, string>> = {
+  ".pdf": "application/pdf",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".zip": "application/zip",
+  ".tar": "application/x-tar",
+  ".gz": "application/gzip",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".m4a": "audio/mp4",
+  ".txt": "text/plain",
+  ".log": "text/plain",
+  ".md": "text/markdown",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".xml": "application/xml",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".css": "text/css",
+  ".js": "application/javascript",
+  ".mjs": "application/javascript",
+  ".ts": "text/plain",
+  ".tsx": "text/plain",
+  ".rs": "text/plain",
+  ".py": "text/plain",
+  ".go": "text/plain",
+  ".java": "text/plain",
+  ".c": "text/plain",
+  ".h": "text/plain",
+  ".cpp": "text/plain",
+  ".rb": "text/plain",
+  ".sh": "text/plain",
+  ".zsh": "text/plain",
+  ".sql": "text/plain",
+  ".svg": "image/svg+xml",
+  ".toml": "application/toml",
+  ".yaml": "application/yaml",
+  ".yml": "application/yaml",
+  ".ini": "text/plain",
+  ".cfg": "text/plain",
+  ".conf": "text/plain",
+  ".env": "text/plain",
+  ".diff": "text/plain",
+  ".patch": "text/plain",
+}
 
 export function extractFilePath(file: File): string | undefined {
   if ("path" in file) {
@@ -185,42 +198,9 @@ export function extractFilePath(file: File): string | undefined {
   return undefined
 }
 
-export function isReadableTextFile(file: File): boolean {
-  if (file.type.startsWith("text/")) return true
-  if (file.type === "application/json" || file.type === "application/xml" || file.type === "application/javascript") {
-    return true
-  }
-  const dot = file.name.lastIndexOf(".")
-  if (dot < 0) return false
-  return TEXT_EXTENSIONS.has(file.name.slice(dot).toLowerCase())
-}
-
 function shellQuote(value: string): string {
   if (/^[a-zA-Z0-9._/@:-]+$/.test(value)) return value
   return `'${value.replace(/'/g, "'\\''")}'`
-}
-
-export async function formatPromptWithAttachments(
-  text: string,
-  files: readonly PromptInputAttachmentFile[],
-): Promise<string> {
-  const trimmed = text.trim()
-  if (files.length === 0) return trimmed
-
-  const blocks = await Promise.all(
-    files.map(async (item) => {
-      const size = formatAttachmentSize(item.size)
-      const location = item.path ? `, path: ${item.path}` : ""
-      if (isReadableTextFile(item.file) && item.size > 0 && item.size <= MAX_INLINE_TEXT_BYTES) {
-        const content = await item.file.text()
-        return `[Attached file: ${item.name} (${size}${location})]\n\`\`\`\n${content.trimEnd()}\n\`\`\``
-      }
-      const typeLabel = item.mediaType.length > 0 ? `${item.mediaType}, ` : ""
-      return `[Attached file: ${item.name} (${typeLabel}${size}${location})]`
-    }),
-  )
-
-  return [trimmed, ...blocks].filter((part) => part.length > 0).join("\n\n")
 }
 
 export function splitNativeAttachmentPaths(files: readonly PromptInputAttachmentFile[]): {
@@ -243,7 +223,7 @@ export function formatTerminalFallbackAttachments(files: readonly PromptInputAtt
   return files.map((item) => shellQuote(item.name)).join(" ")
 }
 
-function normalizedImageMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
+function rawImageMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
   const raw = item.mediaType.trim().toLowerCase()
   if (raw === "image/jpg") return "image/jpeg"
   if (raw.startsWith("image/") && raw !== "image/svg+xml") return raw
@@ -256,7 +236,20 @@ function normalizedImageMime(item: Pick<PromptInputAttachmentFile, "mediaType" |
   return null
 }
 
-export function normalizedVideoMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
+function normalizedImageMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
+  const candidate = rawImageMime(item)
+  return candidate !== null && SUPPORTED_BOT_IMAGE_MIMES.has(candidate) ? candidate : null
+}
+
+export function isSupportedImageMime(mediaType: string): boolean {
+  return SUPPORTED_BOT_IMAGE_MIMES.has(mediaType.trim().toLowerCase())
+}
+
+export function isSupportedVideoMime(mediaType: string): boolean {
+  return SUPPORTED_BOT_VIDEO_MIMES.has(mediaType.trim().toLowerCase())
+}
+
+function rawVideoMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
   const raw = item.mediaType.trim().toLowerCase()
   if (raw === "video/x-m4v") return "video/mp4"
   if (raw.startsWith("video/")) return raw
@@ -269,8 +262,23 @@ export function normalizedVideoMime(item: Pick<PromptInputAttachmentFile, "media
   return null
 }
 
+export function normalizedVideoMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
+  const candidate = rawVideoMime(item)
+  return candidate !== null && SUPPORTED_BOT_VIDEO_MIMES.has(candidate) ? candidate : null
+}
+
 export function isVideoAttachment(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): boolean {
   return normalizedVideoMime(item) !== null
+}
+
+export function normalizedDocumentMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string {
+  const raw = item.mediaType.trim().toLowerCase()
+  if (raw !== "" && raw !== "application/octet-stream") return raw
+  const dot = item.name.lastIndexOf(".")
+  if (dot >= 0) {
+    return DOCUMENT_EXTENSION_MIMES[item.name.slice(dot).toLowerCase()] ?? "application/octet-stream"
+  }
+  return "application/octet-stream"
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -318,7 +326,7 @@ export async function prepareBotMessagePayload(
 ): Promise<{ text: string; files: FileUIPart[]; notices: string[] } | { error: string }> {
   const imageItems: Array<{ item: PromptInputAttachmentFile; mimeType: string }> = []
   const videoItems: Array<{ item: PromptInputAttachmentFile; mimeType: string }> = []
-  const otherFiles: PromptInputAttachmentFile[] = []
+  const documentItems: Array<{ item: PromptInputAttachmentFile; mimeType: string }> = []
 
   for (const item of files) {
     const imageMime = normalizedImageMime(item)
@@ -331,7 +339,7 @@ export async function prepareBotMessagePayload(
       videoItems.push({ item, mimeType: videoMime })
       continue
     }
-    otherFiles.push(item)
+    documentItems.push({ item, mimeType: normalizedDocumentMime(item) })
   }
 
   if (imageItems.length > MAX_BOT_IMAGES_PER_MESSAGE) {
@@ -340,13 +348,35 @@ export async function prepareBotMessagePayload(
   if (videoItems.length > MAX_BOT_VIDEOS_PER_MESSAGE) {
     return { error: `Attach at most ${String(MAX_BOT_VIDEOS_PER_MESSAGE)} videos per message.` }
   }
+  if (documentItems.length > MAX_BOT_DOCUMENTS_PER_MESSAGE) {
+    return { error: `Attach at most ${String(MAX_BOT_DOCUMENTS_PER_MESSAGE)} files per message.` }
+  }
+
+  const documentEntries: Array<{ item: PromptInputAttachmentFile; mimeType: string; bytes: Uint8Array }> = []
+  let documentBytes = 0
+  for (const { item, mimeType } of documentItems) {
+    const bytes = new Uint8Array(await item.file.arrayBuffer())
+    if (bytes.byteLength === 0) {
+      return { error: `Attached file "${item.name}" is empty.` }
+    }
+    if (bytes.byteLength > MAX_BOT_DOCUMENT_BYTES) {
+      return {
+        error: `File "${item.name}" is ${formatAttachmentSize(bytes.byteLength)}, exceeding the ${formatAttachmentSize(MAX_BOT_DOCUMENT_BYTES)} per-file limit.`,
+      }
+    }
+    documentBytes += bytes.byteLength
+    documentEntries.push({ item, mimeType, bytes })
+  }
+  if (documentBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
+    return {
+      error: `Attached files exceed the ${formatAttachmentSize(MAX_BOT_TOTAL_ATTACHMENT_BYTES)} message limit (${formatAttachmentSize(documentBytes)}).`,
+    }
+  }
+  const mediaBudgetBytes = MAX_BOT_TOTAL_ATTACHMENT_BYTES - documentBytes
 
   const entries: PreparedMediaEntry[] = []
 
   for (const { item, mimeType } of imageItems) {
-    if (!SUPPORTED_BOT_IMAGE_MIMES.has(mimeType)) {
-      return { error: `Unsupported image format (${mimeType}). Use PNG, JPEG, WebP, or GIF.` }
-    }
     const bytes = new Uint8Array(await item.file.arrayBuffer())
     if (bytes.byteLength === 0) {
       return { error: `Attached image "${item.name}" is empty.` }
@@ -364,9 +394,6 @@ export async function prepareBotMessagePayload(
   }
 
   for (const { item, mimeType } of videoItems) {
-    if (!SUPPORTED_BOT_VIDEO_MIMES.has(mimeType)) {
-      return { error: `Unsupported video format (${mimeType}). Use MP4, WebM, MOV, MKV, or OGG.` }
-    }
     const bytes = new Uint8Array(await item.file.arrayBuffer())
     if (bytes.byteLength === 0) {
       return { error: `Attached video "${item.name}" is empty.` }
@@ -406,12 +433,12 @@ export async function prepareBotMessagePayload(
   }
 
   let totalBytes = totalMediaBytes(entries)
-  if (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
+  if (totalBytes > mediaBudgetBytes) {
     const budgetTried = new Set<number>()
     const failed = new Set<number>()
     let lastError: string | null = null
 
-    while (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
+    while (totalBytes > mediaBudgetBytes) {
       const untried = entries
         .map((entry, index) => ({ entry, index }))
         .filter(({ index }) => !budgetTried.has(index) && !failed.has(index))
@@ -422,14 +449,14 @@ export async function prepareBotMessagePayload(
 
       const { entry, index } = candidate
       const otherBytes = totalBytes - entry.bytes.byteLength
-      const remainingForEntry = MAX_BOT_TOTAL_ATTACHMENT_BYTES - otherBytes
+      const remainingForEntry = mediaBudgetBytes - otherBytes
 
       const remainingUntriedBytes = untried.reduce((sum, item) => sum + item.entry.bytes.byteLength, 0)
-      const lockedBudget = MAX_BOT_TOTAL_ATTACHMENT_BYTES - (totalBytes - remainingUntriedBytes)
+      const lockedBudget = mediaBudgetBytes - (totalBytes - remainingUntriedBytes)
       const proportionalTarget =
         lockedBudget > 0 && remainingUntriedBytes > 0
           ? Math.max(1, Math.floor((entry.bytes.byteLength * lockedBudget) / remainingUntriedBytes))
-          : Math.max(1, Math.floor((entry.bytes.byteLength * MAX_BOT_TOTAL_ATTACHMENT_BYTES) / totalBytes))
+          : Math.max(1, Math.floor((entry.bytes.byteLength * mediaBudgetBytes) / totalBytes))
 
       const rawTarget =
         remainingForEntry > 0 && remainingForEntry >= Math.floor(entry.bytes.byteLength * 0.4)
@@ -464,17 +491,17 @@ export async function prepareBotMessagePayload(
       totalBytes = totalMediaBytes(entries)
     }
 
-    if (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
+    if (totalBytes > mediaBudgetBytes) {
       const squeezable = entries
         .map((entry, index) => ({ entry, index }))
-        .filter(({ entry, index }) => !failed.has(index) && MAX_BOT_TOTAL_ATTACHMENT_BYTES - (totalBytes - entry.bytes.byteLength) > 0)
+        .filter(({ entry, index }) => !failed.has(index) && mediaBudgetBytes - (totalBytes - entry.bytes.byteLength) > 0)
         .sort((a, b) => b.entry.bytes.byteLength - a.entry.bytes.byteLength)
 
       for (const { entry, index } of squeezable) {
-        if (totalBytes <= MAX_BOT_TOTAL_ATTACHMENT_BYTES) break
+        if (totalBytes <= mediaBudgetBytes) break
         const targetBytes = Math.min(
           entry.individualMaxBytes,
-          MAX_BOT_TOTAL_ATTACHMENT_BYTES - (totalBytes - entry.bytes.byteLength),
+          mediaBudgetBytes - (totalBytes - entry.bytes.byteLength),
         )
         if (targetBytes <= 0 || targetBytes >= entry.bytes.byteLength) continue
 
@@ -493,11 +520,11 @@ export async function prepareBotMessagePayload(
       }
     }
 
-    if (totalBytes > MAX_BOT_TOTAL_ATTACHMENT_BYTES) {
+    if (totalBytes > mediaBudgetBytes) {
       return {
         error:
           lastError ??
-          `Attached files exceed the ${formatAttachmentSize(MAX_BOT_TOTAL_ATTACHMENT_BYTES)} message limit (${formatAttachmentSize(totalBytes)}).`,
+          `Attached files exceed the ${formatAttachmentSize(MAX_BOT_TOTAL_ATTACHMENT_BYTES)} message limit (${formatAttachmentSize(totalBytes + documentBytes)}).`,
       }
     }
   }
@@ -527,12 +554,18 @@ export async function prepareBotMessagePayload(
     }
   }
 
-  const formattedText = await formatPromptWithAttachments(text, otherFiles)
-  const finalText = [formattedText, ...videoMetadataNotes].filter((part) => part.length > 0).join("\n\n")
+  const fileParts: FileUIPart[] = documentEntries.map((entry) => ({
+    type: "file",
+    mediaType: entry.mimeType,
+    filename: entry.item.name,
+    url: `data:${entry.mimeType};base64,${bytesToBase64(entry.bytes)}`,
+  }))
+
+  const finalText = [text.trim(), ...videoMetadataNotes].filter((part) => part.length > 0).join("\n\n")
 
   if (notices.length > 0 && options?.publishNotices !== false) {
     publishAttachmentCompressionNotices(notices)
   }
 
-  return { text: finalText, files: mediaParts, notices }
+  return { text: finalText, files: [...mediaParts, ...fileParts], notices }
 }
