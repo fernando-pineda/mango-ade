@@ -262,7 +262,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v1.5.1** (multi-host support across Desktop and Mobile with Desktop Tailscale remote access, non-blocking protocol version compatibility with `Calls v2 -> v1` fallback and dismissible notices, Mistral Voxtral TTS/STT voice calls with WKWebView playback fix and immediate spoken acknowledgments before slow tool turns, parent agent `Working` grouping while descendants work, and `bun-tools` removal from `@mango-ade/tools`). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v1.6.0** (bots orchestrate their own leaf terminal workers in one merged Agents list on Desktop and Mobile, bots accept every file type as a real attachment, a hidden daemon-owned bot base prompt with knowledge tools over `mango-mem` and `mango-wiki`, and the new `mango-wiki` CLI with session-start and worker inbox hooks plus a Vibe adapter in `@mango-ade/tools`). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
