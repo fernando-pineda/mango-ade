@@ -21,12 +21,12 @@ Mango is a native Agentic Development Environment built with Tauri 2 and Rust fo
 
 - **Warm instant-switch terminals**: xterm.js panes backed by persistent PTY session holders that survive app restarts, network drops, and host reconnects, with mobile and desktop viewer presence handoff.
 - **Multi-host Bots & Agent tree sidebar**: Connect multiple remote Linux and macOS hosts over Tailscale QUIC (including optional desktop Tailscale remote access so macOS and Linux machines can be monitored simultaneously from Mobile), with Bots listed above Agents, a responsive pinned bots grid, `Waiting` / `Working` / `Done` / `Idle` status sections (keeping parent agents in `Working` while descendants work), unseen activity indicators, host CPU/RAM/disk metrics, and OS + in-app toast notifications for completions, reports, and failures.
-- **Multi-provider CLI support**: Discover installed coding agent CLIs (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`) with `mango providers` and launch sessions via `mango session new --provider <id>`.
+- **Multi-provider CLI support**: Discover installed coding agent CLIs (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`, `vibe`) with `mango providers` and launch sessions via `mango session new --provider <id>`.
 - **Per-agent isolated Browser & Computer Use display**: Dedicated Xvfb + Chromium + xdotool display per agent on Linux (and headless Chrome on macOS) with live streaming, reliable `@`/AltGr keyboard, focus, and clipboard paste handling, and owner takeover handoff in the desktop app.
 - **ACP Bots & Voice Calls**: Persistent Agent Client Protocol bots per host featuring two-way in-app voice calls (Fish Audio, ElevenLabs, and Mistral Voxtral TTS/STT with immediate spoken acknowledgments before slow tool turns and non-blocking protocol compatibility), a Gemini-style pill composer, sticky-to-bottom scroll, selectable message text, video and image workspace attachments with playable/lightbox previews, collapsed consecutive repeated tool rows, collapsible long text blocks (`Show more` / `Show less`), an expandable header actions menu, stale-while-revalidate history caching with eager background preloading, editable default initial instructions and per-bot turn reminders (with explicit user instructions taking priority), per-bot isolated Composio MCP connectors with disconnect and scheduled tasks, cross-machine bot discovery and messaging over Tailscale QUIC (`mango bots list` / `mango bots send`, `bots` / `message_bot` MCP tools), web search and fetch (`web_search`, `web_fetch`), top-level agent spawning (`create_agent`), proactive replies to worker `mango report` updates, memory, displays, and structured artifacts (`show_artifact`).
 - **Built-in encrypted Vault**: Store credentials once on the host and let agents inject them via environment variables (`mango secret run`) or direct display typing (`mango secret fill`) without ever reading secret values.
 - **Remote Files browser**: Browse host directories, preview text and media files, upload or download transfers, and Cmd+hover file paths directly in terminal output.
-- **`@mango-ade/tools`**: Standalone agent tooling package (`tools/`) bundling `mango-mem` path-scoped markdown memories, coding rules, skills, and multi-provider lifecycle hooks (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`).
+- **`@mango-ade/tools`**: Standalone agent tooling package (`tools/`) bundling `mango-mem` path-scoped markdown memories, `mango-wiki` per-project wiki pages, coding rules, skills, and multi-provider lifecycle hooks (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`, `vibe`).
 
 ## Screenshots
 
@@ -89,7 +89,7 @@ pnpm --dir apps/desktop ios:testflight   # sign and upload to TestFlight via app
 
 ### Agent Tooling (`@mango-ade/tools`)
 
-Install skills, rules, and `mango-mem` independently of the Mango daemon:
+Install skills, rules, `mango-mem`, and `mango-wiki` independently of the Mango daemon:
 
 ```bash
 bunx @mango-ade/tools@latest             # interactive tool picker (always latest)
@@ -201,6 +201,14 @@ mango-mem for crates/mango-daemon/src/lib.rs
 mango-mem search "systemd"
 ```
 
+Keep durable per-project wiki pages (lessons, maps, E2E notes) outside the repository too; worker sessions on `claude` and `vibe` start with a brief index of relevant memories and wiki pages and receive `mango send` messages after tool calls:
+
+```bash
+printf "E2E runs on a temp socket with an isolated daemon.\n" | mango-wiki set e2e -d "E2E notes" -p "e2e/**" --stdin
+mango-wiki for crates/mango-daemon/src/lib.rs --brief
+mango-wiki migrate --from ~/.prime/agent/wiki   # one-time legacy wiki import
+```
+
 Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update`, `--off`, `--on`, `--stats`, `--uninstall`), and hooks lives in [tools/README.md](tools/README.md).
 
 ## Repository Layout
@@ -226,7 +234,7 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 | `crates/mango-client` | Async Rust client used by the CLI and desktop/iOS apps. |
 | `crates/mango-host` | Host system metrics, login-shell environment probing, and OS utilities. |
 | `crates/mango-test-support` | Shared integration test fixtures and harnesses. |
-| `tools/` | Standalone `@mango-ade/tools` npm/Bun package (`mango-mem`, rules, skills, adapters, and hooks). See [tools/README.md](tools/README.md). |
+| `tools/` | Standalone `@mango-ade/tools` npm/Bun package (`mango-mem`, `mango-wiki`, rules, skills, adapters, and hooks). See [tools/README.md](tools/README.md). |
 | `docs/` | Release checklist ([docs/release.md](docs/release.md)), iOS APNs push setup ([docs/ios-push-notifications.md](docs/ios-push-notifications.md)), and README media assets. |
 | `scripts/` | Repository verification (`scripts/check`) and release gate (`scripts/release-check`). |
 | `skill/` | Agent skill definition (`skill/mango/SKILL.md`) distributed with releases. |

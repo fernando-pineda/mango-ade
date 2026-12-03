@@ -34,13 +34,17 @@ export async function newer({ name, version }: Package) {
 
 export async function doctor(tools: Tool[], adapters: readonly Adapter[], installed: boolean, pack: Package) {
   const update = await newer(pack);
-  const withMem = tools.some((tool) => tool.name === "mango-mem");
+  const bins = [
+    "mango-tools",
+    ...(tools.some((tool) => tool.name === "mango-mem") ? ["mango-mem"] : []),
+    ...(tools.some((tool) => tool.name === "mango-wiki") ? ["mango-wiki"] : []),
+  ];
   const activeAdapters = adapters.filter((adapter) => adapter.detect());
   const checks = [
     { state: update ? "warn" : "ok", label: "version", detail: update ? `${pack.version}; ${update}` : pack.version } as Check,
     ...requirements(tools, adapters),
     ...(installed
-      ? [...launcherChecks(withMem), ...activeAdapters.flatMap((adapter) => adapter.checks(tools))]
+      ? [...launcherChecks(bins), ...activeAdapters.flatMap((adapter) => adapter.checks(tools))]
       : [{ state: "warn", label: "mango-tools", detail: "not installed yet" } as Check]),
     ...tools.flatMap((tool) => tool.checks?.() ?? []),
   ];

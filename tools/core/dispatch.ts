@@ -1,9 +1,16 @@
 import { join } from "node:path";
 import { STATE, readJson, writeJson } from "./paths.ts";
+import { clipLines } from "./store.ts";
 import { active, type Call, type Context } from "./tools.ts";
 
 const SESSION_CHARS = 4000;
+const SESSION_TOTAL_CHARS = 7000;
+const BRIEF_CHARS = 1200;
 const REMINDER_CHARS = 500;
+const AFTER_CHARS = 2000;
+
+const clipAfter = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max)}\n... truncated; run \`mango inbox --last 20\` for the full history ...` : text;
 
 export type Event = {
   type: "session" | "invocation" | "before" | "after" | "stop";
@@ -12,6 +19,7 @@ export type Event = {
   cwd: string;
   model: string;
   turnStart?: boolean;
+  mainThread?: boolean;
   call?: Call;
   canContinue?: boolean;
   response: () => string;
@@ -41,6 +49,7 @@ export async function handle(event: Event): Promise<Result> {
     model: event.model,
     role: process.env.MANGO_ROLE,
     turnStarted,
+    mainThread: event.mainThread,
     call: event.call,
     response: event.response,
     mine: (conv.state[name] ??= {}),
@@ -49,7 +58,19 @@ export async function handle(event: Event): Promise<Result> {
   const each = <T>(pick: (tool: (typeof tools)[number], ctx: Context) => T) => tools.map((tool) => pick(tool, context(tool.name))).filter((value) => value !== undefined && value !== null && value !== "") as NonNullable<T>[];
   const result: Result = {};
 
-  if (event.type === "session") result.message = each((tool, ctx) => tool.session && clip(tool.session(ctx), SESSION_CHARS)).join("\n\n") || undefined;
+  if (event.type === "session") {
+    const rules = each((tool, ctx) => tool.session && clip(tool.session(ctx), SESSION_CHARS)).join("\n\n");
+    const briefParts = each((tool, ctx) => {
+      const brief = tool.brief?.(ctx);
+      return typeof brief === "string" && brief ? clipLines(brief, BRIEF_CHARS) : undefined;
+    });
+    const briefText = briefParts.join("\n\n");
+    // Briefs are titles+descriptions only: they get whatever room the rules leave, so
+    // the cap never cuts a tool's rules (mango-orchestration sorts last).
+    const room = SESSION_TOTAL_CHARS - (rules ? rules.length + 2 : 0) - 60;
+    const brief = briefText ? (room > 0 ? clipLines(briefText, room) : "... session briefs omitted: the rules alone fill the session context cap ...") : "";
+    result.message = [rules, brief].filter(Boolean).join("\n\n") || undefined;
+  }
   if (event.type === "invocation" && event.turnStart && conv.turns > 1) {
     const lines = each((tool, ctx) => tool.reminder && clip(tool.reminder(ctx).replace(/\n/g, " "), REMINDER_CHARS));
     if (lines.length) result.message = `Reminders for this turn:\n${lines.map((line) => `- ${line}`).join("\n")}`;
@@ -62,7 +83,11 @@ export async function handle(event: Event): Promise<Result> {
   }
   if (event.type === "after") {
     conv.tools[event.call!.name] = (conv.tools[event.call!.name] ?? 0) + 1;
-    each((tool, ctx) => tool.after?.(ctx));
+    const notes = each((tool, ctx) => {
+      const out = tool.after?.(ctx);
+      return typeof out === "string" && out ? clipAfter(out, AFTER_CHARS) : undefined;
+    });
+    if (notes.length) result.message = notes.join("\n\n");
   }
   if (event.type === "stop" && event.canContinue && !conv.turn.asked) {
     const requests = each((tool, ctx) => tool.stop?.(ctx));

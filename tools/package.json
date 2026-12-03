@@ -19,15 +19,18 @@
   "type": "module",
   "bin": {
     "mango-tools": "bin.js",
-    "mango-mem": "mem.js"
+    "mango-mem": "mem.js",
+    "mango-wiki": "wiki.js"
   },
   "files": [
     "bin.js",
     "mem.js",
+    "wiki.js",
     "setup.sh",
     "core",
     "adapters",
     "mango-mem",
+    "mango-wiki",
     "mango-ade",
     "de-slop-communication",
     "coding-best-practices",

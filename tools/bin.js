@@ -14,6 +14,7 @@ export const SUPPORTED_PROVIDER_CLIS = [
   { id: "opencode", label: "OpenCode", commands: ["opencode"] },
   { id: "cursor", label: "Cursor", commands: ["cursor-agent", "agent"] },
   { id: "gemini", label: "Gemini CLI", commands: ["gemini"] },
+  { id: "vibe", label: "Mistral Vibe", commands: ["vibe"] },
 ];
 
 const BUN_ONLY_SUBCOMMANDS = new Set([
@@ -22,6 +23,7 @@ const BUN_ONLY_SUBCOMMANDS = new Set([
   "--version",
   "-v",
   "mem",
+  "wiki",
   "--uninstall",
   "--off",
   "--on",

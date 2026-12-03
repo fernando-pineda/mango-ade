@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalAdapter } from "../adapters/registry.ts";
+import { formatInboxMessages, pendingInbox } from "../core/inbox.ts";
 import { readJson } from "../core/paths.ts";
 import type { Context, Tool } from "../core/tools.ts";
 
@@ -89,9 +90,22 @@ function reminder({ role }: Context): string {
     : "mango-orchestration: first line `Triage: <level>, <reason>`; delegate fast to ONE worker session per task in pre-trusted parallel worktrees (never split plan/build/review sessions); verify PRs, never merge by default; clean worktrees, builds, caches, scratch, branches, processes.";
 }
 
+// PostToolUse/post_tool inbox drain: only in worker sessions on harnesses whose hooks
+// inject additional context (claude, vibe), and never from a subagent's tool calls, so
+// messages are never consumed into a context that cannot act on them.
+function after(ctx: Context): string | null {
+  if (!effectiveRole(ctx.role)) return null;
+  if (ctx.harness !== "claude" && ctx.harness !== "vibe") return null;
+  if (ctx.mainThread === false) return null;
+  const messages = pendingInbox();
+  if (messages === "error") return "mango inbox check failed; run `mango inbox --last 20` to read recent messages.";
+  return messages && messages.length ? formatInboxMessages(messages) : null;
+}
+
 export default {
   name: "mango-orchestration",
   description: "Fast triage with one single-session worktree worker per task and strict hygiene.",
   session,
   reminder,
+  after,
 } satisfies Tool;

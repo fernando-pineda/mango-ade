@@ -1,6 +1,6 @@
-import { cpSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { configDir, readJson, tilde, writeJson } from "../core/paths.ts";
 import type { AuthStatus, Check, Tool } from "../core/tools.ts";
 
@@ -119,6 +119,35 @@ export function mergeCommandHooks(
   else delete settings.hooks;
   if (Object.keys(settings).length === 0) rmSync(settingsFile, { force: true });
   else writeJson(settingsFile, settings);
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Inserts or removes a marker-delimited block in a text file, preserving the rest.
+// The block always goes after any existing content, so in TOML no top-level keys of
+// the user's file land after our [[hooks]] table and get absorbed into it.
+function writeMarkedBlock(file: string, begin: string, end: string, block: string | null): void {
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const cleaned = text.replace(new RegExp(`${escapeRegExp(begin)}[\\s\\S]*?${escapeRegExp(end)}\\n?`), "").replace(/\s+$/, "");
+  if (!block) {
+    if (cleaned) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `${cleaned}\n`);
+    } else {
+      rmSync(file, { force: true });
+    }
+    return;
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${cleaned ? `${cleaned}\n\n` : ""}${begin}\n${block}\n${end}\n`);
+}
+
+export function syncMarkedBlock(file: string, begin: string, end: string, lines: readonly string[], installed: boolean): void {
+  writeMarkedBlock(file, begin, end, installed && lines.length ? lines.join("\n") : null);
+}
+
+export function mergeTomlHooksBlock(file: string, begin: string, end: string, block: string, installed: boolean): void {
+  writeMarkedBlock(file, begin, end, installed && block ? block : null);
 }
 
 export function checkCommandHooks(label: string, settingsFile: string, scriptPath: string): Check {

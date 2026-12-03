@@ -10,6 +10,7 @@ export type Context = {
   model: string;
   role: string | undefined;
   turnStarted: number;
+  mainThread?: boolean;
   call?: Call;
   response: () => string;
   mine: Record<string, any>;
@@ -34,14 +35,15 @@ export type Tool = {
   checks?: () => Check[];
   skill?: { name: string; file: string };
   session?: (ctx: Context) => string;
+  brief?: (ctx: Context) => string | null | void;
   reminder?: (ctx: Context) => string;
   gates?: Call["kind"][];
   gate?: (ctx: Context) => Verdict;
-  after?: (ctx: Context) => void;
+  after?: (ctx: Context) => string | null | void;
   stop?: (ctx: Context) => string | null;
 };
 
-export const NAMES = ["mango-mem", "mango-ade", "de-slop-communication", "coding-best-practices", "mango-orchestration"];
+export const NAMES = ["mango-mem", "mango-wiki", "mango-ade", "de-slop-communication", "coding-best-practices", "mango-orchestration"];
 export const LEGACY: Record<string, string> = { "memory-md": "mango-mem" };
 export const REMOVED: readonly string[] = ["bun-tools"];
 const selectionFile = () => join(configDir(), "tools.json");
