@@ -169,6 +169,15 @@ pub struct BotVideo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotFile {
+    pub mime_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(with = "bytes_or_base64")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Part {
     Text(String),
     Reasoning(String),
@@ -185,6 +194,13 @@ pub enum Part {
         data: Vec<u8>,
     },
     Video {
+        mime_type: String,
+        #[serde(default)]
+        name: Option<String>,
+        size: u64,
+        attachment_id: String,
+    },
+    File {
         mime_type: String,
         #[serde(default)]
         name: Option<String>,
@@ -495,6 +511,16 @@ pub enum BotsRequest {
         cwd: Option<String>,
         command: Vec<String>,
     },
+    SendWithFiles {
+        bot: BotId,
+        text: String,
+        #[serde(default)]
+        images: Vec<BotImage>,
+        #[serde(default)]
+        videos: Vec<BotVideo>,
+        #[serde(default)]
+        files: Vec<BotFile>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -652,6 +678,22 @@ mod tests {
         let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, create_worker);
 
+        let with_files = BotsRequest::SendWithFiles {
+            bot: BotId(1),
+            text: "read this".to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: vec![BotFile {
+                mime_type: "application/pdf".to_owned(),
+                name: Some("doc.pdf".to_owned()),
+                data: vec![37, 80, 68, 70],
+            }],
+        };
+        let encoded = postcard::to_stdvec(&with_files).unwrap();
+        assert_eq!(encoded[0], 34);
+        let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, with_files);
+
         let image_part = Part::Image {
             mime_type: "image/png".to_owned(),
             name: None,
@@ -669,6 +711,17 @@ mod tests {
         assert_eq!(encoded[0], 4);
         let decoded: Part = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, video_part);
+
+        let file_part = Part::File {
+            mime_type: "application/pdf".to_owned(),
+            name: Some("doc.pdf".to_owned()),
+            size: 4096,
+            attachment_id: "100-0-doc.pdf".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&file_part).unwrap();
+        assert_eq!(encoded[0], 5);
+        let decoded: Part = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, file_part);
 
         let spec = BotSpec {
             name: "Pip".to_owned(),
