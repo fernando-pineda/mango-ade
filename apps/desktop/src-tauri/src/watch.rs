@@ -52,7 +52,7 @@ pub fn start(
                 backoff.reset();
             }
             let reason = follow(
-                place,
+                place.clone(),
                 &connector,
                 &publish,
                 &publish_browser_opened,
@@ -99,7 +99,7 @@ async fn follow(
                 session,
                 direction,
             })) => publish(&Split {
-                place,
+                place: place.clone(),
                 origin: origin.0,
                 session: session.0,
                 edge: match direction {
@@ -112,7 +112,7 @@ async fn follow(
             }
             Some(Ok(SessionEvent::BrowserOpened { session })) => {
                 publish_browser_opened(&BrowserOpened {
-                    place,
+                    place: place.clone(),
                     session: session.0,
                 });
             }

@@ -21,11 +21,13 @@ use crate::watch::Split;
 const IDLE_NEVER: Duration = Duration::from_secs(3600);
 const SESSION: u64 = 7;
 const AGENT: Target = Target::Agent(SessionId(SESSION));
-const HOST_SESSION: ViewTarget = ViewTarget::Session {
-    place: PlaceId::Host,
-    session: SESSION,
-    tab: None,
-};
+fn host_session() -> ViewTarget {
+    ViewTarget::Session {
+        place: PlaceId::host(),
+        session: SESSION,
+        tab: None,
+    }
+}
 const POLL: Duration = Duration::from_millis(50);
 const POINTER: OwnerInput = OwnerInput::PointerMove(Point { x: 10, y: 10 });
 
@@ -63,7 +65,7 @@ impl Drop for SliceCleanup {
 
 fn host_places(socket: &Path) -> Places {
     let config = PlaceConfig {
-        id: PlaceId::Host,
+        id: PlaceId::host(),
         label: "host".to_owned(),
         target: Ok(PlaceTarget::Unix(socket.to_owned())),
     };
@@ -74,6 +76,7 @@ fn host_places(socket: &Path) -> Places {
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
+        Arc::new(|_: &PlaceId| {}),
     )
 }
 
@@ -160,7 +163,7 @@ async fn display_viewer_streams_while_open_and_stops_when_closed() {
     let places = host_places(&host.socket());
     let viewers = Viewers::default();
 
-    let (viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
+    let (viewer, mut frames) = watch(&viewers, &places, host_session());
 
     assert_eq!(frames.next().await.0, display::LIVE);
     assert_eq!(frames.next().await.0, display::KEY);
@@ -188,7 +191,7 @@ async fn display_viewer_reconnects_after_the_daemon_restarts() {
     }
     let places = host_places(&host.socket());
     let viewers = Viewers::default();
-    let (viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
+    let (viewer, mut frames) = watch(&viewers, &places, host_session());
     frames.until_tag(display::KEY).await;
     assert_eq!(
         viewers.control(viewer, true).await.unwrap(),
@@ -233,7 +236,7 @@ async fn a_daemon_without_displays_fails_with_the_reason() {
     let places = host_places(&host.socket());
     let viewers = Viewers::default();
 
-    let (_viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
+    let (_viewer, mut frames) = watch(&viewers, &places, host_session());
 
     let (tag, reason) = frames.next().await;
     assert_eq!(tag, display::FAILED);
@@ -258,7 +261,7 @@ async fn an_x11_display_has_no_address_field_and_opens_urls_in_the_held_profile(
     assert_eq!(request(&mut client, held).await, DisplayResponse::Opened);
     let places = host_places(&host.socket());
     let viewers = Viewers::default();
-    let (viewer, mut frames) = watch(&viewers, &places, HOST_SESSION);
+    let (viewer, mut frames) = watch(&viewers, &places, host_session());
     frames.until_tag(display::KEY).await;
 
     assert!(!viewers.is_page_only(viewer).await.unwrap());
@@ -312,7 +315,7 @@ async fn display_viewer_sizes_the_display_and_keeps_the_size_across_reconnects()
         width: 1000,
         height: 640,
     };
-    let (viewer, mut frames) = watch_at(&viewers, &places, HOST_SESSION, Some(tab));
+    let (viewer, mut frames) = watch_at(&viewers, &places, host_session(), Some(tab));
     assert_eq!(frames.next().await.0, display::LIVE);
     assert_eq!(screen_size(&mut client).await, (1000, 640));
 
@@ -352,7 +355,7 @@ async fn a_session_is_watched_through_its_own_place() {
     let (sender, _frames) = mpsc::unbounded_channel::<Vec<u8>>();
     let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
     let local = ViewTarget::Session {
-        place: PlaceId::Local,
+        place: PlaceId::local(),
         session: SESSION,
         tab: None,
     };
@@ -361,7 +364,7 @@ async fn a_session_is_watched_through_its_own_place() {
 
     assert!(matches!(
         watched,
-        Err(CommandError::UnknownPlace(PlaceId::Local))
+        Err(CommandError::UnknownPlace(id)) if id == PlaceId::local()
     ));
     let mut client = Client::connect_unix(&host.socket()).await.unwrap();
     assert!(displays(&mut client).await.is_empty());

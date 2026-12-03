@@ -177,7 +177,7 @@ pub async fn attach(
     output: Channel<InvokeResponseBody>,
 ) -> Result<u64, CommandError> {
     let size = terminal_size(cols, rows)?;
-    let connector = places.connector(place)?;
+    let connector = places.connector(place.clone())?;
     let is_mobile = mobile.unwrap_or(cfg!(target_os = "ios"));
     let sink = Arc::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
     Ok(attachments.attach(place, connector, SessionId(session), size, is_mobile, sink))
@@ -291,7 +291,7 @@ pub async fn takeover_session(
 ) -> Result<(), CommandError> {
     let size = terminal_size(cols, rows)?;
     let session = SessionId(session);
-    attachments.update_session_size(place, session, size);
+    attachments.update_session_size(place.clone(), session, size);
     places.takeover(place, session, cols, rows).await
 }
 
@@ -303,11 +303,7 @@ pub async fn send_input(
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err(CommandError::BadInput("body must be raw bytes"));
     };
-    let place = match header(&request, "mango-place")? {
-        "host" => PlaceId::Host,
-        "local" => PlaceId::Local,
-        _ => return Err(CommandError::BadInput("unknown place")),
-    };
+    let place = PlaceId::parse(header(&request, "mango-place")?)?;
     let session = header(&request, "mango-session")?
         .parse()
         .map_err(|_| CommandError::BadInput("session must be a number"))?;
@@ -403,7 +399,7 @@ pub async fn paste_clipboard(
     session: u64,
     progress: Channel<PasteProgress>,
 ) -> Result<String, CommandError> {
-    let connector = places.connector(place)?;
+    let connector = places.connector(place.clone())?;
     let clipboard = tokio::task::spawn_blocking(move || paste::read_clipboard(&app))
         .await
         .map_err(|error| CommandError::Refused(error.to_string()))??;
@@ -426,7 +422,7 @@ pub async fn paste_files(
     progress: Channel<PasteProgress>,
 ) -> Result<String, CommandError> {
     paste::paste_files(
-        &places.connector(place)?,
+        &places.connector(place.clone())?,
         place,
         SessionId(session),
         paths,
@@ -447,11 +443,12 @@ fn progress_sender(progress: Channel<PasteProgress>) -> impl Fn(PasteProgress) +
 pub async fn start_uploads(
     places: State<'_, Places>,
     transfers: State<'_, Transfers>,
+    place: PlaceId,
     paths: Vec<PathBuf>,
     dir: PathBuf,
 ) -> Result<(), CommandError> {
     transfers
-        .upload(&places.connector(PlaceId::Host)?, paths, dir)
+        .upload(place.clone(), &places.connector(place)?, paths, dir)
         .await;
     Ok(())
 }
@@ -461,13 +458,14 @@ pub async fn start_download(
     app: AppHandle,
     places: State<'_, Places>,
     transfers: State<'_, Transfers>,
+    place: PlaceId,
     path: PathBuf,
 ) -> Result<(), CommandError> {
     let downloads = app
         .path()
         .download_dir()
         .map_err(|error| CommandError::Refused(error.to_string()))?;
-    transfers.download(&places.connector(PlaceId::Host)?, path, downloads)
+    transfers.download(place.clone(), &places.connector(place)?, path, downloads)
 }
 
 #[tauri::command]
@@ -544,11 +542,12 @@ pub async fn vault_delete(
 pub async fn vault_copy(
     places: State<'_, Places>,
     place: PlaceId,
+    target: PlaceId,
     name: String,
     replace: bool,
 ) -> Result<CopyOutcome, CommandError> {
     let from = places.connector(place)?;
-    let to = places.connector(vault::other(place))?;
+    let to = places.connector(target)?;
     vault::copy(&from, &to, name, replace).await
 }
 
@@ -625,6 +624,89 @@ pub async fn save_host(
     name: String,
 ) -> Result<bool, CommandError> {
     places.save_host(&attachments, &address, &name).await
+}
+
+#[tauri::command]
+pub async fn add_remote_host(
+    places: State<'_, Places>,
+    address: String,
+    name: String,
+    id: Option<String>,
+) -> Result<PlaceId, CommandError> {
+    places.add_remote_host(&address, &name, id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn update_remote_host(
+    places: State<'_, Places>,
+    attachments: State<'_, Attachments>,
+    id: PlaceId,
+    address: String,
+    name: String,
+) -> Result<bool, CommandError> {
+    places
+        .update_remote_host(&attachments, &id, &address, &name)
+        .await
+}
+
+#[tauri::command]
+pub async fn remove_remote_host(
+    places: State<'_, Places>,
+    attachments: State<'_, Attachments>,
+    id: PlaceId,
+) -> Result<(), CommandError> {
+    places.remove_remote_host(&attachments, &id).await
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+pub async fn set_local_remote_access(
+    app: AppHandle,
+    places: State<'_, Places>,
+    diagnostics: State<'_, crate::local_daemon::Diagnostics>,
+    enabled: bool,
+) -> Result<bool, CommandError> {
+    let program = crate::app_update::bundled_daemon_path().ok_or_else(|| {
+        CommandError::Refused("the bundled local daemon is unavailable".to_owned())
+    })?;
+    let previous = crate::config::local_remote_access();
+    let changed = places.save_local_remote_access(enabled).await?;
+    if changed
+        && let Err(error) =
+            crate::local_daemon::restart_local_daemon(&app, program, enabled, &diagnostics).await
+    {
+        let _ = places.save_local_remote_access(previous).await;
+        return Err(CommandError::Refused(error));
+    }
+    Ok(changed)
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn set_local_remote_access(
+    _app: AppHandle,
+    places: State<'_, Places>,
+    enabled: bool,
+) -> Result<bool, CommandError> {
+    places.save_local_remote_access(enabled).await
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+pub async fn local_tailscale_address() -> Option<String> {
+    use mango_transport::IdentitySource;
+
+    mango_transport::TailscaleCli
+        .local()
+        .await
+        .ok()
+        .map(|node| node.ipv4.to_string())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn local_tailscale_address() -> Option<String> {
+    None
 }
 
 #[tauri::command]
@@ -722,7 +804,7 @@ pub async fn bots(
     keep_alive: State<'_, KeepAlive>,
     place: PlaceId,
 ) -> Result<Vec<ListedBot>, CommandError> {
-    let listed = bots::list(&places.connector(place)?).await?;
+    let listed = bots::list(&places.connector(place.clone())?).await?;
     keep_alive.set_place_replying(place, listed.iter().any(|bot| bot.replying));
     Ok(listed)
 }
@@ -734,27 +816,31 @@ pub async fn all_bots(
 ) -> Result<Vec<bots::AggregatedBotDto>, CommandError> {
     let connected = places.connected_places();
     let mut tasks = tokio::task::JoinSet::new();
-    for (place, place_label, connector) in connected {
+    for (index, (place, place_label, connector)) in connected.into_iter().enumerate() {
         tasks.spawn(async move {
             let listed = bots::list(&connector).await?;
-            Ok::<_, CommandError>((place, place_label, listed))
+            Ok::<_, CommandError>((index, place, place_label, listed))
         });
     }
-    let mut aggregated = Vec::new();
+    let mut listed_places = Vec::new();
     while let Some(joined) = tasks.join_next().await {
-        if let Ok(Ok((place, place_label, listed))) = joined {
-            keep_alive.set_place_replying(place, listed.iter().any(|bot| bot.replying));
-            for item in listed {
-                aggregated.push(bots::AggregatedBotDto {
-                    place,
-                    place_label: place_label.clone(),
-                    bot: item.bot,
-                    replying: item.replying,
-                });
-            }
+        if let Ok(Ok(listed)) = joined {
+            listed_places.push(listed);
         }
     }
-    aggregated.sort_by_key(|entry| (entry.place != PlaceId::Host, entry.bot.id.0));
+    listed_places.sort_by_key(|(index, ..)| *index);
+    let mut aggregated = Vec::new();
+    for (_, place, place_label, listed) in listed_places {
+        keep_alive.set_place_replying(place.clone(), listed.iter().any(|bot| bot.replying));
+        for item in listed {
+            aggregated.push(bots::AggregatedBotDto {
+                place: place.clone(),
+                place_label: place_label.clone(),
+                bot: item.bot,
+                replying: item.replying,
+            });
+        }
+    }
     Ok(aggregated)
 }
 
@@ -840,7 +926,7 @@ pub async fn bot_history(
     place: PlaceId,
     bot: u64,
 ) -> Result<HistoryDto, CommandError> {
-    let history = bots::history(&places.connector(place)?, bot).await?;
+    let history = bots::history(&places.connector(place.clone())?, bot).await?;
     if history.is_replying() {
         keep_alive.set_place_replying(place, true);
     }
@@ -1100,7 +1186,7 @@ pub async fn voice_settings(
     places: State<'_, Places>,
     place: PlaceId,
 ) -> Result<calls::VoiceSettingsDto, CommandError> {
-    let dto = calls::get_voice_settings(&places.connector(place)?).await?;
+    let dto = calls::get_voice_settings(&places.connector(place.clone())?).await?;
     places.set_protocol_warning(place, "calls", dto.protocol_warning.clone());
     Ok(dto)
 }
@@ -1111,7 +1197,7 @@ pub async fn save_voice_settings(
     place: PlaceId,
     settings: calls::VoiceSettingsUpdateInput,
 ) -> Result<calls::VoiceSettingsDto, CommandError> {
-    let dto = calls::save_voice_settings(&places.connector(place)?, settings).await?;
+    let dto = calls::save_voice_settings(&places.connector(place.clone())?, settings).await?;
     places.set_protocol_warning(place, "calls", dto.protocol_warning.clone());
     Ok(dto)
 }
@@ -1142,7 +1228,7 @@ pub async fn active_call(
     places: State<'_, Places>,
     place: PlaceId,
 ) -> Result<Option<calls::CallSnapshotDto>, CommandError> {
-    calls::get_active_call(&places.connector(place)?, place).await
+    calls::get_active_call(&places.connector(place.clone())?, place).await
 }
 
 #[tauri::command]
@@ -1151,7 +1237,7 @@ pub async fn start_user_call(
     place: PlaceId,
     bot: u64,
 ) -> Result<calls::CallWithAudioDto, CommandError> {
-    calls::start_user_call(&places.connector(place)?, place, bot).await
+    calls::start_user_call(&places.connector(place.clone())?, place, bot).await
 }
 
 #[tauri::command]
@@ -1160,7 +1246,7 @@ pub async fn answer_call(
     place: PlaceId,
     call_id: String,
 ) -> Result<calls::CallWithAudioDto, CommandError> {
-    calls::answer_call(&places.connector(place)?, place, call_id).await
+    calls::answer_call(&places.connector(place.clone())?, place, call_id).await
 }
 
 #[tauri::command]
@@ -1169,7 +1255,7 @@ pub async fn decline_call(
     place: PlaceId,
     call_id: String,
 ) -> Result<calls::CallSnapshotDto, CommandError> {
-    calls::decline_call(&places.connector(place)?, place, call_id).await
+    calls::decline_call(&places.connector(place.clone())?, place, call_id).await
 }
 
 #[tauri::command]
@@ -1178,7 +1264,7 @@ pub async fn end_call(
     place: PlaceId,
     call_id: String,
 ) -> Result<calls::CallSnapshotDto, CommandError> {
-    calls::end_call(&places.connector(place)?, place, call_id).await
+    calls::end_call(&places.connector(place.clone())?, place, call_id).await
 }
 
 #[tauri::command]

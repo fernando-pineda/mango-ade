@@ -1,6 +1,6 @@
 #[cfg(any(target_os = "macos", test))]
 use std::collections::HashMap;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(not(target_os = "ios"))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -63,7 +63,7 @@ pub fn set_bundled_daemon_path(path: PathBuf) {
     let _ = BUNDLED_DAEMON_PATH.set(path);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "ios"))]
 pub fn bundled_daemon_path() -> Option<&'static Path> {
     BUNDLED_DAEMON_PATH.get().map(PathBuf::as_path)
 }

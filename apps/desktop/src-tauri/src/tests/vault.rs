@@ -19,7 +19,7 @@ fn summary(name: &str) -> EntrySummary {
 }
 
 fn connector(watch: &Watch) -> Connector {
-    watch.places.connector(PlaceId::Local).unwrap()
+    watch.places.connector(PlaceId::local()).unwrap()
 }
 
 async fn revealed(connector: &Connector, name: &str) -> String {

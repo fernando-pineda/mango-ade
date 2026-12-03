@@ -111,7 +111,7 @@ impl Attachments {
         let live = self.lock();
         let attachment = live.get(&id).ok_or(CommandError::UnknownAttachment(id))?;
         attachment.size.send_replace(size);
-        Ok((attachment.place, attachment.session))
+        Ok((attachment.place.clone(), attachment.session))
     }
 
     pub fn update_session_size(&self, place: PlaceId, session: SessionId, size: Size) {

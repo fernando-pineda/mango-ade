@@ -16,7 +16,7 @@ const MIB: usize = 1024 * 1024;
 
 fn host_places(host: &Host) -> Places {
     let config = PlaceConfig {
-        id: PlaceId::Host,
+        id: PlaceId::host(),
         label: "host".to_owned(),
         target: Ok(Target::Unix(host.socket())),
     };
@@ -27,6 +27,7 @@ fn host_places(host: &Host) -> Places {
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
+        Arc::new(|_: &PlaceId| {}),
     )
 }
 
@@ -149,7 +150,7 @@ fn leftovers(dir: &Path, needle: &str) -> Vec<String> {
 }
 
 fn connector(places: &Places) -> Connector {
-    places.connector(PlaceId::Host).unwrap()
+    places.connector(PlaceId::host()).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -236,21 +237,22 @@ async fn each_place_lists_through_its_own_daemon_and_local_outlives_the_host() {
     };
     let places = Places::start(
         vec![
-            place(PlaceId::Host, "host", &host),
-            place(PlaceId::Local, "mac", &local),
+            place(PlaceId::host(), "host", &host),
+            place(PlaceId::local(), "mac", &local),
         ],
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
+        Arc::new(|_: &PlaceId| {}),
     );
     let host_root = folder(&host, "remote");
     std::fs::write(host_root.join("server.log"), b"s").unwrap();
     let local_root = folder(&local, "here");
     std::fs::write(local_root.join("notes.txt"), b"n").unwrap();
-    let to_host = places.connector(PlaceId::Host).unwrap();
-    let to_local = places.connector(PlaceId::Local).unwrap();
+    let to_host = places.connector(PlaceId::host()).unwrap();
+    let to_local = places.connector(PlaceId::local()).unwrap();
 
     let on_host = file_browser::list(&to_host, host_root.clone())
         .await
@@ -377,6 +379,7 @@ async fn upload_reaches_a_free_name_with_the_same_bytes() {
     recorder
         .transfers
         .upload(
+            PlaceId::host(),
             &connector(&places),
             vec![mac.join("data.bin"), mac.join("empty.txt")],
             remote.clone(),
@@ -413,6 +416,7 @@ async fn two_uploads_of_one_name_into_one_folder_get_two_names() {
     recorder
         .transfers
         .upload(
+            PlaceId::host(),
             &connector(&places),
             vec![first.join("same.txt"), second.join("same.txt")],
             remote.clone(),
@@ -448,6 +452,7 @@ async fn a_dropped_folder_becomes_a_failed_row() {
     recorder
         .transfers
         .upload(
+            PlaceId::host(),
             &connector(&places),
             vec![mac.join("photos")],
             remote.clone(),
@@ -480,6 +485,7 @@ async fn upload_resumes_from_the_host_offset_after_the_host_stops() {
     recorder
         .transfers
         .upload(
+            PlaceId::host(),
             &connector(&places),
             vec![mac.join("big.bin")],
             remote.clone(),
@@ -521,6 +527,7 @@ async fn upload_restarts_when_the_mac_file_changed_between_attempts() {
     recorder
         .transfers
         .upload(
+            PlaceId::host(),
             &connector(&places),
             vec![mac.join("edit.bin")],
             remote.clone(),
@@ -555,6 +562,7 @@ async fn removing_a_running_upload_leaves_no_temp_on_the_host() {
     recorder
         .transfers
         .upload(
+            PlaceId::host(),
             &connector(&places),
             vec![mac.join("big.bin")],
             remote.clone(),
@@ -591,6 +599,7 @@ async fn download_lands_under_a_free_name_with_no_partial_left() {
     recorder
         .transfers
         .download(
+            PlaceId::host(),
             &connector(&places),
             remote.join("report.pdf"),
             downloads.clone(),
@@ -632,6 +641,7 @@ async fn a_stale_partial_is_truncated_and_same_named_downloads_stay_apart() {
     recorder
         .transfers
         .download(
+            PlaceId::host(),
             &connector(&places),
             first.join("report.pdf"),
             downloads.clone(),
@@ -640,6 +650,7 @@ async fn a_stale_partial_is_truncated_and_same_named_downloads_stay_apart() {
     recorder
         .transfers
         .download(
+            PlaceId::host(),
             &connector(&places),
             second.join("report.pdf"),
             downloads.clone(),
@@ -688,6 +699,7 @@ async fn download_resumes_after_the_host_stops() {
     recorder
         .transfers
         .download(
+            PlaceId::host(),
             &connector(&places),
             remote.join("big.bin"),
             downloads.clone(),
@@ -728,6 +740,7 @@ async fn download_restarts_when_the_host_file_changed_between_attempts() {
     recorder
         .transfers
         .download(
+            PlaceId::host(),
             &connector(&places),
             remote.join("log.txt"),
             downloads.clone(),
@@ -761,6 +774,7 @@ async fn downloading_a_symlink_gives_the_target_bytes() {
     recorder
         .transfers
         .download(
+            PlaceId::host(),
             &connector(&places),
             remote.join("alias.bin"),
             downloads.clone(),
@@ -790,6 +804,7 @@ async fn removing_a_download_deletes_its_partial() {
     recorder
         .transfers
         .download(
+            PlaceId::host(),
             &connector(&places),
             remote.join("big.bin"),
             downloads.clone(),
@@ -890,6 +905,7 @@ async fn a_failed_download_removes_its_partial() {
     recorder
         .transfers
         .download(
+            PlaceId::host(),
             &connector(&places),
             remote.join("big.bin"),
             downloads.clone(),
@@ -931,6 +947,7 @@ async fn an_upload_whose_name_was_taken_meanwhile_fails_and_leaves_no_temp() {
     recorder
         .transfers
         .upload(
+            PlaceId::host(),
             &connector(&places),
             vec![mac.join("big.bin")],
             remote.clone(),

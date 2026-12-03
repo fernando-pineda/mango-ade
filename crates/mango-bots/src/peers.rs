@@ -14,6 +14,8 @@ pub struct ConfiguredPeer {
 #[derive(Default, Deserialize)]
 struct PeersConfigFile {
     host: Option<HostSection>,
+    #[serde(default)]
+    hosts: Vec<AdditionalHostSection>,
     local: Option<LocalSection>,
     #[serde(default)]
     peers: Vec<PeerSection>,
@@ -23,6 +25,13 @@ struct PeersConfigFile {
 struct HostSection {
     address: String,
     name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AdditionalHostSection {
+    id: Option<String>,
+    name: Option<String>,
+    address: String,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +95,33 @@ pub(crate) fn parse_configured_peers(text: &str) -> Vec<ConfiguredPeer> {
                 address,
             });
         }
+    }
+    for host in file.hosts {
+        let address = host.address.trim().to_owned();
+        if address.is_empty() {
+            continue;
+        }
+        let id = host
+            .id
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let name = host
+            .name
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .or_else(|| id.clone())
+            .unwrap_or_else(|| address.clone());
+        let mut aliases = Vec::new();
+        if let Some(id) = id
+            && !name.eq_ignore_ascii_case(&id)
+        {
+            aliases.push(id);
+        }
+        result.push(ConfiguredPeer {
+            name,
+            aliases,
+            address,
+        });
     }
     for peer in file.peers {
         let name = peer.name.trim().to_owned();
@@ -261,6 +297,65 @@ mod tests {
                 },
                 ConfiguredPeer {
                     name: "studio".to_owned(),
+                    aliases: Vec::new(),
+                    address: "100.64.0.9:62646".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_additional_hosts_alongside_host_and_peers() {
+        let peers = parse_configured_peers(
+            r#"
+            [host]
+            address = "100.64.0.2"
+            name = "vps"
+
+            [[hosts]]
+            id = "studio"
+            address = "100.64.0.3"
+
+            [[hosts]]
+            id = "render"
+            name = "Render box"
+            address = "100.64.0.4:62646"
+
+            [[hosts]]
+            id = "vps"
+            name = "vps"
+            address = "100.64.0.5"
+
+            [[peers]]
+            name = "peer"
+            address = "100.64.0.9:62646"
+            "#,
+        );
+        assert_eq!(
+            peers,
+            vec![
+                ConfiguredPeer {
+                    name: "vps".to_owned(),
+                    aliases: vec!["host".to_owned()],
+                    address: "100.64.0.2".to_owned(),
+                },
+                ConfiguredPeer {
+                    name: "studio".to_owned(),
+                    aliases: Vec::new(),
+                    address: "100.64.0.3".to_owned(),
+                },
+                ConfiguredPeer {
+                    name: "Render box".to_owned(),
+                    aliases: vec!["render".to_owned()],
+                    address: "100.64.0.4:62646".to_owned(),
+                },
+                ConfiguredPeer {
+                    name: "vps".to_owned(),
+                    aliases: Vec::new(),
+                    address: "100.64.0.5".to_owned(),
+                },
+                ConfiguredPeer {
+                    name: "peer".to_owned(),
                     aliases: Vec::new(),
                     address: "100.64.0.9:62646".to_owned(),
                 },

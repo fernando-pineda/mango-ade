@@ -1072,9 +1072,15 @@ pub fn watch_reports(
                 }
                 backoff.reset();
             }
-            let reason = follow_reports(place, &connector, &publish, &report_warning, &mut backoff)
-                .await
-                .to_string();
+            let reason = follow_reports(
+                place.clone(),
+                &connector,
+                &publish,
+                &report_warning,
+                &mut backoff,
+            )
+            .await
+            .to_string();
             if reason != last_reason {
                 eprintln!("bot reports from {place:?} stopped: {reason}");
                 last_reason = reason;
@@ -1116,7 +1122,7 @@ async fn follow_reports(
     loop {
         match events.next().await {
             Some(Ok(BotEvent::Report { bot, message })) => publish(&BotReportDto {
-                place,
+                place: place.clone(),
                 bot: bot.0,
                 message: message.into(),
             }),

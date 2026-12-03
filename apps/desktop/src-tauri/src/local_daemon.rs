@@ -53,7 +53,15 @@ pub fn is_app_translocated(path: &Path) -> bool {
         .any(|component| component.as_os_str() == "AppTranslocation")
 }
 
-pub fn ensure_running(app: AppHandle, program: &Path) -> Diagnostics {
+pub fn daemon_args(remote_access: bool) -> &'static [&'static str] {
+    if remote_access {
+        &["daemon"]
+    } else {
+        &["daemon", "--local"]
+    }
+}
+
+pub fn ensure_running(app: AppHandle, program: &Path, remote_access: bool) -> Diagnostics {
     let diagnostics = Diagnostics::default();
     let socket = match default_socket_path() {
         Ok(socket) => socket,
@@ -93,7 +101,7 @@ pub fn ensure_running(app: AppHandle, program: &Path) -> Diagnostics {
         return diagnostics;
     }
 
-    match spawn_daemon(program, &socket, &log_path) {
+    match spawn_daemon(program, &socket, &log_path, remote_access) {
         Ok(daemon) => {
             let diagnostics_bg = diagnostics.clone();
             let program_owned = program.to_path_buf();
@@ -121,6 +129,117 @@ pub fn ensure_running(app: AppHandle, program: &Path) -> Diagnostics {
     diagnostics
 }
 
+pub async fn restart_local_daemon(
+    app: &AppHandle,
+    program: &Path,
+    remote_access: bool,
+    diagnostics: &Diagnostics,
+) -> Result<(), String> {
+    let socket = default_socket_path().map_err(|error| error.to_string())?;
+    let root = default_state_root().map_err(|error| error.to_string())?;
+    let log_path = root.join("daemon.log");
+    let result = restart_daemon_at(program, &socket, &log_path, remote_access).await;
+    let issue = result.as_ref().err().cloned();
+    diagnostics.set(issue.clone());
+    if let Err(error) = app.emit("local-daemon-issue", issue.as_ref()) {
+        eprintln!("local daemon issue not delivered: {error}");
+    }
+    result.map_err(|issue| match issue {
+        DaemonStartupIssue::AppTranslocated { path, .. } => {
+            format!("local daemon cannot start from {path}")
+        }
+        DaemonStartupIssue::StartFailed { message, .. } => message,
+    })
+}
+
+pub async fn restart_daemon_at(
+    program: &Path,
+    socket: &Path,
+    log_path: &Path,
+    remote_access: bool,
+) -> Result<(), DaemonStartupIssue> {
+    restart_daemon_at_with_stop_timeout(program, socket, log_path, remote_access, STARTUP_TIMEOUT)
+        .await
+}
+
+async fn restart_daemon_at_with_stop_timeout(
+    program: &Path,
+    socket: &Path,
+    log_path: &Path,
+    remote_access: bool,
+    stop_timeout: Duration,
+) -> Result<(), DaemonStartupIssue> {
+    stop_daemon_at(socket, log_path, remote_access, stop_timeout).await?;
+    let program = program.to_path_buf();
+    let socket = socket.to_path_buf();
+    let log_path = log_path.to_path_buf();
+    let log_for_error = log_path.display().to_string();
+    tokio::task::spawn_blocking(move || {
+        let daemon = spawn_daemon(&program, &socket, &log_path, remote_access)?;
+        match wait_for_daemon_socket(
+            daemon,
+            &program,
+            &socket,
+            &log_path,
+            STARTUP_TIMEOUT,
+            POLL_INTERVAL,
+        ) {
+            Some(issue) => Err(issue),
+            None => Ok(()),
+        }
+    })
+    .await
+    .map_err(|error| DaemonStartupIssue::StartFailed {
+        message: format!("Cannot join local daemon startup task: {error}"),
+        log_path: Some(log_for_error),
+    })?
+}
+
+async fn stop_daemon_at(
+    socket: &Path,
+    log_path: &Path,
+    remote_access: bool,
+    timeout: Duration,
+) -> Result<(), DaemonStartupIssue> {
+    let Ok(stream) = tokio::net::UnixStream::connect(socket).await else {
+        return Ok(());
+    };
+    let pid = stream
+        .peer_cred()
+        .ok()
+        .and_then(|credentials| credentials.pid());
+    drop(stream);
+    let Some(pid) = pid else {
+        return Ok(());
+    };
+    let stopping = format!(
+        "[mango-desktop] stopping local daemon pid {pid} to apply remote_access={remote_access}"
+    );
+    eprintln!("{stopping}");
+    append_log_line(log_path, &stopping);
+    let _ = tokio::process::Command::new("/bin/kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .await;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if tokio::net::UnixStream::connect(socket).await.is_err() {
+            return Ok(());
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        tokio::time::sleep(POLL_INTERVAL.min(remaining)).await;
+    }
+    let message = "Local daemon did not stop in time to apply remote access change.".to_owned();
+    eprintln!("[mango-desktop] {message}");
+    append_log_line(log_path, &format!("[mango-desktop] {message}"));
+    Err(DaemonStartupIssue::StartFailed {
+        message,
+        log_path: Some(log_path.display().to_string()),
+    })
+}
+
 fn check_translocation(exe: &Path, log_path: &Path) -> Option<DaemonStartupIssue> {
     if !is_app_translocated(exe) {
         return None;
@@ -141,6 +260,7 @@ fn spawn_daemon(
     program: &Path,
     socket: &Path,
     log_path: &Path,
+    remote_access: bool,
 ) -> Result<Child, DaemonStartupIssue> {
     let log_str = log_path.display().to_string();
     let mut log = open_log_at(log_path).map_err(|error| {
@@ -166,7 +286,7 @@ fn spawn_daemon(
         }
     })?;
     Command::new(program)
-        .args(["daemon", "--local"])
+        .args(daemon_args(remote_access))
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(stderr_log)
@@ -282,7 +402,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        DaemonStartupIssue, check_translocation, is_app_translocated, spawn_daemon,
+        DaemonStartupIssue, check_translocation, daemon_args, is_app_translocated, spawn_daemon,
         wait_for_daemon_socket,
     };
 
@@ -351,7 +471,7 @@ mod tests {
         let log_path = dir.0.join("state/daemon.log");
         let missing = dir.0.join("does-not-exist");
 
-        let issue = spawn_daemon(&missing, &socket, &log_path).unwrap_err();
+        let issue = spawn_daemon(&missing, &socket, &log_path, false).unwrap_err();
         match issue {
             DaemonStartupIssue::StartFailed {
                 message,
@@ -461,5 +581,111 @@ mod tests {
         assert_eq!(issue, None);
         let log = std::fs::read_to_string(&log_path).unwrap();
         assert!(log.contains("listening on"), "{log}");
+    }
+
+    #[test]
+    fn daemon_args_follow_remote_access() {
+        assert_eq!(daemon_args(false), ["daemon", "--local"]);
+        assert_eq!(daemon_args(true), ["daemon"]);
+    }
+
+    #[test]
+    fn spawn_forwards_daemon_args() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new();
+        let socket = dir.0.join("mango.sock");
+        let log_path = dir.0.join("state/daemon.log");
+        let script = dir.0.join("args.sh");
+        std::fs::write(&script, "#!/bin/sh\necho \"args: $@\"\nexit 0\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        for (remote_access, _expected) in [(false, "args: daemon --local"), (true, "args: daemon")]
+        {
+            let child = spawn_daemon(&script, &socket, &log_path, remote_access).unwrap();
+            let issue = wait_for_daemon_socket(
+                child,
+                &script,
+                &socket,
+                &log_path,
+                Duration::from_secs(2),
+                Duration::from_millis(10),
+            )
+            .expect("script exits before creating the socket");
+            assert!(matches!(issue, DaemonStartupIssue::StartFailed { .. }));
+        }
+
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(log.contains("args: daemon --local"), "{log}");
+        assert!(log.contains("args: daemon\n"), "{log}");
+    }
+
+    #[test]
+    #[ignore = "run by restart_refuses_to_race_a_daemon_that_ignores_sigterm"]
+    fn stubborn_listener() {
+        let socket = std::env::var_os("MANGO_TEST_STUBBORN_SOCKET").expect("socket env");
+        let socket = PathBuf::from(socket);
+        let _listener = UnixListener::bind(&socket).unwrap();
+        std::fs::write(socket.with_extension("ready"), b"ready").unwrap();
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[tokio::test]
+    async fn restart_refuses_to_race_a_daemon_that_ignores_sigterm() {
+        let dir = TempDir::new();
+        let socket = dir.0.join("mango.sock");
+        let log_path = dir.0.join("state/daemon.log");
+        let exe = std::env::current_exe().unwrap();
+        let script = format!(
+            "trap '' TERM; exec \"{}\" --ignored --exact local_daemon::tests::stubborn_listener",
+            exe.display()
+        );
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", script.as_str()])
+            .env("MANGO_TEST_STUBBORN_SOCKET", &socket)
+            .spawn()
+            .unwrap();
+        let ready = socket.with_extension("ready");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stubborn listener did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let started = std::time::Instant::now();
+        let issue = super::restart_daemon_at_with_stop_timeout(
+            Path::new("/missing/mango"),
+            &socket,
+            &log_path,
+            true,
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        match issue {
+            DaemonStartupIssue::StartFailed {
+                message,
+                log_path: reported,
+            } => {
+                assert_eq!(
+                    message,
+                    "Local daemon did not stop in time to apply remote access change."
+                );
+                assert_eq!(reported, Some(log_path.display().to_string()));
+            }
+            other => panic!("unexpected issue: {other:?}"),
+        }
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(log.contains("stopping local daemon pid"), "{log}");
+        assert!(log.contains("did not stop in time"), "{log}");
+
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }

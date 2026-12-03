@@ -28,6 +28,7 @@ fn places(host: &Host, place: PlaceId) -> Places {
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
+        Arc::new(|_: &PlaceId| {}),
     )
 }
 
@@ -126,7 +127,7 @@ async fn lists_every_kind_in_order(place: PlaceId) {
     report(&mut client, agent, AgentState::Waiting, None).await;
     report(&mut client, other, AgentState::Working, None).await;
 
-    let places = places(&host, place);
+    let places = places(&host, place.clone());
     let connector = places.connector(place).unwrap();
     let entries = within(timeline::timeline(&connector, agent)).await.unwrap();
 
@@ -190,12 +191,12 @@ async fn lists_every_kind_in_order(place: PlaceId) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn timeline_lists_every_kind_in_order_for_host() {
-    lists_every_kind_in_order(PlaceId::Host).await;
+    lists_every_kind_in_order(PlaceId::host()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn timeline_lists_every_kind_in_order_for_local() {
-    lists_every_kind_in_order(PlaceId::Local).await;
+    lists_every_kind_in_order(PlaceId::local()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -235,8 +236,8 @@ async fn timeline_of_an_exited_done_agent_keeps_its_messages() {
     })
     .await;
 
-    let places = places(&host, PlaceId::Local);
-    let connector = places.connector(PlaceId::Local).unwrap();
+    let places = places(&host, PlaceId::local());
+    let connector = places.connector(PlaceId::local()).unwrap();
     let entries = within(timeline::timeline(&connector, agent)).await.unwrap();
 
     assert_eq!(
