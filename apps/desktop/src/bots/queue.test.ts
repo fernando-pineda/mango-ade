@@ -200,14 +200,14 @@ describe("bot persistent FIFO queue", () => {
       {
         bot: {
           id: 3,
-          spec: { name: "Runner", avatar: { shape: "circle", color: "#38bdf8" }, provider: "demo", model: null, effort: null, soul: "", instructions: "", turn_reminder: "" },
+          spec: { name: "Runner", avatar: { shape: "circle", color: "#38bdf8" }, provider: "demo", model: null, effort: null, soul: "", instructions: "" },
         },
         replying: false,
       },
       {
         bot: {
           id: 4,
-          spec: { name: "Paused", avatar: { shape: "circle", color: "#38bdf8" }, provider: "demo", model: null, effort: null, soul: "", instructions: "", turn_reminder: "" },
+          spec: { name: "Paused", avatar: { shape: "circle", color: "#38bdf8" }, provider: "demo", model: null, effort: null, soul: "", instructions: "" },
         },
         replying: false,
       },

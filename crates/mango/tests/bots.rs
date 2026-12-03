@@ -711,7 +711,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,bots,message_bot,call_user"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -3336,9 +3336,8 @@ fn read_captured_events(path: &Path) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_every_turn() {
-    let helper_dir =
-        std::env::temp_dir().join(format!("mango-identity-reminders-{}", std::process::id()));
+async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructions_persist() {
+    let helper_dir = std::env::temp_dir().join(format!("mango-base-prompt-{}", std::process::id()));
     let _cleanup = TempDirGuard(helper_dir.clone());
     std::fs::create_dir_all(&helper_dir).unwrap();
 
@@ -3379,6 +3378,7 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
     else {
         panic!("expected Bot");
     };
+    assert_eq!(created.spec.instructions, "");
     let bot = created.id;
 
     host.turn(bot, "first message").await;
@@ -3392,8 +3392,16 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
         .as_str()
         .unwrap();
     assert!(
-        sys_text.contains(mango_protocol::bots::DEFAULT_INITIAL_INSTRUCTIONS),
-        "expected default initial instructions in session/new: {sys_text}"
+        sys_text.contains("Base rules (always apply"),
+        "expected the daemon base prompt in session/new: {sys_text}"
+    );
+    assert!(sys_text.contains("orchestrator of your own workers"));
+    assert!(sys_text.contains("knowledge_for"));
+    assert!(sys_text.contains("knowledge_save"));
+    assert!(sys_text.contains("mango report"));
+    assert!(
+        !sys_text.contains("The owner's instructions:"),
+        "empty instructions must not add a section: {sys_text}"
     );
     let prompt_texts: Vec<&str> = captured
         .iter()
@@ -3404,8 +3412,8 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
     let override_clause = "If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.";
     for (idx, text) in prompt_texts.iter().enumerate() {
         assert!(
-            text.contains(mango_protocol::bots::DEFAULT_TURN_REMINDER),
-            "turn {} missing default turn reminder: {text}",
+            text.contains("Mango bot reminder:"),
+            "turn {} missing the hidden daemon reminder: {text}",
             idx + 1
         );
         assert!(
@@ -3430,7 +3438,12 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
     else {
         panic!("expected updated Bot");
     };
-    assert_eq!(updated.spec, custom_spec);
+    let mut expected_spec = custom_spec.clone();
+    expected_spec.instructions =
+        "Always triage incidents first.\n\nPer-turn reminder from the old bot settings:\nCustom turn reminder: delegate infra fixes unless asked directly."
+            .to_string();
+    expected_spec.turn_reminder.clear();
+    assert_eq!(updated.spec, expected_spec);
 
     host.restart();
 
@@ -3438,8 +3451,8 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
         panic!("expected Bots");
     };
     let persisted = listed.iter().find(|entry| entry.bot.id == bot).unwrap();
-    assert_eq!(persisted.bot.spec.instructions, custom_spec.instructions);
-    assert_eq!(persisted.bot.spec.turn_reminder, custom_spec.turn_reminder);
+    assert_eq!(persisted.bot.spec.instructions, expected_spec.instructions);
+    assert_eq!(persisted.bot.spec.turn_reminder, "");
 
     let before_count = captured.len();
     host.turn(bot, "third message").await;
@@ -3453,8 +3466,9 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
         .unwrap()["systemPrompt"]["content"][0]["text"]
         .as_str()
         .unwrap();
+    assert!(custom_sys_text.contains("Base rules (always apply"));
     assert!(custom_sys_text.contains("Always triage incidents first."));
-    assert!(!custom_sys_text.contains(mango_protocol::bots::DEFAULT_INITIAL_INSTRUCTIONS));
+    assert!(custom_sys_text.contains("The owner's instructions:"));
 
     let custom_prompts: Vec<&str> = after_restart
         .iter()
@@ -3464,11 +3478,20 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
     assert_eq!(custom_prompts.len(), 2, "{custom_prompts:?}");
     for (idx, text) in custom_prompts.iter().enumerate() {
         assert!(
-            text.contains("Custom turn reminder: delegate infra fixes unless asked directly."),
-            "custom turn {} missing custom reminder: {text}",
+            text.contains("Mango bot reminder:"),
+            "custom turn {} missing the hidden reminder: {text}",
             idx + 1
         );
-        assert!(!text.contains(mango_protocol::bots::DEFAULT_TURN_REMINDER));
+        let reminder_block = text
+            .split("<mango-reminder>\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n</mango-reminder>").next())
+            .unwrap_or("");
+        assert!(
+            reminder_block.contains("Mango bot reminder:")
+                && !reminder_block.contains("Custom turn reminder"),
+            "the reminder block must be the hidden daemon constant only: {reminder_block}"
+        );
     }
 
     let BotsResponse::Bot(nosys_bot) = host
@@ -3503,10 +3526,172 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
         .map(|entry| entry["text"].as_str().unwrap())
         .collect();
     assert_eq!(nosys_prompts.len(), 2, "{nosys_prompts:?}");
-    assert!(nosys_prompts[0].contains(mango_protocol::bots::DEFAULT_INITIAL_INSTRUCTIONS));
-    assert!(nosys_prompts[0].contains(mango_protocol::bots::DEFAULT_TURN_REMINDER));
-    assert!(!nosys_prompts[1].contains(mango_protocol::bots::DEFAULT_INITIAL_INSTRUCTIONS));
-    assert!(nosys_prompts[1].contains(mango_protocol::bots::DEFAULT_TURN_REMINDER));
+    assert!(nosys_prompts[0].contains("Base rules (always apply"));
+    assert!(nosys_prompts[0].contains("Mango bot reminder:"));
+    assert!(!nosys_prompts[1].contains("Base rules (always apply"));
+    assert!(nosys_prompts[1].contains("Mango bot reminder:"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_default_instructions_and_reminders_are_cleared_on_create_and_update() {
+    let host = Host::start();
+    let mut legacy_spec = spec(None);
+    legacy_spec.instructions = mango_bots::LEGACY_DEFAULT_INSTRUCTIONS[0].to_owned();
+    legacy_spec.turn_reminder = mango_bots::LEGACY_DEFAULT_TURN_REMINDERS[0].to_owned();
+    let BotsResponse::Bot(created) = host.request(BotsRequest::Create(legacy_spec)).await else {
+        panic!("expected Bot");
+    };
+    assert_eq!(created.spec.instructions, "");
+    assert_eq!(created.spec.turn_reminder, "");
+
+    let mut edited = spec(None);
+    edited.instructions = format!("{} Please.", mango_bots::LEGACY_DEFAULT_INSTRUCTIONS[0]);
+    edited.turn_reminder = "Always haiku.".to_owned();
+    let BotsResponse::Bot(updated) = host
+        .request(BotsRequest::Update {
+            bot: created.id,
+            spec: edited.clone(),
+        })
+        .await
+    else {
+        panic!("expected Bot");
+    };
+    assert_eq!(
+        updated.spec.instructions,
+        format!(
+            "{} Please.\n\nPer-turn reminder from the old bot settings:\nAlways haiku.",
+            mango_bots::LEGACY_DEFAULT_INSTRUCTIONS[0]
+        )
+    );
+    assert_eq!(updated.spec.turn_reminder, "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_knowledge_tools_run_the_clis_from_the_login_shell_path() {
+    let host = Host::with_login(
+        &fake_provider(),
+        "export PATH=\"$HOME/stub-bin:/bin\"\nexport STUB_LOG=\"$HOME/stub.log\"\nexport STUB_STDIN=\"$HOME/stub.stdin\"\n",
+    );
+    let bin = host.dir.join("home/stub-bin");
+    std::fs::create_dir(&bin).unwrap();
+    executable(
+        &bin.join("mango-mem"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$STUB_LOG\"\ncat >> \"$STUB_STDIN\" 2>/dev/null || true\nprintf '%s' '[{\"id\":\"mem-hit\"}]'\n",
+    );
+    executable(
+        &bin.join("mango-wiki"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$STUB_LOG\"\nprintf '%s' '[{\"id\":\"wiki-hit\"}]'\n",
+    );
+    let stub_log = host.dir.join("home/stub.log");
+    let stub_stdin = host.dir.join("home/stub.stdin");
+    let bot = create(&host, None).await;
+    let project = host.dir.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let project = project.to_string_lossy().into_owned();
+    let target = format!("{project}/crates/mango-bots/src/context.rs");
+
+    let reply = said(
+        &host
+            .turn(
+                bot,
+                &format!("tool knowledge_for {{\"path\":\"{target}\"}}"),
+            )
+            .await,
+    );
+    assert!(reply.contains("mem-hit"), "{reply}");
+    assert!(reply.contains("wiki-hit"), "{reply}");
+    let logged = std::fs::read_to_string(&stub_log).unwrap();
+    let expected_for = format!("for\n--json\n--cwd\n{project}\n--\n{target}\n");
+    assert!(logged.contains(&expected_for), "{logged}");
+
+    let reply = said(
+        &host
+            .turn(
+                bot,
+                &format!("tool knowledge_save {{\"kind\":\"memory\",\"id\":\"test/one\",\"description\":\"d\",\"paths\":[\"src/**\"],\"body\":\"hello\",\"path\":\"{project}\"}}")
+            )
+            .await,
+    );
+    assert!(reply.contains("mem-hit"), "{reply}");
+    let logged = std::fs::read_to_string(&stub_log).unwrap();
+    let expected_set =
+        format!("set\n--stdin\n--json\n--project\n{project}\n-d\nd\n-p\nsrc/**\n--\ntest/one\n");
+    assert!(logged.contains(&expected_set), "{logged}");
+    assert_eq!(std::fs::read_to_string(&stub_stdin).unwrap(), "hello");
+
+    let reply = said(
+        &host
+            .turn(
+                bot,
+                &format!("tool knowledge_get {{\"id\":\"wiki:one\",\"path\":\"{project}\"}}"),
+            )
+            .await,
+    );
+    assert!(reply.contains("wiki-hit"), "{reply}");
+    let logged = std::fs::read_to_string(&stub_log).unwrap();
+    assert!(
+        logged.contains(&format!("get\n--json\n--project\n{project}\n--\none\n")),
+        "{logged}"
+    );
+
+    let reply = said(
+        &host
+            .turn(
+                bot,
+                &format!("tool knowledge_search {{\"query\":\"deploy\",\"path\":\"{project}\"}}"),
+            )
+            .await,
+    );
+    assert!(
+        reply.contains("mem-hit") && reply.contains("wiki-hit"),
+        "{reply}"
+    );
+    let logged = std::fs::read_to_string(&stub_log).unwrap();
+    assert!(
+        logged.contains(&format!(
+            "search\n--json\n--project\n{project}\n--\ndeploy\n"
+        )),
+        "{logged}"
+    );
+
+    let events = host
+        .turn(bot, "tool knowledge_for {\"path\":\"src/lib.rs\"}")
+        .await;
+    assert!(
+        matches!(
+            events.iter().find_map(|event| match event {
+                BotEvent::ToolEnded { outcome: Outcome::Failed(reason), .. } => Some(reason.as_str()),
+                _ => None,
+            }),
+            Some(reason) if reason.contains("absolute")
+        ),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_knowledge_tools_report_a_missing_cli_clearly() {
+    let host = Host::with_login(&fake_provider(), "export PATH=\"$HOME/empty-bin:/bin\"\n");
+    std::fs::create_dir(host.dir.join("home/empty-bin")).unwrap();
+    let bot = create(&host, None).await;
+    let project = host.dir.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let events = host
+        .turn(
+            bot,
+            &format!("tool knowledge_for {{\"path\":\"{}\"}}", project.display()),
+        )
+        .await;
+    assert!(
+        matches!(
+            events.iter().find_map(|event| match event {
+                BotEvent::ToolEnded { outcome: Outcome::Failed(reason), .. } => Some(reason.as_str()),
+                _ => None,
+            }),
+            Some(reason) if reason.contains("mango-mem") && reason.contains("login shell PATH")
+        ),
+        "{events:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

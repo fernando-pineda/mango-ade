@@ -69,7 +69,6 @@ function botEntry(
           effort: null,
           soul: "",
           instructions: "",
-          turn_reminder: "",
         },
       },
       replying: options.replying ?? false,

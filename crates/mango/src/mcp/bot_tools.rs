@@ -7,7 +7,7 @@ use mango_protocol::bots::{
     ScrollDirection,
 };
 use mango_protocol::session::SessionId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::tools::{Annotations, CallFuture, Content, READS, Tool, WRITES, object, respond, text};
@@ -345,6 +345,85 @@ pub fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "knowledge_for",
+            description: "Look up project knowledge (memory and wiki) relevant to a file or directory before delegating work, and pass the relevant parts in the worker brief. Returns {\"memory\": [...], \"wiki\": [...]} as JSON.",
+            input_schema: || {
+                object(
+                    json!({
+                        "path": { "type": "string", "minLength": 1, "description": "Absolute file or directory path to look up knowledge for (the project directory or a file in it)." },
+                    }),
+                    &["path"],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |args: KnowledgeFor| {
+                    knowledge_action("knowledge_for", &args)
+                })
+            },
+        },
+        Tool {
+            name: "knowledge_search",
+            description: "Search project knowledge (memory and wiki) by query. Returns {\"memory\": [...], \"wiki\": [...]} as JSON.",
+            input_schema: || {
+                object(
+                    json!({
+                        "query": { "type": "string", "minLength": 1 },
+                        "path": { "type": "string", "minLength": 1, "description": "Absolute project directory to scope the search to." },
+                    }),
+                    &["query", "path"],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |args: KnowledgeSearch| {
+                    knowledge_action("knowledge_search", &args)
+                })
+            },
+        },
+        Tool {
+            name: "knowledge_get",
+            description: "Fetch one knowledge entry by id. Prefix the id with \"memory:\" or \"wiki:\" to pick a store; without a prefix memory is tried first, then the wiki.",
+            input_schema: || {
+                object(
+                    json!({
+                        "id": { "type": "string", "minLength": 1, "description": "Entry id, optionally prefixed with memory: or wiki:." },
+                        "path": { "type": "string", "minLength": 1, "description": "Absolute project directory to scope the lookup to." },
+                    }),
+                    &["id", "path"],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |args: KnowledgeGet| {
+                    knowledge_action("knowledge_get", &args)
+                })
+            },
+        },
+        Tool {
+            name: "knowledge_save",
+            description: "Save a knowledge entry: owner decisions and corrections go to the memory (kind \"memory\"), lessons and E2E outcomes go to the wiki (kind \"wiki\"). The body is markdown.",
+            input_schema: || {
+                object(
+                    json!({
+                        "kind": { "type": "string", "enum": ["memory", "wiki"] },
+                        "id": { "type": "string", "minLength": 1, "description": "Entry id, flat or nested (deploy/vps)." },
+                        "description": { "type": "string", "description": "One-line summary of the entry." },
+                        "paths": { "type": "array", "items": { "type": "string" }, "description": "Optional globs relative to the repository root the entry applies to." },
+                        "body": { "type": "string", "minLength": 1, "description": "Markdown body of the entry." },
+                        "path": { "type": "string", "minLength": 1, "description": "Absolute project directory to save into." },
+                    }),
+                    &["kind", "id", "body", "path"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: KnowledgeSave| {
+                    knowledge_action("knowledge_save", &args)
+                })
+            },
+        },
+        Tool {
             name: "call_user",
             description: "Place a live in-app voice call to the owner when your calling rules are met. Keep opening_line to 1-2 short, friendly spoken sentences without markdown or URLs.",
             input_schema: || {
@@ -618,4 +697,44 @@ struct MessageBotArguments {
 struct CallUserArguments {
     reason: String,
     opening_line: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeFor {
+    path: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeSearch {
+    query: String,
+    path: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeGet {
+    id: String,
+    path: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeSave {
+    kind: String,
+    id: String,
+    description: Option<String>,
+    paths: Option<Vec<String>>,
+    body: String,
+    path: String,
+}
+
+fn knowledge_action(tool: &str, args: &impl Serialize) -> Result<Action, CommandError> {
+    let input =
+        serde_json::to_string(args).map_err(|error| CommandError::Refused(error.to_string()))?;
+    Ok(Action::ToolCall {
+        name: tool.to_owned(),
+        input,
+    })
 }

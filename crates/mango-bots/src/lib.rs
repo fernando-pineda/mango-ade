@@ -4,6 +4,7 @@ mod calls;
 mod calls_v1;
 mod composio;
 mod context;
+mod knowledge;
 mod peers;
 mod provider_error;
 mod providers;
@@ -16,7 +17,6 @@ mod web_search;
 pub use calls::CallsService;
 pub use calls_v1::CallsV1Service;
 pub use composio::COMPOSIO_VAULT_ENTRY;
-pub use mango_protocol::bots::{DEFAULT_INITIAL_INSTRUCTIONS, DEFAULT_TURN_REMINDER};
 pub use peers::{ConfiguredPeer, local_hostname, read_configured_peers, read_local_place_name};
 pub use provider_error::{is_transient_provider_error, sanitize_provider_error};
 pub use providers::TransportKind;
@@ -25,6 +25,7 @@ pub use service::{
     BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER,
     DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, Host, OpenError, read_max_workers,
 };
+pub use store::{LEGACY_DEFAULT_INSTRUCTIONS, LEGACY_DEFAULT_TURN_REMINDERS};
 pub use voice::{
     DEFAULT_MISTRAL_TTS_MODEL, DEFAULT_MISTRAL_VOICE_ID, ELEVENLABS_API_KEY_VAULT_ENTRY,
     FISH_API_KEY_VAULT_ENTRY, MISTRAL_API_KEY_VAULT_ENTRY, OPENAI_API_KEY_VAULT_ENTRY,

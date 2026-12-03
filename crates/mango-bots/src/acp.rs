@@ -574,8 +574,9 @@ pub(crate) fn explicit_tool_name(tool_call: &Value) -> Option<&str> {
 
 fn matches_mango_tool_name(name: &str) -> bool {
     MANGO_TOOL_PREFIXES.iter().any(|prefix| {
-        name.strip_prefix(prefix)
-            .is_some_and(|tool| MANGO_TOOLS.contains(&tool))
+        name.strip_prefix(prefix).is_some_and(|tool| {
+            MANGO_TOOLS.contains(&tool) || crate::knowledge::KNOWLEDGE_TOOLS.contains(&tool)
+        })
     })
 }
 
@@ -865,6 +866,28 @@ mod tests {
                 reply["result"]["outcome"],
                 json!({ "outcome": "selected", "optionId": "allow_once" }),
                 "expected mango tool {tool} to be approved"
+            );
+        }
+
+        for tool in crate::knowledge::KNOWLEDGE_TOOLS {
+            let reply = answer(
+                json!(104),
+                "session/request_permission",
+                Some(&json!({
+                    "toolCall": {
+                        "toolCallId": format!("call-{tool}"),
+                        "name": format!("mcp__mango__{tool}"),
+                        "kind": "other",
+                    },
+                    "options": [{ "optionId": "allow_once", "kind": "allow_once" }],
+                })),
+                &empty,
+                true,
+            );
+            assert_eq!(
+                reply["result"]["outcome"],
+                json!({ "outcome": "selected", "optionId": "allow_once" }),
+                "expected knowledge tool {tool} to be approved"
             );
         }
 

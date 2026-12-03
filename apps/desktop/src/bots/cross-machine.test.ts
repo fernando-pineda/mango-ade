@@ -42,7 +42,6 @@ function listedBot(id: number, name: string, replying = false): ListedBot {
         effort: null,
         soul: "",
         instructions: "",
-        turn_reminder: "",
       },
     },
     replying,

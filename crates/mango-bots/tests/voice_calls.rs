@@ -451,8 +451,24 @@ async fn compaction_preserves_instructions_soul_call_rules_turn_reminder_and_mem
         "{post_prompt}"
     );
     assert!(
-        post_prompt.contains("Keep updates under 3 bullets."),
-        "{post_prompt}"
+        post_prompt.contains("Mango bot reminder:"),
+        "the hidden daemon reminder must be injected: {post_prompt}"
+    );
+    let reminder_block = post_prompt
+        .split("<mango-reminder>\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n</mango-reminder>").next())
+        .unwrap_or("");
+    assert!(
+        reminder_block.contains("Mango bot reminder:")
+            && !reminder_block.contains("Keep updates under 3 bullets."),
+        "the reminder block must be the hidden daemon constant only: {reminder_block}"
+    );
+    assert!(
+        post_prompt.contains(
+            "Per-turn reminder from the old bot settings:\nKeep updates under 3 bullets."
+        ),
+        "the edited reminder is folded into the instructions: {post_prompt}"
     );
     assert!(
         post_prompt.contains("Owner timezone is America/Mexico_City"),
