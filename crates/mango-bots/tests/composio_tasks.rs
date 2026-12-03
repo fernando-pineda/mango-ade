@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotsConfig, BotsService, COMPOSIO_VAULT_ENTRY, DEFAULT_COMPACT_AFTER,
-    DEFAULT_COMPACT_MIN_MESSAGES, Host,
+    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, Host,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -17,7 +17,7 @@ use mango_protocol::bots::{
     Action, AutomatedTaskSpec, Avatar, Bot, BotId, BotSpec, Bots, BotsRequest, BotsResponse,
     ComposioConnectionState, Computer, Outcome, Part, Role, TaskRunStatus,
 };
-use mango_protocol::session::{SessionId, SessionInfo};
+use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -51,13 +51,14 @@ impl FakeHost {
 }
 
 impl Host for FakeHost {
-    async fn agents(&self) -> Result<Vec<SessionInfo>, String> {
+    async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
         Ok(Vec::new())
     }
 
     async fn create_agent(
         &self,
         _parent: Option<SessionId>,
+        _bot: BotId,
         _name: &str,
         _cwd: Option<&str>,
         _command: Vec<String>,
@@ -648,6 +649,7 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
             task_poll_interval: Some(Duration::from_millis(80)),
             compact_after: DEFAULT_COMPACT_AFTER,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         host.clone(),
     )
@@ -951,6 +953,7 @@ async fn composio_connect_consumer_key_flow_and_deduped_401() {
             task_poll_interval: None,
             compact_after: DEFAULT_COMPACT_AFTER,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         host.clone(),
     )
@@ -1106,6 +1109,7 @@ impl TestDaemon {
                 task_poll_interval: None,
                 compact_after: DEFAULT_COMPACT_AFTER,
                 compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+                max_workers: DEFAULT_MAX_WORKERS,
             },
             host,
         )

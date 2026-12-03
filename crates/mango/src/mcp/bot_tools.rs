@@ -21,14 +21,14 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "agents",
-            description: "List the owner's agents: terminal sessions with id, name, parent, program, directory and reported status.",
+            description: "List your workers: the terminal sessions you created (and their children) with id, name, parent, program, directory and reported status.",
             input_schema: || object(json!({}), &[]),
             annotations: READS,
             call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::Agents)),
         },
         Tool {
             name: "create_agent",
-            description: "Create a new top-level (or child) agent terminal session in the workspace and return its session id. When prompt is provided, it also sends the initial task and authorizes the agent to report back via `mango report`.",
+            description: "Launch a new worker: a terminal session you own, running the coding agent program you choose in a project directory, and return its session id. When prompt is provided, it also sends the initial task; the worker reports back via `mango report`. Each bot has a limit of live workers.",
             input_schema: || {
                 object(
                     json!({
@@ -37,7 +37,7 @@ pub fn tools() -> Vec<Tool> {
                         "args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra CLI arguments passed to the program." },
                         "dir": { "type": "string", "description": "Working directory for the agent (alias: cwd). Pass an explicit project directory for top-level agents; defaults to the parent session's directory when parent is set, or the daemon's project directory if not $HOME or /." },
                         "cwd": { "type": "string", "description": "Alias for dir: working directory for the agent." },
-                        "parent": { "type": "integer", "minimum": 0, "description": "Optional parent session id. Omit to create a top-level agent." },
+                        "parent": { "type": "integer", "minimum": 0, "description": "Optional parent session id, one of your workers. Omit to create a top-level worker." },
                         "prompt": { "type": "string", "minLength": 1, "description": "Optional initial task/prompt to send immediately after creation." },
                     }),
                     &["name", "program"],
@@ -48,7 +48,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "prompt_agent",
-            description: "Delegate a task or prompt to a top-level agent's terminal and press Enter. Returns immediately without blocking so you stay free; the agent is automatically authorized and instructed to report critical outcomes (failures, opened PR, blockers) back via `mango report`.",
+            description: "Delegate a task or prompt to one of your workers' terminals and press Enter. Returns immediately without blocking so you stay free; the worker is instructed to report critical outcomes (failures, opened PR, blockers) back via `mango report`.",
             input_schema: || {
                 object(
                     json!({
@@ -70,7 +70,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "read_agent",
-            description: "Return the last lines of an agent's terminal.",
+            description: "Return the last lines of one of your workers' terminals.",
             input_schema: || {
                 object(
                     json!({
@@ -92,7 +92,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "wait_agent",
-            description: "Wait until an agent's terminal has been quiet for 5 seconds, at most seconds, then return its last lines.",
+            description: "Wait until one of your workers' terminals has been quiet for 5 seconds, at most seconds, then return its last lines.",
             input_schema: || {
                 object(
                     json!({
@@ -114,11 +114,11 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "close_agent",
-            description: "Close an agent terminal session by id (and by default its descendant child sessions).",
+            description: "Close one of your workers by id (and by default its descendant child sessions).",
             input_schema: || {
                 object(
                     json!({
-                        "agent": { "type": "integer", "minimum": 0, "description": "Session id of the agent to close." },
+                        "agent": { "type": "integer", "minimum": 0, "description": "Session id of the worker to close." },
                         "tree": { "type": "boolean", "default": true, "description": "Also close descendant child sessions (default: true)." },
                     }),
                     &["agent"],

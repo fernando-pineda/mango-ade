@@ -4,6 +4,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use mango_protocol::bots::BotId;
 use mango_protocol::session::{
     AgentState, ReportedStatus, SessionId, TimelineEntry, TimelineEvent,
 };
@@ -21,7 +22,8 @@ const SCHEMA: &str = "
         rows INTEGER NOT NULL,
         status_state TEXT,
         status_text TEXT,
-        status_at_ms INTEGER NOT NULL DEFAULT 0
+        status_at_ms INTEGER NOT NULL DEFAULT 0,
+        owner_bot INTEGER
     );
     CREATE TABLE IF NOT EXISTS timeline (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -33,8 +35,7 @@ const SCHEMA: &str = "
     );
     CREATE INDEX IF NOT EXISTS timeline_by_session ON timeline (session, id);
 ";
-const COLUMNS: &str =
-    "id, parent, name, cwd, command, cols, rows, status_state, status_text, status_at_ms";
+const COLUMNS: &str = "id, parent, name, cwd, command, cols, rows, status_state, status_text, status_at_ms, owner_bot";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StoreError {
@@ -61,10 +62,12 @@ pub(crate) struct StoredSession {
     pub rows: u16,
     pub status: Option<ReportedStatus>,
     pub status_at_ms: u64,
+    pub owner_bot: Option<BotId>,
 }
 
 pub(crate) struct NewSession<'a> {
     pub parent: Option<SessionId>,
+    pub owner_bot: Option<BotId>,
     pub name: &'a str,
     pub cwd: &'a Path,
     pub command: &'a [String],
@@ -85,6 +88,7 @@ impl Store {
             .map_err(StoreError::File)?;
         let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
+        add_owner_bot_column(&connection)?;
         Ok(Self(Mutex::new(connection)))
     }
 
@@ -95,7 +99,7 @@ impl Store {
     pub(crate) fn insert(&self, session: &NewSession<'_>) -> Result<SessionId, StoreError> {
         let connection = self.connection();
         connection.execute(
-            "INSERT INTO sessions (parent, name, cwd, command, cols, rows) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO sessions (parent, name, cwd, command, cols, rows, owner_bot) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 session.parent.map(|parent| parent.0),
                 session.name,
@@ -103,6 +107,7 @@ impl Store {
                 serde_json::to_string(session.command)?,
                 session.cols,
                 session.rows,
+                session.owner_bot.map(|bot| bot.0),
             ],
         )?;
         Ok(SessionId(connection.last_insert_rowid() as u64))
@@ -222,6 +227,16 @@ impl Store {
     }
 }
 
+fn add_owner_bot_column(connection: &Connection) -> Result<(), StoreError> {
+    let has_column = connection
+        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'owner_bot'")?
+        .exists([])?;
+    if !has_column {
+        connection.execute_batch("ALTER TABLE sessions ADD COLUMN owner_bot INTEGER")?;
+    }
+    Ok(())
+}
+
 fn insert_timeline(
     connection: &Connection,
     id: SessionId,
@@ -271,6 +286,7 @@ type Columns = (
     Option<String>,
     Option<String>,
     u64,
+    Option<u64>,
 );
 
 fn read_columns(row: &Row<'_>) -> rusqlite::Result<Columns> {
@@ -285,11 +301,13 @@ fn read_columns(row: &Row<'_>) -> rusqlite::Result<Columns> {
         row.get(7)?,
         row.get(8)?,
         row.get(9)?,
+        row.get(10)?,
     ))
 }
 
 fn stored_session(columns: Columns) -> Result<StoredSession, StoreError> {
-    let (id, parent, name, cwd, command, cols, rows, state, text, status_at_ms) = columns;
+    let (id, parent, name, cwd, command, cols, rows, state, text, status_at_ms, owner_bot) =
+        columns;
     let status = state
         .map(|state| {
             Ok::<_, StoreError>(ReportedStatus {
@@ -308,6 +326,7 @@ fn stored_session(columns: Columns) -> Result<StoredSession, StoreError> {
         rows,
         status,
         status_at_ms,
+        owner_bot: owner_bot.map(BotId),
     })
 }
 
@@ -325,5 +344,56 @@ fn parse_state(name: &str) -> Result<AgentState, StoreError> {
         "waiting" => Ok(AgentState::Waiting),
         "done" => Ok(AgentState::Done),
         other => Err(StoreError::State(other.to_owned())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_a_store_without_owner_bot_keeps_its_sessions_unowned() {
+        let dir = std::env::temp_dir().join(format!("mango-session-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sessions.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    parent INTEGER,
+                    name TEXT NOT NULL,
+                    cwd TEXT NOT NULL,
+                    command TEXT NOT NULL,
+                    cols INTEGER NOT NULL,
+                    rows INTEGER NOT NULL,
+                    status_state TEXT,
+                    status_text TEXT,
+                    status_at_ms INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO sessions (name, cwd, command, cols, rows)
+                    VALUES ('old', '/tmp', '[\"sh\"]', 80, 24);",
+            )
+            .unwrap();
+        let store = Store::open(&path).unwrap();
+        let worker = store
+            .insert(&NewSession {
+                parent: None,
+                owner_bot: Some(BotId(3)),
+                name: "worker",
+                cwd: Path::new("/tmp"),
+                command: &["sh".to_owned()],
+                cols: 80,
+                rows: 24,
+            })
+            .unwrap();
+        let owners: Vec<_> = store
+            .all()
+            .unwrap()
+            .into_iter()
+            .map(|session| (session.id, session.owner_bot))
+            .collect();
+        assert_eq!(owners, [(SessionId(1), None), (worker, Some(BotId(3)))]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

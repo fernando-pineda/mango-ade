@@ -6,15 +6,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use mango_bots::{
-    BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES, Host,
-    is_transient_provider_error, sanitize_provider_error,
+    BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
+    DEFAULT_MAX_WORKERS, Host, is_transient_provider_error, sanitize_provider_error,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
     Avatar, BotEvent, BotId, BotSpec, Bots, BotsRequest, BotsResponse, Computer, Part, Role,
 };
-use mango_protocol::session::{SessionId, SessionInfo};
+use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, PeerNode, UserId};
 use tokio::sync::oneshot;
 
@@ -65,13 +65,14 @@ struct TestHost {
 }
 
 impl Host for TestHost {
-    async fn agents(&self) -> Result<Vec<SessionInfo>, String> {
+    async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
         Ok(Vec::new())
     }
 
     async fn create_agent(
         &self,
         _parent: Option<SessionId>,
+        _bot: BotId,
         _name: &str,
         _cwd: Option<&str>,
         _command: Vec<String>,
@@ -214,6 +215,7 @@ enabled = true
                 task_poll_interval: Some(Duration::from_secs(3600)),
                 compact_after: DEFAULT_COMPACT_AFTER,
                 compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+                max_workers: DEFAULT_MAX_WORKERS,
             },
             host,
             retry_delays,

@@ -23,7 +23,7 @@ pub use providers::TransportKind;
 pub use runners::{Runners, exec_agent};
 pub use service::{
     BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER,
-    DEFAULT_COMPACT_MIN_MESSAGES, Host, OpenError,
+    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, Host, OpenError, read_max_workers,
 };
 pub use voice::{
     DEFAULT_MISTRAL_TTS_MODEL, DEFAULT_MISTRAL_VOICE_ID, ELEVENLABS_API_KEY_VAULT_ENTRY,

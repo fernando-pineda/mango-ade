@@ -5,7 +5,7 @@ use mango_bots::{BotNotification, BotNotificationKind, Host};
 use mango_daemon::{EventSink, Service};
 use mango_protocol::bots::{BotId, Computer, PeerBot};
 use mango_protocol::session::SessionError;
-use mango_protocol::session::{SessionId, SessionInfo};
+use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_push::{BotPushEvent, BotPushNotification, PushService};
 use mango_session::{PasteError, SessionService};
 use mango_transport::{IdentitySource, TailscaleCli};
@@ -28,13 +28,14 @@ pub struct BotHost<I = TailscaleCli> {
 }
 
 impl<I: IdentitySource> Host for BotHost<I> {
-    async fn agents(&self) -> Result<Vec<SessionInfo>, String> {
+    async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
         self.sessions.infos().map_err(describe)
     }
 
     async fn create_agent(
         &self,
         parent: Option<SessionId>,
+        bot: BotId,
         name: &str,
         cwd: Option<&str>,
         command: Vec<String>,
@@ -48,7 +49,13 @@ impl<I: IdentitySource> Host for BotHost<I> {
             }
         }
         self.sessions
-            .create_session(parent, name.to_owned(), cwd.map(str::to_owned), command)
+            .create_session(
+                parent,
+                Some(bot),
+                name.to_owned(),
+                cwd.map(str::to_owned),
+                command,
+            )
             .await
             .map_err(describe)
     }

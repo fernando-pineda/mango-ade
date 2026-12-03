@@ -61,13 +61,7 @@ CREATE TABLE IF NOT EXISTS automated_tasks (
     last_output TEXT
 );
 CREATE INDEX IF NOT EXISTS automated_tasks_by_bot ON automated_tasks (bot, id);
-CREATE TABLE IF NOT EXISTS delegations (
-    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
-    session INTEGER NOT NULL,
-    delegated_at_ms INTEGER NOT NULL,
-    PRIMARY KEY (bot, session)
-);
-CREATE INDEX IF NOT EXISTS delegations_by_session ON delegations (session, bot);
+DROP TABLE IF EXISTS delegations;
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -337,65 +331,6 @@ impl Store {
             )
             .map_err(storage)?;
         Ok(())
-    }
-
-    pub(crate) fn record_delegation(
-        &self,
-        bot: BotId,
-        session: SessionId,
-        delegated_at_ms: u64,
-    ) -> Result<(), BotsError> {
-        self.connection()
-            .execute(
-                "INSERT INTO delegations (bot, session, delegated_at_ms) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(bot, session) DO UPDATE SET delegated_at_ms = excluded.delegated_at_ms",
-                params![bot.0, session.0, delegated_at_ms],
-            )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    pub(crate) fn has_delegation(
-        &self,
-        bot: BotId,
-        sessions: &[SessionId],
-    ) -> Result<bool, BotsError> {
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare("SELECT 1 FROM delegations WHERE bot = ?1 AND session = ?2 LIMIT 1")
-            .map_err(storage)?;
-        for session in sessions {
-            if statement
-                .query_row(params![bot.0, session.0], |_| Ok(()))
-                .optional()
-                .map_err(storage)?
-                .is_some()
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    pub(crate) fn delegated_bots(&self, sessions: &[SessionId]) -> Result<Vec<BotId>, BotsError> {
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare("SELECT bot FROM delegations WHERE session = ?1 ORDER BY delegated_at_ms DESC")
-            .map_err(storage)?;
-        let mut seen = BTreeSet::new();
-        let mut bots = Vec::new();
-        for session in sessions {
-            let rows = statement
-                .query_map([session.0], |row| row.get::<_, u64>(0))
-                .map_err(storage)?;
-            for row in rows {
-                let id = row.map_err(storage)?;
-                if seen.insert(id) {
-                    bots.push(BotId(id));
-                }
-            }
-        }
-        Ok(bots)
     }
 
     pub(crate) fn clear(&self, id: BotId) -> Result<(), BotsError> {
@@ -1088,20 +1023,10 @@ mod tests {
     }
 
     #[test]
-    fn delegations_and_agent_reports_persist_and_cascade_on_delete() {
+    fn agent_reports_persist() {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let bot = store.create(spec("coordinator")).unwrap();
-        let other = store.create(spec("other")).unwrap();
-        let agent = SessionId(42);
         let child = SessionId(43);
-
-        store.record_delegation(bot.id, agent, 1000).unwrap();
-        assert!(store.has_delegation(bot.id, &[agent]).unwrap());
-        assert!(store.has_delegation(bot.id, &[child, agent]).unwrap());
-        assert!(!store.has_delegation(bot.id, &[child]).unwrap());
-        assert!(!store.has_delegation(other.id, &[agent]).unwrap());
-        assert_eq!(store.delegated_bots(&[child, agent]).unwrap(), vec![bot.id]);
-        assert!(store.delegated_bots(&[child]).unwrap().is_empty());
 
         let report = ChatMessage {
             role: Role::Agent {
@@ -1114,9 +1039,6 @@ mod tests {
         };
         store.add_message(bot.id, &report).unwrap();
         assert_eq!(store.history(bot.id, 10).unwrap(), vec![report]);
-
-        store.delete(bot.id).unwrap();
-        assert!(!store.has_delegation(bot.id, &[agent]).unwrap());
     }
 
     #[test]
