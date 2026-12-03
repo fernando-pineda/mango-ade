@@ -76,7 +76,7 @@ function setup(initialStatus: ChatStatus = "ready") {
   let status: ChatStatus = initialStatus
   let messages: BotUIMessage[] = []
   let watching: BotUIMessage | null = null
-  const fetchHistory = vi.fn<(place: "host" | "local", bot: number) => Promise<StoredHistory>>()
+  const fetchHistory = vi.fn<(place: PlaceId, bot: number) => Promise<StoredHistory>>()
   const refreshBots = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
   const resumeStream = vi.fn<() => Promise<void>>()
   const stop = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)

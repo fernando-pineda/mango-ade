@@ -12,7 +12,7 @@ const MIB: usize = 1024 * 1024;
 
 fn connector(host: &Host, place: PlaceId) -> Connector {
     let config = PlaceConfig {
-        id: place,
+        id: place.clone(),
         label: "test".to_owned(),
         target: Ok(Target::Unix(host.socket())),
     };
@@ -23,6 +23,7 @@ fn connector(host: &Host, place: PlaceId) -> Connector {
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
+        Arc::new(|_: &PlaceId| {}),
     )
     .connector(place)
     .unwrap()
@@ -73,8 +74,8 @@ async fn image_data_is_uploaded_once_and_its_path_is_returned_for_host_and_local
     let rgba: Vec<u8> = (0..3 * 2 * 4).map(|index| (index * 9) as u8).collect();
 
     for (place, session) in [
-        (PlaceId::Host, SessionId(7)),
-        (PlaceId::Local, SessionId(8)),
+        (PlaceId::host(), SessionId(7)),
+        (PlaceId::local(), SessionId(8)),
     ] {
         let image = Clipboard::Image {
             width: 3,
@@ -82,8 +83,8 @@ async fn image_data_is_uploaded_once_and_its_path_is_returned_for_host_and_local
             rgba: rgba.clone(),
         };
         let inserted = within(paste::paste(
-            &connector(&host, place),
-            place,
+            &connector(&host, place.clone()),
+            place.clone(),
             session,
             image,
             ignore,
@@ -112,8 +113,8 @@ async fn clipboard_text_comes_back_unchanged_and_nothing_is_uploaded() {
     let text = "echo 'it''s'\n\u{1b}[201~ two  spaces\ttab\n";
 
     let returned = within(paste::paste(
-        &connector(&host, PlaceId::Host),
-        PlaceId::Host,
+        &connector(&host, PlaceId::host()),
+        PlaceId::host(),
         session,
         Clipboard::Text(text.to_owned()),
         ignore,
@@ -121,8 +122,8 @@ async fn clipboard_text_comes_back_unchanged_and_nothing_is_uploaded() {
     .await
     .unwrap();
     let empty = within(paste::paste(
-        &connector(&host, PlaceId::Host),
-        PlaceId::Host,
+        &connector(&host, PlaceId::host()),
+        PlaceId::host(),
         session,
         Clipboard::Empty,
         ignore,
@@ -151,8 +152,8 @@ async fn files_pasted_to_the_host_are_uploaded_and_inserted_quoted_with_progress
     let seen = Mutex::new(Vec::new());
 
     let inserted = within(paste::paste(
-        &connector(&host, PlaceId::Host),
-        PlaceId::Host,
+        &connector(&host, PlaceId::host()),
+        PlaceId::host(),
         session,
         Clipboard::Files(vec![small, large]),
         |update: PasteProgress| {
@@ -207,8 +208,8 @@ async fn files_pasted_into_a_local_session_insert_their_own_paths() {
     std::fs::write(&file, b"x").unwrap();
 
     let inserted = within(paste::paste_files(
-        &connector(&host, PlaceId::Local),
-        PlaceId::Local,
+        &connector(&host, PlaceId::local()),
+        PlaceId::local(),
         session,
         vec![file.clone(), folder.clone()],
         ignore,
@@ -235,7 +236,7 @@ async fn a_paste_that_cannot_be_uploaded_returns_an_error_and_uploads_nothing() 
     std::fs::write(&with_newline, b"x").unwrap();
     let folder = host.dir.join("folder");
     std::fs::create_dir_all(&folder).unwrap();
-    let host_connector = connector(&host, PlaceId::Host);
+    let host_connector = connector(&host, PlaceId::host());
 
     for paths in [
         vec![present.clone(), host.dir.join("missing.txt")],
@@ -244,7 +245,7 @@ async fn a_paste_that_cannot_be_uploaded_returns_an_error_and_uploads_nothing() 
     ] {
         let failed = within(paste::paste_files(
             &host_connector,
-            PlaceId::Host,
+            PlaceId::host(),
             session,
             paths.clone(),
             ignore,
@@ -256,8 +257,8 @@ async fn a_paste_that_cannot_be_uploaded_returns_an_error_and_uploads_nothing() 
         );
     }
     let local = within(paste::paste_files(
-        &connector(&host, PlaceId::Local),
-        PlaceId::Local,
+        &connector(&host, PlaceId::local()),
+        PlaceId::local(),
         session,
         vec![with_newline],
         ignore,
@@ -269,7 +270,7 @@ async fn a_paste_that_cannot_be_uploaded_returns_an_error_and_uploads_nothing() 
     daemon.stop().await;
     let unreachable = within(paste::paste(
         &host_connector,
-        PlaceId::Host,
+        PlaceId::host(),
         session,
         Clipboard::Image {
             width: 1,

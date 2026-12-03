@@ -269,7 +269,7 @@ impl Watch {
     fn local(socket: &Path) -> Self {
         let (sender, updates) = mpsc::unbounded_channel();
         let config = PlaceConfig {
-            id: PlaceId::Local,
+            id: PlaceId::local(),
             label: "local".to_owned(),
             target: Ok(Target::Unix(socket.to_owned())),
         };
@@ -282,6 +282,7 @@ impl Watch {
             Arc::new(|_: &BrowserOpened| {}),
             Arc::new(|_: &_| {}),
             Arc::new(|_: &_| {}),
+            Arc::new(|_: &PlaceId| {}),
         );
         Self { places, updates }
     }
@@ -300,9 +301,9 @@ impl Watch {
 
     fn attach(&self, attachments: &Attachments, session: SessionId) -> Frames {
         let (sender, frames) = mpsc::unbounded_channel();
-        let connector = self.places.connector(PlaceId::Local).unwrap();
+        let connector = self.places.connector(PlaceId::local()).unwrap();
         let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
-        attachments.attach(PlaceId::Local, connector, session, SIZE, false, sink);
+        attachments.attach(PlaceId::local(), connector, session, SIZE, false, sink);
         Frames(frames)
     }
 }
@@ -552,7 +553,7 @@ async fn created_session_is_listed_before_the_next_poll() {
     let created = watch
         .places
         .create(
-            PlaceId::Local,
+            PlaceId::local(),
             NewSession {
                 parent: None,
                 name: "fresh".to_owned(),
@@ -585,7 +586,7 @@ async fn closed_session_is_gone_before_the_next_poll() {
                 .any(|listed| listed.id == session.0)
         })
         .await;
-    watch.places.close(PlaceId::Local, session).await.unwrap();
+    watch.places.close(PlaceId::local(), session).await.unwrap();
     assert!(watch.places.snapshots()[0].sessions.is_empty());
     daemon.stop().await;
 }
@@ -606,13 +607,13 @@ async fn renamed_session_is_listed_before_the_next_poll() {
         .await;
     watch
         .places
-        .rename(PlaceId::Local, session, " renamed ".to_owned())
+        .rename(PlaceId::local(), session, " renamed ".to_owned())
         .await
         .unwrap();
     assert_eq!(watch.places.snapshots()[0].sessions[0].name, "renamed");
     let refused = watch
         .places
-        .rename(PlaceId::Local, session, String::new())
+        .rename(PlaceId::local(), session, String::new())
         .await;
     assert!(
         matches!(refused, Err(CommandError::Refused(_))),
@@ -633,7 +634,7 @@ async fn folders_lists_only_directories_sorted_across_pages() {
     std::fs::create_dir_all(root.join("alpha")).unwrap();
     std::fs::write(root.join("file.txt"), b"x").unwrap();
     let watch = Watch::local(&host.socket());
-    let connector = watch.places.connector(PlaceId::Local).unwrap();
+    let connector = watch.places.connector(PlaceId::local()).unwrap();
 
     let folders = within(files::folders(&connector, root.clone()))
         .await
@@ -669,7 +670,7 @@ async fn attach_sends_snapshot_then_live_output() {
     assert!(String::from_utf8_lossy(&snapshot).contains("before-attach"));
     watch
         .places
-        .input(PlaceId::Local, session, b"after-attach\n".to_vec())
+        .input(PlaceId::local(), session, b"after-attach\n".to_vec())
         .await
         .unwrap();
     second.until_text("after-attach").await;
@@ -687,7 +688,7 @@ async fn ended_session_sends_ended() {
     frames.until_tag(attach::SNAPSHOT).await;
     watch
         .places
-        .input(PlaceId::Local, session, b"\n".to_vec())
+        .input(PlaceId::local(), session, b"\n".to_vec())
         .await
         .unwrap();
     frames.until_tag(attach::ENDED).await;
@@ -749,13 +750,13 @@ async fn rapid_input_arrives_in_order_exactly_once() {
     for byte in expected.bytes() {
         watch
             .places
-            .input(PlaceId::Local, session, vec![byte])
+            .input(PlaceId::local(), session, vec![byte])
             .await
             .unwrap();
     }
     watch
         .places
-        .input(PlaceId::Local, session, b"\n".to_vec())
+        .input(PlaceId::local(), session, b"\n".to_vec())
         .await
         .unwrap();
     let typed = within(async {
@@ -851,8 +852,8 @@ async fn attachment_that_falls_behind_reattaches_without_reporting_lost() {
         })
     };
     let mut received = scrollback_total(&host.socket(), session).await;
-    let connector = watch.places.connector(PlaceId::Local).unwrap();
-    attachments.attach(PlaceId::Local, connector, session, SIZE, false, sink);
+    let connector = watch.places.connector(PlaceId::local()).unwrap();
+    attachments.attach(PlaceId::local(), connector, session, SIZE, false, sink);
     let mut frames = Frames(frames);
     assert_eq!(frames.next().await.0, attach::SNAPSHOT);
     let mut behind = FIRST_BEHIND;
@@ -904,7 +905,7 @@ async fn input_after_a_daemon_restart_is_delivered() {
     watch.until(is_connected).await;
     watch
         .places
-        .input(PlaceId::Local, session, b"after\n".to_vec())
+        .input(PlaceId::local(), session, b"after\n".to_vec())
         .await
         .unwrap();
     let typed = within(async {
@@ -938,7 +939,7 @@ async fn input_typed_while_the_daemon_is_down_is_dropped() {
         .await;
     watch
         .places
-        .input(PlaceId::Local, session, b"stale\n".to_vec())
+        .input(PlaceId::local(), session, b"stale\n".to_vec())
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -946,7 +947,7 @@ async fn input_typed_while_the_daemon_is_down_is_dropped() {
     watch.until(is_connected).await;
     watch
         .places
-        .input(PlaceId::Local, session, b"fresh\n".to_vec())
+        .input(PlaceId::local(), session, b"fresh\n".to_vec())
         .await
         .unwrap();
     let typed = within(async {
@@ -1000,8 +1001,8 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
     watch.until(is_connected).await;
     let (sender, mut splits) = mpsc::unbounded_channel();
     crate::watch::start(
-        PlaceId::Local,
-        watch.places.connector(PlaceId::Local).unwrap(),
+        PlaceId::local(),
+        watch.places.connector(PlaceId::local()).unwrap(),
         Arc::new(move |split: &Split| {
             let _ = sender.send(split.clone());
         }),
@@ -1009,7 +1010,7 @@ async fn layout_splits_reach_the_app_across_a_daemon_restart() {
         Arc::new(|_, _| {}),
     );
     let expected = Split {
-        place: PlaceId::Local,
+        place: PlaceId::local(),
         origin: origin.0,
         session: session.0,
         edge: Edge::Down,
@@ -1034,8 +1035,8 @@ async fn browser_opened_events_reach_the_app() {
     watch.until(is_connected).await;
     let (sender, mut opened) = mpsc::unbounded_channel();
     crate::watch::start(
-        PlaceId::Local,
-        watch.places.connector(PlaceId::Local).unwrap(),
+        PlaceId::local(),
+        watch.places.connector(PlaceId::local()).unwrap(),
         Arc::new(|_: &Split| {}),
         Arc::new(move |event: &BrowserOpened| {
             let _ = sender.send(event.clone());
@@ -1058,7 +1059,7 @@ async fn browser_opened_events_reach_the_app() {
     assert_eq!(
         received,
         BrowserOpened {
-            place: PlaceId::Local,
+            place: PlaceId::local(),
             session: session.0,
         }
     );
@@ -1086,7 +1087,7 @@ async fn replacing_a_place_ends_its_attachments_and_follows_only_the_new_daemon(
     old_pane.until_tag(attach::SNAPSHOT).await;
 
     let config = PlaceConfig {
-        id: PlaceId::Local,
+        id: PlaceId::local(),
         label: "local".to_owned(),
         target: Ok(Target::Unix(second.socket())),
     };
@@ -1108,7 +1109,7 @@ async fn replacing_a_place_ends_its_attachments_and_follows_only_the_new_daemon(
     new_pane.until_tag(attach::SNAPSHOT).await;
     watch
         .places
-        .input(PlaceId::Local, same_id_on_b, b"reached b\n".to_vec())
+        .input(PlaceId::local(), same_id_on_b, b"reached b\n".to_vec())
         .await
         .unwrap();
     new_pane.until_text("reached b").await;
@@ -1171,10 +1172,10 @@ async fn mobile_attach_presence_and_desktop_takeover_flow_through_places() {
 
     let attachments = Attachments::default();
     let (sender, frames) = mpsc::unbounded_channel();
-    let connector = watch.places.connector(PlaceId::Local).unwrap();
+    let connector = watch.places.connector(PlaceId::local()).unwrap();
     let sink = Arc::new(move |frame: Vec<u8>| sender.send(frame).is_ok());
     let mobile_attachment = attachments.attach(
-        PlaceId::Local,
+        PlaceId::local(),
         connector,
         session,
         Size { cols: 44, rows: 30 },
@@ -1195,7 +1196,7 @@ async fn mobile_attach_presence_and_desktop_takeover_flow_through_places() {
 
     watch
         .places
-        .takeover(PlaceId::Local, session, 120, 40)
+        .takeover(PlaceId::local(), session, 120, 40)
         .await
         .unwrap();
 
@@ -1304,7 +1305,11 @@ async fn attachment_to_worker_that_exits_while_disconnected_sends_ended_and_clea
     })
     .await;
 
-    watch.places.close(PlaceId::Local, worker.id).await.unwrap();
+    watch
+        .places
+        .close(PlaceId::local(), worker.id)
+        .await
+        .unwrap();
     let after_close = watch
         .until(|snapshot| is_connected(snapshot) && listed(snapshot) == [parent.id.0])
         .await;
@@ -1321,7 +1326,7 @@ async fn update_daemon_reports_unsupported_on_pre_feature_daemon_without_lost_fl
 
     let result = watch
         .places
-        .update_daemon(PlaceId::Local, "v1.5.0".to_owned())
+        .update_daemon(PlaceId::local(), "v1.5.0".to_owned())
         .await
         .unwrap();
     assert_eq!(result, DaemonUpdateResult::Unsupported);
@@ -1407,7 +1412,7 @@ async fn update_daemon_restarts_calmly_without_dropping_session_attachment() {
 
     let result = watch
         .places
-        .update_daemon(PlaceId::Local, "v1.4.0".to_owned())
+        .update_daemon(PlaceId::local(), "v1.4.0".to_owned())
         .await
         .unwrap();
     assert_eq!(
@@ -1422,4 +1427,70 @@ async fn update_daemon_restarts_calmly_without_dropping_session_attachment() {
 
     let _ = shutdown.send(());
     thread.join().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn places_keep_host_first_remotes_in_order_and_local_last_across_install_and_remove() {
+    let host = Host::new();
+    let removed = Arc::new(Mutex::new(Vec::new()));
+    let removed_by_place = removed.clone();
+    let places = Places::start(
+        vec![
+            PlaceConfig {
+                id: PlaceId::host(),
+                label: "vps".to_owned(),
+                target: Ok(Target::Unix(host.socket())),
+            },
+            PlaceConfig {
+                id: PlaceId::parse("render").unwrap(),
+                label: "render".to_owned(),
+                target: Ok(Target::Unix(host.socket())),
+            },
+            PlaceConfig {
+                id: PlaceId::local(),
+                label: "local".to_owned(),
+                target: Ok(Target::Unix(host.socket())),
+            },
+        ],
+        Arc::new(|_| {}),
+        Arc::new(|_: &Split| {}),
+        Arc::new(|_: &BrowserOpened| {}),
+        Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
+        Arc::new(move |place: &PlaceId| {
+            removed_by_place.lock().unwrap().push(place.clone());
+        }),
+    );
+    let order = |places: &Places| -> Vec<String> {
+        places
+            .snapshots()
+            .into_iter()
+            .map(|snapshot| snapshot.place.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(order(&places), ["host", "render", "local"]);
+
+    places.install_place(PlaceConfig {
+        id: PlaceId::parse("build-box").unwrap(),
+        label: "Build Box".to_owned(),
+        target: Ok(Target::Unix(host.socket())),
+    });
+    assert_eq!(order(&places), ["host", "render", "build-box", "local"]);
+
+    let attachments = Attachments::default();
+    places
+        .remove_place(&PlaceId::parse("build-box").unwrap(), &attachments)
+        .await;
+    assert_eq!(order(&places), ["host", "render", "local"]);
+    assert_eq!(
+        removed.lock().unwrap().as_slice(),
+        &[PlaceId::parse("build-box").unwrap()]
+    );
+
+    places.remove_place(&PlaceId::host(), &attachments).await;
+    assert_eq!(order(&places), ["render", "local"]);
+    assert_eq!(
+        removed.lock().unwrap().as_slice(),
+        &[PlaceId::parse("build-box").unwrap(), PlaceId::host()]
+    );
 }

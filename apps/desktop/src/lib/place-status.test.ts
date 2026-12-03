@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
 
-import type { PlaceSnapshot } from "@/lib/ipc"
+import type { PlaceSnapshot, Settings } from "@/lib/ipc"
 
-import { placeChoices, placeDot, placeText } from "./place-status"
+import { placeAddress, placeChoices, placeDot, placeText } from "./place-status"
 
 describe("place choices", () => {
   it("disables a place that is not connected and names its state", () => {
@@ -38,5 +38,31 @@ describe("place choices", () => {
     expect(placeText(targeted)).toBe("updating to 1.5.0")
     expect(placeText(untargeted)).toBe("updating")
     expect(placeChoices([targeted])).toEqual([{ value: "host", label: "vps · updating to 1.5.0", disabled: true }])
+  })
+})
+
+describe("placeAddress", () => {
+  const settings: Settings = {
+    host: { address: "100.64.0.7:4433", name: "vps" },
+    hosts: [
+      { id: "host", address: "100.64.0.7:4433", name: "vps" },
+      { id: "mac", address: "100.64.0.8:4433", name: "Mac" },
+    ],
+    hostError: null,
+    localRemoteAccess: false,
+    skillFolders: [],
+    appVersion: "1.5.0",
+    protocolVersion: 3,
+  }
+
+  it("resolves local and configured remote addresses", () => {
+    expect(placeAddress("local", settings)).toBe("this computer")
+    expect(placeAddress("host", settings)).toBe("100.64.0.7:4433")
+    expect(placeAddress("mac", settings)).toBe("100.64.0.8:4433")
+    expect(placeAddress("missing", settings)).toBe("not set")
+  })
+
+  it("falls back to the legacy host address for the host place", () => {
+    expect(placeAddress("host", { ...settings, hosts: [] })).toBe("100.64.0.7:4433")
   })
 })

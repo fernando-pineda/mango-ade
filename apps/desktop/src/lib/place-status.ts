@@ -1,4 +1,10 @@
-import type { PlaceId, PlaceSnapshot, Settings } from "@/lib/ipc"
+import {
+  DEFAULT_HOST_PLACE_ID,
+  isLocalPlace,
+  type PlaceId,
+  type PlaceSnapshot,
+  type Settings,
+} from "@/lib/ipc"
 
 type PlaceChoice = { value: PlaceId; label: string; disabled: boolean }
 
@@ -34,7 +40,7 @@ export function placeText(snapshot: PlaceSnapshot): string {
     case "lost":
       return "reconnecting"
     case "unreachable":
-      return snapshot.place === "local" ? "not running" : "unreachable"
+      return isLocalPlace(snapshot.place) ? "not running" : "unreachable"
     case "mismatch":
       return snapshot.status.update === "app" ? "app needs update" : "daemon needs update"
     case "unsupported":
@@ -45,7 +51,11 @@ export function placeText(snapshot: PlaceSnapshot): string {
 }
 
 export function placeAddress(place: PlaceId, settings: Settings): string {
-  return place === "local" ? "this computer" : (settings.host?.address ?? "not set")
+  if (isLocalPlace(place)) return "this computer"
+  const configured = settings.hosts.find((host) => host.id === place)?.address
+  if (configured !== undefined) return configured
+  if (place === DEFAULT_HOST_PLACE_ID) return settings.host?.address ?? "not set"
+  return "not set"
 }
 
 export function placeChoices(places: readonly PlaceSnapshot[]): PlaceChoice[] {

@@ -1,6 +1,6 @@
 import { findPane } from "@/layout/tree"
-import type { PlaceSnapshot, Settings } from "@/lib/ipc"
-import { placeText } from "@/lib/place-status"
+import { isLocalPlace, type PlaceSnapshot, type Settings } from "@/lib/ipc"
+import { isConnected, placeText } from "@/lib/place-status"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import type { AgentLayout } from "@/state/workspace"
 
@@ -28,27 +28,28 @@ export const TOUCH_KEYS: readonly TouchKey[] = [
 
 const encoder = new TextEncoder()
 
-export function hostPlace(places: readonly PlaceSnapshot[]): PlaceSnapshot | undefined {
-  return places.find((snapshot) => snapshot.place === "host")
+export function remotePlaces(places: readonly PlaceSnapshot[]): PlaceSnapshot[] {
+  return places.filter((snapshot) => !isLocalPlace(snapshot.place))
 }
 
-export function hostPlaces(places: readonly PlaceSnapshot[]): PlaceSnapshot[] {
-  const host = hostPlace(places)
-  return host === undefined ? [] : [host]
-}
-
-export function hostSessions(sessions: ReadonlyMap<SessionKey, SessionEntry>): ReadonlyMap<SessionKey, SessionEntry> {
+export function remoteSessions(
+  sessions: ReadonlyMap<SessionKey, SessionEntry>,
+): ReadonlyMap<SessionKey, SessionEntry> {
   const filtered = new Map<SessionKey, SessionEntry>()
   for (const [key, entry] of sessions) {
-    if (entry.place === "host") filtered.set(key, entry)
+    if (!isLocalPlace(entry.place)) filtered.set(key, entry)
   }
   return filtered
 }
 
+export function primaryRemotePlace(places: readonly PlaceSnapshot[]): PlaceSnapshot | undefined {
+  return remotePlaces(places)[0]
+}
+
 export function needsHostSetup(places: readonly PlaceSnapshot[], settings: Settings | null): boolean {
-  if (hostPlace(places) !== undefined) return false
+  if (remotePlaces(places).length > 0) return false
   if (settings === null) return false
-  return settings.host === null
+  return settings.hosts.length === 0 && settings.host === null
 }
 
 export function workspaceSelectedKey(workspace: {
@@ -96,10 +97,15 @@ export function encodeTouchKey(sequence: string): Uint8Array {
   return encoder.encode(sequence)
 }
 
-export function offlineBannerMessage(online: boolean, host: PlaceSnapshot | undefined): string | null {
-  if (!online) return "Offline — reconnecting…"
-  if (host === undefined) return "Connecting to Host…"
-  switch (host.status.kind) {
+function isPlaceList(
+  target: PlaceSnapshot | undefined | readonly PlaceSnapshot[],
+): target is readonly PlaceSnapshot[] {
+  return Array.isArray(target)
+}
+
+function placeBanner(place: PlaceSnapshot | undefined, connecting: string): string | null {
+  if (place === undefined) return connecting
+  switch (place.status.kind) {
     case "connected":
       return null
     case "lost":
@@ -107,12 +113,23 @@ export function offlineBannerMessage(online: boolean, host: PlaceSnapshot | unde
     case "unreachable":
       return "Host unreachable — retrying…"
     case "connecting":
-      return "Connecting to Host…"
+      return connecting
     case "updating":
       return null
     case "mismatch":
     case "unsupported":
     case "invalid":
-      return `${host.label} — ${placeText(host)}`
+      return `${place.label} — ${placeText(place)}`
   }
+}
+
+export function offlineBannerMessage(
+  online: boolean,
+  target: PlaceSnapshot | undefined | readonly PlaceSnapshot[],
+): string | null {
+  if (!online) return "Offline — reconnecting…"
+  if (!isPlaceList(target)) return placeBanner(target, "Connecting to Host…")
+  const remotes = target.filter((snapshot) => !isLocalPlace(snapshot.place))
+  if (remotes.some(isConnected)) return null
+  return placeBanner(remotes[0], "Connecting…")
 }

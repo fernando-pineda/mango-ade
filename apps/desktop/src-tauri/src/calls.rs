@@ -847,8 +847,8 @@ async fn forward_call_events<F: Family<Event = CallEvent>>(
         match event {
             CallEvent::Updated(snapshot) => {
                 publish(&CallEventDto::Updated {
-                    place,
-                    call: CallSnapshotDto::from_protocol(place, snapshot),
+                    place: place.clone(),
+                    call: CallSnapshotDto::from_protocol(place.clone(), snapshot),
                 });
             }
             CallEvent::SpokenUpdate {
@@ -857,7 +857,7 @@ async fn forward_call_events<F: Family<Event = CallEvent>>(
                 audio,
             } => {
                 publish(&CallEventDto::SpokenUpdate {
-                    place,
+                    place: place.clone(),
                     call_id,
                     text,
                     audio: audio.into(),
@@ -890,7 +890,7 @@ pub fn watch_calls(
                 Ok((CallsResponse::Accepted, mut stream)) => {
                     backoff.reset();
                     report_warning("calls", None);
-                    forward_call_events(place, &mut stream, &publish).await;
+                    forward_call_events(place.clone(), &mut stream, &publish).await;
                 }
                 Err(ClientError::Failure(RequestError::FamilyVersionMismatch(mismatch)))
                     if can_fallback_v1(mismatch) =>
@@ -911,7 +911,7 @@ pub fn watch_calls(
                                 "calls",
                                 Some(protocol_warning("calls", mismatch, true)),
                             );
-                            forward_call_events(place, &mut stream, &publish).await;
+                            forward_call_events(place.clone(), &mut stream, &publish).await;
                         }
                         Err(ClientError::Failure(RequestError::FamilyVersionMismatch(next))) => {
                             report_warning("calls", Some(protocol_warning("calls", next, false)));
@@ -1192,7 +1192,7 @@ mod tests {
             .unwrap();
         assert_eq!(clip.mime_type, "audio/mpeg");
 
-        let started = start_user_call(&connector, PlaceId::Local, 7)
+        let started = start_user_call(&connector, PlaceId::local(), 7)
             .await
             .unwrap();
         assert_eq!(started.call.call_id, "call-v1");
@@ -1203,7 +1203,7 @@ mod tests {
         let reported_clone = reported.clone();
         let notified_clone = notified.clone();
         let watcher = watch_calls(
-            PlaceId::Local,
+            PlaceId::local(),
             connector,
             Arc::new(|_| {}),
             Arc::new(move |_family, warning| {
@@ -1228,9 +1228,9 @@ mod tests {
     #[test]
     fn call_event_dto_serializes_tagged_updated_and_spoken_update() {
         let updated = CallEventDto::Updated {
-            place: PlaceId::Host,
+            place: PlaceId::host(),
             call: CallSnapshotDto::from_protocol(
-                PlaceId::Host,
+                PlaceId::host(),
                 CallSnapshot {
                     call_id: "call-1".to_owned(),
                     bot: BotId(7),
@@ -1257,7 +1257,7 @@ mod tests {
         assert_eq!(updated_json["call"]["callId"], "call-1");
 
         let spoken = CallEventDto::SpokenUpdate {
-            place: PlaceId::Host,
+            place: PlaceId::host(),
             call_id: "call-1".to_owned(),
             text: "Sure, checking now.".to_owned(),
             audio: AudioClip {

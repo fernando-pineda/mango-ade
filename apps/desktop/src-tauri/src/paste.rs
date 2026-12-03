@@ -197,7 +197,7 @@ pub async fn paste_files(
     paths: Vec<PathBuf>,
     progress: impl Fn(PasteProgress) + Sync,
 ) -> Result<String, CommandError> {
-    if place == PlaceId::Local {
+    if place.is_local() {
         let mut texts = Vec::with_capacity(paths.len());
         for path in &paths {
             tokio::fs::metadata(path)

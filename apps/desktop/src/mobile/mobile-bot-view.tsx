@@ -52,7 +52,7 @@ import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { MobileComposer } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
-import { hostPlace, offlineBannerMessage } from "./mobile-places"
+import { offlineBannerMessage, remotePlaces } from "./mobile-places"
 
 
 function MobileBotChat({
@@ -474,19 +474,24 @@ export function MobileBotView({ onOpenDrawer }: { onOpenDrawer: () => void }) {
   const places = placesStore.use((state) => state.places)
   const shown = shownBotStore.use((current) => current)
   const byPlace = botsStore.use((current) => current)
-  const host = hostPlace(places)
-  const offlineMessage = offlineBannerMessage(online, host)
+  const remotes = remotePlaces(places)
+  const shownPlace = shown?.place
+  const placeSnapshot = places.find((snapshot) => snapshot.place === shownPlace)
+  const offlineMessage = offlineBannerMessage(online, shownPlace === undefined ? remotes : placeSnapshot)
   const offline = offlineMessage !== null
-  const hostBots = byPlace.get("host")
-  const activeListedBot = shown?.place === "host" ? hostBots?.bots.find((listed) => listed.bot.id === shown.bot) ?? null : null
+  const placeBots = shownPlace === undefined ? undefined : byPlace.get(shownPlace)
+  const activeListedBot =
+    shown !== null ? (placeBots?.bots.find((listed) => listed.bot.id === shown.bot) ?? null) : null
   const activeBot = activeListedBot?.bot ?? null
-  const providers = hostBots?.providers ?? null
+  const providers = placeBots?.providers ?? null
 
   useEffect(() => {
-    if (!offline && activeBot !== null && providers === null) void loadProviders("host")
-  }, [offline, activeBot, providers])
+    if (!offline && activeBot !== null && shownPlace !== undefined && providers === null) {
+      void loadProviders(shownPlace)
+    }
+  }, [offline, activeBot, providers, shownPlace])
 
-  if (activeBot === null) {
+  if (shown === null || activeBot === null) {
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-bot-empty">
         <MobileHeader title="Bots" onOpenDrawer={onOpenDrawer} />
@@ -505,7 +510,7 @@ export function MobileBotView({ onOpenDrawer }: { onOpenDrawer: () => void }) {
       listedReplying={activeListedBot?.replying ?? false}
       offline={offline}
       offlineMessage={offlineMessage}
-      place="host"
+      place={shown.place}
       providers={providers}
       onOpenDrawer={onOpenDrawer}
     />

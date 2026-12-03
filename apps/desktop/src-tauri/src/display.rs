@@ -25,7 +25,7 @@ pub const FAILED: u8 = 4;
 pub const LIVE: u8 = 5;
 pub const PAGE: u8 = 6;
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ViewTarget {
     Session {

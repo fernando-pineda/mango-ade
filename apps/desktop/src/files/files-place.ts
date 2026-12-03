@@ -1,4 +1,4 @@
-import type { FileEntry, PlaceId, PlaceSnapshot } from "@/lib/ipc"
+import { isLocalPlace, type FileEntry, type PlaceId, type PlaceSnapshot } from "@/lib/ipc"
 import { isConnected, placeText } from "@/lib/place-status"
 
 export type FileAction = { action: "download" | "terminal" | "send"; enabled: boolean }
@@ -23,7 +23,7 @@ export function placeNotice(shown: PlaceSnapshot | undefined): string | null {
 }
 
 export function hasTransfers(place: PlaceId): boolean {
-  return place === "host"
+  return !isLocalPlace(place)
 }
 
 export function fileActions(place: PlaceId, selected: FileEntry | null): FileAction[] {

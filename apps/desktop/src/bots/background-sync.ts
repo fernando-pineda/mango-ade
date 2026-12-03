@@ -544,7 +544,7 @@ export function useBotBackgroundSync({
     if (initialReplying !== null && !isActiveStatus(statusRef.current)) {
       void controllerRef.current?.attachInitial()
     }
-  }, [place, bot])
+  }, [place, bot, initialReplying])
 
   const stopTurn = useCallback(
     (onFailure: (message: string | null) => void) => {

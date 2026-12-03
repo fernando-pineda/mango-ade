@@ -1,15 +1,19 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-vi.mock("@/lib/ipc", () => ({
-  installAppUpdate: vi.fn(),
-  latestRelease: vi.fn(),
-  loadPlaces: vi.fn(),
-  loadSettings: vi.fn(),
-  onAppUpdateProgress: vi.fn(),
-  onPlace: vi.fn(),
-  updateDaemon: vi.fn(),
-}))
+vi.mock("@/lib/ipc", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/ipc")>()
+  return {
+    ...actual,
+    installAppUpdate: vi.fn(),
+    latestRelease: vi.fn(),
+    loadPlaces: vi.fn(),
+    loadSettings: vi.fn(),
+    onAppUpdateProgress: vi.fn(),
+    onPlace: vi.fn(),
+    updateDaemon: vi.fn(),
+  }
+})
 
 import type { PlaceSnapshot, Settings } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
@@ -19,7 +23,9 @@ import { UpdatesSection } from "./updates-section"
 
 const SETTINGS: Settings = {
   host: { address: "100.64.0.7:62646", name: "vps" },
+  hosts: [],
   hostError: null,
+  localRemoteAccess: false,
   skillFolders: [],
   appVersion: "1.4.0",
   protocolVersion: 1,

@@ -31,7 +31,7 @@ export function parseBotAttachmentUrl(url: string): BotAttachmentRef | null {
   const rawSize = Number(params.get("size") ?? "0")
   const size = Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : 0
   return {
-    place: decodeURIComponent(rawPlace) as PlaceId,
+    place: decodeURIComponent(rawPlace),
     bot,
     attachmentId: decodeURIComponent(rawId),
     size,

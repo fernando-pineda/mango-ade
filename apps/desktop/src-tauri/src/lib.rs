@@ -41,7 +41,7 @@ use crate::calls::{CallEventDto, PublishCallEvent};
 use crate::display::Viewers;
 use crate::file_browser::{PublishTransfer, TransferDto, Transfers};
 use crate::keep_alive::KeepAlive;
-use crate::place::{PlaceSnapshot, Places, Publish};
+use crate::place::{PlaceSnapshot, Places, Publish, PublishRemoved};
 use crate::watch::{BrowserOpened, PublishBrowserOpened, PublishSplit, Split};
 use crate::zoom::Zoom;
 
@@ -78,8 +78,11 @@ pub fn run() -> Result<(), tauri::Error> {
             {
                 let bundled_mango = app.path().resolve_external_bin("mango")?;
                 app_update::set_bundled_daemon_path(bundled_mango.clone());
-                let diagnostics =
-                    local_daemon::ensure_running(app.handle().clone(), &bundled_mango);
+                let diagnostics = local_daemon::ensure_running(
+                    app.handle().clone(),
+                    &bundled_mango,
+                    config::local_remote_access(),
+                );
                 app.manage(diagnostics);
             }
             let handle = app.handle().clone();
@@ -113,6 +116,12 @@ pub fn run() -> Result<(), tauri::Error> {
                     eprintln!("call event not delivered: {error}");
                 }
             });
+            let handle = app.handle().clone();
+            let publish_removed: PublishRemoved = Arc::new(move |place: &config::PlaceId| {
+                if let Err(error) = handle.emit("place-removed", place) {
+                    eprintln!("place removal not delivered: {error}");
+                }
+            });
             let places = tauri::async_runtime::block_on(async {
                 Places::start(
                     config::load(),
@@ -121,6 +130,7 @@ pub fn run() -> Result<(), tauri::Error> {
                     publish_browser_opened,
                     publish_bot_report,
                     publish_call_event,
+                    publish_removed,
                 )
             });
             let handle = app.handle().clone();
@@ -209,6 +219,11 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::notification_permission_status,
             commands::request_notification_permission,
             commands::save_host,
+            commands::add_remote_host,
+            commands::update_remote_host,
+            commands::remove_remote_host,
+            commands::set_local_remote_access,
+            commands::local_tailscale_address,
             commands::save_skill_folders,
             commands::save_usage_shown,
             commands::save_usage_command,

@@ -174,7 +174,7 @@ function AddCommandRow() {
   const places = placesStore.use((state) => state.places)
   const [name, setName] = useState("")
   const [chosen, setChosen] = useState<PlaceId | null>(null)
-  const place = chosen ?? places.find(isConnected)?.place ?? "local"
+  const place = chosen ?? places.find(isConnected)?.place ?? places[0]?.place ?? "local"
   const [command, setCommand] = useState("")
   const [error, setError] = useState<string | null>(null)
   const problem = nameProblem(name, settings)

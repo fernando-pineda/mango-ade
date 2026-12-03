@@ -100,11 +100,12 @@ function PathBar({ dir, home, onOpen }: { dir: string; home: string; onOpen: (pa
   )
 }
 
-function HostTransfers({ dir, onUploadedHere }: { dir: string; onUploadedHere: () => void }) {
+function HostTransfers({ place, dir, onUploadedHere }: { place: PlaceId; dir: string; onUploadedHere: () => void }) {
   const { transfers, remove } = useTransfers((transfer) => {
     if (parentOf(transfer.remote) === dir) onUploadedHere()
   })
-  return <TransfersPanel transfers={transfers} onRemove={remove} />
+  const shown = transfers.filter((transfer) => transfer.place === place)
+  return <TransfersPanel transfers={shown} onRemove={remove} />
 }
 
 function Browser({ place, home }: { place: PlaceId; home: string }) {
@@ -140,7 +141,7 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
     transfersHere
       ? (paths, target) => {
           setStatus(null)
-          startUploads(paths, target).catch((failure: unknown) => {
+          startUploads(place, paths, target).catch((failure: unknown) => {
             setStatus(String(failure))
           })
         }
@@ -180,7 +181,7 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
       case "download":
         if (selectedPath === null) return
         setStatus(null)
-        startDownload(selectedPath).catch(fail)
+        startDownload(place, selectedPath).catch(fail)
         return
       case "terminal":
         newAgent(place, baseName(folderTarget), folderTarget, "").catch(fail)
@@ -271,7 +272,7 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
         </ContextMenu>
         <FilePreview entry={selected} path={selectedPath} place={place} />
       </div>
-      {transfersHere ? <HostTransfers dir={dir} onUploadedHere={refresh} /> : null}
+      {transfersHere ? <HostTransfers dir={dir} place={place} onUploadedHere={refresh} /> : null}
       <SendPathDialog
         path={sendTarget}
         place={place}

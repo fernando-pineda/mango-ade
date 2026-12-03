@@ -110,7 +110,7 @@ describe("compatibility notices (Desktop + Mobile)", () => {
   })
 
   it("renders a matching non-blocking dismissible Mobile compatibility notice with Open Updates", () => {
-    const html = renderToStaticMarkup(<MobileCompatibilityNotice host={V1_COMPAT_HOST} />)
+    const html = renderToStaticMarkup(<MobileCompatibilityNotice places={[V1_COMPAT_HOST]} />)
     expect(html).toContain('data-mobile-compatibility-notice="host"')
     expect(html).toContain("vps running in compatibility mode")
     expect(html).toContain("Open Updates")
@@ -119,7 +119,7 @@ describe("compatibility notices (Desktop + Mobile)", () => {
     const notice = compatibilityNoticeForPlace(V1_COMPAT_HOST)
     if (notice === null) throw new Error("expected compatibility notice")
     dismissCompatibilityNotice(notice.key)
-    expect(renderToStaticMarkup(<MobileCompatibilityNotice host={V1_COMPAT_HOST} />)).toBe("")
+    expect(renderToStaticMarkup(<MobileCompatibilityNotice places={[V1_COMPAT_HOST]} />)).toBe("")
   })
 
   it("navigates directly to Settings > Updates when Open Updates is triggered", () => {

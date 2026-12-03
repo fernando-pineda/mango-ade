@@ -255,6 +255,7 @@ pub struct PlaceSnapshot {
 }
 
 pub type Publish = Arc<dyn Fn(&PlaceSnapshot) + Send + Sync>;
+pub type PublishRemoved = Arc<dyn Fn(&PlaceId) + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
@@ -444,6 +445,7 @@ pub struct Places {
     publish_browser_opened: PublishBrowserOpened,
     publish_bot_report: PublishBotReport,
     publish_call_event: PublishCallEvent,
+    publish_removed: PublishRemoved,
     config_writes: tokio::sync::Mutex<()>,
     foreground: sync_watch::Sender<bool>,
 }
@@ -456,6 +458,7 @@ impl Places {
         publish_browser_opened: PublishBrowserOpened,
         publish_bot_report: PublishBotReport,
         publish_call_event: PublishCallEvent,
+        publish_removed: PublishRemoved,
     ) -> Self {
         let (foreground, _) = sync_watch::channel(true);
         let places = Self {
@@ -463,17 +466,19 @@ impl Places {
             board: Board {
                 snapshots: Arc::default(),
                 warnings: Arc::default(),
+                order: Arc::default(),
                 publish,
             },
             publish_split,
             publish_browser_opened,
             publish_bot_report,
             publish_call_event,
+            publish_removed,
             config_writes: tokio::sync::Mutex::new(()),
             foreground,
         };
         for config in configs {
-            places.install(config);
+            places.install_place(config);
         }
         places
     }
@@ -494,6 +499,54 @@ impl Places {
                 .update(saved.config.id, |snapshot| snapshot.label = label);
         }
         Ok(saved.moved)
+    }
+
+    pub async fn add_remote_host(
+        &self,
+        address: &str,
+        name: &str,
+        id: Option<&str>,
+    ) -> Result<PlaceId, CommandError> {
+        let _turn = self.config_writes.lock().await;
+        let saved = config::add_remote_host(address, name, id)?;
+        let id = saved.config.id.clone();
+        self.install_place(saved.config);
+        Ok(id)
+    }
+
+    pub async fn update_remote_host(
+        &self,
+        attachments: &Attachments,
+        id: &PlaceId,
+        address: &str,
+        name: &str,
+    ) -> Result<bool, CommandError> {
+        let _turn = self.config_writes.lock().await;
+        let saved = config::update_remote_host(id, address, name)?;
+        if saved.moved {
+            self.replace(saved.config, attachments).await;
+        } else {
+            let label = saved.config.label;
+            self.board
+                .update(saved.config.id, |snapshot| snapshot.label = label);
+        }
+        Ok(saved.moved)
+    }
+
+    pub async fn remove_remote_host(
+        &self,
+        attachments: &Attachments,
+        id: &PlaceId,
+    ) -> Result<(), CommandError> {
+        let _turn = self.config_writes.lock().await;
+        config::remove_remote_host(id)?;
+        self.remove_place(id, attachments).await;
+        Ok(())
+    }
+
+    pub async fn save_local_remote_access(&self, enabled: bool) -> Result<bool, CommandError> {
+        let _turn = self.config_writes.lock().await;
+        Ok(config::save_local_remote_access(enabled)?)
     }
 
     pub fn set_foreground(&self, active: bool) {
@@ -518,8 +571,24 @@ impl Places {
             }
             replaced.place.connector.close_quic().await;
         }
-        attachments.end_place(config.id).await;
-        self.install(config);
+        attachments.end_place(config.id.clone()).await;
+        self.install_place(config);
+    }
+
+    pub(crate) async fn remove_place(&self, id: &PlaceId, attachments: &Attachments) {
+        let removed = self.lock().remove(id);
+        if let Some(removed) = removed {
+            for task in &removed.tasks {
+                task.abort();
+            }
+            for task in removed.tasks {
+                let _ = task.await;
+            }
+            removed.place.connector.close_quic().await;
+        }
+        attachments.end_place(id.clone()).await;
+        self.board.remove(id);
+        (self.publish_removed)(id);
     }
 
     pub async fn save_skill_folders(
@@ -544,17 +613,18 @@ impl Places {
         Ok(config::save_usage_command(name, command)?)
     }
 
-    fn install(&self, config: PlaceConfig) {
-        let target = match config.target {
+    pub(crate) fn install_place(&self, config: PlaceConfig) {
+        let PlaceConfig { id, label, target } = config;
+        let target = match target {
             Ok(target) => target,
             Err(reason) => {
                 self.board
-                    .insert(config.id, config.label, PlaceStatus::Invalid { reason });
+                    .insert(id, label, PlaceStatus::Invalid { reason });
                 return;
             }
         };
         self.board
-            .insert(config.id, config.label, PlaceStatus::Connecting);
+            .insert(id.clone(), label, PlaceStatus::Connecting);
         let (updating_tx, updating_rx) = sync_watch::channel(None);
         let connector = Connector {
             target,
@@ -567,37 +637,38 @@ impl Places {
         let (commands, queued) = mpsc::channel(COMMAND_QUEUE);
         let (input, delivering) = input::start(connector.clone());
         let supervising = tokio::spawn(supervise(
-            config.id,
+            id.clone(),
             connector.clone(),
             queued,
             self.board.clone(),
             updating_tx.clone(),
         ));
         let board = self.board.clone();
-        let place_id = config.id;
+        let mobile_viewing_place = id.clone();
         let publish_mobile_viewing: watch::PublishMobileViewing =
             Arc::new(move |session, viewing| {
-                board.set_mobile_viewing(place_id, session, viewing);
+                board.set_mobile_viewing(mobile_viewing_place.clone(), session, viewing);
             });
         let watching = watch::start(
-            config.id,
+            id.clone(),
             connector.clone(),
             self.publish_split.clone(),
             self.publish_browser_opened.clone(),
             publish_mobile_viewing,
         );
         let warning_board = self.board.clone();
+        let warning_place = id.clone();
         let report_protocol_warning: ReportProtocolWarning = Arc::new(move |family, warning| {
-            warning_board.set_protocol_warning(place_id, family, warning);
+            warning_board.set_protocol_warning(warning_place.clone(), family, warning);
         });
         let watching_reports = bots::watch_reports(
-            config.id,
+            id.clone(),
             connector.clone(),
             self.publish_bot_report.clone(),
             report_protocol_warning.clone(),
         );
         let watching_calls = calls::watch_calls(
-            config.id,
+            id.clone(),
             connector.clone(),
             self.publish_call_event.clone(),
             report_protocol_warning,
@@ -610,7 +681,7 @@ impl Places {
             updating: updating_tx,
         });
         self.lock().insert(
-            config.id,
+            id,
             Running {
                 place,
                 tasks: [
@@ -629,9 +700,14 @@ impl Places {
     }
 
     pub fn snapshots(&self) -> Vec<PlaceSnapshot> {
-        let mut snapshots: Vec<PlaceSnapshot> = self.board.lock().values().cloned().collect();
-        snapshots.sort_by_key(|snapshot| snapshot.place != PlaceId::Host);
-        snapshots
+        let snapshots = self.board.lock();
+        self.board
+            .order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|place| snapshots.get(place).cloned())
+            .collect()
     }
 
     pub fn connector(&self, place: PlaceId) -> Result<Connector, CommandError> {
@@ -671,7 +747,8 @@ impl Places {
         session: NewSession,
     ) -> Result<SessionDto, CommandError> {
         let (reply, replied) = oneshot::channel();
-        self.send(place, Command::Create { session, reply }).await?;
+        self.send(place.clone(), Command::Create { session, reply })
+            .await?;
         replied
             .await
             .map_err(|_| CommandError::NotConnected(place))?
@@ -679,7 +756,8 @@ impl Places {
 
     pub async fn close(&self, place: PlaceId, session: SessionId) -> Result<(), CommandError> {
         let (reply, replied) = oneshot::channel();
-        self.send(place, Command::Close { session, reply }).await?;
+        self.send(place.clone(), Command::Close { session, reply })
+            .await?;
         replied
             .await
             .map_err(|_| CommandError::NotConnected(place))?
@@ -693,7 +771,7 @@ impl Places {
     ) -> Result<(), CommandError> {
         let (reply, replied) = oneshot::channel();
         self.send(
-            place,
+            place.clone(),
             Command::Rename {
                 session,
                 name,
@@ -733,7 +811,7 @@ impl Places {
     ) -> Result<(), CommandError> {
         let (reply, replied) = oneshot::channel();
         self.send(
-            place,
+            place.clone(),
             Command::Takeover {
                 session,
                 cols,
@@ -753,7 +831,7 @@ impl Places {
         session: SessionId,
         bytes: Vec<u8>,
     ) -> Result<(), CommandError> {
-        self.place(place)?
+        self.place(place.clone())?
             .input
             .send(InputChunk { session, bytes })
             .await
@@ -769,7 +847,7 @@ impl Places {
             .map_err(CommandError::Refused)?
             .to_owned();
         let target_version = crate::app_update::strip_tag_prefix(&valid_tag).to_owned();
-        let place_entry = self.place(place)?;
+        let place_entry = self.place(place.clone())?;
         let connector = place_entry.connector.clone();
         let updating = place_entry.updating.clone();
 
@@ -787,14 +865,14 @@ impl Places {
             ));
         }
         self.board.set_status(
-            place,
+            place.clone(),
             PlaceStatus::Updating {
                 target_version: Some(target_version.clone()),
             },
         );
 
         let result = self
-            .run_daemon_update(place, &connector, &valid_tag, &target_version)
+            .run_daemon_update(place.clone(), &connector, &valid_tag, &target_version)
             .await;
 
         updating.send_replace(None);
@@ -871,7 +949,8 @@ impl Places {
         let deadline = Instant::now() + UPDATING_TIMEOUT;
         tokio::time::sleep(Duration::from_millis(120)).await;
         while Instant::now() < deadline {
-            if let Some(PlaceStatus::Connected { daemon_version, .. }) = self.board.status_of(place)
+            if let Some(PlaceStatus::Connected { daemon_version, .. }) =
+                self.board.status_of(place.clone())
                 && daemon_version == expected_version
             {
                 return Ok(daemon_version);
@@ -898,7 +977,7 @@ impl Places {
     }
 
     async fn send(&self, place: PlaceId, command: Command) -> Result<(), CommandError> {
-        self.place(place)?
+        self.place(place.clone())?
             .commands
             .send(command)
             .await
@@ -917,6 +996,7 @@ impl Places {
 struct Board {
     snapshots: Arc<Mutex<HashMap<PlaceId, PlaceSnapshot>>>,
     warnings: Arc<Mutex<HashMap<PlaceId, BTreeMap<String, ProtocolWarningDto>>>>,
+    order: Arc<Mutex<Vec<PlaceId>>>,
     publish: Publish,
 }
 
@@ -932,8 +1012,9 @@ impl Board {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&place);
+        self.track(&place);
         let snapshot = PlaceSnapshot {
-            place,
+            place: place.clone(),
             label,
             status,
             sessions: Vec::new(),
@@ -941,6 +1022,36 @@ impl Board {
         };
         self.lock().insert(place, snapshot.clone());
         (self.publish)(&snapshot);
+    }
+
+    fn track(&self, place: &PlaceId) {
+        let mut order = self.order.lock().unwrap_or_else(PoisonError::into_inner);
+        if order.contains(place) {
+            return;
+        }
+        if place.is_local() {
+            order.push(place.clone());
+        } else if place.as_str() == PlaceId::HOST {
+            order.insert(0, place.clone());
+        } else {
+            let index = order
+                .iter()
+                .position(PlaceId::is_local)
+                .unwrap_or(order.len());
+            order.insert(index, place.clone());
+        }
+    }
+
+    fn remove(&self, place: &PlaceId) {
+        self.lock().remove(place);
+        self.warnings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(place);
+        self.order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|known| known != place);
     }
 
     fn update(&self, place: PlaceId, change: impl FnOnce(&mut PlaceSnapshot)) {
@@ -1001,7 +1112,7 @@ impl Board {
     ) {
         let active = {
             let mut all = self.warnings.lock().unwrap_or_else(PoisonError::into_inner);
-            let per_place = all.entry(place).or_default();
+            let per_place = all.entry(place.clone()).or_default();
             match warning {
                 Some(entry) => {
                     per_place.insert(family.to_owned(), entry);
@@ -1051,7 +1162,7 @@ async fn maybe_sync_local_daemon(
 ) -> bool {
     #[cfg(target_os = "macos")]
     {
-        if place != PlaceId::Local {
+        if !place.is_local() {
             return false;
         }
         let app_version = env!("CARGO_PKG_VERSION");
@@ -1111,7 +1222,9 @@ async fn supervise(
     let mut updating_deadline: Option<Instant> = None;
     loop {
         if !*foreground.borrow() {
-            if !refuse_commands_until_foreground(place, &mut commands, &mut foreground).await {
+            if !refuse_commands_until_foreground(place.clone(), &mut commands, &mut foreground)
+                .await
+            {
                 return;
             }
             backoff.reset();
@@ -1124,7 +1237,7 @@ async fn supervise(
                     let daemon_version = client.welcome().daemon_version.clone();
                     let display = has_display(&mut client).await;
                     let synced = maybe_sync_local_daemon(
-                        place,
+                        place.clone(),
                         &daemon_version,
                         &connector,
                         &board,
@@ -1142,7 +1255,7 @@ async fn supervise(
                     if still_waiting_for_target
                         && updating_deadline.is_some_and(|deadline| Instant::now() < deadline)
                     {
-                        board.update(place, |snapshot| {
+                        board.update(place.clone(), |snapshot| {
                             snapshot.status = PlaceStatus::Updating {
                                 target_version: connector.updating_target(),
                             };
@@ -1151,7 +1264,7 @@ async fn supervise(
                     } else {
                         updating_deadline = None;
                         updating.send_replace(None);
-                        board.update(place, |snapshot| {
+                        board.update(place.clone(), |snapshot| {
                             snapshot.status = PlaceStatus::Connected {
                                 daemon_version,
                                 display,
@@ -1159,7 +1272,15 @@ async fn supervise(
                             snapshot.sessions = sessions;
                         });
                     }
-                    match serve(place, client, &mut commands, &board, &mut foreground).await {
+                    match serve(
+                        place.clone(),
+                        client,
+                        &mut commands,
+                        &board,
+                        &mut foreground,
+                    )
+                    .await
+                    {
                         Exit::Closed => return,
                         Exit::Failed(error) => error,
                     }
@@ -1173,13 +1294,13 @@ async fn supervise(
                 *updating_deadline.get_or_insert_with(|| Instant::now() + UPDATING_TIMEOUT);
             if Instant::now() < deadline {
                 board.set_status(
-                    place,
+                    place.clone(),
                     PlaceStatus::Updating {
                         target_version: Some(target),
                     },
                 );
                 if !refuse_commands_for_duration(
-                    place,
+                    place.clone(),
                     &mut commands,
                     UPDATING_RETRY,
                     &mut foreground,
@@ -1193,8 +1314,8 @@ async fn supervise(
             updating_deadline = None;
             updating.send_replace(None);
         }
-        board.set_status(place, status_after(&error, was_connected));
-        if !refuse_commands_for(place, &mut commands, &mut backoff, &mut foreground).await {
+        board.set_status(place.clone(), status_after(&error, was_connected));
+        if !refuse_commands_for(place.clone(), &mut commands, &mut backoff, &mut foreground).await {
             return;
         }
     }
@@ -1218,28 +1339,28 @@ async fn serve(
         let result = if !*foreground.borrow() {
             tokio::select! {
                 command = commands.recv() => match command {
-                    Some(command) => run(place, command, &mut client, board).await,
+                    Some(command) => run(place.clone(), command, &mut client, board).await,
                     None => return Exit::Closed,
                 },
                 changed = foreground.changed() => {
                     if changed.is_ok() && *foreground.borrow() {
-                        refresh(place, &mut client, board).await
+                        refresh(place.clone(), &mut client, board).await
                     } else {
                         Ok(())
                     }
                 }
             }
         } else {
-            let interval = list_interval(board.has_working(place));
+            let interval = list_interval(board.has_working(place.clone()));
             tokio::select! {
-                () = tokio::time::sleep(interval) => refresh(place, &mut client, board).await,
+                () = tokio::time::sleep(interval) => refresh(place.clone(), &mut client, board).await,
                 command = commands.recv() => match command {
-                    Some(command) => run(place, command, &mut client, board).await,
+                    Some(command) => run(place.clone(), command, &mut client, board).await,
                     None => return Exit::Closed,
                 },
                 changed = foreground.changed() => {
                     if changed.is_ok() && *foreground.borrow() {
-                        refresh(place, &mut client, board).await
+                        refresh(place.clone(), &mut client, board).await
                     } else {
                         Ok(())
                     }
@@ -1374,7 +1495,7 @@ async fn request_then_refresh<T>(
                 SessionResponse::Error(error) => Err(CommandError::Refused(describe(&error))),
                 response => read(response).ok_or(CommandError::Unexpected),
             };
-            let refreshed = refresh(place, client, board).await;
+            let refreshed = refresh(place.clone(), client, board).await;
             let _ = reply.send(answer);
             refreshed
         }
@@ -1412,7 +1533,7 @@ async fn refuse_commands_until_foreground(
                 }
             }
             command = commands.recv() => match command {
-                Some(command) => refuse_command(place, command),
+                Some(command) => refuse_command(place.clone(), command),
                 None => return false,
             },
         }
@@ -1441,10 +1562,10 @@ async fn refuse_commands_for_duration(
                 if *foreground.borrow() {
                     return true;
                 }
-                return refuse_commands_until_foreground(place, commands, foreground).await;
+                return refuse_commands_until_foreground(place.clone(), commands, foreground).await;
             }
             command = commands.recv() => match command {
-                Some(command) => refuse_command(place, command),
+                Some(command) => refuse_command(place.clone(), command),
                 None => return false,
             },
         }
@@ -1475,12 +1596,13 @@ async fn refuse_commands_for(
                     backoff.reset();
                     return true;
                 }
-                let active = refuse_commands_until_foreground(place, commands, foreground).await;
+                let active =
+                    refuse_commands_until_foreground(place.clone(), commands, foreground).await;
                 backoff.reset();
                 return active;
             }
             command = commands.recv() => match command {
-                Some(command) => refuse_command(place, command),
+                Some(command) => refuse_command(place.clone(), command),
                 None => return false,
             },
         }

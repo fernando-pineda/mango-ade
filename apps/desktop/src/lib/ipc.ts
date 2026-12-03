@@ -2,7 +2,24 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import * as v from "valibot"
 
-export const placeIdSchema = v.picklist(["host", "local"])
+export const LOCAL_PLACE_ID = "local"
+export const DEFAULT_HOST_PLACE_ID = "host"
+export const PLACE_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+export const placeIdSchema = v.pipe(v.string(), v.regex(PLACE_ID_PATTERN))
+
+export type PlaceId = string
+
+export function isLocalPlace(place: PlaceId): boolean {
+  return place === LOCAL_PLACE_ID
+}
+
+export const remoteHostSchema = v.object({
+  id: placeIdSchema,
+  address: v.string(),
+  name: v.nullable(v.string()),
+})
+
+export type RemoteHost = v.InferOutput<typeof remoteHostSchema>
 
 const stateSchema = v.picklist(["working", "waiting", "done"])
 
@@ -64,7 +81,6 @@ const browserOpenedSchema = v.object({
   session: v.number(),
 })
 
-export type PlaceId = v.InferOutput<typeof placeIdSchema>
 export type Session = v.InferOutput<typeof sessionSchema>
 export type ProtocolWarning = v.InferOutput<typeof protocolWarningSchema>
 export type PlaceSnapshot = v.InferOutput<typeof placeSnapshotSchema>
@@ -84,6 +100,12 @@ export async function loadPlaces(): Promise<PlaceSnapshot[]> {
 export function onPlace(handler: (snapshot: PlaceSnapshot) => void): Promise<UnlistenFn> {
   return listen("place", (event) => {
     handler(v.parse(placeSnapshotSchema, event.payload))
+  })
+}
+
+export function onPlaceRemoved(handler: (place: PlaceId) => void): Promise<UnlistenFn> {
+  return listen("place-removed", (event) => {
+    handler(v.parse(placeIdSchema, event.payload))
   })
 }
 
@@ -313,6 +335,7 @@ const filePreviewSchema = v.variant("kind", [
 
 const transferSchema = v.object({
   id: v.number(),
+  place: placeIdSchema,
   direction: v.picklist(["upload", "download"]),
   name: v.string(),
   local: v.string(),
@@ -394,12 +417,12 @@ export async function openUrl(url: string): Promise<void> {
   await invoke("open_url", { url })
 }
 
-export async function startUploads(paths: string[], dir: string): Promise<void> {
-  await invoke("start_uploads", { paths, dir })
+export async function startUploads(place: PlaceId, paths: string[], dir: string): Promise<void> {
+  await invoke("start_uploads", { place, paths, dir })
 }
 
-export async function startDownload(path: string): Promise<void> {
-  await invoke("start_download", { path })
+export async function startDownload(place: PlaceId, path: string): Promise<void> {
+  await invoke("start_download", { place, path })
 }
 
 export async function loadTransfers(): Promise<Transfer[]> {
@@ -454,8 +477,13 @@ export async function deleteVaultEntry(place: PlaceId, name: string): Promise<vo
   await invoke("vault_delete", { place, name })
 }
 
-export async function copyVaultEntry(place: PlaceId, name: string, replace: boolean): Promise<CopyOutcome> {
-  return v.parse(copyOutcomeSchema, await invoke("vault_copy", { place, name, replace }))
+export async function copyVaultEntry(
+  place: PlaceId,
+  target: PlaceId,
+  name: string,
+  replace: boolean,
+): Promise<CopyOutcome> {
+  return v.parse(copyOutcomeSchema, await invoke("vault_copy", { place, target, name, replace }))
 }
 
 const timelineEntrySchema = v.variant("kind", [
@@ -517,7 +545,9 @@ export async function installSkill(place: PlaceId, folder: string): Promise<Skil
 
 const settingsSchema = v.object({
   host: v.nullable(v.object({ address: v.string(), name: v.nullable(v.string()) })),
+  hosts: v.array(remoteHostSchema),
   hostError: v.nullable(v.string()),
+  localRemoteAccess: v.boolean(),
   skillFolders: v.array(v.string()),
   appVersion: v.string(),
   protocolVersion: v.number(),
@@ -572,6 +602,26 @@ export async function loadSettings(): Promise<Settings> {
 
 export async function saveHost(address: string, name: string): Promise<boolean> {
   return v.parse(v.boolean(), await invoke("save_host", { address, name }))
+}
+
+export async function addRemoteHost(address: string, name: string, id?: string): Promise<PlaceId> {
+  return v.parse(placeIdSchema, await invoke("add_remote_host", { address, name, id: id ?? null }))
+}
+
+export async function updateRemoteHost(id: PlaceId, address: string, name: string): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("update_remote_host", { id, address, name }))
+}
+
+export async function removeRemoteHost(id: PlaceId): Promise<void> {
+  await invoke("remove_remote_host", { id })
+}
+
+export async function setLocalRemoteAccess(enabled: boolean): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("set_local_remote_access", { enabled }))
+}
+
+export async function localTailscaleAddress(): Promise<string | null> {
+  return v.parse(v.nullable(v.string()), await invoke("local_tailscale_address"))
 }
 
 export async function saveSkillFolders(folders: string[]): Promise<string[]> {

@@ -3,7 +3,6 @@ use mango_vault::{
 };
 use serde::Serialize;
 
-use crate::config::PlaceId;
 use crate::place::{CommandError, Connector};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -11,13 +10,6 @@ use crate::place::{CommandError, Connector};
 pub enum CopyOutcome {
     Copied,
     Exists,
-}
-
-pub fn other(place: PlaceId) -> PlaceId {
-    match place {
-        PlaceId::Host => PlaceId::Local,
-        PlaceId::Local => PlaceId::Host,
-    }
 }
 
 pub async fn entries(connector: &Connector) -> Result<Vec<EntrySummary>, CommandError> {

@@ -15,6 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
 use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 
+use crate::config::PlaceId;
 use crate::files::refused;
 use crate::place::{CommandError, Connector};
 
@@ -50,6 +51,7 @@ pub enum TransferState {
 #[serde(rename_all = "camelCase")]
 pub struct TransferDto {
     pub id: u64,
+    pub place: PlaceId,
     pub direction: Direction,
     pub name: String,
     pub local: String,
@@ -186,14 +188,20 @@ impl Transfers {
             .collect()
     }
 
-    pub async fn upload(&self, connector: &Connector, sources: Vec<PathBuf>, dir: PathBuf) {
+    pub async fn upload(
+        &self,
+        place: PlaceId,
+        connector: &Connector,
+        sources: Vec<PathBuf>,
+        dir: PathBuf,
+    ) {
         for source in sources {
             let Some(name) = transfer_name(&source) else {
-                let dto = self.blank(Direction::Upload, &source.to_string_lossy());
+                let dto = self.blank(place.clone(), Direction::Upload, &source.to_string_lossy());
                 self.fail_at_once(connector, dto, "the path does not name a file");
                 continue;
             };
-            let mut dto = self.blank(Direction::Upload, &name);
+            let mut dto = self.blank(place.clone(), Direction::Upload, &name);
             dto.local = source.to_string_lossy().into_owned();
             dto.remote = dir.join(&name).to_string_lossy().into_owned();
             match tokio::fs::metadata(&source).await {
@@ -220,13 +228,14 @@ impl Transfers {
 
     pub fn download(
         &self,
+        place: PlaceId,
         connector: &Connector,
         remote: PathBuf,
         downloads: PathBuf,
     ) -> Result<(), CommandError> {
         let name = transfer_name(&remote)
             .ok_or(CommandError::BadInput("the path does not name a file"))?;
-        let mut dto = self.blank(Direction::Download, &name);
+        let mut dto = self.blank(place, Direction::Download, &name);
         dto.remote = remote.to_string_lossy().into_owned();
         let partial = downloads.join(format!("{name}.{}.mango-download", dto.id));
         dto.local = partial.to_string_lossy().into_owned();
@@ -251,11 +260,12 @@ impl Transfers {
         Self::discard(tracked.connector, tracked.leftover);
     }
 
-    fn blank(&self, direction: Direction, name: &str) -> TransferDto {
+    fn blank(&self, place: PlaceId, direction: Direction, name: &str) -> TransferDto {
         let mut board = self.lock();
         board.next_id += 1;
         TransferDto {
             id: board.next_id,
+            place,
             direction,
             name: name.to_owned(),
             local: String::new(),

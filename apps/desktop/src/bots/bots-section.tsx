@@ -2,7 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
-import { placeIdSchema, type PlaceId } from "@/lib/ipc"
+import type { PlaceId } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import { useDocumentVisible } from "@/lib/visibility"
@@ -54,7 +54,7 @@ function useBotsRefresh(places: readonly PlaceId[]) {
   const key = places.join(",")
   const visible = useDocumentVisible()
   useEffect(() => {
-    const connected = placeIdSchema.options.filter((place) => key.split(",").includes(place))
+    const connected = key === "" ? [] : key.split(",")
     keepPlaces(connected)
     if (!visible) return
     const refresh = () => {
@@ -251,7 +251,7 @@ export function BotsSection() {
   const placeKey = connected.map((snapshot) => snapshot.place).join(",")
   useEffect(() => {
     if (!empty) return
-    for (const place of placeIdSchema.options.filter((option) => placeKey.split(",").includes(option))) {
+    for (const place of placeKey === "" ? [] : placeKey.split(",")) {
       if (botsStore.get().get(place)?.providers == null) void loadProviders(place)
     }
   }, [empty, placeKey])

@@ -124,11 +124,11 @@ mod tests {
         drop(first);
         assert!(keep_alive.is_active());
 
-        keep_alive.set_place_replying(PlaceId::Local, true);
+        keep_alive.set_place_replying(PlaceId::local(), true);
         drop(second);
         assert!(keep_alive.is_active());
 
-        keep_alive.set_place_replying(PlaceId::Local, false);
+        keep_alive.set_place_replying(PlaceId::local(), false);
         assert!(!keep_alive.is_active());
     }
 }

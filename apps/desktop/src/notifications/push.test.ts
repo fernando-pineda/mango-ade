@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { shownBotStore } from "@/bots/store"
-import type { PlaceSnapshot, Session } from "@/lib/ipc"
+import type { PlaceId, PlaceSnapshot, Session } from "@/lib/ipc"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { workspaceStore } from "@/state/workspace"
@@ -13,9 +13,9 @@ const mocks = vi.hoisted(() => ({
     (plugin: string, event: string, cb: (payload: unknown) => void) => Promise<{ unregister: () => Promise<void> }>
   >(),
   registerPushDevice: vi.fn<
-    (place: "host" | "local", token: string, environment: "sandbox" | "production", deviceName: string | null) => Promise<boolean>
+    (place: PlaceId, token: string, environment: "sandbox" | "production", deviceName: string | null) => Promise<boolean>
   >(),
-  unregisterPushDevice: vi.fn<(place: "host" | "local", token: string) => Promise<boolean>>(),
+  unregisterPushDevice: vi.fn<(place: PlaceId, token: string) => Promise<boolean>>(),
 }))
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -276,6 +276,101 @@ describe("iOS push notifications", () => {
 
     for (const spy of unregisterSpies) {
       expect(spy).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it("registers the APNs token on every connected remote place", async () => {
+    mocks.invoke.mockImplementation((cmd) => {
+      if (cmd === "plugin:mango-push|register_remote_notifications") return Promise.resolve(undefined)
+      if (cmd === "plugin:mango-push|get_push_token") {
+        return Promise.resolve({ token: "tok-multi", environment: "sandbox", deviceName: null })
+      }
+      if (cmd === "plugin:mango-push|get_initial_push_notification") return Promise.resolve(null)
+      return Promise.reject(new Error(`unexpected command ${cmd}`))
+    })
+    placesStore.set({
+      places: [
+        {
+          place: "host",
+          label: "vps",
+          status: { kind: "connected", daemonVersion: "1.3.1", display: false },
+          sessions: [],
+        },
+        {
+          place: "mac",
+          label: "Mac",
+          status: { kind: "connected", daemonVersion: "1.3.1", display: false },
+          sessions: [],
+        },
+        {
+          place: "local",
+          label: "this mac",
+          status: { kind: "connected", daemonVersion: "1.3.1", display: false },
+          sessions: [],
+        },
+      ],
+      sessions: new Map(),
+      displays: new Set(),
+    })
+
+    stop = await startPushNotifications(true)
+    await vi.waitFor(() => {
+      expect(mocks.registerPushDevice).toHaveBeenCalledWith("host", "tok-multi", "sandbox", null)
+      expect(mocks.registerPushDevice).toHaveBeenCalledWith("mac", "tok-multi", "sandbox", null)
+    })
+    expect(mocks.registerPushDevice).toHaveBeenCalledTimes(2)
+  })
+
+  it("registers the other remote places when one machine rejects the APNs token", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    mocks.invoke.mockImplementation((cmd) => {
+      if (cmd === "plugin:mango-push|register_remote_notifications") return Promise.resolve(undefined)
+      if (cmd === "plugin:mango-push|get_push_token") {
+        return Promise.resolve({ token: "tok-multi", environment: "sandbox", deviceName: null })
+      }
+      if (cmd === "plugin:mango-push|get_initial_push_notification") return Promise.resolve(null)
+      return Promise.reject(new Error(`unexpected command ${cmd}`))
+    })
+    mocks.registerPushDevice.mockImplementation((place) => {
+      if (place === "host") return Promise.reject(new Error("push unsupported"))
+      return Promise.resolve(true)
+    })
+    placesStore.set({
+      places: [
+        {
+          place: "host",
+          label: "vps",
+          status: { kind: "connected", daemonVersion: "1.3.1", display: false },
+          sessions: [],
+        },
+        {
+          place: "mac",
+          label: "Mac",
+          status: { kind: "connected", daemonVersion: "1.3.1", display: false },
+          sessions: [],
+        },
+      ],
+      sessions: new Map(),
+      displays: new Set(),
+    })
+
+    try {
+      stop = await startPushNotifications(true)
+      await vi.waitFor(() => {
+        expect(mocks.registerPushDevice).toHaveBeenCalledWith("host", "tok-multi", "sandbox", null)
+        expect(mocks.registerPushDevice).toHaveBeenCalledWith("mac", "tok-multi", "sandbox", null)
+      })
+
+      notificationPermissionStore.set("denied")
+      notificationPermissionStore.set("granted")
+      await vi.waitFor(() => {
+        expect(
+          mocks.registerPushDevice.mock.calls.filter(([place]) => place === "host").length,
+        ).toBeGreaterThanOrEqual(2)
+      })
+      expect(mocks.registerPushDevice.mock.calls.filter(([place]) => place === "mac")).toHaveLength(1)
+    } finally {
+      consoleError.mockRestore()
     }
   })
 })

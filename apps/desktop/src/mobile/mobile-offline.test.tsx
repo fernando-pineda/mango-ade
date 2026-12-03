@@ -702,7 +702,7 @@ describe("mobile offline resilience", () => {
             mobileViewing: true,
           },
         }}
-        host={hostSnapshot({ kind: "lost", reason: "dropped" })}
+        places={[hostSnapshot({ kind: "lost", reason: "dropped" })]}
         resizePaused={false}
         sessions={new Map()}
         onNewAgent={() => {}}
