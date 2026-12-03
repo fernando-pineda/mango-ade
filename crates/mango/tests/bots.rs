@@ -715,8 +715,24 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     );
 
     let agent = host.reporting_worker(bot).await;
-    let parent = agent.0.to_string();
-    let child = host.session(&["--parent", &parent, "--name", "child", "--", "cat"]);
+    let nested = mango(&host.dir)
+        .args([
+            "session",
+            "new",
+            "--parent",
+            &agent.0.to_string(),
+            "--name",
+            "child",
+            "--",
+            "cat",
+        ])
+        .output()
+        .unwrap();
+    assert!(!nested.status.success());
+    assert!(
+        String::from_utf8_lossy(&nested.stderr).contains("bot workers cannot start sessions"),
+        "{nested:?}"
+    );
     let plain = host.worker(bot, "plain", &["cat"]).await;
     let claims = host
         .worker(
@@ -731,7 +747,6 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
         .await;
     let owned_by_owner = host.reporting_agent();
     for (target, reason) in [
-        (child, "has not reported a status"),
         (plain, "has not reported a status"),
         (claims, "has not reported a status"),
         (owned_by_owner, "not one of your workers"),
@@ -767,7 +782,6 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let listed = said(&host.turn(bot, "tool agents {}").await);
     let listed_id = |id: SessionId| listed.contains(&format!("\\\"id\\\":{},", id.0));
     assert!(listed_id(agent), "{listed}");
-    assert!(listed_id(child), "{listed}");
     assert!(!listed_id(owned_by_owner), "{listed}");
 
     let bin = host.dir.join("agent-bin");
@@ -856,7 +870,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     host.mango(&["session", "close", &plain.0.to_string()]);
     host.mango(&["session", "close", &claims.0.to_string()]);
     host.mango(&["session", "close", &owned_by_owner.0.to_string()]);
-    host.mango(&["session", "close", "--tree", &parent]);
+    host.mango(&["session", "close", &agent.0.to_string()]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1518,26 +1532,30 @@ async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to
         .unwrap();
     assert_eq!(outside.status.code(), Some(2));
 
-    let run_in_child = |parent: SessionId, name: &str, cmd: &str| -> (SessionId, String) {
-        let script = format!(
+    let exit_line = |cmd: &str| {
+        format!(
             "{cmd} > /tmp/mango-rep-$$.out 2>&1; code=$?; printf 'EXIT:%s:%s\\n' \"$code\" \"$(tr '\\n' ' ' < /tmp/mango-rep-$$.out)\"; rm -f /tmp/mango-rep-$$.out; exec sleep 60"
-        );
+        )
+    };
+    let run_in_owner_child = |name: &str, cmd: &str| -> String {
         let child = host.session(&[
             "--parent",
-            &parent.0.to_string(),
+            &bystander.0.to_string(),
             "--name",
             name,
             "--",
             "sh",
             "-c",
-            &script,
+            &exit_line(cmd),
         ]);
-        let line = host.line_starting(child, "EXIT:");
-        (child, line)
+        host.line_starting(child, "EXIT:")
+    };
+    let run_in_worker = async |name: &str, cmd: &str| -> (SessionId, String) {
+        let worker = host.worker(bot, name, &["sh", "-c", &exit_line(cmd)]).await;
+        (worker, host.line_starting(worker, "EXIT:"))
     };
 
-    let (_, unsolicited) = run_in_child(
-        bystander,
+    let unsolicited = run_in_owner_child(
         "unsolicited-child",
         &format!("{MANGO} report {} \"unsolicited update\"", bot.0),
     );
@@ -1546,28 +1564,37 @@ async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to
         "{unsolicited}"
     );
 
-    let (_, wrong_bot) = run_in_child(
-        delegated,
-        "wrong-bot-child",
+    let (_, wrong_bot) = run_in_worker(
+        "wrong-bot-worker",
         &format!("{MANGO} report {} \"wrong bot\"", other_bot.0),
-    );
+    )
+    .await;
     assert!(
         wrong_bot.starts_with("1:") && wrong_bot.contains("is not a worker of bot"),
         "{wrong_bot}"
     );
 
-    let (_, empty_msg) = run_in_child(
-        delegated,
-        "empty-msg-child",
+    let (_, empty_msg) = run_in_worker(
+        "empty-msg-worker",
         &format!("{MANGO} report {} \"   \"", bot.0),
-    );
+    )
+    .await;
     assert!(
         empty_msg.starts_with("1:") && empty_msg.contains("empty"),
         "{empty_msg}"
     );
 
-    let (_, spoofed) = run_in_child(
-        bystander,
+    let (_, nested) = run_in_worker(
+        "nesting-worker",
+        &format!("{MANGO} session new --name nested -- cat"),
+    )
+    .await;
+    assert!(
+        !nested.starts_with("0:") && nested.contains("bot workers cannot start sessions"),
+        "{nested}"
+    );
+
+    let spoofed = run_in_owner_child(
         "spoof-child",
         &format!(
             "MANGO_SESSION={} {MANGO} report {} \"spoofed\"",
@@ -1579,11 +1606,11 @@ async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to
         "{spoofed}"
     );
 
-    let (child, child_ok) = run_in_child(
-        delegated,
+    let (child, child_ok) = run_in_worker(
         "sub-worker",
         &format!("{MANGO} report {} \"PR #42 opened: auth fix\"", bot.0),
-    );
+    )
+    .await;
     assert!(child_ok.starts_with("0:"), "{child_ok}");
 
     let live_event = tokio::time::timeout(Duration::from_secs(5), watch_events.next())
@@ -2745,7 +2772,6 @@ async fn bot_create_agent_spawns_top_level_and_child_agents_delivers_prompt_and_
     assert_eq!(failed_tool(&spawned_plain), None, "{spawned_plain:?}");
     let spawned_text = said(&spawned_plain);
     assert!(spawned_text.contains("plain-worker"), "{spawned_text}");
-    assert!(spawned_text.contains("top-level"), "{spawned_text}");
 
     let listed: Vec<mango_protocol::session::SessionInfo> =
         serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
@@ -2757,30 +2783,26 @@ async fn bot_create_agent_spawns_top_level_and_child_agents_delivers_prompt_and_
     assert_eq!(plain_info.cwd, workdir.to_string_lossy());
     assert_eq!(plain_info.command, vec!["cat", "-u"]);
 
-    let child_spawn = host
-        .turn(
-            bot,
-            &format!(
-                "tool create_agent {}",
-                serde_json::json!({
-                    "name": "child-worker",
-                    "program": "cat",
-                    "parent": plain_info.id.0,
-                })
-            ),
-        )
-        .await;
-    assert_eq!(failed_tool(&child_spawn), None, "{child_spawn:?}");
-    let listed_after_child: Vec<mango_protocol::session::SessionInfo> =
-        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
-    let child_info = listed_after_child
-        .iter()
-        .find(|info| info.name == "child-worker")
-        .expect("child-worker in session ls");
-    assert_eq!(child_info.parent, Some(plain_info.id));
-    let owners = host.owners().await;
-    assert_eq!(owners[&plain_info.id], Some(bot));
-    assert_eq!(owners[&child_info.id], Some(bot));
+    assert_eq!(host.owners().await[&plain_info.id], Some(bot));
+    let with_parent = said(
+        &host
+            .turn(
+                bot,
+                &format!(
+                    "tool create_agent {}",
+                    serde_json::json!({
+                        "name": "child-worker",
+                        "program": "cat",
+                        "parent": plain_info.id.0,
+                    })
+                ),
+            )
+            .await,
+    );
+    assert!(
+        with_parent.contains("\"isError\":true") && with_parent.contains("parent"),
+        "{with_parent}"
+    );
 
     let spawned_prompted = host
         .turn(
@@ -2849,10 +2871,6 @@ async fn bot_create_agent_spawns_top_level_and_child_agents_delivers_prompt_and_
         (
             serde_json::json!({ "name": "bad-ctrl", "program": "cat\n" }),
             "control characters",
-        ),
-        (
-            serde_json::json!({ "name": "bad-parent", "program": "cat", "parent": 999_999 }),
-            "not one of your workers",
         ),
     ] {
         let refused = host.turn(bot, &format!("tool create_agent {args}")).await;
@@ -3244,7 +3262,7 @@ async fn default_and_custom_instructions_and_turn_reminders_persist_and_inject_e
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn bot_close_agent_closes_session_and_subtree() {
+async fn bot_close_agent_closes_its_workers() {
     let host = Host::start();
     let bot = create(&host, None).await;
     let workdir = host.dir.join("close-workdir");
@@ -3272,21 +3290,6 @@ async fn bot_close_agent_closes_session_and_subtree() {
         .find(|info| info.name == "parent-close")
         .expect("parent-close in session ls");
 
-    let spawn_child = host
-        .turn(
-            bot,
-            &format!(
-                "tool create_agent {}",
-                serde_json::json!({
-                    "name": "child-close",
-                    "program": "cat",
-                    "parent": parent.id.0,
-                })
-            ),
-        )
-        .await;
-    assert_eq!(failed_tool(&spawn_child), None, "{spawn_child:?}");
-
     let spawn_solo = host
         .turn(
             bot,
@@ -3304,10 +3307,6 @@ async fn bot_close_agent_closes_session_and_subtree() {
 
     let listed: Vec<mango_protocol::session::SessionInfo> =
         serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
-    let child = listed
-        .iter()
-        .find(|info| info.name == "child-close")
-        .expect("child-close in session ls");
     let solo = listed
         .iter()
         .find(|info| info.name == "solo-close")
@@ -3354,7 +3353,6 @@ async fn bot_close_agent_closes_session_and_subtree() {
         tree_reply.contains(&parent.id.0.to_string()),
         "{tree_reply}"
     );
-    assert!(tree_reply.contains(&child.id.0.to_string()), "{tree_reply}");
 
     let listed_after: Vec<mango_protocol::session::SessionInfo> =
         serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
@@ -3388,14 +3386,7 @@ async fn worker_limit_comes_from_config_and_deleting_a_bot_closes_its_workers() 
     let other = create(&host, None).await;
 
     let first = host.worker(bot, "first", &["cat"]).await;
-    let nested = host.session(&[
-        "--parent",
-        &first.0.to_string(),
-        "--name",
-        "nested",
-        "--",
-        "cat",
-    ]);
+    let second = host.worker(bot, "second", &["cat"]).await;
     let over_limit = host
         .request(BotsRequest::CreateWorker {
             bot,
@@ -3425,7 +3416,7 @@ async fn worker_limit_comes_from_config_and_deleting_a_bot_closes_its_workers() 
     let foreign = host.worker(other, "foreign", &["cat"]).await;
     let mine = host.session(&["--name", "mine", "--", "cat"]);
     let owners = host.owners().await;
-    assert_eq!(owners[&nested], Some(bot));
+    assert_eq!(owners[&second], Some(bot));
     assert_eq!(owners[&mine], None);
 
     assert_eq!(
@@ -3434,7 +3425,7 @@ async fn worker_limit_comes_from_config_and_deleting_a_bot_closes_its_workers() 
     );
     let owners = host.owners().await;
     assert!(!owners.contains_key(&first), "{owners:?}");
-    assert!(!owners.contains_key(&nested), "{owners:?}");
+    assert!(!owners.contains_key(&second), "{owners:?}");
     assert_eq!(owners[&foreign], Some(other));
     assert_eq!(owners[&mine], None);
 

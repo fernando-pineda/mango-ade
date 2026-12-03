@@ -22,7 +22,9 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
          agent program, its args and the project directory). You see and act only on your own workers: agents lists \
          them, prompt_agent delegates a task to one, read_agent and wait_agent inspect its \
          terminal, and close_agent closes it when it is finished or unneeded. Sessions the owner \
-         started are not yours and are refused. You can also search the web with web_search, read \
+         started are not yours and are refused. Workers sit directly under you and cannot \
+         start sessions of their own; inside a worker, the coding agent may use its own \
+         in-process subagents. You can also search the web with web_search, read \
          public web pages with web_fetch, invoke connected Composio MCP tools (composio_list, \
          composio_execute), discover and message other bots across this machine and connected peer \
          machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
@@ -539,7 +541,6 @@ pub(crate) fn agents(sessions: &[SessionInfo]) -> String {
             json!({
                 "id": session.id.0,
                 "name": session.name,
-                "parent": session.parent.map(|parent| parent.0),
                 "program": session.program.clone().or_else(|| session.command.first().cloned()),
                 "directory": session.cwd,
                 "status": session.status.as_ref().map(|status| json!({

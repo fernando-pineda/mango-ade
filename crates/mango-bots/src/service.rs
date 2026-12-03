@@ -119,7 +119,6 @@ pub trait Host: Send + Sync + 'static {
     fn agents(&self) -> impl Future<Output = Result<Vec<OwnedSession>, String>> + Send;
     fn create_agent(
         &self,
-        parent: Option<SessionId>,
         bot: BotId,
         name: &str,
         cwd: Option<&str>,
@@ -2513,7 +2512,7 @@ impl<H: Host> Shared<H> {
                 program,
                 args,
                 cwd,
-                parent,
+                parent: _,
                 prompt,
             } => self
                 .create_agent(
@@ -2523,7 +2522,6 @@ impl<H: Host> Shared<H> {
                         program: &program,
                         args,
                         cwd: cwd.as_deref(),
-                        parent,
                         prompt: prompt.as_deref(),
                     },
                 )
@@ -3131,10 +3129,6 @@ impl<H: Host> Shared<H> {
         if spec.args.iter().any(|arg| arg.contains('\0')) {
             return Err("program arguments cannot contain null bytes".to_owned());
         }
-        let parent_cwd = match spec.parent {
-            Some(parent) => Some(PathBuf::from(self.worker(bot, parent).await?.cwd)),
-            None => None,
-        };
         let default_cwd = self.host.default_agent_cwd().await;
         let home = match std::env::var_os("HOME").filter(|value| !value.is_empty()) {
             Some(value) => Some(PathBuf::from(value)),
@@ -3146,17 +3140,12 @@ impl<H: Host> Shared<H> {
                 .find(|(key, value)| key == "HOME" && !value.is_empty())
                 .map(|(_, value)| PathBuf::from(value)),
         };
-        let cwd = resolve_agent_cwd(
-            spec.cwd,
-            parent_cwd.as_deref(),
-            default_cwd.as_deref(),
-            home.as_deref(),
-        )?;
+        let cwd = resolve_agent_cwd(spec.cwd, default_cwd.as_deref(), home.as_deref())?;
         let mut command = Vec::with_capacity(1 + spec.args.len());
         command.push(program.to_owned());
         command.extend(spec.args);
         let created = self
-            .spawn_worker(bot, spec.parent, name, Some(cwd.as_str()), command)
+            .spawn_worker(bot, name, Some(cwd.as_str()), command)
             .await?;
         let prompt_status = match spec.prompt.map(str::trim).filter(|text| !text.is_empty()) {
             Some(prompt_text) => {
@@ -3177,11 +3166,8 @@ impl<H: Host> Shared<H> {
                 bot.0
             ),
         };
-        let parent_note = created
-            .parent
-            .map_or_else(|| "top-level".to_owned(), |id| format!("parent {}", id.0));
         Ok(format!(
-            "created agent {} (name: \"{}\", program: {}, cwd: {}, {parent_note}); {prompt_status}",
+            "created worker {} (name: \"{}\", program: {}, cwd: {}); {prompt_status}",
             created.id.0, created.name, program, created.cwd
         ))
     }
@@ -3194,7 +3180,7 @@ impl<H: Host> Shared<H> {
         command: Vec<String>,
     ) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
-        self.spawn_worker(bot, None, name, cwd, command)
+        self.spawn_worker(bot, name, cwd, command)
             .await
             .map(BotsResponse::Worker)
             .map_err(BotsError::Refused)
@@ -3203,7 +3189,6 @@ impl<H: Host> Shared<H> {
     async fn spawn_worker(
         &self,
         bot: BotId,
-        parent: Option<SessionId>,
         name: &str,
         cwd: Option<&str>,
         command: Vec<String>,
@@ -3220,9 +3205,7 @@ impl<H: Host> Shared<H> {
                 bot.0, self.config.max_workers
             ));
         }
-        self.host
-            .create_agent(parent, bot, name, cwd, command)
-            .await
+        self.host.create_agent(bot, name, cwd, command).await
     }
 
     async fn workers(&self, bot: BotId) -> Result<Vec<SessionInfo>, String> {
@@ -3250,12 +3233,8 @@ impl<H: Host> Shared<H> {
     }
 
     async fn close_workers(&self, bot: BotId) -> Result<(), String> {
-        let workers = self.workers(bot).await?;
-        for root in workers.iter().filter(|info| {
-            info.parent
-                .is_none_or(|parent| workers.iter().all(|other| other.id != parent))
-        }) {
-            self.host.close_agent(root.id, true).await?;
+        for worker in self.workers(bot).await? {
+            self.host.close_agent(worker.id, true).await?;
         }
         Ok(())
     }
@@ -3348,7 +3327,6 @@ struct NewAgent<'a> {
     program: &'a str,
     args: Vec<String>,
     cwd: Option<&'a str>,
-    parent: Option<SessionId>,
     prompt: Option<&'a str>,
 }
 
@@ -3358,7 +3336,6 @@ fn is_agent_not_ready(error: &str) -> bool {
 
 fn resolve_agent_cwd(
     requested: Option<&str>,
-    parent_cwd: Option<&Path>,
     default_cwd: Option<&Path>,
     home: Option<&Path>,
 ) -> Result<String, String> {
@@ -3371,21 +3348,13 @@ fn resolve_agent_cwd(
         if expanded.is_absolute() {
             return Ok(expanded.display().to_string());
         }
-        if let Some(parent) = parent_cwd {
-            return Ok(parent.join(expanded).display().to_string());
-        }
         if let Some(base) = default_cwd.filter(|dir| !is_home_or_root(dir, home)) {
             return Ok(base.join(expanded).display().to_string());
         }
         return Err(
-            "working directory must be an absolute project path when no parent or project workspace directory is available"
+            "working directory must be an absolute project path when no project workspace directory is available"
                 .to_owned(),
         );
-    }
-    if let Some(parent) = parent_cwd
-        && !parent.as_os_str().is_empty()
-    {
-        return Ok(parent.display().to_string());
     }
     if let Some(default_dir) = default_cwd {
         if !is_home_or_root(default_dir, home) {
@@ -4051,41 +4020,32 @@ mod tests {
     }
 
     #[test]
-    fn resolve_agent_cwd_refuses_home_or_root_default_and_uses_project_or_parent() {
+    fn resolve_agent_cwd_refuses_home_or_root_default_and_uses_project() {
         let home = Path::new("/home/alice");
         let project = Path::new("/home/alice/worktrees/app");
-        let parent = Path::new("/home/alice/worktrees/parent");
 
-        let home_err = resolve_agent_cwd(None, None, Some(home), Some(home)).unwrap_err();
+        let home_err = resolve_agent_cwd(None, Some(home), Some(home)).unwrap_err();
         assert!(home_err.contains("refusing to default"), "{home_err}");
 
-        let root_err = resolve_agent_cwd(None, None, Some(Path::new("/")), Some(home)).unwrap_err();
+        let root_err = resolve_agent_cwd(None, Some(Path::new("/")), Some(home)).unwrap_err();
         assert!(root_err.contains("refusing to default"), "{root_err}");
 
-        let missing_err = resolve_agent_cwd(None, None, None, Some(home)).unwrap_err();
+        let missing_err = resolve_agent_cwd(None, None, Some(home)).unwrap_err();
         assert!(missing_err.contains("is required"), "{missing_err}");
 
         assert_eq!(
-            resolve_agent_cwd(None, None, Some(project), Some(home)).unwrap(),
+            resolve_agent_cwd(None, Some(project), Some(home)).unwrap(),
             "/home/alice/worktrees/app"
         );
         assert_eq!(
-            resolve_agent_cwd(None, Some(parent), Some(home), Some(home)).unwrap(),
-            "/home/alice/worktrees/parent"
-        );
-        assert_eq!(
-            resolve_agent_cwd(Some("~/repos/demo"), None, Some(home), Some(home)).unwrap(),
+            resolve_agent_cwd(Some("~/repos/demo"), Some(home), Some(home)).unwrap(),
             "/home/alice/repos/demo"
         );
         assert_eq!(
-            resolve_agent_cwd(Some("sub"), Some(parent), Some(home), Some(home)).unwrap(),
-            "/home/alice/worktrees/parent/sub"
-        );
-        assert_eq!(
-            resolve_agent_cwd(Some("sub"), None, Some(project), Some(home)).unwrap(),
+            resolve_agent_cwd(Some("sub"), Some(project), Some(home)).unwrap(),
             "/home/alice/worktrees/app/sub"
         );
-        assert!(resolve_agent_cwd(Some("sub"), None, Some(home), Some(home)).is_err());
-        assert!(resolve_agent_cwd(Some("   "), None, Some(project), Some(home)).is_err());
+        assert!(resolve_agent_cwd(Some("sub"), Some(home), Some(home)).is_err());
+        assert!(resolve_agent_cwd(Some("   "), Some(project), Some(home)).is_err());
     }
 }

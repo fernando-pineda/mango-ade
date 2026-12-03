@@ -34,7 +34,6 @@ impl<I: IdentitySource> Host for BotHost<I> {
 
     async fn create_agent(
         &self,
-        parent: Option<SessionId>,
         bot: BotId,
         name: &str,
         cwd: Option<&str>,
@@ -49,13 +48,7 @@ impl<I: IdentitySource> Host for BotHost<I> {
             }
         }
         self.sessions
-            .create_session(
-                parent,
-                Some(bot),
-                name.to_owned(),
-                cwd.map(str::to_owned),
-                command,
-            )
+            .create_worker(bot, name.to_owned(), cwd.map(str::to_owned), command)
             .await
             .map_err(describe)
     }

@@ -197,16 +197,18 @@ describe("sidebar rows", () => {
 })
 
 describe("merged bot rows", () => {
-  it("nests a bot's workers at any depth under the bot row", () => {
+  it("lists a bot's workers as leaf rows under the bot row", () => {
     const bot = botEntry(1, "Builder", "idle")
     const rows = sidebarRows(
-      [entry(10, null, "working", 0, 1), entry(11, 10, "done", 0, 1), entry(12, 11, "working", 0, 1)],
+      [entry(10, null, "working", 0, 1), entry(11, null, "done", 0, 1)],
       new Set(),
       new Set(),
       [bot],
     )
-    expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "--s11", "---s12"])
+    expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "-s11"])
     expect(rows[1]).toMatchObject({ kind: "bot", hasChildren: true, collapsed: false })
+    expect(rows[2]).toMatchObject({ kind: "session", hasChildren: false, guides: [true] })
+    expect(rows[3]).toMatchObject({ kind: "session", hasChildren: false, guides: [false] })
   })
 
   it("places a worker whose parent is not owned directly under the bot", () => {
@@ -283,26 +285,19 @@ describe("merged bot rows", () => {
   it("counts only top-level rows in section counts", () => {
     const bot = botEntry(1, "Builder", "working")
     const rows = sidebarRows(
-      [entry(10, null, "working", 0, 1), entry(11, 10, "working", 0, 1), entry(20, null, "done")],
+      [entry(10, null, "working", 0, 1), entry(11, null, "working", 0, 1), entry(20, null, "done")],
       new Set(),
       new Set(),
       [bot],
     )
-    expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "--s11", "Done 1", "s20"])
+    expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "-s11", "Done 1", "s20"])
   })
 
   it("selects the bot row when a worker is hidden under a collapsed bot", () => {
     const bot = botEntry(1, "Builder", "working")
-    const sessions = [entry(10, null, "working", 0, 1), entry(11, 10, "working", 0, 1)]
+    const sessions = [entry(10, null, "working", 0, 1), entry(11, null, "working", 0, 1)]
     const rows = sidebarRows(sessions, new Set(), new Set([botRowKey(bot)]), [bot])
     expect(visibleSessionRowKey(rows, sessions, "local:11", [bot])).toBe(botRowKey(bot))
     expect(rows[1]).toMatchObject({ kind: "bot", rowKey: botRowKey(bot) })
-  })
-
-  it("selects the nearest visible worker when a nested worker is hidden", () => {
-    const bot = botEntry(1, "Builder", "working")
-    const sessions = [entry(10, null, "working", 0, 1), entry(11, 10, "working", 0, 1)]
-    const rows = sidebarRows(sessions, new Set(), new Set(["local:10"]), [bot])
-    expect(visibleSessionRowKey(rows, sessions, "local:11", [bot])).toBe("local:10")
   })
 })

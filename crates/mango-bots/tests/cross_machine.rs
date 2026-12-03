@@ -91,7 +91,6 @@ impl Host for QuicBotHost {
 
     async fn create_agent(
         &self,
-        _parent: Option<SessionId>,
         _bot: BotId,
         _name: &str,
         _cwd: Option<&str>,

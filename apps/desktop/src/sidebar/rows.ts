@@ -144,35 +144,30 @@ function groupSessions(
 }
 
 type SessionTree = {
-  roots: Map<string | null, SessionEntry[]>
+  roots: SessionEntry[]
   children: Map<SessionKey, SessionEntry[]>
   parentRow: Map<SessionKey, string | null>
 }
 
 function sessionTree(groups: SessionGroups): SessionTree {
-  const byKey = new Map(groups.all.map((entry) => [entry.key, entry]))
-  const group = new Map<SessionKey, string | null>()
-  for (const entry of groups.unowned) group.set(entry.key, null)
-  for (const [owner, members] of groups.workers) {
-    for (const entry of members) group.set(entry.key, owner)
-  }
-  const roots = new Map<string | null, SessionEntry[]>()
+  const unowned = new Set(groups.unowned.map((entry) => entry.key))
+  const roots: SessionEntry[] = []
   const children = new Map<SessionKey, SessionEntry[]>()
   const parentRow = new Map<SessionKey, string | null>()
-  for (const entry of groups.all) {
-    const owner = group.get(entry.key) ?? null
-    const parent = entry.parentKey === null ? undefined : byKey.get(entry.parentKey)
-    if (parent !== undefined && group.get(parent.key) === owner) {
-      const siblings = children.get(parent.key)
+  for (const entry of groups.unowned) {
+    const parent = entry.parentKey
+    if (parent !== null && unowned.has(parent)) {
+      const siblings = children.get(parent)
       if (siblings) siblings.push(entry)
-      else children.set(parent.key, [entry])
-      parentRow.set(entry.key, parent.key)
+      else children.set(parent, [entry])
+      parentRow.set(entry.key, parent)
       continue
     }
-    const siblings = roots.get(owner)
-    if (siblings) siblings.push(entry)
-    else roots.set(owner, [entry])
-    parentRow.set(entry.key, owner === null ? null : botRowKey(owner))
+    roots.push(entry)
+    parentRow.set(entry.key, null)
+  }
+  for (const [owner, members] of groups.workers) {
+    for (const entry of members) parentRow.set(entry.key, botRowKey(owner))
   }
   return { roots, children, parentRow }
 }
@@ -208,8 +203,7 @@ export function sidebarRows(
     botsBySection.get(botRollupSection(entry, workers))?.push(entry)
   }
   const agentsBySection = new Map<Section, SessionEntry[]>(SECTIONS.map((section) => [section.id, []]))
-  const agents = tree.roots.get(null) ?? []
-  for (const agent of agents) {
+  for (const agent of tree.roots) {
     agentsBySection
       .get(sectionOf(agent.session, pinned.has(agent.key), hasWorkingDescendant(agent.key)))
       ?.push(agent)
@@ -246,9 +240,8 @@ export function sidebarRows(
       workerKeys: workers.map((worker) => worker.key),
     })
     if (isCollapsed) return
-    const roots = tree.roots.get(entry.key) ?? []
-    roots.forEach((worker, index) => {
-      addTree(worker, [index < roots.length - 1])
+    workers.forEach((worker, index) => {
+      addTree(worker, [index < workers.length - 1])
     })
   }
 

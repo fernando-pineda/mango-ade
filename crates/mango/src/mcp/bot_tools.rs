@@ -21,23 +21,22 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "agents",
-            description: "List your workers: the terminal sessions you created (and their children) with id, name, parent, program, directory and reported status.",
+            description: "List your workers: the terminal sessions you created, with id, name, program, directory and reported status.",
             input_schema: || object(json!({}), &[]),
             annotations: READS,
             call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::Agents)),
         },
         Tool {
             name: "create_agent",
-            description: "Launch a new worker: a terminal session you own, running the coding agent program you choose in a project directory, and return its session id. When prompt is provided, it also sends the initial task; the worker reports back via `mango report`. Each bot has a limit of live workers.",
+            description: "Launch a new worker directly under you: a terminal session you own, running the coding agent program you choose in a project directory, and return its session id. Workers cannot start sessions of their own. When prompt is provided, it also sends the initial task; the worker reports back via `mango report`. Each bot has a limit of live workers.",
             input_schema: || {
                 object(
                     json!({
                         "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Display name for the new agent session." },
                         "program": { "type": "string", "minLength": 1, "description": "Program or executable name to launch in the session." },
                         "args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra CLI arguments passed to the program." },
-                        "dir": { "type": "string", "description": "Working directory for the agent (alias: cwd). Pass an explicit project directory for top-level agents; defaults to the parent session's directory when parent is set, or the daemon's project directory if not $HOME or /." },
+                        "dir": { "type": "string", "description": "Working directory for the worker (alias: cwd). Pass an explicit project directory; defaults to the daemon's project directory if not $HOME or /." },
                         "cwd": { "type": "string", "description": "Alias for dir: working directory for the agent." },
-                        "parent": { "type": "integer", "minimum": 0, "description": "Optional parent session id, one of your workers. Omit to create a top-level worker." },
                         "prompt": { "type": "string", "minLength": 1, "description": "Optional initial task/prompt to send immediately after creation." },
                     }),
                     &["name", "program"],
@@ -585,7 +584,6 @@ struct CreateAgentArguments {
     args: Option<Vec<String>>,
     dir: Option<String>,
     cwd: Option<String>,
-    parent: Option<SessionId>,
     prompt: Option<String>,
 }
 
@@ -603,7 +601,7 @@ fn create_agent(arguments: CreateAgentArguments) -> Result<Action, CommandError>
         program: arguments.program,
         args: arguments.args.unwrap_or_default(),
         cwd,
-        parent: arguments.parent,
+        parent: None,
         prompt: arguments.prompt,
     })
 }

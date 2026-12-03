@@ -204,16 +204,15 @@ impl SessionService {
         self.0.read(session, last).await
     }
 
-    pub async fn create_session(
+    pub async fn create_worker(
         &self,
-        parent: Option<SessionId>,
-        owner_bot: Option<BotId>,
+        bot: BotId,
         name: String,
         cwd: Option<String>,
         command: Vec<String>,
     ) -> Result<SessionInfo, SessionError> {
         self.0
-            .create_session(parent, owner_bot, name, cwd, command)
+            .create_session(None, Some(bot), name, cwd, command)
             .await
     }
 
@@ -355,6 +354,13 @@ impl Service for SessionService {
     }
 
     fn authorize(&self, caller: Caller, request: &SessionRequest) -> Result<(), String> {
+        if let SessionRequest::Create {
+            parent: Some(parent),
+            ..
+        } = request
+        {
+            self.0.refuse_worker_parent(*parent)?;
+        }
         match caller {
             Caller::Owner => Ok(()),
             Caller::Session(session) => self.0.session_may(session, request),
@@ -492,6 +498,20 @@ impl Shared {
         stored.into_iter().map(|session| session.id).find(|id| {
             read_spec(&self.session_dir(*id)).is_ok_and(|spec| key_of(&spec).as_ref() == Some(key))
         })
+    }
+
+    fn refuse_worker_parent(&self, parent: SessionId) -> Result<(), String> {
+        let stored = self
+            .store
+            .get(parent)
+            .map_err(|error| format!("cannot read session {}: {error}", parent.0))?;
+        match stored.and_then(|stored| stored.owner_bot) {
+            Some(bot) => Err(format!(
+                "session {} is a worker of bot {}; bot workers cannot start sessions, use your own in-process subagents instead",
+                parent.0, bot.0
+            )),
+            None => Ok(()),
+        }
     }
 
     fn require_tree(&self, caller: SessionId, target: SessionId) -> Result<(), String> {
@@ -912,12 +932,9 @@ impl Shared {
         if command.is_empty() {
             return Err(SessionError::EmptyCommand);
         }
-        let (parent_cwd, owner_bot) = match parent {
-            Some(parent) => {
-                let parent = self.live_parent(parent)?;
-                (Some(parent.cwd), parent.owner_bot)
-            }
-            None => (None, owner_bot),
+        let parent_cwd = match parent {
+            Some(parent) => Some(self.parent_cwd(parent)?),
+            None => None,
         };
         let cwd = match (cwd, parent_cwd) {
             (Some(cwd), _) => std::path::absolute(cwd),
@@ -969,14 +986,16 @@ impl Shared {
         }
     }
 
-    fn live_parent(&self, parent: SessionId) -> Result<StoredSession, SessionError> {
+    fn parent_cwd(&self, parent: SessionId) -> Result<PathBuf, SessionError> {
         let live = self.session(parent)?;
         if live.is_closing() {
             return Err(SessionError::NotFound(parent));
         }
-        self.store
+        let stored = self
+            .store
             .get(parent)?
-            .ok_or(SessionError::NotFound(parent))
+            .ok_or(SessionError::NotFound(parent))?;
+        Ok(stored.cwd)
     }
 
     fn list(&self) -> Result<Vec<SessionInfo>, SessionError> {
