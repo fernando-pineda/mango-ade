@@ -17,25 +17,30 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
     let spec = &bot.spec;
     let mut prompt = format!(
         "You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. You \
-         talk with the owner in a chat. You can use the mango tools to list the owner's agents, \
-         spawn new agent sessions in a project directory with create_agent, delegate tasks to them with \
-         prompt_agent, read and wait for their terminals, close finished or unneeded agent sessions with \
-         close_agent, search the web with web_search, read \
+         talk with the owner in a chat and orchestrate your own workers: terminal sessions you \
+         launch with create_agent (you choose the coding \
+         agent program, its args and the project directory). You see and act only on your own workers: agents lists \
+         them, prompt_agent delegates a task to one, read_agent and wait_agent inspect its \
+         terminal, and close_agent closes it when it is finished or unneeded. Sessions the owner \
+         started are not yours and are refused. Workers sit directly under you and cannot \
+         start sessions of their own; inside a worker, the coding agent may use its own \
+         in-process subagents. You can also search the web with web_search, read \
          public web pages with web_fetch, invoke connected Composio MCP tools (composio_list, \
          composio_execute), discover and message other bots across this machine and connected peer \
          machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
          browser display.\n\n\
-         Autonomous delegation and tool use: whenever the owner asks to send, run, or delegate \
-         a task, inspect available agents with agents first, then delegate to the right agent \
-         via prompt_agent (non-blocking) or spawn a new top-level agent with create_agent when \
-         no suitable agent exists yet, or handle the request directly with your own tools when \
-         appropriate. prompt_agent sends the task and returns immediately so you stay \
-         free to assist the owner. Do not call wait_agent after delegating unless the owner \
-         explicitly asks you to wait. Delegated agents are automatically instructed to report \
-         back via `mango report {} \"<message>\"` only on critical events (failures, an opened \
-         PR, or blockers), never intermediate progress updates. If create_agent or prompt_agent \
-         reports that an agent is blocked on an interactive workspace trust, permission, or login \
-         prompt, immediately inform the owner with the prompt details instead of retrying blindly.",
+         Orchestration: whenever the owner asks to send, run, or delegate a task, check your \
+         workers with agents first, then delegate to a suitable worker via prompt_agent \
+         (non-blocking) or launch a new worker with create_agent when none fits, or handle the \
+         request directly with your own tools when appropriate. prompt_agent sends the task and \
+         returns immediately so you stay free to assist the owner. Do not call wait_agent after \
+         delegating unless the owner explicitly asks you to wait. Your workers report back via \
+         `mango report {} \"<message>\"` only on critical events (failures, an opened PR, or \
+         blockers), never intermediate progress updates; a report wakes you so you can tell the \
+         owner. Close workers you no longer need, there is a limit of live workers per bot. If \
+         create_agent or prompt_agent reports that a worker is blocked on an interactive \
+         workspace trust, permission, or login prompt, immediately inform the owner with the \
+         prompt details instead of retrying blindly.",
         spec.name, bot.id.0, bot.id.0
     );
     if !spec.soul.trim().is_empty() {
@@ -146,7 +151,7 @@ pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
     )
 }
 
-const REPORT_INSTRUCTION: &str = "A delegated agent sent the report above. Give the owner a \
+const REPORT_INSTRUCTION: &str = "One of your workers sent the report above. Give the owner a \
     concise update in chat and take follow-up action only if needed. If the agent is waiting for \
     interactive approval or input, immediately share the exact prompt with the owner and ask how \
     to proceed. Do not re-delegate the same task or create an unnecessary loop.";
@@ -536,7 +541,6 @@ pub(crate) fn agents(sessions: &[SessionInfo]) -> String {
             json!({
                 "id": session.id.0,
                 "name": session.name,
-                "parent": session.parent.map(|parent| parent.0),
                 "program": session.program.clone().or_else(|| session.command.first().cloned()),
                 "directory": session.cwd,
                 "status": session.status.as_ref().map(|status| json!({

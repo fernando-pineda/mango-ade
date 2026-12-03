@@ -6,6 +6,7 @@ import { MobileApp } from "@/mobile/mobile-app"
 import { BotDialogs } from "@/bots/bot-dialogs"
 import { CallOverlay } from "@/bots/call-overlay"
 import { startCallEvents } from "@/bots/calls-store"
+import { botWorkerStore } from "@/bots/store"
 import { report } from "@/lib/report"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { FilesScreen } from "@/files/files-screen"
@@ -31,6 +32,7 @@ const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default
 function DesktopApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [newAgentOpen, setNewAgentOpen] = useState(false)
+  const workerRequest = botWorkerStore.use((current) => current)
   const view = viewStore.use((current) => current)
   const shownTab = useShownTab()
 
@@ -48,7 +50,7 @@ function DesktopApp() {
 
   return (
     <div className="flex h-full">
-      <AgentsSidebar onNewAgent={openNewAgent} />
+      <AgentsSidebar />
       <main className="flex min-w-0 flex-1 flex-col">
         <DaemonStartupBanner />
         <div className="min-h-0 flex-1">
@@ -75,7 +77,15 @@ function DesktopApp() {
       <ConnectionBanner />
       <ZoomToast />
       <CommandPalette open={paletteOpen} onNewAgent={openNewAgent} onOpenChange={setPaletteOpen} />
-      <NewAgentDialog open={newAgentOpen} onOpenChange={setNewAgentOpen} />
+      <NewAgentDialog
+        open={newAgentOpen || workerRequest !== null}
+        worker={workerRequest === null ? null : { place: workerRequest.place, bot: workerRequest.bot.id }}
+        onOpenChange={(open) => {
+          if (open) return
+          setNewAgentOpen(false)
+          botWorkerStore.set(null)
+        }}
+      />
       <CloseDialog />
       <BotDialogs />
       <CallOverlay />

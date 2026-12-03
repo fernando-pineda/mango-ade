@@ -4,7 +4,7 @@ import { PlaceSwitch } from "@/components/place-switch"
 import { ConfirmDialog } from "@/dialogs/confirm-dialog"
 import type { PlaceId } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
-import { placesStore } from "@/state/places"
+import { ownedSessionCount, placesStore } from "@/state/places"
 
 import { BotDialog } from "./bot-dialog"
 import { botDeletionStore, botEditorStore, botsStore, loadProviders, refreshBots, removeBot, showBot } from "./store"
@@ -52,14 +52,20 @@ function EditorDialog() {
 
 function DeletionDialog() {
   const deletion = botDeletionStore.use((current) => current)
+  const sessions = placesStore.use((state) => state.sessions)
   const [shown, setShown] = useState(deletion)
   if (deletion !== null && deletion !== shown) setShown(deletion)
+  const workers = shown === null ? 0 : ownedSessionCount(sessions, shown.place, shown.bot.id)
+  const workerNote =
+    workers === 0
+      ? ""
+      : ` This also closes ${String(workers)} worker ${workers === 1 ? "session" : "sessions"}.`
   return (
     <ConfirmDialog
       confirmation={
         shown && {
           title: `Delete ${shown.bot.spec.name}?`,
-          detail: "Its conversation, memory, workspace and screen are removed. This cannot be undone.",
+          detail: `Its conversation, memory, workspace and screen are removed. This cannot be undone.${workerNote}`,
           action: "Delete",
           run: () => removeBot(shown.place, shown.bot.id),
         }

@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Evidence, Service};
+use mango_protocol::bots::BotId;
 use mango_protocol::session::{
-    AgentState, ReportedStatus, Session, SessionError, SessionEvent, SessionId, SessionInfo,
-    SessionKey, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
+    AgentState, OwnedSession, ReportedStatus, Session, SessionError, SessionEvent, SessionId,
+    SessionInfo, SessionKey, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
 };
 use rustix::process::Signal;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -195,22 +196,24 @@ impl SessionService {
         self.0.session_with_key(key)
     }
 
-    pub fn infos(&self) -> Result<Vec<SessionInfo>, SessionError> {
-        self.0.list()
+    pub fn infos(&self) -> Result<Vec<OwnedSession>, SessionError> {
+        self.0.list_owned()
     }
 
     pub async fn last_lines(&self, session: SessionId, last: u32) -> Result<String, SessionError> {
         self.0.read(session, last).await
     }
 
-    pub async fn create_session(
+    pub async fn create_worker(
         &self,
-        parent: Option<SessionId>,
+        bot: BotId,
         name: String,
         cwd: Option<String>,
         command: Vec<String>,
     ) -> Result<SessionInfo, SessionError> {
-        self.0.create_session(parent, name, cwd, command).await
+        self.0
+            .create_session(None, Some(bot), name, cwd, command)
+            .await
     }
 
     pub async fn close_session(
@@ -303,6 +306,7 @@ impl Service for SessionService {
                 command,
             } => shared.create(parent, name, cwd, command).await,
             SessionRequest::List => shared.list().map(SessionResponse::Sessions),
+            SessionRequest::ListOwned => shared.list_owned().map(SessionResponse::OwnedSessions),
             SessionRequest::Close { session, tree } => shared.close(session, tree).await,
             SessionRequest::Rename { session, name } => shared.rename(session, &name),
             SessionRequest::Attach {
@@ -350,6 +354,13 @@ impl Service for SessionService {
     }
 
     fn authorize(&self, caller: Caller, request: &SessionRequest) -> Result<(), String> {
+        if let SessionRequest::Create {
+            parent: Some(parent),
+            ..
+        } = request
+        {
+            self.0.refuse_worker_parent(*parent)?;
+        }
         match caller {
             Caller::Owner => Ok(()),
             Caller::Session(session) => self.0.session_may(session, request),
@@ -444,6 +455,7 @@ impl Shared {
             SessionRequest::Layout { session, .. } => self.require_tree(caller, *session),
             SessionRequest::Status { .. }
             | SessionRequest::List
+            | SessionRequest::ListOwned
             | SessionRequest::Read { .. }
             | SessionRequest::Scrollback { .. }
             | SessionRequest::Timeline { .. }
@@ -486,6 +498,20 @@ impl Shared {
         stored.into_iter().map(|session| session.id).find(|id| {
             read_spec(&self.session_dir(*id)).is_ok_and(|spec| key_of(&spec).as_ref() == Some(key))
         })
+    }
+
+    fn refuse_worker_parent(&self, parent: SessionId) -> Result<(), String> {
+        let stored = self
+            .store
+            .get(parent)
+            .map_err(|error| format!("cannot read session {}: {error}", parent.0))?;
+        match stored.and_then(|stored| stored.owner_bot) {
+            Some(bot) => Err(format!(
+                "session {} is a worker of bot {}; bot workers cannot start sessions, use your own in-process subagents instead",
+                parent.0, bot.0
+            )),
+            None => Ok(()),
+        }
     }
 
     fn require_tree(&self, caller: SessionId, target: SessionId) -> Result<(), String> {
@@ -889,7 +915,7 @@ impl Shared {
         cwd: Option<String>,
         command: Vec<String>,
     ) -> Outcome {
-        self.create_session(parent, name, cwd, command)
+        self.create_session(parent, None, name, cwd, command)
             .await
             .map(SessionResponse::Created)
     }
@@ -897,6 +923,7 @@ impl Shared {
     async fn create_session(
         self: &Arc<Self>,
         parent: Option<SessionId>,
+        owner_bot: Option<BotId>,
         name: String,
         cwd: Option<String>,
         command: Vec<String>,
@@ -917,6 +944,7 @@ impl Shared {
         .map_err(|error| SessionError::Launch(format!("cannot resolve the directory: {error}")))?;
         let id = self.store.insert(&NewSession {
             parent,
+            owner_bot,
             name: &name,
             cwd: &cwd,
             command: &command,
@@ -933,6 +961,7 @@ impl Shared {
             rows: DEFAULT_ROWS,
             status: None,
             status_at_ms: 0,
+            owner_bot,
         };
         let dir = self.session_dir(id);
         let started = match DirBuilder::new().mode(0o700).create(dir.path()) {
@@ -970,15 +999,30 @@ impl Shared {
     }
 
     fn list(&self) -> Result<Vec<SessionInfo>, SessionError> {
+        Ok(self
+            .list_owned()?
+            .into_iter()
+            .map(|owned| owned.info)
+            .collect())
+    }
+
+    fn list_owned(&self) -> Result<Vec<OwnedSession>, SessionError> {
         let stored = self.store.all()?;
         let sessions = self.sessions();
         let infos = stored
             .iter()
-            .filter_map(|stored| match sessions.get(&stored.id) {
-                Some(live) => Some(live_info(stored, live)),
-                None => self
-                    .exit_recorded(stored.id)
-                    .then(|| info(stored, 0, stored.status_at_ms, None)),
+            .filter_map(|stored| {
+                let info = match sessions.get(&stored.id) {
+                    Some(live) => live_info(stored, live),
+                    None if self.exit_recorded(stored.id) => {
+                        info(stored, 0, stored.status_at_ms, None)
+                    }
+                    None => return None,
+                };
+                Some(OwnedSession {
+                    info,
+                    owner_bot: stored.owner_bot,
+                })
             })
             .collect();
         Ok(infos)

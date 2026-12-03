@@ -48,6 +48,7 @@ function entry(place: string, id: number, name: string): SessionEntry {
       program: "agy",
       running: true,
       mobileViewing: false,
+      ownerBot: null,
     },
   }
 }

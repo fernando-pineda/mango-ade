@@ -64,6 +64,8 @@ export type BotEditor = { place: PlaceId | null; bot: Bot | null }
 
 export type BotDeletion = { place: PlaceId; bot: Bot }
 
+export type BotWorkerRequest = { place: PlaceId; bot: Bot }
+
 export const botsStore = createStore<ReadonlyMap<PlaceId, PlaceBots>>(new Map())
 
 export const shownBotStore = createStore<ShownBot | null>(null)
@@ -71,6 +73,8 @@ export const shownBotStore = createStore<ShownBot | null>(null)
 export const botEditorStore = createStore<BotEditor | null>(null)
 
 export const botDeletionStore = createStore<BotDeletion | null>(null)
+
+export const botWorkerStore = createStore<BotWorkerRequest | null>(null)
 
 export const chatRevisionStore = createStore<number>(0)
 

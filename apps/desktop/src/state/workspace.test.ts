@@ -91,6 +91,7 @@ describe("browser tabs and browserOpened", () => {
               running: true,
               program: null,
               mobileViewing: false,
+              ownerBot: null,
             },
           },
         ]

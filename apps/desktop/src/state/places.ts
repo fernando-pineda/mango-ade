@@ -100,6 +100,18 @@ export function subtreeSize(sessions: ReadonlyMap<SessionKey, SessionEntry>, key
   return size
 }
 
+export function ownedSessionCount(
+  sessions: ReadonlyMap<SessionKey, SessionEntry>,
+  place: PlaceId,
+  bot: number,
+): number {
+  let count = 0
+  for (const entry of sessions.values()) {
+    if (entry.place === place && entry.session.ownerBot === bot) count += 1
+  }
+  return count
+}
+
 export const placesStore = createStore<PlacesState>({ places: [], sessions: new Map(), displays: new Set() })
 
 export function displaysOf(displays: ReadonlySet<PlaceId>): (key: SessionKey) => boolean {

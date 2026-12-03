@@ -10,6 +10,7 @@ use mango_protocol::bots::{
     DiscoveredMcp, Effort, ListedBot, Model, Outcome, Part, Provider, ProviderStatus, Role,
     ScrollDirection, TaskRunStatus,
 };
+use mango_protocol::session::SessionInfo;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tokio::task::JoinHandle;
@@ -725,6 +726,29 @@ fn provider_list(response: BotsResponse) -> Result<Vec<ProviderDto>, CommandErro
 pub async fn models(connector: &Connector, provider: String) -> Result<Vec<Model>, CommandError> {
     match request(connector, BotsRequest::Models { provider }).await? {
         BotsResponse::Models(models) => Ok(models),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn create_worker(
+    connector: &Connector,
+    bot: u64,
+    name: String,
+    cwd: Option<String>,
+    command: Vec<String>,
+) -> Result<SessionInfo, CommandError> {
+    match request(
+        connector,
+        BotsRequest::CreateWorker {
+            bot: BotId(bot),
+            name,
+            cwd,
+            command,
+        },
+    )
+    .await?
+    {
+        BotsResponse::Worker(info) => Ok(info),
         _ => Err(CommandError::Unexpected),
     }
 }

@@ -17,7 +17,8 @@ use mango_protocol::bots::{
     Effort, ListedBot, Login, Model, Outcome, Part, PeerBot, Provider, ProviderStatus, Role,
     TaskRunStatus,
 };
-use mango_protocol::session::{SessionId, SessionInfo};
+use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
@@ -40,6 +41,7 @@ const DATABASE: &str = "bots.sqlite3";
 const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
 pub const DEFAULT_COMPACT_AFTER: Duration = Duration::from_secs(30 * 60);
 pub const DEFAULT_COMPACT_MIN_MESSAGES: usize = 4;
+pub const DEFAULT_MAX_WORKERS: usize = 8;
 const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
@@ -114,10 +116,10 @@ pub struct BotNotification {
 }
 
 pub trait Host: Send + Sync + 'static {
-    fn agents(&self) -> impl Future<Output = Result<Vec<SessionInfo>, String>> + Send;
+    fn agents(&self) -> impl Future<Output = Result<Vec<OwnedSession>, String>> + Send;
     fn create_agent(
         &self,
-        parent: Option<SessionId>,
+        bot: BotId,
         name: &str,
         cwd: Option<&str>,
         command: Vec<String>,
@@ -195,6 +197,26 @@ pub struct BotsConfig {
     pub task_poll_interval: Option<Duration>,
     pub compact_after: Duration,
     pub compact_min_messages: usize,
+    pub max_workers: usize,
+}
+
+#[derive(Default, Deserialize)]
+struct WorkerLimitFile {
+    bots: Option<WorkerLimitSection>,
+}
+
+#[derive(Default, Deserialize)]
+struct WorkerLimitSection {
+    max_workers: Option<usize>,
+}
+
+pub fn read_max_workers(config_path: &Path) -> usize {
+    std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|text| toml::from_str::<WorkerLimitFile>(&text).ok())
+        .and_then(|file| file.bots)
+        .and_then(|bots| bots.max_workers)
+        .unwrap_or(DEFAULT_MAX_WORKERS)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -789,6 +811,16 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::Create(spec) => shared.create(spec),
             BotsRequest::Update { bot, spec } => shared.update(bot, spec),
             BotsRequest::Delete(bot) => shared.delete(bot).await,
+            BotsRequest::CreateWorker {
+                bot,
+                name,
+                cwd,
+                command,
+            } => {
+                shared
+                    .create_worker(bot, &name, cwd.as_deref(), command)
+                    .await
+            }
             BotsRequest::History(bot) => shared.history(bot),
             BotsRequest::Send { bot, text, images } => {
                 shared.clone().send(bot, text, images, Vec::new(), events)
@@ -1149,6 +1181,8 @@ impl<H: Host> Shared<H> {
     }
 
     async fn delete(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        self.close_workers(bot).await.map_err(BotsError::Agent)?;
         self.store.delete(bot)?;
         let turn = self.discard_agent(bot);
         if let Some(turn) = turn {
@@ -1258,22 +1292,21 @@ impl<H: Host> Shared<H> {
         let agents = self.host.agents().await.map_err(BotsError::Agent)?;
         let caller = agents
             .iter()
-            .find(|info| info.id == session)
+            .find(|owned| owned.info.id == session)
             .ok_or_else(|| BotsError::Refused(format!("unknown session {}", session.0)))?;
-        let chain = ancestors(&agents, session);
-        if !self.store.has_delegation(bot, &chain)? {
+        if caller.owner_bot != Some(bot) {
             return Err(BotsError::Refused(format!(
-                "session {} was not delegated work by bot {}",
+                "session {} is not a worker of bot {}",
                 session.0, bot.0
             )));
         }
         let bot_name = bot_record.spec.name.clone();
-        let agent_name = caller.name.clone();
+        let agent_name = caller.info.name.clone();
         let entry = ChatMessage {
             role: Role::Agent {
                 session,
                 name: agent_name.clone(),
-                program: caller.program.clone(),
+                program: caller.info.program.clone(),
             },
             parts: vec![Part::Text(trimmed.to_owned())],
             sent_at_ms: now_ms(),
@@ -1308,24 +1341,13 @@ impl<H: Host> Shared<H> {
                 return;
             }
         };
-        let chain = ancestors(&agents, session);
-        let bots = match self.store.delegated_bots(&chain) {
-            Ok(bots) => bots,
-            Err(error) => {
-                eprintln!(
-                    "bots cannot query delegations for waiting session {}: {error:?}",
-                    session.0
-                );
-                return;
-            }
-        };
-        if bots.is_empty() {
+        let Some(waiting) = agents.iter().find(|owned| owned.info.id == session) else {
             return;
-        }
-        let program = agents
-            .iter()
-            .find(|info| info.id == session)
-            .and_then(|info| info.program.clone());
+        };
+        let Some(bot) = waiting.owner_bot else {
+            return;
+        };
+        let program = waiting.info.program.clone();
         let detail = match text.map(str::trim).filter(|value| !value.is_empty()) {
             Some(detail) => detail.to_owned(),
             None => self
@@ -1342,48 +1364,45 @@ impl<H: Host> Shared<H> {
              Ask the owner how to proceed right away (or inspect with read_agent) before the CLI times out."
         );
         let now = Instant::now();
-        for bot in bots {
-            let bot_record = match self.store.bot(bot) {
-                Ok(record) => record,
-                Err(_) => continue,
-            };
-            {
-                let mut live = self.live();
-                let key = (bot, session);
-                if live.waiting_alerts.get(&key).is_some_and(|(last, at)| {
-                    last == &detail && now.duration_since(*at) < WAITING_ALERT_DEDUP
-                }) {
-                    continue;
-                }
-                live.waiting_alerts.insert(key, (detail.clone(), now));
+        let Ok(bot_record) = self.store.bot(bot) else {
+            return;
+        };
+        {
+            let mut live = self.live();
+            let key = (bot, session);
+            if live.waiting_alerts.get(&key).is_some_and(|(last, at)| {
+                last == &detail && now.duration_since(*at) < WAITING_ALERT_DEDUP
+            }) {
+                return;
             }
-            let bot_name = bot_record.spec.name.clone();
-            let entry = ChatMessage {
-                role: Role::Agent {
-                    session,
-                    name: name.to_owned(),
-                    program: program.clone(),
-                },
-                parts: vec![Part::Text(alert_text.clone())],
-                sent_at_ms: now_ms(),
-            };
-            if let Err(error) = self.clone().deliver_incoming(bot_record, entry) {
-                eprintln!(
-                    "bots cannot deliver waiting alert for session {} to bot {}: {error:?}",
-                    session.0, bot.0
-                );
-                continue;
-            }
-            self.host.notify_bot(BotNotification {
-                bot,
-                bot_name,
-                kind: BotNotificationKind::AgentReport {
-                    session,
-                    agent_name: name.to_owned(),
-                    text: alert_text.clone(),
-                },
-            });
+            live.waiting_alerts.insert(key, (detail.clone(), now));
         }
+        let bot_name = bot_record.spec.name.clone();
+        let entry = ChatMessage {
+            role: Role::Agent {
+                session,
+                name: name.to_owned(),
+                program,
+            },
+            parts: vec![Part::Text(alert_text.clone())],
+            sent_at_ms: now_ms(),
+        };
+        if let Err(error) = self.clone().deliver_incoming(bot_record, entry) {
+            eprintln!(
+                "bots cannot deliver waiting alert for session {} to bot {}: {error:?}",
+                session.0, bot.0
+            );
+            return;
+        }
+        self.host.notify_bot(BotNotification {
+            bot,
+            bot_name,
+            kind: BotNotificationKind::AgentReport {
+                session,
+                agent_name: name.to_owned(),
+                text: alert_text,
+            },
+        });
     }
 
     fn deliver_incoming(
@@ -2402,39 +2421,29 @@ impl<H: Host> Shared<H> {
     async fn perform(self: Arc<Self>, bot: BotId, action: Action) -> Result<Outcome, String> {
         let done = |text: &str| Ok(Outcome::Text(text.to_owned()));
         match action {
-            Action::Agents => {
-                let agents = self.host.agents().await?;
-                Ok(Outcome::Text(context::agents(&agents)))
-            }
+            Action::Agents => Ok(Outcome::Text(context::agents(&self.workers(bot).await?))),
             Action::Prompt { agent, text } => {
-                let agents = self.host.agents().await?;
-                match agents.iter().find(|info| info.id == agent) {
-                    None => return Err(format!("there is no agent {}", agent.0)),
-                    Some(info) if info.parent.is_some() => {
-                        return Err(format!(
-                            "agent {} is run by another agent; prompt a top-level agent",
-                            agent.0
-                        ));
-                    }
-                    Some(_) => {}
-                }
+                self.worker(bot, agent).await?;
                 let record = self.store.bot(bot).map_err(|error| describe(&error))?;
                 let delivered = context::delegation_prompt(&record, &text);
                 self.host.prompt(agent, &delivered).await?;
-                self.store
-                    .record_delegation(bot, agent, now_ms())
-                    .map_err(|error| describe(&error))?;
                 done(&format!(
-                    "delegated to agent {}; you are free now and it will report back via `mango report {} \"<message>\"` only on critical events (failure, PR opened, blocker)",
+                    "delegated to worker {}; you are free now and it will report back via `mango report {} \"<message>\"` only on critical events (failure, PR opened, blocker)",
                     agent.0, bot.0
                 ))
             }
-            Action::Read { agent, lines } => Ok(Outcome::Text(
-                self.host
-                    .read(agent, lines.clamp(1, MAX_READ_LINES))
-                    .await?,
-            )),
-            Action::Wait { agent, seconds } => self.wait(agent, seconds).await.map(Outcome::Text),
+            Action::Read { agent, lines } => {
+                self.worker(bot, agent).await?;
+                Ok(Outcome::Text(
+                    self.host
+                        .read(agent, lines.clamp(1, MAX_READ_LINES))
+                        .await?,
+                ))
+            }
+            Action::Wait { agent, seconds } => {
+                self.worker(bot, agent).await?;
+                self.wait(agent, seconds).await.map(Outcome::Text)
+            }
             Action::Show(artifact) => {
                 if artifact.content.len() > MAX_ARTIFACT_BYTES {
                     return Err("the artifact is larger than 1 MiB".to_owned());
@@ -2503,7 +2512,7 @@ impl<H: Host> Shared<H> {
                 program,
                 args,
                 cwd,
-                parent,
+                parent: _,
                 prompt,
             } => self
                 .create_agent(
@@ -2513,7 +2522,6 @@ impl<H: Host> Shared<H> {
                         program: &program,
                         args,
                         cwd: cwd.as_deref(),
-                        parent,
                         prompt: prompt.as_deref(),
                     },
                 )
@@ -2547,6 +2555,7 @@ impl<H: Host> Shared<H> {
                 }
             }
             Action::CloseAgent { agent, tree } => {
+                self.worker(bot, agent).await?;
                 let closed = self.host.close_agent(agent, tree).await?;
                 let message = match closed.as_slice() {
                     [] => format!("closed agent {}", agent.0),
@@ -3120,15 +3129,6 @@ impl<H: Host> Shared<H> {
         if spec.args.iter().any(|arg| arg.contains('\0')) {
             return Err("program arguments cannot contain null bytes".to_owned());
         }
-        let parent_cwd = if let Some(parent_id) = spec.parent {
-            let agents = self.host.agents().await?;
-            let Some(parent) = agents.iter().find(|info| info.id == parent_id) else {
-                return Err(format!("there is no parent agent {}", parent_id.0));
-            };
-            Some(PathBuf::from(&parent.cwd))
-        } else {
-            None
-        };
         let default_cwd = self.host.default_agent_cwd().await;
         let home = match std::env::var_os("HOME").filter(|value| !value.is_empty()) {
             Some(value) => Some(PathBuf::from(value)),
@@ -3140,22 +3140,13 @@ impl<H: Host> Shared<H> {
                 .find(|(key, value)| key == "HOME" && !value.is_empty())
                 .map(|(_, value)| PathBuf::from(value)),
         };
-        let cwd = resolve_agent_cwd(
-            spec.cwd,
-            parent_cwd.as_deref(),
-            default_cwd.as_deref(),
-            home.as_deref(),
-        )?;
+        let cwd = resolve_agent_cwd(spec.cwd, default_cwd.as_deref(), home.as_deref())?;
         let mut command = Vec::with_capacity(1 + spec.args.len());
         command.push(program.to_owned());
         command.extend(spec.args);
         let created = self
-            .host
-            .create_agent(spec.parent, name, Some(cwd.as_str()), command)
+            .spawn_worker(bot, name, Some(cwd.as_str()), command)
             .await?;
-        self.store
-            .record_delegation(bot, created.id, now_ms())
-            .map_err(|error| describe(&error))?;
         let prompt_status = match spec.prompt.map(str::trim).filter(|text| !text.is_empty()) {
             Some(prompt_text) => {
                 let record = self.store.bot(bot).map_err(|error| describe(&error))?;
@@ -3175,13 +3166,77 @@ impl<H: Host> Shared<H> {
                 bot.0
             ),
         };
-        let parent_note = created
-            .parent
-            .map_or_else(|| "top-level".to_owned(), |id| format!("parent {}", id.0));
         Ok(format!(
-            "created agent {} (name: \"{}\", program: {}, cwd: {}, {parent_note}); {prompt_status}",
+            "created worker {} (name: \"{}\", program: {}, cwd: {}); {prompt_status}",
             created.id.0, created.name, program, created.cwd
         ))
+    }
+
+    async fn create_worker(
+        &self,
+        bot: BotId,
+        name: &str,
+        cwd: Option<&str>,
+        command: Vec<String>,
+    ) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        self.spawn_worker(bot, name, cwd, command)
+            .await
+            .map(BotsResponse::Worker)
+            .map_err(BotsError::Refused)
+    }
+
+    async fn spawn_worker(
+        &self,
+        bot: BotId,
+        name: &str,
+        cwd: Option<&str>,
+        command: Vec<String>,
+    ) -> Result<SessionInfo, String> {
+        let live = self
+            .workers(bot)
+            .await?
+            .iter()
+            .filter(|info| info.pid != 0)
+            .count();
+        if live >= self.config.max_workers {
+            return Err(format!(
+                "bot {} already runs {live} live workers (limit {}); close one with close_agent first",
+                bot.0, self.config.max_workers
+            ));
+        }
+        self.host.create_agent(bot, name, cwd, command).await
+    }
+
+    async fn workers(&self, bot: BotId) -> Result<Vec<SessionInfo>, String> {
+        Ok(self
+            .host
+            .agents()
+            .await?
+            .into_iter()
+            .filter(|owned| owned.owner_bot == Some(bot))
+            .map(|owned| owned.info)
+            .collect())
+    }
+
+    async fn worker(&self, bot: BotId, session: SessionId) -> Result<SessionInfo, String> {
+        self.workers(bot)
+            .await?
+            .into_iter()
+            .find(|info| info.id == session)
+            .ok_or_else(|| {
+                format!(
+                    "session {} is not one of your workers; you act only on workers you created with create_agent",
+                    session.0
+                )
+            })
+    }
+
+    async fn close_workers(&self, bot: BotId) -> Result<(), String> {
+        for worker in self.workers(bot).await? {
+            self.host.close_agent(worker.id, true).await?;
+        }
+        Ok(())
     }
 
     async fn prompt_created_agent(&self, agent: SessionId, text: &str) -> Result<(), String> {
@@ -3272,7 +3327,6 @@ struct NewAgent<'a> {
     program: &'a str,
     args: Vec<String>,
     cwd: Option<&'a str>,
-    parent: Option<SessionId>,
     prompt: Option<&'a str>,
 }
 
@@ -3282,7 +3336,6 @@ fn is_agent_not_ready(error: &str) -> bool {
 
 fn resolve_agent_cwd(
     requested: Option<&str>,
-    parent_cwd: Option<&Path>,
     default_cwd: Option<&Path>,
     home: Option<&Path>,
 ) -> Result<String, String> {
@@ -3295,21 +3348,13 @@ fn resolve_agent_cwd(
         if expanded.is_absolute() {
             return Ok(expanded.display().to_string());
         }
-        if let Some(parent) = parent_cwd {
-            return Ok(parent.join(expanded).display().to_string());
-        }
         if let Some(base) = default_cwd.filter(|dir| !is_home_or_root(dir, home)) {
             return Ok(base.join(expanded).display().to_string());
         }
         return Err(
-            "working directory must be an absolute project path when no parent or project workspace directory is available"
+            "working directory must be an absolute project path when no project workspace directory is available"
                 .to_owned(),
         );
-    }
-    if let Some(parent) = parent_cwd
-        && !parent.as_os_str().is_empty()
-    {
-        return Ok(parent.display().to_string());
     }
     if let Some(default_dir) = default_cwd {
         if !is_home_or_root(default_dir, home) {
@@ -3731,22 +3776,6 @@ fn describe(error: &BotsError) -> String {
     }
 }
 
-fn ancestors(agents: &[SessionInfo], session: SessionId) -> Vec<SessionId> {
-    let mut chain = Vec::new();
-    let mut cursor = Some(session);
-    while let Some(id) = cursor {
-        if chain.contains(&id) {
-            break;
-        }
-        chain.push(id);
-        cursor = agents
-            .iter()
-            .find(|info| info.id == id)
-            .and_then(|info| info.parent);
-    }
-    chain
-}
-
 fn update_tool_input(turn: &Turn, call: u64, input: &str) {
     for part in lock(&turn.log).parts.iter_mut() {
         if let Part::Tool {
@@ -3991,41 +4020,32 @@ mod tests {
     }
 
     #[test]
-    fn resolve_agent_cwd_refuses_home_or_root_default_and_uses_project_or_parent() {
+    fn resolve_agent_cwd_refuses_home_or_root_default_and_uses_project() {
         let home = Path::new("/home/alice");
         let project = Path::new("/home/alice/worktrees/app");
-        let parent = Path::new("/home/alice/worktrees/parent");
 
-        let home_err = resolve_agent_cwd(None, None, Some(home), Some(home)).unwrap_err();
+        let home_err = resolve_agent_cwd(None, Some(home), Some(home)).unwrap_err();
         assert!(home_err.contains("refusing to default"), "{home_err}");
 
-        let root_err = resolve_agent_cwd(None, None, Some(Path::new("/")), Some(home)).unwrap_err();
+        let root_err = resolve_agent_cwd(None, Some(Path::new("/")), Some(home)).unwrap_err();
         assert!(root_err.contains("refusing to default"), "{root_err}");
 
-        let missing_err = resolve_agent_cwd(None, None, None, Some(home)).unwrap_err();
+        let missing_err = resolve_agent_cwd(None, None, Some(home)).unwrap_err();
         assert!(missing_err.contains("is required"), "{missing_err}");
 
         assert_eq!(
-            resolve_agent_cwd(None, None, Some(project), Some(home)).unwrap(),
+            resolve_agent_cwd(None, Some(project), Some(home)).unwrap(),
             "/home/alice/worktrees/app"
         );
         assert_eq!(
-            resolve_agent_cwd(None, Some(parent), Some(home), Some(home)).unwrap(),
-            "/home/alice/worktrees/parent"
-        );
-        assert_eq!(
-            resolve_agent_cwd(Some("~/repos/demo"), None, Some(home), Some(home)).unwrap(),
+            resolve_agent_cwd(Some("~/repos/demo"), Some(home), Some(home)).unwrap(),
             "/home/alice/repos/demo"
         );
         assert_eq!(
-            resolve_agent_cwd(Some("sub"), Some(parent), Some(home), Some(home)).unwrap(),
-            "/home/alice/worktrees/parent/sub"
-        );
-        assert_eq!(
-            resolve_agent_cwd(Some("sub"), None, Some(project), Some(home)).unwrap(),
+            resolve_agent_cwd(Some("sub"), Some(project), Some(home)).unwrap(),
             "/home/alice/worktrees/app/sub"
         );
-        assert!(resolve_agent_cwd(Some("sub"), None, Some(home), Some(home)).is_err());
-        assert!(resolve_agent_cwd(Some("   "), None, Some(project), Some(home)).is_err());
+        assert!(resolve_agent_cwd(Some("sub"), Some(home), Some(home)).is_err());
+        assert!(resolve_agent_cwd(Some("   "), Some(project), Some(home)).is_err());
     }
 }

@@ -700,6 +700,7 @@ describe("mobile offline resilience", () => {
             program: "claude",
             running: true,
             mobileViewing: true,
+            ownerBot: null,
           },
         }}
         places={[hostSnapshot({ kind: "lost", reason: "dropped" })]}

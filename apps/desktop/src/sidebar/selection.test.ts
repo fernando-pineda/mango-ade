@@ -12,7 +12,7 @@ function entry(place: PlaceId, id: number, parent: number | null, agent: number)
     placeLabel: place,
     parentKey: parent === null ? null : `${place}:${String(parent)}`,
     agentKey: `${place}:${String(agent)}`,
-    session: { id, parent, name: `s${String(id)}`, cwd: "/", state: null, statusText: null, lastActivityMs: 0, program: null, running: true, mobileViewing: false },
+    session: { id, parent, name: `s${String(id)}`, cwd: "/", state: null, statusText: null, lastActivityMs: 0, program: null, running: true, mobileViewing: false, ownerBot: null },
   }
 }
 

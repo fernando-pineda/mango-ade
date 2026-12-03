@@ -5,25 +5,86 @@ import type { SessionEntry } from "@/state/places"
 
 import type { AvatarState } from "open-bot-avatar"
 
-import { botIndicatorState, botSectionOf, botSidebarRows, pinnedBotEntries, sectionOf, sidebarRows, type BotEntry } from "./rows"
+import {
+  botRollupIndicator,
+  botRollupSection,
+  botRowKey,
+  pinnedBotEntries,
+  sectionOf,
+  sidebarRows,
+  visibleSessionRowKey,
+  type BotEntry,
+} from "./rows"
 
 const NOW = 1_000_000
 
-function entry(id: number, parent: number | null, state: Session["state"] = null, lastActivityMs = 0): SessionEntry {
+function entry(
+  id: number,
+  parent: number | null,
+  state: Session["state"] = null,
+  lastActivityMs = 0,
+  ownerBot: number | null = null,
+): SessionEntry {
   return {
     key: `local:${String(id)}`,
     place: "local",
     placeLabel: "local",
     parentKey: parent === null ? null : `local:${String(parent)}`,
     agentKey: `local:${String(parent ?? id)}`,
-    session: { id, parent, name: `s${String(id)}`, cwd: "/", state, statusText: null, lastActivityMs, program: null, running: true, mobileViewing: false },
+    session: {
+      id,
+      parent,
+      name: `s${String(id)}`,
+      cwd: "/",
+      state,
+      statusText: null,
+      lastActivityMs,
+      program: null,
+      running: true,
+      mobileViewing: false,
+      ownerBot,
+    },
+  }
+}
+
+function botEntry(
+  id: number,
+  name: string,
+  avatarState: AvatarState,
+  options: { replying?: boolean; unseen?: boolean; place?: string; placeLabel?: string } = {},
+): BotEntry {
+  const place = options.place ?? "local"
+  return {
+    key: `${place}:${String(id)}`,
+    place,
+    placeLabel: options.placeLabel ?? place,
+    listed: {
+      bot: {
+        id,
+        spec: {
+          name,
+          avatar: { shape: "circle", color: "#ff6a1a" },
+          provider: "demo",
+          model: null,
+          effort: null,
+          soul: "",
+          instructions: "",
+          turn_reminder: "",
+        },
+      },
+      replying: options.replying ?? false,
+    },
+    avatarState,
+    unseen: options.unseen ?? false,
   }
 }
 
 function labels(rows: ReturnType<typeof sidebarRows>): string[] {
-  return rows.map((row) =>
-    row.kind === "section" ? `${row.title} ${String(row.count)}` : `${"-".repeat(row.depth)}${row.entry.session.name}`,
-  )
+  return rows.map((row) => {
+    if (row.kind === "section") return `${row.title} ${String(row.count)}`
+    if (row.kind === "bot") return `bot:${row.entry.listed.bot.spec.name}`
+    return `${"-".repeat(row.depth)}${row.entry.session.name}`
+  })
 }
 
 describe("sidebar rows", () => {
@@ -135,79 +196,108 @@ describe("sidebar rows", () => {
   })
 })
 
-function botEntry(id: number, avatarState: AvatarState, unseen = false): BotEntry {
-  return {
-    key: `local:${String(id)}`,
-    place: "local",
-    placeLabel: "local",
-    listed: {
-      bot: {
-        id,
-        spec: {
-          name: `bot${String(id)}`,
-          avatar: { shape: "circle", color: "#ff6a1a" },
-          provider: "demo",
-          model: null,
-          effort: null,
-          soul: "",
-          instructions: "",
-          turn_reminder: "",
-        },
-      },
-      replying: avatarState === "working" || avatarState === "thinking",
-    },
-    avatarState,
-    unseen,
-  }
-}
-
-describe("bot sidebar rows", () => {
-  it("groups bots into Waiting, Working, Done, and Idle sections with counts and omits empty sections", () => {
-    const rows = botSidebarRows([
-      botEntry(1, "idle", true),
-      botEntry(2, "working"),
-      botEntry(3, "thinking"),
-      botEntry(4, "blocked"),
-      botEntry(5, "done"),
-      botEntry(6, "waiting"),
-      botEntry(7, "idle"),
-    ])
-
-    expect(
-      rows.map((row) => (row.kind === "section" ? `${row.title} ${String(row.count)}` : row.entry.listed.bot.spec.name)),
-    ).toEqual(["Waiting 2", "bot4", "bot6", "Working 2", "bot2", "bot3", "Done 1", "bot5", "Idle 2", "bot1", "bot7"])
+describe("merged bot rows", () => {
+  it("lists a bot's workers as leaf rows under the bot row", () => {
+    const bot = botEntry(1, "Builder", "idle")
+    const rows = sidebarRows(
+      [entry(10, null, "working", 0, 1), entry(11, null, "done", 0, 1)],
+      new Set(),
+      new Set(),
+      [bot],
+    )
+    expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "-s11"])
+    expect(rows[1]).toMatchObject({ kind: "bot", hasChildren: true, collapsed: false })
+    expect(rows[2]).toMatchObject({ kind: "session", hasChildren: false, guides: [true] })
+    expect(rows[3]).toMatchObject({ kind: "session", hasChildren: false, guides: [false] })
   })
 
-  it("maps bot avatar states to sections and unseen indicator states consistently with agents", () => {
-    expect(botSectionOf("thinking")).toBe("working")
-    expect(botSectionOf("blocked")).toBe("waiting")
-    expect(botSectionOf("done")).toBe("done")
-    expect(botSectionOf("idle")).toBe("idle")
-
-    expect(botIndicatorState("working", true)).toBe("working")
-    expect(botIndicatorState("thinking", true)).toBe("working")
-    expect(botIndicatorState("waiting", true)).toBe("waiting")
-    expect(botIndicatorState("blocked", true)).toBe("waiting")
-    expect(botIndicatorState("idle", true)).toBe("unseen")
-    expect(botIndicatorState("done", true)).toBe("unseen")
-    expect(botIndicatorState("done", false)).toBe("done")
-    expect(botIndicatorState("idle", false)).toBe("idle")
+  it("places a worker whose parent is not owned directly under the bot", () => {
+    const bot = botEntry(1, "Builder", "idle")
+    const rows = sidebarRows(
+      [entry(10, 99, "working", 0, 1), entry(99, null, "done")],
+      new Set(),
+      new Set(),
+      [bot],
+    )
+    expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "Done 1", "s99"])
   })
 
-  it("extracts pinned bots in pin order and excludes them from grouped sections", () => {
-    const entries = [
-      botEntry(1, "working"),
-      botEntry(2, "waiting"),
-      botEntry(3, "idle", true),
-      botEntry(4, "done"),
+  it("keeps sessions without a bot at the top level", () => {
+    const bot = botEntry(1, "Builder", "idle")
+    const rows = sidebarRows(
+      [entry(10, null, "working", 0, 1), entry(20, 10, "done"), entry(21, null, "done")],
+      new Set(),
+      new Set(),
+      [bot],
+    )
+    expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "Done 2", "s20", "s21"])
+  })
+
+  it("rolls a bot up to Working when any worker works or the bot replies", () => {
+    const bot = botEntry(1, "Builder", "idle")
+    const working = botRollupSection(bot, [{ ...entry(10, null, "working", 0, 1).session }])
+    expect(working).toBe("working")
+    expect(botRollupSection(bot, [{ ...entry(10, null, null, 0, 1).session }])).toBe("idle")
+    expect(botRollupSection(botEntry(1, "Builder", "idle", { replying: true }), [])).toBe("working")
+    expect(botRollupIndicator(bot, [{ ...entry(10, null, "working", 0, 1).session }])).toBe("working")
+  })
+
+  it("rolls a bot up to Waiting when a worker waits and nothing works", () => {
+    const bot = botEntry(1, "Builder", "idle")
+    const workers = [{ ...entry(10, null, "waiting", 0, 1).session }]
+    expect(botRollupSection(bot, workers)).toBe("waiting")
+    expect(botRollupIndicator(bot, workers)).toBe("waiting")
+    expect(botRollupSection(bot, [entry(11, null, "done", 0, 1).session])).toBe("idle")
+  })
+
+  it("uses the bot's own done or idle state when no worker is active", () => {
+    expect(botRollupSection(botEntry(1, "Done", "done"), [])).toBe("done")
+    expect(botRollupSection(botEntry(2, "Idle", "idle", { unseen: true }), [])).toBe("idle")
+    expect(botRollupIndicator(botEntry(2, "Idle", "idle", { unseen: true }), [])).toBe("unseen")
+  })
+
+  it("hides workers under a collapsed bot and keeps the bot row", () => {
+    const bot = botEntry(1, "Builder", "working")
+    const rows = sidebarRows(
+      [entry(10, null, "working", 0, 1), entry(11, 10, "working", 0, 1)],
+      new Set(),
+      new Set([botRowKey(bot)]),
+      [bot],
+    )
+    expect(labels(rows)).toEqual(["Working 1", "bot:Builder"])
+    expect(rows[1]).toMatchObject({ kind: "bot", hasChildren: true, collapsed: true })
+  })
+
+  it("puts pinned bots in Pinned in pin order and unpinned bots in their sections", () => {
+    const bots = [
+      botEntry(1, "One", "idle"),
+      botEntry(2, "Two", "working"),
+      botEntry(3, "Three", "done"),
     ]
-    const pinnedKeys = ["local:3", "local:99", "local:1", "local:3"]
+    const rows = sidebarRows([], new Set(), new Set(), bots, ["local:3", "local:1"])
+    expect(labels(rows)).toEqual(["Pinned 2", "bot:Three", "bot:One", "Working 1", "bot:Two"])
+    expect(pinnedBotEntries(bots, ["local:3", "local:1"]).map((item) => item.key)).toEqual([
+      "local:3",
+      "local:1",
+    ])
+  })
 
-    expect(pinnedBotEntries(entries, pinnedKeys).map((item) => item.key)).toEqual(["local:3", "local:1"])
+  it("counts only top-level rows in section counts", () => {
+    const bot = botEntry(1, "Builder", "working")
+    const rows = sidebarRows(
+      [entry(10, null, "working", 0, 1), entry(11, null, "working", 0, 1), entry(20, null, "done")],
+      new Set(),
+      new Set(),
+      [bot],
+    )
+    expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "-s11", "Done 1", "s20"])
+  })
 
-    const unpinnedRows = botSidebarRows(entries, new Set(pinnedKeys))
-    expect(
-      unpinnedRows.map((row) => (row.kind === "section" ? `${row.title} ${String(row.count)}` : row.entry.key)),
-    ).toEqual(["Waiting 1", "local:2", "Done 1", "local:4"])
+  it("selects the bot row when a worker is hidden under a collapsed bot", () => {
+    const bot = botEntry(1, "Builder", "working")
+    const sessions = [entry(10, null, "working", 0, 1), entry(11, null, "working", 0, 1)]
+    const rows = sidebarRows(sessions, new Set(), new Set([botRowKey(bot)]), [bot])
+    expect(visibleSessionRowKey(rows, sessions, "local:11", [bot])).toBe(botRowKey(bot))
+    expect(rows[1]).toMatchObject({ kind: "bot", rowKey: botRowKey(bot) })
   })
 })

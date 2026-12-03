@@ -171,6 +171,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .invoke_handler(tauri::generate_handler![
             commands::places,
             commands::create_session,
+            commands::create_bot_worker,
             commands::close_session,
             commands::rename_session,
             commands::agent_providers,

@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mango_bots::{
-    BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES, Host,
+    BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
+    DEFAULT_MAX_WORKERS, Host,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -15,7 +16,7 @@ use mango_protocol::bots::{
     Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Computer, Part,
     PeerBot, Role,
 };
-use mango_protocol::session::{SessionId, SessionInfo};
+use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{
     HostCredentialPaths, IdentityError, IdentitySource, LocalNode, PeerNode, UserId,
 };
@@ -84,13 +85,13 @@ impl QuicBotHost {
 }
 
 impl Host for QuicBotHost {
-    async fn agents(&self) -> Result<Vec<SessionInfo>, String> {
+    async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
         Ok(Vec::new())
     }
 
     async fn create_agent(
         &self,
-        _parent: Option<SessionId>,
+        _bot: BotId,
         _name: &str,
         _cwd: Option<&str>,
         _command: Vec<String>,
@@ -264,6 +265,7 @@ impl MachineNode {
                 task_poll_interval: Some(Duration::from_secs(3600)),
                 compact_after: DEFAULT_COMPACT_AFTER,
                 compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+                max_workers: DEFAULT_MAX_WORKERS,
             },
             host.clone(),
         )
@@ -574,6 +576,7 @@ async fn bidirectional_cross_machine_bot_discovery_and_messaging_over_quic() {
             task_poll_interval: Some(Duration::from_secs(3600)),
             compact_after: DEFAULT_COMPACT_AFTER,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         mac.host.clone(),
     )

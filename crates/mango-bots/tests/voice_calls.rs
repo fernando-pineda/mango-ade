@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES,
-    FISH_API_KEY_VAULT_ENTRY, Host, VoiceEndpoints,
+    DEFAULT_MAX_WORKERS, FISH_API_KEY_VAULT_ENTRY, Host, VoiceEndpoints,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -20,7 +20,7 @@ use mango_protocol::calls::{
 use mango_protocol::calls_v1::{
     CallsRequestV1, CallsResponseV1, CallsV1, VoiceProviderV1, VoiceSettingsUpdateV1,
 };
-use mango_protocol::session::{SessionId, SessionInfo};
+use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -63,12 +63,12 @@ impl TestHost {
 }
 
 impl Host for TestHost {
-    async fn agents(&self) -> Result<Vec<SessionInfo>, String> {
+    async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
         Ok(Vec::new())
     }
     async fn create_agent(
         &self,
-        _parent: Option<SessionId>,
+        _bot: BotId,
         _name: &str,
         _cwd: Option<&str>,
         _command: Vec<String>,
@@ -311,6 +311,7 @@ async fn compaction_preserves_instructions_soul_call_rules_turn_reminder_and_mem
             task_poll_interval: None,
             compact_after: Duration::from_millis(120),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         host,
     )
@@ -509,6 +510,7 @@ async fn voice_call_guardrails_lifecycle_audio_turn_and_history_persistence() {
             task_poll_interval: None,
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         host.clone(),
         VoiceEndpoints {
@@ -811,6 +813,7 @@ restricted = true
             task_poll_interval: None,
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         host,
         VoiceEndpoints {
@@ -1015,6 +1018,7 @@ restricted = true
             task_poll_interval: None,
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         host,
         VoiceEndpoints {
@@ -1189,6 +1193,7 @@ async fn single_daemon_serves_calls_v1_and_v2_concurrently_and_preserves_mistral
             task_poll_interval: None,
             compact_after: Duration::from_secs(3600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         host,
         VoiceEndpoints {
@@ -1470,6 +1475,7 @@ async fn voice_call_emits_immediate_spoken_ack_for_tools_and_slow_turns() {
             task_poll_interval: None,
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         host,
         VoiceEndpoints {
@@ -1797,6 +1803,7 @@ async fn late_tts_ack_is_suppressed_after_turn_finishes_or_call_ends() {
             task_poll_interval: None,
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
         },
         host,
         VoiceEndpoints {

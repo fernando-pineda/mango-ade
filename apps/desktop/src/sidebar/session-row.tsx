@@ -50,7 +50,7 @@ function lineX(level: number): number {
   return ROW_START + level * INDENT + ICON / 2
 }
 
-function TreeLines({ guides, open }: { guides: readonly boolean[]; open: boolean }) {
+export function TreeLines({ guides, open }: { guides: readonly boolean[]; open: boolean }) {
   const depth = guides.length
   return (
     <>

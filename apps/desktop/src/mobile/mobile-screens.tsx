@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 
-import { newAgent } from "@/actions"
+import { newAgent, newBotWorker } from "@/actions"
 import { useNetworkOnline } from "@/bots/background-sync"
 import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
 import { BellIcon } from "@/components/animate-ui/icons/bell"
@@ -98,7 +98,15 @@ function RemotePlaceSwitch({
   return <PlaceSwitch places={remotes} value={place ?? undefined} onValueChange={onChange} />
 }
 
-export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function MobileNewAgentDialog({
+  open,
+  onOpenChange,
+  worker = null,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  worker?: { place: PlaceId; bot: number } | null
+}) {
   const [name, setName] = useState("")
   const [cwd, setCwd] = useState("")
   const [selectedProvider, setSelectedProvider] = useState("__custom__")
@@ -106,7 +114,8 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const remotes = useRemotePlaces()
-  const { place, setPlace } = useChosenRemote(remotes)
+  const { place: chosenPlace, setPlace } = useChosenRemote(remotes)
+  const place = worker?.place ?? chosenPlace
   const home = usePlaceHome(place ?? undefined)
   const { providers, loading } = useAgentProviders(open ? (place ?? undefined) : undefined)
   const ready = name.trim() !== "" && place !== null && !busy
@@ -125,7 +134,11 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
     setBusy(true)
     setError(null)
     try {
-      await newAgent(place, name.trim(), cwd === "" ? null : cwd, line)
+      if (worker) {
+        await newBotWorker(worker.place, worker.bot, name.trim(), cwd === "" ? null : cwd, line)
+      } else {
+        await newAgent(place, name.trim(), cwd === "" ? null : cwd, line)
+      }
       reset()
       onOpenChange(false)
       viewStore.set("terminals")
@@ -145,9 +158,10 @@ export function MobileNewAgentDialog({ open, onOpenChange }: { open: boolean; on
     >
       <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-3xl border-white/[0.11] bg-[#111114] p-5 text-white">
         <DialogTitle className="mb-4 text-[16px] font-semibold">
-          New agent{place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}
+          {worker ? "New worker" : "New agent"}
+          {place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}
         </DialogTitle>
-        <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
+        {worker ? null : <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />}
         <form
           className="flex flex-col gap-3.5"
           onSubmit={(event) => {

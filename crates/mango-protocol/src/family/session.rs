@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::bots::BotId;
 use super::{Family, FamilyId};
 
 pub enum Session {}
@@ -93,6 +94,12 @@ pub struct SessionInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnedSession {
+    pub info: SessionInfo,
+    pub owner_bot: Option<BotId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub cols: u16,
     pub rows: u16,
@@ -164,6 +171,7 @@ pub enum SessionRequest {
         last: u32,
     },
     Providers,
+    ListOwned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +197,7 @@ pub enum SessionResponse {
     Timeline(Vec<TimelineEntry>),
     Providers(Vec<AgentProviderInfo>),
     Error(SessionError),
+    OwnedSessions(Vec<OwnedSession>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,5 +302,39 @@ mod tests {
             let decoded: SessionEvent = postcard::from_bytes(&encoded).unwrap();
             assert_eq!(decoded, event);
         }
+    }
+
+    #[test]
+    fn owned_listing_is_appended_without_moving_older_variants() {
+        assert_eq!(postcard::to_allocvec(&SessionRequest::List).unwrap(), [1]);
+        assert_eq!(
+            postcard::to_allocvec(&SessionRequest::Providers).unwrap(),
+            [14]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&SessionRequest::ListOwned).unwrap(),
+            [15]
+        );
+        let owned = SessionResponse::OwnedSessions(vec![OwnedSession {
+            info: SessionInfo {
+                id: SessionId(3),
+                parent: None,
+                name: "worker".to_owned(),
+                cwd: "/tmp".to_owned(),
+                command: vec!["cat".to_owned()],
+                status: None,
+                last_activity_ms: 0,
+                pid: 7,
+                program: None,
+                mobile_viewing: false,
+            },
+            owner_bot: Some(BotId(2)),
+        }]);
+        let encoded = postcard::to_allocvec(&owned).unwrap();
+        assert_eq!(encoded[0], 10);
+        assert_eq!(
+            postcard::from_bytes::<SessionResponse>(&encoded).unwrap(),
+            owned
+        );
     }
 }

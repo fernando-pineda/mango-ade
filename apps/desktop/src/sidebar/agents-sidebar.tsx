@@ -1,14 +1,17 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
-import { BotsSection } from "@/bots/bots-section"
+import { NoReadyProvider } from "@/bots/bot-dialog"
+import { BotRow, useBotEntries, useBotsRefresh } from "@/bots/bot-row"
+import { botEditorStore, botKey, botsStore, loadProviders, shownBotStore, usableProviders } from "@/bots/store"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { useNow } from "@/lib/clock"
+import { isConnected } from "@/lib/place-status"
 import { IS_MAC } from "@/lib/platform"
 import { cn } from "@/lib/utils"
 import { ModsMachines } from "@/mods/machines"
@@ -16,18 +19,15 @@ import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
 import { hasDisplay, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
-import { openSession, openTab, placeSession, togglePin, workspaceStore } from "@/state/workspace"
+import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
 
 import { RenameField } from "./rename-field"
-import { selectedRowKey, sidebarRows, type SidebarRow } from "./rows"
+import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows } from "./rows"
 import { SectionHeader } from "./section-header"
 import { ROW_GAP, ROW_HEIGHT, rowClass, SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
-const SECTION_HEIGHT = 28
-const EMPTY_HEIGHT = 40
-const AGENTS_SHARE = "45%"
 const DRAG_THRESHOLD_PX = 4
 
 function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
@@ -61,10 +61,6 @@ function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
   window.addEventListener("pointercancel", up)
 }
 
-function rowKey(row: SidebarRow): string {
-  return row.kind === "section" ? row.section : row.entry.key
-}
-
 function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; view: View }) {
   const active = viewStore.use((current) => current === view)
   return (
@@ -83,9 +79,10 @@ function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; 
   )
 }
 
-export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
+export function AgentsSidebar() {
   const { places, sessions } = placesStore.use((state) => state)
   const pinnedList = workspaceStore.use((workspace) => workspace.pinned)
+  const pinnedBots = workspaceStore.use((workspace) => workspace.pinnedBots)
   const collapsedList = workspaceStore.use((workspace) => workspace.collapsed)
   const seen = workspaceStore.use((workspace) => workspace.seen)
   const focusedAgent = workspaceStore.use((workspace) =>
@@ -96,13 +93,21 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
   const now = useNow()
   const pinned = useMemo(() => new Set(pinnedList), [pinnedList])
   const collapsed = useMemo(() => new Set(collapsedList), [collapsedList])
-  const rows = useMemo(() => sidebarRows(sessions.values(), pinned, collapsed), [sessions, pinned, collapsed])
-  const botShown = viewStore.use((current) => current === "bots")
-  const selected = useMemo(
-    () => (botShown ? null : selectedRowKey(rows, sessions, focusedAgent)),
-    [botShown, rows, sessions, focusedAgent],
+  const botEntries = useBotEntries()
+  const connected = useMemo(() => places.filter(isConnected), [places])
+  useBotsRefresh(connected.map((snapshot) => snapshot.place))
+  const rows = useMemo(
+    () => sidebarRows(sessions.values(), pinned, collapsed, botEntries, pinnedBots),
+    [sessions, pinned, collapsed, botEntries, pinnedBots],
   )
-  const rowKeys = useMemo(() => new Set(rows.map(rowKey)), [rows])
+  const shownBot = shownBotStore.use((current) => current)
+  const botsShown = viewStore.use((current) => current === "bots")
+  const selectedBotRow = botsShown && shownBot !== null ? botRowKey(botKey(shownBot.place, shownBot.bot)) : null
+  const selected = useMemo(
+    () => selectedRowKey(rows, sessions, focusedAgent, { bots: botEntries, botRow: selectedBotRow }),
+    [rows, sessions, focusedAgent, botEntries, selectedBotRow],
+  )
+  const rowKeys = useMemo(() => new Set(rows.map(sidebarRowKey)), [rows])
   const [shownKeys, setShownKeys] = useState(rowKeys)
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set())
   if (shownKeys !== rowKeys) {
@@ -117,6 +122,23 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
     gap: ROW_GAP,
     overscan: 8,
   })
+  const botsByPlace = botsStore.use((current) => current)
+  const errors = connected.flatMap((snapshot) => {
+    const error = botsByPlace.get(snapshot.place)?.error
+    return error == null ? [] : [`${snapshot.label}: ${error}`]
+  })
+  const connectedKey = connected.map((snapshot) => snapshot.place).join(",")
+  const noBots = botEntries.length === 0
+  useEffect(() => {
+    if (!noBots) return
+    for (const place of connectedKey === "" ? [] : connectedKey.split(",")) {
+      if (botsStore.get().get(place)?.providers == null) void loadProviders(place)
+    }
+  }, [noBots, connectedKey])
+  const providerLists = connected.map((snapshot) => botsByPlace.get(snapshot.place)?.providers)
+  const noReadyProvider =
+    providerLists.length > 0 &&
+    providerLists.every((providers) => providers != null && usableProviders(providers).length === 0)
 
   return (
     <aside className="flex h-full w-72 shrink-0 flex-col border-r bg-sidebar">
@@ -134,20 +156,30 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
         <span className="pointer-events-none text-[15px] font-semibold">Mango</span>
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
-        <BotsSection />
-        <SectionHeader addLabel="New agent" className="border-t" title="Agents" onAdd={onNewAgent} />
+        <SectionHeader
+          addLabel="New bot"
+          title="Agents"
+          onAdd={() => {
+            botEditorStore.set({ place: null, bot: null })
+          }}
+        />
         <div
           ref={scroller}
-          className="min-h-0 shrink-[1000] overflow-y-auto px-1.5 pb-1"
+          className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-1"
           data-agents-list=""
-          style={{ minHeight: `min(${AGENTS_SHARE}, ${String(rows.length === 0 ? EMPTY_HEIGHT : virtualizer.getTotalSize())}px)` }}
         >
-          {rows.length === 0 ? <p className="px-2 py-3 text-muted-foreground">No sessions yet.</p> : null}
+          {rows.length === 0 ? (
+            noReadyProvider ? (
+              <NoReadyProvider className="px-2 py-1.5" />
+            ) : (
+              <p className="px-2 py-3 text-muted-foreground">No bots yet.</p>
+            )
+          ) : null}
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((item) => {
               const row = rows[item.index]
               if (!row) return null
-              const key = rowKey(row)
+              const key = sidebarRowKey(row)
               return (
                 <div
                   key={key}
@@ -162,6 +194,22 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
                       <span>{row.title}</span>
                       <span className="text-muted-foreground/70 tabular-nums">{row.count}</span>
                     </div>
+                  ) : row.kind === "bot" ? (
+                    <BotRow
+                      collapsed={row.collapsed}
+                      entering={entering.has(key)}
+                      entry={row.entry}
+                      hasWorkers={row.hasChildren}
+                      pinned={pinnedBots.includes(row.entry.key)}
+                      selected={selected === row.rowKey}
+                      workers={row.workerKeys.flatMap((workerKey) => {
+                        const worker = sessions.get(workerKey)
+                        return worker ? [worker.session] : []
+                      })}
+                      onToggleCollapse={() => {
+                        toggleCollapsed(row.rowKey)
+                      }}
+                    />
                   ) : (
                     <ContextMenu>
                       <ContextMenuTrigger className="h-full">
@@ -232,6 +280,11 @@ export function AgentsSidebar({ onNewAgent }: { onNewAgent: () => void }) {
               )
             })}
           </div>
+          {errors.map((error) => (
+            <p key={error} className="px-2 py-1 text-[12px] break-words text-destructive" role="alert">
+              {error}
+            </p>
+          ))}
         </div>
       </div>
       <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5" style={{ gap: ROW_GAP }}>
