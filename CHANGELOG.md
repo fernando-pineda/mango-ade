@@ -2,6 +2,15 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.6.0 (2026-12-03)
+
+### Features
+
+- **bots**: bots orchestrate their own terminal workers (`owner_bot` ownership, bot tools scoped to the bot's workers, configurable live worker limit, workers stay leaves under their bot), and the sidebar merges bots and agents into one Agents list on Desktop and Mobile (#145)
+- **bots**: accept every file type as a real attachment, stored in the bot workspace and sent as an embedded ACP resource or a resource link, with file chips on Desktop and Mobile (#146)
+- **bots**: the bot base prompt and per-turn reminder are daemon constants, hidden and not editable; instructions start empty; new knowledge tools (`knowledge_for`, `knowledge_search`, `knowledge_get`, `knowledge_save`) over `mango-mem` and `mango-wiki` (#148)
+- **tools**: add the `mango-wiki` CLI sharing its store with `mango-mem`, worktree-aware project keys, a session-start brief and a worker inbox hook for Claude Code and Mistral Vibe, and a Vibe adapter (#147)
+
 ## v1.5.1 (2026-12-02)
 
 ### Features
