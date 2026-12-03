@@ -1,6 +1,6 @@
 {
   "name": "@mango-ade/tools",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "mango-tools: skills, rules, turn reminders and hooks for coding agents, in one installer",
   "license": "MIT",
   "repository": {
