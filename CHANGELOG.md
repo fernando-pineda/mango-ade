@@ -2,6 +2,23 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.5.1 (2026-12-02)
+
+### Features
+
+- **hosts**: add multi-host support across Desktop and Mobile (`[[hosts]]` alongside `[host]` in `config.toml`) and a Desktop Tailscale remote access toggle (`[local] remote_access`) so macOS and Linux machines can be monitored simultaneously from Mobile (#143)
+- **protocol**: add non-blocking protocol and family version compatibility with dual-version `Calls v1` + `v2` daemon routing, automatic `Calls v2 -> v1` client fallback, and dismissible compatibility notices on Desktop and Mobile (#141)
+- **voice**: add Mistral Voxtral TTS/STT voice call support, keep the bot Call button always visible on Desktop and Mobile, and speak immediate acknowledgments (`CallEvent::SpokenUpdate`) before slow tool turns (#139, #142)
+- **sidebar**: keep parent agents in the `Working` section whenever any descendant worker is working on Desktop and Mobile (#140)
+
+### Fixes
+
+- **voice**: fix WKWebView voice call playback via Web Audio API `AudioContext` decoding, `data:` URI fallback, and CSP `media-src` (`'self' data: blob:`) (#139)
+
+### Documentation & Tooling
+
+- **tools**: remove `bun-tools` (`mango-tools run`) from `@mango-ade/tools` and docs (#138)
+
 ## v1.5.0 (2026-12-02)
 
 ### Features
