@@ -1,15 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Textarea } from "@/components/ui/textarea"
+import { Alert, Button, Chip, Dialog, Dropdown, EmptyState, IconButton, Input, Panel, Table, Text, Textarea, ToggleSwitch } from "rift-ds"
+
+import { useFieldId } from "@/lib/field-id"
 import type { PlaceId } from "@/lib/ipc"
 
 import {
@@ -32,41 +25,34 @@ import {
   type TaskRunStatus,
 } from "./composio-tasks"
 import type { Bot } from "./ipc"
+import { LoadingRow, StateLabel } from "./composio-dialog"
 import { ProviderIcon } from "./provider-icon"
 import { chatRevisionStore } from "./store"
 
 function TaskStatus({ status }: { status: TaskRunStatus }) {
   switch (status) {
     case "succeeded":
-      return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
-          <span className="size-1.5 rounded-full bg-emerald-500" />
-          Completed
-        </span>
-      )
+      return <StateLabel variant="positive">Completed</StateLabel>
     case "failed":
-      return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-destructive">
-          <span className="size-1.5 rounded-full bg-destructive" />
-          Failed
-        </span>
-      )
+      return <StateLabel variant="error">Failed</StateLabel>
     case "running":
       return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <LoaderIcon animate loop size={11} />
+        <StateLabel busy variant="neutral">
           Running
-        </span>
+        </StateLabel>
       )
     case "idle":
-      return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-          Idle
-        </span>
-      )
+      return <StateLabel variant="neutral">Idle</StateLabel>
   }
 }
+
+const TASK_COLUMNS = [
+  { key: "task", header: "Task", width: "30%", rowHeader: true },
+  { key: "mcp", header: "MCP", width: "22%" },
+  { key: "schedule", header: "Schedule", width: "15%" },
+  { key: "status", header: "Status", width: "13%" },
+  { key: "actions", header: "Actions", width: "20%", align: "end" as const },
+]
 
 function CreateTaskForm({
   place,
@@ -81,6 +67,7 @@ function CreateTaskForm({
   onCreated: (task: AutomatedTask) => void
   onCancel: () => void
 }) {
+  const fieldId = useFieldId()
   const defaultToolkit =
     integrations.find((item) => item.state === "connected")?.toolkit ?? integrations[0]?.toolkit ?? ""
   const [name, setName] = useState("")
@@ -169,163 +156,94 @@ function CreateTaskForm({
     )
   }
 
-  const selectedIntegration = integrations.find((item) => item.toolkit === toolkit)
 
   return (
-    <form
-      className="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
-      data-slot="create-task-form"
-      onSubmit={handleSubmit}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">New automated task</span>
-        <Button size="xs" type="button" variant="ghost" onClick={onCancel}>
-          Cancel
-        </Button>
-      </div>
+    <Panel bordered padding="compact">
+      <form className="flex flex-col gap-3" data-slot="create-task-form" onSubmit={handleSubmit}>
+        <div className="flex items-center justify-between gap-2">
+          <Text tier="paragraph-sm" weight="emphasis">
+            New automated task
+          </Text>
+          <Button label="Cancel" size="compact" tone="neutral" variant="tertiary" onClick={onCancel} />
+        </div>
 
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">Name</span>
-          <Input
-            className="h-8 text-xs"
-            placeholder="Check open issues"
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value)
-            }}
-          />
-        </label>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <Input id={fieldId("name")} label="Name" placeholder="Check open issues" size="compact" value={name} onValueChange={setName} />
 
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">Schedule</span>
-          <Select
+          <Dropdown
+            id={fieldId("schedule")}
+            label="Schedule"
+            options={SCHEDULE_PRESETS.map((preset) => ({ value: preset.value, label: preset.label }))}
+            size="compact"
             value={scheduleSecs}
-            onValueChange={(next) => {
-              if (typeof next === "string") setScheduleSecs(next)
-            }}
-          >
-            <SelectTrigger className="h-8 w-full text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {SCHEDULE_PRESETS.map((preset) => (
-                <SelectItem key={preset.value} value={preset.value}>
-                  {preset.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </label>
+            onValueChange={setScheduleSecs}
+          />
 
-        <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">MCP</span>
           {selectableIntegrations.length > 0 ? (
-            <Select
+            <Dropdown
+              id={fieldId("mcp")}
+              label="MCP"
+              options={selectableIntegrations.map((item) => ({
+                value: item.toolkit,
+                label: item.label,
+                icon: <ProviderIcon label={item.label} logo={item.logo} size={15} toolkit={item.toolkit} />,
+                trailing:
+                  item.state === "connected" ? (
+                    <Text as="span" tier="caption" tone="positive">
+                      Connected
+                    </Text>
+                  ) : undefined,
+              }))}
+              placeholder="Choose MCP"
+              size="compact"
               value={toolkit}
               onValueChange={(next) => {
-                if (typeof next !== "string") return
                 setToolkit(next)
                 setAction("")
               }}
-            >
-              <SelectTrigger className="h-8 w-full text-xs">
-                <SelectValue placeholder="Choose MCP">
-                  {selectedIntegration !== undefined ? selectedIntegration.label : toolkit}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {selectableIntegrations.map((item) => (
-                  <SelectItem key={item.toolkit} value={item.toolkit}>
-                    <span className="flex items-center gap-2">
-                      <ProviderIcon label={item.label} logo={item.logo} size={15} toolkit={item.toolkit} />
-                      <span>{item.label}</span>
-                      {item.state === "connected" ? (
-                        <span className="text-[10px] text-emerald-500">Connected</span>
-                      ) : null}
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : (
-            <Input
-              className="h-8 text-xs"
-              placeholder="github"
-              value={toolkit}
-              onChange={(event) => {
-                setToolkit(event.target.value)
-              }}
             />
+          ) : (
+            <Input id={fieldId("mcp")} label="MCP" placeholder="github" size="compact" value={toolkit} onValueChange={setToolkit} />
           )}
-        </div>
 
-        <div className="flex flex-col gap-1">
-          <span className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>Action</span>
-            {loadingActions ? <LoaderIcon animate loop size={11} /> : null}
-          </span>
           {actions.length > 0 ? (
-            <Select
+            <Dropdown
+              helperText={loadingActions ? "Loading actions…" : undefined}
+              id={fieldId("action")}
+              label="Action"
+              options={actions.map((item) => ({ value: item.slug, label: item.name }))}
+              placeholder="Choose action"
+              size="compact"
               value={action}
-              onValueChange={(next) => {
-                if (typeof next === "string") setAction(next)
-              }}
-            >
-              <SelectTrigger className="h-8 w-full text-xs">
-                <SelectValue placeholder="Choose action" />
-              </SelectTrigger>
-              <SelectContent>
-                {actions.map((item) => (
-                  <SelectItem key={item.slug} value={item.slug}>
-                    {item.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              onValueChange={setAction}
+            />
           ) : (
             <Input
-              className="h-8 font-mono text-xs"
+              helperText={loadingActions ? "Loading actions…" : undefined}
+              id={fieldId("action")}
+              label="Action"
               placeholder="GITHUB_LIST_ISSUES"
+              size="compact"
               value={action}
-              onChange={(event) => {
-                setAction(event.target.value)
-              }}
+              onValueChange={setAction}
             />
           )}
         </div>
-      </div>
 
-      <label className="flex flex-col gap-1">
-        <span className="text-[11px] text-muted-foreground">Parameters (JSON)</span>
-        <Textarea
-          className="min-h-14 font-mono text-xs"
-          rows={2}
-          value={paramsJson}
-          onChange={(event) => {
-            setParamsJson(event.target.value)
-          }}
-        />
-      </label>
+        <Textarea id={fieldId("parameters-json")} label="Parameters (JSON)" rows={2} size="compact" value={paramsJson} onValueChange={setParamsJson} />
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Switch checked={enabled} onCheckedChange={setEnabled} />
-          Enabled immediately
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <ToggleSwitch checked={enabled} label="Enabled immediately" size="compact" onCheckedChange={setEnabled} />
+          <Button label="Create task" loading={submitting} type="submit" />
+        </div>
 
-        <Button disabled={submitting} size="sm" type="submit">
-          {submitting ? <LoaderIcon animate loop size={12} /> : null}
-          Create task
-        </Button>
-      </div>
-
-      {error !== null ? (
-        <p className="text-xs text-destructive" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </form>
+        {error !== null ? (
+          <Text role="alert" tier="caption" tone="error">
+            {error}
+          </Text>
+        ) : null}
+      </form>
+    </Panel>
   )
 }
 
@@ -360,7 +278,7 @@ export function TasksDialogBody({
   onToggleTask: (task: AutomatedTask, enabled: boolean) => void
   onRunTask: (task: AutomatedTask) => void
   onDeleteTask: (task: AutomatedTask) => void
-  createForm?: React.ReactNode
+  createForm?: ReactNode
 }) {
   const sortedIntegrations = useMemo(
     () => sortIntegrations(overview?.integrations ?? []),
@@ -376,191 +294,126 @@ export function TasksDialogBody({
   }, [sortedIntegrations])
 
   return (
-    <>
-      <div className="flex items-center justify-between gap-3 border-b border-border px-3.5 py-3 sm:px-5 sm:py-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <DialogTitle className="truncate text-sm font-semibold text-foreground">
-            Automated tasks
-          </DialogTitle>
-          <Badge className="font-normal" variant="secondary">
-            {botName}
-          </Badge>
-        </div>
-
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-3">
+        <Chip label={botName} size="compact" />
         <div className="flex shrink-0 items-center gap-1">
           {!creatingTask ? (
-            <Button
-              disabled={overview !== null && !overview.configured}
-              size="xs"
-              type="button"
-              onClick={onStartCreate}
-            >
-              New task
-            </Button>
+            <Button disabled={overview !== null && !overview.configured} label="New task" size="compact" onClick={onStartCreate} />
           ) : null}
-          <Button
-            disabled={loading}
-            size="xs"
-            type="button"
-            variant="ghost"
-            onClick={onRefresh}
-          >
-            {loading ? <LoaderIcon animate loop size={12} /> : null}
-            Refresh
-          </Button>
-          <DialogClose
-            render={
-              <Button aria-label="Close" size="icon-sm" type="button" variant="ghost">
-                <XIcon size={14} />
-              </Button>
-            }
-          />
+          <Button label="Refresh" loading={loading} size="compact" tone="neutral" variant="tertiary" onClick={onRefresh} />
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3 sm:px-5">
-        {overview !== null && !overview.configured && loadError === null ? (
-          <p className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
-            Add your Composio API key in Connect MCPs to create and run automated tasks.
-          </p>
-        ) : null}
+      {overview !== null && !overview.configured && loadError === null ? (
+        <Alert description="Add your Composio API key in Connect MCPs to create and run automated tasks." role="note" size="compact" variant="neutral" />
+      ) : null}
 
-        {loadError !== null || actionError !== null ? (
-          <p
-            className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-            role="alert"
-          >
-            {actionError ?? loadError}
-          </p>
-        ) : null}
+      {loadError !== null || actionError !== null ? (
+        <Alert className="break-words" description={actionError ?? loadError} size="compact" variant="error" />
+      ) : null}
 
-        {creatingTask ? createForm : null}
+      {creatingTask ? createForm : null}
 
-        {!loaded && loadError === null ? (
-          <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
-            <LoaderIcon animate loop size={13} />
-            Loading automated tasks...
-          </div>
-        ) : (
-          <div className="overflow-hidden rounded-lg border border-border">
-            <Table className="table-fixed" data-slot="tasks-table">
-              <TableHeader>
-                <TableRow className="bg-muted/30 hover:bg-muted/30">
-                  <TableHead className="w-[46%] sm:w-[30%]">Task</TableHead>
-                  <TableHead className="hidden sm:table-cell sm:w-[22%]">MCP</TableHead>
-                  <TableHead className="hidden md:table-cell md:w-[15%]">Schedule</TableHead>
-                  <TableHead className="w-[24%] sm:w-[13%]">Status</TableHead>
-                  <TableHead className="w-[30%] text-right sm:w-[20%]">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {tasks.length === 0 ? (
-                  <TableRow className="hover:bg-transparent">
-                    <TableCell className="py-10 text-center text-xs whitespace-normal text-muted-foreground" colSpan={5}>
-                      No automated tasks yet. Create one to run MCP actions on a schedule or manually.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  tasks.map((task) => {
-                    const busy = busyTaskIds.has(task.id)
-                    const matched = integrationBySlug.get(task.toolkit)
-                    const providerLabel = matched?.label ?? task.toolkit
-                    return (
-                      <TableRow key={task.id} data-task-id={String(task.id)}>
-                        <TableCell className="whitespace-normal">
-                          <div className="flex min-w-0 flex-col gap-1">
-                            <span className="truncate text-xs font-medium text-foreground">{task.name}</span>
-                            <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground sm:hidden">
-                              <ProviderIcon
-                                label={providerLabel}
-                                logo={matched?.logo}
-                                size={14}
-                                toolkit={task.toolkit}
-                              />
-                              <span className="truncate">{providerLabel}</span>
-                              <span>·</span>
-                              <span className="shrink-0">{formatSchedule(task.scheduleSecs)}</span>
-                            </div>
-                            {task.lastOutput !== null && task.lastOutput.trim() !== "" ? (
-                              <p className="line-clamp-2 font-mono text-[11px] text-muted-foreground">
-                                {task.lastOutput}
-                              </p>
-                            ) : null}
-                          </div>
-                        </TableCell>
-                        <TableCell className="hidden sm:table-cell">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <ProviderIcon
-                              label={providerLabel}
-                              logo={matched?.logo}
-                              size={18}
-                              toolkit={task.toolkit}
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-xs text-foreground">{providerLabel}</p>
-                              <p className="truncate font-mono text-[10px] text-muted-foreground" title={task.action}>
-                                {task.action}
-                              </p>
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell className="hidden md:table-cell">
-                          <div className="flex min-w-0 flex-col">
-                            <span className="truncate text-xs text-foreground">{formatSchedule(task.scheduleSecs)}</span>
-                            <span className="truncate text-[11px] text-muted-foreground">
-                              {formatRunTimestamp(task.lastRunMs)}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <TaskStatus status={busy ? "running" : task.lastStatus} />
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="inline-flex items-center justify-end gap-1">
-                            <Switch
-                              aria-label={`Enable ${task.name}`}
-                              checked={task.enabled}
-                              disabled={busy}
-                              onCheckedChange={(checked) => {
-                                onToggleTask(task, checked)
-                              }}
-                            />
-                            <Button
-                              disabled={busy}
-                              size="xs"
-                              type="button"
-                              variant="outline"
-                              onClick={() => {
-                                onRunTask(task)
-                              }}
-                            >
-                              Run
-                            </Button>
-                            <Button
-                              aria-label={`Delete ${task.name}`}
-                              className="px-1.5 text-muted-foreground hover:text-destructive"
-                              disabled={busy}
-                              size="xs"
-                              type="button"
-                              variant="ghost"
-                              onClick={() => {
-                                onDeleteTask(task)
-                              }}
-                            >
-                              ×
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })
-                )}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </div>
-    </>
+      {!loaded && loadError === null ? (
+        <LoadingRow>Loading automated tasks...</LoadingRow>
+      ) : tasks.length === 0 ? (
+        <EmptyState
+          icon="schedule"
+          size="compact"
+          title="No automated tasks yet. Create one to run MCP actions on a schedule or manually."
+          variant="bordered"
+        />
+      ) : (
+        <Table
+          bordered
+          className="table-fixed"
+          columns={TASK_COLUMNS}
+          data-slot="tasks-table"
+          rows={tasks.map((task) => {
+            const busy = busyTaskIds.has(task.id)
+            const matched = integrationBySlug.get(task.toolkit)
+            const providerLabel = matched?.label ?? task.toolkit
+            return {
+              id: String(task.id),
+              cells: {
+                task: (
+                  <div className="flex min-w-0 flex-col gap-1" data-task-id={String(task.id)}>
+                    <Text tier="paragraph-sm" truncate weight="emphasis">
+                      {task.name}
+                    </Text>
+                    {task.lastOutput !== null && task.lastOutput.trim() !== "" ? (
+                      <Text lines={2} tier="code" tone="neutral">
+                        {task.lastOutput}
+                      </Text>
+                    ) : null}
+                  </div>
+                ),
+                mcp: (
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ProviderIcon label={providerLabel} logo={matched?.logo} size={18} toolkit={task.toolkit} />
+                    <div className="min-w-0 flex-1">
+                      <Text tier="paragraph-sm" truncate>
+                        {providerLabel}
+                      </Text>
+                      <Text tier="code" tone="neutral" title={task.action} truncate>
+                        {task.action}
+                      </Text>
+                    </div>
+                  </div>
+                ),
+                schedule: (
+                  <div className="flex min-w-0 flex-col">
+                    <Text tier="paragraph-sm" truncate>
+                      {formatSchedule(task.scheduleSecs)}
+                    </Text>
+                    <Text tier="caption" tone="neutral" truncate>
+                      {formatRunTimestamp(task.lastRunMs)}
+                    </Text>
+                  </div>
+                ),
+                status: <TaskStatus status={busy ? "running" : task.lastStatus} />,
+                actions: (
+                  <div className="inline-flex items-center justify-end gap-1">
+                    <ToggleSwitch
+                      checked={task.enabled}
+                      disabled={busy}
+                      label={`Enable ${task.name}`}
+                      showLabel={false}
+                      size="compact"
+                      onCheckedChange={(checked) => {
+                        onToggleTask(task, checked)
+                      }}
+                    />
+                    <Button
+                      disabled={busy}
+                      label="Run"
+                      size="compact"
+                      variant="secondary"
+                      onClick={() => {
+                        onRunTask(task)
+                      }}
+                    />
+                    <IconButton
+                      disabled={busy}
+                      icon="close"
+                      label={`Delete ${task.name}`}
+                      size="compact"
+                      tone="destructive"
+                      variant="tertiary"
+                      onClick={() => {
+                        onDeleteTask(task)
+                      }}
+                    />
+                  </div>
+                ),
+              },
+            }
+          })}
+          size="compact"
+        />
+      )}
+    </div>
   )
 }
 
@@ -693,46 +546,41 @@ export function TasksDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="flex max-h-[88vh] w-[calc(100%-1.5rem)] max-w-3xl flex-col overflow-hidden p-0"
-        data-tasks-dialog=""
-      >
-        <TasksDialogBody
-          actionError={actionError}
-          botName={bot.spec.name}
-          busyTaskIds={busyTaskIds}
-          createForm={
-            <CreateTaskForm
-              botId={bot.id}
-              integrations={sortedIntegrations}
-              place={place}
-              onCancel={() => {
-                setCreatingTask(false)
-              }}
-              onCreated={(created) => {
-                setTasks((previous) => [created, ...previous])
-                setCreatingTask(false)
-              }}
-            />
-          }
-          creatingTask={creatingTask}
-          loadError={loadError}
-          loaded={loaded}
-          loading={loading}
-          overview={overview}
-          tasks={tasks}
-          onDeleteTask={handleDeleteTask}
-          onRefresh={() => {
-            void refresh()
-          }}
-          onRunTask={handleRunTask}
-          onStartCreate={() => {
-            setCreatingTask(true)
-          }}
-          onToggleTask={handleToggleTask}
-        />
-      </DialogContent>
+    <Dialog data-tasks-dialog="" open={open} size="lg" title="Automated tasks" onOpenChange={onOpenChange}>
+      <TasksDialogBody
+        actionError={actionError}
+        botName={bot.spec.name}
+        busyTaskIds={busyTaskIds}
+        createForm={
+          <CreateTaskForm
+            botId={bot.id}
+            integrations={sortedIntegrations}
+            place={place}
+            onCancel={() => {
+              setCreatingTask(false)
+            }}
+            onCreated={(created) => {
+              setTasks((previous) => [created, ...previous])
+              setCreatingTask(false)
+            }}
+          />
+        }
+        creatingTask={creatingTask}
+        loadError={loadError}
+        loaded={loaded}
+        loading={loading}
+        overview={overview}
+        tasks={tasks}
+        onDeleteTask={handleDeleteTask}
+        onRefresh={() => {
+          void refresh()
+        }}
+        onRunTask={handleRunTask}
+        onStartCreate={() => {
+          setCreatingTask(true)
+        }}
+        onToggleTask={handleToggleTask}
+      />
     </Dialog>
   )
 }

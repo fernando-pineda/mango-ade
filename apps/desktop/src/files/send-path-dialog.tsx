@@ -1,12 +1,20 @@
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
+import { Combobox, Dialog, Text } from "rift-ds"
 
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { VirtualPicker } from "@/components/virtual-picker"
 import { sendPath, type PlaceId } from "@/lib/ipc"
-import { placesStore, type SessionEntry } from "@/state/places"
+import { placesStore } from "@/state/places"
 
-function SessionPicker({ place, path, onDone }: { place: PlaceId; path: string; onDone: () => void }) {
+function SessionPicker({
+  place,
+  path,
+  inputRef,
+  onDone,
+}: {
+  place: PlaceId
+  path: string
+  inputRef: React.RefObject<HTMLElement | null>
+  onDone: () => void
+}) {
   const sessions = placesStore.use((state) => state.sessions)
   const [query, setQuery] = useState("")
   const [error, setError] = useState<string | null>(null)
@@ -19,7 +27,8 @@ function SessionPicker({ place, path, onDone }: { place: PlaceId; path: string; 
     )
   }, [sessions, place, query])
 
-  const send = (entry: SessionEntry | null) => {
+  const send = (key: string | string[]) => {
+    const entry = items.find((candidate) => candidate.key === key)
     if (!entry) return
     setError(null)
     sendPath(place, entry.session.id, path).then(onDone, (failure: unknown) => {
@@ -28,52 +37,54 @@ function SessionPicker({ place, path, onDone }: { place: PlaceId; path: string; 
   }
 
   return (
-    <VirtualPicker
-      after={
-        error !== null ? (
-          <p className="text-destructive" role="alert">
-            {error}
-          </p>
-        ) : null
-      }
-      before={
-        <p className="truncate text-[12px] text-muted-foreground" title={path}>
-          {path}
-        </p>
-      }
-      empty="No session matches."
-      itemKey={(entry) => entry.key}
-      itemLabel={(entry) => entry.session.name}
-      items={items}
-      label="Search sessions"
-      placeholder="Choose a session"
-      query={query}
-      onPick={send}
-      onQueryChange={setQuery}
-    >
-      {(entry) => (
-        <>
-          <TerminalIcon className="shrink-0 text-muted-foreground" size={14} />
-          <span className="min-w-0 flex-1 truncate">{entry.session.name}</span>
-          <span className="truncate text-[11px] text-muted-foreground">{entry.session.cwd}</span>
-        </>
-      )}
-    </VirtualPicker>
+    <div className="flex flex-col gap-2">
+      <Text tier="caption" title={path} tone="neutral" truncate>
+        {path}
+      </Text>
+      <Combobox
+        ref={(node) => {
+          inputRef.current = node?.querySelector("input") ?? null
+        }}
+        manualFiltering
+        aria-label="Search sessions"
+        emptyMessage="No session matches."
+        options={items.map((entry) => ({
+          value: entry.key,
+          label: entry.session.name,
+          description: entry.session.cwd,
+          icon: "terminal",
+        }))}
+        placeholder="Choose a session"
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.defaultPrevented || items[0] === undefined) return
+          event.preventDefault()
+          send(items[0].key)
+        }}
+        onSearchChange={setQuery}
+        onValueChange={send}
+      />
+      {error !== null ? (
+        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+          {error}
+        </Text>
+      ) : null}
+    </div>
   )
 }
 
 export function SendPathDialog({ place, path, onClose }: { place: PlaceId; path: string | null; onClose: () => void }) {
+  const inputRef = useRef<HTMLElement>(null)
   return (
     <Dialog
+      initialFocus={inputRef}
       open={path !== null}
+      size="md"
+      title="Send path to an agent"
       onOpenChange={(open) => {
         if (!open) onClose()
       }}
     >
-      <DialogContent className="w-[480px] p-4">
-        <DialogTitle className="mb-3 text-[15px] font-medium">Send path to an agent</DialogTitle>
-        {path !== null ? <SessionPicker place={place} path={path} onDone={onClose} /> : null}
-      </DialogContent>
+      {path !== null ? <SessionPicker inputRef={inputRef} path={path} place={place} onDone={onClose} /> : null}
     </Dialog>
   )
 }

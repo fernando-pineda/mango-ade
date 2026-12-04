@@ -1,19 +1,6 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
+import { Combobox, Icon, IconButton, type ComboboxOption, type ComboboxOptionGroup } from "rift-ds"
 
-import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
-import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
-import { ChevronUpDownIcon } from "@/components/animate-ui/icons/chevron-up-down"
-import { FolderIcon } from "@/components/animate-ui/icons/folder"
-import { SearchIcon } from "@/components/animate-ui/icons/search"
-import {
-  Combobox,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxSearch,
-  ComboboxTrigger,
-} from "@/components/ui/combobox"
 import { homeDir, listFolders, type PlaceId } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { recentDirs } from "@/state/recent-dirs"
@@ -53,10 +40,6 @@ type Listing = { place: PlaceId; dir: string; folders: readonly string[]; error:
 
 type Entry = { key: string; path: string; name: string }
 
-function keepFocus(event: React.MouseEvent) {
-  event.preventDefault()
-}
-
 export function DirectoryField({
   place,
   value,
@@ -70,8 +53,10 @@ export function DirectoryField({
   emptyLabel?: string
   onValueChange: (value: string) => void
 }) {
-  const anchor = useRef<HTMLDivElement>(null)
-  const highlighted = useRef<Entry | undefined>(undefined)
+  const inputId = useId()
+  const rootRef = useRef<HTMLDivElement>(null)
+  const refocus = useRef(false)
+  const [generation, setGeneration] = useState(0)
   const [open, setOpen] = useState(false)
   const [base, setBase] = useState<string | null>(null)
   const [query, setQuery] = useState("")
@@ -99,10 +84,16 @@ export function DirectoryField({
     }
   }, [open, place, dir])
 
+  useEffect(() => {
+    if (!refocus.current) return
+    rootRef.current?.querySelector("input")?.focus()
+    refocus.current = false
+  }, [generation])
+
   const shown = listing?.place === place && listing.dir === dir ? listing : null
   const recent: Entry[] =
     query === "" && dir !== null && dir === root
-      ? recentDirs(place).map((path) => ({ key: `recent:${path}`, path, name: withTilde(path, home) }))
+      ? recentDirs(place).map((path, index) => ({ key: `recent-${String(index)}`, path, name: withTilde(path, home) }))
       : []
   const folders: Entry[] =
     shown === null || dir === null
@@ -111,7 +102,8 @@ export function DirectoryField({
           .filter((name) => !name.startsWith(".") || needle.startsWith("."))
           .filter((name) => (typed === null ? name.toLowerCase().includes(needle) : name.toLowerCase().startsWith(needle)))
           .slice(0, MAX_SUGGESTIONS)
-          .map((name) => ({ key: childOf(dir, name), path: childOf(dir, name), name }))
+          .map((name, index) => ({ key: `folder-${String(index)}`, path: childOf(dir, name), name }))
+  const entries = new Map([...recent, ...folders].map((entry) => [entry.key, entry]))
 
   const choose = (path: string) => {
     onValueChange(path)
@@ -120,125 +112,126 @@ export function DirectoryField({
   const browse = (path: string) => {
     setBase(path)
     setQuery("")
+    refocus.current = rootRef.current?.contains(document.activeElement) ?? false
+    setGeneration((count) => count + 1)
   }
   const up = () => {
     if (dir !== null && dir !== "/") browse(parentOf(dir))
   }
+  const highlighted = (input: HTMLInputElement): Entry | undefined => {
+    const active = input.getAttribute("aria-activedescendant")
+    if (active !== null) return entries.get(active.slice(`${inputId}-option-`.length))
+    return folders[0]
+  }
 
-  const row = (entry: Entry, canOpen: boolean) => (
-    <ComboboxItem key={entry.key} className="h-8" data-path={entry.path} value={entry}>
-      <FolderIcon className="shrink-0 text-muted-foreground" size={14} />
-      <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-      {canOpen ? (
-        <button
-          aria-label={`Open ${entry.name}`}
-          className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground"
-          tabIndex={-1}
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation()
-            browse(entry.path)
-          }}
-          onMouseDown={keepFocus}
-        >
-          <ChevronRightIcon size={14} />
-        </button>
-      ) : null}
-    </ComboboxItem>
-  )
+  const option = (entry: Entry, canOpen: boolean): ComboboxOption => ({
+    value: entry.key,
+    label: entry.name,
+    icon: <Icon data-path={entry.path} name="folder" size="500" />,
+    trailing: canOpen ? (
+      <IconButton
+        icon="chevron_right"
+        label={`Open ${entry.name}`}
+        size="compact"
+        tabIndex={-1}
+        tooltip={false}
+        variant="tertiary"
+        onClick={(event) => {
+          event.stopPropagation()
+          browse(entry.path)
+        }}
+      />
+    ) : undefined,
+  })
+
+  const groups: ComboboxOptionGroup[] = [
+    {
+      label: dir === null ? "Loading…" : withTilde(dir, home),
+      options: [
+        {
+          value: "current",
+          label: "Use this folder",
+          disabled: dir === null,
+          trailing: (
+            <IconButton
+              disabled={dir === null || dir === "/"}
+              icon="arrow_upward"
+              label="Parent folder"
+              size="compact"
+              tabIndex={-1}
+              tooltip={false}
+              variant="tertiary"
+              onClick={(event) => {
+                event.stopPropagation()
+                up()
+              }}
+            />
+          ),
+        },
+        ...(entries.size === 0
+          ? [{ value: "status", label: shown === null ? "Loading…" : (shown.error ?? "No folders."), disabled: true }]
+          : []),
+      ],
+    },
+    { label: "Recent", options: recent.map((entry) => option(entry, false)) },
+    { label: "Folders", options: folders.map((entry) => option(entry, true)) },
+  ]
 
   return (
-    <Combobox<Entry>
-      autoHighlight
-      filter={null}
-      inputValue={query}
-      items={[...recent, ...folders]}
-      itemToStringLabel={(entry) => entry.name}
-      open={open}
-      value={null}
-      onInputValueChange={(next, details) => {
-        if (details.reason === "input-change") setQuery(next)
+    <Combobox
+      key={generation}
+      ref={rootRef}
+      manualFiltering
+      aria-label="Folder"
+      data-directory={value}
+      groups={groups}
+      id={inputId}
+      options={[]}
+      placeholder={open ? "Search folders…" : value === "" ? emptyLabel : withTilde(value, home)}
+      value=""
+      onBlur={(event) => {
+        if (refocus.current || event.currentTarget.contains(event.relatedTarget)) return
+        setOpen(false)
+        setQuery("")
       }}
-      onItemHighlighted={(entry) => {
-        highlighted.current = entry
+      onFocus={() => {
+        if (refocus.current || open) return
+        setBase(value === "" ? null : parentOf(value))
+        setQuery("")
+        setOpen(true)
       }}
-      onOpenChange={(next) => {
-        if (next) {
-          setBase(value === "" ? null : parentOf(value))
+      onKeyDown={(event) => {
+        if (!(event.target instanceof HTMLInputElement)) return
+        const input = event.target
+        const atEnd = input.selectionStart === query.length && input.selectionEnd === query.length
+        const target = event.key === "Tab" || (event.key === "ArrowRight" && atEnd) ? highlighted(input) : undefined
+        if (target !== undefined) {
+          event.preventDefault()
+          browse(target.path)
+        } else if (event.key === "Enter" && !event.defaultPrevented) {
+          event.preventDefault()
+          const picked = query === "" ? dir : (highlighted(input)?.path ?? null)
+          if (picked !== null) choose(picked)
+        } else if ((event.key === "Backspace" || event.key === "ArrowLeft") && query === "") {
+          event.preventDefault()
+          up()
+        } else if (event.key === "Escape") {
           setQuery("")
+          setOpen(false)
         }
-        setOpen(next)
       }}
-      onValueChange={(entry) => {
-        if (entry !== null) choose(entry.path)
+      onSearchChange={(next) => {
+        setQuery(next)
+        setOpen(true)
       }}
-    >
-      <div ref={anchor}>
-        <ComboboxTrigger data-directory={value}>
-          <FolderIcon className="shrink-0 text-muted-foreground" size={15} />
-          <span className="min-w-0 flex-1 truncate">{value === "" ? emptyLabel : withTilde(value, home)}</span>
-          <ChevronUpDownIcon className="shrink-0 text-muted-foreground" size={14} />
-        </ComboboxTrigger>
-      </div>
-      <ComboboxContent anchor={anchor}>
-        <div className="flex items-center gap-2 border-b px-3">
-          <SearchIcon className="shrink-0 text-muted-foreground" size={14} />
-          <ComboboxSearch
-            autoComplete="off"
-            placeholder="Search folders…"
-            spellCheck={false}
-            onKeyDown={(event) => {
-              const input = event.currentTarget
-              const atEnd = input.selectionStart === query.length && input.selectionEnd === query.length
-              const target = highlighted.current
-              if ((event.key === "Tab" || (event.key === "ArrowRight" && atEnd)) && target !== undefined) {
-                event.preventDefault()
-                browse(target.path)
-              } else if ((event.key === "Backspace" || event.key === "ArrowLeft") && query === "") {
-                event.preventDefault()
-                up()
-              }
-            }}
-          />
-        </div>
-        <div className="flex h-8 items-center gap-1 border-b pr-1 pl-2 text-[12px] text-muted-foreground">
-          <button
-            aria-label="Parent folder"
-            className="flex size-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-            disabled={dir === null || dir === "/"}
-            tabIndex={-1}
-            type="button"
-            onClick={up}
-            onMouseDown={keepFocus}
-          >
-            <ArrowUpIcon size={14} />
-          </button>
-          <span className="min-w-0 flex-1 truncate" data-slot="directory-current">
-            {dir === null ? "Loading…" : withTilde(dir, home)}
-          </span>
-          <button
-            className="shrink-0 rounded px-2 py-1 transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-            disabled={dir === null}
-            tabIndex={-1}
-            type="button"
-            onClick={() => {
-              if (dir !== null) choose(dir)
-            }}
-            onMouseDown={keepFocus}
-          >
-            Use this folder
-          </button>
-        </div>
-        <ComboboxEmpty>{shown === null ? "Loading…" : (shown.error ?? "No folders.")}</ComboboxEmpty>
-        <ComboboxList className="max-h-64">
-          {recent.length > 0 ? <div className="px-2 pt-1.5 pb-1 text-[11px] text-muted-foreground">Recent</div> : null}
-          {recent.map((entry) => row(entry, false))}
-          {recent.length > 0 && folders.length > 0 ? (
-            <div className="px-2 pt-2 pb-1 text-[11px] text-muted-foreground">Folders</div>
-          ) : null}
-          {folders.map((entry) => row(entry, true))}
-        </ComboboxList>
-      </ComboboxContent>
-    </Combobox>
+      onValueChange={(picked) => {
+        if (picked === "current") {
+          if (dir !== null) choose(dir)
+          return
+        }
+        const entry = typeof picked === "string" ? entries.get(picked) : undefined
+        if (entry !== undefined) choose(entry.path)
+      }}
+    />
   )
 }

@@ -1,16 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react"
 
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
-import { HaloSegmented } from "@/components/ui/halo-segmented"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
+import { Alert, Button, Dialog, Dropdown, Input, Panel, SegmentedControl, Spinner, Swatch, Text, Textarea, ToggleSwitch } from "rift-ds"
+
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
+import { useFieldId } from "@/lib/field-id"
 import type { PlaceId } from "@/lib/ipc"
-import { cn } from "@/lib/utils"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
@@ -20,23 +14,12 @@ import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type
 
 const DEFAULT_MODEL = "default"
 
-function FieldLabel({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className="text-[12px] text-muted-foreground">{label}</span>
-      {children}
-    </label>
-  )
-}
-
 export function NoReadyProvider({ className }: { className?: string }) {
   return (
-    <p className={cn("text-muted-foreground", className)} data-no-provider="">
-      No provider is ready here yet.{" "}
-      <button className="text-foreground underline underline-offset-2 hover:text-primary" type="button" onClick={manageProviders}>
-        Set one up in Settings
-      </button>
-    </p>
+    <div className={className} data-no-provider="">
+      <Text tone="neutral">No provider is ready here yet.</Text>
+      <Button label="Set one up in Settings" size="compact" variant="tertiary" onClick={manageProviders} />
+    </div>
   )
 }
 
@@ -118,12 +101,15 @@ export function BotForm({
   editing,
   providers,
   onSaved,
+  onCancel,
 }: {
   place: PlaceId
   editing: Bot | null
   providers: readonly Provider[]
   onSaved: (bot: Bot) => void
+  onCancel: () => void
 }) {
+  const fieldId = useFieldId()
   const [name, setName] = useState(editing?.spec.name ?? "")
   const [shape, setShape] = useState(editing?.spec.avatar.shape ?? AVATAR_SHAPES[0]?.id ?? "")
   const [color, setColor] = useState(editing?.spec.avatar.color ?? AVATAR_COLORS[0] ?? "")
@@ -150,6 +136,17 @@ export function BotForm({
   const showEffort = efforts.length > 0 || effort !== DEFAULT_EFFORT
   const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
   const ready = name.trim() !== "" && chosen?.status.state === "ready" && !busy
+  const providerOptions = listed.map((option) => {
+    const reason = disabledReason(option.status)
+    const notes = [reason, option.restricted ? null : "Keeps its own shell and file tools"].filter((note) => note !== null)
+    return { value: option.id, label: option.label, description: notes.length === 0 ? undefined : notes.join(" · "), disabled: reason !== null }
+  })
+  const defaultModelLabel = provider === "" ? "Choose a provider first" : models === null ? "Loading…" : "Provider default"
+  const modelOptions = [
+    { value: DEFAULT_MODEL, label: defaultModelLabel },
+    ...(models?.models ?? []).map((option) => ({ value: option.id, label: option.name })),
+    ...(model === DEFAULT_MODEL || models?.models?.some((option) => option.id === model) === true ? [] : [{ value: model, label: model }]),
+  ]
 
   const submit = async () => {
     if (!ready) return
@@ -184,236 +181,164 @@ export function BotForm({
 
   return (
     <form
-      className="flex min-h-0 flex-1 flex-col"
+      className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
       }}
     >
-      <div className="-mx-5 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4">
-        <div className="flex items-start gap-4">
-          <BotAvatar avatar={{ shape, color }} className="rounded-xl bg-muted/40" size={88} />
-          <div className="flex min-w-0 flex-1 flex-col gap-3">
-            <FieldLabel label="Name">
-              <Input autoFocus name="name" placeholder="Pip" value={name} onChange={(event) => { setName(event.target.value) }} />
-            </FieldLabel>
-            <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Color">
-              {AVATAR_COLORS.map((swatch) => (
-                <button
-                  key={swatch}
-                  aria-checked={swatch === color}
-                  aria-label={swatch}
-                  className={cn("size-5 rounded-full ring-offset-2 ring-offset-popover transition-shadow", swatch === color && "ring-2 ring-ring")}
-                  role="radio"
-                  style={{ backgroundColor: swatch }}
-                  type="button"
-                  onClick={() => {
-                    setColor(swatch)
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Shape">
-          {AVATAR_SHAPES.map((option) => (
-            <button
-              key={option.id}
-              aria-checked={option.id === shape}
-              aria-label={option.name}
-              className={cn(
-                "rounded-lg border p-1 transition-colors hover:bg-accent",
-                option.id === shape ? "border-ring bg-accent" : "border-transparent",
-              )}
-              role="radio"
-              title={option.name}
-              type="button"
-              onClick={() => {
-                setShape(option.id)
-              }}
-            >
-              <BotAvatar avatar={{ shape: option.id, color }} size={36} still />
-            </button>
-          ))}
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <FieldLabel label="Provider">
-            <Select
-              value={provider}
-              onValueChange={(next) => {
-                if (typeof next !== "string") return
-                setProvider(next)
-                setModel(DEFAULT_MODEL)
-                setEffort(DEFAULT_EFFORT)
-              }}
-            >
-              <SelectTrigger aria-label="Provider">
-                <SelectValue>{chosen?.label ?? "Choose a provider"}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {listed.map((option) => {
-                  const reason = disabledReason(option.status)
-                  return (
-                    <SelectItem key={option.id} disabled={reason !== null} value={option.id}>
-                      <span className="flex min-w-0 flex-col">
-                        <span>{option.label}</span>
-                        {reason === null ? null : <span className="text-[11px] text-muted-foreground">{reason}</span>}
-                        {option.restricted ? null : <span className="text-[11px] text-muted-foreground">Keeps its own shell and file tools</span>}
-                      </span>
-                    </SelectItem>
-                  )
-                })}
-                <button
-                  className="mt-1 w-full rounded-sm border-t border-border px-2 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                  type="button"
-                  onClick={manageProviders}
-                >
-                  Manage providers
-                </button>
-              </SelectContent>
-            </Select>
-          </FieldLabel>
-          <FieldLabel label="Model">
-            <Select
-              disabled={models?.models == null}
-              value={model}
-              onValueChange={(next) => {
-                if (typeof next === "string") setModel(next)
-              }}
-            >
-              <SelectTrigger aria-label="Model">
-                <SelectValue>
-                  {model === DEFAULT_MODEL ? (provider === "" ? "Choose a provider first" : models === null ? "Loading…" : "Provider default") : (models?.models?.find((option) => option.id === model)?.name ?? model)}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={DEFAULT_MODEL}>Provider default</SelectItem>
-                {(models?.models ?? []).map((option) => (
-                  <SelectItem key={option.id} value={option.id}>
-                    {option.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </FieldLabel>
-        </div>
-        {models?.error == null ? null : <p className="text-[12px] break-words text-destructive">{models.error}</p>}
-        {showEffort ? (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-muted-foreground">Effort</span>
-            <HaloSegmented
-              className="self-start"
-              items={effortItems}
-              value={effort}
-              onValueChange={setEffort}
-            />
-          </div>
-        ) : null}
-        <div className="flex flex-col gap-1.5" data-bot-field="workspace">
-          <span className="text-[12px] text-muted-foreground">Project folder</span>
-          <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1">
-              <DirectoryField emptyLabel="No project folder" home={home} place={place} value={workspace} onValueChange={setWorkspace} />
-            </div>
-            {workspace === "" ? null : (
-              <Button type="button" variant="ghost" onClick={() => { setWorkspace("") }}>
-                Clear
-              </Button>
-            )}
-          </div>
-          <span className="text-[11.5px] text-muted-foreground">
-            The bot works here, and its memory, wiki and new workers default to this folder.
-          </span>
-        </div>
-        <FieldLabel label="Soul">
-          <Textarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
-        </FieldLabel>
-        <FieldLabel label="Instructions">
-          <Textarea
-            className="max-h-44"
-            name="instructions"
-            placeholder="Optional extra instructions. The bot always gets its built-in base prompt."
-            rows={5}
-            value={instructions}
-            onChange={(event) => {
-              setInstructions(event.target.value)
-            }}
-          />
-        </FieldLabel>
-        <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/20 p-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[13px] font-medium">Voice calls</span>
-              <span className="text-[11.5px] text-muted-foreground">
-                Allow this bot to ring you when its calling rules apply.
-              </span>
-            </div>
-            <Switch
-              aria-label="Allow this bot to call me"
-              checked={callsEnabled}
-              data-bot-field="calls_enabled"
-              onCheckedChange={setCallsEnabled}
-            />
-          </div>
-          <FieldLabel label="When should this bot call you?">
-            <Textarea
-              className="max-h-28"
-              name="call_rules"
-              placeholder="Call me only for urgent production alerts, failed deployments, or when I ask you to ring me."
-              rows={2}
-              value={callRules}
-              onChange={(event) => {
-                setCallRules(event.target.value)
-              }}
-            />
-          </FieldLabel>
-          <div className="grid grid-cols-2 gap-3">
-            <FieldLabel label="Voice ID override (optional)">
-              <Input
-                name="voice_id"
-                placeholder="Uses Settings > Voice default"
-                value={voiceId}
-                onChange={(event) => {
-                  setVoiceId(event.target.value)
+      <div className="flex items-start gap-4">
+        <BotAvatar avatar={{ shape, color }} className="rounded-[var(--radius-400)] bg-[var(--color-bg-container-secondary)]" size={88} />
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          <Input autoFocus id={fieldId("name")} label="Name" name="name" placeholder="Pip" value={name} onValueChange={setName} />
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Color">
+            {AVATAR_COLORS.map((swatch) => (
+              <Swatch
+                key={swatch}
+                selected={swatch === color}
+                size="compact"
+                value={swatch}
+                onClick={() => {
+                  setColor(swatch)
                 }}
               />
-            </FieldLabel>
-            <FieldLabel label="Cooldown override (seconds)">
-              <Input
-                min={0}
-                name="call_cooldown_secs"
-                placeholder="Default from Settings"
-                type="number"
-                value={callCooldownSecs}
-                onChange={(event) => {
-                  setCallCooldownSecs(event.target.value)
-                }}
-              />
-            </FieldLabel>
+            ))}
           </div>
         </div>
-        <FieldLabel label="Memory, one fact per line">
-          <Textarea
-            disabled={memory.text === null}
-            name="memory"
-            placeholder={memory.text === null && memory.error === null ? "Loading…" : "Prefers short answers."}
-            rows={3}
-            value={memory.text ?? ""}
-            onChange={(event) => {
-              const text = event.target.value
-              setMemory((previous) => (previous.saved === null ? previous : { ...previous, text }))
-            }}
-          />
-        </FieldLabel>
-        {memory.error === null ? null : <p className="text-[12px] break-words text-destructive">{memory.error}</p>}
       </div>
-      {error !== null ? <p className="break-words pt-3 text-destructive" role="alert">{error}</p> : null}
-      <div className="flex justify-end gap-2 border-t pt-4">
-        <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
-        <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
-          {busy ? <LoaderIcon animate loop size={13} /> : null}
-          {busy ? "Saving…" : editing === null ? "Create bot" : "Save"}
-        </Button>
+      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Shape">
+        {AVATAR_SHAPES.map((option) => (
+          <Button
+            key={option.id}
+            aria-checked={option.id === shape}
+            iconLeft={<BotAvatar avatar={{ shape: option.id, color }} size={24} still />}
+            iconOnly
+            label={option.name}
+            role="radio"
+            title={option.name}
+            tone="neutral"
+            variant={option.id === shape ? "secondary" : "tertiary"}
+            onClick={() => {
+              setShape(option.id)
+            }}
+          />
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="flex flex-col gap-1">
+          <Dropdown
+            id={fieldId("provider")}
+            label="Provider"
+            options={providerOptions}
+            placeholder="Choose a provider"
+            value={provider}
+            onValueChange={(next) => {
+              setProvider(next)
+              setModel(DEFAULT_MODEL)
+              setEffort(DEFAULT_EFFORT)
+            }}
+          />
+          <Button className="self-start" label="Manage providers" size="compact" variant="tertiary" onClick={manageProviders} />
+        </div>
+        <Dropdown
+          disabled={models?.models == null}
+          errorText={models?.error ?? undefined}
+          id={fieldId("model")}
+          label="Model"
+          options={modelOptions}
+          value={model}
+          onValueChange={setModel}
+        />
+      </div>
+      {showEffort ? (
+        <div className="flex flex-col gap-1.5">
+          <Text as="span" tier="paragraph-sm" tone="neutral">
+            Effort
+          </Text>
+          <SegmentedControl aria-label="Effort" className="self-start" segments={effortItems} size="compact" value={effort} onValueChange={setEffort} />
+        </div>
+      ) : null}
+      <div className="flex flex-col gap-1.5" data-bot-field="workspace">
+        <Text as="span" tier="paragraph-sm" tone="neutral">
+          Project folder
+        </Text>
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <DirectoryField emptyLabel="No project folder" home={home} place={place} value={workspace} onValueChange={setWorkspace} />
+          </div>
+          {workspace === "" ? null : (
+            <Button
+              label="Clear"
+              variant="tertiary"
+              onClick={() => {
+                setWorkspace("")
+              }}
+            />
+          )}
+        </div>
+        <Text tier="caption" tone="neutral">
+          The bot works here, and its memory, wiki and new workers default to this folder.
+        </Text>
+      </div>
+      <Textarea id={fieldId("soul")} label="Soul" name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onValueChange={setSoul} />
+      <Textarea
+        id={fieldId("instructions")}
+        label="Instructions"
+        name="instructions"
+        placeholder="Optional extra instructions. The bot always gets its built-in base prompt."
+        rows={5}
+        value={instructions}
+        onValueChange={setInstructions}
+      />
+      <Panel bordered className="flex flex-col gap-3" padding="compact">
+        <ToggleSwitch
+          aria-label="Allow this bot to call me"
+          checked={callsEnabled}
+          data-bot-field="calls_enabled"
+          helperText="Allow this bot to ring you when its calling rules apply."
+          label="Voice calls"
+          onCheckedChange={setCallsEnabled}
+        />
+        <Textarea
+          id={fieldId("when-should-this-bot-call-you")}
+          label="When should this bot call you?"
+          name="call_rules"
+          placeholder="Call me only for urgent production alerts, failed deployments, or when I ask you to ring me."
+          rows={2}
+          value={callRules}
+          onValueChange={setCallRules}
+        />
+        <div className="grid grid-cols-2 gap-3">
+          <Input id={fieldId("voice-id-override-optional")} label="Voice ID override (optional)" name="voice_id" placeholder="Uses Settings > Voice default" value={voiceId} onValueChange={setVoiceId} />
+          <Input
+            id={fieldId("cooldown-override-seconds")}
+            label="Cooldown override (seconds)"
+            min={0}
+            name="call_cooldown_secs"
+            placeholder="Default from Settings"
+            type="number"
+            value={callCooldownSecs}
+            onValueChange={setCallCooldownSecs}
+          />
+        </div>
+      </Panel>
+      <Textarea
+        disabled={memory.text === null}
+        errorText={memory.error ?? undefined}
+        id={fieldId("memory-one-fact-per-line")}
+        label="Memory, one fact per line"
+        name="memory"
+        placeholder={memory.text === null && memory.error === null ? "Loading…" : "Prefers short answers."}
+        rows={3}
+        value={memory.text ?? ""}
+        onValueChange={(text) => {
+          setMemory((previous) => (previous.saved === null ? previous : { ...previous, text }))
+        }}
+      />
+      {error !== null ? <Alert className="break-words" description={error} size="compact" variant="error" /> : null}
+      <div className="flex justify-end gap-2">
+        <Button label="Cancel" tone="neutral" variant="tertiary" onClick={onCancel} />
+        <Button disabled={!ready} label={busy ? "Saving…" : editing === null ? "Create bot" : "Save"} loading={busy} type="submit" />
       </div>
     </form>
   )
@@ -439,28 +364,37 @@ export function BotDialog({
   onSaved: (bot: Bot) => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[calc(100%-2rem)] w-[520px] flex-col p-5">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <DialogTitle className="text-[15px] font-medium">{editing === null ? "New bot" : `Edit ${editing.spec.name}`}</DialogTitle>
+    <Dialog open={open} title={editing === null ? "New bot" : `Edit ${editing.spec.name}`} onOpenChange={onOpenChange}>
+      {open ? (
+        <div className="flex flex-col gap-4">
           {placePicker}
-        </div>
-        {place === undefined ? (
-          <p className="text-muted-foreground">No place is connected.</p>
-        ) : providers === null ? (
-          failure === null ? (
-            <p className="text-muted-foreground">Loading…</p>
+          {place === undefined ? (
+            <Text tone="neutral">No place is connected.</Text>
+          ) : providers === null ? (
+            failure === null ? (
+              <div className="flex items-center gap-2">
+                <Spinner size="sm" tone="neutral" />
+                <Text tone="neutral">Loading…</Text>
+              </div>
+            ) : (
+              <Alert className="break-words" description={failure} size="compact" variant="error" />
+            )
+          ) : editing === null && usableProviders(providers).length === 0 ? (
+            <NoReadyProvider />
           ) : (
-            <p className="break-words text-destructive" role="alert">
-              {failure}
-            </p>
-          )
-        ) : editing === null && usableProviders(providers).length === 0 ? (
-          <NoReadyProvider />
-        ) : (
-          <BotForm key={`${place}-${String(editing?.id ?? "new")}`} editing={editing} place={place} providers={providers} onSaved={onSaved} />
-        )}
-      </DialogContent>
+            <BotForm
+              key={`${place}-${String(editing?.id ?? "new")}`}
+              editing={editing}
+              place={place}
+              providers={providers}
+              onCancel={() => {
+                onOpenChange(false)
+              }}
+              onSaved={onSaved}
+            />
+          )}
+        </div>
+      ) : null}
     </Dialog>
   )
 }

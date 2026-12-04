@@ -1,8 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it } from "vitest"
 
-import { Dialog } from "@/components/ui/dialog"
-
 import { BotForm } from "./bot-dialog"
 import { BotHeaderActions } from "./bot-view"
 import { ActiveCallPanel, IncomingCallCard } from "./call-overlay"
@@ -82,9 +80,7 @@ describe("Bot voice calls UI and state", () => {
     }
 
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={existing} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
+      <BotForm editing={existing} place="host" providers={READY_PROVIDERS} onCancel={noop} onSaved={noop} />,
     )
 
     expect(html).toContain('data-bot-field="calls_enabled"')

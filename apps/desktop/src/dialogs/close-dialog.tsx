@@ -1,6 +1,6 @@
 import { useState } from "react"
+import { Checkbox } from "rift-ds"
 
-import { Checkbox } from "@/components/ui/checkbox"
 import { ConfirmDialog } from "@/dialogs/confirm-dialog"
 import { closeRequestStore, confirmClose, type CloseRequest } from "@/state/close-confirmation"
 
@@ -32,10 +32,7 @@ export function CloseDialog() {
         if (!open) closeRequestStore.set(null)
       }}
     >
-      <label className="flex w-fit cursor-default items-center gap-2 text-muted-foreground" data-close-dont-show>
-        <Checkbox checked={dontShowAgain} onCheckedChange={setDontShowAgain} />
-        Don&apos;t show again
-      </label>
+      <Checkbox checked={dontShowAgain} data-close-dont-show label="Don't show again" onCheckedChange={setDontShowAgain} />
     </ConfirmDialog>
   )
 }

@@ -1,13 +1,36 @@
+import type { ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
-import { Dialog } from "@/components/ui/dialog"
+vi.mock("rift-ds", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("rift-ds")>()),
+  Dialog: ({ title, children }: { title: string; children?: ReactNode }) => (
+    <section>
+      <h2>{title}</h2>
+      {children}
+    </section>
+  ),
+}))
 
 import { BotHeaderActions } from "./bot-view"
 import type { AutomatedTask, ComposioOverview } from "./composio-tasks"
-import { TasksDialogBody } from "./tasks-dialog"
+import type { Bot } from "./ipc"
+import { TasksDialog, TasksDialogBody } from "./tasks-dialog"
 
 const noop = () => {}
+
+const OPS_BOT: Bot = {
+  id: 1,
+  spec: {
+    name: "OpsBot",
+    avatar: { shape: "circle", color: "amber" },
+    provider: "demo",
+    model: "model-a",
+    effort: "medium",
+    soul: "",
+    instructions: "",
+  },
+}
 
 const CONFIGURED_OVERVIEW: ComposioOverview = {
   configured: true,
@@ -43,28 +66,32 @@ const SAMPLE_TASK: AutomatedTask = {
 }
 
 describe("TasksDialogBody", () => {
+  it("titles the dialog with the bot name in the body", () => {
+    const html = renderToStaticMarkup(<TasksDialog bot={OPS_BOT} open place="local" onOpenChange={noop} />)
+    expect(html).toContain("<h2>Automated tasks</h2>")
+    expect(html).toContain("OpsBot")
+  })
+
   it("renders standalone automated tasks table with task status, schedule, and actions", () => {
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <TasksDialogBody
-          actionError={null}
-          botName="OpsBot"
-          busyTaskIds={new Set()}
-          creatingTask={false}
-          loadError={null}
-          loaded
-          loading={false}
-          overview={CONFIGURED_OVERVIEW}
-          tasks={[SAMPLE_TASK]}
-          onDeleteTask={noop}
-          onRefresh={noop}
-          onRunTask={noop}
-          onStartCreate={noop}
-          onToggleTask={noop}
-        />
-      </Dialog>,
+      <TasksDialogBody
+        actionError={null}
+        botName="OpsBot"
+        busyTaskIds={new Set()}
+        creatingTask={false}
+        loadError={null}
+        loaded
+        loading={false}
+        overview={CONFIGURED_OVERVIEW}
+        tasks={[SAMPLE_TASK]}
+        onDeleteTask={noop}
+        onRefresh={noop}
+        onRunTask={noop}
+        onStartCreate={noop}
+        onToggleTask={noop}
+      />,
     )
-    expect(html).toContain("Automated tasks")
+    expect(html).toContain("OpsBot")
     expect(html).toContain("New task")
     expect(html).toContain("Sync issues")
     expect(html).toContain("GITHUB_LIST_ISSUES")
@@ -85,24 +112,22 @@ describe("TasksDialogBody", () => {
       error: null,
     }
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <TasksDialogBody
-          actionError={null}
-          botName="OpsBot"
-          busyTaskIds={new Set()}
-          creatingTask={false}
-          loadError={null}
-          loaded
-          loading={false}
-          overview={unconfigured}
-          tasks={[]}
-          onDeleteTask={noop}
-          onRefresh={noop}
-          onRunTask={noop}
-          onStartCreate={noop}
-          onToggleTask={noop}
-        />
-      </Dialog>,
+      <TasksDialogBody
+        actionError={null}
+        botName="OpsBot"
+        busyTaskIds={new Set()}
+        creatingTask={false}
+        loadError={null}
+        loaded
+        loading={false}
+        overview={unconfigured}
+        tasks={[]}
+        onDeleteTask={noop}
+        onRefresh={noop}
+        onRunTask={noop}
+        onStartCreate={noop}
+        onToggleTask={noop}
+      />,
     )
     expect(html).toContain("Add your Composio API key in Connect MCPs to create and run automated tasks.")
     expect(html).toContain("No automated tasks yet.")

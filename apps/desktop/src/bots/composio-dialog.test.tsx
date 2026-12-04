@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -7,9 +8,17 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }))
 
-import { Dialog } from "@/components/ui/dialog"
+vi.mock("rift-ds", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("rift-ds")>()),
+  Dialog: ({ title, children }: { title: string; children?: ReactNode }) => (
+    <section>
+      <h2>{title}</h2>
+      {children}
+    </section>
+  ),
+}))
 
-import { ComposioDialogBody, localMcpKey, mcpEmptyMessage } from "./composio-dialog"
+import { ComposioDialog, ComposioDialogBody, localMcpKey, mcpEmptyMessage } from "./composio-dialog"
 import {
   botComposioDisconnect,
   botLocalMcpSet,
@@ -22,7 +31,7 @@ import {
   type DiscoveredMcp,
 } from "./composio-tasks"
 import { historyToUi } from "./chunks"
-import type { StoredHistory } from "./ipc"
+import type { Bot, StoredHistory } from "./ipc"
 import { AssistantParts } from "./parts"
 import { ProviderIcon } from "./provider-icon"
 
@@ -40,6 +49,19 @@ function makeIntegration(overrides: Partial<ComposioIntegration> & { toolkit: st
 
 const noop = () => {}
 const noopSave = async () => {}
+
+const OPS_BOT: Bot = {
+  id: 1,
+  spec: {
+    name: "OpsBot",
+    avatar: { shape: "circle", color: "amber" },
+    provider: "demo",
+    model: "model-a",
+    effort: "medium",
+    soul: "",
+    instructions: "",
+  },
+}
 
 describe("composio task helpers", () => {
   beforeEach(() => {
@@ -140,6 +162,12 @@ describe("composio task helpers", () => {
 })
 
 describe("ComposioDialogBody", () => {
+  it("titles the dialog with the bot name in the body", () => {
+    const html = renderToStaticMarkup(<ComposioDialog bot={OPS_BOT} open place="local" onOpenChange={noop} />)
+    expect(html).toContain("<h2>Connect MCPs</h2>")
+    expect(html).toContain("OpsBot")
+  })
+
   it("renders only MCPs without an Automated tasks tab and shows ak_/ck_ placeholder when unconfigured", () => {
     const overview: ComposioOverview = {
       configured: false,
@@ -149,36 +177,34 @@ describe("ComposioDialogBody", () => {
       error: null,
     }
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <ComposioDialogBody
-          actionError={null}
-          botName="OpsBot"
-          connectingToolkit={null}
-          disconnectingToolkit={null}
-          togglingLocalMcp={null}
-          filter="all"
-          loadError={null}
-          loading={false}
-          overview={overview}
-          page={1}
-          pollingToolkit={null}
-          search=""
-          showKeyForm={false}
-          onCancelKeyForm={noop}
-          onConnect={noop}
-          onDisconnect={noop}
-          onFilterChange={noop}
-          onPageChange={noop}
-          onRefresh={noop}
-          onSaveKey={noopSave}
-          onSearchChange={noop}
-          onShowKeyForm={noop}
-          onToggleKeyForm={noop}
-          onToggleLocalMcp={noop}
-        />
-      </Dialog>,
+      <ComposioDialogBody
+        actionError={null}
+        botName="OpsBot"
+        connectingToolkit={null}
+        disconnectingToolkit={null}
+        togglingLocalMcp={null}
+        filter="all"
+        loadError={null}
+        loading={false}
+        overview={overview}
+        page={1}
+        pollingToolkit={null}
+        search=""
+        showKeyForm={false}
+        onCancelKeyForm={noop}
+        onConnect={noop}
+        onDisconnect={noop}
+        onFilterChange={noop}
+        onPageChange={noop}
+        onRefresh={noop}
+        onSaveKey={noopSave}
+        onSearchChange={noop}
+        onShowKeyForm={noop}
+        onToggleKeyForm={noop}
+        onToggleLocalMcp={noop}
+      />,
     )
-    expect(html).toContain("Connect MCPs")
+    expect(html).toContain("OpsBot")
     expect(html).not.toContain("Automated tasks")
     expect(html).not.toContain('data-slot="tasks-table"')
     expect(html).toContain('placeholder="ak_... or ck_..."')
@@ -194,34 +220,32 @@ describe("ComposioDialogBody", () => {
       error: "Composio authentication failed (401 Unauthorized): Bearer token rejected.",
     }
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <ComposioDialogBody
-          actionError={null}
-          botName="OpsBot"
-          connectingToolkit={null}
-          disconnectingToolkit={null}
-          togglingLocalMcp={null}
-          filter="all"
-          loadError={null}
-          loading={false}
-          overview={overview}
-          page={1}
-          pollingToolkit={null}
-          search=""
-          showKeyForm={false}
-          onCancelKeyForm={noop}
-          onConnect={noop}
-          onDisconnect={noop}
-          onFilterChange={noop}
-          onPageChange={noop}
-          onRefresh={noop}
-          onSaveKey={noopSave}
-          onSearchChange={noop}
-          onShowKeyForm={noop}
-          onToggleKeyForm={noop}
-          onToggleLocalMcp={noop}
-        />
-      </Dialog>,
+      <ComposioDialogBody
+        actionError={null}
+        botName="OpsBot"
+        connectingToolkit={null}
+        disconnectingToolkit={null}
+        togglingLocalMcp={null}
+        filter="all"
+        loadError={null}
+        loading={false}
+        overview={overview}
+        page={1}
+        pollingToolkit={null}
+        search=""
+        showKeyForm={false}
+        onCancelKeyForm={noop}
+        onConnect={noop}
+        onDisconnect={noop}
+        onFilterChange={noop}
+        onPageChange={noop}
+        onRefresh={noop}
+        onSaveKey={noopSave}
+        onSearchChange={noop}
+        onShowKeyForm={noop}
+        onToggleKeyForm={noop}
+        onToggleLocalMcp={noop}
+      />,
     )
     expect(html).toContain("Composio authentication failed (401 Unauthorized)")
     expect(html).toContain("Update API key")
@@ -244,34 +268,32 @@ describe("ComposioDialogBody", () => {
       error: null,
     }
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <ComposioDialogBody
-          actionError={null}
-          botName="OpsBot"
-          connectingToolkit={null}
-          disconnectingToolkit={null}
-          togglingLocalMcp={null}
-          filter="all"
-          loadError={null}
-          loading={false}
-          overview={overview}
-          page={1}
-          pollingToolkit={null}
-          search=""
-          showKeyForm={false}
-          onCancelKeyForm={noop}
-          onConnect={noop}
-          onDisconnect={noop}
-          onFilterChange={noop}
-          onPageChange={noop}
-          onRefresh={noop}
-          onSaveKey={noopSave}
-          onSearchChange={noop}
-          onShowKeyForm={noop}
-          onToggleKeyForm={noop}
-          onToggleLocalMcp={noop}
-        />
-      </Dialog>,
+      <ComposioDialogBody
+        actionError={null}
+        botName="OpsBot"
+        connectingToolkit={null}
+        disconnectingToolkit={null}
+        togglingLocalMcp={null}
+        filter="all"
+        loadError={null}
+        loading={false}
+        overview={overview}
+        page={1}
+        pollingToolkit={null}
+        search=""
+        showKeyForm={false}
+        onCancelKeyForm={noop}
+        onConnect={noop}
+        onDisconnect={noop}
+        onFilterChange={noop}
+        onPageChange={noop}
+        onRefresh={noop}
+        onSaveKey={noopSave}
+        onSearchChange={noop}
+        onShowKeyForm={noop}
+        onToggleKeyForm={noop}
+        onToggleLocalMcp={noop}
+      />,
     )
     expect(html.indexOf('data-toolkit="github"')).toBeLessThan(html.indexOf('data-toolkit="notion"'))
     expect(html).toContain("Connected (1)")
@@ -292,34 +314,32 @@ describe("ComposioDialogBody", () => {
       error: null,
     }
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <ComposioDialogBody
-          actionError={null}
-          botName="Mango"
-          connectingToolkit={null}
-          disconnectingToolkit={null}
-          togglingLocalMcp={null}
-          filter="all"
-          loadError={null}
-          loading={false}
-          overview={overview}
-          page={1}
-          pollingToolkit={null}
-          search=""
-          showKeyForm={false}
-          onCancelKeyForm={noop}
-          onConnect={noop}
-          onDisconnect={noop}
-          onFilterChange={noop}
-          onPageChange={noop}
-          onRefresh={noop}
-          onSaveKey={noopSave}
-          onSearchChange={noop}
-          onShowKeyForm={noop}
-          onToggleKeyForm={noop}
-          onToggleLocalMcp={noop}
-        />
-      </Dialog>,
+      <ComposioDialogBody
+        actionError={null}
+        botName="Mango"
+        connectingToolkit={null}
+        disconnectingToolkit={null}
+        togglingLocalMcp={null}
+        filter="all"
+        loadError={null}
+        loading={false}
+        overview={overview}
+        page={1}
+        pollingToolkit={null}
+        search=""
+        showKeyForm={false}
+        onCancelKeyForm={noop}
+        onConnect={noop}
+        onDisconnect={noop}
+        onFilterChange={noop}
+        onPageChange={noop}
+        onRefresh={noop}
+        onSaveKey={noopSave}
+        onSearchChange={noop}
+        onShowKeyForm={noop}
+        onToggleKeyForm={noop}
+        onToggleLocalMcp={noop}
+      />,
     )
     expect(html).toContain("Mango")
     expect(html).toContain("Connected (0)")
@@ -355,34 +375,32 @@ describe("ComposioDialogBody", () => {
     }
     const render = (filter: "all" | "local", toggling: string | null = null) =>
       renderToStaticMarkup(
-        <Dialog open>
-          <ComposioDialogBody
-            actionError={null}
-            botName="Mango"
-            connectingToolkit={null}
-            disconnectingToolkit={null}
-            togglingLocalMcp={toggling}
-            filter={filter}
-            loadError={null}
-            loading={false}
-            overview={overview}
-            page={1}
-            pollingToolkit={null}
-            search=""
-            showKeyForm={false}
-            onCancelKeyForm={noop}
-            onConnect={noop}
-            onDisconnect={noop}
-            onFilterChange={noop}
-            onPageChange={noop}
-            onRefresh={noop}
-            onSaveKey={noopSave}
-            onSearchChange={noop}
-            onShowKeyForm={noop}
-            onToggleKeyForm={noop}
-            onToggleLocalMcp={noop}
-          />
-        </Dialog>,
+        <ComposioDialogBody
+          actionError={null}
+          botName="Mango"
+          connectingToolkit={null}
+          disconnectingToolkit={null}
+          togglingLocalMcp={toggling}
+          filter={filter}
+          loadError={null}
+          loading={false}
+          overview={overview}
+          page={1}
+          pollingToolkit={null}
+          search=""
+          showKeyForm={false}
+          onCancelKeyForm={noop}
+          onConnect={noop}
+          onDisconnect={noop}
+          onFilterChange={noop}
+          onPageChange={noop}
+          onRefresh={noop}
+          onSaveKey={noopSave}
+          onSearchChange={noop}
+          onShowKeyForm={noop}
+          onToggleKeyForm={noop}
+          onToggleLocalMcp={noop}
+        />,
       )
 
     const all = render("all")

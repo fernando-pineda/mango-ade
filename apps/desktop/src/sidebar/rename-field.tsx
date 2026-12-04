@@ -1,7 +1,7 @@
 import { useState, type Ref } from "react"
+import { Input } from "rift-ds"
 
 import { renameTo } from "@/actions"
-import { Input } from "@/components/ui/input"
 import { report } from "@/lib/report"
 import type { SessionEntry } from "@/state/places"
 
@@ -30,10 +30,11 @@ export function RenameField({ entry, ref, onDone }: { entry: SessionEntry; ref: 
   return (
     <Input
       ref={ref}
-      aria-invalid={invalid || undefined}
       aria-label="Session name"
-      className="h-6 min-w-0 flex-1 px-2 py-0 text-[13px] md:text-[13px]"
+      className="min-w-0 flex-1"
       data-rename={entry.key}
+      error={invalid}
+      size="compact"
       value={name}
       onBlur={onDone}
       onChange={(event) => {

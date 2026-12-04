@@ -1,15 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import {
+  Alert,
+  Button,
+  Chip,
+  Dialog,
+  EmptyState,
+  Input,
+  Pagination,
+  Panel,
+  SegmentedControl,
+  Spinner,
+  StatusDot,
+  Table,
+  Text,
+  ToggleSwitch,
+} from "rift-ds"
+
 import { openUrl, type PlaceId } from "@/lib/ipc"
-import { cn } from "@/lib/utils"
 
 import {
   botComposioConnect,
@@ -30,29 +38,48 @@ const PAGE_SIZE = 12
 
 type McpFilter = "all" | "connected" | "local"
 
+const MCP_COLUMNS = [
+  { key: "provider", header: "Provider", width: "46%", rowHeader: true },
+  { key: "status", header: "Status", width: "18%" },
+  { key: "action", header: "Action", width: "36%", align: "end" as const },
+]
+
+type StateVariant = "positive" | "warning" | "error" | "neutral"
+
+export function StateLabel({ variant, busy = false, title, children }: { variant: StateVariant; busy?: boolean; title?: string; children: ReactNode }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5" title={title}>
+      {busy ? <Spinner size="sm" tone="inherit" /> : <StatusDot decorative size="xs" variant={variant} />}
+      <Text as="span" tier="caption" tone={variant === "positive" ? "default" : variant} truncate>
+        {children}
+      </Text>
+    </span>
+  )
+}
+
+export function LoadingRow({ children }: { children: string }) {
+  return (
+    <div className="flex items-center justify-center gap-2 py-12">
+      <Spinner size="sm" tone="neutral" />
+      <Text tier="caption" tone="neutral">
+        {children}
+      </Text>
+    </div>
+  )
+}
+
 function ConnectionStatus({ state }: { state: ComposioConnectionState }) {
   switch (state) {
     case "connected":
-      return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
-          <span className="size-1.5 rounded-full bg-emerald-500" />
-          Connected
-        </span>
-      )
+      return <StateLabel variant="positive">Connected</StateLabel>
     case "pending":
       return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-amber-400">
-          <LoaderIcon animate loop size={11} />
+        <StateLabel busy variant="warning">
           Pending
-        </span>
+        </StateLabel>
       )
     case "disconnected":
-      return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-          Available
-        </span>
-      )
+      return <StateLabel variant="neutral">Available</StateLabel>
   }
 }
 
@@ -63,36 +90,40 @@ export function localMcpKey(mcp: Pick<DiscoveredMcp, "name" | "path">): string {
 function LocalMcpStatus({ mcp, toggling }: { mcp: DiscoveredMcp; toggling: boolean }) {
   if (toggling) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs text-amber-400">
-        <LoaderIcon animate loop size={11} />
+      <StateLabel busy variant="warning">
         {mcp.enabled ? "Turning off..." : "Starting..."}
-      </span>
+      </StateLabel>
     )
   }
-  if (!mcp.enabled) {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-        <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
-        Off
-      </span>
-    )
-  }
+  if (!mcp.enabled) return <StateLabel variant="neutral">Off</StateLabel>
   if (mcp.error !== null) {
     return (
-      <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-destructive" title={mcp.error}>
-        <span className="size-1.5 shrink-0 rounded-full bg-destructive" />
-        <span className="truncate">Failed: {mcp.error}</span>
-      </span>
+      <StateLabel title={mcp.error} variant="error">
+        Failed: {mcp.error}
+      </StateLabel>
     )
   }
   const tools = mcp.tools ?? 0
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
-      <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
+    <StateLabel variant="positive">
       Ready · {tools} {tools === 1 ? "tool" : "tools"}
-    </span>
+    </StateLabel>
   )
 }
+
+function MonoCaption({ children }: { children: string }) {
+  return (
+    <Text className="block" tier="code" title={children} truncate as="span">
+      {children}
+    </Text>
+  )
+}
+
+const LOCAL_MCP_COLUMNS = [
+  { key: "server", header: "Server", width: "34%", rowHeader: true },
+  { key: "source", header: "Source", width: "42%" },
+  { key: "status", header: "Status", width: "24%", align: "end" as const },
+]
 
 function LocalMcpsTable({
   mcps,
@@ -107,72 +138,60 @@ function LocalMcpsTable({
 }) {
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-[11px] text-muted-foreground">
+      <Text tier="caption" tone="neutral">
         MCP servers found in config files on the machine that runs this bot. They run outside Composio: switch one on to
         let this bot list and call its tools. Mango starts it from its own config.
-      </p>
-      <div className="overflow-hidden rounded-lg border border-border">
-        <Table className="table-fixed" data-slot="local-mcps-table">
-          <TableHeader>
-            <TableRow className="bg-muted/30 hover:bg-muted/30">
-              <TableHead className="w-[62%] sm:w-[34%]">Server</TableHead>
-              <TableHead className="hidden sm:table-cell sm:w-[42%]">Source</TableHead>
-              <TableHead className="w-[38%] text-right sm:w-[24%]">Status</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {mcps.length === 0 ? (
-              <TableRow className="hover:bg-transparent">
-                <TableCell className="py-8 text-center text-xs whitespace-normal text-muted-foreground" colSpan={3}>
-                  {emptyMessage}
-                </TableCell>
-              </TableRow>
-            ) : (
-              mcps.map((mcp) => (
-                <TableRow key={localMcpKey(mcp)} data-local-mcp={mcp.name}>
-                  <TableCell className="whitespace-normal">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate text-xs font-medium text-foreground">{mcp.name}</span>
-                        <span className="shrink-0 rounded border border-border px-1 py-0 text-[10px] text-muted-foreground">
-                          {mcp.transport}
-                        </span>
-                      </div>
-                      <span className="truncate font-mono text-[11px] text-muted-foreground" title={mcp.target}>
-                        {mcp.target}
-                      </span>
-                      <span className="truncate font-mono text-[11px] text-muted-foreground sm:hidden" title={mcp.path}>
-                        {mcp.path}
-                      </span>
-                    </div>
-                  </TableCell>
-                  <TableCell className="hidden whitespace-normal sm:table-cell">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="truncate text-xs text-foreground">{mcp.source}</span>
-                      <span className="truncate font-mono text-[11px] text-muted-foreground" title={mcp.path}>
-                        {mcp.path}
-                      </span>
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right whitespace-normal">
-                    <div className="flex min-w-0 items-center justify-end gap-2">
-                      <LocalMcpStatus mcp={mcp} toggling={togglingLocalMcp === localMcpKey(mcp)} />
-                      <Switch
-                        aria-label={`Enable ${mcp.name} for this bot`}
-                        checked={mcp.enabled}
-                        disabled={togglingLocalMcp !== null}
-                        onCheckedChange={(checked) => {
-                          onToggleLocalMcp(mcp, checked)
-                        }}
-                      />
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      </div>
+      </Text>
+      {mcps.length === 0 ? (
+        <EmptyState icon="dns" size="compact" title={emptyMessage} variant="bordered" />
+      ) : (
+        <Table
+          bordered
+          className="table-fixed"
+          columns={LOCAL_MCP_COLUMNS}
+          data-slot="local-mcps-table"
+          rows={mcps.map((mcp) => ({
+            id: localMcpKey(mcp),
+            cells: {
+              server: (
+                <div className="flex min-w-0 flex-col gap-0.5" data-local-mcp={mcp.name}>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Text as="span" tier="paragraph-sm" truncate weight="emphasis">
+                      {mcp.name}
+                    </Text>
+                    <Chip label={mcp.transport} size="compact" />
+                  </div>
+                  <MonoCaption>{mcp.target}</MonoCaption>
+                </div>
+              ),
+              source: (
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <Text as="span" tier="paragraph-sm" truncate>
+                    {mcp.source}
+                  </Text>
+                  <MonoCaption>{mcp.path}</MonoCaption>
+                </div>
+              ),
+              status: (
+                <div className="flex min-w-0 items-center justify-end gap-2">
+                  <LocalMcpStatus mcp={mcp} toggling={togglingLocalMcp === localMcpKey(mcp)} />
+                  <ToggleSwitch
+                    checked={mcp.enabled}
+                    disabled={togglingLocalMcp !== null}
+                    label={`Enable ${mcp.name} for this bot`}
+                    showLabel={false}
+                    size="compact"
+                    onCheckedChange={(checked) => {
+                      onToggleLocalMcp(mcp, checked)
+                    }}
+                  />
+                </div>
+              ),
+            },
+          }))}
+          size="compact"
+        />
+      )}
     </div>
   )
 }
@@ -233,58 +252,43 @@ function InlineVaultKeyForm({
   }
 
   return (
-    <form
-      className="flex flex-col gap-2 rounded-lg border border-border bg-muted/25 px-3 py-2.5"
-      data-slot="composio-vault-setup"
-      onSubmit={handleSubmit}
-    >
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium text-foreground">
-            {configured ? "Update Composio API key" : "Composio API key"}
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            Stored in Mango Vault under <span className="font-mono text-foreground/80">{entryName}</span>. Supports{" "}
-            <span className="font-mono">ck_...</span> and <span className="font-mono">ak_...</span> keys.
-          </p>
+    <Panel bordered padding="compact">
+      <form className="flex flex-col gap-2" data-slot="composio-vault-setup" onSubmit={handleSubmit}>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="min-w-0 flex-1">
+            <Text tier="paragraph-sm" weight="emphasis">
+              {configured ? "Update Composio API key" : "Composio API key"}
+            </Text>
+            <Text tier="caption" tone="neutral">
+              Stored in Mango Vault under <Text as="span" tier="code">{entryName}</Text>. Supports{" "}
+              <Text as="span" tier="code">ck_...</Text> and <Text as="span" tier="code">ak_...</Text> keys.
+            </Text>
+          </div>
+
+          <div className="flex min-w-0 items-center gap-1.5 sm:w-72">
+            <Input
+              aria-label="Composio API key"
+              autoComplete="off"
+              className="min-w-0 flex-1"
+              disabled={saving}
+              placeholder="ak_... or ck_..."
+              size="compact"
+              type="password"
+              value={apiKey}
+              onValueChange={setApiKey}
+            />
+            <Button disabled={apiKey.trim() === ""} label="Save key" loading={saving} size="compact" type="submit" />
+            {onCancel !== undefined ? <Button label="Cancel" size="compact" tone="neutral" variant="tertiary" onClick={onCancel} /> : null}
+          </div>
         </div>
 
-        <div className="flex min-w-0 items-center gap-1.5 sm:w-72">
-          <Input
-            aria-label="Composio API key"
-            autoComplete="off"
-            className="h-8 text-xs"
-            disabled={saving}
-            placeholder="ak_... or ck_..."
-            type="password"
-            value={apiKey}
-            onChange={(event) => {
-              setApiKey(event.target.value)
-            }}
-          />
-          <Button
-            className="shrink-0"
-            disabled={saving || apiKey.trim() === ""}
-            size="sm"
-            type="submit"
-          >
-            {saving ? <LoaderIcon animate loop size={12} /> : null}
-            Save key
-          </Button>
-          {onCancel !== undefined ? (
-            <Button className="shrink-0" size="sm" type="button" variant="ghost" onClick={onCancel}>
-              Cancel
-            </Button>
-          ) : null}
-        </div>
-      </div>
-
-      {error !== null ? (
-        <p className="text-xs text-destructive" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </form>
+        {error !== null ? (
+          <Text role="alert" tier="caption" tone="error">
+            {error}
+          </Text>
+        ) : null}
+      </form>
+    </Panel>
   )
 }
 
@@ -400,52 +404,20 @@ export function ComposioDialogBody({
     .replace(/^_+|_+$/g, "")
 
   const bannerError = actionError ?? loadError ?? overview?.error ?? null
+  const configured = overview?.configured ?? false
 
   return (
-    <>
-      <div className="flex items-center justify-between gap-3 border-b border-border px-3.5 py-3 sm:px-5 sm:py-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <DialogTitle className="truncate text-sm font-semibold text-foreground">
-            Connect MCPs
-          </DialogTitle>
-          <Badge className="font-normal" variant="secondary">
-            {botName}
-          </Badge>
-        </div>
-
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-3">
+        <Chip label={botName} size="compact" />
         <div className="flex shrink-0 items-center gap-1">
-          {overview?.configured ? (
-            <Button
-              size="xs"
-              type="button"
-              variant="ghost"
-              onClick={onToggleKeyForm}
-            >
-              API key
-            </Button>
-          ) : null}
-          <Button
-            disabled={loading}
-            size="xs"
-            type="button"
-            variant="ghost"
-            onClick={onRefresh}
-          >
-            {loading ? <LoaderIcon animate loop size={12} /> : null}
-            Refresh
-          </Button>
-          <DialogClose
-            render={
-              <Button aria-label="Close" size="icon-sm" type="button" variant="ghost">
-                <XIcon size={14} />
-              </Button>
-            }
-          />
+          {configured ? <Button label="API key" size="compact" tone="neutral" variant="tertiary" onClick={onToggleKeyForm} /> : null}
+          <Button label="Refresh" loading={loading} size="compact" tone="neutral" variant="tertiary" onClick={onRefresh} />
         </div>
       </div>
 
       {overview !== null && (!overview.configured || showKeyForm || pollingToolkit !== null || bannerError !== null) ? (
-        <div className="flex flex-col gap-2.5 border-b border-border px-3.5 py-2.5 sm:px-5 sm:py-3">
+        <div className="flex flex-col gap-2.5">
           {!overview.configured || showKeyForm ? (
             <InlineVaultKeyForm
               configured={overview.configured}
@@ -456,250 +428,163 @@ export function ComposioDialogBody({
           ) : null}
 
           {pollingToolkit !== null ? (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+            <Alert
+              action={<Button label="Check" size="compact" variant="secondary" onClick={onRefresh} />}
               data-slot="oauth-polling"
-            >
-              <span className="flex items-center gap-2">
-                <LoaderIcon animate loop size={12} />
-                <span>
-                  Waiting for OAuth authorization for{" "}
-                  <span className="font-mono text-foreground">{pollingToolkit}</span>
-                </span>
-              </span>
-              <Button size="xs" type="button" variant="outline" onClick={onRefresh}>
-                Check
-              </Button>
-            </div>
+              description={
+                <>
+                  Waiting for OAuth authorization for <Text as="span" tier="code">{pollingToolkit}</Text>
+                </>
+              }
+              icon={<Spinner size="sm" tone="inherit" />}
+              role="status"
+              size="compact"
+              variant="info"
+            />
           ) : null}
 
           {bannerError !== null ? (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-              role="alert"
-            >
-              <span className="min-w-0 flex-1 break-words">{bannerError}</span>
-              {overview.configured && !showKeyForm ? (
-                <Button
-                  className="shrink-0"
-                  size="xs"
-                  type="button"
-                  variant="outline"
-                  onClick={onShowKeyForm}
-                >
-                  Update API key
-                </Button>
-              ) : null}
-            </div>
+            <Alert
+              action={
+                overview.configured && !showKeyForm ? (
+                  <Button label="Update API key" size="compact" variant="secondary" onClick={onShowKeyForm} />
+                ) : undefined
+              }
+              className="break-words"
+              description={bannerError}
+              size="compact"
+              variant="error"
+            />
           ) : null}
         </div>
       ) : loadError !== null || actionError !== null ? (
-        <div className="border-b border-border px-3.5 py-2.5 sm:px-5 sm:py-3">
-          <p
-            className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-            role="alert"
-          >
-            {actionError ?? loadError}
-          </p>
-        </div>
+        <Alert className="break-words" description={actionError ?? loadError} size="compact" variant="error" />
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2 px-3.5 pt-2.5 pb-2 sm:px-5 sm:pt-3 sm:pb-2.5">
+      <div className="flex flex-wrap items-center gap-2">
         <Input
           aria-label="Search MCPs"
-          className="h-8 min-w-[180px] flex-1 text-xs"
+          className="min-w-[180px] flex-1"
+          iconLeft="search"
           placeholder="Search MCPs..."
+          size="compact"
+          type="search"
           value={search}
-          onChange={(event) => {
-            onSearchChange(event.target.value)
+          onValueChange={onSearchChange}
+        />
+        <SegmentedControl
+          aria-label="Filter MCPs"
+          segments={filterOptions.map(([value, label]) => ({ value, label }))}
+          size="compact"
+          tone="neutral"
+          value={filter}
+          onValueChange={(value) => {
+            onFilterChange(value as McpFilter)
           }}
         />
-        <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border p-0.5">
-          {filterOptions.map(([value, label]) => (
-            <Button
-              key={value}
-              className={cn("h-6 px-2 text-xs", filter === value ? "bg-muted text-foreground" : "text-muted-foreground")}
-              size="xs"
-              type="button"
-              variant="ghost"
-              onClick={() => {
-                onFilterChange(value)
-              }}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-3 sm:px-5">
-        {overview === null && loadError === null ? (
-          <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
-            <LoaderIcon animate loop size={13} />
-            Loading MCP catalog...
-          </div>
-        ) : filter === "local" ? (
-          <LocalMcpsTable
-            emptyMessage={mcpEmptyMessage({ search, filter, overview })}
-            mcps={visibleLocalMcps}
-            togglingLocalMcp={togglingLocalMcp}
-            onToggleLocalMcp={onToggleLocalMcp}
-          />
-        ) : (
-          <div className="overflow-hidden rounded-lg border border-border">
-            <Table className="table-fixed" data-slot="mcps-table">
-              <TableHeader>
-                <TableRow className="bg-muted/30 hover:bg-muted/30">
-                  <TableHead className="w-[52%] sm:w-[46%]">Provider</TableHead>
-                  <TableHead className="hidden sm:table-cell sm:w-[18%]">Status</TableHead>
-                  <TableHead className="w-[48%] text-right sm:w-[36%]">Action</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {visibleIntegrations.length === 0 ? (
-                  <TableRow className="hover:bg-transparent">
-                    <TableCell className="py-8 text-center whitespace-normal" colSpan={3}>
-                      <div className="flex flex-col items-center gap-2.5 text-xs text-muted-foreground">
-                        <span>{mcpEmptyMessage({ search, filter, overview })}</span>
-                        {trimmedSearchSlug !== "" && (overview?.configured ?? false) ? (
-                          <Button
-                            disabled={connectingToolkit === trimmedSearchSlug}
-                            size="xs"
-                            type="button"
-                            variant="outline"
-                            onClick={() => {
-                              onConnect(trimmedSearchSlug)
-                            }}
-                          >
-                            Connect &quot;{trimmedSearchSlug}&quot; with OAuth
-                          </Button>
-                        ) : null}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  visibleIntegrations.map((integration) => {
-                    const isConnecting = connectingToolkit === integration.toolkit
-                    const isDisconnecting = disconnectingToolkit === integration.toolkit
-                    const isBusy = isConnecting || isDisconnecting
-                    const secondaryMeta = integration.category ?? integration.toolkit
-                    return (
-                      <TableRow
-                        key={integration.toolkit}
-                        data-state={integration.state === "connected" ? "selected" : undefined}
-                        data-toolkit={integration.toolkit}
-                      >
-                        <TableCell className="whitespace-normal">
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <ProviderIcon
-                              label={integration.label}
-                              logo={integration.logo}
-                              size={22}
-                              toolkit={integration.toolkit}
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-xs font-medium text-foreground">
-                                  {integration.label}
-                                </span>
-                              </div>
-                              <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                                <span className="truncate">{secondaryMeta}</span>
-                                {integration.state !== "disconnected" ? (
-                                  <span className="shrink-0 sm:hidden">
-                                    · {integration.state === "connected" ? "Connected" : "Pending"}
-                                  </span>
-                                ) : null}
-                              </div>
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell className="hidden sm:table-cell">
-                          <ConnectionStatus state={integration.state} />
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                            <Button
-                              disabled={!(overview?.configured ?? false) || isBusy}
-                              size="xs"
-                              type="button"
-                              variant={integration.state === "pending" ? "secondary" : "outline"}
-                              onClick={() => {
-                                onConnect(integration.toolkit)
-                              }}
-                            >
-                              {isConnecting ? <LoaderIcon animate loop size={11} /> : null}
-                              {integration.state === "connected"
-                                ? "Reconnect"
-                                : integration.state === "pending"
-                                  ? "Reopen"
-                                  : "Connect"}
-                            </Button>
-                            {integration.state !== "disconnected" ? (
-                              <Button
-                                className="text-muted-foreground hover:text-destructive"
-                                disabled={!(overview?.configured ?? false) || isBusy}
-                                size="xs"
-                                type="button"
-                                variant="ghost"
-                                onClick={() => {
-                                  onDisconnect(integration.toolkit)
-                                }}
-                              >
-                                {isDisconnecting ? <LoaderIcon animate loop size={11} /> : null}
-                                Disconnect
-                              </Button>
-                            ) : null}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })
-                )}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </div>
+      {overview === null && loadError === null ? (
+        <LoadingRow>Loading MCP catalog...</LoadingRow>
+      ) : filter === "local" ? (
+        <LocalMcpsTable
+          emptyMessage={mcpEmptyMessage({ search, filter, overview })}
+          mcps={visibleLocalMcps}
+          togglingLocalMcp={togglingLocalMcp}
+          onToggleLocalMcp={onToggleLocalMcp}
+        />
+      ) : visibleIntegrations.length === 0 ? (
+        <EmptyState
+          action={
+            trimmedSearchSlug !== "" && configured ? (
+              <Button
+                disabled={connectingToolkit === trimmedSearchSlug}
+                label={`Connect "${trimmedSearchSlug}" with OAuth`}
+                size="compact"
+                variant="secondary"
+                onClick={() => {
+                  onConnect(trimmedSearchSlug)
+                }}
+              />
+            ) : undefined
+          }
+          icon="extension"
+          size="compact"
+          title={mcpEmptyMessage({ search, filter, overview })}
+          variant="bordered"
+        />
+      ) : (
+        <Table
+          bordered
+          className="table-fixed"
+          columns={MCP_COLUMNS}
+          data-slot="mcps-table"
+          rows={visibleIntegrations.map((integration) => {
+            const isConnecting = connectingToolkit === integration.toolkit
+            const isDisconnecting = disconnectingToolkit === integration.toolkit
+            const isBusy = isConnecting || isDisconnecting
+            return {
+              id: integration.toolkit,
+              selected: integration.state === "connected",
+              cells: {
+                provider: (
+                  <div className="flex min-w-0 items-center gap-2.5" data-toolkit={integration.toolkit}>
+                    <ProviderIcon label={integration.label} logo={integration.logo} size={22} toolkit={integration.toolkit} />
+                    <div className="min-w-0 flex-1">
+                      <Text tier="paragraph-sm" truncate weight="emphasis">
+                        {integration.label}
+                      </Text>
+                      <Text tier="caption" tone="neutral" truncate>
+                        {integration.category ?? integration.toolkit}
+                      </Text>
+                    </div>
+                  </div>
+                ),
+                status: <ConnectionStatus state={integration.state} />,
+                action: (
+                  <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                    <Button
+                      disabled={!configured || isBusy}
+                      label={integration.state === "connected" ? "Reconnect" : integration.state === "pending" ? "Reopen" : "Connect"}
+                      loading={isConnecting}
+                      size="compact"
+                      tone={integration.state === "pending" ? "neutral" : "default"}
+                      variant="secondary"
+                      onClick={() => {
+                        onConnect(integration.toolkit)
+                      }}
+                    />
+                    {integration.state !== "disconnected" ? (
+                      <Button
+                        disabled={!configured || isBusy}
+                        label="Disconnect"
+                        loading={isDisconnecting}
+                        size="compact"
+                        tone="destructive"
+                        variant="tertiary"
+                        onClick={() => {
+                          onDisconnect(integration.toolkit)
+                        }}
+                      />
+                    ) : null}
+                  </div>
+                ),
+              },
+            }
+          })}
+          size="compact"
+        />
+      )}
 
       {listLength > 0 ? (
-        <div
-          className="flex items-center justify-between gap-2 border-t border-border px-3.5 py-2.5 text-xs text-muted-foreground sm:px-5"
-          data-slot="mcps-pagination"
-        >
-          <span className="tabular-nums">
+        <div className="flex items-center justify-between gap-2" data-slot="mcps-pagination">
+          <Text numeric tier="caption" tone="neutral">
             {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, listLength)} of {listLength}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <Button
-              disabled={safePage <= 1}
-              size="xs"
-              type="button"
-              variant="outline"
-              onClick={() => {
-                onPageChange(Math.max(1, safePage - 1))
-              }}
-            >
-              Previous
-            </Button>
-            <span className="px-1.5 tabular-nums text-foreground">
-              {safePage} / {totalPages}
-            </span>
-            <Button
-              disabled={safePage >= totalPages}
-              size="xs"
-              type="button"
-              variant="outline"
-              onClick={() => {
-                onPageChange(Math.min(totalPages, safePage + 1))
-              }}
-            >
-              Next
-            </Button>
-          </div>
+          </Text>
+          <Pagination aria-label="MCP pages" page={safePage} pageCount={totalPages} size="compact" onPageChange={onPageChange} />
         </div>
       ) : null}
-    </>
+    </div>
   )
 }
 
@@ -892,52 +777,47 @@ function ComposioDialogScoped({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="flex max-h-[88vh] w-[calc(100%-1.5rem)] max-w-3xl flex-col overflow-hidden p-0"
-        data-composio-dialog=""
-      >
-        <ComposioDialogBody
-          actionError={actionError}
-          botName={bot.spec.name}
-          connectingToolkit={connectingToolkit}
-          disconnectingToolkit={disconnectingToolkit}
-          togglingLocalMcp={togglingLocalMcp}
-          filter={filter}
-          loadError={loadError}
-          loading={loading}
-          overview={overview}
-          page={page}
-          pollingToolkit={pollingTarget?.toolkit ?? null}
-          search={search}
-          showKeyForm={showKeyForm}
-          onCancelKeyForm={() => {
-            setShowKeyForm(false)
-          }}
-          onConnect={handleConnect}
-          onDisconnect={handleDisconnect}
-          onToggleLocalMcp={handleToggleLocalMcp}
-          onFilterChange={(nextFilter) => {
-            setFilter(nextFilter)
-            setPage(1)
-          }}
-          onPageChange={setPage}
-          onRefresh={() => {
-            void refresh()
-          }}
-          onSaveKey={handleSaveKey}
-          onSearchChange={(value) => {
-            setSearch(value)
-            setPage(1)
-          }}
-          onShowKeyForm={() => {
-            setShowKeyForm(true)
-          }}
-          onToggleKeyForm={() => {
-            setShowKeyForm((current) => !current)
-          }}
-        />
-      </DialogContent>
+    <Dialog data-composio-dialog="" open={open} size="lg" title="Connect MCPs" onOpenChange={onOpenChange}>
+      <ComposioDialogBody
+        actionError={actionError}
+        botName={bot.spec.name}
+        connectingToolkit={connectingToolkit}
+        disconnectingToolkit={disconnectingToolkit}
+        togglingLocalMcp={togglingLocalMcp}
+        filter={filter}
+        loadError={loadError}
+        loading={loading}
+        overview={overview}
+        page={page}
+        pollingToolkit={pollingTarget?.toolkit ?? null}
+        search={search}
+        showKeyForm={showKeyForm}
+        onCancelKeyForm={() => {
+          setShowKeyForm(false)
+        }}
+        onConnect={handleConnect}
+        onDisconnect={handleDisconnect}
+        onToggleLocalMcp={handleToggleLocalMcp}
+        onFilterChange={(nextFilter) => {
+          setFilter(nextFilter)
+          setPage(1)
+        }}
+        onPageChange={setPage}
+        onRefresh={() => {
+          void refresh()
+        }}
+        onSaveKey={handleSaveKey}
+        onSearchChange={(value) => {
+          setSearch(value)
+          setPage(1)
+        }}
+        onShowKeyForm={() => {
+          setShowKeyForm(true)
+        }}
+        onToggleKeyForm={() => {
+          setShowKeyForm((current) => !current)
+        }}
+      />
     </Dialog>
   )
 }

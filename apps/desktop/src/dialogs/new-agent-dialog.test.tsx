@@ -68,6 +68,10 @@ describe("ProviderPicker and auth badges", () => {
     expect(authBadge("signed_out").label).toBe("Sign in needed")
     expect(authBadge("unknown").label).toBe("Installed")
     expect(authBadge("not_installed").label).toBe("Not installed")
+    expect(authBadge("signed_in").variant).toBe("positive")
+    expect(authBadge("signed_out").variant).toBe("warning")
+    expect(authBadge("unknown").variant).toBe("info")
+    expect(authBadge("not_installed").variant).toBe("neutral")
   })
 
   it("renders provider options, status badges, login hint for signed-out selection, and custom command option", () => {
@@ -82,7 +86,8 @@ describe("ProviderPicker and auth badges", () => {
       />,
     )
     expect(html).toContain('data-slot="provider-picker"')
-    expect(html).toContain('data-slot="button"')
+    expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*data-provider-id="codex"/)
+    expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*data-provider-id="claude-code"/)
     expect(html).toContain("Claude Code")
     expect(html).toContain("Signed in")
     expect(html).toContain("Codex")

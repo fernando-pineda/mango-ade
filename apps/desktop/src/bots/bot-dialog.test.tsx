@@ -1,8 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
-import { Dialog } from "@/components/ui/dialog"
-
 import { BotForm } from "./bot-dialog"
 import type { Bot, Provider } from "./ipc"
 
@@ -24,9 +22,7 @@ const noop = () => {}
 describe("BotForm", () => {
   it("starts with empty instructions and no turn reminder field when creating a bot", () => {
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={null} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
+      <BotForm editing={null} place="host" providers={READY_PROVIDERS} onCancel={noop} onSaved={noop} />,
     )
 
     expect(html).toContain("Create bot")
@@ -55,9 +51,7 @@ describe("BotForm", () => {
     }
 
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={existing} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
+      <BotForm editing={existing} place="host" providers={READY_PROVIDERS} onCancel={noop} onSaved={noop} />,
     )
 
     expect(html).toContain("ReleaseBot")
@@ -80,9 +74,7 @@ describe("BotForm", () => {
     }
 
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={legacy} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
+      <BotForm editing={legacy} place="host" providers={READY_PROVIDERS} onCancel={noop} onSaved={noop} />,
     )
 
     expect(html).toContain("LegacyBot")
@@ -93,9 +85,7 @@ describe("BotForm", () => {
 
   it("offers a project folder that starts empty and can be cleared once set", () => {
     const created = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={null} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
+      <BotForm editing={null} place="host" providers={READY_PROVIDERS} onCancel={noop} onSaved={noop} />,
     )
     expect(created).toContain("Project folder")
     expect(created).toContain("No project folder")
@@ -115,9 +105,7 @@ describe("BotForm", () => {
       },
     }
     const edited = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={pinned} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
+      <BotForm editing={pinned} place="host" providers={READY_PROVIDERS} onCancel={noop} onSaved={noop} />,
     )
     expect(edited).toContain('data-directory="/srv/repos/mango"')
     expect(edited).toContain("Clear")

@@ -1,9 +1,6 @@
 import { useState } from "react"
+import { Button, Dialog, Input, Text } from "rift-ds"
 
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { sendInput } from "@/lib/ipc"
 import { placesStore, type SessionEntry } from "@/state/places"
 
@@ -41,9 +38,9 @@ function ReplyForm({ entry, onDone }: { entry: SessionEntry; onDone: () => void 
       }}
     >
       {entry.session.statusText !== null ? (
-        <p className="break-words text-muted-foreground" data-reply-status>
+        <Text className="break-words" data-reply-status tone="neutral">
           {entry.session.statusText}
-        </p>
+        </Text>
       ) : null}
       <Input
         autoFocus
@@ -57,16 +54,13 @@ function ReplyForm({ entry, onDone }: { entry: SessionEntry; onDone: () => void 
         }}
       />
       {error !== null ? (
-        <p className="break-words text-destructive" role="alert">
+        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
           {error}
-        </p>
+        </Text>
       ) : null}
       <div className="flex justify-end gap-2">
-        <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
-        <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
-          {busy ? <LoaderIcon animate loop size={13} /> : null}
-          {busy ? "Sending…" : "Send"}
-        </Button>
+        <Button label="Cancel" variant="tertiary" onClick={onDone} />
+        <Button disabled={!ready} label={busy ? "Sending…" : "Send"} loading={busy} type="submit" />
       </div>
     </form>
   )
@@ -81,19 +75,15 @@ export function QuickReplyDialog() {
 
   return (
     <Dialog
+      data-dialog="quick-reply"
       open={entry !== undefined}
+      size="sm"
+      title={entry === undefined ? "" : `Reply to ${entry.session.name}`}
       onOpenChange={(open) => {
         if (!open) close()
       }}
     >
-      <DialogContent className="w-[420px] p-5" data-dialog="quick-reply">
-        {entry === undefined ? null : (
-          <>
-            <DialogTitle className="mb-3 text-[15px] font-medium break-words">Reply to {entry.session.name}</DialogTitle>
-            <ReplyForm key={entry.key} entry={entry} onDone={close} />
-          </>
-        )}
-      </DialogContent>
+      {entry === undefined ? null : <ReplyForm key={entry.key} entry={entry} onDone={close} />}
     </Dialog>
   )
 }
