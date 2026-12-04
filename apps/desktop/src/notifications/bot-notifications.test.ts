@@ -77,11 +77,12 @@ import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 
 import {
+  answersOwner,
   botToastsStore,
   classifyBotTurnOutcome,
   clearBotToasts,
   dismissBotToast,
-  openBotFromNotification,
+  latestOwnerMessageAt,
 } from "./bot-notifications"
 import { BotNotificationToasts } from "./bot-toast"
 import { notificationPermissionStore, notificationsEnabledStore } from "./notification-setting"
@@ -186,7 +187,10 @@ describe("bot notifications", () => {
     stop = await startNotifications(false, false)
 
     mocks.botHistory.mockResolvedValueOnce({
-      messages: [{ role: "assistant", parts: [{ type: "text", text: "Deploy checks are green." }], sentAtMs: 9000 }],
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "Status?" }], sentAtMs: 7000 },
+        { role: "assistant", parts: [{ type: "text", text: "Deploy checks are green." }], sentAtMs: 9000 },
+      ],
       replying: null,
     })
 
@@ -252,7 +256,10 @@ describe("bot notifications", () => {
     focusHandler?.({ payload: false })
     setBots("host", [{ bot, replying: true }])
     mocks.botHistory.mockResolvedValueOnce({
-      messages: [{ role: "assistant", parts: [{ type: "text", text: "Ready while window blurred." }], sentAtMs: 9100 }],
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "Status?" }], sentAtMs: 7000 },
+        { role: "assistant", parts: [{ type: "text", text: "Ready while window blurred." }], sentAtMs: 9100 },
+      ],
       replying: null,
     })
     setBots("host", [{ bot, replying: false }])
@@ -265,37 +272,72 @@ describe("bot notifications", () => {
     expect(botToastsStore.get()).toHaveLength(0)
   })
 
-  it("notifies immediately on critical agent report, deduplicates, and ignores compaction notices", async () => {
+  it("does not notify for worker reports or the bot turns they trigger", async () => {
     const bot = makeBot(3, "Coordinator")
     setBots("host", [{ bot, replying: false }])
     stop = await startNotifications(false, false)
 
     dispatchBotReport({ place: "host", bot: 3, message: reportMessage("Opened PR #105", 5000) })
-    dispatchBotReport({ place: "host", bot: 3, message: reportMessage("Opened PR #105", 5000) })
-    dispatchBotReport({
-      place: "host",
-      bot: 3,
-      message: { role: "system", kind: "compaction", parts: [{ type: "text", text: "Compacted" }], sentAtMs: 5100 },
+    setBots("host", [{ bot, replying: true }])
+    mocks.botHistory.mockResolvedValueOnce({
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "Open the PR" }], sentAtMs: 4000 },
+        { role: "assistant", parts: [{ type: "text", text: "On it." }], sentAtMs: 4100 },
+        reportMessage("Opened PR #105", 5000),
+        { role: "assistant", parts: [{ type: "text", text: "Noted, reviewing it." }], sentAtMs: 5100 },
+      ],
+      replying: null,
     })
+    setBots("host", [{ bot, replying: false }])
+    await flush()
 
-    expect(botToastsStore.get()).toHaveLength(1)
-    expect(botToastsStore.get()[0]).toMatchObject({
-      kind: "report",
-      headline: "worker-1 sent a report",
-      detail: "Opened PR #105",
-    })
-    expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
-    expect(mocks.sendNotification).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: "Mango needs you",
-        body: "Coordinator (vps) · worker-1 sent a report\nOpened PR #105",
-      }),
-    )
-
-    openBotFromNotification("host", 3)
     expect(botToastsStore.get()).toHaveLength(0)
-    expect(viewStore.get()).toBe("bots")
-    expect(shownBotStore.get()).toEqual({ place: "host", bot: 3 })
+    expect(mocks.sendNotification).not.toHaveBeenCalled()
+  })
+
+  it("treats only a turn that follows an owner message as a reply to the owner", () => {
+    const text = (value: string) => [{ type: "text" as const, text: value }]
+    const user = { id: "u", role: "user" as const, metadata: { sentAtMs: 100 }, parts: text("Status?") }
+    const reply = { id: "a", role: "assistant" as const, metadata: { sentAtMs: 300 }, parts: text("All green.") }
+    const report = { id: "r", role: "system" as const, metadata: { sentAtMs: 200 }, parts: text("Done") }
+    expect(answersOwner({ messages: [user, reply], replying: null })).toBe(true)
+    expect(answersOwner({ messages: [user], replying: null })).toBe(true)
+    expect(answersOwner({ messages: [user, reply, report, reply], replying: null })).toBe(false)
+    expect(answersOwner({ messages: [report, reply], replying: null })).toBe(false)
+    expect(answersOwner({ messages: [reply], replying: null })).toBe(false)
+    expect(answersOwner(null)).toBe(false)
+
+    expect(answersOwner({ messages: [user, report, reply, reply], replying: null }, 50)).toBe(true)
+    expect(answersOwner({ messages: [user, reply, report, reply], replying: null }, 100)).toBe(false)
+    expect(latestOwnerMessageAt({ messages: [user, reply, report], replying: null })).toBe(100)
+    expect(latestOwnerMessageAt({ messages: [report, reply], replying: null })).toBeUndefined()
+  })
+
+  it("notifies an owner reply once and stays silent for a later worker-driven turn", async () => {
+    const bot = makeBot(6, "Lead")
+    setBots("host", [{ bot, replying: true }])
+    stop = await startNotifications(false, false)
+
+    const owner = { role: "user" as const, parts: [{ type: "text" as const, text: "Ship it" }], sentAtMs: 1000 }
+    const shipped = { role: "assistant" as const, parts: [{ type: "text" as const, text: "Shipping." }], sentAtMs: 1100 }
+    mocks.botHistory.mockResolvedValueOnce({ messages: [owner, shipped], replying: null })
+    setBots("host", [{ bot, replying: false }])
+    await flush()
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
+
+    setBots("host", [{ bot, replying: true }])
+    mocks.botHistory.mockResolvedValueOnce({
+      messages: [
+        owner,
+        shipped,
+        reportMessage("Deployed", 2000),
+        { role: "assistant", parts: [{ type: "text", text: "Noted." }], sentAtMs: 2100 },
+      ],
+      replying: null,
+    })
+    setBots("host", [{ bot, replying: false }])
+    await flush()
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
   })
 
   it("notifies on turn failures from history bracket errors and direct failure events without duplicating", async () => {
@@ -305,6 +347,7 @@ describe("bot notifications", () => {
 
     mocks.botHistory.mockResolvedValueOnce({
       messages: [
+        { role: "user", parts: [{ type: "text", text: "Status?" }], sentAtMs: 7000 },
         { role: "assistant", parts: [{ type: "text", text: "Running deploy...\n\n[Missing vault key]" }], sentAtMs: 8000 },
       ],
       replying: null,

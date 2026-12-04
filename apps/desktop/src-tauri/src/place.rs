@@ -21,7 +21,6 @@ use tokio::task::JoinHandle;
 
 use crate::attach::Attachments;
 use crate::bots::{self, PublishBotReport};
-use crate::calls::{self, PublishCallEvent};
 use crate::config::{self, ConfigError, PlaceConfig, PlaceId, Target, UsageCommand};
 use crate::input::{self, InputChunk};
 use crate::watch::{self, PublishBrowserOpened, PublishSplit};
@@ -136,7 +135,6 @@ pub struct ProtocolWarningDto {
     pub client: u16,
     pub daemon: u16,
     pub update: Update,
-    pub compatibility_mode: bool,
     pub message: String,
 }
 
@@ -145,31 +143,21 @@ pub type ReportProtocolWarning = Arc<dyn Fn(&str, Option<ProtocolWarningDto>) + 
 pub(crate) fn protocol_warning(
     family: &str,
     mismatch: mango_protocol::FamilyVersionMismatch,
-    compatibility_mode: bool,
 ) -> ProtocolWarningDto {
     let side = mismatch.side_to_update();
     let label = match family {
-        "calls" => "Voice calls",
         "bots" => "Bots",
         other => other,
     };
-    let message = if compatibility_mode {
-        format!(
-            "{label} are running in v{} compatibility mode (app v{}). Update this daemon to enable newer features such as Mistral TTS.",
-            mismatch.daemon, mismatch.client
-        )
-    } else {
-        format!(
-            "{label} protocol mismatch (app v{}, daemon v{}). Update the {side} to restore full features.",
-            mismatch.client, mismatch.daemon
-        )
-    };
+    let message = format!(
+        "{label} protocol mismatch (app v{}, daemon v{}). Update the {side} to restore full features.",
+        mismatch.client, mismatch.daemon
+    );
     ProtocolWarningDto {
         family: family.to_owned(),
         client: mismatch.client,
         daemon: mismatch.daemon,
         update: update_for(side),
-        compatibility_mode,
         message,
     }
 }
@@ -311,19 +299,6 @@ pub struct Connector {
 }
 
 impl Connector {
-    #[cfg(all(test, not(target_os = "ios")))]
-    pub(crate) fn local_for_test(socket: std::path::PathBuf) -> Self {
-        let (_fg_tx, foreground) = sync_watch::channel(true);
-        let (_upd_tx, updating) = sync_watch::channel(None);
-        Self {
-            target: Target::Unix(socket),
-            gate: Arc::new(Semaphore::new(1)),
-            quic: Arc::default(),
-            foreground,
-            updating,
-        }
-    }
-
     pub fn foreground(&self) -> sync_watch::Receiver<bool> {
         self.foreground.clone()
     }
@@ -446,7 +421,7 @@ struct Place {
 
 struct Running {
     place: Arc<Place>,
-    tasks: [JoinHandle<()>; 5],
+    tasks: [JoinHandle<()>; 4],
 }
 
 pub struct Places {
@@ -455,7 +430,6 @@ pub struct Places {
     publish_split: PublishSplit,
     publish_browser_opened: PublishBrowserOpened,
     publish_bot_report: PublishBotReport,
-    publish_call_event: PublishCallEvent,
     publish_removed: PublishRemoved,
     config_writes: tokio::sync::Mutex<()>,
     foreground: sync_watch::Sender<bool>,
@@ -468,7 +442,6 @@ impl Places {
         publish_split: PublishSplit,
         publish_browser_opened: PublishBrowserOpened,
         publish_bot_report: PublishBotReport,
-        publish_call_event: PublishCallEvent,
         publish_removed: PublishRemoved,
     ) -> Self {
         let (foreground, _) = sync_watch::channel(true);
@@ -483,7 +456,6 @@ impl Places {
             publish_split,
             publish_browser_opened,
             publish_bot_report,
-            publish_call_event,
             publish_removed,
             config_writes: tokio::sync::Mutex::new(()),
             foreground,
@@ -676,14 +648,7 @@ impl Places {
             id.clone(),
             connector.clone(),
             self.publish_bot_report.clone(),
-            report_protocol_warning.clone(),
-        );
-        let watching_calls = calls::watch_calls(
-            id.clone(),
-            connector.clone(),
-            self.publish_call_event.clone(),
             report_protocol_warning,
-            self.foreground.subscribe(),
         );
         let place = Arc::new(Place {
             connector,
@@ -695,13 +660,7 @@ impl Places {
             id,
             Running {
                 place,
-                tasks: [
-                    supervising,
-                    delivering,
-                    watching,
-                    watching_reports,
-                    watching_calls,
-                ],
+                tasks: [supervising, delivering, watching, watching_reports],
             },
         );
     }
@@ -723,15 +682,6 @@ impl Places {
 
     pub fn connector(&self, place: PlaceId) -> Result<Connector, CommandError> {
         Ok(self.place(place)?.connector.clone())
-    }
-
-    pub fn set_protocol_warning(
-        &self,
-        place: PlaceId,
-        family: &str,
-        warning: Option<ProtocolWarningDto>,
-    ) {
-        self.board.set_protocol_warning(place, family, warning);
     }
 
     pub fn connected_places(&self) -> Vec<(PlaceId, String, Connector)> {
@@ -1787,14 +1737,14 @@ mod tests {
             }
         );
 
-        let calls_mismatch =
+        let bots_mismatch =
             ClientError::Failure(RequestError::FamilyVersionMismatch(FamilyVersionMismatch {
-                family: FamilyId::CALLS,
+                family: FamilyId::BOTS,
                 client: 2,
                 daemon: 1,
             }));
         assert!(matches!(
-            status_after(&calls_mismatch, true),
+            status_after(&bots_mismatch, true),
             PlaceStatus::Lost { .. }
         ));
     }

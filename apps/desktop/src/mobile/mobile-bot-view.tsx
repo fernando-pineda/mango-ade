@@ -15,9 +15,7 @@ import { useBotErrorRecovery } from "@/bots/error-recovery"
 import { UserMessageContent } from "@/bots/user-message-content"
 import { AssistantParts } from "@/bots/parts"
 import { BotQueuePanel } from "@/bots/queue-panel"
-import { callStore, isVoiceConfigured, startCallWithBot, voiceSettingsCacheStore } from "@/bots/calls-store"
 import { BotHeaderMenu } from "@/bots/header-menu"
-import { PhoneIcon } from "@/bots/call-icons"
 import { ComposioDialog } from "@/bots/composio-dialog"
 import { ScreenDialog } from "@/bots/screen-dialog"
 import { TasksDialog } from "@/bots/tasks-dialog"
@@ -31,7 +29,6 @@ import {
 } from "@/bots/store"
 import { botTransport } from "@/bots/transport"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
-import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Message, MessageContent } from "@/components/ui/message"
 import {
@@ -48,7 +45,6 @@ import { BotIcon } from "@/components/animate-ui/icons/bot"
 import type { PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
 import { placesStore } from "@/state/places"
-import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { MobileComposer } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
@@ -101,8 +97,6 @@ function MobileBotChat({
   const [composioOpen, setComposioOpen] = useState(false)
   const [tasksOpen, setTasksOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
-  const callBusy = callStore.use((current) => current.busy || current.call !== null)
-  const voiceReady = voiceSettingsCacheStore.use((cache) => isVoiceConfigured(cache.get(place)))
   const running = status === "submitted" || status === "streaming"
   const watching = activeReplying !== null && !running && status !== "error"
   const pendingSyncBusy = !revalidated && listedReplying && !running && status !== "error"
@@ -155,31 +149,7 @@ function MobileBotChat({
             subtitle={subtitle}
             title={bot.spec.name}
             trailing={
-              <div className="flex items-center gap-1">
-                <Button
-                  aria-label={voiceReady ? "Call bot" : "Set up voice calls"}
-                  className="size-8 text-white/75 hover:bg-white/[0.08] hover:text-white"
-                  data-bot-action="call-bot"
-                  disabled={voiceReady ? offline || callBusy : false}
-                  size="icon-sm"
-                  title={voiceReady ? "Call bot" : "Set up voice calls"}
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    if (!voiceReady) {
-                      settingsSectionStore.set("voice")
-                      viewStore.set("settings")
-                      return
-                    }
-                    setActionError(null)
-                    void startCallWithBot(place, bot.id).catch((failure: unknown) => {
-                      setActionError(String(failure))
-                    })
-                  }}
-                >
-                  <PhoneIcon size={16} />
-                </Button>
-                <BotHeaderMenu
+              <BotHeaderMenu
                 disabled={offline}
                 tone="mobile"
                 onDeleteBot={() => {
@@ -204,7 +174,6 @@ function MobileBotChat({
                   })
                 }}
               />
-              </div>
             }
             onOpenDrawer={onOpenDrawer}
           />

@@ -25,10 +25,6 @@ CREATE TABLE IF NOT EXISTS bots (
     soul TEXT NOT NULL,
     instructions TEXT NOT NULL,
     turn_reminder TEXT NOT NULL DEFAULT '',
-    calls_enabled INTEGER NOT NULL DEFAULT 0,
-    call_rules TEXT NOT NULL DEFAULT '',
-    voice_id TEXT,
-    call_cooldown_secs INTEGER,
     workspace TEXT,
     answer_prompts TEXT,
     trust_worker_dirs INTEGER NOT NULL DEFAULT 0
@@ -124,7 +120,7 @@ fn fold_legacy_turn_reminder(spec: &mut BotSpec) {
     spec.turn_reminder.clear();
 }
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace, answer_prompts, trust_worker_dirs";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, workspace, answer_prompts, trust_worker_dirs";
 const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,8 +169,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace, answer_prompts, trust_worker_dirs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, workspace, answer_prompts, trust_worker_dirs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -184,10 +180,6 @@ impl Store {
                     spec.effort,
                     spec.soul,
                     spec.instructions,
-                    i64::from(spec.calls_enabled),
-                    spec.call_rules,
-                    spec.voice_id,
-                    spec.call_cooldown_secs.map(i64::from),
                     spec.workspace,
                     prompt_kinds(&spec.answer_prompts),
                     i64::from(spec.trust_worker_dirs)
@@ -204,7 +196,7 @@ impl Store {
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
                  effort = ?7, soul = ?8, instructions = ?9,
-                 calls_enabled = ?10, call_rules = ?11, voice_id = ?12, call_cooldown_secs = ?13, workspace = ?14, answer_prompts = ?15, trust_worker_dirs = ?16 WHERE id = ?1",
+                 workspace = ?10, answer_prompts = ?11, trust_worker_dirs = ?12 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -215,10 +207,6 @@ impl Store {
                     spec.effort,
                     spec.soul,
                     spec.instructions,
-                    i64::from(spec.calls_enabled),
-                    spec.call_rules,
-                    spec.voice_id,
-                    spec.call_cooldown_secs.map(i64::from),
                     spec.workspace,
                     prompt_kinds(&spec.answer_prompts),
                     i64::from(spec.trust_worker_dirs)
@@ -239,37 +227,6 @@ impl Store {
         if changed == 0 {
             return Err(BotsError::NotFound(id));
         }
-        Ok(())
-    }
-
-    pub(crate) fn get_meta(&self, key: &str) -> Result<Option<String>, BotsError> {
-        self.connection()
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(storage)
-    }
-
-    pub(crate) fn local_minutes_of_day(&self) -> Option<u32> {
-        self.connection()
-            .query_row(
-                "SELECT CAST(strftime('%H', 'now', 'localtime') AS INTEGER) * 60 + CAST(strftime('%M', 'now', 'localtime') AS INTEGER)",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .ok()
-            .and_then(|value| u32::try_from(value).ok())
-    }
-
-    pub(crate) fn set_meta(&self, key: &str, value: &str) -> Result<(), BotsError> {
-        self.connection()
-            .execute(
-                "INSERT INTO meta (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            )
-            .map_err(storage)?;
         Ok(())
     }
 
@@ -896,15 +853,6 @@ fn composio_binding(row: &Row<'_>) -> rusqlite::Result<BotComposioBinding> {
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "effort", "TEXT")?;
     add_column_if_missing(connection, "bots", "turn_reminder", "TEXT")?;
-    add_column_if_missing(
-        connection,
-        "bots",
-        "calls_enabled",
-        "INTEGER NOT NULL DEFAULT 0",
-    )?;
-    add_column_if_missing(connection, "bots", "call_rules", "TEXT NOT NULL DEFAULT ''")?;
-    add_column_if_missing(connection, "bots", "voice_id", "TEXT")?;
-    add_column_if_missing(connection, "bots", "call_cooldown_secs", "INTEGER")?;
     add_column_if_missing(connection, "bots", "workspace", "TEXT")?;
     add_column_if_missing(connection, "bots", "answer_prompts", "TEXT")?;
     add_column_if_missing(
@@ -918,6 +866,73 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
     add_column_if_missing(connection, "messages", "peer_place", "TEXT")?;
     clear_legacy_defaults(connection)?;
+    rewrite_call_user_parts(connection)?;
+    answer_prompts_by_default(connection)?;
+    Ok(())
+}
+
+fn rewrite_call_user_parts(connection: &Connection) -> rusqlite::Result<()> {
+    const KEY: &str = "bots_call_user_parts_rewritten";
+    let done: Option<String> = connection
+        .query_row("SELECT value FROM meta WHERE key = ?1", [KEY], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let rows = connection
+        .prepare("SELECT id, parts FROM messages WHERE parts LIKE '%CallUser%'")?
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, parts) in rows {
+        let Ok(mut parts) = serde_json::from_str::<serde_json::Value>(&parts) else {
+            continue;
+        };
+        let mut changed = false;
+        for part in parts.as_array_mut().into_iter().flatten() {
+            let Some(action) = part.pointer_mut("/Tool/action") else {
+                continue;
+            };
+            let Some(call) = action.get("CallUser") else {
+                continue;
+            };
+            *action = serde_json::json!({
+                "ToolCall": { "name": "call_user", "input": call.to_string() }
+            });
+            changed = true;
+        }
+        if changed {
+            connection.execute(
+                "UPDATE messages SET parts = ?2 WHERE id = ?1",
+                params![id, parts.to_string()],
+            )?;
+        }
+    }
+    connection.execute("INSERT INTO meta (key, value) VALUES (?1, '1')", [KEY])?;
+    Ok(())
+}
+
+fn answer_prompts_by_default(connection: &Connection) -> rusqlite::Result<()> {
+    const KEY: &str = "bots_answer_prompts_on";
+    let done: Option<String> = connection
+        .query_row("SELECT value FROM meta WHERE key = ?1", [KEY], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    connection.execute(
+        "UPDATE bots SET answer_prompts = ?1 WHERE answer_prompts IS NULL OR answer_prompts = '[]'",
+        [prompt_kinds(&PromptKind::ALL)],
+    )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
+        [KEY],
+    )?;
     Ok(())
 }
 
@@ -1058,18 +1073,13 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             soul: row.get(7)?,
             instructions: row.get(8)?,
             turn_reminder: String::new(),
-            calls_enabled: row.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0,
-            call_rules: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
-            voice_id: row.get(11)?,
-            call_cooldown_secs: row
-                .get::<_, Option<i64>>(12)?
-                .and_then(|value| u32::try_from(value).ok()),
-            workspace: row.get(13)?,
+            workspace: row.get(9)?,
             answer_prompts: row
-                .get::<_, Option<String>>(14)?
-                .and_then(|kinds| serde_json::from_str(&kinds).ok())
-                .unwrap_or_default(),
-            trust_worker_dirs: row.get::<_, Option<i64>>(15)?.unwrap_or(0) != 0,
+                .get::<_, Option<String>>(10)?
+                .map_or_else(PromptKind::all, |kinds| {
+                    serde_json::from_str(&kinds).unwrap_or_default()
+                }),
+            trust_worker_dirs: row.get::<_, Option<i64>>(11)?.unwrap_or(0) != 0,
         },
     })
 }
@@ -1122,7 +1132,7 @@ fn storage(error: impl std::fmt::Display) -> BotsError {
 
 #[cfg(test)]
 mod tests {
-    use mango_protocol::bots::Part;
+    use mango_protocol::bots::{Outcome, Part};
 
     use super::*;
 
@@ -1167,10 +1177,6 @@ mod tests {
             soul: String::new(),
             instructions: String::new(),
             turn_reminder: String::new(),
-            calls_enabled: false,
-            call_rules: String::new(),
-            voice_id: None,
-            call_cooldown_secs: None,
             workspace: None,
             answer_prompts: Vec::new(),
             trust_worker_dirs: false,
@@ -1201,11 +1207,22 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_answers_no_prompt_until_the_owner_lists_the_kinds() {
+    fn a_bot_answers_every_prompt_kind_unless_the_owner_narrows_it() {
+        let mut fields = serde_json::to_value(spec("Mango")).unwrap();
+        fields.as_object_mut().unwrap().remove("answer_prompts");
+        let defaulted: BotSpec = serde_json::from_value(fields).unwrap();
+        assert_eq!(defaulted.answer_prompts, PromptKind::ALL);
+
         let store = Store::open(Path::new(":memory:")).unwrap();
-        let created = store.create(spec("Mango")).unwrap();
-        assert_eq!(store.bot(created.id).unwrap().spec.answer_prompts, []);
+        let created = store.create(defaulted).unwrap();
+        assert_eq!(
+            store.bot(created.id).unwrap().spec.answer_prompts,
+            PromptKind::ALL
+        );
         assert!(!store.bot(created.id).unwrap().spec.trust_worker_dirs);
+
+        let silent = store.create(spec("Silent")).unwrap();
+        assert_eq!(store.bot(silent.id).unwrap().spec.answer_prompts, []);
 
         let mut allowed = spec("Mango");
         allowed.answer_prompts = vec![PromptKind::Trust, PromptKind::Auth];
@@ -1291,6 +1308,50 @@ mod tests {
             .map(|message| message.sent_at_ms)
             .collect();
         assert_eq!(times, vec![2, 3]);
+    }
+
+    #[test]
+    fn opening_a_store_once_turns_prompt_answers_on_for_existing_bots() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-store-prompts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        let (never_set, emptied, narrowed) = {
+            let store = Store::open(&path).unwrap();
+            let never_set = store.create(spec("never-set")).unwrap().id;
+            let emptied = store.create(spec("emptied")).unwrap().id;
+            let mut trust_only = spec("narrowed");
+            trust_only.answer_prompts = vec![PromptKind::Trust];
+            let narrowed = store.create(trust_only).unwrap().id;
+            let connection = store.connection();
+            connection
+                .execute(
+                    "UPDATE bots SET answer_prompts = NULL WHERE id = ?1",
+                    [never_set.0],
+                )
+                .unwrap();
+            connection
+                .execute("DELETE FROM meta WHERE key = 'bots_answer_prompts_on'", [])
+                .unwrap();
+            (never_set, emptied, narrowed)
+        };
+        let store = Store::open(&path).unwrap();
+        for bot in [never_set, emptied] {
+            assert_eq!(store.bot(bot).unwrap().spec.answer_prompts, PromptKind::ALL);
+        }
+        assert_eq!(
+            store.bot(narrowed).unwrap().spec.answer_prompts,
+            [PromptKind::Trust]
+        );
+
+        let mut silenced = store.bot(emptied).unwrap().spec;
+        silenced.answer_prompts = Vec::new();
+        store.update(emptied, silenced).unwrap();
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.bot(emptied).unwrap().spec.answer_prompts, []);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1466,6 +1527,62 @@ mod tests {
         normalize_legacy_defaults(&mut again);
         assert_eq!(again.instructions, edited.instructions);
         assert_eq!(again.turn_reminder, "");
+    }
+
+    #[test]
+    fn stored_call_user_parts_load_as_generic_tool_calls() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("caller")).unwrap();
+        let placeholder = |sent_at_ms| ChatMessage {
+            role: Role::Bot,
+            parts: Vec::new(),
+            sent_at_ms,
+        };
+        store.add_message(bot.id, &placeholder(1)).unwrap();
+        store.add_message(bot.id, &placeholder(2)).unwrap();
+        let legacy = r#"[{"Text":"Calling"},{"Tool":{"call":3,"action":{"CallUser":{"reason":"prod down","opening_line":"Hi"}},"outcome":{"Text":"CallUser ringing"}}}]"#;
+        let text_only = r#"[{"Text":"what is CallUser?"}]"#;
+        {
+            let connection = store.connection();
+            connection
+                .execute(
+                    "UPDATE messages SET parts = ?1 WHERE sent_at_ms = 1",
+                    [legacy],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "UPDATE messages SET parts = ?1 WHERE sent_at_ms = 2",
+                    [text_only],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "DELETE FROM meta WHERE key = 'bots_call_user_parts_rewritten'",
+                    [],
+                )
+                .unwrap();
+            rewrite_call_user_parts(&connection).unwrap();
+        }
+        let history = store.history(bot.id, 10).unwrap();
+        assert_eq!(
+            history[0].parts,
+            vec![
+                Part::Text("Calling".to_owned()),
+                Part::Tool {
+                    call: 3,
+                    action: Action::ToolCall {
+                        name: "call_user".to_owned(),
+                        input: r#"{"opening_line":"Hi","reason":"prod down"}"#.to_owned(),
+                    },
+                    outcome: Some(Outcome::Text("CallUser ringing".to_owned())),
+                },
+            ]
+        );
+        assert_eq!(
+            history[1].parts,
+            vec![Part::Text("what is CallUser?".to_owned())]
+        );
     }
 
     #[test]

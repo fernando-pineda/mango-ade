@@ -281,7 +281,6 @@ impl Watch {
             Arc::new(|_: &Split| {}),
             Arc::new(|_: &BrowserOpened| {}),
             Arc::new(|_: &_| {}),
-            Arc::new(|_: &_| {}),
             Arc::new(|_: &PlaceId| {}),
         );
         Self { places, updates }
@@ -1455,7 +1454,6 @@ async fn places_keep_host_first_remotes_in_order_and_local_last_across_install_a
         Arc::new(|_| {}),
         Arc::new(|_: &Split| {}),
         Arc::new(|_: &BrowserOpened| {}),
-        Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(move |place: &PlaceId| {
             removed_by_place.lock().unwrap().push(place.clone());

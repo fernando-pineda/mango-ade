@@ -516,12 +516,9 @@ import {
   setCachedBotHistory,
   shownBotStore,
 } from "@/bots/store"
-import { voiceSettingsCacheStore } from "@/bots/calls-store"
 import { placesStore } from "@/state/places"
-import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { MobileBotView } from "./mobile-bot-view"
-import { MobileSettingsScreen } from "./mobile-screens"
 
 const TEST_BOT: Bot = {
   id: 1,
@@ -641,58 +638,6 @@ describe("MobileBotView header actions menu", () => {
         harness.doc.querySelector('[data-bot-action="delete-bot"]')?.click()
       })
       expect(botDeletionStore.get()).toEqual({ place: "host", bot: TEST_BOT })
-    } finally {
-      await act(async () => {
-        root.unmount()
-        await flush()
-      })
-    }
-  })
-
-  it("keeps the Call button visible when voice is unconfigured and navigates to Mobile Settings > Voice", async () => {
-    voiceSettingsCacheStore.set(new Map())
-    viewStore.set("bots")
-    settingsSectionStore.set("skill")
-
-    const root = createRoot(harness.container as unknown as HTMLElement)
-    try {
-      await act(async () => {
-        root.render(<MobileBotView onOpenDrawer={() => {}} />)
-        await flush()
-      })
-
-      const callButton = harness.container.querySelector('[data-bot-action="call-bot"]')
-      expect(callButton).not.toBeNull()
-      expect(callButton?.getAttribute("aria-label")).toBe("Set up voice calls")
-
-      act(() => {
-        callButton?.click()
-      })
-
-      expect(settingsSectionStore.get()).toBe("voice")
-      expect(viewStore.get()).toBe("settings")
-
-      await act(async () => {
-        root.render(
-          <MobileSettingsScreen
-            places={placesStore.get().places}
-            settings={{
-              host: { address: "vps.ts.net:7443", name: "vps" },
-              hosts: [],
-              hostError: null,
-              localRemoteAccess: false,
-              skillFolders: [],
-              appVersion: "1.5.0",
-              protocolVersion: 3,
-            }}
-            onOpenDrawer={() => {}}
-            onSaved={() => {}}
-          />,
-        )
-        await flush()
-      })
-
-      expect(harness.container.querySelector('[data-settings="voice"]')).not.toBeNull()
     } finally {
       await act(async () => {
         root.unmount()

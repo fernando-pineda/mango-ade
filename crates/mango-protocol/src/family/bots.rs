@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 9;
+    const VERSION: u16 = 10;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -34,16 +34,8 @@ pub struct BotSpec {
     #[serde(default)]
     pub turn_reminder: String,
     #[serde(default)]
-    pub calls_enabled: bool,
-    #[serde(default)]
-    pub call_rules: String,
-    #[serde(default)]
-    pub voice_id: Option<String>,
-    #[serde(default)]
-    pub call_cooldown_secs: Option<u32>,
-    #[serde(default)]
     pub workspace: Option<String>,
-    #[serde(default)]
+    #[serde(default = "PromptKind::all")]
     pub answer_prompts: Vec<PromptKind>,
     #[serde(default)]
     pub trust_worker_dirs: bool,
@@ -251,6 +243,12 @@ pub enum PromptKind {
 }
 
 impl PromptKind {
+    pub const ALL: [Self; 3] = [Self::Trust, Self::Permission, Self::Auth];
+
+    pub fn all() -> Vec<Self> {
+        Self::ALL.to_vec()
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Trust => "workspace trust",
@@ -432,10 +430,6 @@ pub enum Action {
     CloseAgent {
         agent: SessionId,
         tree: bool,
-    },
-    CallUser {
-        reason: String,
-        opening_line: String,
     },
     RenameAgent {
         agent: SessionId,
@@ -786,11 +780,11 @@ mod tests {
                 name: String::new(),
             })
             .unwrap()[0],
-            20
+            19
         );
         assert_eq!(
             postcard::to_stdvec(&Action::AgentPrompt { agent }).unwrap()[0],
-            21
+            20
         );
         assert_eq!(
             postcard::to_stdvec(&Action::SendKeys {
@@ -798,7 +792,7 @@ mod tests {
                 keys: vec![Key::Enter, Key::CtrlC],
             })
             .unwrap(),
-            vec![22, 1, 2, 0, 12]
+            vec![21, 1, 2, 0, 12]
         );
 
         let incoming = BotsRequest::ReceivePeerMessage {
@@ -930,10 +924,6 @@ mod tests {
             soul: "concise".to_owned(),
             instructions: "custom instructions".to_owned(),
             turn_reminder: "custom reminder".to_owned(),
-            calls_enabled: true,
-            call_rules: "Call me if prod goes down.".to_owned(),
-            voice_id: Some("voice-1".to_owned()),
-            call_cooldown_secs: None,
             workspace: Some("/home/alice/repo".to_owned()),
             answer_prompts: Vec::new(),
             trust_worker_dirs: false,
@@ -952,14 +942,5 @@ mod tests {
         assert_eq!(encoded[0], 18);
         let decoded: Action = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, close_agent);
-
-        let call_user = Action::CallUser {
-            reason: "Production alert".to_owned(),
-            opening_line: "Hey, prod API is returning 500s. Want me to check?".to_owned(),
-        };
-        let encoded = postcard::to_stdvec(&call_user).unwrap();
-        assert_eq!(encoded[0], 19);
-        let decoded: Action = postcard::from_bytes(&encoded).unwrap();
-        assert_eq!(decoded, call_user);
     }
 }

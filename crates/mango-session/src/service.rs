@@ -22,6 +22,7 @@ use crate::detection::{Detected, combined, read_detected};
 use crate::dir::SessionDir;
 use crate::foreground::read_program;
 use crate::gh_account::{self, GH_USER_VARIABLE};
+use crate::holder::BOT_VARIABLE;
 use crate::identity::{self, Holders, Known, key_of, new_key};
 use crate::launch::{HolderCommand, LaunchError, launch};
 use crate::launch_alias::{Launch, LaunchAliases};
@@ -733,9 +734,9 @@ impl Shared {
         if let Some(parent) = session.parent {
             env.push(("MANGO_PARENT".to_owned(), parent.0.to_string()));
         }
-        env.retain(|(key, _)| key != "MANGO_BOT");
+        env.retain(|(key, _)| key != BOT_VARIABLE);
         if let Some(bot) = session.owner_bot {
-            env.push(("MANGO_BOT".to_owned(), bot.0.to_string()));
+            env.push((BOT_VARIABLE.to_owned(), bot.0.to_string()));
         }
         env.retain(|(key, _)| key != GH_USER_VARIABLE);
         if let Some(user) = &session.gh_user {

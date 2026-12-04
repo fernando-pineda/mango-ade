@@ -27,7 +27,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::{self, AcpError, AgentDriver, Launch};
 use crate::address::public_web_address;
-use crate::calls::{AckGate, CallsHub, fallback_ack_phrase, lock_gate, strip_spoken_prefix};
 use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
 use crate::knowledge;
@@ -37,7 +36,6 @@ use crate::provider_error::{is_transient_provider_error, sanitize_provider_error
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
 use crate::store::{BotComposioBinding, Store};
-use crate::voice::sanitize_spoken_text;
 use crate::web_search;
 
 const DATABASE: &str = "bots.sqlite3";
@@ -103,21 +101,8 @@ const INHERITED_ENV: [&str; 11] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotNotificationKind {
-    Finished {
-        snippet: Option<String>,
-    },
-    Failed {
-        error: String,
-    },
-    AgentReport {
-        session: SessionId,
-        agent_name: String,
-        text: String,
-    },
-    IncomingCall {
-        call_id: String,
-        reason: String,
-    },
+    Finished { snippet: Option<String> },
+    Failed { error: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +118,25 @@ pub struct NewWorker {
     pub cwd: Option<String>,
     pub command: Vec<String>,
     pub gh_user: Option<String>,
+}
+
+fn owner_notification(
+    answers_owner: bool,
+    outcome: &Result<(), String>,
+    discarded: bool,
+    stopped_by_owner: bool,
+    snippet: Option<String>,
+) -> Option<BotNotificationKind> {
+    if !answers_owner || discarded {
+        return None;
+    }
+    match outcome {
+        Ok(()) if !stopped_by_owner => Some(BotNotificationKind::Finished { snippet }),
+        Err(error) if !stopped_by_owner => Some(BotNotificationKind::Failed {
+            error: error.clone(),
+        }),
+        _ => None,
+    }
 }
 
 fn prompt_report(agent: SessionId, prompt: Option<&BlockingPrompt>) -> String {
@@ -213,15 +217,6 @@ pub trait Host: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), String>> + Send;
     fn close_display(&self, bot: BotId) -> impl Future<Output = ()> + Send;
     fn password(&self, entry: &str) -> impl Future<Output = Result<Option<String>, String>> + Send;
-    fn set_password(
-        &self,
-        entry: &str,
-        value: Option<&str>,
-        note: &str,
-    ) -> impl Future<Output = Result<(), String>> + Send {
-        let _ = (entry, value, note);
-        async { Err("vault writes are not supported by this host".to_owned()) }
-    }
     fn login_env(&self) -> impl Future<Output = Vec<(String, String)>> + Send;
     fn read_login_env_again(&self) -> impl Future<Output = Vec<(String, String)>> + Send;
     fn place_name(&self) -> impl Future<Output = String> + Send {
@@ -311,8 +306,6 @@ pub enum OpenError {
     Io { path: PathBuf, source: io::Error },
     #[error("cannot open the bots database: {0}")]
     Storage(#[from] rusqlite::Error),
-    #[error("cannot initialize voice calls: {0}")]
-    Voice(String),
 }
 
 pub struct BotsService<H> {
@@ -333,7 +326,6 @@ struct Shared<H> {
     host: H,
     store: Store,
     composio: ComposioClient,
-    calls: CallsHub,
     live: Mutex<Live>,
     probes: Mutex<HashMap<String, Result<Probe, String>>>,
     local_probes: Mutex<HashMap<LocalMcpKey, LocalMcpProbe>>,
@@ -425,7 +417,6 @@ struct Turn {
     next_call: AtomicU64,
     ended: CancellationToken,
     compacted: AtomicBool,
-    voice: bool,
 }
 
 impl Turn {
@@ -445,7 +436,6 @@ impl Turn {
             next_call: AtomicU64::new(1),
             ended: CancellationToken::new(),
             compacted: AtomicBool::new(false),
-            voice: false,
         }
     }
 
@@ -619,39 +609,6 @@ impl<H: Host> BotsService<H> {
         host: H,
         retry_delays: Vec<Duration>,
     ) -> Result<Self, OpenError> {
-        let calls = CallsHub::new().map_err(OpenError::Voice)?;
-        Self::open_inner(config, host, retry_delays, calls)
-    }
-
-    pub fn open_with_voice_options(
-        config: BotsConfig,
-        host: H,
-        endpoints: crate::voice::VoiceEndpoints,
-        ring_timeout: Duration,
-    ) -> Result<Self, OpenError> {
-        let calls = CallsHub::with_options(endpoints, ring_timeout).map_err(OpenError::Voice)?;
-        Self::open_inner(config, host, DEFAULT_RETRY_DELAYS.to_vec(), calls)
-    }
-
-    #[doc(hidden)]
-    pub fn open_with_voice_and_ack_options(
-        config: BotsConfig,
-        host: H,
-        endpoints: crate::voice::VoiceEndpoints,
-        ring_timeout: Duration,
-        ack_delay: Duration,
-    ) -> Result<Self, OpenError> {
-        let calls = CallsHub::with_full_options(endpoints, ring_timeout, ack_delay)
-            .map_err(OpenError::Voice)?;
-        Self::open_inner(config, host, DEFAULT_RETRY_DELAYS.to_vec(), calls)
-    }
-
-    fn open_inner(
-        config: BotsConfig,
-        host: H,
-        retry_delays: Vec<Duration>,
-        calls: CallsHub,
-    ) -> Result<Self, OpenError> {
         private_dir(&config.state_dir).map_err(|source| OpenError::Io {
             path: config.state_dir.clone(),
             source,
@@ -665,7 +622,6 @@ impl<H: Host> BotsService<H> {
             host,
             store,
             composio,
-            calls,
             live: Mutex::new(Live::default()),
             probes: Mutex::new(HashMap::new()),
             local_probes: Mutex::new(HashMap::new()),
@@ -694,192 +650,6 @@ impl<H: Host> BotsService<H> {
             .clone()
             .notify_agent_waiting(session, name, cwd, text)
             .await;
-    }
-
-    pub(crate) fn bot_store(&self) -> &Store {
-        &self.shared.store
-    }
-
-    pub(crate) fn bot_host(&self) -> &H {
-        &self.shared.host
-    }
-
-    pub(crate) fn calls_hub(&self) -> &CallsHub {
-        &self.shared.calls
-    }
-
-    pub(crate) fn broadcast_bot_report(&self, bot: BotId, message: ChatMessage) {
-        let _ = self.shared.reports.send((bot, message));
-    }
-
-    pub(crate) async fn run_voice_call_turn(
-        &self,
-        bot: &Bot,
-        user_text: &str,
-        is_opening: bool,
-        call_id: Option<&str>,
-    ) -> Result<String, String> {
-        let turn = {
-            let mut live = self.shared.live();
-            let state = live.bots.entry(bot.id).or_default();
-            if state.turn.is_some() {
-                return Err("the bot is currently busy with another turn".to_owned());
-            }
-            let turn = Arc::new(Turn {
-                voice: true,
-                ..Turn::new()
-            });
-            state.turn = Some(turn.clone());
-            turn
-        };
-        let recent = self
-            .shared
-            .store
-            .history(bot.id, context::RECENT_MESSAGES)
-            .unwrap_or_default();
-        let prompt_body = context::voice_call_turn_prompt(&bot.spec.name, user_text, is_opening);
-        let input = MessageInput {
-            text: prompt_body,
-            images: Vec::new(),
-            videos: Vec::new(),
-            files: Vec::new(),
-        };
-        let limit = tokio::spawn({
-            let turn = turn.clone();
-            async move {
-                tokio::time::sleep(MAX_TURN).await;
-                turn.timed_out.store(true, Ordering::Relaxed);
-                turn.stop.cancel();
-            }
-        });
-        let ack_gate = Arc::new(Mutex::new(AckGate::default()));
-        let ack_watcher = if !is_opening {
-            call_id.map(|cid| {
-                self.spawn_voice_ack_watcher(&turn, bot, cid, user_text, ack_gate.clone())
-            })
-        } else {
-            None
-        };
-
-        let outcome = self.shared.reply(bot, Some(&input), &recent, &turn).await;
-        let spoken_prefix = {
-            let mut gate = lock_gate(&ack_gate);
-            gate.turn_finished = true;
-            if gate.published {
-                gate.pre_tool_prefix.clone()
-            } else {
-                None
-            }
-        };
-        limit.abort();
-        let parts = turn.snapshot_parts();
-        let next_idle = {
-            let mut live = self.shared.live();
-            if let Some(state) = live.bots.get_mut(&bot.id) {
-                state.idle += 1;
-                state.turn = None;
-                Some(state.idle)
-            } else {
-                None
-            }
-        };
-        turn.finish(match &outcome {
-            Ok(()) => BotEvent::Finished,
-            Err(error) => BotEvent::Failed(error.clone()),
-        });
-        turn.ended.cancel();
-        if let Some(handle) = ack_watcher {
-            handle.abort();
-        }
-        if let Some(idle) = next_idle {
-            tokio::spawn(self.shared.clone().stop_when_idle(bot.id, idle));
-            if !self.shared.config.compact_after.is_zero() {
-                tokio::spawn(self.shared.clone().compact_when_idle(bot.id, idle));
-            }
-        }
-        outcome?;
-        let full_reply = parts
-            .into_iter()
-            .filter_map(|part| match part {
-                Part::Text(text) => Some(text),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let trimmed_full = full_reply.trim();
-        if let Some(prefix) = spoken_prefix {
-            return Ok(strip_spoken_prefix(trimmed_full, &prefix));
-        }
-        Ok(trimmed_full.to_owned())
-    }
-
-    fn spawn_voice_ack_watcher(
-        &self,
-        turn: &Turn,
-        bot: &Bot,
-        call_id: &str,
-        user_text: &str,
-        ack_gate: Arc<Mutex<AckGate>>,
-    ) -> tokio::task::JoinHandle<()> {
-        let (_, live_rx) = turn.subscribe();
-        let service = self.clone();
-        let bot = bot.clone();
-        let call_id = call_id.to_owned();
-        let user_text = user_text.to_owned();
-        let ack_delay = self.calls_hub().ack_delay();
-        let ended = turn.ended.clone();
-        tokio::spawn(async move {
-            let Some(mut rx) = live_rx else {
-                return;
-            };
-            let mut pre_tool_text = String::new();
-            let delay = tokio::time::sleep(ack_delay);
-            tokio::pin!(delay);
-            let dispatch = |ack_text: String, pre_tool_prefix: Option<String>| {
-                if lock_gate(&ack_gate).turn_finished {
-                    return;
-                }
-                tokio::spawn(async move {
-                    service
-                        .publish_call_spoken_ack(
-                            &call_id,
-                            &bot,
-                            ack_text,
-                            pre_tool_prefix,
-                            ack_gate,
-                        )
-                        .await;
-                });
-            };
-            loop {
-                tokio::select! {
-                    () = ended.cancelled() => return,
-                    () = &mut delay => {
-                        dispatch(fallback_ack_phrase(&user_text).to_owned(), None);
-                        return;
-                    }
-                    received = rx.recv() => match received {
-                        Ok(BotEvent::Text(delta)) => {
-                            pre_tool_text.push_str(&delta);
-                        }
-                        Ok(BotEvent::ToolStarted { .. }) => {
-                            let clean_pre = sanitize_spoken_text(&pre_tool_text);
-                            let (ack_text, pre_tool_prefix) = if !clean_pre.is_empty() {
-                                (clean_pre, Some(pre_tool_text))
-                            } else {
-                                (fallback_ack_phrase(&user_text).to_owned(), None)
-                            };
-                            dispatch(ack_text, pre_tool_prefix);
-                            return;
-                        }
-                        Ok(BotEvent::Finished | BotEvent::Failed(_)) => return,
-                        Ok(_) => {}
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => return,
-                    }
-                }
-            }
-        })
     }
 }
 
@@ -1439,28 +1209,16 @@ impl<H: Host> Shared<H> {
                 session.0, bot.0
             )));
         }
-        let bot_name = bot_record.spec.name.clone();
-        let agent_name = caller.info.name.clone();
         let entry = ChatMessage {
             role: Role::Agent {
                 session,
-                name: agent_name.clone(),
+                name: caller.info.name.clone(),
                 program: caller.info.program.clone(),
             },
             parts: vec![Part::Text(trimmed.to_owned())],
             sent_at_ms: now_ms(),
         };
-        let response = self.clone().deliver_incoming(bot_record, entry)?;
-        self.host.notify_bot(BotNotification {
-            bot,
-            bot_name,
-            kind: BotNotificationKind::AgentReport {
-                session,
-                agent_name,
-                text: trimmed.to_owned(),
-            },
-        });
-        Ok(response)
+        self.deliver_incoming(bot_record, entry)
     }
 
     async fn notify_agent_waiting(
@@ -1500,7 +1258,7 @@ impl<H: Host> Shared<H> {
         };
         let alert_text = format!(
             "Agent is waiting for interactive approval/input in {cwd}.\n{detail}\n\
-             Ask the owner how to proceed right away (or inspect with read_agent) before the CLI times out."
+             Read it with agent_prompt and answer it with send_keys if your settings allow that kind of prompt; otherwise ask the owner right away, before the CLI times out."
         );
         let now = Instant::now();
         let Ok(bot_record) = self.store.bot(bot) else {
@@ -1516,14 +1274,13 @@ impl<H: Host> Shared<H> {
             }
             live.waiting_alerts.insert(key, (detail.clone(), now));
         }
-        let bot_name = bot_record.spec.name.clone();
         let entry = ChatMessage {
             role: Role::Agent {
                 session,
                 name: name.to_owned(),
                 program,
             },
-            parts: vec![Part::Text(alert_text.clone())],
+            parts: vec![Part::Text(alert_text)],
             sent_at_ms: now_ms(),
         };
         if let Err(error) = self.clone().deliver_incoming(bot_record, entry) {
@@ -1531,17 +1288,7 @@ impl<H: Host> Shared<H> {
                 "bots cannot deliver waiting alert for session {} to bot {}: {error:?}",
                 session.0, bot.0
             );
-            return;
         }
-        self.host.notify_bot(BotNotification {
-            bot,
-            bot_name,
-            kind: BotNotificationKind::AgentReport {
-                session,
-                agent_name: name.to_owned(),
-                text: alert_text,
-            },
-        });
     }
 
     fn deliver_incoming(
@@ -1987,26 +1734,18 @@ impl<H: Host> Shared<H> {
                     }
                 })
             };
-            match &outcome {
-                Ok(()) if !stopped_or_discarded && !matches!(next, Some(Ok(_))) => {
-                    self.host.notify_bot(BotNotification {
-                        bot: bot.id,
-                        bot_name: bot.spec.name.clone(),
-                        kind: BotNotificationKind::Finished {
-                            snippet: reply_snippet,
-                        },
-                    });
-                }
-                Err(error) if !discarded && !stopped_by_owner => {
-                    self.host.notify_bot(BotNotification {
-                        bot: bot.id,
-                        bot_name: bot.spec.name.clone(),
-                        kind: BotNotificationKind::Failed {
-                            error: error.clone(),
-                        },
-                    });
-                }
-                _ => {}
+            if let Some(kind) = owner_notification(
+                input.is_some(),
+                &outcome,
+                discarded,
+                stopped_by_owner,
+                reply_snippet,
+            ) {
+                self.host.notify_bot(BotNotification {
+                    bot: bot.id,
+                    bot_name: bot.spec.name.clone(),
+                    kind,
+                });
             }
             turn.finish(match outcome {
                 Ok(()) => BotEvent::Finished,
@@ -2143,9 +1882,7 @@ impl<H: Host> Shared<H> {
         let idle = {
             let mut live = self.live();
             let state = live.bots.get_mut(&bot.id);
-            let stale = state
-                .as_ref()
-                .is_some_and(|state| state.refresh && !turn.voice);
+            let stale = state.as_ref().is_some_and(|state| state.refresh);
             let idle = state.and_then(|state| state.agent.take());
             match idle {
                 Some(running) if stale || running.agent.is_stopped() => {
@@ -2182,7 +1919,7 @@ impl<H: Host> Shared<H> {
             ),
             None => (context::report_prompt(unseen), &[][..], &[][..], &[][..]),
         };
-        let body = context::with_turn_reminder(bot, &body);
+        let body = context::with_turn_reminder(&body);
         let prompt_text = if running.primed {
             body
         } else {
@@ -2220,7 +1957,7 @@ impl<H: Host> Shared<H> {
                     state.refresh |= turn.compacted.load(Ordering::Relaxed);
                     state.refresh
                 });
-                if !turn.voice && (refresh || self.fallback_due(&running)) {
+                if refresh || self.fallback_due(&running) {
                     live.keys.remove(&running.key);
                 } else if live.keys.contains_key(&running.key) {
                     live.bots.entry(bot.id).or_default().agent = Some(running);
@@ -2837,18 +2574,6 @@ impl<H: Host> Shared<H> {
                     }
                 };
                 Ok(Outcome::Text(message))
-            }
-            Action::CallUser {
-                reason,
-                opening_line,
-            } => {
-                let bots_service = BotsService {
-                    shared: self.clone(),
-                };
-                let status = bots_service
-                    .start_bot_call(bot, reason, opening_line)
-                    .await?;
-                Ok(Outcome::Text(status))
             }
             Action::RenameAgent { agent, name } => {
                 self.worker(bot, agent).await?;
@@ -4668,6 +4393,38 @@ mod tests {
     }
 
     #[test]
+    fn only_turns_answering_the_owner_notify() {
+        let snippet = Some("PR #120 opened".to_owned());
+        let failed = Err("provider timeout".to_owned());
+        assert_eq!(
+            owner_notification(true, &Ok(()), false, false, snippet.clone()),
+            Some(BotNotificationKind::Finished {
+                snippet: snippet.clone()
+            })
+        );
+        assert_eq!(
+            owner_notification(true, &failed, false, false, None),
+            Some(BotNotificationKind::Failed {
+                error: "provider timeout".to_owned()
+            })
+        );
+        assert_eq!(
+            owner_notification(false, &Ok(()), false, false, snippet),
+            None
+        );
+        assert_eq!(owner_notification(false, &failed, false, false, None), None);
+    }
+
+    #[test]
+    fn stopped_or_discarded_owner_turns_do_not_notify() {
+        let stopped = Err("stopped".to_owned());
+        assert_eq!(owner_notification(true, &Ok(()), true, false, None), None);
+        assert_eq!(owner_notification(true, &Ok(()), false, true, None), None);
+        assert_eq!(owner_notification(true, &stopped, true, false, None), None);
+        assert_eq!(owner_notification(true, &stopped, false, true, None), None);
+    }
+
+    #[test]
     fn logins_fall_back_to_spec_command_when_no_terminal_auth_method_exists() {
         let spec = test_spec(vec!["example-login".to_owned()]);
         let browser = json!({
@@ -4998,10 +4755,6 @@ mod tests {
             soul: String::new(),
             instructions: String::new(),
             turn_reminder: String::new(),
-            calls_enabled: false,
-            call_rules: String::new(),
-            voice_id: None,
-            call_cooldown_secs: None,
             workspace: Some("  ".to_owned()),
             answer_prompts: Vec::new(),
             trust_worker_dirs: false,

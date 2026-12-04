@@ -139,13 +139,7 @@ export function BotForm({
   const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
   const [trustWorkerDirs, setTrustWorkerDirs] = useState(editing?.spec.trust_worker_dirs ?? false)
-  const [answerPrompts, setAnswerPrompts] = useState<readonly PromptKind[]>(editing?.spec.answer_prompts ?? [])
-  const [callsEnabled, setCallsEnabled] = useState(editing?.spec.calls_enabled ?? false)
-  const [callRules, setCallRules] = useState(editing?.spec.call_rules ?? "")
-  const [voiceId, setVoiceId] = useState(editing?.spec.voice_id ?? "")
-  const [callCooldownSecs, setCallCooldownSecs] = useState(
-    editing?.spec.call_cooldown_secs != null ? String(editing.spec.call_cooldown_secs) : "",
-  )
+  const [answerPrompts, setAnswerPrompts] = useState<readonly PromptKind[]>(editing?.spec.answer_prompts ?? PROMPT_KINDS.map((kind) => kind.id))
   const [memory, setMemory] = useMemory(place, editing?.id ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -171,10 +165,6 @@ export function BotForm({
         effort: effort === DEFAULT_EFFORT ? null : effort,
         soul,
         instructions,
-        calls_enabled: callsEnabled,
-        call_rules: callRules,
-        voice_id: voiceId.trim() || null,
-        call_cooldown_secs: callCooldownSecs.trim() === "" ? null : Math.max(0, Number.parseInt(callCooldownSecs, 10) || 0),
         workspace: workspace === "" ? null : workspace,
         answer_prompts: PROMPT_KINDS.map((kind) => kind.id).filter((kind) => answerPrompts.includes(kind)),
         trust_worker_dirs: trustWorkerDirs,
@@ -381,58 +371,6 @@ export function BotForm({
               />
             </div>
           ))}
-        </div>
-        <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/20 p-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[13px] font-medium">Voice calls</span>
-              <span className="text-[11.5px] text-muted-foreground">
-                Allow this bot to ring you when its calling rules apply.
-              </span>
-            </div>
-            <Switch
-              aria-label="Allow this bot to call me"
-              checked={callsEnabled}
-              data-bot-field="calls_enabled"
-              onCheckedChange={setCallsEnabled}
-            />
-          </div>
-          <FieldLabel label="When should this bot call you?">
-            <Textarea
-              className="max-h-28"
-              name="call_rules"
-              placeholder="Call me only for urgent production alerts, failed deployments, or when I ask you to ring me."
-              rows={2}
-              value={callRules}
-              onChange={(event) => {
-                setCallRules(event.target.value)
-              }}
-            />
-          </FieldLabel>
-          <div className="grid grid-cols-2 gap-3">
-            <FieldLabel label="Voice ID override (optional)">
-              <Input
-                name="voice_id"
-                placeholder="Uses Settings > Voice default"
-                value={voiceId}
-                onChange={(event) => {
-                  setVoiceId(event.target.value)
-                }}
-              />
-            </FieldLabel>
-            <FieldLabel label="Cooldown override (seconds)">
-              <Input
-                min={0}
-                name="call_cooldown_secs"
-                placeholder="Default from Settings"
-                type="number"
-                value={callCooldownSecs}
-                onChange={(event) => {
-                  setCallCooldownSecs(event.target.value)
-                }}
-              />
-            </FieldLabel>
-          </div>
         </div>
         <FieldLabel label="Memory, one fact per line">
           <Textarea

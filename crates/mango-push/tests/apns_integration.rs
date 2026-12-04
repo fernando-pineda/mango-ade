@@ -519,7 +519,7 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
         "Ops Bot finished\nDeployment completed cleanly."
     );
 
-    // 6. Bot failure & agent report notifications.
+    // 6. Bot failure notification.
     service
         .dispatch_bot(BotPushNotification {
             bot: BotId(7),
@@ -529,25 +529,11 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
             },
         })
         .await;
-    service
-        .dispatch_bot(BotPushNotification {
-            bot: BotId(7),
-            bot_name: "Ops Bot".to_owned(),
-            event: BotPushEvent::AgentReport {
-                agent_name: "deployer".to_owned(),
-                text: "PR #120 opened".to_owned(),
-            },
-        })
-        .await;
     let extra_reqs = mock.take_requests();
-    assert_eq!(extra_reqs.len(), 2);
+    assert_eq!(extra_reqs.len(), 1);
     assert_eq!(
         extra_reqs[0].body["aps"]["alert"]["body"],
         "Ops Bot failed\nprovider timeout"
-    );
-    assert_eq!(
-        extra_reqs[1].body["aps"]["alert"]["body"],
-        "Ops Bot · deployer sent a report\nPR #120 opened"
     );
 
     let _ = stop.send(());

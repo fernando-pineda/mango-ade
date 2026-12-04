@@ -275,8 +275,9 @@ fn daemon(
     extra_env: &[(String, String)],
     daemon_cwd: Option<&Path>,
 ) -> Child {
-    let mut command = mango(dir);
+    let mut command = with_mango_env(Command::new("sh"), dir);
     command
+        .args(["-c", "umask 0002 && exec \"$0\" \"$@\"", MANGO])
         .env(CANARY, "visible")
         .env("SHELL", "/bin/bash")
         .env("HOME", dir.join("home"));
@@ -312,7 +313,10 @@ fn daemon(
 }
 
 fn mango(dir: &Path) -> Command {
-    let mut command = Command::new(MANGO);
+    with_mango_env(Command::new(MANGO), dir)
+}
+
+fn with_mango_env(mut command: Command, dir: &Path) -> Command {
     command
         .env("MANGO_SOCK", dir.join("mango.sock"))
         .env("XDG_STATE_HOME", dir.join("state"))
@@ -457,10 +461,6 @@ fn spec_with_effort(model: Option<&str>, effort: Option<&str>) -> BotSpec {
         soul: "cheerful".to_owned(),
         instructions: "be brief".to_owned(),
         turn_reminder: String::new(),
-        calls_enabled: false,
-        call_rules: String::new(),
-        voice_id: None,
-        call_cooldown_secs: None,
         workspace: None,
         answer_prompts: Vec::new(),
         trust_worker_dirs: false,
@@ -785,12 +785,23 @@ async fn bot_workers_get_their_bot_in_the_environment() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bot_workers_cannot_create_files_others_can_write() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let script = "echo umask=$(umask); exec cat";
+    let worker = host.worker(bot, "worker", &["sh", "-c", script]).await;
+    let plain = host.session(&["--name", "plain", "--", "sh", "-c", script]);
+    assert_eq!(host.line_starting(worker, "umask="), "0022");
+    assert_eq!(host.line_starting(plain, "umask="), "0002");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let host = Host::start();
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -3470,10 +3481,6 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         soul: String::new(),
         instructions: String::new(),
         turn_reminder: String::new(),
-        calls_enabled: false,
-        call_rules: String::new(),
-        voice_id: None,
-        call_cooldown_secs: None,
         workspace: None,
         answer_prompts: Vec::new(),
         trust_worker_dirs: false,
@@ -3613,10 +3620,6 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             soul: String::new(),
             instructions: String::new(),
             turn_reminder: String::new(),
-            calls_enabled: false,
-            call_rules: String::new(),
-            voice_id: None,
-            call_cooldown_secs: None,
             workspace: None,
             answer_prompts: Vec::new(),
             trust_worker_dirs: false,
@@ -4075,6 +4078,60 @@ async fn bot_send_keys_answers_only_the_prompt_kinds_the_owner_allowed() {
         failed_tool(&foreign).is_some_and(|reason| reason.contains("not one of your workers")),
         "{foreign:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_with_full_prompt_control_answers_its_own_workers_only() {
+    let host = Host::start();
+    let mut full = spec(None);
+    full.answer_prompts = PromptKind::all();
+    let BotsResponse::Bot(bot) = host.request(BotsRequest::Create(full)).await else {
+        panic!("no bot");
+    };
+    let bot = bot.id;
+    let claude = trust_menu(&host.dir, "claude");
+    let own = host.worker(bot, "own", &[claude.to_str().unwrap()]).await;
+    let owners = host.session(&["--name", "owner-prompt", "--", claude.to_str().unwrap()]);
+    host.wait_for_text(own, "Enter to confirm");
+    host.wait_for_text(owners, "Enter to confirm");
+    let call = |tool: &str, arguments: serde_json::Value| format!("tool {tool} {arguments}");
+
+    for (tool, arguments) in [
+        ("agent_prompt", serde_json::json!({ "agent": owners.0 })),
+        (
+            "send_keys",
+            serde_json::json!({ "agent": owners.0, "keys": ["down", "enter"] }),
+        ),
+    ] {
+        let foreign = host.turn(bot, &call(tool, arguments)).await;
+        assert!(
+            failed_tool(&foreign).is_some_and(|reason| reason.contains("not one of your workers")),
+            "{tool}: {foreign:?}"
+        );
+    }
+    let screen = host.mango(&["read", &owners.0.to_string(), "--last", "20"]);
+    assert!(screen.contains("❯ No, exit"), "{screen}");
+
+    let described = host
+        .turn(
+            bot,
+            &call("agent_prompt", serde_json::json!({ "agent": own.0 })),
+        )
+        .await;
+    assert_eq!(failed_tool(&described), None, "{described:?}");
+    let answered = host
+        .turn(
+            bot,
+            &call(
+                "send_keys",
+                serde_json::json!({ "agent": own.0, "keys": ["down", "enter"] }),
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&answered), None, "{answered:?}");
+    let report: serde_json::Value = serde_json::from_str(&tool_text(&answered)).unwrap();
+    assert_eq!(report["answered"], "trust", "{report}");
+    host.wait_for_text(own, "FOLDER_TRUSTED");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -21,14 +21,8 @@ export const compatibilityStore = createStore<CompatibilityState>({
   dismissed: new Set(),
 })
 
-function noticeKey(
-  place: PlaceId,
-  family: string,
-  client: number,
-  daemon: number,
-  compatibilityMode: boolean,
-): string {
-  return `${place}:${family}:${String(client)}:${String(daemon)}:${compatibilityMode ? "compat" : "mismatch"}`
+function noticeKey(place: PlaceId, family: string, client: number, daemon: number): string {
+  return `${place}:${family}:${String(client)}:${String(daemon)}`
 }
 
 export function dismissCompatibilityNotice(key: string): void {
@@ -43,7 +37,7 @@ export function compatibilityNoticeForPlace(snapshot: PlaceSnapshot): Compatibil
   if (snapshot.status.kind === "mismatch") {
     const { client, daemon, update } = snapshot.status
     return {
-      key: noticeKey(snapshot.place, "protocol", client, daemon, false),
+      key: noticeKey(snapshot.place, "protocol", client, daemon),
       place: snapshot.place,
       label: snapshot.label,
       dismissible: false,
@@ -59,19 +53,11 @@ export function compatibilityNoticeForPlace(snapshot: PlaceSnapshot): Compatibil
   if (warning === null || warning === undefined) return null
 
   return {
-    key: noticeKey(
-      snapshot.place,
-      warning.family,
-      warning.client,
-      warning.daemon,
-      warning.compatibilityMode,
-    ),
+    key: noticeKey(snapshot.place, warning.family, warning.client, warning.daemon),
     place: snapshot.place,
     label: snapshot.label,
     dismissible: true,
-    title: warning.compatibilityMode
-      ? `${snapshot.label} running in compatibility mode`
-      : `${snapshot.label} version mismatch`,
+    title: `${snapshot.label} version mismatch`,
     description: warning.message,
   }
 }

@@ -4,10 +4,7 @@ import { IS_MOBILE } from "@/lib/platform"
 import { MobileApp } from "@/mobile/mobile-app"
 
 import { BotDialogs } from "@/bots/bot-dialogs"
-import { CallOverlay } from "@/bots/call-overlay"
-import { startCallEvents } from "@/bots/calls-store"
 import { botWorkerStore } from "@/bots/store"
-import { report } from "@/lib/report"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { FilesScreen } from "@/files/files-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
@@ -88,7 +85,6 @@ function DesktopApp() {
       />
       <CloseDialog />
       <BotDialogs />
-      <CallOverlay />
       <QuickReplyDialog />
       <TimelineDialog />
     </div>
@@ -96,19 +92,5 @@ function DesktopApp() {
 }
 
 export function App() {
-  useEffect(() => {
-    let cleanup: (() => void) | null = null
-    let active = true
-    void startCallEvents()
-      .then((stop) => {
-        if (active) cleanup = stop
-        else stop()
-      })
-      .catch(report)
-    return () => {
-      active = false
-      cleanup?.()
-    }
-  }, [])
   return IS_MOBILE ? <MobileApp /> : <DesktopApp />
 }

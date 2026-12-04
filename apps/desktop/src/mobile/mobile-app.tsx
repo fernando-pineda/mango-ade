@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react"
 
 import { BotDialogs } from "@/bots/bot-dialogs"
-import { CallOverlay } from "@/bots/call-overlay"
 import { botWorkerStore } from "@/bots/store"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { BotNotificationToasts } from "@/notifications/bot-toast"
@@ -152,7 +151,6 @@ export function MobileApp() {
       />
       <CloseDialog />
       <BotDialogs />
-      <CallOverlay mobile />
       <MobileCompatibilityNotice places={remotes} />
       <BotNotificationToasts className="mobile-safe-top fixed inset-x-3 top-2 z-40" />
       <QuickReplyDialog />

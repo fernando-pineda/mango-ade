@@ -539,28 +539,6 @@ pub fn tools() -> Vec<Tool> {
                 })
             },
         },
-        Tool {
-            name: "call_user",
-            description: "Place a live in-app voice call to the owner when your calling rules are met. Keep opening_line to 1-2 short, friendly spoken sentences without markdown or URLs.",
-            input_schema: || {
-                object(
-                    json!({
-                        "reason": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Short reason shown on the incoming call screen." },
-                        "opening_line": { "type": "string", "minLength": 1, "maxLength": 400, "description": "First 1-2 short spoken sentences to greet the owner when they answer. Plain speech only, no markdown or URLs." },
-                    }),
-                    &["reason", "opening_line"],
-                )
-            },
-            annotations: WRITES,
-            call: |arguments| {
-                act_with(arguments, |call: CallUserArguments| {
-                    Ok(Action::CallUser {
-                        reason: call.reason,
-                        opening_line: call.opening_line,
-                    })
-                })
-            },
-        },
     ]
 }
 
@@ -830,13 +808,6 @@ fn create_agent(arguments: CreateAgentArguments) -> Result<Action, CommandError>
 struct MessageBotArguments {
     target: String,
     text: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CallUserArguments {
-    reason: String,
-    opening_line: String,
 }
 
 #[derive(Serialize, Deserialize)]

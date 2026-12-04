@@ -19,7 +19,6 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
 use crate::bots::{self, ChunkDto, HistoryDto, ProviderDto};
-use crate::calls;
 use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings, UsageCommand};
@@ -1226,113 +1225,6 @@ pub async fn update_daemon(
     tag: String,
 ) -> Result<DaemonUpdateResult, CommandError> {
     places.update_daemon(place, tag).await
-}
-
-#[tauri::command]
-pub async fn voice_settings(
-    places: State<'_, Places>,
-    place: PlaceId,
-) -> Result<calls::VoiceSettingsDto, CommandError> {
-    let dto = calls::get_voice_settings(&places.connector(place.clone())?).await?;
-    places.set_protocol_warning(place, "calls", dto.protocol_warning.clone());
-    Ok(dto)
-}
-
-#[tauri::command]
-pub async fn save_voice_settings(
-    places: State<'_, Places>,
-    place: PlaceId,
-    settings: calls::VoiceSettingsUpdateInput,
-) -> Result<calls::VoiceSettingsDto, CommandError> {
-    let dto = calls::save_voice_settings(&places.connector(place.clone())?, settings).await?;
-    places.set_protocol_warning(place, "calls", dto.protocol_warning.clone());
-    Ok(dto)
-}
-
-#[tauri::command]
-pub async fn voice_list_voices(
-    places: State<'_, Places>,
-    place: PlaceId,
-    provider: calls::VoiceProviderDto,
-) -> Result<Vec<calls::VoiceOptionDto>, CommandError> {
-    calls::list_voices(&places.connector(place)?, provider).await
-}
-
-#[tauri::command]
-pub async fn voice_test(
-    places: State<'_, Places>,
-    place: PlaceId,
-    provider: calls::VoiceProviderDto,
-    voice_id: Option<String>,
-    model: Option<String>,
-    text: Option<String>,
-) -> Result<calls::AudioClipDto, CommandError> {
-    calls::test_voice(&places.connector(place)?, provider, voice_id, model, text).await
-}
-
-#[tauri::command]
-pub async fn active_call(
-    places: State<'_, Places>,
-    place: PlaceId,
-) -> Result<Option<calls::CallSnapshotDto>, CommandError> {
-    calls::get_active_call(&places.connector(place.clone())?, place).await
-}
-
-#[tauri::command]
-pub async fn start_user_call(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-) -> Result<calls::CallWithAudioDto, CommandError> {
-    calls::start_user_call(&places.connector(place.clone())?, place, bot).await
-}
-
-#[tauri::command]
-pub async fn answer_call(
-    places: State<'_, Places>,
-    place: PlaceId,
-    call_id: String,
-) -> Result<calls::CallWithAudioDto, CommandError> {
-    calls::answer_call(&places.connector(place.clone())?, place, call_id).await
-}
-
-#[tauri::command]
-pub async fn decline_call(
-    places: State<'_, Places>,
-    place: PlaceId,
-    call_id: String,
-) -> Result<calls::CallSnapshotDto, CommandError> {
-    calls::decline_call(&places.connector(place.clone())?, place, call_id).await
-}
-
-#[tauri::command]
-pub async fn end_call(
-    places: State<'_, Places>,
-    place: PlaceId,
-    call_id: String,
-) -> Result<calls::CallSnapshotDto, CommandError> {
-    calls::end_call(&places.connector(place.clone())?, place, call_id).await
-}
-
-#[tauri::command]
-pub async fn send_call_audio_turn(
-    places: State<'_, Places>,
-    place: PlaceId,
-    call_id: String,
-    mime_type: String,
-    audio_base64: String,
-) -> Result<calls::CallTurnReplyDto, CommandError> {
-    calls::send_call_audio_turn(&places.connector(place)?, call_id, mime_type, audio_base64).await
-}
-
-#[tauri::command]
-pub async fn send_call_text_turn(
-    places: State<'_, Places>,
-    place: PlaceId,
-    call_id: String,
-    text: String,
-) -> Result<calls::CallTurnReplyDto, CommandError> {
-    calls::send_call_text_turn(&places.connector(place)?, call_id, text).await
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
