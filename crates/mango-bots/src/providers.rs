@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
+use mango_protocol::bots::Model;
 use serde::Deserialize;
 use serde_json::Value;
 use toml::Table;
@@ -55,6 +56,8 @@ pub(crate) struct ProviderSpec {
     pub enabled: bool,
     #[serde(default)]
     pub compaction: bool,
+    #[serde(default)]
+    pub models: Vec<Model>,
 }
 
 fn enabled_by_default() -> bool {

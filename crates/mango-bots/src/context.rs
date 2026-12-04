@@ -504,6 +504,14 @@ pub(crate) fn models(session: &Value) -> Vec<Model> {
         .collect()
 }
 
+pub(crate) fn provider_models(configured: &[Model], session: &Value) -> Vec<Model> {
+    if configured.is_empty() {
+        models(session)
+    } else {
+        configured.to_vec()
+    }
+}
+
 pub(crate) fn efforts(session: &Value) -> Vec<Effort> {
     let Some(option) = effort_option(session) else {
         return Vec::new();
@@ -650,6 +658,17 @@ mod tests {
             "session/set_model"
         );
         assert!(model_choice(&json!({}), "s", "m").is_none());
+    }
+
+    #[test]
+    fn a_provider_model_list_replaces_the_agent_model_list() {
+        let session = json!({ "models": { "availableModels": [{ "modelId": "m", "name": "M" }] } });
+        let configured = vec![Model {
+            id: "glm".to_owned(),
+            name: "GLM".to_owned(),
+        }];
+        assert_eq!(provider_models(&configured, &session), configured);
+        assert_eq!(provider_models(&[], &session)[0].id, "m");
     }
 
     #[test]
