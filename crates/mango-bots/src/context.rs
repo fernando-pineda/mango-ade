@@ -601,6 +601,18 @@ pub(crate) fn effort_choice(
     ))
 }
 
+pub(crate) fn effort_choice_after(
+    session: &Value,
+    updated: Option<&Value>,
+    session_id: &str,
+    effort: &str,
+) -> Option<(&'static str, Value)> {
+    let current = updated
+        .filter(|response| response["configOptions"].is_array())
+        .unwrap_or(session);
+    effort_choice(current, session_id, effort)
+}
+
 pub(crate) fn agents(sessions: &[SessionInfo]) -> String {
     let listed: Vec<Value> = sessions
         .iter()
@@ -716,6 +728,34 @@ mod tests {
         );
         assert!(efforts(&json!({})).is_empty());
         assert!(effort_choice(&json!({}), "s", "high").is_none());
+    }
+
+    #[test]
+    fn effort_is_skipped_when_the_model_switch_drops_the_effort_option() {
+        let session = json!({ "configOptions": [
+            { "id": "effort", "category": "thought_level", "options": [{ "value": "high", "name": "High" }] },
+        ]});
+        let glm = json!({ "configOptions": [
+            { "id": "model", "category": "model", "options": [{ "value": "glm", "name": "GLM" }] },
+        ]});
+        assert!(effort_choice_after(&session, Some(&glm), "s", "high").is_none());
+
+        let supported = json!({ "configOptions": [
+            { "id": "reasoning_effort", "options": [{ "value": "low", "name": "Low" }] },
+        ]});
+        assert_eq!(
+            effort_choice_after(&session, Some(&supported), "s", "low")
+                .unwrap()
+                .1,
+            json!({ "sessionId": "s", "configId": "reasoning_effort", "value": "low" })
+        );
+        assert_eq!(
+            effort_choice_after(&session, Some(&json!({})), "s", "high")
+                .unwrap()
+                .1,
+            json!({ "sessionId": "s", "configId": "effort", "value": "high" })
+        );
+        assert!(effort_choice_after(&json!({}), None, "s", "high").is_none());
     }
 
     #[test]

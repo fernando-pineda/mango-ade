@@ -2449,10 +2449,8 @@ impl<H: Host> Shared<H> {
             );
         }
         if let Some(effort) = &bot.spec.effort
-            && let Some((method, params)) = updated
-                .as_ref()
-                .and_then(|response| context::effort_choice(response, &session_id, effort))
-                .or_else(|| context::effort_choice(&session, &session_id, effort))
+            && let Some((method, params)) =
+                context::effort_choice_after(&session, updated.as_ref(), &session_id, effort)
         {
             agent
                 .request(method, params)
