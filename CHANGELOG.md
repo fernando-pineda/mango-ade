@@ -2,6 +2,19 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.9.0 (2026-12-04)
+
+### Features
+
+- **bots**: each bot drives its own headful Chrome through `patchright-core` over CDP, with a persistent per-bot profile at `<state>/bots/<id>/browser-profile`, stealth launch flags and a shared screen dialog where the owner can watch, take control and release it; the DevTools port binds to 127.0.0.1 without authentication (#176)
+- **bots**: bots get full owner-level access to the vault through `mango secret` (list, reveal, run, fill, add, update, delete); every other service still refuses bot callers (#171)
+- **desktop**: the usage bar hides providers whose latest read failed and adds a Z.ai provider that reads the coding plan quota with the `zai-api-key` vault secret (#175)
+
+### Fixes
+
+- **bots**: the CLI inside a bot shell finds the daemon socket at `/run/user/<uid>/mango/mango.sock` when the scrubbed bot environment has no `XDG_RUNTIME_DIR` or `MANGO_SOCK`, so `mango doctor` and `mango secret` reach the daemon (#171)
+- **bots**: the bot model picker lists a provider's own models instead of the shared ACP driver list (#174)
+
 ## v1.8.1 (2026-12-04)
 
 Desktop, iOS and daemon must be updated together: the bots wire format changed in this release (protocol version 11).
