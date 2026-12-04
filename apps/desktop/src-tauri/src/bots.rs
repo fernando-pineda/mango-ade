@@ -347,8 +347,8 @@ impl From<Action> for ActionDto {
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredMcpDto {
     name: String,
-    toolkit: String,
     source: String,
+    path: String,
     transport: String,
     target: String,
 }
@@ -357,8 +357,8 @@ impl From<DiscoveredMcp> for DiscoveredMcpDto {
     fn from(item: DiscoveredMcp) -> Self {
         Self {
             name: item.name,
-            toolkit: item.toolkit,
             source: item.source,
+            path: item.path,
             transport: item.transport,
             target: item.target,
         }
@@ -373,7 +373,6 @@ pub struct ComposioIntegrationDto {
     logo: Option<String>,
     description: Option<String>,
     category: Option<String>,
-    detected_from: Vec<String>,
     state: &'static str,
     connected_account_id: Option<String>,
     auth_config_id: Option<String>,
@@ -387,7 +386,6 @@ impl From<ComposioIntegration> for ComposioIntegrationDto {
             logo: item.logo,
             description: item.description,
             category: item.category,
-            detected_from: item.detected_from,
             state: match item.state {
                 ComposioConnectionState::Connected => "connected",
                 ComposioConnectionState::Pending => "pending",

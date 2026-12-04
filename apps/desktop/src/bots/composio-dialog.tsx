@@ -18,6 +18,7 @@ import {
   sortIntegrations,
   type ComposioConnectionState,
   type ComposioOverview,
+  type DiscoveredMcp,
 } from "./composio-tasks"
 import type { Bot } from "./ipc"
 import { ProviderIcon } from "./provider-icon"
@@ -25,7 +26,7 @@ import { ProviderIcon } from "./provider-icon"
 const OAUTH_POLL_INTERVAL_MS = 3000
 const PAGE_SIZE = 12
 
-type McpFilter = "all" | "connected"
+type McpFilter = "all" | "connected" | "local"
 
 function ConnectionStatus({ state }: { state: ComposioConnectionState }) {
   switch (state) {
@@ -53,6 +54,72 @@ function ConnectionStatus({ state }: { state: ComposioConnectionState }) {
   }
 }
 
+function LocalMcpsTable({ mcps, emptyMessage }: { mcps: readonly DiscoveredMcp[]; emptyMessage: string }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-[11px] text-muted-foreground">
+        MCP servers found in config files on the machine that runs this bot. They run outside Composio, so they cannot
+        be connected here and bots cannot use them yet.
+      </p>
+      <div className="overflow-hidden rounded-lg border border-border">
+        <Table className="table-fixed" data-slot="local-mcps-table">
+          <TableHeader>
+            <TableRow className="bg-muted/30 hover:bg-muted/30">
+              <TableHead className="w-[62%] sm:w-[34%]">Server</TableHead>
+              <TableHead className="hidden sm:table-cell sm:w-[42%]">Source</TableHead>
+              <TableHead className="w-[38%] text-right sm:w-[24%]">Status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {mcps.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell className="py-8 text-center text-xs whitespace-normal text-muted-foreground" colSpan={3}>
+                  {emptyMessage}
+                </TableCell>
+              </TableRow>
+            ) : (
+              mcps.map((mcp) => (
+                <TableRow key={`${mcp.path}:${mcp.name}`} data-local-mcp={mcp.name}>
+                  <TableCell className="whitespace-normal">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-xs font-medium text-foreground">{mcp.name}</span>
+                        <span className="shrink-0 rounded border border-border px-1 py-0 text-[10px] text-muted-foreground">
+                          {mcp.transport}
+                        </span>
+                      </div>
+                      <span className="truncate font-mono text-[11px] text-muted-foreground" title={mcp.target}>
+                        {mcp.target}
+                      </span>
+                      <span className="truncate font-mono text-[11px] text-muted-foreground sm:hidden" title={mcp.path}>
+                        {mcp.path}
+                      </span>
+                    </div>
+                  </TableCell>
+                  <TableCell className="hidden whitespace-normal sm:table-cell">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="truncate text-xs text-foreground">{mcp.source}</span>
+                      <span className="truncate font-mono text-[11px] text-muted-foreground" title={mcp.path}>
+                        {mcp.path}
+                      </span>
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-right whitespace-normal">
+                    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
+                      Not usable yet
+                    </span>
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
+  )
+}
+
 export function mcpEmptyMessage({
   search,
   filter,
@@ -63,6 +130,7 @@ export function mcpEmptyMessage({
   overview: ComposioOverview | null
 }): string {
   if (search.trim() !== "") return `No results for "${search.trim()}".`
+  if (filter === "local") return "No local MCP servers found in the known config files."
   if (filter === "connected") return "No MCPs connected to this bot yet."
   if (overview?.configured) {
     if (overview.error !== null) return "Could not load MCP catalog with the current API key."
@@ -231,17 +299,37 @@ export function ComposioDialogBody({
       (item) =>
         item.label.toLowerCase().includes(query) ||
         item.toolkit.toLowerCase().includes(query) ||
-        (item.category?.toLowerCase().includes(query) ?? false) ||
-        item.detectedFrom.some((origin) => origin.toLowerCase().includes(query)),
+        (item.category?.toLowerCase().includes(query) ?? false),
     )
   }, [sortedIntegrations, filter, search])
 
-  const totalPages = Math.max(1, Math.ceil(filteredIntegrations.length / PAGE_SIZE))
+  const localMcps = useMemo(() => overview?.detectedMcps ?? [], [overview])
+
+  const filteredLocalMcps = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    if (query === "") return localMcps
+    return localMcps.filter((mcp) =>
+      [mcp.name, mcp.source, mcp.path, mcp.target].some((field) => field.toLowerCase().includes(query)),
+    )
+  }, [localMcps, search])
+
+  const filterOptions: readonly (readonly [McpFilter, string])[] = [
+    ["all", `All (${String(sortedIntegrations.length)})`],
+    ["connected", `Connected (${String(connectedCount)})`],
+    ["local", `Local (${String(localMcps.length)})`],
+  ]
+
+  const listLength = filter === "local" ? filteredLocalMcps.length : filteredIntegrations.length
+  const totalPages = Math.max(1, Math.ceil(listLength / PAGE_SIZE))
   const safePage = Math.min(page, totalPages)
   const pageStart = (safePage - 1) * PAGE_SIZE
   const visibleIntegrations = useMemo(
     () => filteredIntegrations.slice(pageStart, pageStart + PAGE_SIZE),
     [filteredIntegrations, pageStart],
+  )
+  const visibleLocalMcps = useMemo(
+    () => filteredLocalMcps.slice(pageStart, pageStart + PAGE_SIZE),
+    [filteredLocalMcps, pageStart],
   )
 
   const trimmedSearchSlug = search
@@ -366,28 +454,20 @@ export function ComposioDialogBody({
           }}
         />
         <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border p-0.5">
-          <Button
-            className={cn("h-6 px-2 text-xs", filter === "all" ? "bg-muted text-foreground" : "text-muted-foreground")}
-            size="xs"
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              onFilterChange("all")
-            }}
-          >
-            All ({sortedIntegrations.length})
-          </Button>
-          <Button
-            className={cn("h-6 px-2 text-xs", filter === "connected" ? "bg-muted text-foreground" : "text-muted-foreground")}
-            size="xs"
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              onFilterChange("connected")
-            }}
-          >
-            Connected ({connectedCount})
-          </Button>
+          {filterOptions.map(([value, label]) => (
+            <Button
+              key={value}
+              className={cn("h-6 px-2 text-xs", filter === value ? "bg-muted text-foreground" : "text-muted-foreground")}
+              size="xs"
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                onFilterChange(value)
+              }}
+            >
+              {label}
+            </Button>
+          ))}
         </div>
       </div>
 
@@ -397,6 +477,8 @@ export function ComposioDialogBody({
             <LoaderIcon animate loop size={13} />
             Loading MCP catalog...
           </div>
+        ) : filter === "local" ? (
+          <LocalMcpsTable emptyMessage={mcpEmptyMessage({ search, filter, overview })} mcps={visibleLocalMcps} />
         ) : (
           <div className="overflow-hidden rounded-lg border border-border">
             <Table className="table-fixed" data-slot="mcps-table">
@@ -454,11 +536,6 @@ export function ComposioDialogBody({
                                 <span className="truncate text-xs font-medium text-foreground">
                                   {integration.label}
                                 </span>
-                                {integration.detectedFrom.length > 0 ? (
-                                  <span className="shrink-0 rounded border border-border px-1 py-0 text-[10px] text-muted-foreground">
-                                    Local
-                                  </span>
-                                ) : null}
                               </div>
                               <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                                 <span className="truncate">{secondaryMeta}</span>
@@ -519,14 +596,13 @@ export function ComposioDialogBody({
         )}
       </div>
 
-      {filteredIntegrations.length > 0 ? (
+      {listLength > 0 ? (
         <div
           className="flex items-center justify-between gap-2 border-t border-border px-3.5 py-2.5 text-xs text-muted-foreground sm:px-5"
           data-slot="mcps-pagination"
         >
           <span className="tabular-nums">
-            {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filteredIntegrations.length)} of{" "}
-            {filteredIntegrations.length}
+            {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, listLength)} of {listLength}
           </span>
           <div className="flex items-center gap-1.5">
             <Button

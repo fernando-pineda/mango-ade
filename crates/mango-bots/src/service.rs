@@ -2752,7 +2752,7 @@ impl<H: Host> Shared<H> {
             .into_iter()
             .map(|binding| binding.toolkit)
             .collect();
-        let slugs = composio::connect_catalog_slugs(&detected, &bound_toolkits);
+        let slugs = composio::connect_catalog_slugs(&bound_toolkits);
         let (accounts_result, toolkits_result) = tokio::join!(
             self.resolve_bot_accounts(api_key, bot, &slugs),
             self.composio.list_toolkits(api_key)
@@ -3057,7 +3057,7 @@ impl<H: Host> Shared<H> {
             .into_iter()
             .map(|binding| binding.toolkit)
             .collect();
-        let slugs = composio::connect_catalog_slugs(&[], &bound_toolkits);
+        let slugs = composio::connect_catalog_slugs(&bound_toolkits);
         let accounts = self.resolve_bot_accounts(&api_key, bot, &slugs).await?;
         let connected: Vec<_> = accounts
             .into_iter()
