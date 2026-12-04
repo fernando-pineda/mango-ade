@@ -92,6 +92,25 @@ fn checked_path(tool: &str, path: &str) -> Result<PathBuf, String> {
     Ok(candidate)
 }
 
+pub(crate) fn with_default_path(input: &str, project: Option<&str>) -> Result<String, String> {
+    let mut value: Value = serde_json::from_str(input)
+        .map_err(|error| format!("invalid knowledge tool arguments: {error}"))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "knowledge tool arguments must be an object".to_owned())?;
+    let given = object
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| !path.trim().is_empty());
+    if !given {
+        let project = project.ok_or_else(|| {
+            "pass `path`: this bot has no project folder to default to".to_owned()
+        })?;
+        object.insert("path".to_owned(), Value::String(project.to_owned()));
+    }
+    Ok(value.to_string())
+}
+
 fn child_cwd(path: &Path) -> PathBuf {
     let mut current = path.to_path_buf();
     loop {
@@ -429,6 +448,32 @@ pub(crate) async fn knowledge_save(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn default_path_fills_a_missing_or_blank_path_from_the_project_folder() {
+        let filled = with_default_path(r#"{"query":"deploy"}"#, Some("/repo")).unwrap();
+        let value: Value = serde_json::from_str(&filled).unwrap();
+        assert_eq!(value, json!({"query": "deploy", "path": "/repo"}));
+
+        let blank = with_default_path(r#"{"path":"  "}"#, Some("/repo")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&blank).unwrap()["path"],
+            "/repo"
+        );
+    }
+
+    #[test]
+    fn default_path_keeps_an_explicit_path_and_refuses_when_nothing_to_default_to() {
+        let kept = with_default_path(r#"{"path":"/other"}"#, Some("/repo")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&kept).unwrap()["path"],
+            "/other"
+        );
+
+        let error = with_default_path("{}", None).unwrap_err();
+        assert!(error.contains("no project folder"), "{error}");
+        assert!(with_default_path("[]", Some("/repo")).is_err());
+    }
 
     fn stub(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);

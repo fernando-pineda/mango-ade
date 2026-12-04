@@ -603,6 +603,7 @@ fn test_bot_spec(name: &str) -> BotSpec {
         call_rules: String::new(),
         voice_id: None,
         call_cooldown_secs: Some(300),
+        workspace: None,
     }
 }
 

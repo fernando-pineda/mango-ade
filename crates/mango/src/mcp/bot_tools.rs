@@ -35,7 +35,7 @@ pub fn tools() -> Vec<Tool> {
                         "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Display name for the new agent session." },
                         "program": { "type": "string", "minLength": 1, "description": "Program or executable name to launch in the session." },
                         "args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra CLI arguments passed to the program." },
-                        "dir": { "type": "string", "description": "Working directory for the worker (alias: cwd). Pass an explicit project directory; defaults to the daemon's project directory if not $HOME or /." },
+                        "dir": { "type": "string", "description": "Working directory for the worker (alias: cwd). Pass an explicit project directory; defaults to your project folder, else the daemon's project directory if not $HOME or /." },
                         "cwd": { "type": "string", "description": "Alias for dir: working directory for the agent." },
                         "prompt": { "type": "string", "minLength": 1, "description": "Optional initial task/prompt to send immediately after creation." },
                     }),
@@ -350,9 +350,9 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || {
                 object(
                     json!({
-                        "path": { "type": "string", "minLength": 1, "description": "Absolute file or directory path to look up knowledge for (the project directory or a file in it)." },
+                        "path": { "type": "string", "minLength": 1, "description": "Absolute file or directory path to look up knowledge for. Defaults to your project folder." },
                     }),
-                    &["path"],
+                    &[],
                 )
             },
             annotations: READS,
@@ -369,9 +369,9 @@ pub fn tools() -> Vec<Tool> {
                 object(
                     json!({
                         "query": { "type": "string", "minLength": 1 },
-                        "path": { "type": "string", "minLength": 1, "description": "Absolute project directory to scope the search to." },
+                        "path": { "type": "string", "minLength": 1, "description": "Absolute project directory to scope the search to. Defaults to your project folder." },
                     }),
-                    &["query", "path"],
+                    &["query"],
                 )
             },
             annotations: READS,
@@ -388,9 +388,9 @@ pub fn tools() -> Vec<Tool> {
                 object(
                     json!({
                         "id": { "type": "string", "minLength": 1, "description": "Entry id, optionally prefixed with memory: or wiki:." },
-                        "path": { "type": "string", "minLength": 1, "description": "Absolute project directory to scope the lookup to." },
+                        "path": { "type": "string", "minLength": 1, "description": "Absolute project directory to scope the lookup to. Defaults to your project folder." },
                     }),
-                    &["id", "path"],
+                    &["id"],
                 )
             },
             annotations: READS,
@@ -411,9 +411,9 @@ pub fn tools() -> Vec<Tool> {
                         "description": { "type": "string", "description": "One-line summary of the entry." },
                         "paths": { "type": "array", "items": { "type": "string" }, "description": "Optional globs relative to the repository root the entry applies to." },
                         "body": { "type": "string", "minLength": 1, "description": "Markdown body of the entry." },
-                        "path": { "type": "string", "minLength": 1, "description": "Absolute project directory to save into." },
+                        "path": { "type": "string", "minLength": 1, "description": "Absolute project directory to save into. Defaults to your project folder." },
                     }),
-                    &["kind", "id", "body", "path"],
+                    &["kind", "id", "body"],
                 )
             },
             annotations: WRITES,
@@ -702,21 +702,24 @@ struct CallUserArguments {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KnowledgeFor {
-    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KnowledgeSearch {
     query: String,
-    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KnowledgeGet {
     id: String,
-    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -727,7 +730,8 @@ struct KnowledgeSave {
     description: Option<String>,
     paths: Option<Vec<String>>,
     body: String,
-    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
 }
 
 fn knowledge_action(tool: &str, args: &impl Serialize) -> Result<Action, CommandError> {
