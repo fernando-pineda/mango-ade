@@ -1150,8 +1150,8 @@ impl<H: Host> Shared<H> {
             }
         }
         let mut params = json!({ "cwd": probe, "mcpServers": [] });
-        if let Some(meta) = &spec.meta {
-            params["_meta"] = meta.clone();
+        if let Some(meta) = spec.session_meta(true) {
+            params["_meta"] = meta;
         }
         match agent.request("session/new", params).await {
             Ok(session) => Ok(Probe {
@@ -2378,8 +2378,8 @@ impl<H: Host> Shared<H> {
                 "content": [{ "type": "text", "text": context::system_prompt(bot, &self.workspace(bot.id)) }],
             });
         }
-        if let Some(meta) = &spec.meta {
-            params["_meta"] = meta.clone();
+        if let Some(meta) = spec.session_meta(spec.restricted) {
+            params["_meta"] = meta;
         }
         let session = agent
             .request("session/new", params)
@@ -4401,6 +4401,7 @@ mod tests {
             optional_vault_env: BTreeMap::new(),
             login,
             meta: None,
+            restricted_meta: None,
             restricted: false,
             enabled: true,
         }

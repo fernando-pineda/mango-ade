@@ -439,8 +439,14 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     assert!(
         providers
             .iter()
-            .filter(|provider| !provider.restricted)
-            .all(|provider| provider.status == ProviderStatus::TurnedOff)
+            .filter(|provider| !["fake", "claude", "zai"].contains(&provider.id.as_str()))
+            .all(|provider| !provider.restricted && provider.status == ProviderStatus::TurnedOff)
+    );
+    assert!(
+        providers
+            .iter()
+            .filter(|provider| ["claude", "zai"].contains(&provider.id.as_str()))
+            .all(|provider| !provider.restricted && provider.status != ProviderStatus::TurnedOff)
     );
     let models = host
         .request(BotsRequest::Models {
@@ -1786,6 +1792,30 @@ async fn idle_auto_compaction_summarizes_persists_broadcasts_and_restarts_contex
     assert!(messages.iter().any(|message| {
         message.role == Role::Compaction && message.parts == vec![Part::Text(summary.clone())]
     }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unrestricted_provider_keeps_its_native_tools() {
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"open\"\nlabel = \"Open\"\ncommand = \"{}\"\nrestricted = false\nenabled = true\n",
+        fake_provider(),
+        fake_agent().display(),
+    );
+    let host = Host::with_providers(&providers);
+    let mut open = spec(None);
+    open.provider = "open".to_owned();
+    let BotsResponse::Bot(open_bot) = host.request(BotsRequest::Create(open)).await else {
+        panic!("create failed");
+    };
+    assert_eq!(
+        said(&host.turn(open_bot.id, "permission").await),
+        "permission: \"selected\""
+    );
+    let restricted_bot = create(&host, None).await;
+    assert_eq!(
+        said(&host.turn(restricted_bot, "permission").await),
+        "permission: \"cancelled\""
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

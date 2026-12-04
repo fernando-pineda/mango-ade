@@ -48,6 +48,8 @@ pub(crate) struct ProviderSpec {
     pub login: Vec<String>,
     #[serde(default)]
     pub meta: Option<Value>,
+    #[serde(default)]
+    pub restricted_meta: Option<Value>,
     pub restricted: bool,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
@@ -60,6 +62,41 @@ fn enabled_by_default() -> bool {
 impl ProviderSpec {
     pub(crate) fn program(&self, path: Option<&str>) -> Option<PathBuf> {
         find_program(&self.command, path)
+    }
+
+    pub(crate) fn session_meta(&self, restricted: bool) -> Option<Value> {
+        let lockdown = self.restricted_meta.as_ref().filter(|_| restricted);
+        match (self.meta.clone(), lockdown) {
+            (Some(mut meta), Some(lockdown)) => {
+                overlay(&mut meta, lockdown);
+                Some(meta)
+            }
+            (meta, lockdown) => meta.or_else(|| lockdown.cloned()),
+        }
+    }
+}
+
+fn overlay(base: &mut Value, over: &Value) {
+    match (base, over) {
+        (Value::Object(base), Value::Object(over)) => {
+            for (key, value) in over {
+                overlay(base.entry(key.clone()).or_insert(Value::Null), value);
+            }
+        }
+        (base, over) => *base = over.clone(),
+    }
+}
+
+const NESTED_KEYS: [&str; 2] = ["meta", "restricted_meta"];
+
+fn extend_nested(base: &mut Table, over: Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base)), toml::Value::Table(over)) => extend_nested(base, over),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
     }
 }
 
@@ -112,7 +149,20 @@ fn merge(mut providers: Vec<Table>, owner: Vec<Table>) -> Vec<Table> {
             .iter_mut()
             .find(|table| table.get("id") == id.as_ref())
         {
-            Some(table) => table.extend(entry),
+            Some(table) => {
+                for (key, value) in entry {
+                    match (table.get_mut(&key), value) {
+                        (Some(toml::Value::Table(base)), toml::Value::Table(over))
+                            if NESTED_KEYS.contains(&key.as_str()) =>
+                        {
+                            extend_nested(base, over);
+                        }
+                        (_, value) => {
+                            table.insert(key, value);
+                        }
+                    }
+                }
+            }
             None => providers.push(entry),
         }
     }
@@ -207,13 +257,75 @@ mod tests {
         assert!(merged[1].enabled);
     }
 
-    #[test]
-    fn the_bundled_providers_parse_and_only_restricted_ones_are_enabled() {
-        let providers = load(Path::new("/nonexistent/providers.toml"));
-        assert!(!providers.is_empty());
-        for provider in providers {
-            assert!(provider.restricted || !provider.enabled, "{}", provider.id);
+    fn covers(whole: &Value, part: &Value) -> bool {
+        match (whole, part) {
+            (Value::Object(whole), Value::Object(part)) => part
+                .iter()
+                .all(|(key, value)| whole.get(key).is_some_and(|found| covers(found, value))),
+            (whole, part) => whole == part,
         }
+    }
+
+    #[test]
+    fn the_bundled_providers_keep_native_tools_unless_the_owner_restricts_them() {
+        let providers = load(Path::new("/nonexistent/providers.toml"));
+        assert!(
+            providers
+                .iter()
+                .any(|provider| provider.enabled && provider.restricted_meta.is_some())
+        );
+        for provider in &providers {
+            assert!(!provider.restricted, "{}", provider.id);
+            assert_eq!(
+                provider.session_meta(provider.restricted),
+                provider.meta,
+                "{}",
+                provider.id
+            );
+            if let Some(lockdown) = &provider.restricted_meta {
+                let open = provider.meta.clone().unwrap_or(Value::Null);
+                assert!(!covers(&open, lockdown), "{}", provider.id);
+                let locked = provider.session_meta(true).unwrap();
+                assert!(covers(&locked, lockdown), "{}", provider.id);
+            }
+        }
+    }
+
+    #[test]
+    fn an_owner_restriction_locks_a_provider_to_the_mango_tools() {
+        let bundled = load(Path::new("/nonexistent/providers.toml"));
+        let target = bundled
+            .iter()
+            .find(|provider| provider.meta.is_some() && provider.restricted_meta.is_some())
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("mango-providers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let owner = dir.join("providers.toml");
+        std::fs::write(
+            &owner,
+            format!(
+                "[[provider]]\nid = \"{}\"\nrestricted = true\n\n[provider.meta.owner]\nmodel = \"x\"\n",
+                target.id
+            ),
+        )
+        .unwrap();
+        let providers = load(&owner);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let provider = providers
+            .iter()
+            .find(|provider| provider.id == target.id)
+            .unwrap();
+        assert!(provider.restricted);
+        let locked = provider.session_meta(provider.restricted).unwrap();
+        assert!(covers(&locked, target.restricted_meta.as_ref().unwrap()));
+        assert!(covers(&locked, target.meta.as_ref().unwrap()));
+        assert_eq!(locked["owner"]["model"], "x");
+        assert!(
+            providers
+                .iter()
+                .filter(|other| other.id != target.id)
+                .all(|other| !other.restricted)
+        );
     }
 
     #[test]

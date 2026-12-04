@@ -4,15 +4,17 @@ label = "Claude Code"
 command = "claude-agent-acp"
 install = "npm install -g @agentclientprotocol/claude-agent-acp"
 transport = "acp"
-restricted = true
+restricted = false
 
 [provider.env]
 ENABLE_CLAUDEAI_MCP_SERVERS = "false"
 
 [provider.meta.claudeCode.options]
-tools = []
 settingSources = []
 strictMcpConfig = true
+
+[provider.restricted_meta.claudeCode.options]
+tools = []
 allowDangerouslySkipPermissions = false
 allowedTools = ["mcp__mango"]
 
@@ -22,7 +24,7 @@ label = "Z.ai GLM"
 command = "claude-agent-acp"
 install = "npm install -g @agentclientprotocol/claude-agent-acp"
 transport = "acp"
-restricted = true
+restricted = false
 
 [provider.env]
 ENABLE_CLAUDEAI_MCP_SERVERS = "false"
@@ -32,9 +34,11 @@ ANTHROPIC_BASE_URL = "https://api.z.ai/api/anthropic"
 ANTHROPIC_AUTH_TOKEN = "zai-api-key"
 
 [provider.meta.claudeCode.options]
-tools = []
 settingSources = []
 strictMcpConfig = true
+
+[provider.restricted_meta.claudeCode.options]
+tools = []
 allowDangerouslySkipPermissions = false
 allowedTools = ["mcp__mango"]
 

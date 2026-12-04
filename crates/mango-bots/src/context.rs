@@ -54,7 +54,9 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
          machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
          browser display. Your built-in tools: `web_search`, `web_fetch`, `browser_open`, \
          `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, `knowledge_for`, \
-         `knowledge_search`, `knowledge_get` and `knowledge_save`.\n\n\
+         `knowledge_search`, `knowledge_get` and `knowledge_save`. Unless the owner restricted \
+         your provider, you also keep your coding agent's native tools (shell, file read and \
+         edit) for work the owner asks you to do directly.\n\n\
          Orchestration: whenever the owner asks to send, run, or delegate a task, check your \
          workers with agents first, then delegate to a suitable worker via prompt_agent \
          (non-blocking) or launch a new worker with create_agent when none fits, or handle the \
