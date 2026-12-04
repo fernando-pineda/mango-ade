@@ -13,14 +13,12 @@ import { ComposioDialogBody, localMcpKey, mcpEmptyMessage } from "./composio-dia
 import {
   botComposioDisconnect,
   botLocalMcpSet,
-  formatSchedule,
   saveComposioVaultKey,
   sortIntegrations,
-  validateParamsJson,
   type ComposioIntegration,
   type ComposioOverview,
   type DiscoveredMcp,
-} from "./composio-tasks"
+} from "./composio"
 import { historyToUi } from "./chunks"
 import type { StoredHistory } from "./ipc"
 import { AssistantParts } from "./parts"
@@ -41,24 +39,9 @@ function makeIntegration(overrides: Partial<ComposioIntegration> & { toolkit: st
 const noop = () => {}
 const noopSave = async () => {}
 
-describe("composio task helpers", () => {
+describe("composio helpers", () => {
   beforeEach(() => {
     invokeMock.mockReset()
-  })
-
-  it("formats schedule intervals in readable labels", () => {
-    expect(formatSchedule(0)).toBe("Manual")
-    expect(formatSchedule(300)).toBe("Every 5 min")
-    expect(formatSchedule(3600)).toBe("Hourly")
-    expect(formatSchedule(21600)).toBe("Every 6 h")
-    expect(formatSchedule(86400)).toBe("Daily")
-  })
-
-  it("validates JSON object parameters", () => {
-    expect(validateParamsJson("")).toBeNull()
-    expect(validateParamsJson('{"owner":"mango"}')).toBeNull()
-    expect(validateParamsJson("[1,2]")).toContain("JSON object")
-    expect(validateParamsJson("{broken")).toContain("Invalid JSON")
   })
 
   it("sorts connected first, then pending, then alphabetically", () => {
@@ -90,7 +73,7 @@ describe("composio task helpers", () => {
       entry: {
         name: "composio",
         user: "composio",
-        note: "Composio API key for bot automated tasks",
+        note: "Composio API key for bots",
         password: "ck_new_key",
       },
     })

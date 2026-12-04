@@ -48,9 +48,9 @@ const PRIMARY_ACTIONS: readonly PrimaryAction[] = [
     handlerKey: "onOpenConnectMcps",
   },
   {
-    id: "automate-tasks",
-    label: "Automate tasks",
-    description: "Scheduled workflows",
+    id: "scheduled-tasks",
+    label: "Scheduled tasks",
+    description: "Prompts the bot runs on a schedule",
     icon: LayersIcon,
     handlerKey: "onOpenTasks",
   },

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+chrono.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 mango-daemon.workspace = true

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::DirBuilder;
 use std::future::Future;
 use std::io;
@@ -10,13 +10,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use chrono::Local;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
-    Action, AutomatedTask, AutomatedTaskSpec, BlockingPrompt, Bot, BotEvent, BotFile, BotId,
-    BotImage, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
-    ComposioConnectionState, Computer, DiscoveredMcp, Effort, Key, KeysSent, ListedBot, Login,
-    MAX_SENT_KEYS, Model, Outcome, Part, PeerBot, PromptKind, Provider, ProviderStatus, Role,
-    TaskRunStatus,
+    Action, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage, BotSpec, BotVideo, Bots,
+    BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState, Computer,
+    DiscoveredMcp, Effort, Key, KeysSent, ListedBot, Login, MAX_SENT_KEYS, Model, Outcome, Part,
+    PeerBot, PromptKind, Provider, ProviderStatus, Role, Schedule, ScheduledTask,
+    ScheduledTaskSpec, TaskRunStatus,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -35,6 +36,7 @@ use crate::peers::{format_peer_bots, resolve_target};
 use crate::provider_error::{is_transient_provider_error, sanitize_provider_error};
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
+use crate::schedule::{self, Due};
 use crate::store::{BotComposioBinding, Store};
 use crate::web_search;
 
@@ -80,8 +82,10 @@ const WAIT_POLL: Duration = Duration::from_secs(1);
 const DEFAULT_TASK_POLL: Duration = Duration::from_secs(15);
 const INITIAL_PROMPT_WINDOW: Duration = Duration::from_secs(12);
 const INITIAL_PROMPT_DELAYS_MS: &[u64] = &[100, 150, 250, 400, 500];
-const MAX_TASK_PARAMS_BYTES: usize = 64 * 1024;
+const MAX_TASK_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_TASK_OUTPUT_BYTES: usize = 4096;
+const MAX_TASKS_PER_BOT: usize = 50;
+const TASK_GRACE: Duration = Duration::from_secs(60);
 const REPORT_BROADCAST_CAPACITY: usize = 64;
 const WAITING_ALERT_DEDUP: Duration = Duration::from_secs(30);
 const WAITING_ALERT_READ_LINES: u32 = 25;
@@ -329,7 +333,7 @@ struct Shared<H> {
     live: Mutex<Live>,
     probes: Mutex<HashMap<String, Result<Probe, String>>>,
     local_probes: Mutex<HashMap<LocalMcpKey, LocalMcpProbe>>,
-    running_tasks: Mutex<HashSet<u64>>,
+    task_poll: Duration,
     runners: Runners,
     reports: broadcast::Sender<(BotId, ChatMessage)>,
 }
@@ -358,6 +362,20 @@ struct BotState {
     idle: u64,
     unseen_reports: Vec<ChatMessage>,
     refresh: bool,
+    pending_tasks: VecDeque<u64>,
+    running_task: Option<u64>,
+}
+
+enum TurnInput {
+    Owner(MessageInput),
+    Reports,
+    Task(ScheduledTask),
+}
+
+enum Enqueued {
+    Started,
+    Queued,
+    Already,
 }
 
 #[derive(Clone, Copy)]
@@ -519,10 +537,6 @@ impl Turn {
         });
     }
 
-    fn emit_live(&self, event: BotEvent) {
-        let _ = lock(&self.log).events.send(event);
-    }
-
     fn finish(&self, terminal: BotEvent) {
         let mut log = lock(&self.log);
         log.terminal = Some(terminal.clone());
@@ -625,7 +639,7 @@ impl<H: Host> BotsService<H> {
             live: Mutex::new(Live::default()),
             probes: Mutex::new(HashMap::new()),
             local_probes: Mutex::new(HashMap::new()),
-            running_tasks: Mutex::new(HashSet::new()),
+            task_poll: poll_interval,
             runners: Runners::default(),
             reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
         });
@@ -754,10 +768,16 @@ impl<H: Host> Service for BotsService<H> {
                 shared.composio_actions(bot, &toolkit).await
             }
             BotsRequest::ListTasks(bot) => shared.list_tasks(bot),
-            BotsRequest::CreateTask { bot, spec } => shared.create_task(bot, spec),
-            BotsRequest::UpdateTask { bot, task, spec } => shared.update_task(bot, task, spec),
+            BotsRequest::CreateTask { bot, spec } => {
+                shared.create_task(bot, spec).map(BotsResponse::Task)
+            }
+            BotsRequest::UpdateTask { bot, task, spec } => {
+                shared.update_task(bot, task, spec).map(BotsResponse::Task)
+            }
             BotsRequest::DeleteTask { bot, task } => shared.delete_task(bot, task),
-            BotsRequest::RunTask { bot, task } => shared.run_task(bot, task).await,
+            BotsRequest::RunTask { bot, task } => {
+                shared.clone().run_task(bot, task).map(BotsResponse::Task)
+            }
             BotsRequest::Report {
                 bot,
                 session,
@@ -1313,7 +1333,7 @@ impl<H: Host> Shared<H> {
         };
         let _ = self.reports.send((bot, entry));
         if let Some(turn) = wake_turn {
-            tokio::spawn(self.run_turn(bot_record, None, turn));
+            tokio::spawn(self.run_turn(bot_record, TurnInput::Reports, turn));
         }
         Ok(BotsResponse::Accepted)
     }
@@ -1564,7 +1584,7 @@ impl<H: Host> Shared<H> {
         tokio::spawn(forward_events(events, replay, rx));
         tokio::spawn(self.run_turn(
             bot,
-            Some(MessageInput {
+            TurnInput::Owner(MessageInput {
                 text,
                 images,
                 videos: persisted_videos,
@@ -1630,15 +1650,13 @@ impl<H: Host> Shared<H> {
         Ok(BotsResponse::Accepted)
     }
 
-    async fn run_turn(
-        self: Arc<Self>,
-        bot: Bot,
-        mut input: Option<MessageInput>,
-        mut turn: Arc<Turn>,
-    ) {
+    async fn run_turn(self: Arc<Self>, mut bot: Bot, mut input: TurnInput, mut turn: Arc<Turn>) {
         loop {
             let recent = self.store.history(bot.id, context::RECENT_MESSAGES);
-            if let Some(message) = &input {
+            if let TurnInput::Task(task) = &input {
+                self.begin_task(task);
+            }
+            if let TurnInput::Owner(message) = &input {
                 let mut user_parts: Vec<Part> = message
                     .images
                     .iter()
@@ -1681,7 +1699,7 @@ impl<H: Host> Shared<H> {
                 }
             });
             let mut outcome = match recent {
-                Ok(recent) => self.reply(&bot, input.as_ref(), &recent, &turn).await,
+                Ok(recent) => self.reply(&bot, &input, &recent, &turn).await,
                 Err(error) => Err(describe(&error)),
             };
             limit.abort();
@@ -1716,26 +1734,48 @@ impl<H: Host> Shared<H> {
             let timed_out = turn.timed_out.load(Ordering::Relaxed);
             let stopped_by_owner = turn.stop.is_cancelled() && !timed_out;
             let stopped_or_discarded = turn.stop.is_cancelled() || discarded || timed_out;
+            if let TurnInput::Task(task) = &input {
+                self.finish_task(
+                    task,
+                    &outcome,
+                    stopped_or_discarded,
+                    reply_snippet.as_deref(),
+                );
+            }
             let next = {
                 let mut live = self.live();
                 live.bots.get_mut(&bot.id).map(|state| {
                     state.idle += 1;
-                    if input.is_none() && outcome.is_err() {
+                    state.running_task = None;
+                    if matches!(input, TurnInput::Reports) && outcome.is_err() {
                         state.unseen_reports.clear();
                     }
-                    if !stopped_or_discarded && outcome.is_ok() && !state.unseen_reports.is_empty()
+                    let chained = if !stopped_or_discarded
+                        && outcome.is_ok()
+                        && !state.unseen_reports.is_empty()
                     {
-                        let chained = Arc::new(Turn::new());
-                        state.turn = Some(chained.clone());
-                        Ok(chained)
+                        Some((TurnInput::Reports, bot.clone()))
                     } else {
-                        state.turn = None;
-                        Err((state.idle, state.unseen_reports.is_empty()))
+                        self.next_task(bot.id, state)
+                    };
+                    match chained {
+                        Some((input, bot)) => {
+                            let chained = Arc::new(Turn::new());
+                            state.turn = Some(chained.clone());
+                            if let TurnInput::Task(task) = &input {
+                                state.running_task = Some(task.id);
+                            }
+                            Ok((chained, input, bot))
+                        }
+                        None => {
+                            state.turn = None;
+                            Err((state.idle, state.unseen_reports.is_empty()))
+                        }
                     }
                 })
             };
             if let Some(kind) = owner_notification(
-                input.is_some(),
+                matches!(input, TurnInput::Owner(_)),
                 &outcome,
                 discarded,
                 stopped_by_owner,
@@ -1753,8 +1793,9 @@ impl<H: Host> Shared<H> {
             });
             turn.ended.cancel();
             match next {
-                Some(Ok(chained)) => {
-                    input = None;
+                Some(Ok((chained, chained_input, chained_bot))) => {
+                    input = chained_input;
+                    bot = chained_bot;
                     turn = chained;
                 }
                 Some(Err((idle, can_compact))) => {
@@ -1765,6 +1806,137 @@ impl<H: Host> Shared<H> {
                     break;
                 }
                 None => break,
+            }
+        }
+    }
+
+    fn next_task(&self, bot: BotId, state: &mut BotState) -> Option<(TurnInput, Bot)> {
+        let Ok(record) = self.store.bot(bot) else {
+            state.pending_tasks.clear();
+            return None;
+        };
+        while let Some(id) = state.pending_tasks.pop_front() {
+            if let Ok(task) = self.store.task(bot, id) {
+                return Some((TurnInput::Task(task), record));
+            }
+        }
+        None
+    }
+
+    fn begin_task(&self, task: &ScheduledTask) {
+        let entry = ChatMessage {
+            role: Role::Task {
+                task: task.id,
+                name: task.spec.name.clone(),
+            },
+            parts: vec![Part::Text(task.spec.prompt.clone())],
+            sent_at_ms: now_ms(),
+        };
+        if let Err(error) = self.store.add_message(task.bot, &entry) {
+            eprintln!(
+                "bots cannot store scheduled task {} of bot {}: {error:?}",
+                task.id, task.bot.0
+            );
+        }
+        let _ = self.reports.send((task.bot, entry));
+        self.record_task(task, TaskRunStatus::Running, Some(now_ms()), None);
+    }
+
+    fn finish_task(
+        &self,
+        task: &ScheduledTask,
+        outcome: &Result<(), String>,
+        stopped_or_discarded: bool,
+        snippet: Option<&str>,
+    ) {
+        let (status, output) = match outcome {
+            Err(error) => (TaskRunStatus::Failed, error.as_str()),
+            Ok(()) if stopped_or_discarded => (TaskRunStatus::Failed, "stopped before it finished"),
+            Ok(()) => (TaskRunStatus::Succeeded, snippet.unwrap_or_default()),
+        };
+        let output = composio::truncate_output(output, MAX_TASK_OUTPUT_BYTES);
+        self.record_task(task, status, None, Some(&output));
+    }
+
+    fn record_task(
+        &self,
+        task: &ScheduledTask,
+        status: TaskRunStatus,
+        ran_at_ms: Option<u64>,
+        output: Option<&str>,
+    ) {
+        if let Err(error) = self
+            .store
+            .record_task(task.bot, task.id, status, ran_at_ms, output)
+        {
+            eprintln!(
+                "bots cannot record scheduled task {} of bot {}: {error:?}",
+                task.id, task.bot.0
+            );
+        }
+    }
+
+    fn enqueue_task(self: Arc<Self>, task: &ScheduledTask) -> Result<Enqueued, BotsError> {
+        let bot = self.store.bot(task.bot)?;
+        let started = {
+            let mut live = self.live();
+            let state = live.bots.entry(bot.id).or_default();
+            if state.running_task == Some(task.id) || state.pending_tasks.contains(&task.id) {
+                return Ok(Enqueued::Already);
+            }
+            if state.turn.is_some() {
+                state.pending_tasks.push_back(task.id);
+                None
+            } else {
+                let turn = Arc::new(Turn::new());
+                state.idle += 1;
+                state.turn = Some(turn.clone());
+                state.running_task = Some(task.id);
+                Some(turn)
+            }
+        };
+        let Some(turn) = started else {
+            self.record_task(task, TaskRunStatus::Queued, None, None);
+            return Ok(Enqueued::Queued);
+        };
+        self.record_task(task, TaskRunStatus::Running, None, None);
+        tokio::spawn(self.run_turn(bot, TurnInput::Task(task.clone()), turn));
+        Ok(Enqueued::Started)
+    }
+
+    fn run_due_tasks(self: Arc<Self>) {
+        let tasks = match self.store.scheduled_tasks() {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                eprintln!("bots cannot query scheduled tasks: {error:?}");
+                return;
+            }
+        };
+        let now = now_ms();
+        let grace = u64::try_from((self.task_poll + TASK_GRACE).as_millis()).unwrap_or(u64::MAX);
+        for (task, anchor) in tasks {
+            let (slot, missed) =
+                match schedule::due(&Local, &task.spec.schedule, anchor, now, grace) {
+                    Due::Waiting => continue,
+                    Due::Run(slot) => (slot, false),
+                    Due::Missed(slot) => (slot, true),
+                };
+            if let Err(error) = self.store.advance_task(task.id, slot) {
+                eprintln!("bots cannot advance scheduled task {}: {error:?}", task.id);
+                continue;
+            }
+            if missed {
+                self.record_task(
+                    &task,
+                    TaskRunStatus::Skipped,
+                    None,
+                    Some("skipped: missed while the daemon was not running"),
+                );
+                continue;
+            }
+            match self.clone().enqueue_task(&task) {
+                Ok(_) => {}
+                Err(error) => eprintln!("bots cannot start scheduled task {}: {error:?}", task.id),
             }
         }
     }
@@ -1833,7 +2005,7 @@ impl<H: Host> Shared<H> {
     async fn reply(
         &self,
         bot: &Bot,
-        input: Option<&MessageInput>,
+        input: &TurnInput,
         recent: &[ChatMessage],
         turn: &Turn,
     ) -> Result<(), String> {
@@ -1874,7 +2046,7 @@ impl<H: Host> Shared<H> {
     async fn reply_once(
         &self,
         bot: &Bot,
-        input: Option<&MessageInput>,
+        input: &TurnInput,
         recent: &[ChatMessage],
         unseen: &[ChatMessage],
         turn: &Turn,
@@ -1911,13 +2083,19 @@ impl<H: Host> Shared<H> {
             return Ok(());
         }
         let (body, images, videos, files) = match input {
-            Some(message) => (
+            TurnInput::Owner(message) => (
                 context::with_reports(unseen, &message.text),
                 message.images.as_slice(),
                 message.videos.as_slice(),
                 message.files.as_slice(),
             ),
-            None => (context::report_prompt(unseen), &[][..], &[][..], &[][..]),
+            TurnInput::Reports => (context::report_prompt(unseen), &[][..], &[][..], &[][..]),
+            TurnInput::Task(task) => (
+                context::task_prompt(unseen, &task.spec.name, &task.spec.prompt),
+                &[][..],
+                &[][..],
+                &[][..],
+            ),
         };
         let body = context::with_turn_reminder(&body);
         let prompt_text = if running.primed {
@@ -2487,6 +2665,11 @@ impl<H: Host> Shared<H> {
                     self.knowledge(&name, &input).await.map(Outcome::Text)
                 } else if local_mcp::LOCAL_MCP_TOOLS.contains(&name.as_str()) {
                     self.local_mcp_tool(bot, &name, &input)
+                        .await
+                        .map(Outcome::Text)
+                } else if schedule::SCHEDULE_TOOLS.contains(&name.as_str()) {
+                    self.clone()
+                        .schedule_tool(bot, &name, &input)
                         .await
                         .map(Outcome::Text)
                 } else {
@@ -3074,23 +3257,26 @@ impl<H: Host> Shared<H> {
         Ok(BotsResponse::Tasks(self.store.tasks(bot)?))
     }
 
-    fn create_task(&self, bot: BotId, spec: AutomatedTaskSpec) -> Result<BotsResponse, BotsError> {
+    fn create_task(&self, bot: BotId, spec: ScheduledTaskSpec) -> Result<ScheduledTask, BotsError> {
         self.store.bot(bot)?;
         let spec = normalize_task_spec(spec)?;
-        Ok(BotsResponse::Task(self.store.create_task(bot, spec)?))
+        if self.store.task_count(bot)? >= MAX_TASKS_PER_BOT {
+            return Err(BotsError::Refused(format!(
+                "a bot can have at most {MAX_TASKS_PER_BOT} scheduled tasks"
+            )));
+        }
+        self.store.create_task(bot, &spec, now_ms())
     }
 
     fn update_task(
         &self,
         bot: BotId,
         task_id: u64,
-        spec: AutomatedTaskSpec,
-    ) -> Result<BotsResponse, BotsError> {
+        spec: ScheduledTaskSpec,
+    ) -> Result<ScheduledTask, BotsError> {
         self.store.bot(bot)?;
         let spec = normalize_task_spec(spec)?;
-        Ok(BotsResponse::Task(
-            self.store.update_task(bot, task_id, spec)?,
-        ))
+        self.store.update_task(bot, task_id, &spec, now_ms())
     }
 
     fn delete_task(&self, bot: BotId, task_id: u64) -> Result<BotsResponse, BotsError> {
@@ -3099,11 +3285,73 @@ impl<H: Host> Shared<H> {
         Ok(BotsResponse::Accepted)
     }
 
-    async fn run_task(&self, bot: BotId, task_id: u64) -> Result<BotsResponse, BotsError> {
+    fn run_task(self: Arc<Self>, bot: BotId, task_id: u64) -> Result<ScheduledTask, BotsError> {
         self.store.bot(bot)?;
         let task = self.store.task(bot, task_id)?;
-        let updated = self.execute_automated_task(task).await?;
-        Ok(BotsResponse::Task(updated))
+        if let Enqueued::Already = self.clone().enqueue_task(&task)? {
+            return Err(BotsError::Refused(format!(
+                "scheduled task \"{}\" is already running or queued",
+                task.spec.name
+            )));
+        }
+        self.store.task(bot, task_id)
+    }
+
+    async fn schedule_tool(
+        self: Arc<Self>,
+        bot: BotId,
+        name: &str,
+        input: &str,
+    ) -> Result<String, String> {
+        let input: ScheduleInput =
+            serde_json::from_str(if input.trim().is_empty() { "{}" } else { input })
+                .map_err(|error| format!("invalid {name} input: {error}"))?;
+        let task = match name {
+            "schedule_list" => {
+                let tasks = self.store.tasks(bot).map_err(|error| describe(&error))?;
+                return Ok(Value::Array(tasks.iter().map(task_json).collect()).to_string());
+            }
+            "schedule_create" => {
+                let spec = ScheduledTaskSpec {
+                    name: input.name.clone().unwrap_or_default(),
+                    prompt: input.prompt.clone().unwrap_or_default(),
+                    schedule: input.schedule()?.unwrap_or(Schedule::Manual),
+                    enabled: input.enabled.unwrap_or(true),
+                };
+                self.create_task(bot, spec)
+            }
+            "schedule_update" => {
+                let id = input.id()?;
+                let current = self.store.task(bot, id).map_err(|error| describe(&error))?;
+                let spec = ScheduledTaskSpec {
+                    name: input.name.clone().unwrap_or(current.spec.name),
+                    prompt: input.prompt.clone().unwrap_or(current.spec.prompt),
+                    schedule: input.schedule()?.unwrap_or(current.spec.schedule),
+                    enabled: input.enabled.unwrap_or(current.spec.enabled),
+                };
+                self.update_task(bot, id, spec)
+            }
+            "schedule_delete" => {
+                let id = input.id()?;
+                self.store
+                    .delete_task(bot, id)
+                    .map_err(|error| describe(&error))?;
+                return Ok(format!("deleted scheduled task {id}"));
+            }
+            "schedule_run"
+                if self
+                    .live()
+                    .bots
+                    .get(&bot)
+                    .is_some_and(|state| state.running_task.is_some()) =>
+            {
+                return Err("a scheduled task cannot run another scheduled task".to_owned());
+            }
+            "schedule_run" => self.clone().run_task(bot, input.id()?),
+            _ => return Err(format!("unknown scheduled task tool {name}")),
+        };
+        task.map(|task| task_json(&task).to_string())
+            .map_err(|error| describe(&error))
     }
 
     async fn composio_tool_list(&self, bot: BotId) -> Result<String, String> {
@@ -3191,108 +3439,6 @@ impl<H: Host> Shared<H> {
                 &connected.id,
             )
             .await
-    }
-
-    async fn execute_automated_task(
-        &self,
-        task: AutomatedTask,
-    ) -> Result<AutomatedTask, BotsError> {
-        let Some(_guard) = TaskRunGuard::acquire(&self.running_tasks, task.id) else {
-            return Err(BotsError::Refused(format!(
-                "automated task \"{}\" is already running",
-                task.spec.name
-            )));
-        };
-        let _ = self
-            .store
-            .record_task_run(task.bot, task.id, None, TaskRunStatus::Running, None);
-        let started_ms = now_ms();
-        let execution = self
-            .execute_composio_action(
-                task.bot,
-                &task.spec.toolkit,
-                &task.spec.action,
-                &task.spec.params_json,
-            )
-            .await;
-        let (status, output, outcome) = match execution {
-            Ok(result) => {
-                let trimmed = composio::truncate_output(&result, MAX_TASK_OUTPUT_BYTES);
-                (
-                    TaskRunStatus::Succeeded,
-                    trimmed.clone(),
-                    Outcome::Text(trimmed),
-                )
-            }
-            Err(error) => {
-                let trimmed = composio::truncate_output(&error, MAX_TASK_OUTPUT_BYTES);
-                (
-                    TaskRunStatus::Failed,
-                    trimmed.clone(),
-                    Outcome::Failed(trimmed),
-                )
-            }
-        };
-        let updated = self.store.record_task_run(
-            task.bot,
-            task.id,
-            Some(started_ms),
-            status,
-            Some(&output),
-        )?;
-        let action = Action::ComposioExecute {
-            toolkit: task.spec.toolkit.clone(),
-            action: task.spec.action.clone(),
-            params_json: task.spec.params_json.clone(),
-        };
-        let summary_text = format_task_chat_summary(&task.spec, status, &output);
-        let message = ChatMessage {
-            role: Role::Bot,
-            parts: vec![
-                Part::Tool {
-                    call: 1,
-                    action: action.clone(),
-                    outcome: Some(outcome.clone()),
-                },
-                Part::Text(summary_text.clone()),
-            ],
-            sent_at_ms: now_ms(),
-        };
-        if let Err(error) = self.store.add_message(task.bot, &message) {
-            eprintln!(
-                "bots cannot store automated task summary for bot {}: {error:?}",
-                task.bot.0
-            );
-        }
-        let active_turn = self
-            .live()
-            .bots
-            .get(&task.bot)
-            .and_then(|state| state.turn.clone());
-        if let Some(turn) = active_turn {
-            let call = turn.next_call.fetch_add(1, Ordering::Relaxed);
-            turn.emit_live(BotEvent::ToolStarted { call, action });
-            turn.emit_live(BotEvent::ToolEnded { call, outcome });
-            turn.emit_live(BotEvent::Text(format!("\n\n{summary_text}")));
-        }
-        Ok(updated)
-    }
-
-    async fn run_due_tasks(&self) {
-        let due = match self.store.due_tasks(now_ms()) {
-            Ok(tasks) => tasks,
-            Err(error) => {
-                eprintln!("bots cannot query due automated tasks: {error:?}");
-                return;
-            }
-        };
-        for task in due {
-            if let Err(error) = self.execute_automated_task(task).await
-                && !matches!(error, BotsError::Refused(_))
-            {
-                eprintln!("bots automated task failed: {error:?}");
-            }
-        }
     }
 
     async fn search_keys(&self) -> web_search::SearchKeys {
@@ -3531,24 +3677,6 @@ impl<H: Host> Shared<H> {
     }
 }
 
-struct TaskRunGuard<'a> {
-    running: &'a Mutex<HashSet<u64>>,
-    id: u64,
-}
-
-impl<'a> TaskRunGuard<'a> {
-    fn acquire(running: &'a Mutex<HashSet<u64>>, id: u64) -> Option<Self> {
-        let mut set = lock(running);
-        set.insert(id).then_some(Self { running, id })
-    }
-}
-
-impl Drop for TaskRunGuard<'_> {
-    fn drop(&mut self) {
-        lock(self.running).remove(&self.id);
-    }
-}
-
 async fn run_task_scheduler<H: Host>(shared: Weak<Shared<H>>, interval: Duration) {
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -3558,7 +3686,7 @@ async fn run_task_scheduler<H: Host>(shared: Weak<Shared<H>>, interval: Duration
         let Some(service) = shared.upgrade() else {
             break;
         };
-        service.run_due_tasks().await;
+        service.run_due_tasks();
     }
 }
 
@@ -3669,29 +3797,69 @@ fn match_binding_account<'a>(
     None
 }
 
-fn normalize_task_spec(mut spec: AutomatedTaskSpec) -> Result<AutomatedTaskSpec, BotsError> {
+fn normalize_task_spec(mut spec: ScheduledTaskSpec) -> Result<ScheduledTaskSpec, BotsError> {
     spec.name = spec.name.trim().to_owned();
-    spec.toolkit = composio::normalize_toolkit(&spec.toolkit);
-    spec.action = spec.action.trim().to_owned();
-    spec.params_json = if spec.params_json.trim().is_empty() {
-        "{}".to_owned()
-    } else {
-        spec.params_json.trim().to_owned()
-    };
+    spec.prompt = spec.prompt.trim().to_owned();
     if spec.name.is_empty() {
         return Err(BotsError::Refused("a task needs a name".to_owned()));
     }
-    if spec.toolkit.is_empty() {
-        return Err(BotsError::Refused("a task needs an MCP toolkit".to_owned()));
+    if spec.prompt.is_empty() {
+        return Err(BotsError::Refused("a task needs a prompt".to_owned()));
     }
-    if spec.action.is_empty() {
-        return Err(BotsError::Refused("a task needs an MCP action".to_owned()));
-    }
-    if spec.name.len() > 256 || spec.params_json.len() > MAX_TASK_PARAMS_BYTES {
+    if spec.name.len() > 256 || spec.prompt.len() > MAX_TASK_PROMPT_BYTES {
         return Err(BotsError::Refused("a task field is too long".to_owned()));
     }
-    parse_params_json(&spec.params_json).map_err(BotsError::Refused)?;
+    spec.schedule = schedule::validate(spec.schedule).map_err(BotsError::Refused)?;
     Ok(spec)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleInput {
+    id: Option<u64>,
+    name: Option<String>,
+    prompt: Option<String>,
+    cron: Option<String>,
+    every_seconds: Option<u64>,
+    manual: Option<bool>,
+    enabled: Option<bool>,
+}
+
+impl ScheduleInput {
+    fn id(&self) -> Result<u64, String> {
+        self.id.ok_or_else(|| "id is required".to_owned())
+    }
+
+    fn schedule(&self) -> Result<Option<Schedule>, String> {
+        let manual = self.manual.unwrap_or(false).then_some(Schedule::Manual);
+        let every = self.every_seconds.map(|secs| Schedule::Every { secs });
+        let cron = self.cron.clone().map(Schedule::Cron);
+        let mut given = [manual, every, cron].into_iter().flatten();
+        let schedule = given.next();
+        if given.next().is_some() {
+            return Err("give only one of cron, every_seconds or manual".to_owned());
+        }
+        Ok(schedule)
+    }
+}
+
+fn task_json(task: &ScheduledTask) -> Value {
+    let schedule = match &task.spec.schedule {
+        Schedule::Manual => json!({ "manual": true }),
+        Schedule::Every { secs } => json!({ "every_seconds": secs }),
+        Schedule::Cron(expression) => json!({ "cron": expression }),
+    };
+    json!({
+        "id": task.id,
+        "name": task.spec.name,
+        "prompt": task.spec.prompt,
+        "schedule": schedule,
+        "enabled": task.spec.enabled,
+        "last_run_ms": task.last_run_ms,
+        "next_run_ms": task.next_run_ms,
+        "last_status": format!("{:?}", task.last_status).to_lowercase(),
+        "last_output": task.last_output,
+    })
 }
 
 fn parse_params_json(raw: &str) -> Result<Value, String> {
@@ -3705,33 +3873,6 @@ fn parse_params_json(raw: &str) -> Result<Value, String> {
         return Err("task params must be a JSON object".to_owned());
     }
     Ok(parsed)
-}
-
-fn format_task_chat_summary(
-    spec: &AutomatedTaskSpec,
-    status: TaskRunStatus,
-    output: &str,
-) -> String {
-    let state_label = match status {
-        TaskRunStatus::Succeeded => "completed",
-        TaskRunStatus::Failed => "failed",
-        TaskRunStatus::Running => "running",
-        TaskRunStatus::Idle => "idle",
-    };
-    if output.trim().is_empty() {
-        format!(
-            "Automated task **{}** (`{}` · `{}`) {state_label}.",
-            spec.name, spec.toolkit, spec.action
-        )
-    } else {
-        format!(
-            "Automated task **{}** (`{}` · `{}`) {state_label}:\n\n{}",
-            spec.name,
-            spec.toolkit,
-            spec.action,
-            composio::truncate_output(output.trim(), 1200)
-        )
-    }
 }
 
 fn image_extension(mime_type: &str) -> Option<&'static str> {

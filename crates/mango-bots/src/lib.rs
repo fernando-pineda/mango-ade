@@ -8,6 +8,7 @@ mod peers;
 mod provider_error;
 mod providers;
 mod runners;
+mod schedule;
 mod service;
 mod store;
 mod web_search;

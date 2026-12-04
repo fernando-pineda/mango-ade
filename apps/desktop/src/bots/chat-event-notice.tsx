@@ -28,7 +28,9 @@ export function ChatEventNotice({
   const label =
     agent === undefined
       ? "Chat auto-compacted"
-      : `${agent.name.trim() === "" ? `Agent #${String(agent.session)}` : agent.name} sent a message`
+      : kind === "scheduled-task"
+        ? `Scheduled task ${agent.name} started`
+        : `${agent.name.trim() === "" ? `Agent #${String(agent.session)}` : agent.name} sent a message`
 
   return (
     <div

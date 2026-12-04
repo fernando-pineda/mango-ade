@@ -1059,7 +1059,7 @@ impl ComposioClient {
                 json!({
                     "tools": [tool_item],
                     "sync_response_to_workbench": false,
-                    "thought": format!("Execute {action_slug} for automated task")
+                    "thought": format!("Execute {action_slug} for a bot")
                 }),
                 "execute action",
             )

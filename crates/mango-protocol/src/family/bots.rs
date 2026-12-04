@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 10;
+    const VERSION: u16 = 11;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -121,6 +121,10 @@ pub enum Role {
     PeerBot {
         place: String,
         bot: BotId,
+        name: String,
+    },
+    Task {
+        task: u64,
         name: String,
     },
 }
@@ -509,24 +513,32 @@ pub enum TaskRunStatus {
     Running,
     Succeeded,
     Failed,
+    Queued,
+    Skipped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AutomatedTaskSpec {
+pub enum Schedule {
+    Manual,
+    Every { secs: u64 },
+    Cron(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledTaskSpec {
     pub name: String,
-    pub toolkit: String,
-    pub action: String,
-    pub params_json: String,
-    pub schedule_secs: u64,
+    pub prompt: String,
+    pub schedule: Schedule,
     pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AutomatedTask {
+pub struct ScheduledTask {
     pub id: u64,
     pub bot: BotId,
-    pub spec: AutomatedTaskSpec,
+    pub spec: ScheduledTaskSpec,
     pub last_run_ms: Option<u64>,
+    pub next_run_ms: Option<u64>,
     pub last_status: TaskRunStatus,
     pub last_output: Option<String>,
 }
@@ -591,12 +603,12 @@ pub enum BotsRequest {
     ListTasks(BotId),
     CreateTask {
         bot: BotId,
-        spec: AutomatedTaskSpec,
+        spec: ScheduledTaskSpec,
     },
     UpdateTask {
         bot: BotId,
         task: u64,
-        spec: AutomatedTaskSpec,
+        spec: ScheduledTaskSpec,
     },
     DeleteTask {
         bot: BotId,
@@ -685,8 +697,8 @@ pub enum BotsResponse {
     ComposioStatus(ComposioOverview),
     ComposioAuthLink(ComposioAuthLink),
     ComposioActions(Vec<ComposioActionInfo>),
-    Tasks(Vec<AutomatedTask>),
-    Task(AutomatedTask),
+    Tasks(Vec<ScheduledTask>),
+    Task(ScheduledTask),
     Error(BotsError),
     PeerBots(Vec<PeerBot>),
     PeerBotDelivered {
@@ -771,6 +783,30 @@ mod tests {
         );
         assert_eq!(postcard::to_stdvec(&Role::User).unwrap(), vec![0]);
         assert_eq!(postcard::to_stdvec(&Role::Compaction).unwrap(), vec![3]);
+        assert_eq!(
+            postcard::to_stdvec(&Role::Task {
+                task: 1,
+                name: String::new(),
+            })
+            .unwrap()[0],
+            5
+        );
+        assert_eq!(
+            postcard::to_stdvec(&TaskRunStatus::Skipped).unwrap(),
+            vec![5]
+        );
+        let create_task = BotsRequest::CreateTask {
+            bot: BotId(1),
+            spec: ScheduledTaskSpec {
+                name: "Digest".to_owned(),
+                prompt: "Summarize the inbox".to_owned(),
+                schedule: Schedule::Cron("0 9 * * 1-5".to_owned()),
+                enabled: true,
+            },
+        };
+        let encoded = postcard::to_stdvec(&create_task).unwrap();
+        let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, create_task);
         assert_eq!(postcard::to_stdvec(&Action::Agents).unwrap(), vec![0]);
         assert_eq!(postcard::to_stdvec(&Action::Bots).unwrap(), vec![16]);
         let agent = SessionId(1);

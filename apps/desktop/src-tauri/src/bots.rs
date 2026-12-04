@@ -4,11 +4,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::bots::{
-    Action, ArtifactKind, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotFile, BotId,
-    BotImage, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
-    ComposioActionInfo, ComposioAuthLink, ComposioConnectionState, ComposioIntegration,
-    ComposioOverview, Computer, DiscoveredMcp, Effort, ListedBot, Model, Outcome, Part, Provider,
-    ProviderStatus, Role, ScrollDirection, TaskRunStatus,
+    Action, ArtifactKind, Bot, BotEvent, BotFile, BotId, BotImage, BotSpec, BotVideo, Bots,
+    BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioAuthLink, ComposioConnectionState,
+    ComposioIntegration, ComposioOverview, Computer, DiscoveredMcp, Effort, ListedBot, Model,
+    Outcome, Part, Provider, ProviderStatus, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
+    ScrollDirection, TaskRunStatus,
 };
 use mango_protocol::session::SessionInfo;
 use serde::{Deserialize, Serialize};
@@ -445,45 +445,49 @@ impl From<ComposioAuthLink> for ComposioAuthLinkDto {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComposioActionInfoDto {
-    slug: String,
-    name: String,
-    description: String,
-    toolkit: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ScheduleDto {
+    Manual,
+    Every { secs: u64 },
+    Cron { expression: String },
 }
 
-impl From<ComposioActionInfo> for ComposioActionInfoDto {
-    fn from(info: ComposioActionInfo) -> Self {
-        Self {
-            slug: info.slug,
-            name: info.name,
-            description: info.description,
-            toolkit: info.toolkit,
+impl From<ScheduleDto> for Schedule {
+    fn from(schedule: ScheduleDto) -> Self {
+        match schedule {
+            ScheduleDto::Manual => Self::Manual,
+            ScheduleDto::Every { secs } => Self::Every { secs },
+            ScheduleDto::Cron { expression } => Self::Cron(expression),
+        }
+    }
+}
+
+impl From<Schedule> for ScheduleDto {
+    fn from(schedule: Schedule) -> Self {
+        match schedule {
+            Schedule::Manual => Self::Manual,
+            Schedule::Every { secs } => Self::Every { secs },
+            Schedule::Cron(expression) => Self::Cron { expression },
         }
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AutomatedTaskSpecInput {
+pub struct ScheduledTaskSpecInput {
     name: String,
-    toolkit: String,
-    action: String,
-    params_json: String,
-    schedule_secs: u64,
+    prompt: String,
+    schedule: ScheduleDto,
     enabled: bool,
 }
 
-impl From<AutomatedTaskSpecInput> for AutomatedTaskSpec {
-    fn from(input: AutomatedTaskSpecInput) -> Self {
+impl From<ScheduledTaskSpecInput> for ScheduledTaskSpec {
+    fn from(input: ScheduledTaskSpecInput) -> Self {
         Self {
             name: input.name,
-            toolkit: input.toolkit,
-            action: input.action,
-            params_json: input.params_json,
-            schedule_secs: input.schedule_secs,
+            prompt: input.prompt,
+            schedule: input.schedule.into(),
             enabled: input.enabled,
         }
     }
@@ -491,37 +495,37 @@ impl From<AutomatedTaskSpecInput> for AutomatedTaskSpec {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AutomatedTaskDto {
+pub struct ScheduledTaskDto {
     id: u64,
     bot_id: u64,
     name: String,
-    toolkit: String,
-    action: String,
-    params_json: String,
-    schedule_secs: u64,
+    prompt: String,
+    schedule: ScheduleDto,
     enabled: bool,
     last_run_ms: Option<u64>,
+    next_run_ms: Option<u64>,
     last_status: &'static str,
     last_output: Option<String>,
 }
 
-impl From<AutomatedTask> for AutomatedTaskDto {
-    fn from(task: AutomatedTask) -> Self {
+impl From<ScheduledTask> for ScheduledTaskDto {
+    fn from(task: ScheduledTask) -> Self {
         Self {
             id: task.id,
             bot_id: task.bot.0,
             name: task.spec.name,
-            toolkit: task.spec.toolkit,
-            action: task.spec.action,
-            params_json: task.spec.params_json,
-            schedule_secs: task.spec.schedule_secs,
+            prompt: task.spec.prompt,
+            schedule: task.spec.schedule.into(),
             enabled: task.spec.enabled,
             last_run_ms: task.last_run_ms,
+            next_run_ms: task.next_run_ms,
             last_status: match task.last_status {
                 TaskRunStatus::Idle => "idle",
                 TaskRunStatus::Running => "running",
                 TaskRunStatus::Succeeded => "succeeded",
                 TaskRunStatus::Failed => "failed",
+                TaskRunStatus::Queued => "queued",
+                TaskRunStatus::Skipped => "skipped",
             },
             last_output: task.last_output,
         }
@@ -656,6 +660,15 @@ impl From<ChatMessage> for MessageDto {
                 Some("agent-report"),
             ),
             Role::Compaction => ("system", None, Some("compaction")),
+            Role::Task { task, name } => (
+                "system",
+                Some(AgentOriginDto {
+                    session: task,
+                    name,
+                    program: None,
+                }),
+                Some("scheduled-task"),
+            ),
             Role::PeerBot { place, bot, name } => {
                 let sender = if place.is_empty() {
                     name
@@ -892,29 +905,10 @@ pub async fn composio_disconnect(
     }
 }
 
-pub async fn composio_actions(
-    connector: &Connector,
-    bot: u64,
-    toolkit: String,
-) -> Result<Vec<ComposioActionInfoDto>, CommandError> {
-    match request(
-        connector,
-        BotsRequest::ComposioActions {
-            bot: BotId(bot),
-            toolkit,
-        },
-    )
-    .await?
-    {
-        BotsResponse::ComposioActions(actions) => Ok(actions.into_iter().map(Into::into).collect()),
-        _ => Err(CommandError::Unexpected),
-    }
-}
-
 pub async fn list_tasks(
     connector: &Connector,
     bot: u64,
-) -> Result<Vec<AutomatedTaskDto>, CommandError> {
+) -> Result<Vec<ScheduledTaskDto>, CommandError> {
     match request(connector, BotsRequest::ListTasks(BotId(bot))).await? {
         BotsResponse::Tasks(tasks) => Ok(tasks.into_iter().map(Into::into).collect()),
         _ => Err(CommandError::Unexpected),
@@ -924,8 +918,8 @@ pub async fn list_tasks(
 pub async fn create_task(
     connector: &Connector,
     bot: u64,
-    spec: AutomatedTaskSpecInput,
-) -> Result<AutomatedTaskDto, CommandError> {
+    spec: ScheduledTaskSpecInput,
+) -> Result<ScheduledTaskDto, CommandError> {
     match request(
         connector,
         BotsRequest::CreateTask {
@@ -944,8 +938,8 @@ pub async fn update_task(
     connector: &Connector,
     bot: u64,
     task: u64,
-    spec: AutomatedTaskSpecInput,
-) -> Result<AutomatedTaskDto, CommandError> {
+    spec: ScheduledTaskSpecInput,
+) -> Result<ScheduledTaskDto, CommandError> {
     match request(
         connector,
         BotsRequest::UpdateTask {
@@ -965,7 +959,7 @@ pub async fn run_task(
     connector: &Connector,
     bot: u64,
     task: u64,
-) -> Result<AutomatedTaskDto, CommandError> {
+) -> Result<ScheduledTaskDto, CommandError> {
     match request(
         connector,
         BotsRequest::RunTask {
@@ -1392,6 +1386,43 @@ mod tests {
         assert_eq!(origin.session, 7);
         assert_eq!(origin.name, "Beta (vps)");
         assert_eq!(origin.program, None);
+    }
+
+    #[test]
+    fn scheduled_task_message_maps_to_system_notice_with_task_name() {
+        let dto = MessageDto::from(ChatMessage {
+            role: Role::Task {
+                task: 4,
+                name: "Digest".to_owned(),
+            },
+            parts: vec![Part::Text("summarize the inbox".to_owned())],
+            sent_at_ms: 1234,
+        });
+        assert_eq!(dto.role, "system");
+        assert_eq!(dto.kind, Some("scheduled-task"));
+        let origin = dto.agent.expect("task origin");
+        assert_eq!(origin.session, 4);
+        assert_eq!(origin.name, "Digest");
+    }
+
+    #[test]
+    fn schedule_dto_round_trips_through_the_wire_schedule() {
+        for (json, schedule) in [
+            (r#"{"kind":"manual"}"#, Schedule::Manual),
+            (
+                r#"{"kind":"every","secs":3600}"#,
+                Schedule::Every { secs: 3600 },
+            ),
+            (
+                r#"{"kind":"cron","expression":"0 9 * * 1-5"}"#,
+                Schedule::Cron("0 9 * * 1-5".to_owned()),
+            ),
+        ] {
+            let dto: ScheduleDto = serde_json::from_str(json).unwrap();
+            assert_eq!(Schedule::from(dto.clone()), schedule);
+            assert_eq!(ScheduleDto::from(schedule), dto);
+            assert_eq!(serde_json::to_string(&dto).unwrap(), json);
+        }
     }
 
     #[test]

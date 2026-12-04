@@ -1,8 +1,10 @@
+mod support;
+
 use std::collections::HashMap;
 use std::fs::DirBuilder;
 use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,12 +16,14 @@ use mango_bots::{
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
-    Action, AutomatedTaskSpec, Avatar, Bot, BotId, BotSpec, Bots, BotsRequest, BotsResponse,
-    ComposioConnectionState, Computer, Outcome, Part, Role, TaskRunStatus,
+    Action, Avatar, Bot, BotEvent, BotId, BotSpec, Bots, BotsRequest, BotsResponse,
+    ComposioConnectionState, Computer, Outcome,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
+use rusqlite::Connection;
 use serde_json::{Value, json};
+use support::FakeAgent;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -587,7 +591,7 @@ fn test_bot_spec(name: &str) -> BotSpec {
             shape: "mug".to_owned(),
             color: "#ff6a1a".to_owned(),
         },
-        provider: "demo".to_owned(),
+        provider: "fake".to_owned(),
         model: None,
         effort: None,
         soul: String::new(),
@@ -603,6 +607,48 @@ async fn send(client: &mut Client, request: BotsRequest) -> BotsResponse {
     client.request::<Bots>(request).await.unwrap()
 }
 
+fn list_items(params_json: &str) -> Action {
+    Action::ComposioExecute {
+        toolkit: "github".to_owned(),
+        action: "GITHUB_LIST_ITEMS".to_owned(),
+        params_json: params_json.to_owned(),
+    }
+}
+
+async fn execute_as(socket: &Path, agent: &FakeAgent, bot: BotId, action: Action) -> Outcome {
+    let before = agent.commands().len();
+    let held = tokio::spawn({
+        let socket = socket.to_owned();
+        async move {
+            let mut client = Client::connect_unix(&socket).await.unwrap();
+            let (response, mut events) = client
+                .request_stream::<Bots>(BotsRequest::Send {
+                    bot,
+                    text: "hold".to_owned(),
+                    images: Vec::new(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(response, BotsResponse::Accepted);
+            while let Some(event) = events.next().await {
+                if matches!(event.unwrap(), BotEvent::Finished | BotEvent::Failed(_)) {
+                    break;
+                }
+            }
+        }
+    });
+    agent.wait_commands(before + 1).await;
+    let key = agent.key(bot).await;
+    let mut client = Client::connect_unix(socket).await.unwrap();
+    let outcome = match send(&mut client, BotsRequest::Act { key, action }).await {
+        BotsResponse::Acted(outcome) => outcome,
+        other => panic!("expected Acted, got {other:?}"),
+    };
+    agent.release();
+    held.await.unwrap();
+    outcome
+}
+
 async fn create_bot(client: &mut Client, name: &str) -> Bot {
     match send(client, BotsRequest::Create(test_bot_spec(name))).await {
         BotsResponse::Bot(bot) => bot,
@@ -611,8 +657,9 @@ async fn create_bot(client: &mut Client, name: &str) -> Bot {
 }
 
 #[tokio::test]
-async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
+async fn composio_oauth_and_direct_action_use_the_bot_account() {
     let temp = TempDir::new("mbt");
+    let agent = FakeAgent::install(&temp.0);
     let home = temp.0.join("home");
     std::fs::create_dir_all(home.join(".config/mango")).unwrap();
     std::fs::write(
@@ -633,7 +680,7 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
     let service = BotsService::open(
         BotsConfig {
             state_dir: temp.0.join("state"),
-            providers_file: temp.0.join("providers.toml"),
+            providers_file: agent.providers_file(),
             mango_program: PathBuf::from("mango"),
             daemon_socket: socket.clone(),
             composio_base_url: Some(server.base_url.clone()),
@@ -801,127 +848,23 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].slug, "GITHUB_LIST_ITEMS");
 
-    let manual_task = match send(
-        &mut client,
-        BotsRequest::CreateTask {
-            bot: bot.id,
-            spec: AutomatedTaskSpec {
-                name: "Sync issues".to_owned(),
-                toolkit: "github".to_owned(),
-                action: "GITHUB_LIST_ITEMS".to_owned(),
-                params_json: r#"{"repo":"mango-ade"}"#.to_owned(),
-                schedule_secs: 0,
-                enabled: false,
-            },
-        },
+    let executed = execute_as(
+        &socket,
+        &agent,
+        bot.id,
+        list_items(r#"{"repo":"mango-ade"}"#),
     )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-    assert_eq!(manual_task.last_status, TaskRunStatus::Idle);
-
-    let executed = match send(
-        &mut client,
-        BotsRequest::RunTask {
-            bot: bot.id,
-            task: manual_task.id,
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task after RunTask, got {other:?}"),
-    };
-    assert_eq!(executed.last_status, TaskRunStatus::Succeeded);
-    assert!(executed.last_run_ms.is_some());
+    .await;
     assert!(
-        executed
-            .last_output
-            .as_deref()
-            .unwrap_or_default()
-            .contains("GITHUB_LIST_ITEMS")
+        matches!(&executed, Outcome::Text(text) if text.contains("GITHUB_LIST_ITEMS")),
+        "{executed:?}"
     );
-
-    let scheduled_task = match send(
-        &mut client,
-        BotsRequest::CreateTask {
-            bot: bot.id,
-            spec: AutomatedTaskSpec {
-                name: "Hourly check".to_owned(),
-                toolkit: "github".to_owned(),
-                action: "GITHUB_LIST_ITEMS".to_owned(),
-                params_json: r#"{"state":"open"}"#.to_owned(),
-                schedule_secs: 60,
-                enabled: true,
-            },
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected scheduled Task, got {other:?}"),
-    };
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        let tasks = match send(&mut client, BotsRequest::ListTasks(bot.id)).await {
-            BotsResponse::Tasks(tasks) => tasks,
-            other => panic!("expected Tasks, got {other:?}"),
-        };
-        let found = tasks
-            .iter()
-            .find(|task| task.id == scheduled_task.id)
-            .unwrap();
-        if found.last_status == TaskRunStatus::Succeeded {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "scheduled task did not fire in time: {found:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    let history = match send(&mut client, BotsRequest::History(bot.id)).await {
-        BotsResponse::History { messages, .. } => messages,
-        other => panic!("expected History, got {other:?}"),
-    };
-    assert!(history.len() >= 2);
-    assert!(history.iter().all(|message| message.role == Role::Bot));
-    assert!(history.iter().any(|message| {
-        message.parts.iter().any(|part| {
-            matches!(
-                part,
-                Part::Tool {
-                    action: Action::ComposioExecute { toolkit, action, .. },
-                    outcome: Some(Outcome::Text(_)),
-                    ..
-                } if toolkit == "github" && action == "GITHUB_LIST_ITEMS"
-            )
-        }) && message
-            .parts
-            .iter()
-            .any(|part| matches!(part, Part::Text(text) if text.contains("Hourly check")))
-    }));
-
     let executed_calls = server.state.lock().unwrap().executed.clone();
-    assert!(executed_calls.len() >= 2);
+    assert_eq!(executed_calls.len(), 1);
     assert_eq!(
         executed_calls[0].1["connected_account_id"],
         Value::String(account_id)
     );
-
-    let deleted = send(
-        &mut client,
-        BotsRequest::DeleteTask {
-            bot: bot.id,
-            task: manual_task.id,
-        },
-    )
-    .await;
-    assert_eq!(deleted, BotsResponse::Accepted);
 
     let _ = shutdown.send(());
     let _ = daemon_task.await;
@@ -930,13 +873,14 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
 #[tokio::test]
 async fn composio_connect_consumer_key_flow_and_deduped_401() {
     let temp = TempDir::new("mbt-ck");
+    let agent = FakeAgent::install(&temp.0);
     let server = MockComposioServer::start("ck_test_consumer_key").await;
     let host = FakeHost::default();
     let socket = temp.0.join("mango.sock");
     let service = BotsService::open(
         BotsConfig {
             state_dir: temp.0.join("state"),
-            providers_file: temp.0.join("providers.toml"),
+            providers_file: agent.providers_file(),
             mango_program: PathBuf::from("mango"),
             daemon_socket: socket.clone(),
             composio_base_url: Some(server.base_url.clone()),
@@ -1036,39 +980,8 @@ async fn composio_connect_consumer_key_flow_and_deduped_401() {
     };
     assert_eq!(actions[0].slug, "GITHUB_LIST_ITEMS");
 
-    let task = match send(
-        &mut client,
-        BotsRequest::CreateTask {
-            bot: bot.id,
-            spec: AutomatedTaskSpec {
-                name: "Connect sync".to_owned(),
-                toolkit: "github".to_owned(),
-                action: "GITHUB_LIST_ITEMS".to_owned(),
-                params_json: "{}".to_owned(),
-                schedule_secs: 0,
-                enabled: false,
-            },
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-
-    let ran = match send(
-        &mut client,
-        BotsRequest::RunTask {
-            bot: bot.id,
-            task: task.id,
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-    assert_eq!(ran.last_status, TaskRunStatus::Succeeded);
+    let ran = execute_as(&socket, &agent, bot.id, list_items("{}")).await;
+    assert!(matches!(ran, Outcome::Text(_)), "{ran:?}");
     let executed_calls = server.state.lock().unwrap().executed.clone();
     assert_eq!(executed_calls.len(), 1);
     assert_eq!(executed_calls[0].1["account"], Value::String(account_id));
@@ -1078,22 +991,29 @@ async fn composio_connect_consumer_key_flow_and_deduped_401() {
 }
 
 struct TestDaemon {
-    _dir: TempDir,
+    dir: TempDir,
+    socket: PathBuf,
+    agent: FakeAgent,
     shutdown: oneshot::Sender<()>,
     daemon_task: tokio::task::JoinHandle<Result<(), mango_daemon::DaemonError>>,
 }
 
 impl TestDaemon {
     async fn start(prefix: &str, api_key: &str) -> (Self, MockComposioServer, Client) {
-        let dir = TempDir::new(prefix);
-        let socket = dir.0.join("mango.sock");
         let server = MockComposioServer::start(api_key).await;
+        let (daemon, client) = Self::open(TempDir::new(prefix), &server, api_key).await;
+        (daemon, server, client)
+    }
+
+    async fn open(dir: TempDir, server: &MockComposioServer, api_key: &str) -> (Self, Client) {
+        let socket = dir.0.join("mango.sock");
+        let agent = FakeAgent::install(&dir.0);
         let host = FakeHost::default();
         host.set_secret(COMPOSIO_VAULT_ENTRY, api_key);
         let service = BotsService::open(
             BotsConfig {
                 state_dir: dir.0.join("state"),
-                providers_file: dir.0.join("providers.toml"),
+                providers_file: agent.providers_file(),
                 mango_program: PathBuf::from("mango"),
                 daemon_socket: socket.clone(),
                 composio_base_url: Some(server.base_url.clone()),
@@ -1128,13 +1048,38 @@ impl TestDaemon {
         let client = Client::connect_unix(&socket).await.unwrap();
         (
             Self {
-                _dir: dir,
+                dir,
+                socket,
+                agent,
                 shutdown,
                 daemon_task,
             },
-            server,
             client,
         )
+    }
+
+    async fn reopen(
+        self,
+        server: &MockComposioServer,
+        api_key: &str,
+        change: impl FnOnce(&Connection),
+    ) -> (Self, Client) {
+        let Self {
+            dir,
+            socket,
+            shutdown,
+            daemon_task,
+            ..
+        } = self;
+        let _ = shutdown.send(());
+        let _ = daemon_task.await;
+        let _ = std::fs::remove_file(socket);
+        change(&Connection::open(dir.0.join("state/bots.sqlite3")).unwrap());
+        Self::open(dir, server, api_key).await
+    }
+
+    async fn execute(&self, bot: BotId) -> Outcome {
+        execute_as(&self.socket, &self.agent, bot, list_items("{}")).await
     }
 
     async fn stop(self) {
@@ -1165,44 +1110,10 @@ async fn composio_connect_isolates_bots_supports_multi_account_reconnect_and_dis
         assert!(github.connected_account_id.is_none());
     }
 
-    let mango_task = match send(
-        &mut client,
-        BotsRequest::CreateTask {
-            bot: bot_mango.id,
-            spec: AutomatedTaskSpec {
-                name: "Mango github check".to_owned(),
-                toolkit: "github".to_owned(),
-                action: "GITHUB_LIST_ITEMS".to_owned(),
-                params_json: "{}".to_owned(),
-                schedule_secs: 0,
-                enabled: false,
-            },
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-    let failed_mango_run = match send(
-        &mut client,
-        BotsRequest::RunTask {
-            bot: bot_mango.id,
-            task: mango_task.id,
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-    assert_eq!(failed_mango_run.last_status, TaskRunStatus::Failed);
+    let failed_mango_run = daemon.execute(bot_mango.id).await;
     assert!(
-        failed_mango_run
-            .last_output
-            .as_deref()
-            .unwrap_or_default()
-            .contains("No connected Composio account")
+        matches!(&failed_mango_run, Outcome::Failed(reason) if reason.contains("No connected Composio account")),
+        "{failed_mango_run:?}"
     );
     assert!(server.state.lock().unwrap().executed.is_empty());
 
@@ -1264,52 +1175,10 @@ async fn composio_connect_isolates_bots_supports_multi_account_reconnect_and_dis
     assert_ne!(mango_acc, lydia_acc);
     server.activate_account(&mango_acc);
 
-    let lydia_task = match send(
-        &mut client,
-        BotsRequest::CreateTask {
-            bot: bot_lydia.id,
-            spec: AutomatedTaskSpec {
-                name: "Lydia github check".to_owned(),
-                toolkit: "github".to_owned(),
-                action: "GITHUB_LIST_ITEMS".to_owned(),
-                params_json: "{}".to_owned(),
-                schedule_secs: 0,
-                enabled: false,
-            },
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-    let ran_lydia = match send(
-        &mut client,
-        BotsRequest::RunTask {
-            bot: bot_lydia.id,
-            task: lydia_task.id,
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-    assert_eq!(ran_lydia.last_status, TaskRunStatus::Succeeded);
-
-    let ran_mango = match send(
-        &mut client,
-        BotsRequest::RunTask {
-            bot: bot_mango.id,
-            task: mango_task.id,
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-    assert_eq!(ran_mango.last_status, TaskRunStatus::Succeeded);
+    let ran_lydia = daemon.execute(bot_lydia.id).await;
+    assert!(matches!(ran_lydia, Outcome::Text(_)), "{ran_lydia:?}");
+    let ran_mango = daemon.execute(bot_mango.id).await;
+    assert!(matches!(ran_mango, Outcome::Text(_)), "{ran_mango:?}");
     {
         let executed = server.state.lock().unwrap().executed.clone();
         assert_eq!(executed.len(), 2);
@@ -1408,19 +1277,11 @@ async fn composio_connect_isolates_bots_supports_multi_account_reconnect_and_dis
         Some(mango_acc.as_str())
     );
 
-    let mango_run_after = match send(
-        &mut client,
-        BotsRequest::RunTask {
-            bot: bot_mango.id,
-            task: mango_task.id,
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-    assert_eq!(mango_run_after.last_status, TaskRunStatus::Succeeded);
+    let mango_run_after = daemon.execute(bot_mango.id).await;
+    assert!(
+        matches!(mango_run_after, Outcome::Text(_)),
+        "{mango_run_after:?}"
+    );
 
     daemon.stop().await;
 }
@@ -1432,25 +1293,32 @@ async fn composio_connect_migrates_unique_legacy_owner_without_leaking_to_other_
     let bot_owner = create_bot(&mut client, "LegacyOwner").await;
     let bot_other = create_bot(&mut client, "OtherBot").await;
 
-    let legacy_task = match send(
-        &mut client,
-        BotsRequest::CreateTask {
-            bot: bot_owner.id,
-            spec: AutomatedTaskSpec {
-                name: "Existing github sync".to_owned(),
-                toolkit: "github".to_owned(),
-                action: "GITHUB_LIST_ITEMS".to_owned(),
-                params_json: "{}".to_owned(),
-                schedule_secs: 0,
-                enabled: false,
-            },
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
+    let (daemon, mut client) = daemon
+        .reopen(&server, "ck_legacy_key", |db| {
+            db.execute_batch(
+                "CREATE TABLE automated_tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    bot INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    toolkit TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    params_json TEXT NOT NULL,
+                    schedule_secs INTEGER NOT NULL,
+                    enabled INTEGER NOT NULL,
+                    last_run_ms INTEGER,
+                    last_status TEXT NOT NULL DEFAULT 'idle',
+                    last_output TEXT
+                );",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO automated_tasks (bot, name, toolkit, action, params_json, schedule_secs, enabled)
+                 VALUES (?1, 'Existing github sync', 'github', 'GITHUB_LIST_ITEMS', '{}', 0, 0)",
+                [bot_owner.id.0],
+            )
+            .unwrap();
+        })
+        .await;
 
     let other_status = match send(&mut client, BotsRequest::ComposioStatus(bot_other.id)).await {
         BotsResponse::ComposioStatus(overview) => overview,
@@ -1481,19 +1349,8 @@ async fn composio_connect_migrates_unique_legacy_owner_without_leaking_to_other_
         Some("github_legacy_owner")
     );
 
-    let ran_legacy = match send(
-        &mut client,
-        BotsRequest::RunTask {
-            bot: bot_owner.id,
-            task: legacy_task.id,
-        },
-    )
-    .await
-    {
-        BotsResponse::Task(task) => task,
-        other => panic!("expected Task, got {other:?}"),
-    };
-    assert_eq!(ran_legacy.last_status, TaskRunStatus::Succeeded);
+    let ran_legacy = daemon.execute(bot_owner.id).await;
+    assert!(matches!(ran_legacy, Outcome::Text(_)), "{ran_legacy:?}");
 
     assert_eq!(
         send(

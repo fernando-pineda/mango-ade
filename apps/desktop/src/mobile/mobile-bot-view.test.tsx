@@ -584,7 +584,7 @@ describe("MobileBotView header actions menu", () => {
     vi.unstubAllGlobals()
   })
 
-  it("removes composer + button and wires Connect MCPs, Automate tasks, View screen, Edit bot, and Delete bot from header menu", async () => {
+  it("removes composer + button and wires Connect MCPs, Scheduled tasks, View screen, Edit bot, and Delete bot from header menu", async () => {
     const root = createRoot(harness.container as unknown as HTMLElement)
     try {
       await act(async () => {
@@ -605,7 +605,7 @@ describe("MobileBotView header actions menu", () => {
 
       openMenu()
       expect(harness.doc.querySelector('[data-bot-action="connect-mcps"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="automate-tasks"]')).not.toBeNull()
+      expect(harness.doc.querySelector('[data-bot-action="scheduled-tasks"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="view-screen"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="edit-bot"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="delete-bot"]')).not.toBeNull()
@@ -617,7 +617,7 @@ describe("MobileBotView header actions menu", () => {
 
       openMenu()
       act(() => {
-        harness.doc.querySelector('[data-bot-action="automate-tasks"]')?.click()
+        harness.doc.querySelector('[data-bot-action="scheduled-tasks"]')?.click()
       })
       expect(harness.container.querySelector("[data-mock-tasks-open]")).not.toBeNull()
 

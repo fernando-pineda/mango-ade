@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { XIcon } from "@/components/animate-ui/icons/x"
@@ -12,10 +12,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea"
 import type { PlaceId } from "@/lib/ipc"
 
+import type { Bot } from "./ipc"
 import {
-  SCHEDULE_PRESETS,
-  botComposioActions,
-  botComposioStatus,
+  CUSTOM_CRON,
+  SCHEDULE_CHOICES,
   botCreateTask,
   botDeleteTask,
   botRunTask,
@@ -23,144 +23,106 @@ import {
   botUpdateTask,
   formatRunTimestamp,
   formatSchedule,
-  sortIntegrations,
-  validateParamsJson,
-  type AutomatedTask,
-  type ComposioActionInfo,
-  type ComposioIntegration,
-  type ComposioOverview,
+  isPending,
+  scheduleChoice,
+  scheduleFromChoice,
+  taskSpec,
+  type ScheduledTask,
   type TaskRunStatus,
-} from "./composio-tasks"
-import type { Bot } from "./ipc"
-import { ProviderIcon } from "./provider-icon"
+} from "./scheduled-tasks"
 import { chatRevisionStore } from "./store"
+
+const PENDING_POLL_MS = 2000
+const IDLE_POLL_MS = 15000
+
+function StatusDot({ className }: { className: string }) {
+  return <span className={`size-1.5 rounded-full ${className}`} />
+}
 
 function TaskStatus({ status }: { status: TaskRunStatus }) {
   switch (status) {
     case "succeeded":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
-          <span className="size-1.5 rounded-full bg-emerald-500" />
+          <StatusDot className="bg-emerald-500" />
           Completed
         </span>
       )
     case "failed":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-destructive">
-          <span className="size-1.5 rounded-full bg-destructive" />
+          <StatusDot className="bg-destructive" />
           Failed
         </span>
       )
+    case "skipped":
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-amber-500">
+          <StatusDot className="bg-amber-500" />
+          Skipped
+        </span>
+      )
     case "running":
+    case "queued":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
           <LoaderIcon animate loop size={11} />
-          Running
+          {status === "running" ? "Running" : "Queued"}
         </span>
       )
     case "idle":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="size-1.5 rounded-full bg-muted-foreground/40" />
+          <StatusDot className="bg-muted-foreground/40" />
           Idle
         </span>
       )
   }
 }
 
-function CreateTaskForm({
+export function TaskForm({
   place,
   botId,
-  integrations,
-  onCreated,
+  task,
+  onSaved,
   onCancel,
 }: {
   place: PlaceId
   botId: number
-  integrations: readonly ComposioIntegration[]
-  onCreated: (task: AutomatedTask) => void
+  task?: ScheduledTask
+  onSaved: (task: ScheduledTask) => void
   onCancel: () => void
 }) {
-  const defaultToolkit =
-    integrations.find((item) => item.state === "connected")?.toolkit ?? integrations[0]?.toolkit ?? ""
-  const [name, setName] = useState("")
-  const [toolkit, setToolkit] = useState(defaultToolkit)
-  const [action, setAction] = useState("")
-  const [paramsJson, setParamsJson] = useState("{}")
-  const [scheduleSecs, setScheduleSecs] = useState("900")
-  const [enabled, setEnabled] = useState(true)
-  const [loadedActions, setLoadedActions] = useState<{ toolkit: string; items: ComposioActionInfo[] } | null>(null)
+  const [name, setName] = useState(task?.name ?? "")
+  const [prompt, setPrompt] = useState(task?.prompt ?? "")
+  const [choice, setChoice] = useState(task === undefined ? "every:86400" : scheduleChoice(task.schedule))
+  const [expression, setExpression] = useState(task?.schedule.kind === "cron" ? task.schedule.expression : "0 9 * * 1-5")
+  const [enabled, setEnabled] = useState(task?.enabled ?? true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const trimmedToolkit = toolkit.trim()
-  const actions = loadedActions?.toolkit === trimmedToolkit ? loadedActions.items : []
-  const loadingActions = trimmedToolkit !== "" && loadedActions?.toolkit !== trimmedToolkit
-
-  useEffect(() => {
-    if (trimmedToolkit === "") return
-    let current = true
-    botComposioActions(place, botId, trimmedToolkit).then(
-      (loaded) => {
-        if (!current) return
-        setLoadedActions({ toolkit: trimmedToolkit, items: loaded })
-        setAction((previous) => (previous.trim() === "" ? (loaded[0]?.slug ?? "") : previous))
-      },
-      () => {
-        if (!current) return
-        setLoadedActions({ toolkit: trimmedToolkit, items: [] })
-      },
-    )
-    return () => {
-      current = false
-    }
-  }, [place, botId, trimmedToolkit])
-
-  const selectableIntegrations = useMemo(() => {
-    const selected = integrations.find((item) => item.toolkit === toolkit)
-    const connected = integrations.filter((item) => item.state === "connected")
-    const base = connected.length > 0 ? connected : integrations.slice(0, 50)
-    if (selected !== undefined && !base.some((item) => item.toolkit === selected.toolkit)) {
-      return [selected, ...base]
-    }
-    return base
-  }, [integrations, toolkit])
-
   const handleSubmit = (event: React.SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const cleanName = name.trim()
-    const cleanToolkit = toolkit.trim().toLowerCase()
-    const cleanAction = action.trim()
-    if (cleanName === "") {
+    const spec = { name: name.trim(), prompt: prompt.trim(), schedule: scheduleFromChoice(choice, expression), enabled }
+    if (spec.name === "") {
       setError("Enter a task name.")
       return
     }
-    if (cleanToolkit === "") {
-      setError("Select or enter an MCP.")
+    if (spec.prompt === "") {
+      setError("Enter what the bot should do.")
       return
     }
-    if (cleanAction === "") {
-      setError("Select or enter an MCP action.")
-      return
-    }
-    const paramsError = validateParamsJson(paramsJson)
-    if (paramsError !== null) {
-      setError(paramsError)
+    if (spec.schedule.kind === "cron" && spec.schedule.expression === "") {
+      setError("Enter a cron expression.")
       return
     }
     setSubmitting(true)
     setError(null)
-    botCreateTask(place, botId, {
-      name: cleanName,
-      toolkit: cleanToolkit,
-      action: cleanAction,
-      paramsJson: paramsJson.trim() === "" ? "{}" : paramsJson.trim(),
-      scheduleSecs: Number.parseInt(scheduleSecs, 10) || 0,
-      enabled,
-    }).then(
-      (created) => {
+    const saving = task === undefined ? botCreateTask(place, botId, spec) : botUpdateTask(place, botId, task.id, spec)
+    saving.then(
+      (saved) => {
         setSubmitting(false)
-        onCreated(created)
+        onSaved(saved)
       },
       (failure: unknown) => {
         setSubmitting(false)
@@ -169,16 +131,16 @@ function CreateTaskForm({
     )
   }
 
-  const selectedIntegration = integrations.find((item) => item.toolkit === toolkit)
-
   return (
     <form
       className="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
-      data-slot="create-task-form"
+      data-slot="task-form"
       onSubmit={handleSubmit}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">New automated task</span>
+        <span className="text-xs font-medium text-foreground">
+          {task === undefined ? "New scheduled task" : `Edit ${task.name}`}
+        </span>
         <Button size="xs" type="button" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
@@ -189,7 +151,7 @@ function CreateTaskForm({
           <span className="text-[11px] text-muted-foreground">Name</span>
           <Input
             className="h-8 text-xs"
-            placeholder="Check open issues"
+            placeholder="Morning digest"
             value={name}
             onChange={(event) => {
               setName(event.target.value)
@@ -200,110 +162,48 @@ function CreateTaskForm({
         <label className="flex flex-col gap-1">
           <span className="text-[11px] text-muted-foreground">Schedule</span>
           <Select
-            value={scheduleSecs}
+            value={choice}
             onValueChange={(next) => {
-              if (typeof next === "string") setScheduleSecs(next)
+              if (typeof next === "string") setChoice(next)
             }}
           >
             <SelectTrigger className="h-8 w-full text-xs">
-              <SelectValue />
+              <SelectValue>{SCHEDULE_CHOICES.find((item) => item.value === choice)?.label ?? formatSchedule(scheduleFromChoice(choice, expression))}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              {SCHEDULE_PRESETS.map((preset) => (
-                <SelectItem key={preset.value} value={preset.value}>
-                  {preset.label}
+              {SCHEDULE_CHOICES.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </label>
-
-        <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">MCP</span>
-          {selectableIntegrations.length > 0 ? (
-            <Select
-              value={toolkit}
-              onValueChange={(next) => {
-                if (typeof next !== "string") return
-                setToolkit(next)
-                setAction("")
-              }}
-            >
-              <SelectTrigger className="h-8 w-full text-xs">
-                <SelectValue placeholder="Choose MCP">
-                  {selectedIntegration !== undefined ? selectedIntegration.label : toolkit}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {selectableIntegrations.map((item) => (
-                  <SelectItem key={item.toolkit} value={item.toolkit}>
-                    <span className="flex items-center gap-2">
-                      <ProviderIcon label={item.label} logo={item.logo} size={15} toolkit={item.toolkit} />
-                      <span>{item.label}</span>
-                      {item.state === "connected" ? (
-                        <span className="text-[10px] text-emerald-500">Connected</span>
-                      ) : null}
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : (
-            <Input
-              className="h-8 text-xs"
-              placeholder="github"
-              value={toolkit}
-              onChange={(event) => {
-                setToolkit(event.target.value)
-              }}
-            />
-          )}
-        </div>
-
-        <div className="flex flex-col gap-1">
-          <span className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>Action</span>
-            {loadingActions ? <LoaderIcon animate loop size={11} /> : null}
-          </span>
-          {actions.length > 0 ? (
-            <Select
-              value={action}
-              onValueChange={(next) => {
-                if (typeof next === "string") setAction(next)
-              }}
-            >
-              <SelectTrigger className="h-8 w-full text-xs">
-                <SelectValue placeholder="Choose action" />
-              </SelectTrigger>
-              <SelectContent>
-                {actions.map((item) => (
-                  <SelectItem key={item.slug} value={item.slug}>
-                    {item.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : (
-            <Input
-              className="h-8 font-mono text-xs"
-              placeholder="GITHUB_LIST_ISSUES"
-              value={action}
-              onChange={(event) => {
-                setAction(event.target.value)
-              }}
-            />
-          )}
-        </div>
       </div>
 
+      {choice === CUSTOM_CRON ? (
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] text-muted-foreground">Cron (minute hour day month weekday, local time)</span>
+          <Input
+            className="h-8 font-mono text-xs"
+            placeholder="0 9 * * 1-5"
+            value={expression}
+            onChange={(event) => {
+              setExpression(event.target.value)
+            }}
+          />
+        </label>
+      ) : null}
+
       <label className="flex flex-col gap-1">
-        <span className="text-[11px] text-muted-foreground">Parameters (JSON)</span>
+        <span className="text-[11px] text-muted-foreground">Prompt</span>
         <Textarea
-          className="min-h-14 font-mono text-xs"
-          rows={2}
-          value={paramsJson}
+          className="min-h-20 text-xs"
+          placeholder="Summarize my unread email and the open pull requests that need me."
+          rows={3}
+          value={prompt}
           onChange={(event) => {
-            setParamsJson(event.target.value)
+            setPrompt(event.target.value)
           }}
         />
       </label>
@@ -311,12 +211,12 @@ function CreateTaskForm({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
           <Switch checked={enabled} onCheckedChange={setEnabled} />
-          Enabled immediately
+          Enabled
         </label>
 
         <Button disabled={submitting} size="sm" type="submit">
           {submitting ? <LoaderIcon animate loop size={12} /> : null}
-          Create task
+          {task === undefined ? "Create task" : "Save task"}
         </Button>
       </div>
 
@@ -329,82 +229,61 @@ function CreateTaskForm({
   )
 }
 
+function nextRunLabel(task: ScheduledTask): string {
+  if (task.nextRunMs !== null) return `Next ${formatRunTimestamp(task.nextRunMs)}`
+  return `Last ${formatRunTimestamp(task.lastRunMs)}`
+}
+
 export function TasksDialogBody({
   botName,
-  overview,
   tasks,
   loading,
   loaded,
   loadError,
   actionError,
-  creatingTask,
+  editing,
   busyTaskIds,
   onStartCreate,
   onRefresh,
+  onEditTask,
   onToggleTask,
   onRunTask,
   onDeleteTask,
-  createForm,
+  form,
 }: {
   botName: string
-  overview: ComposioOverview | null
-  tasks: readonly AutomatedTask[]
+  tasks: readonly ScheduledTask[]
   loading: boolean
   loaded: boolean
   loadError: string | null
   actionError: string | null
-  creatingTask: boolean
+  editing: boolean
   busyTaskIds: ReadonlySet<number>
   onStartCreate: () => void
   onRefresh: () => void
-  onToggleTask: (task: AutomatedTask, enabled: boolean) => void
-  onRunTask: (task: AutomatedTask) => void
-  onDeleteTask: (task: AutomatedTask) => void
-  createForm?: React.ReactNode
+  onEditTask: (task: ScheduledTask) => void
+  onToggleTask: (task: ScheduledTask, enabled: boolean) => void
+  onRunTask: (task: ScheduledTask) => void
+  onDeleteTask: (task: ScheduledTask) => void
+  form?: React.ReactNode
 }) {
-  const sortedIntegrations = useMemo(
-    () => sortIntegrations(overview?.integrations ?? []),
-    [overview],
-  )
-
-  const integrationBySlug = useMemo(() => {
-    const map = new Map<string, ComposioIntegration>()
-    for (const item of sortedIntegrations) {
-      map.set(item.toolkit, item)
-    }
-    return map
-  }, [sortedIntegrations])
-
   return (
     <>
       <div className="flex items-center justify-between gap-3 border-b border-border px-3.5 py-3 sm:px-5 sm:py-3.5">
         <div className="flex min-w-0 items-center gap-2">
-          <DialogTitle className="truncate text-sm font-semibold text-foreground">
-            Automated tasks
-          </DialogTitle>
+          <DialogTitle className="truncate text-sm font-semibold text-foreground">Scheduled tasks</DialogTitle>
           <Badge className="font-normal" variant="secondary">
             {botName}
           </Badge>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {!creatingTask ? (
-            <Button
-              disabled={overview !== null && !overview.configured}
-              size="xs"
-              type="button"
-              onClick={onStartCreate}
-            >
+          {!editing ? (
+            <Button size="xs" type="button" onClick={onStartCreate}>
               New task
             </Button>
           ) : null}
-          <Button
-            disabled={loading}
-            size="xs"
-            type="button"
-            variant="ghost"
-            onClick={onRefresh}
-          >
+          <Button disabled={loading} size="xs" type="button" variant="ghost" onClick={onRefresh}>
             {loading ? <LoaderIcon animate loop size={12} /> : null}
             Refresh
           </Button>
@@ -419,12 +298,6 @@ export function TasksDialogBody({
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3 sm:px-5">
-        {overview !== null && !overview.configured && loadError === null ? (
-          <p className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
-            Add your Composio API key in Connect MCPs to create and run automated tasks.
-          </p>
-        ) : null}
-
         {loadError !== null || actionError !== null ? (
           <p
             className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
@@ -434,89 +307,69 @@ export function TasksDialogBody({
           </p>
         ) : null}
 
-        {creatingTask ? createForm : null}
+        {editing ? form : null}
 
         {!loaded && loadError === null ? (
           <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
             <LoaderIcon animate loop size={13} />
-            Loading automated tasks...
+            Loading scheduled tasks...
           </div>
         ) : (
           <div className="overflow-hidden rounded-lg border border-border">
             <Table className="table-fixed" data-slot="tasks-table">
               <TableHeader>
                 <TableRow className="bg-muted/30 hover:bg-muted/30">
-                  <TableHead className="w-[46%] sm:w-[30%]">Task</TableHead>
-                  <TableHead className="hidden sm:table-cell sm:w-[22%]">MCP</TableHead>
-                  <TableHead className="hidden md:table-cell md:w-[15%]">Schedule</TableHead>
-                  <TableHead className="w-[24%] sm:w-[13%]">Status</TableHead>
-                  <TableHead className="w-[30%] text-right sm:w-[20%]">Actions</TableHead>
+                  <TableHead className="w-[46%] sm:w-[40%]">Task</TableHead>
+                  <TableHead className="hidden md:table-cell md:w-[18%]">Schedule</TableHead>
+                  <TableHead className="w-[22%] sm:w-[14%]">Status</TableHead>
+                  <TableHead className="w-[32%] text-right sm:w-[28%]">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {tasks.length === 0 ? (
                   <TableRow className="hover:bg-transparent">
-                    <TableCell className="py-10 text-center text-xs whitespace-normal text-muted-foreground" colSpan={5}>
-                      No automated tasks yet. Create one to run MCP actions on a schedule or manually.
+                    <TableCell className="py-10 text-center text-xs whitespace-normal text-muted-foreground" colSpan={4}>
+                      No scheduled tasks yet. Create one to have the bot run a prompt on a schedule or on demand.
                     </TableCell>
                   </TableRow>
                 ) : (
                   tasks.map((task) => {
                     const busy = busyTaskIds.has(task.id)
-                    const matched = integrationBySlug.get(task.toolkit)
-                    const providerLabel = matched?.label ?? task.toolkit
                     return (
                       <TableRow key={task.id} data-task-id={String(task.id)}>
                         <TableCell className="whitespace-normal">
                           <div className="flex min-w-0 flex-col gap-1">
                             <span className="truncate text-xs font-medium text-foreground">{task.name}</span>
-                            <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground sm:hidden">
-                              <ProviderIcon
-                                label={providerLabel}
-                                logo={matched?.logo}
-                                size={14}
-                                toolkit={task.toolkit}
-                              />
-                              <span className="truncate">{providerLabel}</span>
-                              <span>·</span>
-                              <span className="shrink-0">{formatSchedule(task.scheduleSecs)}</span>
-                            </div>
+                            <p className="line-clamp-2 text-[11px] text-muted-foreground" title={task.prompt}>
+                              {task.prompt}
+                            </p>
+                            <span className="truncate text-[11px] text-muted-foreground md:hidden">
+                              {formatSchedule(task.schedule)} · {nextRunLabel(task)}
+                            </span>
                             {task.lastOutput !== null && task.lastOutput.trim() !== "" ? (
-                              <p className="line-clamp-2 font-mono text-[11px] text-muted-foreground">
+                              <p
+                                className="line-clamp-2 font-mono text-[11px] text-muted-foreground/80"
+                                data-slot="task-output"
+                                title={task.lastOutput}
+                              >
                                 {task.lastOutput}
                               </p>
                             ) : null}
                           </div>
                         </TableCell>
-                        <TableCell className="hidden sm:table-cell">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <ProviderIcon
-                              label={providerLabel}
-                              logo={matched?.logo}
-                              size={18}
-                              toolkit={task.toolkit}
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-xs text-foreground">{providerLabel}</p>
-                              <p className="truncate font-mono text-[10px] text-muted-foreground" title={task.action}>
-                                {task.action}
-                              </p>
-                            </div>
-                          </div>
-                        </TableCell>
                         <TableCell className="hidden md:table-cell">
                           <div className="flex min-w-0 flex-col">
-                            <span className="truncate text-xs text-foreground">{formatSchedule(task.scheduleSecs)}</span>
-                            <span className="truncate text-[11px] text-muted-foreground">
-                              {formatRunTimestamp(task.lastRunMs)}
+                            <span className="truncate text-xs text-foreground" title={formatSchedule(task.schedule)}>
+                              {formatSchedule(task.schedule)}
                             </span>
+                            <span className="truncate text-[11px] text-muted-foreground">{nextRunLabel(task)}</span>
                           </div>
                         </TableCell>
                         <TableCell>
-                          <TaskStatus status={busy ? "running" : task.lastStatus} />
+                          <TaskStatus status={task.lastStatus} />
                         </TableCell>
                         <TableCell className="text-right">
-                          <div className="inline-flex items-center justify-end gap-1">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1">
                             <Switch
                               aria-label={`Enable ${task.name}`}
                               checked={task.enabled}
@@ -526,7 +379,7 @@ export function TasksDialogBody({
                               }}
                             />
                             <Button
-                              disabled={busy}
+                              disabled={busy || isPending(task)}
                               size="xs"
                               type="button"
                               variant="outline"
@@ -535,6 +388,18 @@ export function TasksDialogBody({
                               }}
                             >
                               Run
+                            </Button>
+                            <Button
+                              aria-label={`Edit ${task.name}`}
+                              disabled={busy}
+                              size="xs"
+                              type="button"
+                              variant="ghost"
+                              onClick={() => {
+                                onEditTask(task)
+                              }}
+                            >
+                              Edit
                             </Button>
                             <Button
                               aria-label={`Delete ${task.name}`}
@@ -564,6 +429,8 @@ export function TasksDialogBody({
   )
 }
 
+type Editing = { kind: "none" } | { kind: "new" } | { kind: "edit"; task: ScheduledTask }
+
 export function TasksDialog({
   place,
   bot,
@@ -575,25 +442,19 @@ export function TasksDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const [overview, setOverview] = useState<ComposioOverview | null>(null)
-  const [tasks, setTasks] = useState<AutomatedTask[]>([])
+  const [tasks, setTasks] = useState<ScheduledTask[]>([])
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [creatingTask, setCreatingTask] = useState(false)
+  const [editing, setEditing] = useState<Editing>({ kind: "none" })
   const [busyTaskIds, setBusyTaskIds] = useState<ReadonlySet<number>>(() => new Set())
 
   const refresh = useCallback(async () => {
     setLoading(true)
     setLoadError(null)
     try {
-      const [nextTasks, nextOverview] = await Promise.all([
-        botTasks(place, bot.id),
-        botComposioStatus(place, bot.id).catch(() => null),
-      ])
-      setTasks(nextTasks)
-      if (nextOverview !== null) setOverview(nextOverview)
+      setTasks(await botTasks(place, bot.id))
       setLoaded(true)
     } catch (failure) {
       setLoadError(String(failure))
@@ -605,14 +466,10 @@ export function TasksDialog({
   useEffect(() => {
     if (!open) return
     let current = true
-    Promise.all([
-      botTasks(place, bot.id),
-      botComposioStatus(place, bot.id).catch(() => null),
-    ]).then(
-      ([nextTasks, nextOverview]) => {
+    botTasks(place, bot.id).then(
+      (nextTasks) => {
         if (!current) return
         setTasks(nextTasks)
-        if (nextOverview !== null) setOverview(nextOverview)
         setLoaded(true)
         setLoadError(null)
       },
@@ -625,71 +482,48 @@ export function TasksDialog({
     }
   }, [open, place, bot.id])
 
-  const sortedIntegrations = useMemo(
-    () => sortIntegrations(overview?.integrations ?? []),
-    [overview],
-  )
-
-  const setTaskBusy = (taskId: number, busy: boolean) => {
-    setBusyTaskIds((previous) => {
-      const next = new Set(previous)
-      if (busy) next.add(taskId)
-      else next.delete(taskId)
-      return next
-    })
-  }
-
-  const handleToggleTask = (task: AutomatedTask, enabled: boolean) => {
-    setTaskBusy(task.id, true)
-    setActionError(null)
-    botUpdateTask(place, bot.id, task.id, {
-      name: task.name,
-      toolkit: task.toolkit,
-      action: task.action,
-      paramsJson: task.paramsJson,
-      scheduleSecs: task.scheduleSecs,
-      enabled,
-    }).then(
-      (updated) => {
-        setTasks((previous) => previous.map((item) => (item.id === updated.id ? updated : item)))
-        setTaskBusy(task.id, false)
-      },
-      (failure: unknown) => {
-        setTaskBusy(task.id, false)
-        setActionError(`Failed to update task: ${String(failure)}`)
-      },
-    )
-  }
-
-  const handleRunTask = (task: AutomatedTask) => {
-    setTaskBusy(task.id, true)
-    setActionError(null)
-    botRunTask(place, bot.id, task.id).then(
-      (updated) => {
-        setTasks((previous) => previous.map((item) => (item.id === updated.id ? updated : item)))
-        setTaskBusy(task.id, false)
-        chatRevisionStore.set(chatRevisionStore.get() + 1)
-      },
-      (failure: unknown) => {
-        setTaskBusy(task.id, false)
-        setActionError(`Failed to run task: ${String(failure)}`)
-      },
-    )
-  }
-
-  const handleDeleteTask = (task: AutomatedTask) => {
-    setTaskBusy(task.id, true)
-    setActionError(null)
-    botDeleteTask(place, bot.id, task.id).then(
+  const pending = tasks.some(isPending)
+  useEffect(() => {
+    if (!open) return
+    const timer = setInterval(
       () => {
-        setTasks((previous) => previous.filter((item) => item.id !== task.id))
-        setTaskBusy(task.id, false)
+        botTasks(place, bot.id).then(setTasks, () => {})
+      },
+      pending ? PENDING_POLL_MS : IDLE_POLL_MS,
+    )
+    return () => {
+      clearInterval(timer)
+    }
+  }, [open, pending, place, bot.id])
+
+  const replaceTask = (updated: ScheduledTask) => {
+    setTasks((previous) => previous.map((item) => (item.id === updated.id ? updated : item)))
+  }
+
+  const withBusy = <T,>(task: ScheduledTask, verb: string, work: Promise<T>, done: (result: T) => void) => {
+    setBusyTaskIds((previous) => new Set(previous).add(task.id))
+    setActionError(null)
+    const release = () => {
+      setBusyTaskIds((previous) => {
+        const next = new Set(previous)
+        next.delete(task.id)
+        return next
+      })
+    }
+    work.then(
+      (result) => {
+        release()
+        done(result)
       },
       (failure: unknown) => {
-        setTaskBusy(task.id, false)
-        setActionError(`Failed to delete task: ${String(failure)}`)
+        release()
+        setActionError(`Failed to ${verb} task: ${String(failure)}`)
       },
     )
+  }
+
+  const closeForm = () => {
+    setEditing({ kind: "none" })
   }
 
   return (
@@ -702,35 +536,53 @@ export function TasksDialog({
           actionError={actionError}
           botName={bot.spec.name}
           busyTaskIds={busyTaskIds}
-          createForm={
-            <CreateTaskForm
-              botId={bot.id}
-              integrations={sortedIntegrations}
-              place={place}
-              onCancel={() => {
-                setCreatingTask(false)
-              }}
-              onCreated={(created) => {
-                setTasks((previous) => [created, ...previous])
-                setCreatingTask(false)
-              }}
-            />
+          editing={editing.kind !== "none"}
+          form={
+            editing.kind === "none" ? null : (
+              <TaskForm
+                key={editing.kind === "edit" ? editing.task.id : "new"}
+                botId={bot.id}
+                place={place}
+                task={editing.kind === "edit" ? editing.task : undefined}
+                onCancel={closeForm}
+                onSaved={(saved) => {
+                  setTasks((previous) =>
+                    previous.some((item) => item.id === saved.id)
+                      ? previous.map((item) => (item.id === saved.id ? saved : item))
+                      : [...previous, saved],
+                  )
+                  closeForm()
+                }}
+              />
+            )
           }
-          creatingTask={creatingTask}
           loadError={loadError}
           loaded={loaded}
           loading={loading}
-          overview={overview}
           tasks={tasks}
-          onDeleteTask={handleDeleteTask}
+          onDeleteTask={(task) => {
+            withBusy(task, "delete", botDeleteTask(place, bot.id, task.id), () => {
+              setTasks((previous) => previous.filter((item) => item.id !== task.id))
+            })
+          }}
+          onEditTask={(task) => {
+            setEditing({ kind: "edit", task })
+          }}
           onRefresh={() => {
             void refresh()
           }}
-          onRunTask={handleRunTask}
-          onStartCreate={() => {
-            setCreatingTask(true)
+          onRunTask={(task) => {
+            withBusy(task, "run", botRunTask(place, bot.id, task.id), (updated) => {
+              replaceTask(updated)
+              chatRevisionStore.set(chatRevisionStore.get() + 1)
+            })
           }}
-          onToggleTask={handleToggleTask}
+          onStartCreate={() => {
+            setEditing({ kind: "new" })
+          }}
+          onToggleTask={(task, enabled) => {
+            withBusy(task, "update", botUpdateTask(place, bot.id, task.id, { ...taskSpec(task), enabled }), replaceTask)
+          }}
         />
       </DialogContent>
     </Dialog>
