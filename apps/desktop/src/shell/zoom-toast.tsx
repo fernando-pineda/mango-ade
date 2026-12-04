@@ -1,6 +1,5 @@
-import { AnimatePresence } from "motion/react"
+import { Toast } from "rift-ds"
 
-import { HaloPolishedNotification } from "@/components/ui/halo-notification"
 import { createStore } from "@/lib/store"
 
 const VISIBLE_MS = 1200
@@ -19,13 +18,10 @@ export function showZoom(percent: number) {
 
 export function ZoomToast() {
   const percent = shownZoom.use((value) => value)
+  if (percent === null) return null
   return (
-    <div className="pointer-events-none fixed bottom-6 left-1/2 z-40 w-36 -translate-x-1/2">
-      <AnimatePresence initial={false}>
-        {percent === null ? null : (
-          <HaloPolishedNotification key="zoom" messageKey={String(percent)} title={`Zoom ${String(percent)}%`} />
-        )}
-      </AnimatePresence>
+    <div className="pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2">
+      <Toast className="min-w-0" icon="zoom_in" title={`Zoom ${String(percent)}%`} variant="neutral" />
     </div>
   )
 }

@@ -1,6 +1,5 @@
-import { AnimatePresence } from "motion/react"
+import { Toast } from "rift-ds"
 
-import { HaloPolishedNotification } from "@/components/ui/halo-notification"
 import { isLocalPlace, type PlaceSnapshot } from "@/lib/ipc"
 import { BotNotificationToasts } from "@/notifications/bot-toast"
 import { CompatibilityNoticeCard } from "@/shell/compatibility-notice-card"
@@ -43,23 +42,20 @@ export function ConnectionBanner() {
     <>
       <BotNotificationToasts className="fixed top-16 right-4 z-30 w-96" />
       <div className="pointer-events-none fixed right-4 bottom-4 z-30 flex w-96 flex-col gap-2">
-        <AnimatePresence initial={false}>
-          {compatibilityNotices.map((notice) => (
-            <CompatibilityNoticeCard key={notice.key} notice={notice} />
-          ))}
-          {shown.map((item) => (
-            <HaloPolishedNotification
-              key={item.place}
-              className="pointer-events-auto"
-              data-banner={item.place}
-              description={item.description}
-              messageKey={`${item.kind}:${item.title}`}
-              politeness={item.kind === "lost" ? "status" : "alert"}
-              rimVariant={item.kind === "lost" || item.kind === "unreachable" ? "default" : "destructive"}
-              title={item.title}
-            />
-          ))}
-        </AnimatePresence>
+        {compatibilityNotices.map((notice) => (
+          <CompatibilityNoticeCard key={notice.key} notice={notice} />
+        ))}
+        {shown.map((item) => (
+          <Toast
+            key={item.place}
+            className="pointer-events-auto"
+            data-banner={item.place}
+            description={item.description}
+            icon={item.kind === "lost" || item.kind === "unreachable" ? "sync_problem" : "error"}
+            title={item.title}
+            variant={item.kind === "lost" || item.kind === "unreachable" ? "warning" : "error"}
+          />
+        ))}
         <UpdateToast />
       </div>
     </>

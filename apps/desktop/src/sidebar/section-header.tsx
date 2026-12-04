@@ -1,4 +1,5 @@
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
+import { Heading, IconButton } from "rift-ds"
+
 import { cn } from "@/lib/utils"
 
 export function SectionHeader({
@@ -13,16 +14,11 @@ export function SectionHeader({
   onAdd: () => void
 }) {
   return (
-    <header className={cn("flex h-10 shrink-0 items-center justify-between px-3", className)}>
-      <span className="font-medium">{title}</span>
-      <button
-        aria-label={addLabel}
-        className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-        type="button"
-        onClick={onAdd}
-      >
-        <PlusIcon animateOnHover size={14} />
-      </button>
-    </header>
+    <div className={cn("flex h-10 shrink-0 items-center justify-between px-3", className)}>
+      <Heading level={2} tier="title-body">
+        {title}
+      </Heading>
+      <IconButton icon="add" label={addLabel} size="compact" variant="tertiary" onClick={onAdd} />
+    </div>
   )
 }

@@ -1,15 +1,12 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { ContextMenu, SideNav, Text, type DropdownMenuEntry, type SideNavItem } from "rift-ds"
 import * as v from "valibot"
 
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import { BotRow, useBotEntries, useBotsRefresh } from "@/bots/bot-row"
 import { botEditorStore, botKey, botsStore, loadProviders, shownBotStore, usableProviders } from "@/bots/store"
-import { FolderIcon } from "@/components/animate-ui/icons/folder"
-import { KeyIcon } from "@/components/animate-ui/icons/key"
-import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { MangoLogo } from "@/components/brand/mango-logo"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { useNow } from "@/lib/clock"
 import { isConnected } from "@/lib/place-status"
 import { IS_MAC } from "@/lib/platform"
@@ -24,7 +21,7 @@ import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspa
 import { RenameField } from "./rename-field"
 import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows } from "./rows"
 import { SectionHeader } from "./section-header"
-import { ROW_GAP, ROW_HEIGHT, rowClass, SessionRow } from "./session-row"
+import { ROW_GAP, ROW_HEIGHT, SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
@@ -61,22 +58,75 @@ function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
   window.addEventListener("pointercancel", up)
 }
 
-function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; view: View }) {
-  const active = viewStore.use((current) => current === view)
+const NAV: readonly { view: View; label: string; icon: string }[] = [
+  { view: "files", label: "Files", icon: "folder" },
+  { view: "vault", label: "Vault", icon: "key" },
+  { view: "settings", label: "Settings", icon: "settings" },
+]
+
+function FooterNav() {
+  const current = viewStore.use((view) => view)
+  const items: SideNavItem[] = NAV.map((item) => ({ id: item.view, label: item.label, icon: item.icon, href: `#${item.view}` }))
   return (
-    <button
-      className={cn(rowClass(active, false), "px-2 text-left hover:text-foreground", active ? "text-foreground" : "text-muted-foreground")}
-      data-nav={view}
-      style={{ height: ROW_HEIGHT }}
-      type="button"
-      onClick={() => {
-        viewStore.set(active ? "terminals" : view)
+    <SideNav
+      aria-label="Views"
+      currentHref={`#${current}`}
+      items={items}
+      size="compact"
+      onKeyDown={(event) => {
+        if (event.key === " " && event.target instanceof HTMLAnchorElement) {
+          event.preventDefault()
+          event.target.click()
+        }
       }}
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
+      onNavigate={(item, event) => {
+        event.preventDefault()
+        const picked = NAV.find((entry) => entry.view === item.id)?.view
+        if (picked) viewStore.set(picked === current ? "terminals" : picked)
+      }}
+    />
   )
+}
+
+function sessionMenu(
+  row: { entry: SessionEntry; depth: number; hasChildren: boolean },
+  pinned: boolean,
+  rename: () => void,
+): DropdownMenuEntry[] {
+  return [
+    { label: "Rename", icon: "edit", onClick: rename },
+    ...(row.depth === 0
+      ? [
+          {
+            label: pinned ? "Unpin" : "Pin",
+            icon: "keep",
+            onClick: () => {
+              togglePin(row.entry.key)
+            },
+          },
+        ]
+      : []),
+    ...(hasDisplay(row.entry.key)
+      ? [
+          {
+            label: "Open browser",
+            icon: "language",
+            onClick: () => {
+              openTab(row.entry.agentKey, { kind: "browser", session: row.entry.key })
+            },
+          },
+        ]
+      : []),
+    { type: "separator" },
+    {
+      label: row.hasChildren ? "Close with its sessions" : "Close",
+      icon: "close",
+      destructive: true,
+      onClick: () => {
+        requestClose(row.entry.key)
+      },
+    },
+  ]
 }
 
 export function AgentsSidebar() {
@@ -91,6 +141,9 @@ export function AgentsSidebar() {
   const [renaming, setRenaming] = useState<SessionKey | null>(null)
   const renameInput = useRef<HTMLInputElement>(null)
   const now = useNow()
+  useEffect(() => {
+    if (renaming !== null) renameInput.current?.focus()
+  }, [renaming])
   const pinned = useMemo(() => new Set(pinnedList), [pinnedList])
   const collapsed = useMemo(() => new Set(collapsedList), [collapsedList])
   const botEntries = useBotEntries()
@@ -172,7 +225,9 @@ export function AgentsSidebar() {
             noReadyProvider ? (
               <NoReadyProvider className="px-2 py-1.5" />
             ) : (
-              <p className="px-2 py-3 text-muted-foreground">No bots yet.</p>
+              <Text className="px-2 py-3" tone="neutral">
+                No bots yet.
+              </Text>
             )
           ) : null}
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
@@ -183,16 +238,20 @@ export function AgentsSidebar() {
               return (
                 <div
                   key={key}
-                  className="absolute inset-x-0 top-0 transition-transform duration-150 ease-out motion-reduce:transition-none"
-                  style={{ height: item.size, transform: `translateY(${String(item.start)}px)` }}
+                  className="absolute inset-x-0 transition-[top] duration-150 ease-out motion-reduce:transition-none"
+                  style={{ height: item.size, top: item.start }}
                 >
                   {row.kind === "section" ? (
                     <div
-                      className="flex h-full items-end gap-1.5 px-2 pb-1 text-[12px] text-muted-foreground"
+                      className="flex h-full items-end gap-1.5 px-2 pb-1"
                       data-section={row.section}
                     >
-                      <span>{row.title}</span>
-                      <span className="text-muted-foreground/70 tabular-nums">{row.count}</span>
+                      <Text as="span" tier="caption" tone="neutral">
+                        {row.title}
+                      </Text>
+                      <Text numeric as="span" tier="caption" tone="neutral">
+                        {row.count}
+                      </Text>
                     </div>
                   ) : row.kind === "bot" ? (
                     <BotRow
@@ -211,69 +270,39 @@ export function AgentsSidebar() {
                       }}
                     />
                   ) : (
-                    <ContextMenu>
-                      <ContextMenuTrigger className="h-full">
-                        <SessionRow
-                          collapsed={row.collapsed}
-                          editor={
-                            renaming === row.entry.key ? (
-                              <RenameField
-                                ref={renameInput}
-                                entry={row.entry}
-                                onDone={() => {
-                                  setRenaming(null)
-                                }}
-                              />
-                            ) : null
-                          }
-                          entering={entering.has(key)}
-                          entry={row.entry}
-                          guides={row.guides}
-                          hasChildren={row.hasChildren}
-                          mobileViewing={row.mobileViewing}
-                          now={now}
-                          selected={selected === row.entry.key}
-                          unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
-                          onPointerDown={(event) => {
-                            startRowGesture(event, row.entry)
-                          }}
-                        />
-                      </ContextMenuTrigger>
-                      <ContextMenuContent finalFocus={() => renameInput.current ?? true}>
-                        <ContextMenuItem
-                          onClick={() => {
-                            setRenaming(row.entry.key)
-                          }}
-                        >
-                          Rename
-                        </ContextMenuItem>
-                        {row.depth === 0 ? (
-                          <ContextMenuItem
-                            onClick={() => {
-                              togglePin(row.entry.key)
-                            }}
-                          >
-                            {pinned.has(row.entry.key) ? "Unpin" : "Pin"}
-                          </ContextMenuItem>
-                        ) : null}
-                        {hasDisplay(row.entry.key) ? (
-                          <ContextMenuItem
-                            onClick={() => {
-                              openTab(row.entry.agentKey, { kind: "browser", session: row.entry.key })
-                            }}
-                          >
-                            Open browser
-                          </ContextMenuItem>
-                        ) : null}
-                        <ContextMenuItem
-                          variant="destructive"
-                          onClick={() => {
-                            requestClose(row.entry.key)
-                          }}
-                        >
-                          {row.hasChildren ? "Close with its sessions" : "Close"}
-                        </ContextMenuItem>
-                      </ContextMenuContent>
+                    <ContextMenu
+                      aria-label="Session actions"
+                      className="h-full"
+                      items={sessionMenu(row, pinned.has(row.entry.key), () => {
+                        setRenaming(row.entry.key)
+                      })}
+                      size="compact"
+                    >
+                      <SessionRow
+                        collapsed={row.collapsed}
+                        editor={
+                          renaming === row.entry.key ? (
+                            <RenameField
+                              ref={renameInput}
+                              entry={row.entry}
+                              onDone={() => {
+                                setRenaming(null)
+                              }}
+                            />
+                          ) : null
+                        }
+                        entering={entering.has(key)}
+                        entry={row.entry}
+                        guides={row.guides}
+                        hasChildren={row.hasChildren}
+                        mobileViewing={row.mobileViewing}
+                        now={now}
+                        selected={selected === row.entry.key}
+                        unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
+                        onPointerDown={(event) => {
+                          startRowGesture(event, row.entry)
+                        }}
+                      />
                     </ContextMenu>
                   )}
                 </div>
@@ -281,16 +310,14 @@ export function AgentsSidebar() {
             })}
           </div>
           {errors.map((error) => (
-            <p key={error} className="px-2 py-1 text-[12px] break-words text-destructive" role="alert">
+            <Text key={error} className="px-2 py-1 break-words" role="alert" tier="caption" tone="error">
               {error}
-            </p>
+            </Text>
           ))}
         </div>
       </div>
       <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5" style={{ gap: ROW_GAP }}>
-        <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
-        <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
-        <NavItem icon={<SettingsIcon animateOnHover size={14} />} label="Settings" view="settings" />
+        <FooterNav />
         <ModsMachines places={places} />
       </footer>
     </aside>

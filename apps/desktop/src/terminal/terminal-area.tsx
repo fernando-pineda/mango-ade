@@ -1,8 +1,8 @@
 import { AnimatePresence, motion } from "motion/react"
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react"
 import { flushSync } from "react-dom"
+import { EmptyState } from "rift-ds"
 
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { dividers, panes, rects } from "@/layout/tree"
 import { PALETTE_SHORTCUT } from "@/shortcuts"
 import { useFileDrop } from "@/files/use-file-drop"
@@ -19,12 +19,14 @@ import { pasteDropped } from "./warm-terminals"
 
 const PANE_MOTION = { duration: 0.16, ease: "easeOut" } as const
 
-function EmptyState() {
+function NoAgent() {
   return (
-    <div className="flex size-full flex-col items-center justify-center gap-2 text-muted-foreground">
-      <TerminalIcon size={28} />
-      <p>Open an agent from the sidebar, or press {PALETTE_SHORTCUT}.</p>
-    </div>
+    <EmptyState
+      className="size-full"
+      description={`Open an agent from the sidebar, or press ${PALETTE_SHORTCUT}.`}
+      icon="terminal"
+      title="No agent open"
+    />
   )
 }
 
@@ -70,7 +72,7 @@ export function TerminalArea() {
     workspace.active === null ? undefined : workspace.layouts[workspace.active],
   )
   useMarkSeen(agent)
-  if (active === null || !agent) return <EmptyState />
+  if (active === null || !agent) return <NoAgent />
   return <PaneArea active={active} agent={agent} />
 }
 
@@ -134,7 +136,7 @@ function PaneArea({ active, agent }: { active: string; agent: AgentLayout }) {
                   session={entry.session.id}
                 />
               ) : (
-                <div className="flex size-full items-center justify-center text-muted-foreground">Waiting for session</div>
+                <EmptyState className="size-full" icon="hourglass_empty" size="compact" title="Waiting for session" />
               )}
             </PaneMenu>
             {dragging ? <PaneDropZone paneId={pane.id} /> : null}

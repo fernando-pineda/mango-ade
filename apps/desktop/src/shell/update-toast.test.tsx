@@ -28,7 +28,7 @@ function render(state: UpdatesState): string {
 }
 
 function buttonCount(html: string): number {
-  return html.match(/data-slot="button"/g)?.length ?? 0
+  return html.match(/<button/g)?.length ?? 0
 }
 
 describe("UpdateToast", () => {
@@ -48,7 +48,7 @@ describe("UpdateToast", () => {
     expect(buttonCount(html)).toBe(2)
   })
 
-  it("shows download progress and disables both buttons while busy", () => {
+  it("shows download progress, disables install and hides dismiss while busy", () => {
     const html = render({
       ...BASE,
       appInstall: { kind: "busy", tag: "v0.2.0", phase: "downloading", progressPercent: 42 },
@@ -57,7 +57,8 @@ describe("UpdateToast", () => {
     expect(html).toContain("Downloading update… 42%")
     expect(html).toContain("Downloading…")
     expect(html).not.toContain("Install and relaunch")
-    expect(buttonCount(html)).toBe(2)
+    expect(html).not.toContain("Dismiss update notification")
+    expect(buttonCount(html)).toBe(1)
     expect(html).toMatch(/<button[^>]*disabled/)
   })
 
@@ -78,7 +79,7 @@ describe("UpdateToast", () => {
     })
 
     expect(html).toContain("Checksum mismatch.")
-    expect(html).toContain("text-destructive")
+    expect(html).toContain("ds-toast--error")
     expect(html).toContain("Install and relaunch")
     expect(html).not.toContain("Downloading…")
     expect(buttonCount(html)).toBe(2)

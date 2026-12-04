@@ -56,11 +56,18 @@ export type WarmTerminal = {
   dispose: () => void
 }
 
-const THEME = {
-  background: "#1c1c1c",
-  foreground: "#e6e6e6",
-  cursor: "#f2a33a",
-  selectionBackground: "#f2a33a55",
+function token(name: string): string {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+}
+
+function terminalTheme() {
+  return {
+    background: token("--color-bg-page-primary"),
+    foreground: token("--color-text-primary"),
+    cursor: token("--color-action-primary-bg"),
+    cursorAccent: token("--color-bg-page-primary"),
+    selectionBackground: token("--color-bg-container-tertiary"),
+  }
 }
 
 const encoder = new TextEncoder()
@@ -76,6 +83,18 @@ const HOLDER_ANSWERED_QUERIES = [
 ]
 
 const warm = new Map<SessionKey, WarmTerminal>()
+
+let themeObserver: MutationObserver | null = null
+
+function followColorMode() {
+  if (themeObserver) return
+  themeObserver = new MutationObserver(() => {
+    const theme = terminalTheme()
+    for (const terminal of warm.values()) terminal.term.options.theme = theme
+  })
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
+}
+
 const mediaPreviews = createMediaPreviewCache()
 const MEDIA_SCAN_DEBOUNCE_MS = 120
 const MEDIA_SCAN_BACKLOG_ROWS = 40
@@ -226,12 +245,14 @@ function open(
   host.className = "size-full"
   host.dataset.testid = "terminal"
   slot.append(host)
+  followColorMode()
   const term = new Terminal({
-    fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-family-code").trim(),
+    fontFamily: token("--font-family-code"),
     fontSize: 13,
     scrollback: 5000,
     cursorBlink: false,
-    theme: THEME,
+    minimumContrastRatio: 4.5,
+    theme: terminalTheme(),
   })
   term.open(host)
   const hint = linkHint(term)

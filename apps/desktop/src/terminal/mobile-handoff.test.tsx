@@ -48,7 +48,7 @@ describe("SessionRow mobile indicator", () => {
     )
     expect(html).toContain('data-mobile-viewing="true"')
     expect(html).toContain('title="Viewing on mobile"')
-    expect(html).toContain("<svg")
+    expect(html).toContain(">smartphone<")
   })
 
   it("omits smartphone icon when mobileViewing is false", () => {

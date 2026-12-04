@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
+import { ContextMenu, type DropdownMenuEntry } from "rift-ds"
 
 import { splitFocused } from "@/actions"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { report } from "@/lib/report"
 import { timelineStore } from "@/notifications/targets"
 import { hasDisplay, type SessionKey } from "@/state/places"
@@ -22,44 +22,48 @@ export function PaneMenu({
   lastPane: boolean
   children: ReactNode
 }) {
+  const items: DropdownMenuEntry[] = [
+    { label: "Split right", icon: "splitscreen_right", onClick: () => void splitFocused("right").catch(report) },
+    { label: "Split down", icon: "splitscreen_bottom", onClick: () => void splitFocused("down").catch(report) },
+    { label: zoomed ? "Unzoom" : "Zoom", icon: zoomed ? "zoom_in_map" : "zoom_out_map", disabled: lastPane && !zoomed, onClick: toggleZoom },
+    {
+      label: "Close pane",
+      icon: "close",
+      disabled: lastPane,
+      onClick: () => {
+        closePane(paneId)
+      },
+    },
+    ...(hasDisplay(session)
+      ? [
+          {
+            label: "Open browser",
+            icon: "language",
+            onClick: () => {
+              openTab(agentKey, { kind: "browser", session })
+            },
+          },
+        ]
+      : []),
+    {
+      label: "Timeline",
+      icon: "timeline",
+      onClick: () => {
+        timelineStore.set(session)
+      },
+    },
+  ]
   return (
     <ContextMenu
-      onOpenChange={(open) => {
-        if (open) focusPane(paneId)
+      aria-label="Pane actions"
+      className="size-full select-auto"
+      items={items}
+      size="compact"
+      onContextMenu={() => {
+        focusPane(paneId)
       }}
     >
-      <ContextMenuTrigger className="size-full select-auto">{children}</ContextMenuTrigger>
-      <ContextMenuContent>
-        <ContextMenuItem onClick={() => void splitFocused("right").catch(report)}>Split right</ContextMenuItem>
-        <ContextMenuItem onClick={() => void splitFocused("down").catch(report)}>Split down</ContextMenuItem>
-        <ContextMenuItem disabled={lastPane && !zoomed} onClick={toggleZoom}>
-          {zoomed ? "Unzoom" : "Zoom"}
-        </ContextMenuItem>
-        <ContextMenuItem
-          disabled={lastPane}
-          onClick={() => {
-            closePane(paneId)
-          }}
-        >
-          Close pane
-        </ContextMenuItem>
-        {hasDisplay(session) ? (
-          <ContextMenuItem
-            onClick={() => {
-              openTab(agentKey, { kind: "browser", session })
-            }}
-          >
-            Open browser
-          </ContextMenuItem>
-        ) : null}
-        <ContextMenuItem
-          onClick={() => {
-            timelineStore.set(session)
-          }}
-        >
-          Timeline
-        </ContextMenuItem>
-      </ContextMenuContent>
+      {children}
     </ContextMenu>
   )
 }

@@ -1,8 +1,6 @@
 import { Fragment, type ReactNode } from "react"
+import { Icon, IconButton, Text } from "rift-ds"
 
-import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
-import { SmartphoneIcon } from "@/components/animate-ui/icons/smartphone"
-import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { age } from "@/lib/age"
 import { cn } from "@/lib/utils"
 import type { SessionEntry } from "@/state/places"
@@ -14,7 +12,7 @@ import { StateIndicator, type IndicatorState } from "./state-indicator"
 const INDENT = 14
 const ICON = 14
 export const ROW_START = 6
-export const ROW_HEIGHT = 28
+export const ROW_HEIGHT = 32
 export const ROW_GAP = 2
 
 type RowProps = {
@@ -111,46 +109,40 @@ export function SessionRow({
       <span className="flex shrink-0 items-center justify-center text-muted-foreground" data-program={session.program ?? ""}>
         <ProgramIcon program={session.program} size={ICON} />
       </span>
-      {editor ?? <span className="min-w-0 flex-1 truncate">{session.name}</span>}
-      {depth === 0 ? <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span> : null}
+      {editor ?? (
+        <Text truncate as="span" className="min-w-0 flex-1">
+          {session.name}
+        </Text>
+      )}
+      {depth === 0 ? (
+        <Text as="span" className="shrink-0" tier="caption" tone="neutral">
+          {entry.placeLabel}
+        </Text>
+      ) : null}
       {hasChildren ? (
-        <CollapsibleTrigger
-          aria-label={collapsed ? "Expand" : "Collapse"}
-          className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors duration-100 hover:bg-accent hover:text-foreground data-panel-open:[&_svg]:rotate-90 [&_svg]:transition-transform [&_svg]:duration-150 motion-reduce:[&_svg]:transition-none"
+        <IconButton
+          aria-expanded={!collapsed}
+          icon={collapsed ? "chevron_right" : "expand_more"}
+          label={collapsed ? "Expand" : "Collapse"}
+          size="compact"
+          tooltip={false}
+          variant="tertiary"
+          onClick={() => {
+            toggleCollapsed(entry.key)
+          }}
           onPointerDown={(event) => {
             event.stopPropagation()
           }}
-        >
-          <ChevronRightIcon size={12} />
-        </CollapsibleTrigger>
+        />
       ) : null}
       {mobileViewing ? (
-        <span
-          aria-label="Viewing on mobile"
-          className="flex shrink-0 items-center justify-center text-primary"
-          data-mobile-viewing="true"
-          title="Viewing on mobile"
-        >
-          <SmartphoneIcon size={12} />
-        </span>
+        <Icon data-mobile-viewing="true" label="Viewing on mobile" name="smartphone" size="500" title="Viewing on mobile" />
       ) : null}
-      <span className="w-6 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
+      <Text numeric as="span" align="end" className="w-6 shrink-0" tier="caption" tone="neutral">
         {age(session.lastActivityMs, now)}
-      </span>
+      </Text>
       <StateIndicator state={indicatorState(entry, unseen)} />
     </>
   )
-  return hasChildren ? (
-    <Collapsible
-      open={!collapsed}
-      onOpenChange={() => {
-        toggleCollapsed(entry.key)
-      }}
-      {...rowProps}
-    >
-      {content}
-    </Collapsible>
-  ) : (
-    <div {...rowProps}>{content}</div>
-  )
+  return <div {...rowProps}>{content}</div>
 }

@@ -1,4 +1,5 @@
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
+import { Button } from "rift-ds"
+
 import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { modsStore } from "./store"
@@ -15,18 +16,17 @@ export function ModsFooter() {
   return (
     <footer className="flex h-7 shrink-0 items-center gap-2 border-t px-2 text-[11px] tabular-nums" data-footer="">
       {problem ? (
-        <button
-          className="flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-amber-400 transition-colors duration-100 hover:bg-accent/60"
+        <Button
           data-mods-problem=""
-          type="button"
+          iconLeft="warning"
+          label={problem}
+          size="compact"
+          variant="tertiary"
           onClick={() => {
             settingsSectionStore.set("mods")
             viewStore.set("settings")
           }}
-        >
-          <TriangleAlertIcon animateOnHover size={12} />
-          {problem}
-        </button>
+        />
       ) : null}
       <div className="h-full min-w-0 flex-1">
         <Zone fillers={footer} props={{ providers: usage }} />

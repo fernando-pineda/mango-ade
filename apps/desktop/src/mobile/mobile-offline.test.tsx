@@ -242,12 +242,18 @@ function createDomHarness() {
 
   const makeEl = (tag: string): StubEl => {
     const listeners = new Map<string, Set<(event: Record<string, unknown>) => void>>()
+    const style: Record<string, string> = {}
+    Object.defineProperty(style, "setProperty", {
+      value: (name: string, value: string) => {
+        style[name] = value
+      },
+    })
     const el: StubEl = {
       nodeType: 1,
       tagName: tag.toUpperCase(),
       nodeName: tag.toUpperCase(),
       attributes: new Map<string, string>(),
-      style: {},
+      style,
       dataset: {},
       childNodes: [],
       children: [],

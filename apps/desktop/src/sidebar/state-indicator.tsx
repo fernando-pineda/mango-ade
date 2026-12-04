@@ -1,22 +1,24 @@
-import { cn } from "@/lib/utils"
+import type { CSSProperties } from "react"
+import { AgentStatusMark, StatusDot } from "rift-ds"
 
 export type IndicatorState = "working" | "waiting" | "unseen" | "done" | "idle"
 
+const DOT = {
+  waiting: { variant: "warning", outline: false },
+  unseen: { variant: "info", outline: false },
+  done: { variant: "positive", outline: true },
+  idle: { variant: "neutral", outline: true },
+} as const
+
+const SLOT = { "--icon-size": "var(--icon-size-500)", width: "var(--icon-size)", height: "var(--icon-size)" } as CSSProperties
+
 export function StateIndicator({ state }: { state: IndicatorState }) {
   return (
-    <span className="flex size-4 shrink-0 items-center justify-center" data-state={state}>
+    <span className="flex shrink-0 items-center justify-center" style={SLOT}>
       {state === "working" ? (
-        <span className="size-2.5 animate-spin rounded-full border-[1.5px] border-amber-400 border-t-transparent motion-reduce:animate-none" />
+        <AgentStatusMark data-state={state} state="working" />
       ) : (
-        <span
-          className={cn(
-            "size-2 rounded-full transition-colors duration-200",
-            state === "waiting" && "bg-amber-400",
-            state === "unseen" && "bg-sky-400",
-            state === "done" && "border-[1.5px] border-emerald-400/80",
-            state === "idle" && "border-[1.5px] border-muted-foreground/60",
-          )}
-        />
+        <StatusDot decorative data-state={state} outline={DOT[state].outline} size="xs" variant={DOT[state].variant} />
       )}
     </span>
   )
