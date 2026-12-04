@@ -18,10 +18,6 @@ const specSchema = v.object({
   effort: v.nullable(v.string()),
   soul: v.string(),
   instructions: v.string(),
-  calls_enabled: v.optional(v.boolean()),
-  call_rules: v.optional(v.string()),
-  voice_id: v.optional(v.nullable(v.string())),
-  call_cooldown_secs: v.optional(v.nullable(v.number())),
   workspace: v.optional(v.nullable(v.string())),
   answer_prompts: v.optional(v.array(promptKindSchema)),
   trust_worker_dirs: v.optional(v.boolean()),
@@ -89,11 +85,6 @@ export const actionSchema = v.variant("name", [
     toolkit: v.string(),
     action: v.string(),
     params_json: v.string(),
-  }),
-  v.object({
-    name: v.literal("call_user"),
-    reason: v.string(),
-    opening_line: v.string(),
   }),
   v.object({
     name: v.literal("create_agent"),

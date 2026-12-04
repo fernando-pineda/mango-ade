@@ -1,7 +1,5 @@
 pub mod bots;
 pub mod bus;
-pub mod calls;
-pub mod calls_v1;
 pub mod core;
 pub mod push;
 pub mod session;
@@ -74,7 +72,6 @@ impl FamilyId {
     pub const BOTS: Self = Self(7);
     pub const PUSH: Self = Self(8);
     pub const UPDATE: Self = Self(9);
-    pub const CALLS: Self = Self(10);
 }
 
 impl fmt::Display for FamilyId {

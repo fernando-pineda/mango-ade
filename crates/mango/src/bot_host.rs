@@ -2,17 +2,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mango_bots::{BotNotification, BotNotificationKind, Host, NewWorker};
-use mango_daemon::{EventSink, Service};
 use mango_protocol::bots::{BlockingPrompt, BotId, Computer, Key, KeysSent, PeerBot, PromptKind};
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_push::{BotPushEvent, BotPushNotification, PushService};
 use mango_session::{KeysError, PasteError, SessionService, TrustError};
 use mango_transport::{IdentitySource, TailscaleCli};
-use mango_vault::{
-    Entry, EntryChange, Password, TypingFailed, Typist, VaultError, VaultRequest, VaultResponse,
-    VaultService,
-};
 
 use crate::command::CommandError;
 use crate::displays::Displays;
@@ -22,7 +17,6 @@ pub struct BotHost<I = TailscaleCli> {
     pub sessions: SessionService,
     pub displays: Displays,
     pub vault_dir: PathBuf,
-    pub vault_write_lock: Arc<tokio::sync::Mutex<()>>,
     pub peers: Arc<PeerDirectory<I>>,
     pub push: PushService,
 }
@@ -165,16 +159,6 @@ impl<I: IdentitySource> Host for BotHost<I> {
             .map_err(|error| error.to_string())
     }
 
-    async fn set_password(
-        &self,
-        entry: &str,
-        value: Option<&str>,
-        note: &str,
-    ) -> Result<(), String> {
-        let _guard = self.vault_write_lock.lock().await;
-        upsert_vault_password(&self.vault_dir, entry, value, note).await
-    }
-
     async fn place_name(&self) -> String {
         self.peers.place_name()
     }
@@ -201,9 +185,6 @@ impl<I: IdentitySource> Host for BotHost<I> {
         let event = match notification.kind {
             BotNotificationKind::Finished { snippet } => BotPushEvent::Finished { snippet },
             BotNotificationKind::Failed { error } => BotPushEvent::Failed { error },
-            BotNotificationKind::IncomingCall { call_id, reason } => {
-                BotPushEvent::IncomingCall { call_id, reason }
-            }
         };
         self.push.notify_bot(BotPushNotification {
             bot: notification.bot,
@@ -215,132 +196,4 @@ impl<I: IdentitySource> Host for BotHost<I> {
 
 fn describe(error: SessionError) -> String {
     CommandError::from(error).to_string()
-}
-
-async fn upsert_vault_password(
-    vault_dir: &std::path::Path,
-    entry: &str,
-    value: Option<&str>,
-    note: &str,
-) -> Result<(), String> {
-    struct NoopTypist;
-    impl Typist for NoopTypist {
-        async fn type_text(&self, _session: SessionId, _text: &str) -> Result<(), TypingFailed> {
-            Err(TypingFailed)
-        }
-    }
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let vault = VaultService::new(vault_dir.to_path_buf(), NoopTypist, tx);
-    let secret = value.map(str::trim).filter(|v| !v.is_empty());
-    match secret {
-        Some(secret_value) => {
-            let updated = vault
-                .handle(
-                    VaultRequest::Update {
-                        name: entry.to_owned(),
-                        change: EntryChange {
-                            name: entry.to_owned(),
-                            user: String::new(),
-                            password: Some(Password::new(secret_value.to_owned())),
-                            note: note.to_owned(),
-                        },
-                    },
-                    EventSink::detached(),
-                )
-                .await;
-            match updated {
-                VaultResponse::Stored => Ok(()),
-                VaultResponse::Error(VaultError::UnknownEntry(_)) => {
-                    match vault
-                        .handle(
-                            VaultRequest::Add(Entry {
-                                name: entry.to_owned(),
-                                user: String::new(),
-                                password: Password::new(secret_value.to_owned()),
-                                note: note.to_owned(),
-                            }),
-                            EventSink::detached(),
-                        )
-                        .await
-                    {
-                        VaultResponse::Stored => Ok(()),
-                        VaultResponse::Error(error) => Err(error.to_string()),
-                        other => Err(format!("unexpected vault response: {other:?}")),
-                    }
-                }
-                VaultResponse::Error(error) => Err(error.to_string()),
-                other => Err(format!("unexpected vault response: {other:?}")),
-            }
-        }
-        None => match vault
-            .handle(
-                VaultRequest::Delete {
-                    name: entry.to_owned(),
-                },
-                EventSink::detached(),
-            )
-            .await
-        {
-            VaultResponse::Deleted | VaultResponse::Error(VaultError::UnknownEntry(_)) => Ok(()),
-            VaultResponse::Error(error) => Err(error.to_string()),
-            other => Err(format!("unexpected vault response: {other:?}")),
-        },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn upsert_vault_password_adds_updates_and_deletes_real_vault_entry() {
-        let dir = std::env::temp_dir().join(format!(
-            "mango-bot-host-vault-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&dir)
-                .unwrap();
-        }
-        #[cfg(not(unix))]
-        std::fs::create_dir_all(&dir).unwrap();
-
-        upsert_vault_password(&dir, "VOICE_FISH_API_KEY", Some("sk-first"), "Fish key")
-            .await
-            .unwrap();
-        let read1 = mango_vault::read_password(&dir, "VOICE_FISH_API_KEY")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(read1.expose(), "sk-first");
-
-        upsert_vault_password(&dir, "VOICE_FISH_API_KEY", Some("sk-second"), "Fish key")
-            .await
-            .unwrap();
-        let read2 = mango_vault::read_password(&dir, "VOICE_FISH_API_KEY")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(read2.expose(), "sk-second");
-
-        upsert_vault_password(&dir, "VOICE_FISH_API_KEY", None, "Fish key")
-            .await
-            .unwrap();
-        assert!(
-            mango_vault::read_password(&dir, "VOICE_FISH_API_KEY")
-                .await
-                .unwrap()
-                .is_none()
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

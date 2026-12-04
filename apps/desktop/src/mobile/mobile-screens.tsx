@@ -12,7 +12,6 @@ import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
 import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PhoneIcon } from "@/bots/call-icons"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { SearchIcon } from "@/components/animate-ui/icons/search"
@@ -57,7 +56,6 @@ import { ProvidersSection } from "@/settings/providers-section"
 import { SkillSection } from "@/settings/skill-section"
 import { UpdatesSection } from "@/settings/updates-section"
 import { UsageSection } from "@/settings/usage-section"
-import { VoiceSection } from "@/settings/voice-section"
 import { placesStore } from "@/state/places"
 import { checkForUpdates, updatesStore } from "@/state/updates"
 import { settingsSectionStore, viewStore, type SettingsSection } from "@/state/view"
@@ -682,14 +680,13 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   )
 }
 
-type MobileSettingsTab = "machines" | "skill" | "agents" | "providers" | "voice" | "notifications" | "updates" | "usage"
+type MobileSettingsTab = "machines" | "skill" | "agents" | "providers" | "notifications" | "updates" | "usage"
 
 const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon }[] = [
   { id: "machines", label: "Machines", icon: CircuitBoardIcon },
   { id: "skill", label: "Skill", icon: SparklesIcon },
   { id: "agents", label: "Agents", icon: BotIcon },
   { id: "providers", label: "Providers", icon: LayersIcon },
-  { id: "voice", label: "Voice", icon: PhoneIcon },
   { id: "notifications", label: "Alerts", icon: BellIcon },
   { id: "updates", label: "Updates", icon: CloudDownloadIcon },
   { id: "usage", label: "Usage", icon: GaugeIcon },
@@ -699,7 +696,6 @@ function mobileTabForSection(section: SettingsSection): MobileSettingsTab {
   switch (section) {
     case "agents":
     case "providers":
-    case "voice":
     case "notifications":
     case "updates":
     case "usage":
@@ -775,8 +771,6 @@ export function MobileSettingsScreen({
             <AgentsSection />
           ) : tab === "providers" ? (
             <ProvidersSection />
-          ) : tab === "voice" ? (
-            <VoiceSection />
           ) : tab === "notifications" ? (
             <NotificationsSection />
           ) : tab === "updates" ? (
