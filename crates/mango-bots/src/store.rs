@@ -77,6 +77,12 @@ CREATE TABLE IF NOT EXISTS composio_connections (
 );
 CREATE INDEX IF NOT EXISTS composio_connections_by_bot_toolkit
     ON composio_connections (bot, toolkit, updated_at_ms DESC, id DESC);
+CREATE TABLE IF NOT EXISTS local_mcps (
+    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (bot, name, path)
+);
 ";
 
 pub const LEGACY_DEFAULT_INSTRUCTIONS: &[&str] = &[
@@ -588,6 +594,35 @@ impl Store {
             .query_map([bot.0], composio_binding)
             .map_err(storage)?;
         rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn local_mcps(&self, bot: BotId) -> Result<Vec<(String, String)>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT name, path FROM local_mcps WHERE bot = ?1 ORDER BY name, path")
+            .map_err(storage)?;
+        let rows = statement
+            .query_map([bot.0], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn set_local_mcp(
+        &self,
+        bot: BotId,
+        name: &str,
+        path: &str,
+        enabled: bool,
+    ) -> Result<(), BotsError> {
+        let sql = if enabled {
+            "INSERT OR IGNORE INTO local_mcps (bot, name, path) VALUES (?1, ?2, ?3)"
+        } else {
+            "DELETE FROM local_mcps WHERE bot = ?1 AND name = ?2 AND path = ?3"
+        };
+        self.connection()
+            .execute(sql, params![bot.0, name, path])
+            .map(drop)
+            .map_err(storage)
     }
 
     pub(crate) fn composio_bindings_for_toolkit(

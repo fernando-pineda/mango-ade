@@ -254,6 +254,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::bot_composio_status,
             commands::bot_composio_connect,
             commands::bot_composio_disconnect,
+            commands::bot_local_mcp_set,
             commands::bot_composio_actions,
             commands::bot_tasks,
             commands::bot_create_task,

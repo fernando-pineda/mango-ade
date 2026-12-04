@@ -9,15 +9,17 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { Dialog } from "@/components/ui/dialog"
 
-import { ComposioDialogBody, mcpEmptyMessage } from "./composio-dialog"
+import { ComposioDialogBody, localMcpKey, mcpEmptyMessage } from "./composio-dialog"
 import {
   botComposioDisconnect,
+  botLocalMcpSet,
   formatSchedule,
   saveComposioVaultKey,
   sortIntegrations,
   validateParamsJson,
   type ComposioIntegration,
   type ComposioOverview,
+  type DiscoveredMcp,
 } from "./composio-tasks"
 import { historyToUi } from "./chunks"
 import type { StoredHistory } from "./ipc"
@@ -120,6 +122,21 @@ describe("composio task helpers", () => {
       toolkit: "github",
     })
   })
+
+  it("toggles a local MCP for one bot by name and source file and returns the new overview", async () => {
+    const overview = { configured: false, vaultEntry: "composio", detectedMcps: [], integrations: [], error: null }
+    invokeMock.mockResolvedValueOnce(overview)
+    await expect(
+      botLocalMcpSet("local", 42, { name: "comsec-slack", path: "~/.config/mango/mcp.json" }, true),
+    ).resolves.toEqual(overview)
+    expect(invokeMock).toHaveBeenCalledWith("bot_local_mcp_set", {
+      place: "local",
+      bot: 42,
+      name: "comsec-slack",
+      path: "~/.config/mango/mcp.json",
+      enabled: true,
+    })
+  })
 })
 
 describe("ComposioDialogBody", () => {
@@ -138,6 +155,7 @@ describe("ComposioDialogBody", () => {
           botName="OpsBot"
           connectingToolkit={null}
           disconnectingToolkit={null}
+          togglingLocalMcp={null}
           filter="all"
           loadError={null}
           loading={false}
@@ -156,6 +174,7 @@ describe("ComposioDialogBody", () => {
           onSearchChange={noop}
           onShowKeyForm={noop}
           onToggleKeyForm={noop}
+          onToggleLocalMcp={noop}
         />
       </Dialog>,
     )
@@ -181,6 +200,7 @@ describe("ComposioDialogBody", () => {
           botName="OpsBot"
           connectingToolkit={null}
           disconnectingToolkit={null}
+          togglingLocalMcp={null}
           filter="all"
           loadError={null}
           loading={false}
@@ -199,6 +219,7 @@ describe("ComposioDialogBody", () => {
           onSearchChange={noop}
           onShowKeyForm={noop}
           onToggleKeyForm={noop}
+          onToggleLocalMcp={noop}
         />
       </Dialog>,
     )
@@ -229,6 +250,7 @@ describe("ComposioDialogBody", () => {
           botName="OpsBot"
           connectingToolkit={null}
           disconnectingToolkit={null}
+          togglingLocalMcp={null}
           filter="all"
           loadError={null}
           loading={false}
@@ -247,6 +269,7 @@ describe("ComposioDialogBody", () => {
           onSearchChange={noop}
           onShowKeyForm={noop}
           onToggleKeyForm={noop}
+          onToggleLocalMcp={noop}
         />
       </Dialog>,
     )
@@ -275,6 +298,7 @@ describe("ComposioDialogBody", () => {
           botName="Mango"
           connectingToolkit={null}
           disconnectingToolkit={null}
+          togglingLocalMcp={null}
           filter="all"
           loadError={null}
           loading={false}
@@ -293,6 +317,7 @@ describe("ComposioDialogBody", () => {
           onSearchChange={noop}
           onShowKeyForm={noop}
           onToggleKeyForm={noop}
+          onToggleLocalMcp={noop}
         />
       </Dialog>,
     )
@@ -303,23 +328,32 @@ describe("ComposioDialogBody", () => {
     expect(html).not.toContain("Reconnect")
   })
 
-  it("lists local MCPs with their source file apart from Composio and offers no Connect action", () => {
+  it("lists local MCPs with their source file, a per-bot switch and their real state, without Connect", () => {
+    const localMcp = (name: string, state: Partial<DiscoveredMcp>): DiscoveredMcp => ({
+      name,
+      source: "Mango MCP config",
+      path: "~/.config/mango/mcp.json",
+      transport: "stdio",
+      target: "npx",
+      enabled: false,
+      tools: null,
+      error: null,
+      ...state,
+    })
     const overview: ComposioOverview = {
       configured: true,
       vaultEntry: "composio",
       detectedMcps: [
-        {
-          name: "comsec-slack",
-          source: "Mango MCP config",
-          path: "~/.config/mango/mcp.json",
-          transport: "stdio",
-          target: "npx",
-        },
+        localMcp("comsec-slack", {}),
+        localMcp("tracker", { enabled: true, tools: 3 }),
+        localMcp("broken", { enabled: true, error: "python3 was not found on this machine" }),
+        localMcp("starting", {}),
+        localMcp("stopping", { enabled: true, tools: 1 }),
       ],
       integrations: [makeIntegration({ toolkit: "github", label: "GitHub", category: "Developer Tools" })],
       error: null,
     }
-    const render = (filter: "all" | "local") =>
+    const render = (filter: "all" | "local", toggling: string | null = null) =>
       renderToStaticMarkup(
         <Dialog open>
           <ComposioDialogBody
@@ -327,6 +361,7 @@ describe("ComposioDialogBody", () => {
             botName="Mango"
             connectingToolkit={null}
             disconnectingToolkit={null}
+            togglingLocalMcp={toggling}
             filter={filter}
             loadError={null}
             loading={false}
@@ -345,12 +380,13 @@ describe("ComposioDialogBody", () => {
             onSearchChange={noop}
             onShowKeyForm={noop}
             onToggleKeyForm={noop}
+            onToggleLocalMcp={noop}
           />
         </Dialog>,
       )
 
     const all = render("all")
-    expect(all).toContain("Local (1)")
+    expect(all).toContain("Local (5)")
     expect(all).toContain('data-toolkit="github"')
     expect(all).not.toContain("comsec")
 
@@ -359,7 +395,15 @@ describe("ComposioDialogBody", () => {
     expect(local).toContain('data-local-mcp="comsec-slack"')
     expect(local).toContain("Mango MCP config")
     expect(local).toContain("~/.config/mango/mcp.json")
-    expect(local).toContain("Not usable yet")
+    expect(local).toContain("Off")
+    expect(local).toContain("Ready · 3 tools")
+    expect(local).toContain("Failed: python3 was not found on this machine")
+    expect(local).toContain('aria-label="Enable comsec-slack for this bot"')
+    expect(local).not.toContain("Not usable yet")
+    expect(render("local", localMcpKey({ name: "starting", path: "~/.config/mango/mcp.json" }))).toContain("Starting...")
+    expect(render("local", localMcpKey({ name: "stopping", path: "~/.config/mango/mcp.json" }))).toContain(
+      "Turning off...",
+    )
     expect(local).not.toContain('data-slot="mcps-table"')
     expect(local).not.toContain("&gt;Connect&lt;")
     expect(mcpEmptyMessage({ search: "", filter: "local", overview })).toBe(

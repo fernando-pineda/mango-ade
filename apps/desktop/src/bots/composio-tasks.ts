@@ -9,6 +9,9 @@ const discoveredMcpSchema = v.object({
   path: v.string(),
   transport: v.string(),
   target: v.string(),
+  enabled: v.boolean(),
+  tools: v.nullable(v.number()),
+  error: v.nullable(v.string()),
 })
 
 const connectionStateSchema = v.picklist(["connected", "pending", "disconnected"])
@@ -155,6 +158,18 @@ export async function botComposioStatus(place: PlaceId, bot: number): Promise<Co
 
 export async function botComposioConnect(place: PlaceId, bot: number, toolkit: string): Promise<ComposioAuthLink> {
   return v.parse(authLinkSchema, await invoke("bot_composio_connect", { place, bot, toolkit }))
+}
+
+export async function botLocalMcpSet(
+  place: PlaceId,
+  bot: number,
+  mcp: Pick<DiscoveredMcp, "name" | "path">,
+  enabled: boolean,
+): Promise<ComposioOverview> {
+  return v.parse(
+    overviewSchema,
+    await invoke("bot_local_mcp_set", { place, bot, name: mcp.name, path: mcp.path, enabled }),
+  )
 }
 
 export async function botComposioDisconnect(place: PlaceId, bot: number, toolkit: string): Promise<void> {

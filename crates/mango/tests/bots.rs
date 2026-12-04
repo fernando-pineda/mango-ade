@@ -355,6 +355,10 @@ fn fake_agent() -> PathBuf {
         .join("examples/fake_acp_agent")
 }
 
+fn fake_mcp_server() -> PathBuf {
+    fake_agent().with_file_name("fake_mcp_server")
+}
+
 fn executable(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -724,7 +728,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -4345,4 +4349,123 @@ exec cat
         Some(&Role::Bot),
         "bot should have woken up and responded to the waiting alert"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_uses_an_enabled_local_mcp_server_without_seeing_its_secrets() {
+    const SECRET: &str = "local-mcp-secret-canary";
+    let host = Host::start();
+    let config = host.dir.join("home/.config/mango");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("mcp.json"),
+        serde_json::json!({
+            "mcpServers": {
+                "fake-tools": {
+                    "command": fake_mcp_server(),
+                    "env": { "FAKE_MCP_TOKEN": SECRET },
+                },
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bot = create(&host, None).await;
+    let call =
+        r#"tool local_mcp_call {"server":"fake-tools","tool":"echo","arguments":{"text":"hi"}}"#;
+
+    let BotsResponse::ComposioStatus(before) = host.request(BotsRequest::ComposioStatus(bot)).await
+    else {
+        panic!("no overview");
+    };
+    let found = &before.detected_mcps[0];
+    assert_eq!(
+        (found.name.as_str(), found.enabled, found.tools),
+        ("fake-tools", false, None)
+    );
+    let refused = said(&host.turn(bot, call).await);
+    assert!(refused.contains("not enabled for this bot"), "{refused}");
+
+    let BotsResponse::ComposioStatus(after) = host
+        .request(BotsRequest::LocalMcpSet {
+            bot,
+            name: "fake-tools".to_owned(),
+            path: found.path.clone(),
+            enabled: true,
+        })
+        .await
+    else {
+        panic!("no overview");
+    };
+    let found = &after.detected_mcps[0];
+    assert_eq!(
+        (found.enabled, found.tools, found.error.as_deref()),
+        (true, Some(2), None)
+    );
+
+    let listed = said(&host.turn(bot, "tool local_mcp_list {}").await);
+    assert!(listed.contains("echo: Echo the text back."), "{listed}");
+    let echoed = said(&host.turn(bot, call).await);
+    assert!(
+        echoed.contains("echo: hi") && echoed.contains("token present"),
+        "{echoed}"
+    );
+    let failed = said(
+        &host
+            .turn(
+                bot,
+                r#"tool local_mcp_call {"server":"fake-tools","tool":"fail"}"#,
+            )
+            .await,
+    );
+    assert!(failed.contains("boom"), "{failed}");
+
+    let cursor = host.dir.join("home/.cursor");
+    std::fs::create_dir_all(&cursor).unwrap();
+    std::fs::copy(config.join("mcp.json"), cursor.join("mcp.json")).unwrap();
+    let set = |path: &str, enabled: bool| BotsRequest::LocalMcpSet {
+        bot,
+        name: "fake-tools".to_owned(),
+        path: path.to_owned(),
+        enabled,
+    };
+    host.request(set("~/.cursor/mcp.json", true)).await;
+    let ambiguous = said(&host.turn(bot, call).await);
+    assert!(
+        ambiguous.contains("enabled from several config files"),
+        "{ambiguous}"
+    );
+    let pinned = said(
+        &host
+            .turn(
+                bot,
+                r#"tool local_mcp_call {"server":"fake-tools","path":"~/.cursor/mcp.json","tool":"echo","arguments":{"text":"pinned"}}"#,
+            )
+            .await,
+    );
+    assert!(pinned.contains("echo: pinned"), "{pinned}");
+
+    host.request(set("~/.cursor/mcp.json", false)).await;
+    let BotsResponse::ComposioStatus(off) = host.request(set(&found.path, false)).await else {
+        panic!("no overview");
+    };
+    assert!(
+        off.detected_mcps
+            .iter()
+            .all(|mcp| !mcp.enabled && mcp.tools.is_none())
+    );
+    let disabled = said(&host.turn(bot, call).await);
+    assert!(disabled.contains("not enabled for this bot"), "{disabled}");
+
+    let log = std::fs::read_to_string(host.dir.join("daemon.err")).unwrap();
+    for text in [
+        &format!("{after:?}"),
+        &listed,
+        &echoed,
+        &failed,
+        &pinned,
+        &log,
+    ] {
+        assert!(!text.contains(SECRET), "a local MCP secret leaked: {text}");
+    }
 }

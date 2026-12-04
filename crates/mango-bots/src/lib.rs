@@ -5,6 +5,7 @@ mod calls_v1;
 mod composio;
 mod context;
 mod knowledge;
+mod local_mcp;
 mod peers;
 mod provider_error;
 mod providers;

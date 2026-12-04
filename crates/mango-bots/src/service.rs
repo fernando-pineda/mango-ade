@@ -14,8 +14,8 @@ use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random
 use mango_protocol::bots::{
     Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotFile, BotId, BotImage, BotSpec,
     BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState,
-    Computer, Effort, ListedBot, Login, Model, Outcome, Part, PeerBot, Provider, ProviderStatus,
-    Role, TaskRunStatus,
+    Computer, DiscoveredMcp, Effort, ListedBot, Login, Model, Outcome, Part, PeerBot, Provider,
+    ProviderStatus, Role, TaskRunStatus,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -30,6 +30,7 @@ use crate::calls::{AckGate, CallsHub, fallback_ack_phrase, lock_gate, strip_spok
 use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
 use crate::knowledge;
+use crate::local_mcp::{self, LocalServer};
 use crate::peers::{format_peer_bots, resolve_target};
 use crate::provider_error::{is_transient_provider_error, sanitize_provider_error};
 use crate::providers::{self, ProviderSpec};
@@ -45,6 +46,7 @@ pub const DEFAULT_COMPACT_MIN_MESSAGES: usize = 4;
 pub const DEFAULT_MAX_WORKERS: usize = 8;
 const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
+const LOCAL_MCP_PROBE_TTL: Duration = Duration::from_secs(60);
 const AUTH_REQUIRED: i64 = -32000;
 const NEEDS_LOGIN: &str = "it needs a login; Settings > Providers shows the command to run";
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -255,10 +257,14 @@ struct Shared<H> {
     calls: CallsHub,
     live: Mutex<Live>,
     probes: Mutex<HashMap<String, Result<Probe, String>>>,
+    local_probes: Mutex<HashMap<LocalMcpKey, LocalMcpProbe>>,
     running_tasks: Mutex<HashSet<u64>>,
     runners: Runners,
     reports: broadcast::Sender<(BotId, ChatMessage)>,
 }
+
+type LocalMcpKey = (BotId, String, String);
+type LocalMcpProbe = (Instant, Result<u32, String>);
 
 #[derive(Clone)]
 struct Probe {
@@ -575,6 +581,7 @@ impl<H: Host> BotsService<H> {
             calls,
             live: Mutex::new(Live::default()),
             probes: Mutex::new(HashMap::new()),
+            local_probes: Mutex::new(HashMap::new()),
             running_tasks: Mutex::new(HashSet::new()),
             runners: Runners::default(),
             reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
@@ -891,6 +898,12 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::ComposioDisconnect { bot, toolkit } => {
                 shared.composio_disconnect(bot, &toolkit).await
             }
+            BotsRequest::LocalMcpSet {
+                bot,
+                name,
+                path,
+                enabled,
+            } => shared.local_mcp_set(bot, &name, &path, enabled).await,
             BotsRequest::ListPeers => shared.list_peers().await,
             BotsRequest::ReceivePeerMessage {
                 bot,
@@ -2591,6 +2604,10 @@ impl<H: Host> Shared<H> {
                 if knowledge::KNOWLEDGE_TOOLS.contains(&name.as_str()) {
                     let input = knowledge::with_default_path(&input, self.project(bot).as_deref())?;
                     self.knowledge(&name, &input).await.map(Outcome::Text)
+                } else if local_mcp::LOCAL_MCP_TOOLS.contains(&name.as_str()) {
+                    self.local_mcp_tool(bot, &name, &input)
+                        .await
+                        .map(Outcome::Text)
                 } else {
                     Err("external tool calls cannot be invoked through mango".to_owned())
                 }
@@ -2727,9 +2744,138 @@ impl<H: Host> Shared<H> {
         })
     }
 
+    async fn local_servers(&self, bot: BotId) -> Result<Vec<LocalServer>, BotsError> {
+        let enabled = self.store.local_mcps(bot)?;
+        let env = self.host.login_env().await;
+        let mut servers = local_mcp::servers(self.config.mcp_home.as_deref(), &env);
+        for server in &mut servers {
+            server.found.enabled = enabled
+                .iter()
+                .any(|(name, path)| *name == server.found.name && *path == server.found.path);
+        }
+        Ok(servers)
+    }
+
+    async fn local_mcp_overview(&self, bot: BotId) -> Result<Vec<DiscoveredMcp>, BotsError> {
+        let servers = self.local_servers(bot).await?;
+        let env = self.host.login_env().await;
+        let probes = servers.iter().map(|server| async {
+            let mut found = server.found.clone();
+            if !found.enabled {
+                return found;
+            }
+            let key = (bot, found.name.clone(), found.path.clone());
+            let cached = self
+                .local_probes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&key)
+                .filter(|(at, _)| at.elapsed() < LOCAL_MCP_PROBE_TTL)
+                .map(|(_, probe)| probe.clone());
+            let probe = match cached {
+                Some(probe) => probe,
+                None => {
+                    let probe = local_mcp::list_tools(server, &env)
+                        .await
+                        .map(|tools| u32::try_from(tools.len()).unwrap_or(u32::MAX));
+                    self.local_probes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(key, (Instant::now(), probe.clone()));
+                    probe
+                }
+            };
+            match probe {
+                Ok(tools) => found.tools = Some(tools),
+                Err(error) => found.error = Some(error),
+            }
+            found
+        });
+        Ok(futures_util::future::join_all(probes).await)
+    }
+
+    async fn local_mcp_set(
+        &self,
+        bot: BotId,
+        name: &str,
+        path: &str,
+        enabled: bool,
+    ) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        if enabled
+            && !composio::discover_mcps(self.config.mcp_home.as_deref())
+                .iter()
+                .any(|found| found.name == name && found.path == path)
+        {
+            return Err(BotsError::Refused(format!(
+                "no local MCP server {name} in {path}"
+            )));
+        }
+        self.store.set_local_mcp(bot, name, path, enabled)?;
+        self.local_probes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(bot, name.to_owned(), path.to_owned()));
+        self.composio_status(bot).await
+    }
+
+    async fn local_mcp_tool(&self, bot: BotId, tool: &str, input: &str) -> Result<String, String> {
+        let servers: Vec<LocalServer> = self
+            .local_servers(bot)
+            .await
+            .map_err(|error| describe(&error))?
+            .into_iter()
+            .filter(|server| server.found.enabled)
+            .collect();
+        let env = self.host.login_env().await;
+        if tool == "local_mcp_list" {
+            return Ok(local_mcp::list_all(&servers, &env).await);
+        }
+        let args: local_mcp::CallArgs = serde_json::from_str(input)
+            .map_err(|error| format!("invalid local_mcp_call arguments: {error}"))?;
+        let matching: Vec<&LocalServer> = servers
+            .iter()
+            .filter(|server| {
+                server.found.name == args.server
+                    && args
+                        .path
+                        .as_ref()
+                        .is_none_or(|path| *path == server.found.path)
+            })
+            .collect();
+        let server = match matching.as_slice() {
+            [server] => *server,
+            [] => {
+                return Err(format!(
+                    "the local MCP server {} is not enabled for this bot",
+                    args.server
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "{} is enabled from several config files; pass path as one of: {}",
+                    args.server,
+                    matching
+                        .iter()
+                        .map(|server| server.found.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        };
+        local_mcp::call_tool(
+            server,
+            &env,
+            &args.tool,
+            Value::Object(args.arguments.unwrap_or_default()),
+        )
+        .await
+        .map_err(|error| format!("local MCP {}: {error}", server.found.name))
+    }
+
     async fn composio_status(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
-        let detected = composio::discover_mcps(self.config.mcp_home.as_deref());
+        let detected = self.local_mcp_overview(bot).await?;
         let api_key = match self.composio_api_key().await {
             Ok(key) => key,
             Err(error) => {
