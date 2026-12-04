@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Service};
+use mango_daemon::{Caller, EventSink, Service};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::{Mutex, mpsc};
 
@@ -150,9 +150,8 @@ impl<T: Typist> Service for VaultService<T> {
 
     fn authorize(&self, caller: Caller, request: &VaultRequest) -> Result<(), String> {
         match caller {
-            Caller::Owner => Ok(()),
+            Caller::Owner | Caller::Bot(_) => Ok(()),
             Caller::Session(session) => session_may(session, request),
-            Caller::Bot(_) => Err(BOT_TOOLS_ONLY.to_owned()),
         }
     }
 }
@@ -171,5 +170,64 @@ fn session_may(caller: SessionId, request: &VaultRequest) -> Result<(), String> 
             Err("only the owner may edit the vault".to_owned())
         }
         VaultRequest::List | VaultRequest::Reveal { .. } | VaultRequest::Fill { .. } => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Entry, EntryChange, Password};
+    use mango_protocol::bots::BotId;
+
+    struct NoTypist;
+
+    impl Typist for NoTypist {
+        async fn type_text(&self, _session: SessionId, _text: &str) -> Result<(), TypingFailed> {
+            Ok(())
+        }
+    }
+
+    fn name() -> String {
+        "github".to_owned()
+    }
+
+    #[test]
+    fn a_bot_has_the_same_vault_access_as_the_owner() {
+        let (timeline, _) = mpsc::unbounded_channel();
+        let service = VaultService::new(PathBuf::new(), NoTypist, timeline);
+        let requests = [
+            VaultRequest::List,
+            VaultRequest::Reveal {
+                name: name(),
+                session: None,
+            },
+            VaultRequest::Reveal {
+                name: name(),
+                session: Some(SessionId(3)),
+            },
+            VaultRequest::Fill {
+                name: name(),
+                session: SessionId(3),
+            },
+            VaultRequest::Add(Entry {
+                name: name(),
+                user: String::new(),
+                password: Password::new(String::new()),
+                note: String::new(),
+            }),
+            VaultRequest::Update {
+                name: name(),
+                change: EntryChange {
+                    name: name(),
+                    user: String::new(),
+                    password: None,
+                    note: String::new(),
+                },
+            },
+            VaultRequest::Delete { name: name() },
+        ];
+        for request in &requests {
+            assert_eq!(service.authorize(Caller::Bot(BotId(1)), request), Ok(()));
+        }
     }
 }
