@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 7;
+    const VERSION: u16 = 8;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -41,6 +41,8 @@ pub struct BotSpec {
     pub voice_id: Option<String>,
     #[serde(default)]
     pub call_cooldown_secs: Option<u32>,
+    #[serde(default)]
+    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -723,6 +725,7 @@ mod tests {
             call_rules: "Call me if prod goes down.".to_owned(),
             voice_id: Some("voice-1".to_owned()),
             call_cooldown_secs: None,
+            workspace: Some("/home/alice/repo".to_owned()),
         };
         let create = BotsRequest::Create(spec.clone());
         let encoded = postcard::to_stdvec(&create).unwrap();

@@ -271,6 +271,7 @@ enabled = true
                 call_rules: String::new(),
                 voice_id: None,
                 call_cooldown_secs: Some(300),
+                workspace: None,
             }))
             .await
             .unwrap()

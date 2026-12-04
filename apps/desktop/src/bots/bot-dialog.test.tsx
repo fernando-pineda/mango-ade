@@ -90,4 +90,36 @@ describe("BotForm", () => {
     expect(html).not.toContain("Turn reminder")
     expect(html).not.toContain("Reset to default")
   })
+
+  it("offers a project folder that starts empty and can be cleared once set", () => {
+    const created = renderToStaticMarkup(
+      <Dialog open>
+        <BotForm editing={null} place="host" providers={READY_PROVIDERS} onSaved={noop} />
+      </Dialog>,
+    )
+    expect(created).toContain("Project folder")
+    expect(created).toContain("No project folder")
+    expect(created).not.toContain("Clear")
+
+    const pinned: Bot = {
+      id: 6,
+      spec: {
+        name: "RepoBot",
+        avatar: { shape: "mug", color: "#ff6a1a" },
+        provider: "demo",
+        model: null,
+        effort: null,
+        soul: "",
+        instructions: "",
+        workspace: "/srv/repos/mango",
+      },
+    }
+    const edited = renderToStaticMarkup(
+      <Dialog open>
+        <BotForm editing={pinned} place="host" providers={READY_PROVIDERS} onSaved={noop} />
+      </Dialog>,
+    )
+    expect(edited).toContain('data-directory="/srv/repos/mango"')
+    expect(edited).toContain("Clear")
+  })
 })

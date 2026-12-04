@@ -1196,14 +1196,12 @@ impl<H: Host> Shared<H> {
     }
 
     fn create(&self, mut spec: BotSpec) -> Result<BotsResponse, BotsError> {
-        crate::store::normalize_legacy_defaults(&mut spec);
-        check_spec(&spec)?;
+        prepare_spec(&mut spec)?;
         Ok(BotsResponse::Bot(self.store.create(spec)?))
     }
 
     fn update(&self, bot: BotId, mut spec: BotSpec) -> Result<BotsResponse, BotsError> {
-        crate::store::normalize_legacy_defaults(&mut spec);
-        check_spec(&spec)?;
+        prepare_spec(&mut spec)?;
         let updated = self.store.update(bot, spec)?;
         self.discard_agent(bot);
         Ok(BotsResponse::Bot(updated))
@@ -2062,7 +2060,7 @@ impl<H: Host> Shared<H> {
                     return Err(ReplyError::Fatal(describe(&error)));
                 }
             };
-            let system = context::system_prompt(bot);
+            let system = context::system_prompt(bot, &self.workspace(bot.id));
             let prior_recent = context::without_unseen(recent, unseen);
             context::first_prompt(Some(&system), &memory, &prior_recent, &body)
         };
@@ -2266,7 +2264,7 @@ impl<H: Host> Shared<H> {
                 safe_attachment_filename(stamp, seq, image.name.as_deref(), ext, "image");
             let target = dir.join(&filename);
             std::fs::write(&target, &image.data).map_err(|error| error.to_string())?;
-            paths.push(format!("attachments/{filename}"));
+            paths.push(target.display().to_string());
         }
         Ok(paths)
     }
@@ -2314,8 +2312,15 @@ impl<H: Host> Shared<H> {
             .usable_provider(&bot.spec.provider)
             .await
             .map_err(|error| ReplyError::Fatal(describe(&error)))?;
-        let workspace = self.workspace(bot.id);
-        private_dir(&workspace).map_err(|error| ReplyError::Fatal(describe(&storage(error))))?;
+        let private = self.workspace(bot.id);
+        private_dir(&private).map_err(|error| ReplyError::Fatal(describe(&storage(error))))?;
+        let workspace = match bot.spec.workspace.as_deref() {
+            Some(dir) => {
+                check_workspace(dir).map_err(ReplyError::Fatal)?;
+                PathBuf::from(dir)
+            }
+            None => private,
+        };
         let key = random_key().map_err(|error| ReplyError::Fatal(describe(&error)))?;
         let (agent, updates) = acp::spawn_driver(
             spec.transport,
@@ -2357,7 +2362,7 @@ impl<H: Host> Shared<H> {
         if let Some(mode) = mode {
             params["systemPrompt"] = json!({
                 "mode": mode,
-                "content": [{ "type": "text", "text": context::system_prompt(bot) }],
+                "content": [{ "type": "text", "text": context::system_prompt(bot, &self.workspace(bot.id)) }],
             });
         }
         if let Some(meta) = &spec.meta {
@@ -2584,6 +2589,7 @@ impl<H: Host> Shared<H> {
             Action::WebFetch { url } => web_search::fetch(&url).await.map(Outcome::Text),
             Action::ToolCall { name, input } => {
                 if knowledge::KNOWLEDGE_TOOLS.contains(&name.as_str()) {
+                    let input = knowledge::with_default_path(&input, self.project(bot).as_deref())?;
                     self.knowledge(&name, &input).await.map(Outcome::Text)
                 } else {
                     Err("external tool calls cannot be invoked through mango".to_owned())
@@ -3249,7 +3255,10 @@ impl<H: Host> Shared<H> {
         if spec.args.iter().any(|arg| arg.contains('\0')) {
             return Err("program arguments cannot contain null bytes".to_owned());
         }
-        let default_cwd = self.host.default_agent_cwd().await;
+        let default_cwd = match self.project(bot) {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => self.host.default_agent_cwd().await,
+        };
         let home = match std::env::var_os("HOME").filter(|value| !value.is_empty()) {
             Some(value) => Some(PathBuf::from(value)),
             None => self
@@ -3401,6 +3410,13 @@ impl<H: Host> Shared<H> {
                 changed = Instant::now();
             }
         }
+    }
+
+    fn project(&self, bot: BotId) -> Option<String> {
+        self.store
+            .bot(bot)
+            .ok()
+            .and_then(|found| found.spec.workspace)
     }
 
     fn workspace(&self, bot: BotId) -> PathBuf {
@@ -3971,6 +3987,16 @@ fn validate_message_input(
     Ok(())
 }
 
+fn prepare_spec(spec: &mut BotSpec) -> Result<(), BotsError> {
+    crate::store::normalize_legacy_defaults(spec);
+    spec.workspace = spec
+        .workspace
+        .take()
+        .map(|dir| dir.trim().to_owned())
+        .filter(|dir| !dir.is_empty());
+    check_spec(spec)
+}
+
 fn check_spec(spec: &BotSpec) -> Result<(), BotsError> {
     if spec.name.trim().is_empty() {
         return Err(BotsError::Refused("a bot needs a name".to_owned()));
@@ -3980,6 +4006,22 @@ fn check_spec(spec: &BotSpec) -> Result<(), BotsError> {
         .any(|text| text.len() > MAX_TEXT_BYTES);
     if long {
         return Err(BotsError::Refused("a bot field is too long".to_owned()));
+    }
+    if let Some(dir) = &spec.workspace {
+        check_workspace(dir).map_err(BotsError::Refused)?;
+    }
+    Ok(())
+}
+
+fn check_workspace(dir: &str) -> Result<(), String> {
+    let path = Path::new(dir);
+    if !path.is_absolute() {
+        return Err(format!(
+            "the project folder must be an absolute path: {dir}"
+        ));
+    }
+    if !path.is_dir() {
+        return Err(format!("the project folder is not a directory: {dir}"));
     }
     Ok(())
 }
@@ -4533,6 +4575,45 @@ mod tests {
         assert!(!is_text_payload("application/pdf", Some("doc.pdf")));
         assert!(!is_text_payload("application/zip", None));
         assert!(!is_text_payload("", None));
+    }
+
+    #[test]
+    fn prepare_spec_trims_the_project_folder_and_refuses_bad_ones() {
+        let mut spec = BotSpec {
+            name: "Pip".to_owned(),
+            avatar: mango_protocol::bots::Avatar {
+                shape: "mug".to_owned(),
+                color: "#ff6a1a".to_owned(),
+            },
+            provider: "demo".to_owned(),
+            model: None,
+            effort: None,
+            soul: String::new(),
+            instructions: String::new(),
+            turn_reminder: String::new(),
+            calls_enabled: false,
+            call_rules: String::new(),
+            voice_id: None,
+            call_cooldown_secs: None,
+            workspace: Some("  ".to_owned()),
+        };
+        prepare_spec(&mut spec).unwrap();
+        assert_eq!(spec.workspace, None);
+
+        let dir = std::env::temp_dir();
+        spec.workspace = Some(format!(" {} ", dir.display()));
+        prepare_spec(&mut spec).unwrap();
+        assert_eq!(spec.workspace.as_deref(), Some(dir.to_str().unwrap()));
+
+        spec.workspace = Some("relative/dir".to_owned());
+        assert!(
+            matches!(prepare_spec(&mut spec), Err(BotsError::Refused(reason)) if reason.contains("absolute"))
+        );
+
+        spec.workspace = Some(dir.join("mango-no-such-folder").display().to_string());
+        assert!(
+            matches!(prepare_spec(&mut spec), Err(BotsError::Refused(reason)) if reason.contains("not a directory"))
+        );
     }
 
     #[test]

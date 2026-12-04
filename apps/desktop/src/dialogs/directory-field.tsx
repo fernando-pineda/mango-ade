@@ -61,11 +61,13 @@ export function DirectoryField({
   place,
   value,
   home,
+  emptyLabel = "~",
   onValueChange,
 }: {
   place: PlaceId
   value: string
   home: string | null
+  emptyLabel?: string
   onValueChange: (value: string) => void
 }) {
   const anchor = useRef<HTMLDivElement>(null)
@@ -174,7 +176,7 @@ export function DirectoryField({
       <div ref={anchor}>
         <ComboboxTrigger data-directory={value}>
           <FolderIcon className="shrink-0 text-muted-foreground" size={15} />
-          <span className="min-w-0 flex-1 truncate">{value === "" ? "~" : withTilde(value, home)}</span>
+          <span className="min-w-0 flex-1 truncate">{value === "" ? emptyLabel : withTilde(value, home)}</span>
           <ChevronUpDownIcon className="shrink-0 text-muted-foreground" size={14} />
         </ComboboxTrigger>
       </div>

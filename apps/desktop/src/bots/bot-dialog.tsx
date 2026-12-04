@@ -8,6 +8,7 @@ import { HaloSegmented } from "@/components/ui/halo-segmented"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
 import type { PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
 import { settingsSectionStore, viewStore } from "@/state/view"
@@ -131,6 +132,7 @@ export function BotForm({
   const [effort, setEffort] = useState(editing?.spec.effort ?? DEFAULT_EFFORT)
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
   const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
+  const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
   const [callsEnabled, setCallsEnabled] = useState(editing?.spec.calls_enabled ?? false)
   const [callRules, setCallRules] = useState(editing?.spec.call_rules ?? "")
   const [voiceId, setVoiceId] = useState(editing?.spec.voice_id ?? "")
@@ -141,6 +143,7 @@ export function BotForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const models = useModels(place, provider)
+  const home = usePlaceHome(place)
   const chosen = providers.find((candidate) => candidate.id === provider)
   const efforts = chosen?.efforts ?? []
   const effortItems = effortChoices(efforts, effort === DEFAULT_EFFORT ? null : effort)
@@ -165,6 +168,7 @@ export function BotForm({
         call_rules: callRules,
         voice_id: voiceId.trim() || null,
         call_cooldown_secs: callCooldownSecs.trim() === "" ? null : Math.max(0, Number.parseInt(callCooldownSecs, 10) || 0),
+        workspace: workspace === "" ? null : workspace,
       }
       const bot = await saveBot(place, editing?.id ?? null, spec)
       if (memory.text !== null && memory.text !== memory.saved) {
@@ -305,6 +309,22 @@ export function BotForm({
             />
           </div>
         ) : null}
+        <div className="flex flex-col gap-1.5" data-bot-field="workspace">
+          <span className="text-[12px] text-muted-foreground">Project folder</span>
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <DirectoryField emptyLabel="No project folder" home={home} place={place} value={workspace} onValueChange={setWorkspace} />
+            </div>
+            {workspace === "" ? null : (
+              <Button type="button" variant="ghost" onClick={() => { setWorkspace("") }}>
+                Clear
+              </Button>
+            )}
+          </div>
+          <span className="text-[11.5px] text-muted-foreground">
+            The bot works here, and its memory, wiki and new workers default to this folder.
+          </span>
+        </div>
         <FieldLabel label="Soul">
           <Textarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
         </FieldLabel>

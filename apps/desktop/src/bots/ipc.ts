@@ -18,6 +18,7 @@ const specSchema = v.object({
   call_rules: v.optional(v.string()),
   voice_id: v.optional(v.nullable(v.string())),
   call_cooldown_secs: v.optional(v.nullable(v.number())),
+  workspace: v.optional(v.nullable(v.string())),
 })
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })

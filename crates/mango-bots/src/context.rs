@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::path::Path;
 
 use mango_protocol::bots::{Bot, ChatMessage, Effort, Model, Part, Role};
 use mango_protocol::session::SessionInfo;
@@ -22,7 +23,7 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
 pub(crate) const TURN_REMINDER: &str = "\
 Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and keep worker reports critical-only via `mango report`. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.";
 
-pub(crate) fn system_prompt(bot: &Bot) -> String {
+pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
     let spec = &bot.spec;
     let mut prompt = format!(
         "{}\n\n\
@@ -64,6 +65,14 @@ pub(crate) fn system_prompt(bot: &Bot) -> String {
     let instructions = spec.instructions.trim();
     if !instructions.is_empty() {
         write!(prompt, "\n\nThe owner's instructions:\n{instructions}").ok();
+    }
+    if let Some(dir) = spec.workspace.as_deref() {
+        write!(
+            prompt,
+            "\n\nProject folder: {dir}\nThis is your working directory. The knowledge tools use it when you omit `path`, and create_agent starts workers in it when you omit `dir`. Attachment paths that begin with the `attachments` folder are relative to {}, not to your working directory.",
+            private.display()
+        )
+        .ok();
     }
     if spec.calls_enabled {
         let rules = spec.call_rules.trim();
@@ -849,14 +858,28 @@ mod tests {
                 call_rules: String::new(),
                 voice_id: None,
                 call_cooldown_secs: Some(300),
+                workspace: None,
             },
         }
     }
 
     #[test]
+    fn the_prompt_names_the_project_folder_only_when_one_is_set() {
+        let mut bot = ops_bot("", "");
+        assert!(!system_prompt(&bot, Path::new("/state/7")).contains("Project folder:"));
+        bot.spec.workspace = Some("/home/alice/repo".to_owned());
+        let prompt = system_prompt(&bot, Path::new("/state/7"));
+        assert!(
+            prompt.contains("Project folder: /home/alice/repo"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("are relative to /state/7"), "{prompt}");
+    }
+
+    #[test]
     fn the_daemon_base_prompt_is_always_present_and_never_stored_in_the_spec() {
         let mut bot = ops_bot("   ", "");
-        let empty_prompt = system_prompt(&bot);
+        let empty_prompt = system_prompt(&bot, Path::new("/state/7"));
         assert!(empty_prompt.starts_with(&base_prompt(7)));
         assert!(empty_prompt.contains("You are Ops (bot id: 7)"));
         assert!(empty_prompt.contains("knowledge_for"));
@@ -890,7 +913,7 @@ mod tests {
         assert!(!bot.spec.instructions.contains("Base rules"));
 
         bot.spec.instructions = "Only summarize release notes.".to_owned();
-        let custom_prompt = system_prompt(&bot);
+        let custom_prompt = system_prompt(&bot, Path::new("/state/7"));
         assert!(custom_prompt.starts_with(&base_prompt(7)));
         assert!(custom_prompt.contains("The owner's instructions:\nOnly summarize release notes."));
     }
@@ -943,7 +966,7 @@ mod tests {
         bot.spec.call_rules = "Call me if prod is down or a deploy fails.".to_owned();
         bot.spec.voice_id = Some("voice-abc".to_owned());
         bot.spec.call_cooldown_secs = Some(180);
-        let sys = system_prompt(&bot);
+        let sys = system_prompt(&bot, Path::new("/state/7"));
         assert!(sys.contains("call_user(reason, opening_line)"));
         assert!(sys.contains("Call me if prod is down or a deploy fails."));
 

@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS bots (
     calls_enabled INTEGER NOT NULL DEFAULT 0,
     call_rules TEXT NOT NULL DEFAULT '',
     voice_id TEXT,
-    call_cooldown_secs INTEGER
+    call_cooldown_secs INTEGER,
+    workspace TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -115,7 +116,7 @@ fn fold_legacy_turn_reminder(spec: &mut BotSpec) {
     spec.turn_reminder.clear();
 }
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace";
 const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,8 +165,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -178,7 +179,8 @@ impl Store {
                     i64::from(spec.calls_enabled),
                     spec.call_rules,
                     spec.voice_id,
-                    spec.call_cooldown_secs.map(i64::from)
+                    spec.call_cooldown_secs.map(i64::from),
+                    spec.workspace
                 ],
             )
             .map_err(storage)?;
@@ -192,7 +194,7 @@ impl Store {
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
                  effort = ?7, soul = ?8, instructions = ?9,
-                 calls_enabled = ?10, call_rules = ?11, voice_id = ?12, call_cooldown_secs = ?13 WHERE id = ?1",
+                 calls_enabled = ?10, call_rules = ?11, voice_id = ?12, call_cooldown_secs = ?13, workspace = ?14 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -206,7 +208,8 @@ impl Store {
                     i64::from(spec.calls_enabled),
                     spec.call_rules,
                     spec.voice_id,
-                    spec.call_cooldown_secs.map(i64::from)
+                    spec.call_cooldown_secs.map(i64::from),
+                    spec.workspace
                 ],
             )
             .map_err(storage)?;
@@ -861,6 +864,7 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "call_rules", "TEXT NOT NULL DEFAULT ''")?;
     add_column_if_missing(connection, "bots", "voice_id", "TEXT")?;
     add_column_if_missing(connection, "bots", "call_cooldown_secs", "INTEGER")?;
+    add_column_if_missing(connection, "bots", "workspace", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
@@ -1012,6 +1016,7 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             call_cooldown_secs: row
                 .get::<_, Option<i64>>(12)?
                 .and_then(|value| u32::try_from(value).ok()),
+            workspace: row.get(13)?,
         },
     })
 }
@@ -1081,7 +1086,31 @@ mod tests {
             call_rules: String::new(),
             voice_id: None,
             call_cooldown_secs: None,
+            workspace: None,
         }
+    }
+
+    #[test]
+    fn the_project_folder_persists_through_create_update_and_clear() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let mut with_folder = spec("pip");
+        with_folder.workspace = Some("/repo".to_owned());
+        let created = store.create(with_folder.clone()).unwrap();
+        assert_eq!(
+            store.bot(created.id).unwrap().spec.workspace.as_deref(),
+            Some("/repo")
+        );
+
+        with_folder.workspace = Some("/other".to_owned());
+        store.update(created.id, with_folder.clone()).unwrap();
+        assert_eq!(
+            store.bot(created.id).unwrap().spec.workspace.as_deref(),
+            Some("/other")
+        );
+
+        with_folder.workspace = None;
+        store.update(created.id, with_folder).unwrap();
+        assert_eq!(store.bot(created.id).unwrap().spec.workspace, None);
     }
 
     #[test]

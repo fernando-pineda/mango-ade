@@ -402,6 +402,7 @@ fn spec_with_effort(model: Option<&str>, effort: Option<&str>) -> BotSpec {
         call_rules: String::new(),
         voice_id: None,
         call_cooldown_secs: None,
+        workspace: None,
     }
 }
 
@@ -3371,6 +3372,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         call_rules: String::new(),
         voice_id: None,
         call_cooldown_secs: None,
+        workspace: None,
     };
     let BotsResponse::Bot(created) = host
         .request(BotsRequest::Create(default_spec.clone()))
@@ -3511,6 +3513,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             call_rules: String::new(),
             voice_id: None,
             call_cooldown_secs: None,
+            workspace: None,
         }))
         .await
     else {
@@ -3666,6 +3669,111 @@ async fn bot_knowledge_tools_run_the_clis_from_the_login_shell_path() {
             Some(reason) if reason.contains("absolute")
         ),
         "{events:?}"
+    );
+}
+
+async fn create_in(host: &Host, workspace: &Path) -> BotId {
+    let created = host
+        .request(BotsRequest::Create(BotSpec {
+            workspace: Some(workspace.to_string_lossy().into_owned()),
+            ..spec(None)
+        }))
+        .await;
+    match created {
+        BotsResponse::Bot(bot) => bot.id,
+        other => panic!("create answered {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_project_folder_is_the_default_for_knowledge_tools_and_workers() {
+    let host = Host::with_login(
+        &fake_provider(),
+        "export PATH=\"$HOME/stub-bin:/bin\"\nexport STUB_LOG=\"$HOME/stub.log\"\n",
+    );
+    let bin = host.dir.join("home/stub-bin");
+    std::fs::create_dir(&bin).unwrap();
+    executable(
+        &bin.join("mango-mem"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$STUB_LOG\"\nprintf '%s' '[{\"id\":\"mem-hit\"}]'\n",
+    );
+    executable(
+        &bin.join("mango-wiki"),
+        "#!/bin/sh\nprintf '%s' '[{\"id\":\"wiki-hit\"}]'\n",
+    );
+    let stub_log = host.dir.join("home/stub.log");
+    let project = host.dir.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let folder = project.to_string_lossy().into_owned();
+    let bot = create_in(&host, &project).await;
+
+    let reply = said(&host.turn(bot, "tool knowledge_for {}").await);
+    assert!(reply.contains("mem-hit"), "{reply}");
+    let logged = std::fs::read_to_string(&stub_log).unwrap();
+    assert!(
+        logged.contains(&format!("for\n--json\n--cwd\n{folder}\n--\n{folder}\n")),
+        "{logged}"
+    );
+
+    let created = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({ "name": "in-project", "program": "cat" })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&created), None, "{created:?}");
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let worker = listed
+        .iter()
+        .find(|info| info.name == "in-project")
+        .expect("in-project in session ls");
+    assert_eq!(worker.cwd, folder);
+
+    let loose = create(&host, None).await;
+    let events = host.turn(loose, "tool knowledge_for {}").await;
+    assert!(
+        failed_tool(&events).is_some_and(|reason| reason.contains("no project folder")),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_runs_in_its_project_folder_and_in_a_private_one_without() {
+    let host = Host::start();
+    let project = host.dir.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let pinned = create_in(&host, &project).await;
+    let loose = create(&host, None).await;
+
+    let reply = said(&host.turn(pinned, "cwd").await);
+    assert_eq!(
+        PathBuf::from(&reply).canonicalize().unwrap(),
+        project.canonicalize().unwrap()
+    );
+    let reply = said(&host.turn(loose, "cwd").await);
+    assert!(
+        reply.ends_with(&format!("workspace/{}", loose.0)),
+        "{reply}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_refuses_a_project_folder_that_is_not_a_directory() {
+    let host = Host::start();
+    let missing = host.dir.join("missing-folder");
+    let created = host
+        .request(BotsRequest::Create(BotSpec {
+            workspace: Some(missing.to_string_lossy().into_owned()),
+            ..spec(None)
+        }))
+        .await;
+    assert!(
+        matches!(&created, BotsResponse::Error(BotsError::Refused(reason)) if reason.contains("not a directory")),
+        "{created:?}"
     );
 }
 

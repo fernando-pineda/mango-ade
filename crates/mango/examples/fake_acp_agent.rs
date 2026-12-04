@@ -155,6 +155,7 @@ impl Agent {
                 self.say(rest);
             }
             "raw" => self.say(text),
+            "cwd" => self.say(&std::env::current_dir().unwrap().to_string_lossy()),
             "context" => self.say(&format!(
                 "model={} effort={} system={} first={}",
                 self.model,
