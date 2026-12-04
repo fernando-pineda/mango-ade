@@ -263,7 +263,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v1.6.0** (bots orchestrate their own leaf terminal workers in one merged Agents list on Desktop and Mobile, bots accept every file type as a real attachment, a hidden daemon-owned bot base prompt with knowledge tools over `mango-mem` and `mango-wiki`, and the new `mango-wiki` CLI with session-start and worker inbox hooks plus a Vibe adapter in `@mango-ade/tools`). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v1.7.0** (bots use the local MCP servers the owner enables, bundled providers give bots the coding agent's native toolset with per-bot settings for renaming workers, a per-worker `gh` account and clearing worker prompts, a bot can work in a chosen project folder, every tool call is its own line in the bot chat, and `install.sh` ships `mango-tools`, `mango-mem`, `mango-wiki` and the orchestration rules out of the box; Desktop, iOS and daemon must be updated together). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
