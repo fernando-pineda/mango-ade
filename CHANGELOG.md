@@ -2,6 +2,26 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.7.0 (2026-12-03)
+
+Desktop, iOS and daemon must be updated together: the bots wire format changed in this release.
+
+### Features
+
+- **bots**: bots use the local MCP servers the owner enables for them, over stdio and streamable HTTP, through the new `local_mcp_list` and `local_mcp_call` tools with the same approval path as other bot tools (#155)
+- **bots**: bundled providers give a bot the coding agent's native toolset by default (`restricted = true` in `providers.toml` restricts it again), plus `rename_agent`, a per-worker `gh_user` for `create_agent`, and bots can clear their workers' interactive prompts (#157)
+- **bots**: a bot can work in a chosen project folder (`BotSpec.workspace`), used as its ACP session directory and as the default path for knowledge tools and `create_agent` (#151)
+- **bots**: the bot chat shows every tool call as its own line with its own Input, Output and Error dropdown, never condensed (#152)
+- **install**: `install.sh` installs `mango-tools`, `mango-mem`, `mango-wiki` and the orchestration rules from the release's `mango-tools.tgz`, with `--no-tools` to opt out (#154)
+
+### Fixes
+
+- **bots**: local MCP servers found in config files are listed apart from the Composio catalog, with redacted targets and no inferred toolkit (#153)
+
+### Documentation & Tooling
+
+- **tools**: bump `@mango-ade/tools` to 0.5.0 (#150)
+
 ## v1.6.0 (2026-12-03)
 
 ### Features
