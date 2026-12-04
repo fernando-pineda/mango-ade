@@ -99,21 +99,9 @@ const INHERITED_ENV: [&str; 11] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotNotificationKind {
-    Finished {
-        snippet: Option<String>,
-    },
-    Failed {
-        error: String,
-    },
-    AgentReport {
-        session: SessionId,
-        agent_name: String,
-        text: String,
-    },
-    IncomingCall {
-        call_id: String,
-        reason: String,
-    },
+    Finished { snippet: Option<String> },
+    Failed { error: String },
+    IncomingCall { call_id: String, reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +117,25 @@ pub struct NewWorker {
     pub cwd: Option<String>,
     pub command: Vec<String>,
     pub gh_user: Option<String>,
+}
+
+fn owner_notification(
+    answers_owner: bool,
+    outcome: &Result<(), String>,
+    discarded: bool,
+    stopped_by_owner: bool,
+    snippet: Option<String>,
+) -> Option<BotNotificationKind> {
+    if !answers_owner || discarded {
+        return None;
+    }
+    match outcome {
+        Ok(()) if !stopped_by_owner => Some(BotNotificationKind::Finished { snippet }),
+        Err(error) if !stopped_by_owner => Some(BotNotificationKind::Failed {
+            error: error.clone(),
+        }),
+        _ => None,
+    }
 }
 
 fn prompt_report(agent: SessionId, prompt: Option<&BlockingPrompt>) -> String {
@@ -1395,28 +1402,16 @@ impl<H: Host> Shared<H> {
                 session.0, bot.0
             )));
         }
-        let bot_name = bot_record.spec.name.clone();
-        let agent_name = caller.info.name.clone();
         let entry = ChatMessage {
             role: Role::Agent {
                 session,
-                name: agent_name.clone(),
+                name: caller.info.name.clone(),
                 program: caller.info.program.clone(),
             },
             parts: vec![Part::Text(trimmed.to_owned())],
             sent_at_ms: now_ms(),
         };
-        let response = self.clone().deliver_incoming(bot_record, entry)?;
-        self.host.notify_bot(BotNotification {
-            bot,
-            bot_name,
-            kind: BotNotificationKind::AgentReport {
-                session,
-                agent_name,
-                text: trimmed.to_owned(),
-            },
-        });
-        Ok(response)
+        self.deliver_incoming(bot_record, entry)
     }
 
     async fn notify_agent_waiting(
@@ -1472,14 +1467,13 @@ impl<H: Host> Shared<H> {
             }
             live.waiting_alerts.insert(key, (detail.clone(), now));
         }
-        let bot_name = bot_record.spec.name.clone();
         let entry = ChatMessage {
             role: Role::Agent {
                 session,
                 name: name.to_owned(),
                 program,
             },
-            parts: vec![Part::Text(alert_text.clone())],
+            parts: vec![Part::Text(alert_text)],
             sent_at_ms: now_ms(),
         };
         if let Err(error) = self.clone().deliver_incoming(bot_record, entry) {
@@ -1487,17 +1481,7 @@ impl<H: Host> Shared<H> {
                 "bots cannot deliver waiting alert for session {} to bot {}: {error:?}",
                 session.0, bot.0
             );
-            return;
         }
-        self.host.notify_bot(BotNotification {
-            bot,
-            bot_name,
-            kind: BotNotificationKind::AgentReport {
-                session,
-                agent_name: name.to_owned(),
-                text: alert_text,
-            },
-        });
     }
 
     fn deliver_incoming(
@@ -1923,26 +1907,18 @@ impl<H: Host> Shared<H> {
                     }
                 })
             };
-            match &outcome {
-                Ok(()) if !stopped_or_discarded && !matches!(next, Some(Ok(_))) => {
-                    self.host.notify_bot(BotNotification {
-                        bot: bot.id,
-                        bot_name: bot.spec.name.clone(),
-                        kind: BotNotificationKind::Finished {
-                            snippet: reply_snippet,
-                        },
-                    });
-                }
-                Err(error) if !discarded && !stopped_by_owner => {
-                    self.host.notify_bot(BotNotification {
-                        bot: bot.id,
-                        bot_name: bot.spec.name.clone(),
-                        kind: BotNotificationKind::Failed {
-                            error: error.clone(),
-                        },
-                    });
-                }
-                _ => {}
+            if let Some(kind) = owner_notification(
+                input.is_some(),
+                &outcome,
+                discarded,
+                stopped_by_owner,
+                reply_snippet,
+            ) {
+                self.host.notify_bot(BotNotification {
+                    bot: bot.id,
+                    bot_name: bot.spec.name.clone(),
+                    kind,
+                });
             }
             turn.finish(match outcome {
                 Ok(()) => BotEvent::Finished,
@@ -4547,6 +4523,38 @@ mod tests {
             restricted: false,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn only_turns_answering_the_owner_notify() {
+        let snippet = Some("PR #120 opened".to_owned());
+        let failed = Err("provider timeout".to_owned());
+        assert_eq!(
+            owner_notification(true, &Ok(()), false, false, snippet.clone()),
+            Some(BotNotificationKind::Finished {
+                snippet: snippet.clone()
+            })
+        );
+        assert_eq!(
+            owner_notification(true, &failed, false, false, None),
+            Some(BotNotificationKind::Failed {
+                error: "provider timeout".to_owned()
+            })
+        );
+        assert_eq!(
+            owner_notification(false, &Ok(()), false, false, snippet),
+            None
+        );
+        assert_eq!(owner_notification(false, &failed, false, false, None), None);
+    }
+
+    #[test]
+    fn stopped_or_discarded_owner_turns_do_not_notify() {
+        let stopped = Err("stopped".to_owned());
+        assert_eq!(owner_notification(true, &Ok(()), true, false, None), None);
+        assert_eq!(owner_notification(true, &Ok(()), false, true, None), None);
+        assert_eq!(owner_notification(true, &stopped, true, false, None), None);
+        assert_eq!(owner_notification(true, &stopped, false, true, None), None);
     }
 
     #[test]

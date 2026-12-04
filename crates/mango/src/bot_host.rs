@@ -201,9 +201,6 @@ impl<I: IdentitySource> Host for BotHost<I> {
         let event = match notification.kind {
             BotNotificationKind::Finished { snippet } => BotPushEvent::Finished { snippet },
             BotNotificationKind::Failed { error } => BotPushEvent::Failed { error },
-            BotNotificationKind::AgentReport {
-                agent_name, text, ..
-            } => BotPushEvent::AgentReport { agent_name, text },
             BotNotificationKind::IncomingCall { call_id, reason } => {
                 BotPushEvent::IncomingCall { call_id, reason }
             }

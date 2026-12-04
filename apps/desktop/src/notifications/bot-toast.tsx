@@ -18,7 +18,6 @@ import {
 
 const KIND_BADGE: Record<BotNotificationKind, { label: string; className: string }> = {
   finished: { label: "Finished", className: "text-muted-foreground" },
-  report: { label: "Report", className: "text-sky-400" },
   failed: { label: "Failed", className: "text-destructive" },
 }
 
