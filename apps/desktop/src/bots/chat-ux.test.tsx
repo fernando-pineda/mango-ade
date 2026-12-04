@@ -162,8 +162,11 @@ describe("BotChat text selection and composer UX", () => {
 
     const html = renderToStaticMarkup(<MobileBotView onOpenDrawer={() => {}} />)
     expect(html).toContain('data-screen="mobile-bot"')
-    expect(html).toMatch(/data-slot="bubble-content"[^>]*class="[^"]*select-text/)
-    expect(html).toMatch(/data-slot="message-content"[^>]*class="[^"]*select-text/)
+    expect(html).toMatch(/class="ds-chat-thread [^"]*select-text/)
+    expect(html).toContain('class="ds-chat-message ds-chat-message--user ds-chat-message--bubble"')
+    expect(html).toContain('class="ds-chat-message ds-chat-message--assistant ds-chat-message--plain"')
+    expect(html).not.toMatch(/class="ds-chat-header[^"]*select-text/)
+    expect(html).not.toMatch(/class="ds-composer[^"]*select-text/)
     expect(html).toContain("[&amp;_.ds-code-block__header]:select-none")
     expect(html).toContain("[&amp;_[data-slot=chat-event]]:select-none")
   })

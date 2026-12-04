@@ -134,6 +134,8 @@ type StubEl = {
   removeAttribute: (name: string) => void
   toggleAttribute: (name: string, force?: boolean) => boolean
   querySelector: (selector: string) => StubEl | null
+  querySelectorAll: (selector: string) => StubEl[]
+  closest: (selector: string) => StubEl | null
   addEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => void
   removeEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => void
   dispatchEvent: (event: Record<string, unknown>) => boolean
@@ -212,6 +214,9 @@ function createDomHarness() {
     },
     requestAnimationFrame,
     cancelAnimationFrame,
+    setTimeout,
+    clearTimeout,
+    scrollTo: () => {},
     matchMedia: () => ({
       matches: false,
       media: "",
@@ -306,6 +311,15 @@ function createDomHarness() {
         }
         return null
       },
+      querySelectorAll: () => [],
+      closest(selector) {
+        const parts = selector.split(",").map((part) => part.trim())
+        const hit = parts.some((part) =>
+          part.startsWith("[") ? el.hasAttribute(part.slice(1, -1).split("=")[0] ?? "") : part.toUpperCase() === el.tagName,
+        )
+        if (hit) return el
+        return el.parentElement?.closest(selector) ?? null
+      },
       addEventListener(type, fn) {
         const set = listeners.get(type) ?? new Set()
         set.add(fn)
@@ -389,7 +403,7 @@ function createDomHarness() {
   vi.stubGlobal("requestAnimationFrame", requestAnimationFrame)
   vi.stubGlobal("cancelAnimationFrame", cancelAnimationFrame)
   vi.stubGlobal("getComputedStyle", getComputedStyle)
-  vi.stubGlobal("CSS", { escape: (value: string) => value })
+  vi.stubGlobal("CSS", { escape: (value: string) => value, supports: () => true })
 
   return {
     container: container as unknown as HTMLElement,
@@ -406,7 +420,7 @@ function createDomHarness() {
         }
         return null
       }
-      return walk(container)
+      return walk(container) ?? walk((doc.body as StubEl))
     },
     findAll(predicate: (el: StubEl) => boolean): StubEl[] {
       const matches: StubEl[] = []
@@ -415,6 +429,7 @@ function createDomHarness() {
         for (const child of node.childNodes) walk(child)
       }
       walk(container)
+      walk((doc.body as StubEl))
       return matches
     },
     text(): string {
@@ -423,7 +438,7 @@ function createDomHarness() {
         if (node.childNodes.length === 0) return node.textContent
         return node.childNodes.map(walk).join("")
       }
-      return walk(container)
+      return walk(container) + walk((doc.body as StubEl))
     },
   }
 }
@@ -526,7 +541,7 @@ describe("mobile offline resilience", () => {
     expect(harness.text()).toContain("Saved reply")
     expect(harness.find((el) => el.getAttribute("data-mobile-bot") === "host:1")).not.toBeNull()
     expect(harness.find((el) => el.getAttribute("data-connect-mcps") !== null)).toBeNull()
-    expect(harness.find((el) => el.getAttribute("data-composer-toggle") !== null)).toBeNull()
+    expect(harness.find((el) => el.getAttribute("aria-label") === "Attach files")).toBeNull()
     expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(false)
 
     await act(async () => {
@@ -550,7 +565,7 @@ describe("mobile offline resilience", () => {
     expect(bannerAfterLost).not.toBeNull()
     expect(harness.text()).toContain("Connection lost — reconnecting…")
     expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(true)
-    expect(harness.find((el) => el.getAttribute("data-composer-toggle") !== null)).toBeNull()
+    expect(harness.find((el) => el.getAttribute("aria-label") === "Attach files")).toBeNull()
     expect(harness.find((el) => el.getAttribute("data-mobile-new-bot") !== null)?.disabled).toBe(true)
     expect(harness.find((el) => el.getAttribute("data-mobile-new-agent") !== null)?.disabled).toBe(true)
 
@@ -560,16 +575,10 @@ describe("mobile offline resilience", () => {
     })
     expect(harness.text()).toContain("Offline — reconnecting…")
 
-    const form = harness.find((el) => el.tagName === "FORM")
-    expect(form).not.toBeNull()
+    const send = harness.find((el) => el.tagName === "BUTTON" && el.getAttribute("aria-label") === "Send")
+    expect(send).not.toBeNull()
     await act(async () => {
-      form?.dispatchEvent({
-        type: "submit",
-        bubbles: true,
-        cancelable: true,
-        defaultPrevented: false,
-        preventDefault() {},
-      })
+      send?.click()
       await flush()
     })
 
@@ -884,16 +893,10 @@ describe("mobile offline resilience", () => {
       expect(harness.text()).not.toContain("body{margin:0}")
       expect(harness.find((el) => el.getAttribute("data-slot") === "mobile-composer")).not.toBeNull()
 
-      const form = harness.find((el) => el.tagName === "FORM")
-      expect(form).not.toBeNull()
+      const send = harness.find((el) => el.tagName === "BUTTON" && el.getAttribute("aria-label") === "Send")
+      expect(send).not.toBeNull()
       await act(async () => {
-        form?.dispatchEvent({
-          type: "submit",
-          bubbles: true,
-          cancelable: true,
-          defaultPrevented: false,
-          preventDefault() {},
-        })
+        send?.click()
         await flush()
       })
 
@@ -937,24 +940,20 @@ describe("mobile offline resilience", () => {
         },
       )
       await act(async () => {
-        form?.dispatchEvent({
-          type: "submit",
-          bubbles: true,
-          cancelable: true,
-          defaultPrevented: false,
-          preventDefault() {},
-        })
+        send?.click()
         await flush()
       })
-      expect(harness.find((el) => el.getAttribute("data-message-id") === "mobile-chat-error")).not.toBeNull()
-
+      const errorCards = () => harness.findAll((el) => el.getAttribute("data-bot-error-card") !== null)
       const dismissBtn = harness.find((el) => el.getAttribute("data-bot-error-dismiss") !== null)
       expect(dismissBtn).not.toBeNull()
+      const dismissCard = errorCards().find((card) => card.contains(dismissBtn))
+      expect(dismissCard).toBeDefined()
       await act(async () => {
         dismissBtn?.click()
         await flush()
       })
-      expect(harness.find((el) => el.getAttribute("data-message-id") === "mobile-chat-error")).toBeNull()
+      expect(errorCards()).not.toContain(dismissCard)
+      expect(harness.find((el) => el.getAttribute("data-bot-error-dismiss") !== null)).toBeNull()
     } finally {
       await act(async () => {
         root.unmount()

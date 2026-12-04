@@ -1,23 +1,19 @@
 import { useChat } from "@ai-sdk/react"
 import { useEffect, useMemo, useState } from "react"
+import { Banner, EmptyState, IconButton, Stack, StatusDot, Text } from "rift-ds"
 
 import { useBotBackgroundSync, useBotChatLifecycle, useBotHistory, useNetworkOnline } from "@/bots/background-sync"
 import { BotStatusAvatar } from "@/bots/bot-avatar"
-import { avatarState, BOT_MESSAGE_SELECTION_CLASS, userMessageText } from "@/bots/chat"
-import { ChatEventNotice } from "@/bots/chat-event-notice"
+import { avatarState, BotComposer, BotThread } from "@/bots/chat"
 import type { BotUIMessage } from "@/bots/chunks"
-import { botSlashCommands } from "@/bots/commands"
 import { useBotDraft } from "@/bots/drafts"
 import type { Bot, Provider } from "@/bots/ipc"
 import { BotApiErrorCard } from "@/bots/error-card"
 import { COLD_LOAD_RETRY_DELAYS_MS, formatBotApiError } from "@/bots/error-format"
 import { useBotErrorRecovery } from "@/bots/error-recovery"
-import { UserMessageContent } from "@/bots/user-message-content"
-import { AssistantParts } from "@/bots/parts"
 import { BotQueuePanel } from "@/bots/queue-panel"
 import { callStore, isVoiceConfigured, startCallWithBot, voiceSettingsCacheStore } from "@/bots/calls-store"
 import { BotHeaderMenu } from "@/bots/header-menu"
-import { PhoneIcon } from "@/bots/call-icons"
 import { ComposioDialog } from "@/bots/composio-dialog"
 import { ScreenDialog } from "@/bots/screen-dialog"
 import { TasksDialog } from "@/bots/tasks-dialog"
@@ -30,30 +26,13 @@ import {
   shownBotStore,
 } from "@/bots/store"
 import { botTransport } from "@/bots/transport"
-import { Bubble, BubbleContent } from "@/components/ui/bubble"
-import { Button } from "@/components/ui/button"
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { Message, MessageContent } from "@/components/ui/message"
-import {
-  MessageScroller,
-  MessageScrollerAutoEnd,
-  MessageScrollerButton,
-  MessageScrollerContent,
-  MessageScrollerItem,
-  MessageScrollerProvider,
-  MessageScrollerViewport,
-} from "@/components/ui/message-scroller"
-import { TooltipProvider } from "@/components/ui/tooltip"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
 import type { PlaceId } from "@/lib/ipc"
-import { cn } from "@/lib/utils"
 import { placesStore } from "@/state/places"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
-import { MobileComposer } from "./mobile-composer"
+import { MobileComposerDock } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces } from "./mobile-places"
-
 
 function MobileBotChat({
   place,
@@ -96,7 +75,7 @@ function MobileBotChat({
     stop,
     clearError,
   })
-  const { text: draft, clear: clearDraft, updateText } = useBotDraft(place, bot.id)
+  const { text: draft, clear: clearDraft, updateText, textareaRef, syncSelection } = useBotDraft(place, bot.id)
   const [screenOpen, setScreenOpen] = useState(false)
   const [composioOpen, setComposioOpen] = useState(false)
   const [tasksOpen, setTasksOpen] = useState(false)
@@ -136,195 +115,122 @@ function MobileBotChat({
     })
 
   const showEmpty = messages.length === 0 && !watching && activeError === null
-  const botCommands = useMemo(() => botSlashCommands(), [])
-  const initialHistory = useMemo(
-    () =>
-      history
-        .filter((message) => message.role === "user")
-        .map(userMessageText)
-        .filter((entry) => entry.trim().length > 0),
-    [history],
-  )
+
+  function handleStop() {
+    if (!busy || offline) return
+    pauseBeforeStop()
+    stopTurn(setActionError)
+  }
 
   return (
-    <TooltipProvider>
-      <MessageScrollerProvider key={`${place}-${String(bot.id)}`} autoScroll>
-        <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">
-          <MobileHeader
-            leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} stillWhenIdle />}
-            subtitle={subtitle}
-            title={bot.spec.name}
-            trailing={
-              <div className="flex items-center gap-1">
-                <Button
-                  aria-label={voiceReady ? "Call bot" : "Set up voice calls"}
-                  className="size-8 text-white/75 hover:bg-white/[0.08] hover:text-white"
-                  data-bot-action="call-bot"
-                  disabled={voiceReady ? offline || callBusy : false}
-                  size="icon-sm"
-                  title={voiceReady ? "Call bot" : "Set up voice calls"}
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    if (!voiceReady) {
-                      settingsSectionStore.set("voice")
-                      viewStore.set("settings")
-                      return
-                    }
-                    setActionError(null)
-                    void startCallWithBot(place, bot.id).catch((failure: unknown) => {
-                      setActionError(String(failure))
-                    })
-                  }}
-                >
-                  <PhoneIcon size={16} />
-                </Button>
-                <BotHeaderMenu
-                disabled={offline}
-                tone="mobile"
-                onDeleteBot={() => {
-                  botDeletionStore.set({ place, bot })
-                }}
-                onEditBot={() => {
-                  botEditorStore.set({ place, bot })
-                }}
-                onOpenConnectMcps={() => {
-                  setComposioOpen(true)
-                }}
-                onOpenScreen={() => {
-                  setScreenOpen(true)
-                }}
-                onOpenTasks={() => {
-                  setTasksOpen(true)
-                }}
-              />
-              </div>
-            }
-            onOpenDrawer={onOpenDrawer}
+    <Stack className="min-h-0 flex-1" data-bot-state={state} data-screen="mobile-bot">
+      <MobileHeader
+        leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} stillWhenIdle />}
+        subtitle={subtitle}
+        title={bot.spec.name}
+        trailing={
+          <Stack align="center" direction="row" gap="050">
+            <IconButton
+              data-bot-action="call-bot"
+              disabled={voiceReady ? offline || callBusy : false}
+              icon="call"
+              label={voiceReady ? "Call bot" : "Set up voice calls"}
+              variant="tertiary"
+              onClick={() => {
+                if (!voiceReady) {
+                  settingsSectionStore.set("voice")
+                  viewStore.set("settings")
+                  return
+                }
+                setActionError(null)
+                void startCallWithBot(place, bot.id).catch((failure: unknown) => {
+                  setActionError(String(failure))
+                })
+              }}
+            />
+            <BotHeaderMenu
+              disabled={offline}
+              tone="mobile"
+              onDeleteBot={() => {
+                botDeletionStore.set({ place, bot })
+              }}
+              onEditBot={() => {
+                botEditorStore.set({ place, bot })
+              }}
+              onOpenConnectMcps={() => {
+                setComposioOpen(true)
+              }}
+              onOpenScreen={() => {
+                setScreenOpen(true)
+              }}
+              onOpenTasks={() => {
+                setTasksOpen(true)
+              }}
+            />
+          </Stack>
+        }
+        onOpenDrawer={onOpenDrawer}
+      />
+
+      <MobileOfflineBanner message={offlineMessage} />
+
+      {showEmpty ? (
+        <Stack align="center" className="min-h-0 flex-1" justify="center">
+          <EmptyState
+            description={`Ask ${bot.spec.name} to check on your agents or prompt one.`}
+            icon="smart_toy"
+            title="No messages yet"
           />
-
-          <MobileOfflineBanner message={offlineMessage} />
-
-          <div className="min-h-0 flex-1 bg-black">
-            {showEmpty ? (
-              <Empty className="h-full">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <BotIcon animate size={20} />
-                  </EmptyMedia>
-                  <EmptyTitle>No messages yet</EmptyTitle>
-                  <EmptyDescription>Ask {bot.spec.name} to check on your agents or prompt one.</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <MessageScroller>
-                <MessageScrollerAutoEnd />
-                <MessageScrollerViewport>
-                  <MessageScrollerContent aria-busy={busy} className={cn("gap-5 px-3.5 py-4", BOT_MESSAGE_SELECTION_CLASS)}>
-                    {messages.map((message, index) => {
-                      const itemKey = `${message.role}-${String(index)}`
-                      return message.role === "user" ? (
-                        <MessageScrollerItem key={itemKey} messageId={message.id} scrollAnchor>
-                          <Message align="end">
-                            <MessageContent>
-                              <Bubble align="end" className="bg-[#1c1c1f] text-[14px] text-white" variant="muted">
-                                <BubbleContent className="select-text">
-                                  <UserMessageContent message={message} tone="mobile" />
-                                </BubbleContent>
-                              </Bubble>
-                            </MessageContent>
-                          </Message>
-                        </MessageScrollerItem>
-                      ) : message.role === "system" ? (
-                        <MessageScrollerItem key={itemKey} messageId={message.id}>
-                          <ChatEventNotice message={message} tone="mobile" />
-                        </MessageScrollerItem>
-                      ) : (
-                        <MessageScrollerItem key={itemKey} messageId={message.id}>
-                          <Message>
-                            <MessageContent className="gap-3 text-[14px] text-white/95 select-text">
-                              <AssistantParts
-                                parts={message.parts}
-                                streaming={busy && message === messages.at(-1)}
-                                tone="mobile"
-                                onRetryError={message === messages.at(-1) ? onRetryAssistantError : undefined}
-                              />
-                            </MessageContent>
-                          </Message>
-                        </MessageScrollerItem>
-                      )
-                    })}
-                    {watching ? (
-                      <MessageScrollerItem key={activeReplying.id} messageId={activeReplying.id}>
-                        <Message>
-                          <MessageContent className="gap-3 text-[14px] text-white/95 select-text">
-                            <AssistantParts parts={activeReplying.parts} streaming />
-                          </MessageContent>
-                        </Message>
-                      </MessageScrollerItem>
-                    ) : null}
-                    {activeError !== null ? (
-                      <MessageScrollerItem messageId="mobile-chat-error">
-                        <BotApiErrorCard
-                          error={activeError}
-                          retryDisabled={offline || busy}
-                          tone="mobile"
-                          onDismiss={dismissError}
-                          onRetry={retryFailedMessage}
-                        />
-                      </MessageScrollerItem>
-                    ) : null}
-                  </MessageScrollerContent>
-                </MessageScrollerViewport>
-                <MessageScrollerButton />
-              </MessageScroller>
-            )}
-          </div>
+        </Stack>
+      ) : (
+        <BotThread
+          key={`${place}-${String(bot.id)}`}
+          activeError={activeError}
+          busy={busy}
+          messages={messages}
+          replying={watching ? activeReplying : null}
+          retryDisabled={offline || busy}
+          onDismissError={dismissError}
+          onRetry={retryFailedMessage}
+          onRetryAssistantError={onRetryAssistantError}
+        />
+      )}
 
       {offline && queue.items.length > 0 ? (
-        <div
-          className="flex shrink-0 items-center gap-1.5 border-t border-amber-500/20 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200"
-          data-mobile-offline-queue-notice=""
-          role="status"
-        >
-          <span className="size-1.5 shrink-0 rounded-full bg-amber-400" />
-          <span>Pending offline — will send automatically when reconnected</span>
-        </div>
+        <Banner data-mobile-offline-queue-notice="" icon="schedule_send" variant="warning">
+          Pending offline — will send automatically when reconnected
+        </Banner>
       ) : null}
 
       <BotQueuePanel
         queue={queue}
-        tone="mobile"
         onClear={clearQueue}
         onPause={pauseQueue}
         onRemoveItem={removeQueuedItem}
         onResume={resumeQueue}
       />
 
-      <MobileComposer
-        allowSubmitWhileBusy
-        busy={busy}
-        commands={botCommands}
-        initialHistory={initialHistory}
-        placeholder={offline ? `Queue message for ${bot.spec.name} (offline)` : `Message ${bot.spec.name}`}
-        status={status}
-        stopDisabled={offline}
-        value={draft}
-        onStop={() => {
-          if (!busy || offline) return
-          pauseBeforeStop()
-          stopTurn(setActionError)
-        }}
-        onSubmit={submitMessage}
-        onValueChange={updateText}
-      />
+      <MobileComposerDock>
+        <BotComposer
+          mobile
+          busy={busy}
+          draft={draft}
+          history={history}
+          label={`Message ${bot.spec.name}`}
+          placeholder={offline ? `Queue message for ${bot.spec.name} (offline)` : `Message ${bot.spec.name}`}
+          stopDisabled={offline}
+          textareaRef={textareaRef}
+          onDraftChange={updateText}
+          onSelectionChange={syncSelection}
+          onStop={handleStop}
+          onSubmit={submitMessage}
+        />
+      </MobileComposerDock>
 
-          <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
-          <ComposioDialog bot={bot} open={composioOpen} place={place} onOpenChange={setComposioOpen} />
-          <TasksDialog bot={bot} open={tasksOpen} place={place} onOpenChange={setTasksOpen} />
-        </div>
-      </MessageScrollerProvider>
-    </TooltipProvider>
+      <ScreenDialog bot={bot} open={screenOpen} place={place} onOpenChange={setScreenOpen} />
+      <ComposioDialog bot={bot} open={composioOpen} place={place} onOpenChange={setComposioOpen} />
+      <TasksDialog bot={bot} open={tasksOpen} place={place} onOpenChange={setTasksOpen} />
+    </Stack>
   )
 }
 
@@ -377,7 +283,7 @@ function LoadedBotPane({
 
   if (history === null) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state="thinking" data-screen="mobile-bot">
+      <Stack className="min-h-0 flex-1" data-bot-state="thinking" data-screen="mobile-bot">
         <MobileHeader
           leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state="thinking" />}
           subtitle={subtitle}
@@ -385,10 +291,10 @@ function LoadedBotPane({
           onOpenDrawer={onOpenDrawer}
         />
         <MobileOfflineBanner message={offlineMessage} />
-        <p className="px-4 py-4 text-white/50">
-          {offline ? "Offline — waiting to load chat history…" : "Loading…"}
-        </p>
-      </div>
+        <Stack className="p-4">
+          <Text tone="neutral">{offline ? "Offline — waiting to load chat history…" : "Loading…"}</Text>
+        </Stack>
+      </Stack>
     )
   }
 
@@ -403,7 +309,7 @@ function LoadedBotPane({
           : "Host connected · Could not load chat"
 
     return (
-      <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={shellState} data-screen="mobile-bot">
+      <Stack className="min-h-0 flex-1" data-bot-state={shellState} data-screen="mobile-bot">
         <MobileHeader
           leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={shellState} />}
           subtitle={subtitle}
@@ -411,20 +317,13 @@ function LoadedBotPane({
           onOpenDrawer={onOpenDrawer}
         />
         <MobileOfflineBanner message={offlineMessage} />
-        <div className="flex min-h-0 flex-1 flex-col justify-center gap-3 px-4 py-6">
-          <div
-            className="flex items-center gap-2 text-[12px] text-white/65"
+        <Stack className="min-h-0 flex-1 px-4 py-6" gap="300" justify="center">
+          <StatusDot
             data-mobile-connection-status=""
-            role="status"
-          >
-            <span
-              className={cn(
-                "size-2 shrink-0 rounded-full",
-                offline || history.retrying || autoRetryDelayMs !== null ? "bg-amber-400" : "bg-red-400",
-              )}
-            />
-            <span>{connectionStatusText}</span>
-          </div>
+            label={connectionStatusText}
+            size="xs"
+            variant={offline || history.retrying || autoRetryDelayMs !== null ? "warning" : "error"}
+          />
           {history.error !== null ? (
             <BotApiErrorCard
               error={history.error}
@@ -445,8 +344,8 @@ function LoadedBotPane({
               }}
             />
           ) : null}
-        </div>
-      </div>
+        </Stack>
+      </Stack>
     )
   }
 
@@ -493,14 +392,13 @@ export function MobileBotView({ onOpenDrawer }: { onOpenDrawer: () => void }) {
 
   if (shown === null || activeBot === null) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-bot-empty">
+      <Stack className="min-h-0 flex-1" data-screen="mobile-bot-empty">
         <MobileHeader title="Bots" onOpenDrawer={onOpenDrawer} />
         <MobileOfflineBanner message={offlineMessage} />
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-white/50">
-          <BotIcon size={28} />
-          <p className="text-[14px]">Select a bot from the drawer to start chatting.</p>
-        </div>
-      </div>
+        <Stack align="center" className="min-h-0 flex-1 px-6" justify="center">
+          <EmptyState description="Select a bot from the drawer to start chatting." icon="smart_toy" title="No bot selected" />
+        </Stack>
+      </Stack>
     )
   }
 

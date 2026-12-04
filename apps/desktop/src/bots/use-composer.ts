@@ -45,6 +45,7 @@ export function useBotComposer({
   initialHistory,
   commands,
   textareaRef,
+  refocus = true,
 }: {
   value: string
   onValueChange: (next: string) => void
@@ -52,6 +53,7 @@ export function useBotComposer({
   initialHistory: readonly string[]
   commands: readonly BotSlashCommand[]
   textareaRef: RefObject<HTMLTextAreaElement | null>
+  refocus?: boolean
 }) {
   const [attachments, setAttachments] = useState<PromptInputAttachmentFile[]>([])
   const [history, setHistory] = useState<string[]>(() =>
@@ -117,12 +119,12 @@ export function useBotComposer({
       draftBackup.current = ""
       setText("")
       setAttachments([])
-      focus()
+      if (refocus) focus()
       void Promise.resolve(onSubmit({ text: trimmed, files: outgoing })).finally(() => {
         for (const item of outgoing) revokeAttachmentUrl(item)
       })
     },
-    [attachments, focus, onSubmit, setText],
+    [attachments, focus, onSubmit, refocus, setText],
   )
 
   const recall = useCallback(
@@ -197,4 +199,25 @@ export function useBotComposer({
     onValueChange: setText,
     submit,
   }
+}
+
+export function composerProps(composer: ReturnType<typeof useBotComposer>) {
+  return {
+    context: composer.notice ?? undefined,
+    contextClearLabel: "Dismiss compression notice",
+    contextIcon: "check_circle",
+    contextPlacement: "above",
+    enterKeyHint: "send",
+    files: composer.files,
+    inline: "chat",
+    mentions: composer.mentions,
+    multiple: true,
+    onContextClear: composer.notice === null ? undefined : composer.dismissNotice,
+    onFileRemove: composer.onFileRemove,
+    onFilesSelected: composer.onFilesSelected,
+    onKeyDown: composer.onKeyDown,
+    onMentionSelect: composer.onMentionSelect,
+    onSubmit: composer.submit,
+    onValueChange: composer.onValueChange,
+  } as const
 }

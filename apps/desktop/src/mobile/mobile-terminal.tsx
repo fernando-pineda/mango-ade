@@ -1,8 +1,6 @@
-import { AnimatePresence, motion } from "motion/react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { Button, EmptyState, Stack, Text } from "rift-ds"
 
-import { SmartphoneIcon } from "@/components/animate-ui/icons/smartphone"
-import { Button } from "@/components/ui/button"
 import { sendInput, type PlaceId } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { placesStore, sessionKey } from "@/state/places"
@@ -12,12 +10,7 @@ import { useMobileForeground } from "./mobile-lifecycle"
 import { createMobileFitScheduler, type MobileFitScheduler } from "./mobile-terminal-fit"
 import { attachMobileTerminalTouch, type MouseEncoding } from "./mobile-terminal-touch"
 
-const MOBILE_TERMINAL_THEME = {
-  background: "#000000",
-  foreground: "#f2f2f2",
-  cursor: "#f2a33a",
-  selectionBackground: "#f2a33a55",
-}
+const SCRIM_STYLE = { backgroundColor: "color-mix(in srgb, var(--color-bg-page-primary) 85%, transparent)" }
 
 const MOBILE_FONT_SIZE = 12
 
@@ -69,7 +62,6 @@ export function MobileTerminal({
     if (conditions.get().get(key) === "taken-over") return
 
     const terminal = showTerminal(slot, place, session, { mobile: true })
-    terminal.term.options.theme = MOBILE_TERMINAL_THEME
     terminal.term.options.fontSize = MOBILE_FONT_SIZE
     shownRef.current = terminal
 
@@ -157,41 +149,32 @@ export function MobileTerminal({
   return (
     <div
       ref={containerRef}
-      className="mobile-terminal-surface relative min-h-0 flex-1 overflow-hidden bg-black px-2 py-1.5"
+      className="mobile-terminal-surface relative min-h-0 flex-1 overflow-hidden px-2 py-1.5"
       data-mobile-terminal={key}
     >
       <div ref={slotRef} className="size-full" />
       {(condition === "lost" && placeStatus !== "updating") || condition === "ended" ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 text-[14px] text-white/60">
-          {condition === "lost" ? "Reconnecting…" : "Session ended"}
-        </div>
+        <Stack align="center" className="pointer-events-none absolute inset-0" justify="center" style={SCRIM_STYLE}>
+          <Text tone="neutral">{condition === "lost" ? "Reconnecting…" : "Session ended"}</Text>
+        </Stack>
       ) : null}
-      <AnimatePresence>
-        {condition === "taken-over" ? (
-          <motion.div
-            key="taken-over"
-            animate={{ opacity: 1 }}
-            className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 p-5 backdrop-blur-sm"
-            data-mobile-taken-over="true"
-            exit={{ opacity: 0 }}
-            initial={{ opacity: 0 }}
-            transition={{ duration: 0.16, ease: "easeOut" }}
-          >
-            <div className="flex w-full max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/10 bg-[#111114] p-5 text-center shadow-2xl">
-              <div className="flex size-10 items-center justify-center rounded-xl bg-primary/15 text-primary ring-1 ring-primary/30">
-                <SmartphoneIcon size={18} />
-              </div>
-              <div className="space-y-1">
-                <p className="text-[15px] font-medium text-white">Switched to desktop</p>
-                <p className="text-[13px] text-white/60">This session is now active on your desktop.</p>
-              </div>
-              <Button className="mt-1 w-full rounded-xl" onClick={resumeOnMobile}>
-                Resume on mobile
-              </Button>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+      {condition === "taken-over" ? (
+        <Stack
+          align="center"
+          className="absolute inset-0 z-20 p-5"
+          data-mobile-taken-over="true"
+          justify="center"
+          style={SCRIM_STYLE}
+        >
+          <EmptyState
+            action={<Button label="Resume on mobile" onClick={resumeOnMobile} />}
+            description="This session is now active on your desktop."
+            icon="smartphone"
+            title="Switched to desktop"
+            variant="bordered"
+          />
+        </Stack>
+      ) : null}
     </div>
   )
 }

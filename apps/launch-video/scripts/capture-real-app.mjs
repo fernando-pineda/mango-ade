@@ -1147,10 +1147,10 @@ async function captureMobile(browser, baseUrl, h264KeyFrame, terminals) {
   await page.locator('[data-mobile-session="host:101"]').first().click()
   await page.waitForTimeout(650)
 
-  const composerToggle = page.locator("[data-composer-toggle]").first()
+  const composerToggle = page.locator("[data-touch-keys-trigger]").first()
   coords.composerToggle = await centerOf(composerToggle)
   await composerToggle.click()
-  await page.waitForSelector('[data-touch-key="esc"]', { timeout: 10000 })
+  await page.getByRole("menuitem", { name: "Esc" }).waitFor({ timeout: 10000 })
   await page.waitForTimeout(400)
   await page.screenshot({ path: path.join(MOBILE_OUT_DIR, "06-terminal-keys.png") })
 

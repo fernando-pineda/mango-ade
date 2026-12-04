@@ -1,21 +1,16 @@
 import { useMemo } from "react"
+import { Button, Chip, EmptyState, IconButton, Stack } from "rift-ds"
 
 import { useNetworkOnline } from "@/bots/background-sync"
+import type { BotSlashCommand } from "@/bots/commands"
 
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
-import { Button } from "@/components/ui/button"
 import {
   formatTerminalFallbackAttachments,
   splitNativeAttachmentPaths,
 } from "@/components/ai-elements/prompt-attachments"
-import type { PromptInputCommand, PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import { pasteFiles, sendInput, type PlaceSnapshot } from "@/lib/ipc"
 import { isConnected, placeText } from "@/lib/place-status"
 import { report } from "@/lib/report"
-import { cn } from "@/lib/utils"
 import { timelineStore } from "@/notifications/targets"
 import { indicatorState } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
@@ -28,7 +23,7 @@ import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { agentFamily, encodeTerminalPrompt, encodeTouchKey, offlineBannerMessage } from "./mobile-places"
 import { MobileTerminal } from "./mobile-terminal"
 
-const SESSION_COMMANDS: readonly PromptInputCommand[] = [
+const SESSION_COMMANDS: readonly BotSlashCommand[] = [
   { id: "clear", name: "clear", description: "Clear terminal output", insert: "/clear" },
   { id: "help", name: "help", description: "Show available commands", insert: "/help" },
   { id: "compact", name: "compact", description: "Compact conversation context", insert: "/compact" },
@@ -69,7 +64,7 @@ export function MobileAgentView({
 
   if (active === null) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-agent-empty">
+      <Stack className="min-h-0 flex-1" data-screen="mobile-agent-empty">
         <MobileHeader
           subtitle={
             anyConnected
@@ -80,49 +75,34 @@ export function MobileAgentView({
           }
           title="Mango"
           trailing={
-            anyOnline ? (
-              <button
-                aria-label="New agent"
-                className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
-                type="button"
-                onClick={onNewAgent}
-              >
-                <PlusIcon size={18} />
-              </button>
-            ) : null
+            anyOnline ? <IconButton icon="add" label="New agent" variant="tertiary" onClick={onNewAgent} /> : null
           }
           onOpenDrawer={onOpenDrawer}
         />
 
         <MobileOfflineBanner message={offlineMessage} />
 
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-          <div className="flex size-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-[#111114] text-white/70">
-            <TerminalIcon size={24} />
-          </div>
-          <div className="max-w-xs space-y-1">
-            <p className="text-[16px] font-medium text-white">
-              {anyOnline ? "No active agents" : primary ? `Connecting to ${primary.label}` : "No machines configured"}
-            </p>
-            <p className="text-[13px] text-white/50">
-              {anyOnline
+        <Stack align="center" className="min-h-0 flex-1 px-6" justify="center">
+          <EmptyState
+            action={
+              anyOnline ? (
+                <Button label="Start agent" onClick={onNewAgent} />
+              ) : (
+                <Button label="Machine settings" onClick={onOpenSettings} />
+              )
+            }
+            description={
+              anyOnline
                 ? "Start an agent on a machine or open the drawer to switch views."
                 : primary
                   ? `${primary.label} status: ${placeText(primary)}.`
-                  : "Add a Tailscale machine in Settings to connect."}
-            </p>
-          </div>
-          {anyOnline ? (
-            <Button type="button" onClick={onNewAgent}>
-              Start agent
-            </Button>
-          ) : (
-            <Button type="button" onClick={onOpenSettings}>
-              Machine settings
-            </Button>
-          )}
-        </div>
-      </div>
+                  : "Add a Tailscale machine in Settings to connect."
+            }
+            icon="terminal"
+            title={anyOnline ? "No active agents" : primary ? `Connecting to ${primary.label}` : "No machines configured"}
+          />
+        </Stack>
+      </Stack>
     )
   }
 
@@ -130,7 +110,7 @@ export function MobileAgentView({
     {
       id: "timeline",
       label: "Timeline",
-      icon: <SparklesIcon size={14} />,
+      icon: "auto_awesome",
       onSelect: () => {
         timelineStore.set(active.key)
       },
@@ -138,14 +118,14 @@ export function MobileAgentView({
     {
       id: "new-agent",
       label: "New agent",
-      icon: <PlusIcon size={14} />,
+      icon: "add",
       disabled: offline,
       onSelect: onNewAgent,
     },
     {
       id: "close-session",
       label: "Close session",
-      icon: <Trash2Icon size={14} />,
+      icon: "delete",
       destructive: true,
       disabled: offline,
       onSelect: () => {
@@ -155,21 +135,13 @@ export function MobileAgentView({
   ]
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-agent">
+    <Stack className="min-h-0 flex-1" data-screen="mobile-agent">
       <MobileHeader
         leadingExtra={<StateIndicator state={indicatorState(active, active.session.lastActivityMs > (seen[active.key] ?? 0))} />}
         subtitle={active.session.statusText ?? `${active.placeLabel} · ${active.session.cwd}`}
         title={active.session.name}
         trailing={
-          <button
-            aria-label="New agent"
-            className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1] disabled:pointer-events-none disabled:opacity-40"
-            disabled={offline}
-            type="button"
-            onClick={onNewAgent}
-          >
-            <PlusIcon size={18} />
-          </button>
+          <IconButton disabled={offline} icon="add" label="New agent" variant="tertiary" onClick={onNewAgent} />
         }
         onOpenDrawer={onOpenDrawer}
       />
@@ -177,33 +149,23 @@ export function MobileAgentView({
       <MobileOfflineBanner message={offlineMessage} />
 
       {family.length > 1 ? (
-        <div
-          className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/[0.08] bg-[#070709] px-3 py-2"
-          data-slot="mobile-family-strip"
-        >
-          {family.map((member) => {
-            const current = member.key === active.key
-            return (
-              <button
-                key={member.key}
-                className={cn(
-                  "flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors",
-                  current
-                    ? "border-white/[0.2] bg-white/[0.12] text-white"
-                    : "border-white/[0.07] bg-white/[0.03] text-white/55 active:bg-white/[0.08]",
-                )}
-                data-mobile-tab={member.key}
-                type="button"
-                onClick={() => {
-                  onSelectSession(member)
-                }}
-              >
-                <StateIndicator state={indicatorState(member, member.session.lastActivityMs > (seen[member.key] ?? 0))} />
-                <span className="max-w-36 truncate">{member.session.name}</span>
-              </button>
-            )
-          })}
-        </div>
+        <Stack className="mobile-scroll shrink-0 overflow-x-auto px-3 py-2" data-slot="mobile-family-strip" direction="row" gap="100">
+          {family.map((member) => (
+            <Chip
+              key={member.key}
+              aria-pressed={member.key === active.key}
+              data-mobile-tab={member.key}
+              icon={<StateIndicator state={indicatorState(member, member.session.lastActivityMs > (seen[member.key] ?? 0))} />}
+              label={member.session.name}
+              selected={member.key === active.key}
+              size="compact"
+              tone="neutral"
+              onClick={() => {
+                onSelectSession(member)
+              }}
+            />
+          ))}
+        </Stack>
       ) : null}
 
       <MobileTerminal paused={resizePaused} place={active.place} session={active.session.id} />
@@ -219,8 +181,7 @@ export function MobileAgentView({
               ? `Message ${active.session.name}`
               : "Session ended"
         }
-        showTouchKeys
-        onSubmit={async ({ text, files }: PromptInputMessage) => {
+        onSubmit={async ({ text, files }) => {
           const parts: string[] = []
           if (files.length > 0) {
             const { nativePaths, fallbackFiles } = splitNativeAttachmentPaths(files)
@@ -245,6 +206,6 @@ export function MobileAgentView({
           sendInput(active.place, active.session.id, encodeTouchKey(key.sequence)).catch(report)
         }}
       />
-    </div>
+    </Stack>
   )
 }

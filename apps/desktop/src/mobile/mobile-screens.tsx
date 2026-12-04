@@ -1,34 +1,13 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react"
+import { Alert, Breadcrumb, Button, Chip, Dialog, Divider, Drawer, EmptyState, IconButton, Input, Spinner, Stack, Text } from "rift-ds"
 
 import { newAgent, newBotWorker } from "@/actions"
 import { useNetworkOnline } from "@/bots/background-sync"
-import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
-import { BellIcon } from "@/components/animate-ui/icons/bell"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
-import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
-import { EyeIcon } from "@/components/animate-ui/icons/eye"
-import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
-import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
-import { LayersIcon } from "@/components/animate-ui/icons/layers"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PhoneIcon } from "@/bots/call-icons"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
-import { SearchIcon } from "@/components/animate-ui/icons/search"
-import { SendIcon } from "@/components/animate-ui/icons/send"
-import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { XIcon } from "@/components/animate-ui/icons/x"
 import { PlaceSwitch } from "@/components/place-switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
 import { ProviderPicker, useAgentProviders } from "@/dialogs/new-agent-dialog"
 import { childOf, parentOf } from "@/dialogs/directory-path"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { FileList, opensAsFolder } from "@/files/file-list"
 import { FilePreview } from "@/files/file-preview"
 import { openFolderStore, selectedFileStore, showHiddenStore } from "@/files/files-state"
@@ -46,10 +25,9 @@ import {
   type Settings,
   type VaultEntry,
 } from "@/lib/ipc"
+import { useFieldId } from "@/lib/field-id"
 import { isConnected, placeText } from "@/lib/place-status"
 import { report } from "@/lib/report"
-import { cn } from "@/lib/utils"
-import type { Icon } from "@/mods/api"
 import { AgentsSection } from "@/settings/agents-section"
 import { MachinesSection } from "@/settings/machines-section"
 import { NotificationsSection } from "@/settings/notifications-section"
@@ -113,6 +91,8 @@ export function MobileNewAgentDialog({
   const [line, setLine] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
+  const fieldId = useFieldId()
   const remotes = useRemotePlaces()
   const { place: chosenPlace, setPlace } = useChosenRemote(remotes)
   const place = worker?.place ?? chosenPlace
@@ -148,43 +128,50 @@ export function MobileNewAgentDialog({
     }
   }
 
+  const close = () => {
+    reset()
+    onOpenChange(false)
+  }
+
   return (
     <Dialog
+      initialFocus={nameRef}
       open={open}
+      size="sm"
+      title={`${worker ? "New worker" : "New agent"}${place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}`}
       onOpenChange={(next) => {
         if (!next) reset()
         onOpenChange(next)
       }}
     >
-      <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-3xl border-white/[0.11] bg-[#111114] p-5 text-white">
-        <DialogTitle className="mb-4 text-[16px] font-semibold">
-          {worker ? "New worker" : "New agent"}
-          {place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}
-        </DialogTitle>
+      <Stack gap="400">
         {worker ? null : <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />}
         <form
-          className="flex flex-col gap-3.5"
+          className="flex flex-col gap-4"
           onSubmit={(event) => {
             event.preventDefault()
             void submit()
           }}
         >
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-white/60">Name</span>
-            <Input
-              autoFocus
-              name="name"
-              placeholder="refactor-auth"
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value)
-              }}
-            />
-          </label>
+          <Input
+            ref={nameRef}
+            id={fieldId("name")}
+            label="Name"
+            name="name"
+            placeholder="refactor-auth"
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value)
+            }}
+          />
           <div className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-white/60">Directory</span>
+            <Text as="span" tier="paragraph-sm" tone="neutral">
+              Directory
+            </Text>
             {place === null ? (
-              <p className="text-[12px] text-white/50">No machine is connected.</p>
+              <Text tier="paragraph-sm" tone="neutral">
+                No machine is connected.
+              </Text>
             ) : (
               <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
             )}
@@ -203,43 +190,43 @@ export function MobileNewAgentDialog({
               setLine(provider.defaultCommand.join(" "))
             }}
           />
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-white/60">Command</span>
-            <Input
-              name="command"
-              placeholder="Login shell"
-              value={line}
-              onChange={(event) => {
-                const next = event.target.value
-                setLine(next)
-                const matched = providers.find((item) => item.installed && item.defaultCommand.join(" ") === next.trim())
-                setSelectedProvider(matched ? matched.id : "__custom__")
-              }}
-            />
-          </label>
+          <Input
+            id={fieldId("command")}
+            label="Command"
+            name="command"
+            placeholder="Login shell"
+            value={line}
+            onChange={(event) => {
+              const next = event.target.value
+              setLine(next)
+              const matched = providers.find((item) => item.installed && item.defaultCommand.join(" ") === next.trim())
+              setSelectedProvider(matched ? matched.id : "__custom__")
+            }}
+          />
           {error ? (
-            <p className="text-[12px] text-red-400" role="alert">
+            <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
               {error}
-            </p>
+            </Text>
           ) : null}
-          <div className="mt-1 flex justify-end gap-2">
-            <DialogClose
-              render={<Button className="text-white/70 hover:bg-white/10 hover:text-white" type="button" variant="ghost" />}
-            >
-              Cancel
-            </DialogClose>
-            <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
-              {busy ? <LoaderIcon animate loop size={13} /> : null}
-              {busy ? "Starting…" : "Start agent"}
-            </Button>
+          <div className="flex justify-end gap-2">
+            <Button label="Cancel" variant="tertiary" onClick={close} />
+            <Button disabled={!ready} label={busy ? "Starting…" : "Start agent"} loading={busy} type="submit" />
           </div>
         </form>
-      </DialogContent>
+      </Stack>
     </Dialog>
   )
 }
 
 type Listing = { dir: string; entries: readonly FileEntry[]; error: string | null }
+
+function CrumbButton({ href, className, children }: { href: string; className?: string; children?: ReactNode }) {
+  return (
+    <button className={className} data-path={href} type="button">
+      {children}
+    </button>
+  )
+}
 
 function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
   const dir = openFolderStore.use((state) => state[place]) ?? home
@@ -305,67 +292,67 @@ function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-black" data-slot="mobile-files-browser">
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-white/[0.08] px-3 py-2">
-        <button
-          aria-label="Parent folder"
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-white/70 active:bg-white/[0.1] disabled:opacity-35"
+    <div className="flex min-h-0 flex-1 flex-col" data-slot="mobile-files-browser">
+      <div className="flex shrink-0 items-center gap-1 px-3 py-2">
+        <IconButton
+          className="shrink-0"
           disabled={dir === "/"}
-          type="button"
+          icon="arrow_upward"
+          label="Parent folder"
+          size="compact"
+          tooltip={false}
+          variant="tertiary"
           onClick={goUp}
-        >
-          <ArrowUpIcon size={16} />
-        </button>
-        <button
-          aria-label="Refresh"
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-white/70 active:bg-white/[0.1]"
-          type="button"
+        />
+        <IconButton
+          className="shrink-0"
+          icon="refresh"
+          label="Refresh"
+          size="compact"
+          tooltip={false}
+          variant="tertiary"
           onClick={() => {
             setReloadToken((count) => count + 1)
           }}
-        >
-          <RefreshCwIcon size={15} />
-        </button>
-        <div className="mobile-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-[13px] text-white/65">
-          {crumbs.map((crumb, index) => (
-            <button
-              key={crumb.path}
-              className={cn(
-                "shrink-0 rounded px-1 py-0.5 active:bg-white/[0.1]",
-                index === crumbs.length - 1 ? "font-medium text-white" : "text-white/50",
-              )}
-              type="button"
-              onClick={() => {
-                openPath(crumb.path)
-              }}
-            >
-              {index > 0 ? `/ ${crumb.label}` : crumb.label}
-            </button>
-          ))}
-        </div>
-        <button
-          aria-label={showHidden ? "Hide hidden files" : "Show hidden files"}
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-white/70 active:bg-white/[0.1]"
-          type="button"
+        />
+        <Breadcrumb
+          className="mobile-scroll min-w-0 flex-1 overflow-x-auto [&_ol]:flex-nowrap [&_li]:shrink-0"
+          items={crumbs.map((crumb) => ({ label: crumb.label, href: crumb.path }))}
+          linkComponent={CrumbButton}
+          onClick={(event: MouseEvent) => {
+            const path = event.target instanceof Element ? event.target.closest("[data-path]")?.getAttribute("data-path") : null
+            if (path) openPath(path)
+          }}
+        />
+        <IconButton
+          className="shrink-0"
+          icon={showHidden ? "visibility_off" : "visibility"}
+          label={showHidden ? "Hide hidden files" : "Show hidden files"}
+          size="compact"
+          tooltip={false}
+          variant="tertiary"
           onClick={() => {
             showHiddenStore.set(!showHidden)
           }}
-        >
-          {showHidden ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
-        </button>
+        />
       </div>
+      <Divider />
 
       {status ? (
-        <p className="shrink-0 px-3 py-1.5 text-[12px] text-red-400" role="alert">
+        <Text className="shrink-0 px-3 py-1.5 break-words" role="alert" tier="paragraph-sm" tone="error">
           {status}
-        </p>
+        </Text>
       ) : null}
 
       <div className="min-h-0 flex-1 px-2 py-2">
         {shown?.error ? (
-          <p className="p-3 text-red-400">{shown.error}</p>
+          <Text className="p-3" tone="error">
+            {shown.error}
+          </Text>
         ) : shown === null || entries.length === 0 ? (
-          <p className="p-3 text-white/50">{shown === null ? "Loading…" : "This folder is empty."}</p>
+          <Text className="p-3" tone="neutral">
+            {shown === null ? "Loading…" : "This folder is empty."}
+          </Text>
         ) : (
           <FileList
             dir={dir}
@@ -384,61 +371,57 @@ function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
       </div>
 
       {selected !== null && selectedPath !== null ? (
-        <div className="mobile-safe-bottom flex shrink-0 items-center justify-between gap-2 border-t border-white/[0.08] bg-[#0a0a0c] px-3 pt-2">
-          <span className="min-w-0 flex-1 truncate text-[12px] text-white/70">{selected.name}</span>
-          <button
-            aria-label="Open terminal here"
-            className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 text-[12px] text-white active:bg-white/[0.14]"
-            type="button"
-            onClick={() => {
-              const target = selected.kind === "directory" ? selectedPath : dir
-              newAgent(place, baseName(target), target, "").then(
-                () => {
-                  viewStore.set("terminals")
-                },
-                (failure: unknown) => {
-                  setStatus(String(failure))
-                },
-              )
-            }}
-          >
-            <TerminalIcon size={13} />
-            <span>Terminal</span>
-          </button>
-          <button
-            aria-label="Send path to an agent"
-            className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 text-[12px] text-white active:bg-white/[0.14]"
-            type="button"
-            onClick={() => {
-              setSendTarget(selectedPath)
-            }}
-          >
-            <SendIcon size={13} />
-            <span>Send</span>
-          </button>
-        </div>
+        <>
+          <Divider />
+          <div className="mobile-safe-bottom flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
+            <Text truncate className="min-w-0 flex-1" tier="paragraph-sm" tone="neutral">
+              {selected.name}
+            </Text>
+            <Button
+              aria-label="Open terminal here"
+              iconLeft="terminal"
+              label="Terminal"
+              size="compact"
+              variant="secondary"
+              onClick={() => {
+                const target = selected.kind === "directory" ? selectedPath : dir
+                newAgent(place, baseName(target), target, "").then(
+                  () => {
+                    viewStore.set("terminals")
+                  },
+                  (failure: unknown) => {
+                    setStatus(String(failure))
+                  },
+                )
+              }}
+            />
+            <Button
+              aria-label="Send path to an agent"
+              iconLeft="send"
+              label="Send"
+              size="compact"
+              variant="secondary"
+              onClick={() => {
+                setSendTarget(selectedPath)
+              }}
+            />
+          </div>
+        </>
       ) : null}
 
-      {previewOpen && selected !== null && selectedPath !== null && !opensAsFolder(selected) ? (
-        <div className="fixed inset-0 z-30 flex flex-col bg-black" data-slot="mobile-file-preview">
-          <div className="mobile-safe-top flex shrink-0 items-center justify-between border-b border-white/[0.08] px-3 py-2.5">
-            <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-white">{selected.name}</span>
-            <button
-              aria-label="Close preview"
-              className="flex size-8 items-center justify-center rounded-lg text-white/70 active:bg-white/[0.1]"
-              type="button"
-              onClick={() => {
-                setPreviewOpen(false)
-              }}
-            >
-              <XIcon size={17} />
-            </button>
-          </div>
-          <div className="mobile-scroll min-h-0 flex-1 overflow-auto p-3">
-            <FilePreview entry={selected} path={selectedPath} place={place} />
-          </div>
-        </div>
-      ) : null}
+      <Drawer
+        closeLabel="Close preview"
+        data-slot="mobile-file-preview"
+        open={previewOpen && selected !== null && selectedPath !== null && !opensAsFolder(selected)}
+        side="bottom"
+        size="lg"
+        title={selected?.name ?? ""}
+        onOpenChange={setPreviewOpen}
+      >
+        {previewOpen && selected !== null && selectedPath !== null && !opensAsFolder(selected) ? (
+          <FilePreview entry={selected} path={selectedPath} place={place} />
+        ) : null}
+      </Drawer>
 
       <SendPathDialog
         path={sendTarget}
@@ -461,22 +444,24 @@ export function MobileFilesScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   const home = usePlaceHome(connected && place !== null ? place : undefined)
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-files">
+    <section className="flex min-h-0 flex-1 flex-col" data-screen="mobile-files">
       <MobileHeader subtitle={snapshot?.label ?? "Machines"} title="Files" onOpenDrawer={onOpenDrawer} />
       <MobileOfflineBanner message={offlineMessage} />
       <div className="flex shrink-0 items-center px-4 pt-3">
         <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
       </div>
       {!connected || place === null ? (
-        <p className="p-4 text-white/50">
+        <Text className="p-4" tone="neutral">
           {!online
             ? "Offline — connect to browse files."
             : snapshot
               ? `${snapshot.label} is ${placeText(snapshot)}.`
               : "Connect a machine to browse files."}
-        </p>
+        </Text>
       ) : home === null ? (
-        <p className="p-4 text-white/50">Loading…</p>
+        <Text className="p-4" tone="neutral">
+          Loading…
+        </Text>
       ) : (
         <RemoteFilesBrowser home={home} place={place} />
       )}
@@ -583,22 +568,21 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   }
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-vault">
+    <section className="flex min-h-0 flex-1 flex-col" data-screen="mobile-vault">
       <MobileHeader
         subtitle={snapshot?.label ?? "Machines"}
         title="Vault"
         trailing={
           connected ? (
-            <button
-              aria-label="Add vault entry"
-              className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
-              type="button"
+            <IconButton
+              icon="add"
+              label="Add vault entry"
+              tooltip={false}
+              variant="tertiary"
               onClick={() => {
                 setEditor({ open: true, entry: null })
               }}
-            >
-              <PlusIcon size={18} />
-            </button>
+            />
           ) : null
         }
         onOpenDrawer={onOpenDrawer}
@@ -611,42 +595,45 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
       </div>
 
       {!connected || place === null ? (
-        <p className="p-4 text-white/50">
+        <Text className="p-4" tone="neutral">
           {!online
             ? "Offline — connect to view Vault."
             : snapshot
               ? `${snapshot.label} is ${placeText(snapshot)}.`
               : "Connect a machine to view Vault."}
-        </p>
+        </Text>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3 p-3.5">
-          <InputGroup>
-            <InputGroupAddon align="inline-start">
-              <SearchIcon className="text-white/40" size={14} />
-            </InputGroupAddon>
-            <InputGroupInput
-              aria-label="Search entries"
-              placeholder="Search entries"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value)
-              }}
-            />
-          </InputGroup>
+          <Input
+            aria-label="Search entries"
+            iconLeft="search"
+            placeholder="Search entries"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value)
+            }}
+          />
 
           {notice ? (
-            <p className={cn("text-[12px] break-words", notice.tone === "error" ? "text-red-400" : "text-white/60")} role="status">
+            <Text className="break-words" role="status" tier="paragraph-sm" tone={notice.tone === "error" ? "error" : "neutral"}>
               {notice.text}
-            </p>
+            </Text>
           ) : null}
 
           <div className="min-h-0 flex-1">
             {loaded === null ? (
-              <p className="p-2 text-white/50">Loading…</p>
+              <div className="flex items-center gap-2 p-2">
+                <Spinner size="sm" tone="neutral" />
+                <Text tone="neutral">Loading…</Text>
+              </div>
             ) : loaded.error ? (
-              <p className="p-2 text-red-400">{loaded.error}</p>
+              <Alert className="break-words" description={loaded.error} size="compact" variant="error" />
             ) : entries.length === 0 ? (
-              <p className="p-2 text-white/50">{query.trim() === "" ? "No entries in Vault." : "No matching entries."}</p>
+              <EmptyState
+                icon={query.trim() === "" ? "key" : "search"}
+                size="compact"
+                title={query.trim() === "" ? "No entries in Vault." : "No matching entries."}
+              />
             ) : (
               <EntryList actions={actions} entries={entries} revealed={revealed} targets={targets} />
             )}
@@ -684,15 +671,15 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
 
 type MobileSettingsTab = "machines" | "skill" | "agents" | "providers" | "voice" | "notifications" | "updates" | "usage"
 
-const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon }[] = [
-  { id: "machines", label: "Machines", icon: CircuitBoardIcon },
-  { id: "skill", label: "Skill", icon: SparklesIcon },
-  { id: "agents", label: "Agents", icon: BotIcon },
-  { id: "providers", label: "Providers", icon: LayersIcon },
-  { id: "voice", label: "Voice", icon: PhoneIcon },
-  { id: "notifications", label: "Alerts", icon: BellIcon },
-  { id: "updates", label: "Updates", icon: CloudDownloadIcon },
-  { id: "usage", label: "Usage", icon: GaugeIcon },
+const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: string }[] = [
+  { id: "machines", label: "Machines", icon: "developer_board" },
+  { id: "skill", label: "Skill", icon: "auto_awesome" },
+  { id: "agents", label: "Agents", icon: "smart_toy" },
+  { id: "providers", label: "Providers", icon: "layers" },
+  { id: "voice", label: "Voice", icon: "call" },
+  { id: "notifications", label: "Alerts", icon: "notifications" },
+  { id: "updates", label: "Updates", icon: "cloud_download" },
+  { id: "usage", label: "Usage", icon: "speed" },
 ]
 
 function mobileTabForSection(section: SettingsSection): MobileSettingsTab {
@@ -729,46 +716,40 @@ export function MobileSettingsScreen({
     remotes.length === 0 ? "No machines" : `${String(connectedCount)} of ${String(remotes.length)} connected`
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-settings">
+    <section className="flex min-h-0 flex-1 flex-col" data-screen="mobile-settings">
       <MobileHeader subtitle={subtitle} title="Settings" onOpenDrawer={onOpenDrawer} />
 
-      <div className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/[0.08] px-3 py-2.5">
-        {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
-          const active = tab === id
-          return (
-            <button
-              key={id}
-              className={cn(
-                "flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors",
-                active
-                  ? "border-white/[0.2] bg-white/[0.12] text-white"
-                  : "border-white/[0.08] bg-white/[0.03] text-white/55 active:bg-white/[0.08]",
-              )}
-              data-mobile-settings-tab={id}
-              type="button"
-              onClick={() => {
-                setShowSkill(id === "skill")
-                settingsSectionStore.set(id)
-                if (id === "updates" && updatesStore.get().check === null) {
-                  checkForUpdates().catch(report)
-                }
-              }}
-            >
-              <Icon size={13} />
-              <span>{label}</span>
-            </button>
-          )
-        })}
+      <div className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 py-2.5">
+        {SETTINGS_TABS.map(({ id, label, icon }) => (
+          <Chip
+            key={id}
+            aria-pressed={tab === id}
+            className="shrink-0"
+            data-mobile-settings-tab={id}
+            icon={icon}
+            label={label}
+            selected={tab === id}
+            tone="neutral"
+            onClick={() => {
+              setShowSkill(id === "skill")
+              settingsSectionStore.set(id)
+              if (id === "updates" && updatesStore.get().check === null) {
+                checkForUpdates().catch(report)
+              }
+            }}
+          />
+        ))}
       </div>
+      <Divider />
 
       {tab === "machines" ? (
         <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
-          {settings === null ? <p className="text-white/50">Loading…</p> : <MachinesSection settings={settings} onSaved={onSaved} />}
+          {settings === null ? <Text tone="neutral">Loading…</Text> : <MachinesSection settings={settings} onSaved={onSaved} />}
         </div>
       ) : (
         <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
           {settings === null ? (
-            <p className="text-white/50">Loading…</p>
+            <Text tone="neutral">Loading…</Text>
           ) : tab === "skill" ? (
             <SkillSection settings={settings} onSaved={onSaved} />
           ) : tab === "agents" ? (

@@ -1,36 +1,47 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
-import { MobileComposer } from "./mobile-composer"
-import { workspaceSelectedKey } from "./mobile-places"
+import { MobileComposer, touchKeyItems } from "./mobile-composer"
+import { TOUCH_KEYS, workspaceSelectedKey, type TouchKey } from "./mobile-places"
 import { computeVisualViewportMetrics } from "./mobile-viewport"
 
-describe("MobileComposer floating overlay sheet", () => {
-  it("renders quick actions sheet as an absolute bottom-full overlay so it never resizes the terminal", () => {
+describe("MobileComposer", () => {
+  it("offers terminal keys and session actions from menus with no plus button", () => {
     const html = renderToStaticMarkup(
       <MobileComposer
-        defaultSheetOpen
+        actions={[{ id: "timeline", label: "Timeline", icon: "auto_awesome", onSelect: () => {} }]}
         placeholder="Message ComSec Shield"
-        showTouchKeys
         onSubmit={() => {}}
         onTouchKey={() => {}}
       />,
     )
-    expect(html).toContain('data-slot="mobile-composer-sheet"')
-    expect(html).toContain("absolute")
-    expect(html).toContain("bottom-full")
+    expect(html).toContain('data-slot="mobile-composer"')
+    expect(html).toContain('aria-label="Message ComSec Shield"')
+    expect(html).toContain('aria-label="Terminal keys"')
+    expect(html).toContain('aria-label="Session actions"')
+    expect(html).not.toContain('aria-label="Attach files"')
+    expect(html).not.toContain("data-composer-toggle")
+    expect(html).not.toMatch(/material-symbols-rounded[^"]*" aria-hidden="true">add</)
   })
 
-  it("omits the quick-actions plus toggle when neither touch keys nor actions are provided", () => {
-    const html = renderToStaticMarkup(
-      <MobileComposer
-        placeholder="Message Ops Assistant"
-        onSubmit={() => {}}
-      />,
-    )
-    expect(html).not.toContain("data-composer-toggle")
-    expect(html).not.toContain('data-slot="mobile-composer-sheet"')
-    expect(html).toContain('aria-label="Attach files"')
+  it("omits the menus when neither touch keys nor actions are provided", () => {
+    const html = renderToStaticMarkup(<MobileComposer placeholder="Message Ops Assistant" onSubmit={() => {}} />)
+    expect(html).not.toContain('aria-label="Terminal keys"')
+    expect(html).not.toContain('aria-label="Session actions"')
+    expect(html).not.toContain('aria-label="Attach files"')
+  })
+})
+
+describe("touchKeyItems", () => {
+  it("sends each terminal key and keeps the menu open between taps", () => {
+    const sent: TouchKey[] = []
+    const items = touchKeyItems((key) => {
+      sent.push(key)
+    })
+    expect(items.map((item) => item.label)).toEqual(TOUCH_KEYS.map((key) => key.label))
+    expect(items.every((item) => !item.closeOnSelect)).toBe(true)
+    for (const item of items) item.onClick()
+    expect(sent).toEqual(TOUCH_KEYS)
   })
 })
 

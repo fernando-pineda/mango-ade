@@ -595,7 +595,7 @@ describe("MobileBotView header actions menu", () => {
         await flush()
       })
 
-      expect(harness.container.querySelector("[data-composer-toggle]")).toBeNull()
+      expect(harness.container.querySelector('[aria-label="Attach files"]')).toBeNull()
       expect(harness.container.querySelector("[data-connect-mcps]")).toBeNull()
 
       const openMenu = () => {

@@ -1,11 +1,10 @@
-import { AnimatePresence, motion } from "motion/react"
-import { StatusDot } from "rift-ds"
-import { Fragment, useEffect, useMemo, useRef, useState } from "react"
+import { BottomNav, Chip, Drawer, DropdownMenu, Heading, IconButton, Stack, StatusDot, Text } from "rift-ds"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { useNetworkOnline } from "@/bots/background-sync"
 import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
-import { botMenuActions, collectBotEntries } from "@/bots/bot-row"
+import { botMenuActions, botMenuEntries, collectBotEntries } from "@/bots/bot-row"
 import { clearPlaceBotQueues } from "@/bots/queue"
 import {
   MOBILE_BOTS_ACTIVE_INTERVAL_MS,
@@ -23,21 +22,12 @@ import {
   shownBotStore,
   usableProviders,
 } from "@/bots/store"
-import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
-import { FolderIcon } from "@/components/animate-ui/icons/folder"
-import { KeyIcon } from "@/components/animate-ui/icons/key"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { SettingsIcon } from "@/components/animate-ui/icons/settings"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { XIcon } from "@/components/animate-ui/icons/x"
 import { MangoLogo } from "@/components/brand/mango-logo"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { age } from "@/lib/age"
 import { useNow } from "@/lib/clock"
 import type { PlaceSnapshot, Session } from "@/lib/ipc"
 import { isConnected, placeVariant, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
-import type { Icon } from "@/mods/api"
 import { useDocumentVisible } from "@/lib/visibility"
 import { ProgramIcon } from "@/sidebar/programs"
 import { botRollupIndicator, botRollupSection, botRowKey, sidebarRows, visibleSessionRowKey, type BotEntry } from "@/sidebar/rows"
@@ -52,14 +42,21 @@ import { MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
 
 const DRAWER_WIDTH = 312
-const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
 const IDLE_DRAG = { offset: 0, dragging: false }
 const ROW_START = 10
 const INDENT = 16
 const ICON = 15
+const LINE = "pointer-events-none absolute border-[var(--color-bg-container-border)]"
 
 function lineX(level: number): number {
   return ROW_START + level * INDENT + ICON / 2
+}
+
+function rowClass(selected: boolean): string {
+  return cn(
+    "relative flex h-10 items-center gap-2.5 rounded-[var(--radius-300)] transition-colors hover:bg-[var(--color-action-passive-bg-hover)] active:bg-[var(--color-action-passive-bg-active)]",
+    selected && "bg-[var(--color-action-passive-bg)]",
+  )
 }
 
 function DrawerTreeLines({ guides, open }: { guides: readonly boolean[]; open: boolean }) {
@@ -72,26 +69,40 @@ function DrawerTreeLines({ guides, open }: { guides: readonly boolean[]; open: b
           <Fragment key={level}>
             {own ? (
               <span
-                className="pointer-events-none absolute top-0 h-1/2 rounded-bl-md border-b border-l border-white/[0.13]"
+                className={cn(LINE, "top-0 h-1/2 rounded-bl-md border-b border-l")}
                 style={{ left: lineX(level), width: ROW_START + depth * INDENT - lineX(level) - 3 }}
               />
             ) : null}
             {continues ? (
-              <span
-                className={cn("pointer-events-none absolute bottom-0 border-l border-white/[0.13]", own ? "top-1/2" : "top-0")}
-                style={{ left: lineX(level) }}
-              />
+              <span className={cn(LINE, "bottom-0 border-l", own ? "top-1/2" : "top-0")} style={{ left: lineX(level) }} />
             ) : null}
           </Fragment>
         )
       })}
       {open ? (
         <span
-          className="pointer-events-none absolute bottom-0 border-l border-white/[0.13]"
+          className={cn(LINE, "bottom-0 border-l")}
           style={{ left: lineX(depth), top: `calc(50% + ${String(ICON / 2 + 2)}px)` }}
         />
       ) : null}
     </>
+  )
+}
+
+function CollapseToggle({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+  return (
+    <IconButton
+      aria-expanded={!collapsed}
+      icon={collapsed ? "chevron_right" : "expand_more"}
+      label={collapsed ? "Expand workers" : "Collapse workers"}
+      size="compact"
+      tooltip={false}
+      variant="tertiary"
+      onClick={(event) => {
+        event.stopPropagation()
+        onToggle()
+      }}
+    />
   )
 }
 
@@ -117,10 +128,7 @@ function DrawerSessionRow({
   const depth = guides.length
   return (
     <div
-      className={cn(
-        "relative flex h-10 items-center gap-2.5 rounded-xl pr-2.5 text-[14px] transition-colors active:bg-white/[0.1]",
-        selected ? "bg-white/[0.1] text-white" : "text-white/90 hover:bg-white/[0.05]",
-      )}
+      className={cn(rowClass(selected), "pr-2.5")}
       data-mobile-session={entry.key}
       role="button"
       style={{ paddingLeft: ROW_START + depth * INDENT }}
@@ -136,30 +144,28 @@ function DrawerSessionRow({
       }}
     >
       <DrawerTreeLines guides={guides} open={hasChildren && !collapsed} />
-      <span className="flex shrink-0 items-center justify-center text-white/60" data-program={entry.session.program ?? ""}>
+      <span className="flex shrink-0 items-center justify-center text-[var(--color-icon-secondary)]" data-program={entry.session.program ?? ""}>
         <ProgramIcon program={entry.session.program} size={ICON} />
       </span>
-      <span className="min-w-0 flex-1 truncate font-normal">{entry.session.name}</span>
-      {depth === 0 ? <span className="shrink-0 text-[12px] text-white/45">{entry.placeLabel}</span> : null}
+      <Text truncate as="span" className="min-w-0 flex-1">
+        {entry.session.name}
+      </Text>
+      {depth === 0 ? (
+        <Text as="span" className="shrink-0" tier="caption" tone="neutral">
+          {entry.placeLabel}
+        </Text>
+      ) : null}
       {hasChildren ? (
-        <button
-          aria-label={collapsed ? "Expand workers" : "Collapse workers"}
-          className={cn(
-            "flex size-6 shrink-0 items-center justify-center rounded-md text-white/45 transition-transform duration-150 active:bg-white/[0.1]",
-            !collapsed && "rotate-90",
-          )}
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation()
+        <CollapseToggle
+          collapsed={collapsed}
+          onToggle={() => {
             toggleCollapsed(entry.key)
           }}
-        >
-          <ChevronRightIcon size={13} />
-        </button>
+        />
       ) : null}
-      <span className="w-7 shrink-0 text-right text-[12px] text-white/45 tabular-nums">
+      <Text numeric as="span" align="end" className="w-7 shrink-0" tier="caption" tone="neutral">
         {age(entry.session.lastActivityMs, now)}
-      </span>
+      </Text>
       <StateIndicator state={indicatorState(entry, unseen)} />
     </div>
   )
@@ -191,12 +197,20 @@ function DrawerBotRow({
     showBot(place, bot.id)
     onClose()
   }
+  const actions = botMenuActions(place, bot, pinned).map((action) =>
+    action.id === "worker"
+      ? {
+          ...action,
+          run: () => {
+            action.run()
+            onClose()
+          },
+        }
+      : action,
+  )
   return (
     <div
-      className={cn(
-        "relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-[14px] transition-colors active:bg-white/[0.1]",
-        selected ? "bg-white/[0.1] text-white" : "text-white/90 hover:bg-white/[0.05]",
-      )}
+      className={cn(rowClass(selected), "pr-1.5")}
       data-bot-state={rollup}
       data-mobile-bot={entry.key}
       role="button"
@@ -212,58 +226,34 @@ function DrawerBotRow({
     >
       <DrawerTreeLines guides={[]} open={hasWorkers && !collapsed} />
       <BotStatusAvatar avatar={bot.spec.avatar} size={20} state={avatarState} stillWhenIdle />
-      <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
-      <span className="shrink-0 text-[12px] text-white/45">{entry.placeLabel}</span>
-      {hasWorkers ? (
-        <button
-          aria-label={collapsed ? "Expand workers" : "Collapse workers"}
-          className={cn(
-            "flex size-6 shrink-0 items-center justify-center rounded-md text-white/45 transition-transform duration-150 active:bg-white/[0.1]",
-            !collapsed && "rotate-90",
-          )}
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation()
-            onToggleCollapse()
-          }}
-        >
-          <ChevronRightIcon size={13} />
-        </button>
-      ) : null}
+      <Text truncate as="span" className="min-w-0 flex-1">
+        {bot.spec.name}
+      </Text>
+      <Text as="span" className="shrink-0" tier="caption" tone="neutral">
+        {entry.placeLabel}
+      </Text>
+      {hasWorkers ? <CollapseToggle collapsed={collapsed} onToggle={onToggleCollapse} /> : null}
       <StateIndicator state={botRollupIndicator(entry, workers)} />
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          aria-label={`${bot.spec.name} actions`}
-          className="flex size-7 shrink-0 items-center justify-center rounded-md text-white/45 active:bg-white/[0.1]"
-          onClick={(event) => {
-            event.stopPropagation()
-          }}
-        >
-          <SettingsIcon size={14} />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-44">
-          {botMenuActions(place, bot, pinned).map((action) => (
-            <DropdownMenuItem
-              key={action.id}
-              variant={action.destructive ? "destructive" : undefined}
-              onClick={() => {
-                action.run()
-                if (action.id === "worker") onClose()
-              }}
-            >
-              {action.label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <DropdownMenu
+        align="end"
+        items={botMenuEntries(actions)}
+        size="compact"
+        trigger={<IconButton icon="settings" label={`${bot.spec.name} actions`} size="compact" tooltip={false} variant="tertiary" />}
+        onClick={(event) => {
+          event.stopPropagation()
+        }}
+        onKeyDown={(event) => {
+          event.stopPropagation()
+        }}
+      />
     </div>
   )
 }
 
-const FOOTER_ITEMS: readonly { id: Extract<View, "files" | "vault" | "settings">; label: string; icon: Icon }[] = [
-  { id: "files", label: "Files", icon: FolderIcon },
-  { id: "vault", label: "Vault", icon: KeyIcon },
-  { id: "settings", label: "Settings", icon: SettingsIcon },
+const FOOTER_ITEMS: readonly { key: Extract<View, "files" | "vault" | "settings">; label: string; icon: string }[] = [
+  { key: "files", label: "Files", icon: "folder" },
+  { key: "vault", label: "Vault", icon: "key" },
+  { key: "settings", label: "Settings", icon: "settings" },
 ]
 
 function useRemoteBotsRefresh(remotes: readonly PlaceSnapshot[], hostConfigured: boolean, fast: boolean) {
@@ -302,19 +292,23 @@ function useRemoteBotsRefresh(remotes: readonly PlaceSnapshot[], hostConfigured:
 }
 
 function MobileDrawerContent({
+  open,
   activeSessionKey,
   hostConfigured = true,
   places: placesProp,
   sessions: sessionsProp,
   onClose,
+  onExited,
   onSelectSession,
   onNewAgent,
 }: {
+  open: boolean
   activeSessionKey: SessionKey | null
   hostConfigured?: boolean
   places?: readonly PlaceSnapshot[]
   sessions?: ReadonlyMap<SessionKey, SessionEntry>
   onClose: () => void
+  onExited: () => void
   onSelectSession: (entry: SessionEntry) => void
   onNewAgent: () => void
 }) {
@@ -379,11 +373,12 @@ function MobileDrawerContent({
     .join("|")
 
   useEffect(() => {
+    if (!open) return
     for (const place of connectedKey === "" ? [] : connectedKey.split(",")) {
       const loaded = botsStore.get().get(place)
       if ((loaded?.bots.length ?? 0) === 0 && loaded?.providers == null) void loadProviders(place)
     }
-  }, [connectedKey, providersKey])
+  }, [open, connectedKey, providersKey])
 
   const noReadyProvider =
     connected.length > 0 &&
@@ -392,7 +387,7 @@ function MobileDrawerContent({
       return providers != null && usableProviders(providers).length === 0
     })
 
-  const panelRef = useRef<HTMLElement | null>(null)
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null)
   const onCloseRef = useRef(onClose)
   const [dragState, setDragState] = useState(IDLE_DRAG)
 
@@ -401,7 +396,10 @@ function MobileDrawerContent({
   }, [onClose])
 
   useEffect(() => {
-    const panel = panelRef.current
+    if (!open && panel && getComputedStyle(panel).transitionDuration === "0s") onExited()
+  }, [open, panel, onExited])
+
+  useEffect(() => {
     if (!panel) return
     return attachMobileDrawerGesture(panel, {
       getWidth: () => panel.getBoundingClientRect().width || DRAWER_WIDTH,
@@ -412,199 +410,171 @@ function MobileDrawerContent({
         onCloseRef.current()
       },
     })
-  }, [])
+  }, [panel])
 
   return (
-    <div className="absolute inset-0 z-40 flex" data-slot="mobile-drawer">
-          <motion.button
-            key="drawer-backdrop"
-            animate={{ opacity: 1 }}
-            aria-label="Close navigation drawer"
-            className="absolute inset-0 bg-black/70 backdrop-blur-[2px]"
-            data-mobile-drawer-backdrop
-            exit={{ opacity: 0 }}
-            initial={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            type="button"
-            onClick={onClose}
-          />
-
-          <motion.aside
-            ref={panelRef}
-            key="drawer-panel"
-            animate={{ x: dragState.offset }}
-            className="mobile-safe-top mobile-safe-bottom relative z-10 flex h-full w-[min(84vw,312px)] flex-col border-r border-white/[0.09] bg-[#08080a] text-white shadow-[12px_0_40px_rgba(0,0,0,0.85)]"
-            data-mobile-drawer-panel
-            exit={{ x: -DRAWER_WIDTH, transition: DRAWER_SPRING }}
-            initial={{ x: -DRAWER_WIDTH }}
-            transition={dragState.dragging ? { duration: 0 } : DRAWER_SPRING}
-          >
-            <div className="flex min-h-13 shrink-0 items-center justify-between gap-2 px-4 py-2">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-                <MangoLogo className="size-6 shrink-0 text-white" />
-                <span className="text-[17px] font-semibold tracking-tight text-white">Mango</span>
-                {remotes.map((snapshot) => (
-                  <span
-                    key={snapshot.place}
-                    className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] text-white/60"
-                    data-mobile-place={snapshot.place}
-                  >
-                    <StatusDot decorative size="xs" variant={placeVariant(snapshot)} />
-                    {snapshot.label}
-                  </span>
-                ))}
-              </div>
-              <button
-                aria-label="Close drawer"
-                className="flex size-8 items-center justify-center rounded-lg text-white/55 transition-colors active:bg-white/[0.1] active:text-white"
-                type="button"
-                onClick={onClose}
-              >
-                <XIcon size={16} />
-              </button>
-            </div>
-
-            <MobileOfflineBanner message={offlineMessage} />
-
-            <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3">
-              <div className="flex h-10 items-center justify-between px-2">
-                <span className="text-[14px] font-medium text-white">Agents</span>
-                <div className="flex items-center gap-0.5">
-                  <button
-                    aria-label="New agent"
-                    className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
-                    data-mobile-new-agent
-                    disabled={!anyOnline}
-                    type="button"
-                    onClick={() => {
-                      onClose()
-                      onNewAgent()
-                    }}
-                  >
-                    <TerminalIcon size={15} />
-                  </button>
-                  <button
-                    aria-label="New bot"
-                    className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
-                    data-mobile-new-bot
-                    disabled={!anyOnline}
-                    type="button"
-                    onClick={() => {
-                      botEditorStore.set({
-                        place: connected.length === 1 ? (connected[0]?.place ?? null) : null,
-                        bot: null,
-                      })
-                      onClose()
-                    }}
-                  >
-                    <PlusIcon size={16} />
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-0.5" data-section="mobile-agents">
-                {rows.length === 0 ? (
-                  <p className="px-2.5 py-2 text-[13px] text-white/45">
-                    {remotes.length === 0
-                      ? "Configure a machine to see agents."
-                      : anyOnline
-                        ? "No active agents."
-                        : primary
-                          ? `${primary.label} is ${placeText(primary)}.`
-                          : "No machines configured."}
-                  </p>
-                ) : (
-                  rows.map((row) =>
-                    row.kind === "section" ? (
-                      <div
-                        key={`section:${row.section}`}
-                        className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 text-[13px] text-white/45 first:mt-0.5"
-                      >
-                        <span>{row.title}</span>
-                        <span className="tabular-nums text-white/35">{row.count}</span>
-                      </div>
-                    ) : row.kind === "bot" ? (
-                      <DrawerBotRow
-                        key={row.rowKey}
-                        collapsed={row.collapsed}
-                        entry={row.entry}
-                        hasWorkers={row.hasChildren}
-                        pinned={pinnedBots.includes(row.entry.key)}
-                        selected={selectedRow === row.rowKey}
-                        workers={row.workerKeys.flatMap((workerKey) => {
-                          const worker = filteredSessions.get(workerKey)
-                          return worker ? [worker.session] : []
-                        })}
-                        onClose={onClose}
-                        onToggleCollapse={() => {
-                          toggleCollapsed(row.rowKey)
-                        }}
-                      />
-                    ) : (
-                      <DrawerSessionRow
-                        key={row.entry.key}
-                        collapsed={row.collapsed}
-                        entry={row.entry}
-                        guides={row.guides}
-                        hasChildren={row.hasChildren}
-                        now={now}
-                        selected={selectedRow === row.entry.key}
-                        unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
-                        onSelect={(entry) => {
-                          onSelectSession(entry)
-                          onClose()
-                        }}
-                      />
-                    ),
-                  )
-                )}
-                {noReadyProvider && botEntries.length === 0 && rows.length === 0 ? (
-                  <NoReadyProvider className="px-2.5 py-1.5" />
-                ) : null}
-                {remotes.flatMap((snapshot) => {
-                  const error = botsByPlace.get(snapshot.place)?.error
-                  return error == null
-                    ? []
-                    : [
-                        <p key={snapshot.place} className="px-2.5 py-1 text-[12px] break-words text-red-400" role="alert">
-                          {snapshot.label}: {error}
-                        </p>,
-                      ]
-                })}
-              </div>
-            </div>
-
-            <nav aria-label="Primary sections" className="shrink-0 border-t border-white/[0.08] px-2 pt-2 pb-1">
-              <div className="grid grid-cols-3 gap-1">
-                {FOOTER_ITEMS.map(({ id, label, icon: Icon }) => {
-                  const active = view === id
-                  return (
-                    <button
-                      key={id}
-                      aria-current={active ? "page" : undefined}
-                      className={cn(
-                        "flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-medium transition-colors active:bg-white/[0.1]",
-                        active ? "bg-white/[0.1] text-white" : "text-white/55 hover:text-white",
-                      )}
-                      data-mobile-nav={id}
-                      type="button"
-                      onClick={() => {
-                        viewStore.set(id)
-                        onClose()
-                      }}
-                    >
-                      <Icon size={17} />
-                      <span>{label}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </nav>
-          </motion.aside>
+    <Drawer
+      ref={setPanel}
+      closeLabel="Close drawer"
+      data-mobile-drawer-panel=""
+      data-slot="mobile-drawer"
+      onTransitionEnd={(event) => {
+        if (!open && event.target === event.currentTarget) onExited()
+      }}
+      footer={
+        <BottomNav
+          activeKey={view}
+          aria-label="Primary sections"
+          className="w-full"
+          items={[...FOOTER_ITEMS]}
+          onValueChange={(key) => {
+            const picked = FOOTER_ITEMS.find((item) => item.key === key)
+            if (!picked) return
+            viewStore.set(picked.key)
+            onClose()
+          }}
+        />
+      }
+      heading={
+        <Stack wrap align="center" direction="row" gap="200">
+          <MangoLogo className="size-6 shrink-0 text-[var(--color-text-heading)]" />
+          <Heading level={2} tier="heading-3">
+            Mango
+          </Heading>
+          {remotes.map((snapshot) => (
+            <Chip
+              key={snapshot.place}
+              data-mobile-place={snapshot.place}
+              icon={<StatusDot decorative size="xs" variant={placeVariant(snapshot)} />}
+              label={snapshot.label}
+              size="compact"
+            />
+          ))}
+        </Stack>
+      }
+      open={open}
+      side="left"
+      style={{
+        width: `min(84vw, ${String(DRAWER_WIDTH)}px)`,
+        paddingTop: "calc(var(--padding-500) + env(safe-area-inset-top, 0px))",
+        paddingBottom: "max(env(safe-area-inset-bottom, 0px), var(--padding-300))",
+        ...(dragState.dragging ? { transform: `translateX(${String(dragState.offset)}px)`, transition: "none" } : {}),
+      }}
+      title="Navigation"
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+    >
+      <Stack className="mobile-scroll min-h-full touch-pan-y" gap="200">
+        <MobileOfflineBanner message={offlineMessage} />
+        <div className="flex h-10 items-center justify-between">
+          <Heading level={3} tier="title-body">
+            Agents
+          </Heading>
+          <Stack align="center" direction="row" gap="050">
+            <IconButton
+              data-mobile-new-agent=""
+              disabled={!anyOnline}
+              icon="terminal"
+              label="New agent"
+              variant="tertiary"
+              onClick={() => {
+                onClose()
+                onNewAgent()
+              }}
+            />
+            <IconButton
+              data-mobile-new-bot=""
+              disabled={!anyOnline}
+              icon="add"
+              label="New bot"
+              variant="tertiary"
+              onClick={() => {
+                botEditorStore.set({
+                  place: connected.length === 1 ? (connected[0]?.place ?? null) : null,
+                  bot: null,
+                })
+                onClose()
+              }}
+            />
+          </Stack>
         </div>
+
+        <div className="flex flex-col gap-0.5" data-section="mobile-agents">
+          {rows.length === 0 ? (
+            <Text className="px-2.5 py-2" tone="neutral">
+              {remotes.length === 0
+                ? "Configure a machine to see agents."
+                : anyOnline
+                  ? "No active agents."
+                  : primary
+                    ? `${primary.label} is ${placeText(primary)}.`
+                    : "No machines configured."}
+            </Text>
+          ) : (
+            rows.map((row) =>
+              row.kind === "section" ? (
+                <div key={`section:${row.section}`} className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 first:mt-0.5">
+                  <Text as="span" tier="caption" tone="neutral">
+                    {row.title}
+                  </Text>
+                  <Text numeric as="span" tier="caption" tone="neutral">
+                    {row.count}
+                  </Text>
+                </div>
+              ) : row.kind === "bot" ? (
+                <DrawerBotRow
+                  key={row.rowKey}
+                  collapsed={row.collapsed}
+                  entry={row.entry}
+                  hasWorkers={row.hasChildren}
+                  pinned={pinnedBots.includes(row.entry.key)}
+                  selected={selectedRow === row.rowKey}
+                  workers={row.workerKeys.flatMap((workerKey) => {
+                    const worker = filteredSessions.get(workerKey)
+                    return worker ? [worker.session] : []
+                  })}
+                  onClose={onClose}
+                  onToggleCollapse={() => {
+                    toggleCollapsed(row.rowKey)
+                  }}
+                />
+              ) : (
+                <DrawerSessionRow
+                  key={row.entry.key}
+                  collapsed={row.collapsed}
+                  entry={row.entry}
+                  guides={row.guides}
+                  hasChildren={row.hasChildren}
+                  now={now}
+                  selected={selectedRow === row.entry.key}
+                  unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
+                  onSelect={(entry) => {
+                    onSelectSession(entry)
+                    onClose()
+                  }}
+                />
+              ),
+            )
+          )}
+          {noReadyProvider && botEntries.length === 0 && rows.length === 0 ? (
+            <NoReadyProvider className="px-2.5 py-1.5" />
+          ) : null}
+          {remotes.flatMap((snapshot) => {
+            const error = botsByPlace.get(snapshot.place)?.error
+            return error == null
+              ? []
+              : [
+                  <Text key={snapshot.place} className="px-2.5 py-1 break-words" role="alert" tier="caption" tone="error">
+                    {snapshot.label}: {error}
+                  </Text>,
+                ]
+          })}
+        </div>
+      </Stack>
+    </Drawer>
   )
 }
-
 export function MobileDrawer({
   open,
   activeSessionKey,
@@ -631,22 +601,36 @@ export function MobileDrawer({
     remotes.some((snapshot) => current.get(snapshot.place)?.bots.some((entry) => entry.replying) ?? false),
   )
 
+  const [present, setPresent] = useState(open)
+  const onExited = useCallback(() => {
+    setPresent(false)
+  }, [])
+
   useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || anyReplying)
 
+  useEffect(() => {
+    if (!open) return
+    const frame = requestAnimationFrame(() => {
+      setPresent(true)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+    }
+  }, [open])
+
+  if (!open && !present) return null
+
   return (
-    <AnimatePresence initial={false}>
-      {open ? (
-        <MobileDrawerContent
-          key="mobile-drawer"
-          activeSessionKey={activeSessionKey}
-          hostConfigured={hostConfigured}
-          places={remotes}
-          sessions={sessions}
-          onClose={onClose}
-          onNewAgent={onNewAgent}
-          onSelectSession={onSelectSession}
-        />
-      ) : null}
-    </AnimatePresence>
+    <MobileDrawerContent
+      activeSessionKey={activeSessionKey}
+      hostConfigured={hostConfigured}
+      open={open && present}
+      places={remotes}
+      sessions={sessions}
+      onClose={onClose}
+      onExited={onExited}
+      onNewAgent={onNewAgent}
+      onSelectSession={onSelectSession}
+    />
   )
 }

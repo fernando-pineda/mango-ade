@@ -88,7 +88,7 @@
 .mobile-surface .xterm,
 .mobile-surface .xterm-viewport,
 .mobile-surface .xterm-screen {
-  background-color: #000000 !important;
+  background-color: var(--color-bg-page-primary) !important;
 }
 
 .mobile-safe-top {

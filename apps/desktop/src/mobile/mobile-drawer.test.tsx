@@ -1,8 +1,33 @@
+import type { ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
+}))
+
+vi.mock("rift-ds", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("rift-ds")>()),
+  Drawer: ({
+    open,
+    title,
+    heading,
+    footer,
+    children,
+  }: {
+    open: boolean
+    title: string
+    heading?: ReactNode
+    footer?: ReactNode
+    children?: ReactNode
+  }) =>
+    open ? (
+      <section aria-label={title}>
+        {heading}
+        {children}
+        {footer}
+      </section>
+    ) : null,
 }))
 
 import type { Bot } from "@/bots/ipc"
@@ -128,5 +153,8 @@ describe("mobile drawer multi-host", () => {
     expect(html).toContain('data-mobile-bot="mac:2"')
     expect(html).toContain("VPS Bot")
     expect(html).toContain("Mac Bot")
+    expect(html).toContain('aria-label="VPS Bot actions"')
+    expect(html).toContain('aria-label="Primary sections"')
+    expect(html).toContain("Settings")
   })
 })
