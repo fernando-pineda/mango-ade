@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Service};
+use mango_daemon::{Caller, EventSink, Service};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::{Mutex, mpsc};
 
@@ -150,17 +150,9 @@ impl<T: Typist> Service for VaultService<T> {
 
     fn authorize(&self, caller: Caller, request: &VaultRequest) -> Result<(), String> {
         match caller {
-            Caller::Owner => Ok(()),
+            Caller::Owner | Caller::Bot(_) => Ok(()),
             Caller::Session(session) => session_may(session, request),
-            Caller::Bot(_) => bot_may(request),
         }
-    }
-}
-
-fn bot_may(request: &VaultRequest) -> Result<(), String> {
-    match request {
-        VaultRequest::List | VaultRequest::Reveal { session: None, .. } => Ok(()),
-        _ => Err(BOT_TOOLS_ONLY.to_owned()),
     }
 }
 
@@ -184,42 +176,58 @@ fn session_may(caller: SessionId, request: &VaultRequest) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Entry, Password};
+    use crate::{Entry, EntryChange, Password};
+    use mango_protocol::bots::BotId;
 
-    fn named(name: &str) -> String {
-        name.to_owned()
+    struct NoTypist;
+
+    impl Typist for NoTypist {
+        async fn type_text(&self, _session: SessionId, _text: &str) -> Result<(), TypingFailed> {
+            Ok(())
+        }
+    }
+
+    fn name() -> String {
+        "github".to_owned()
     }
 
     #[test]
-    fn a_bot_may_list_and_reveal_but_not_edit_or_fill() {
-        assert_eq!(bot_may(&VaultRequest::List), Ok(()));
-        assert_eq!(
-            bot_may(&VaultRequest::Reveal {
-                name: named("github"),
-                session: None,
-            }),
-            Ok(())
-        );
-        for refused in [
+    fn a_bot_has_the_same_vault_access_as_the_owner() {
+        let (timeline, _) = mpsc::unbounded_channel();
+        let service = VaultService::new(PathBuf::new(), NoTypist, timeline);
+        let requests = [
+            VaultRequest::List,
             VaultRequest::Reveal {
-                name: named("github"),
+                name: name(),
+                session: None,
+            },
+            VaultRequest::Reveal {
+                name: name(),
                 session: Some(SessionId(3)),
             },
             VaultRequest::Fill {
-                name: named("github"),
+                name: name(),
                 session: SessionId(3),
             },
-            VaultRequest::Delete {
-                name: named("github"),
-            },
             VaultRequest::Add(Entry {
-                name: named("github"),
+                name: name(),
                 user: String::new(),
                 password: Password::new(String::new()),
                 note: String::new(),
             }),
-        ] {
-            assert_eq!(bot_may(&refused), Err(BOT_TOOLS_ONLY.to_owned()));
+            VaultRequest::Update {
+                name: name(),
+                change: EntryChange {
+                    name: name(),
+                    user: String::new(),
+                    password: None,
+                    note: String::new(),
+                },
+            },
+            VaultRequest::Delete { name: name() },
+        ];
+        for request in &requests {
+            assert_eq!(service.authorize(Caller::Bot(BotId(1)), request), Ok(()));
         }
     }
 }

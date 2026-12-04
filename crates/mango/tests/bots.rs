@@ -631,7 +631,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_agent_uses_the_whole_vault_but_cannot_edit_it() {
+async fn a_bot_agent_has_full_access_to_the_vault() {
     let host = Host::start();
     let bot = create(&host, None).await;
     let entry = mango_vault::Entry {
@@ -651,8 +651,15 @@ async fn a_bot_agent_uses_the_whole_vault_but_cannot_edit_it() {
     let listed = said(&host.turn(bot, "mango secret ls").await);
     assert_eq!(listed, "mango: exit status: 0 ");
 
+    let run = said(
+        &host
+            .turn(bot, "mango secret run --env TOKEN=shared-token -- true")
+            .await,
+    );
+    assert_eq!(run, "mango: exit status: 0 ");
+
     let filled = said(&host.turn(bot, "mango secret fill shared-token").await);
-    assert!(filled.contains(BOT_TOOLS_ONLY), "{filled}");
+    assert!(!filled.contains(BOT_TOOLS_ONLY), "{filled}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -665,7 +672,6 @@ async fn a_bot_agent_reaches_mango_only_through_its_own_tools() {
         "session new --name escaped -- true",
         "spawn-agent --name escaped --program true",
         "send 1 hello",
-        "secret fill github",
     ] {
         let reply = said(&host.turn(bot, &format!("mango {command}")).await);
         assert!(reply.contains(BOT_TOOLS_ONLY), "{command}: {reply}");
