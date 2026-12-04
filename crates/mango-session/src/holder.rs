@@ -43,6 +43,7 @@ const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(200);
 const STOPPED_POLL: Duration = Duration::from_millis(100);
 
 pub(crate) const SESSION_ENV_REMOVED: [&str; 2] = ["INVOCATION_ID", "JOURNAL_STREAM"];
+pub(crate) const BOT_VARIABLE: &str = "MANGO_BOT";
 
 #[derive(Debug, thiserror::Error)]
 pub enum HolderError {
@@ -163,6 +164,9 @@ fn spawn(spec: &HolderSpec) -> Result<(pty_process::Pty, Child), HolderError> {
             Ok(token) => command = command.env(GH_TOKEN_VARIABLE, token),
             Err(reason) => eprintln!("cannot use the GitHub account {user}: {reason}"),
         }
+    }
+    if spec.env.iter().any(|(key, _)| key == BOT_VARIABLE) {
+        mango_daemon::deny_shared_writes();
     }
     let child = command.spawn(pts).map_err(HolderError::Pty)?;
     Ok((pty, child))

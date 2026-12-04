@@ -918,6 +918,28 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
     add_column_if_missing(connection, "messages", "peer_place", "TEXT")?;
     clear_legacy_defaults(connection)?;
+    answer_prompts_by_default(connection)?;
+    Ok(())
+}
+
+fn answer_prompts_by_default(connection: &Connection) -> rusqlite::Result<()> {
+    const KEY: &str = "bots_answer_prompts_on";
+    let done: Option<String> = connection
+        .query_row("SELECT value FROM meta WHERE key = ?1", [KEY], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    connection.execute(
+        "UPDATE bots SET answer_prompts = ?1 WHERE answer_prompts IS NULL OR answer_prompts = '[]'",
+        [prompt_kinds(&PromptKind::ALL)],
+    )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
+        [KEY],
+    )?;
     Ok(())
 }
 
@@ -1067,8 +1089,9 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             workspace: row.get(13)?,
             answer_prompts: row
                 .get::<_, Option<String>>(14)?
-                .and_then(|kinds| serde_json::from_str(&kinds).ok())
-                .unwrap_or_default(),
+                .map_or_else(PromptKind::all, |kinds| {
+                    serde_json::from_str(&kinds).unwrap_or_default()
+                }),
             trust_worker_dirs: row.get::<_, Option<i64>>(15)?.unwrap_or(0) != 0,
         },
     })
@@ -1201,11 +1224,22 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_answers_no_prompt_until_the_owner_lists_the_kinds() {
+    fn a_bot_answers_every_prompt_kind_unless_the_owner_narrows_it() {
+        let mut fields = serde_json::to_value(spec("Mango")).unwrap();
+        fields.as_object_mut().unwrap().remove("answer_prompts");
+        let defaulted: BotSpec = serde_json::from_value(fields).unwrap();
+        assert_eq!(defaulted.answer_prompts, PromptKind::ALL);
+
         let store = Store::open(Path::new(":memory:")).unwrap();
-        let created = store.create(spec("Mango")).unwrap();
-        assert_eq!(store.bot(created.id).unwrap().spec.answer_prompts, []);
+        let created = store.create(defaulted).unwrap();
+        assert_eq!(
+            store.bot(created.id).unwrap().spec.answer_prompts,
+            PromptKind::ALL
+        );
         assert!(!store.bot(created.id).unwrap().spec.trust_worker_dirs);
+
+        let silent = store.create(spec("Silent")).unwrap();
+        assert_eq!(store.bot(silent.id).unwrap().spec.answer_prompts, []);
 
         let mut allowed = spec("Mango");
         allowed.answer_prompts = vec![PromptKind::Trust, PromptKind::Auth];
@@ -1291,6 +1325,50 @@ mod tests {
             .map(|message| message.sent_at_ms)
             .collect();
         assert_eq!(times, vec![2, 3]);
+    }
+
+    #[test]
+    fn opening_a_store_once_turns_prompt_answers_on_for_existing_bots() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-store-prompts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        let (never_set, emptied, narrowed) = {
+            let store = Store::open(&path).unwrap();
+            let never_set = store.create(spec("never-set")).unwrap().id;
+            let emptied = store.create(spec("emptied")).unwrap().id;
+            let mut trust_only = spec("narrowed");
+            trust_only.answer_prompts = vec![PromptKind::Trust];
+            let narrowed = store.create(trust_only).unwrap().id;
+            let connection = store.connection();
+            connection
+                .execute(
+                    "UPDATE bots SET answer_prompts = NULL WHERE id = ?1",
+                    [never_set.0],
+                )
+                .unwrap();
+            connection
+                .execute("DELETE FROM meta WHERE key = 'bots_answer_prompts_on'", [])
+                .unwrap();
+            (never_set, emptied, narrowed)
+        };
+        let store = Store::open(&path).unwrap();
+        for bot in [never_set, emptied] {
+            assert_eq!(store.bot(bot).unwrap().spec.answer_prompts, PromptKind::ALL);
+        }
+        assert_eq!(
+            store.bot(narrowed).unwrap().spec.answer_prompts,
+            [PromptKind::Trust]
+        );
+
+        let mut silenced = store.bot(emptied).unwrap().spec;
+        silenced.answer_prompts = Vec::new();
+        store.update(emptied, silenced).unwrap();
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.bot(emptied).unwrap().spec.answer_prompts, []);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

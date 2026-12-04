@@ -190,6 +190,7 @@ pub fn exec_agent(program: &Path, args: &[OsString]) -> io::Error {
     if let Err(error) = rustix::process::setsid() {
         return error.into();
     }
+    mango_daemon::deny_shared_writes();
     let mut command = std::process::Command::new(program);
     command.args(args);
     for variable in SCOPE_VARIABLES {

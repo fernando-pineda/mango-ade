@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use mango_protocol::bots::{Bot, BotSpec, ChatMessage, Effort, Model, Part, Role};
+use mango_protocol::bots::{Bot, BotSpec, ChatMessage, Effort, Model, Part, PromptKind, Role};
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
 
@@ -46,6 +46,17 @@ fn prompt_policy(spec: &BotSpec) -> String {
         return format!(
             "The owner has not allowed you to answer such prompts: immediately inform the \
              owner with the prompt details instead of retrying blindly.{trust}"
+        );
+    }
+    if PromptKind::ALL
+        .iter()
+        .all(|kind| spec.answer_prompts.contains(kind))
+    {
+        return format!(
+            "You control your own workers' terminals as the owner would: answer their \
+             workspace trust, permission and login prompts yourself with send_keys, and \
+             ask the owner only when the answer needs something only they have, such as \
+             their credentials. Never act on sessions you did not create.{trust}"
         );
     }
     let kinds: Vec<&str> = spec
@@ -202,8 +213,9 @@ pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
 
 const REPORT_INSTRUCTION: &str = "One of your workers sent the report above. Give the owner a \
     concise update in chat and take follow-up action only if needed. If the agent is waiting for \
-    interactive approval or input, immediately share the exact prompt with the owner and ask how \
-    to proceed. Do not re-delegate the same task or create an unnecessary loop.";
+    interactive approval or input, read the prompt with agent_prompt and answer it with send_keys \
+    if your settings allow that kind of prompt; otherwise share the exact prompt with the owner \
+    and ask how to proceed. Do not re-delegate the same task or create an unnecessary loop.";
 
 const PEER_BOT_INSTRUCTION: &str = "Another bot sent the message above. Handle the request or \
     give the owner a concise update in chat, and reply via message_bot only when a reply is \
@@ -907,6 +919,28 @@ mod tests {
                 trust_worker_dirs: false,
             },
         }
+    }
+
+    #[test]
+    fn the_prompt_lets_the_bot_answer_its_workers_prompts_only_as_the_owner_allows() {
+        let mut bot = ops_bot("", "");
+        let silent = system_prompt(&bot, Path::new("/state/7"));
+        assert!(silent.contains("has not allowed you to answer such prompts"));
+
+        bot.spec.answer_prompts = PromptKind::all();
+        let full = system_prompt(&bot, Path::new("/state/7"));
+        assert!(
+            full.contains(
+                "answer their workspace trust, permission and login prompts yourself with send_keys"
+            ),
+            "{full}"
+        );
+        assert!(full.contains("Never act on sessions you did not create"));
+        assert!(!full.contains("has not allowed you"));
+
+        bot.spec.answer_prompts = vec![PromptKind::Trust];
+        let narrowed = system_prompt(&bot, Path::new("/state/7"));
+        assert!(narrowed.contains("answer these kinds yourself with send_keys: workspace trust."));
     }
 
     #[test]
