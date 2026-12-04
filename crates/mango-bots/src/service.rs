@@ -14,8 +14,9 @@ use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random
 use mango_protocol::bots::{
     Action, AutomatedTask, AutomatedTaskSpec, BlockingPrompt, Bot, BotEvent, BotFile, BotId,
     BotImage, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
-    ComposioConnectionState, Computer, DiscoveredMcp, Effort, ListedBot, Login, Model, Outcome,
-    Part, PeerBot, Provider, ProviderStatus, Role, TaskRunStatus,
+    ComposioConnectionState, Computer, DiscoveredMcp, Effort, Key, KeysSent, ListedBot, Login,
+    MAX_SENT_KEYS, Model, Outcome, Part, PeerBot, PromptKind, Provider, ProviderStatus, Role,
+    TaskRunStatus,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -131,7 +132,7 @@ pub struct NewWorker {
 }
 
 fn prompt_report(agent: SessionId, prompt: Option<&BlockingPrompt>) -> String {
-    serde_json::json!({
+    json!({
         "agent": agent.0,
         "blocked": prompt.is_some(),
         "prompt": prompt,
@@ -175,6 +176,15 @@ pub trait Host: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Option<BlockingPrompt>, String>> + Send {
         let _ = agent;
         async { Err("reading worker prompts is not supported by this host".to_owned()) }
+    }
+    fn send_keys(
+        &self,
+        agent: SessionId,
+        keys: &[Key],
+        may_answer: &[PromptKind],
+    ) -> impl Future<Output = Result<KeysSent, String>> + Send {
+        let _ = (agent, keys, may_answer);
+        async { Err("sending keys to workers is not supported by this host".to_owned()) }
     }
     fn default_agent_cwd(&self) -> impl Future<Output = Option<PathBuf>> + Send {
         async { None }
@@ -2751,6 +2761,36 @@ impl<H: Host> Shared<H> {
                     name.trim()
                 )))
             }
+            Action::SendKeys { agent, keys } => {
+                self.worker(bot, agent).await?;
+                if keys.is_empty() || keys.len() > MAX_SENT_KEYS {
+                    return Err(format!("send between 1 and {MAX_SENT_KEYS} keys at a time"));
+                }
+                let record = self.store.bot(bot).map_err(|error| describe(&error))?;
+                let sent = self
+                    .host
+                    .send_keys(agent, &keys, &record.spec.answer_prompts)
+                    .await?;
+                if let Some(kind) = sent.answered {
+                    eprintln!(
+                        "bot {} answered the {} prompt of session {} with {} of {keys:?}",
+                        bot.0,
+                        kind.label(),
+                        agent.0,
+                        sent.sent
+                    );
+                }
+                Ok(Outcome::Text(
+                    json!({
+                        "agent": agent.0,
+                        "requested": keys.len(),
+                        "sent": sent.sent,
+                        "answered": sent.answered,
+                        "prompt": sent.prompt,
+                    })
+                    .to_string(),
+                ))
+            }
             Action::AgentPrompt { agent } => {
                 self.worker(bot, agent).await?;
                 let prompt = self.host.agent_prompt(agent).await?;
@@ -4807,6 +4847,7 @@ mod tests {
             voice_id: None,
             call_cooldown_secs: None,
             workspace: Some("  ".to_owned()),
+            answer_prompts: Vec::new(),
         };
         prepare_spec(&mut spec).unwrap();
         assert_eq!(spec.workspace, None);

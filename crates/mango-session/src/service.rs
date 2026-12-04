@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Evidence, Service};
-use mango_protocol::bots::{BlockingPrompt, BotId};
+use mango_protocol::bots::{BlockingPrompt, BotId, Key, KeysSent, PromptKind};
 use mango_protocol::session::{
     AgentState, OwnedSession, ReportedStatus, Session, SessionError, SessionEvent, SessionId,
     SessionInfo, SessionKey, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
@@ -37,6 +37,7 @@ const DEFAULT_ROWS: u16 = 24;
 const MAX_SIZE: u16 = 1000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const GH_ACCOUNT_TIMEOUT: Duration = Duration::from_secs(10);
+const KEY_SETTLE: Duration = Duration::from_millis(250);
 const SPLIT_QUEUE: usize = 64;
 const CONNECT_RETRY: Duration = Duration::from_secs(1);
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -280,14 +281,70 @@ impl SessionService {
         Ok(())
     }
 
+    pub async fn send_keys(
+        &self,
+        session: SessionId,
+        keys: &[Key],
+        may_answer: &[PromptKind],
+    ) -> Result<KeysSent, KeysError> {
+        let live = self.0.session(session)?;
+        let stored = self.0.store.get(session).map_err(SessionError::from)?;
+        let harness = harness(&live, stored.as_ref());
+        let showing = self.showing(session).await?;
+        if let Some(prompt) = showing.clone()
+            && !may_answer.contains(&prompt.kind)
+        {
+            return Err(KeysError::NotAllowed(blocking(harness, prompt)));
+        }
+        let menu = |prompt: &Option<InteractivePrompt>| {
+            prompt.as_ref().map(|prompt| {
+                let labels: Vec<String> = prompt
+                    .options
+                    .iter()
+                    .map(|option| option.label.clone())
+                    .collect();
+                (prompt.kind, labels)
+            })
+        };
+        let mut sent = 0;
+        for key in keys {
+            if sent > 0 && menu(&self.showing(session).await?) != menu(&showing) {
+                break;
+            }
+            self.0
+                .forward(session, ToHolder::Input(key.bytes()))
+                .await?;
+            sent += 1;
+            tokio::time::sleep(KEY_SETTLE).await;
+        }
+        if showing.is_some() {
+            live.reset_prompt_ready();
+        }
+        Ok(KeysSent {
+            sent,
+            answered: showing.map(|prompt| prompt.kind),
+            prompt: self
+                .showing(session)
+                .await?
+                .map(|prompt| blocking(harness, prompt)),
+        })
+    }
+
+    async fn showing(&self, session: SessionId) -> Result<Option<InteractivePrompt>, SessionError> {
+        Ok(prompt_gate::detect(
+            &self.0.read(session, PROMPT_SCAN_LINES).await?,
+        ))
+    }
+
     pub async fn blocking_prompt(
         &self,
         session: SessionId,
     ) -> Result<Option<BlockingPrompt>, SessionError> {
         let live = self.0.session(session)?;
         let stored = self.0.store.get(session)?;
-        let screen = self.0.read(session, PROMPT_SCAN_LINES).await?;
-        Ok(prompt_gate::detect(&screen)
+        Ok(self
+            .showing(session)
+            .await?
             .map(|prompt| blocking(harness(&live, stored.as_ref()), prompt)))
     }
 
@@ -397,6 +454,18 @@ pub enum PasteError {
     Outdated,
     NotReading,
     BlockedByPrompt(BlockingPrompt),
+}
+
+#[derive(Debug)]
+pub enum KeysError {
+    Session(SessionError),
+    NotAllowed(BlockingPrompt),
+}
+
+impl From<SessionError> for KeysError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
+    }
 }
 
 impl From<SessionError> for PasteError {

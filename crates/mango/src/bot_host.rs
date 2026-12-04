@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use mango_bots::{BotNotification, BotNotificationKind, Host, NewWorker};
 use mango_daemon::{EventSink, Service};
-use mango_protocol::bots::{BlockingPrompt, BotId, Computer, PeerBot};
+use mango_protocol::bots::{BlockingPrompt, BotId, Computer, Key, KeysSent, PeerBot, PromptKind};
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_push::{BotPushEvent, BotPushNotification, PushService};
-use mango_session::{PasteError, SessionService};
+use mango_session::{KeysError, PasteError, SessionService};
 use mango_transport::{IdentitySource, TailscaleCli};
 use mango_vault::{
     Entry, EntryChange, Password, TypingFailed, Typist, VaultError, VaultRequest, VaultResponse,
@@ -62,6 +62,26 @@ impl<I: IdentitySource> Host for BotHost<I> {
         self.sessions.blocking_prompt(agent).await.map_err(describe)
     }
 
+    async fn send_keys(
+        &self,
+        agent: SessionId,
+        keys: &[Key],
+        may_answer: &[PromptKind],
+    ) -> Result<KeysSent, String> {
+        self.sessions
+            .send_keys(agent, keys, may_answer)
+            .await
+            .map_err(|error| match error {
+                KeysError::Session(error) => describe(error),
+                KeysError::NotAllowed(prompt) => format!(
+                    "session {} shows a {} prompt and the owner has not allowed you to answer that kind; no key was sent. Ask the owner to respond in the terminal or to allow it in your bot settings.\nPrompt: {}",
+                    agent.0,
+                    prompt.kind.label(),
+                    serde_json::json!(prompt)
+                ),
+            })
+    }
+
     async fn default_agent_cwd(&self) -> Option<PathBuf> {
         std::env::current_dir().ok()
     }
@@ -84,7 +104,7 @@ impl<I: IdentitySource> Host for BotHost<I> {
                     "the agent is not reading its input; nothing was typed".to_owned()
                 }
                 PasteError::BlockedByPrompt(prompt) => format!(
-                    "session {} is blocked on an interactive {} prompt; the prompt was not delivered. Ask the owner to respond in the terminal.\nPrompt: {}\nTerminal screen:\n{}",
+                    "session {} is blocked on an interactive {} prompt; the prompt was not delivered. Answer it with send_keys if the owner allowed you that kind of prompt, otherwise ask the owner to respond in the terminal.\nPrompt: {}\nTerminal screen:\n{}",
                     agent.0,
                     prompt.kind.label(),
                     serde_json::json!(prompt),

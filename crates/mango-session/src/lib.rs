@@ -31,6 +31,7 @@ pub use prompt_gate::{
     detect_excluding as detect_interactive_prompt_excluding,
 };
 pub use service::{
-    Lifecycle, PasteError, SessionConfig, SessionService, SessionServiceError, SessionStatusChange,
+    KeysError, Lifecycle, PasteError, SessionConfig, SessionService, SessionServiceError,
+    SessionStatusChange,
 };
 pub use wire::SpecError;

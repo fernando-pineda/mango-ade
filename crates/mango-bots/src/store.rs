@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use mango_daemon::random_hex;
 use mango_protocol::bots::{
     Action, AutomatedTask, AutomatedTaskSpec, Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage,
-    Part, Role, TaskRunStatus,
+    Part, PromptKind, Role, TaskRunStatus,
 };
 
 use crate::composio;
@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS bots (
     call_rules TEXT NOT NULL DEFAULT '',
     voice_id TEXT,
     call_cooldown_secs INTEGER,
-    workspace TEXT
+    workspace TEXT,
+    answer_prompts TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -122,7 +123,7 @@ fn fold_legacy_turn_reminder(spec: &mut BotSpec) {
     spec.turn_reminder.clear();
 }
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace, answer_prompts";
 const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,8 +172,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace, answer_prompts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -186,7 +187,8 @@ impl Store {
                     spec.call_rules,
                     spec.voice_id,
                     spec.call_cooldown_secs.map(i64::from),
-                    spec.workspace
+                    spec.workspace,
+                    prompt_kinds(&spec.answer_prompts)
                 ],
             )
             .map_err(storage)?;
@@ -200,7 +202,7 @@ impl Store {
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
                  effort = ?7, soul = ?8, instructions = ?9,
-                 calls_enabled = ?10, call_rules = ?11, voice_id = ?12, call_cooldown_secs = ?13, workspace = ?14 WHERE id = ?1",
+                 calls_enabled = ?10, call_rules = ?11, voice_id = ?12, call_cooldown_secs = ?13, workspace = ?14, answer_prompts = ?15 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -215,7 +217,8 @@ impl Store {
                     spec.call_rules,
                     spec.voice_id,
                     spec.call_cooldown_secs.map(i64::from),
-                    spec.workspace
+                    spec.workspace,
+                    prompt_kinds(&spec.answer_prompts)
                 ],
             )
             .map_err(storage)?;
@@ -900,6 +903,7 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "voice_id", "TEXT")?;
     add_column_if_missing(connection, "bots", "call_cooldown_secs", "INTEGER")?;
     add_column_if_missing(connection, "bots", "workspace", "TEXT")?;
+    add_column_if_missing(connection, "bots", "answer_prompts", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
@@ -1052,6 +1056,10 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
                 .get::<_, Option<i64>>(12)?
                 .and_then(|value| u32::try_from(value).ok()),
             workspace: row.get(13)?,
+            answer_prompts: row
+                .get::<_, Option<String>>(14)?
+                .and_then(|kinds| serde_json::from_str(&kinds).ok())
+                .unwrap_or_default(),
         },
     })
 }
@@ -1091,6 +1099,10 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<AutomatedTask> {
         last_status: parse_status(&status),
         last_output: row.get(10)?,
     })
+}
+
+fn prompt_kinds(kinds: &[PromptKind]) -> String {
+    serde_json::json!(kinds).to_string()
 }
 
 fn storage(error: impl std::fmt::Display) -> BotsError {
@@ -1148,6 +1160,7 @@ mod tests {
             voice_id: None,
             call_cooldown_secs: None,
             workspace: None,
+            answer_prompts: Vec::new(),
         }
     }
 
@@ -1172,6 +1185,21 @@ mod tests {
         with_folder.workspace = None;
         store.update(created.id, with_folder).unwrap();
         assert_eq!(store.bot(created.id).unwrap().spec.workspace, None);
+    }
+
+    #[test]
+    fn a_bot_answers_no_prompt_until_the_owner_lists_the_kinds() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let created = store.create(spec("Mango")).unwrap();
+        assert_eq!(store.bot(created.id).unwrap().spec.answer_prompts, []);
+
+        let mut allowed = spec("Mango");
+        allowed.answer_prompts = vec![PromptKind::Trust, PromptKind::Auth];
+        store.update(created.id, allowed).unwrap();
+        assert_eq!(
+            store.bot(created.id).unwrap().spec.answer_prompts,
+            [PromptKind::Trust, PromptKind::Auth]
+        );
     }
 
     #[test]

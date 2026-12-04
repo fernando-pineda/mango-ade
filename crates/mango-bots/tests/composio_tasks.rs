@@ -598,6 +598,7 @@ fn test_bot_spec(name: &str) -> BotSpec {
         voice_id: None,
         call_cooldown_secs: Some(300),
         workspace: None,
+        answer_prompts: Vec::new(),
     }
 }
 

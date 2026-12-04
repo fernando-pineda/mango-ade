@@ -340,6 +340,10 @@ impl From<Action> for ActionDto {
                 reason,
                 opening_line,
             },
+            Action::SendKeys { agent, keys } => Self::ToolCall {
+                tool: format!("send_keys {}", agent.0),
+                input: format!("{keys:?}"),
+            },
             Action::AgentPrompt { agent } => Self::ToolCall {
                 tool: "agent_prompt".to_owned(),
                 input: agent.0.to_string(),

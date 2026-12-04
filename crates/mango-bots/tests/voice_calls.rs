@@ -350,6 +350,7 @@ async fn compaction_preserves_instructions_soul_call_rules_turn_reminder_and_mem
         voice_id: Some("voice-sre".to_owned()),
         call_cooldown_secs: Some(180),
         workspace: None,
+        answer_prompts: Vec::new(),
     };
     let BotsResponse::Bot(bot) = client
         .request::<Bots>(BotsRequest::Create(spec))
@@ -574,6 +575,7 @@ async fn voice_call_guardrails_lifecycle_audio_turn_and_history_persistence() {
             voice_id: None,
             call_cooldown_secs: Some(300),
             workspace: None,
+            answer_prompts: Vec::new(),
         }))
         .await
         .unwrap()
@@ -876,6 +878,7 @@ restricted = true
             voice_id: None,
             call_cooldown_secs: Some(0),
             workspace: None,
+            answer_prompts: Vec::new(),
         }))
         .await
         .unwrap()
@@ -1082,6 +1085,7 @@ restricted = true
             voice_id: None,
             call_cooldown_secs: Some(0),
             workspace: None,
+            answer_prompts: Vec::new(),
         }))
         .await
         .unwrap()
@@ -1547,6 +1551,7 @@ async fn voice_call_emits_immediate_spoken_ack_for_tools_and_slow_turns() {
             voice_id: Some("voice-1".to_owned()),
             call_cooldown_secs: Some(0),
             workspace: None,
+            answer_prompts: Vec::new(),
         }))
         .await
         .unwrap()
@@ -1869,6 +1874,7 @@ async fn late_tts_ack_is_suppressed_after_turn_finishes_or_call_ends() {
             voice_id: Some("voice-1".to_owned()),
             call_cooldown_secs: Some(0),
             workspace: None,
+            answer_prompts: Vec::new(),
         }))
         .await
         .unwrap()

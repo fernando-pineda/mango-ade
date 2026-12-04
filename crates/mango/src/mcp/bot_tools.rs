@@ -3,8 +3,8 @@ use std::env;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
-    Action, Artifact, ArtifactKind, Bots, BotsError, BotsRequest, BotsResponse, Computer, Outcome,
-    ScrollDirection,
+    Action, Artifact, ArtifactKind, Bots, BotsError, BotsRequest, BotsResponse, Computer, Key,
+    MAX_SENT_KEYS, Outcome, ScrollDirection,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -175,6 +175,40 @@ pub fn tools() -> Vec<Tool> {
                 act_with(arguments, |prompt: AgentPrompt| {
                     Ok(Action::AgentPrompt {
                         agent: prompt.agent,
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "send_keys",
+            description: "Press keys in one of your workers' terminals to answer an interactive prompt or pick a menu option, for example down then enter to choose the second option. Read the prompt with agent_prompt first. When the screen shows a workspace trust, permission or login prompt, the keys are sent only if the owner allowed you to answer that kind of prompt, and sending stops as soon as the prompt changes. Returns JSON with the keys sent and the prompt still showing.",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0, "description": "Session id of the worker." },
+                        "keys": { "type": "array", "minItems": 1, "maxItems": MAX_SENT_KEYS, "items": { "type": "string", "enum": Key::NAMES }, "description": "Keys to press, in order." },
+                    }),
+                    &["agent", "keys"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |send: SendKeys| {
+                    let keys = send
+                        .keys
+                        .iter()
+                        .map(|name| {
+                            Key::parse(name).ok_or_else(|| {
+                                CommandError::Refused(format!(
+                                    "\"{name}\" is not an allowed key; allowed keys: {}",
+                                    Key::NAMES.join(", ")
+                                ))
+                            })
+                        })
+                        .collect::<Result<Vec<_>, CommandError>>()?;
+                    Ok(Action::SendKeys {
+                        agent: send.agent,
+                        keys,
                     })
                 })
             },
@@ -598,6 +632,13 @@ struct CloseAgent {
 #[serde(deny_unknown_fields)]
 struct AgentPrompt {
     agent: SessionId,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendKeys {
+    agent: SessionId,
+    keys: Vec<String>,
 }
 
 #[derive(Deserialize)]

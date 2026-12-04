@@ -10,7 +10,7 @@ use std::time::Duration;
 use mango_client::Client;
 use mango_protocol::bots::{
     Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Login,
-    Outcome, Part, Provider, ProviderStatus, Role,
+    Outcome, Part, PromptKind, Provider, ProviderStatus, Role,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
 use mango_test_support::{Guard, Owner};
@@ -363,7 +363,7 @@ const TRUST_MENU: &str = r#"#!/bin/sh
 stty -icanon -echo min 1 time 0
 selected=0
 draw() {
-  printf '\033[2J\033[H Quick safety check: Is this a project you created or one you trust?\n\n'
+  printf '\033[H\033[J Quick safety check: Is this a project you created or one you trust?\n\n'
   if [ "$selected" = 0 ]; then
     printf ' ❯ No, exit\n   Yes, I trust this folder\n'
   else
@@ -387,7 +387,7 @@ while :; do
     0a | 0d) break ;;
   esac
 done
-printf '\033[2J\033[H'
+printf '\033[H\033[J'
 if [ "$selected" = 1 ]; then echo FOLDER_TRUSTED; else echo FOLDER_REFUSED; fi
 exec cat
 "#;
@@ -462,6 +462,7 @@ fn spec_with_effort(model: Option<&str>, effort: Option<&str>) -> BotSpec {
         voice_id: None,
         call_cooldown_secs: None,
         workspace: None,
+        answer_prompts: Vec::new(),
     }
 }
 
@@ -788,7 +789,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -3473,6 +3474,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         voice_id: None,
         call_cooldown_secs: None,
         workspace: None,
+        answer_prompts: Vec::new(),
     };
     let BotsResponse::Bot(created) = host
         .request(BotsRequest::Create(default_spec.clone()))
@@ -3614,6 +3616,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             voice_id: None,
             call_cooldown_secs: None,
             workspace: None,
+            answer_prompts: Vec::new(),
         }))
         .await
     else {
@@ -3776,6 +3779,7 @@ async fn create_in(host: &Host, workspace: &Path) -> BotId {
     let created = host
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(workspace.to_string_lossy().into_owned()),
+            answer_prompts: Vec::new(),
             ..spec(None)
         }))
         .await;
@@ -3868,6 +3872,7 @@ async fn a_bot_refuses_a_project_folder_that_is_not_a_directory() {
     let created = host
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(missing.to_string_lossy().into_owned()),
+            answer_prompts: Vec::new(),
             ..spec(None)
         }))
         .await;
@@ -4007,6 +4012,63 @@ async fn bot_agent_prompt_describes_the_prompt_blocking_a_worker() {
     assert!(
         failed_tool(&refused).is_some_and(|reason| reason.contains("not one of your workers")),
         "{refused:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_send_keys_answers_only_the_prompt_kinds_the_owner_allowed() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let claude = trust_menu(&host.dir, "claude");
+    let blocked = host
+        .worker(bot, "blocked", &[claude.to_str().unwrap()])
+        .await;
+    host.wait_for_text(blocked, "Enter to confirm");
+    let press = |agent: SessionId, keys: &[&str]| {
+        format!(
+            "tool send_keys {}",
+            serde_json::json!({ "agent": agent.0, "keys": keys })
+        )
+    };
+
+    let refused = host.turn(bot, &press(blocked, &["down", "enter"])).await;
+    let reason = failed_tool(&refused).expect("an unanswerable prompt");
+    assert!(reason.contains("has not allowed you to answer"), "{reason}");
+    assert!(reason.contains("No, exit"), "{reason}");
+    let screen = host.mango(&["read", &blocked.0.to_string(), "--last", "20"]);
+    assert!(screen.contains("❯ No, exit"), "{screen}");
+
+    let mut allowed = spec(None);
+    allowed.answer_prompts = vec![PromptKind::Trust];
+    let updated = host
+        .request(BotsRequest::Update { bot, spec: allowed })
+        .await;
+    assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
+
+    let unknown = host.turn(bot, &press(blocked, &["ctrl+z"])).await;
+    assert!(
+        said(&unknown).contains("is not an allowed key"),
+        "{unknown:?}"
+    );
+    let too_many = host.turn(bot, &press(blocked, &["down"; 17])).await;
+    assert!(failed_tool(&too_many).is_some(), "{too_many:?}");
+
+    let answered = host
+        .turn(bot, &press(blocked, &["down", "enter", "y", "enter"]))
+        .await;
+    assert_eq!(failed_tool(&answered), None, "{answered:?}");
+    let report: serde_json::Value = serde_json::from_str(&tool_text(&answered)).unwrap();
+    assert_eq!(report["requested"], 4, "{report}");
+    assert_eq!(report["sent"], 2, "{report}");
+    assert_eq!(report["answered"], "trust", "{report}");
+    assert_eq!(report["prompt"], serde_json::Value::Null, "{report}");
+    host.wait_for_text(blocked, "FOLDER_TRUSTED");
+
+    let owners = host.session(&["--name", "owner-session", "--", "cat"]);
+    let foreign = host.turn(bot, &press(owners, &["enter"])).await;
+    assert!(
+        failed_tool(&foreign).is_some_and(|reason| reason.contains("not one of your workers")),
+        "{foreign:?}"
     );
 }
 

@@ -266,6 +266,7 @@ enabled = true
                 voice_id: None,
                 call_cooldown_secs: Some(300),
                 workspace: None,
+                answer_prompts: Vec::new(),
             }))
             .await
             .unwrap()
