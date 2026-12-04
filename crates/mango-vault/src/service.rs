@@ -152,8 +152,15 @@ impl<T: Typist> Service for VaultService<T> {
         match caller {
             Caller::Owner => Ok(()),
             Caller::Session(session) => session_may(session, request),
-            Caller::Bot(_) => Err(BOT_TOOLS_ONLY.to_owned()),
+            Caller::Bot(_) => bot_may(request),
         }
+    }
+}
+
+fn bot_may(request: &VaultRequest) -> Result<(), String> {
+    match request {
+        VaultRequest::List | VaultRequest::Reveal { session: None, .. } => Ok(()),
+        _ => Err(BOT_TOOLS_ONLY.to_owned()),
     }
 }
 
@@ -171,5 +178,48 @@ fn session_may(caller: SessionId, request: &VaultRequest) -> Result<(), String> 
             Err("only the owner may edit the vault".to_owned())
         }
         VaultRequest::List | VaultRequest::Reveal { .. } | VaultRequest::Fill { .. } => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Entry, Password};
+
+    fn named(name: &str) -> String {
+        name.to_owned()
+    }
+
+    #[test]
+    fn a_bot_may_list_and_reveal_but_not_edit_or_fill() {
+        assert_eq!(bot_may(&VaultRequest::List), Ok(()));
+        assert_eq!(
+            bot_may(&VaultRequest::Reveal {
+                name: named("github"),
+                session: None,
+            }),
+            Ok(())
+        );
+        for refused in [
+            VaultRequest::Reveal {
+                name: named("github"),
+                session: Some(SessionId(3)),
+            },
+            VaultRequest::Fill {
+                name: named("github"),
+                session: SessionId(3),
+            },
+            VaultRequest::Delete {
+                name: named("github"),
+            },
+            VaultRequest::Add(Entry {
+                name: named("github"),
+                user: String::new(),
+                password: Password::new(String::new()),
+                note: String::new(),
+            }),
+        ] {
+            assert_eq!(bot_may(&refused), Err(BOT_TOOLS_ONLY.to_owned()));
+        }
     }
 }
