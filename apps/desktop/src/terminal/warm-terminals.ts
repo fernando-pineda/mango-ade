@@ -227,7 +227,7 @@ function open(
   host.dataset.testid = "terminal"
   slot.append(host)
   const term = new Terminal({
-    fontFamily: '"JetBrains Mono", "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
+    fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-family-code").trim(),
     fontSize: 13,
     scrollback: 5000,
     cursorBlink: false,

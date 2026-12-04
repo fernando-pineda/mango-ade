@@ -1,6 +1,9 @@
+import { Heading } from "rift-ds"
+
 import { BellIcon } from "@/components/animate-ui/icons/bell"
 import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
+import { BrushIcon } from "@/components/animate-ui/icons/brush"
 import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
 import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
 import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
@@ -13,6 +16,7 @@ import type { Icon } from "@/mods/api"
 import { settingsSectionStore, type SettingsSection } from "@/state/view"
 
 import { AgentsSection } from "./agents-section"
+import { AppearanceSection } from "./appearance-section"
 import { DictationSection } from "./dictation-section"
 import { MachinesSection } from "./machines-section"
 import { ModsSection } from "./mods-section"
@@ -25,6 +29,7 @@ import { useSettings } from "./use-settings"
 import { VoiceSection } from "./voice-section"
 
 const SECTIONS = [
+  { id: "appearance", title: "Appearance", icon: BrushIcon },
   { id: "skill", title: "Skill", icon: SparklesIcon },
   { id: "machines", title: "Machines", icon: CircuitBoardIcon },
   { id: "agents", title: "Agents", icon: BotIcon },
@@ -42,8 +47,10 @@ export function SettingsScreen() {
   const section = settingsSectionStore.use((current) => current)
   return (
     <section className="flex h-full flex-col" data-screen="settings">
-      <header className="flex h-10 shrink-0 items-center border-b px-4 font-medium" data-tauri-drag-region>
-        Settings
+      <header className="flex h-10 shrink-0 items-center border-b px-4" data-tauri-drag-region>
+        <Heading level={1} tier="heading-3">
+          Settings
+        </Heading>
       </header>
       <Tabs
         className="min-h-0 flex-1 overflow-y-auto p-4"
@@ -63,6 +70,9 @@ export function SettingsScreen() {
         </TabsList>
         {settings ? (
           <>
+            <TabsContent value="appearance">
+              <AppearanceSection />
+            </TabsContent>
             <TabsContent value="skill">
               <SkillSection settings={settings} onSaved={reload} />
             </TabsContent>
