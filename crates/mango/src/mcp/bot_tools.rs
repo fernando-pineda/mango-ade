@@ -310,6 +310,44 @@ pub fn tools() -> Vec<Tool> {
             call: |arguments| act_with(arguments, composio_execute),
         },
         Tool {
+            name: "local_mcp_list",
+            description: "List the tools of the local MCP servers the owner enabled for this bot, with each tool's input schema.",
+            input_schema: || object(json!({}), &[]),
+            annotations: Annotations {
+                open_world_hint: true,
+                ..READS
+            },
+            call: |arguments| {
+                act_with(arguments, |args: LocalMcpList| {
+                    knowledge_action("local_mcp_list", &args)
+                })
+            },
+        },
+        Tool {
+            name: "local_mcp_call",
+            description: "Call a tool on a local MCP server the owner enabled for this bot. Run local_mcp_list first to see the tools and their inputs.",
+            input_schema: || {
+                object(
+                    json!({
+                        "server": { "type": "string", "minLength": 1, "description": "Server name as shown by local_mcp_list." },
+                        "path": { "type": "string", "minLength": 1, "description": "Config file of the server, only needed when the same name is enabled from several files." },
+                        "tool": { "type": "string", "minLength": 1, "description": "Tool name on that server." },
+                        "arguments": { "type": "object", "description": "JSON object of input arguments for the tool." },
+                    }),
+                    &["server", "tool"],
+                )
+            },
+            annotations: Annotations {
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| {
+                act_with(arguments, |args: LocalMcpCall| {
+                    knowledge_action("local_mcp_call", &args)
+                })
+            },
+        },
+        Tool {
             name: "bots",
             description: "List all bots across this machine and connected peer machines, including place:id, name, provider, and status.",
             input_schema: || object(json!({}), &[]),
@@ -697,6 +735,21 @@ struct MessageBotArguments {
 struct CallUserArguments {
     reason: String,
     opening_line: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalMcpList {}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalMcpCall {
+    server: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arguments: Option<Map<String, Value>>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -351,6 +351,9 @@ pub struct DiscoveredMcpDto {
     path: String,
     transport: String,
     target: String,
+    enabled: bool,
+    tools: Option<u32>,
+    error: Option<String>,
 }
 
 impl From<DiscoveredMcp> for DiscoveredMcpDto {
@@ -361,6 +364,9 @@ impl From<DiscoveredMcp> for DiscoveredMcpDto {
             path: item.path,
             transport: item.transport,
             target: item.target,
+            enabled: item.enabled,
+            tools: item.tools,
+            error: item.error,
         }
     }
 }
@@ -818,6 +824,29 @@ pub async fn composio_status(
     bot: u64,
 ) -> Result<ComposioOverviewDto, CommandError> {
     match request(connector, BotsRequest::ComposioStatus(BotId(bot))).await? {
+        BotsResponse::ComposioStatus(overview) => Ok(overview.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn local_mcp_set(
+    connector: &Connector,
+    bot: u64,
+    name: String,
+    path: String,
+    enabled: bool,
+) -> Result<ComposioOverviewDto, CommandError> {
+    match request(
+        connector,
+        BotsRequest::LocalMcpSet {
+            bot: BotId(bot),
+            name,
+            path,
+            enabled,
+        },
+    )
+    .await?
+    {
         BotsResponse::ComposioStatus(overview) => Ok(overview.into()),
         _ => Err(CommandError::Unexpected),
     }

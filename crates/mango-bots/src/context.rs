@@ -49,7 +49,8 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
          start sessions of their own; inside a worker, the coding agent may use its own \
          in-process subagents. You can also search the web with web_search, read \
          public web pages with web_fetch, invoke connected Composio MCP tools (composio_list, \
-         composio_execute), discover and message other bots across this machine and connected peer \
+         composio_execute), use the local MCP servers the owner enabled for you (local_mcp_list, \
+         local_mcp_call), discover and message other bots across this machine and connected peer \
          machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
          browser display. Your built-in tools: `web_search`, `web_fetch`, `browser_open`, \
          `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, `knowledge_for`, \
@@ -957,6 +958,8 @@ mod tests {
         for capability in [
             "composio_list",
             "composio_execute",
+            "local_mcp_list",
+            "local_mcp_call",
             "create_agent",
             "prompt_agent",
             "read_agent",

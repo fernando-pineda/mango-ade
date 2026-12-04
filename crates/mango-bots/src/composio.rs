@@ -1086,6 +1086,13 @@ impl ComposioClient {
 }
 
 pub(crate) fn discover_mcps(home_override: Option<&Path>) -> Vec<DiscoveredMcp> {
+    discover_mcp_configs(home_override)
+        .into_iter()
+        .map(|(found, _)| found)
+        .collect()
+}
+
+pub(crate) fn discover_mcp_configs(home_override: Option<&Path>) -> Vec<(DiscoveredMcp, Value)> {
     let Some(home) = home_override.map(Path::to_path_buf).or_else(home_dir) else {
         return Vec::new();
     };
@@ -1118,7 +1125,7 @@ fn collect_mcp_tables(
     root: &Value,
     origin: &McpOrigin<'_>,
     seen: &mut BTreeSet<(String, String)>,
-    out: &mut Vec<DiscoveredMcp>,
+    out: &mut Vec<(DiscoveredMcp, Value)>,
 ) {
     for key in ["mcpServers", "mcp_servers", "servers"] {
         if let Some(table) = root.get(key).and_then(Value::as_object) {
@@ -1140,7 +1147,7 @@ fn collect_servers(
     table: &serde_json::Map<String, Value>,
     origin: &McpOrigin<'_>,
     seen: &mut BTreeSet<(String, String)>,
-    out: &mut Vec<DiscoveredMcp>,
+    out: &mut Vec<(DiscoveredMcp, Value)>,
 ) {
     for (name, config) in table {
         let normalized = normalize_toolkit(name);
@@ -1149,13 +1156,17 @@ fn collect_servers(
         }
         let (transport, target) = server_transport(config);
         if seen.insert((name.clone(), origin.path.clone())) {
-            out.push(DiscoveredMcp {
-                name: name.clone(),
-                source: origin.label.to_owned(),
-                path: origin.path.clone(),
-                transport,
-                target,
-            });
+            out.push((
+                DiscoveredMcp {
+                    name: name.clone(),
+                    source: origin.label.to_owned(),
+                    path: origin.path.clone(),
+                    transport,
+                    target,
+                    ..DiscoveredMcp::default()
+                },
+                config.clone(),
+            ));
         }
     }
 }
@@ -2081,6 +2092,7 @@ mod tests {
                     path: "~/.cursor/mcp.json".to_owned(),
                     transport: "stdio".to_owned(),
                     target: "uvx".to_owned(),
+                    ..DiscoveredMcp::default()
                 },
                 DiscoveredMcp {
                     name: "comsec-slack".to_owned(),
@@ -2088,6 +2100,7 @@ mod tests {
                     path: "~/.config/mango/mcp.json".to_owned(),
                     transport: "stdio".to_owned(),
                     target: "npx".to_owned(),
+                    ..DiscoveredMcp::default()
                 },
                 DiscoveredMcp {
                     name: "tracker".to_owned(),
@@ -2095,6 +2108,7 @@ mod tests {
                     path: "~/.config/mango/mcp.json".to_owned(),
                     transport: "http".to_owned(),
                     target: "https://mcp.example.com/tracker".to_owned(),
+                    ..DiscoveredMcp::default()
                 },
             ]
         );

@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { openUrl, type PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
@@ -14,6 +15,7 @@ import {
   botComposioConnect,
   botComposioDisconnect,
   botComposioStatus,
+  botLocalMcpSet,
   saveComposioVaultKey,
   sortIntegrations,
   type ComposioConnectionState,
@@ -54,12 +56,60 @@ function ConnectionStatus({ state }: { state: ComposioConnectionState }) {
   }
 }
 
-function LocalMcpsTable({ mcps, emptyMessage }: { mcps: readonly DiscoveredMcp[]; emptyMessage: string }) {
+export function localMcpKey(mcp: Pick<DiscoveredMcp, "name" | "path">): string {
+  return `${mcp.path}:${mcp.name}`
+}
+
+function LocalMcpStatus({ mcp, toggling }: { mcp: DiscoveredMcp; toggling: boolean }) {
+  if (toggling) {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs text-amber-400">
+        <LoaderIcon animate loop size={11} />
+        {mcp.enabled ? "Turning off..." : "Starting..."}
+      </span>
+    )
+  }
+  if (!mcp.enabled) {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+        <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
+        Off
+      </span>
+    )
+  }
+  if (mcp.error !== null) {
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-destructive" title={mcp.error}>
+        <span className="size-1.5 shrink-0 rounded-full bg-destructive" />
+        <span className="truncate">Failed: {mcp.error}</span>
+      </span>
+    )
+  }
+  const tools = mcp.tools ?? 0
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
+      <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
+      Ready · {tools} {tools === 1 ? "tool" : "tools"}
+    </span>
+  )
+}
+
+function LocalMcpsTable({
+  mcps,
+  emptyMessage,
+  togglingLocalMcp,
+  onToggleLocalMcp,
+}: {
+  mcps: readonly DiscoveredMcp[]
+  emptyMessage: string
+  togglingLocalMcp: string | null
+  onToggleLocalMcp: (mcp: DiscoveredMcp, enabled: boolean) => void
+}) {
   return (
     <div className="flex flex-col gap-2">
       <p className="text-[11px] text-muted-foreground">
-        MCP servers found in config files on the machine that runs this bot. They run outside Composio, so they cannot
-        be connected here and bots cannot use them yet.
+        MCP servers found in config files on the machine that runs this bot. They run outside Composio: switch one on to
+        let this bot list and call its tools. Mango starts it from its own config.
       </p>
       <div className="overflow-hidden rounded-lg border border-border">
         <Table className="table-fixed" data-slot="local-mcps-table">
@@ -79,7 +129,7 @@ function LocalMcpsTable({ mcps, emptyMessage }: { mcps: readonly DiscoveredMcp[]
               </TableRow>
             ) : (
               mcps.map((mcp) => (
-                <TableRow key={`${mcp.path}:${mcp.name}`} data-local-mcp={mcp.name}>
+                <TableRow key={localMcpKey(mcp)} data-local-mcp={mcp.name}>
                   <TableCell className="whitespace-normal">
                     <div className="flex min-w-0 flex-col gap-0.5">
                       <div className="flex min-w-0 items-center gap-1.5">
@@ -105,10 +155,17 @@ function LocalMcpsTable({ mcps, emptyMessage }: { mcps: readonly DiscoveredMcp[]
                     </div>
                   </TableCell>
                   <TableCell className="text-right whitespace-normal">
-                    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
-                      Not usable yet
-                    </span>
+                    <div className="flex min-w-0 items-center justify-end gap-2">
+                      <LocalMcpStatus mcp={mcp} toggling={togglingLocalMcp === localMcpKey(mcp)} />
+                      <Switch
+                        aria-label={`Enable ${mcp.name} for this bot`}
+                        checked={mcp.enabled}
+                        disabled={togglingLocalMcp !== null}
+                        onCheckedChange={(checked) => {
+                          onToggleLocalMcp(mcp, checked)
+                        }}
+                      />
+                    </div>
                   </TableCell>
                 </TableRow>
               ))
@@ -243,6 +300,7 @@ export function ComposioDialogBody({
   showKeyForm,
   connectingToolkit,
   disconnectingToolkit,
+  togglingLocalMcp,
   pollingToolkit,
   onSearchChange,
   onFilterChange,
@@ -254,6 +312,7 @@ export function ComposioDialogBody({
   onRefresh,
   onConnect,
   onDisconnect,
+  onToggleLocalMcp,
 }: {
   botName: string
   overview: ComposioOverview | null
@@ -266,6 +325,7 @@ export function ComposioDialogBody({
   showKeyForm: boolean
   connectingToolkit: string | null
   disconnectingToolkit: string | null
+  togglingLocalMcp: string | null
   pollingToolkit: string | null
   onSearchChange: (value: string) => void
   onFilterChange: (value: McpFilter) => void
@@ -277,6 +337,7 @@ export function ComposioDialogBody({
   onRefresh: () => void
   onConnect: (toolkit: string) => void
   onDisconnect: (toolkit: string) => void
+  onToggleLocalMcp: (mcp: DiscoveredMcp, enabled: boolean) => void
 }) {
   const sortedIntegrations = useMemo(
     () => sortIntegrations(overview?.integrations ?? []),
@@ -478,7 +539,12 @@ export function ComposioDialogBody({
             Loading MCP catalog...
           </div>
         ) : filter === "local" ? (
-          <LocalMcpsTable emptyMessage={mcpEmptyMessage({ search, filter, overview })} mcps={visibleLocalMcps} />
+          <LocalMcpsTable
+            emptyMessage={mcpEmptyMessage({ search, filter, overview })}
+            mcps={visibleLocalMcps}
+            togglingLocalMcp={togglingLocalMcp}
+            onToggleLocalMcp={onToggleLocalMcp}
+          />
         ) : (
           <div className="overflow-hidden rounded-lg border border-border">
             <Table className="table-fixed" data-slot="mcps-table">
@@ -658,6 +724,7 @@ function ComposioDialogScoped({
   const [showKeyForm, setShowKeyForm] = useState(false)
   const [connectingToolkit, setConnectingToolkit] = useState<string | null>(null)
   const [disconnectingToolkit, setDisconnectingToolkit] = useState<string | null>(null)
+  const [togglingLocalMcp, setTogglingLocalMcp] = useState<string | null>(null)
   const [pollingTarget, setPollingTarget] = useState<{
     toolkit: string
     previousAccountId: string | null
@@ -806,6 +873,24 @@ function ComposioDialogScoped({
     )
   }
 
+  const handleToggleLocalMcp = (mcp: DiscoveredMcp, enabled: boolean) => {
+    const requestSeq = ++requestSeqRef.current
+    setTogglingLocalMcp(localMcpKey(mcp))
+    setActionError(null)
+    botLocalMcpSet(place, bot.id, mcp, enabled).then(
+      (nextOverview) => {
+        if (!mountedRef.current) return
+        setTogglingLocalMcp(null)
+        if (requestSeqRef.current === requestSeq) applyLoaded(nextOverview)
+      },
+      (failure: unknown) => {
+        if (!mountedRef.current) return
+        setTogglingLocalMcp(null)
+        setActionError(`Failed to ${enabled ? "enable" : "disable"} ${mcp.name}: ${String(failure)}`)
+      },
+    )
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -817,6 +902,7 @@ function ComposioDialogScoped({
           botName={bot.spec.name}
           connectingToolkit={connectingToolkit}
           disconnectingToolkit={disconnectingToolkit}
+          togglingLocalMcp={togglingLocalMcp}
           filter={filter}
           loadError={loadError}
           loading={loading}
@@ -830,6 +916,7 @@ function ComposioDialogScoped({
           }}
           onConnect={handleConnect}
           onDisconnect={handleDisconnect}
+          onToggleLocalMcp={handleToggleLocalMcp}
           onFilterChange={(nextFilter) => {
             setFilter(nextFilter)
             setPage(1)

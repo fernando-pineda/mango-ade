@@ -298,7 +298,7 @@ pub enum Action {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredMcp {
     pub name: String,
     pub source: String,
@@ -306,6 +306,12 @@ pub struct DiscoveredMcp {
     pub path: String,
     pub transport: String,
     pub target: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub tools: Option<u32>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +512,12 @@ pub enum BotsRequest {
         videos: Vec<BotVideo>,
         #[serde(default)]
         files: Vec<BotFile>,
+    },
+    LocalMcpSet {
+        bot: BotId,
+        name: String,
+        path: String,
+        enabled: bool,
     },
 }
 

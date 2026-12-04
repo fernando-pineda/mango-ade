@@ -1072,6 +1072,18 @@ pub async fn bot_composio_connect(
 }
 
 #[tauri::command]
+pub async fn bot_local_mcp_set(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    name: String,
+    path: String,
+    enabled: bool,
+) -> Result<bots::ComposioOverviewDto, CommandError> {
+    bots::local_mcp_set(&places.connector(place)?, bot, name, path, enabled).await
+}
+
+#[tauri::command]
 pub async fn bot_composio_disconnect(
     places: State<'_, Places>,
     place: PlaceId,

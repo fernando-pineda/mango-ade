@@ -48,6 +48,8 @@ const MANGO_TOOLS: &[&str] = &[
     "web_fetch",
     "composio_list",
     "composio_execute",
+    "local_mcp_list",
+    "local_mcp_call",
     "bots",
     "message_bot",
 ];
