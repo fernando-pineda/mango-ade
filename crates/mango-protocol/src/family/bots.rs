@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 8;
+    const VERSION: u16 = 9;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -43,6 +43,10 @@ pub struct BotSpec {
     pub call_cooldown_secs: Option<u32>,
     #[serde(default)]
     pub workspace: Option<String>,
+    #[serde(default)]
+    pub answer_prompts: Vec<PromptKind>,
+    #[serde(default)]
+    pub trust_worker_dirs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +241,139 @@ pub enum Computer {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptKind {
+    Trust,
+    Permission,
+    #[serde(rename = "login")]
+    Auth,
+}
+
+impl PromptKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Trust => "workspace trust",
+            Self::Permission => "permission/approval",
+            Self::Auth => "login/authentication",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptOption {
+    pub index: u32,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockingPrompt {
+    pub harness: Option<String>,
+    pub kind: PromptKind,
+    pub options: Vec<PromptOption>,
+    pub excerpt: String,
+}
+
+pub const MAX_SENT_KEYS: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Key {
+    Enter,
+    Esc,
+    Tab,
+    Space,
+    Backspace,
+    Up,
+    Down,
+    Left,
+    Right,
+    Y,
+    N,
+    Digit(u8),
+    CtrlC,
+}
+
+impl Key {
+    pub const NAMES: &[&str] = &[
+        "enter",
+        "esc",
+        "tab",
+        "space",
+        "backspace",
+        "up",
+        "down",
+        "left",
+        "right",
+        "y",
+        "n",
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "ctrl+c",
+    ];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "enter" => Self::Enter,
+            "esc" => Self::Esc,
+            "tab" => Self::Tab,
+            "space" => Self::Space,
+            "backspace" => Self::Backspace,
+            "up" => Self::Up,
+            "down" => Self::Down,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "y" => Self::Y,
+            "n" => Self::N,
+            "ctrl+c" => Self::CtrlC,
+            digit => match digit.as_bytes() {
+                [byte] if byte.is_ascii_digit() => Self::Digit(byte - b'0'),
+                _ => return None,
+            },
+        })
+    }
+
+    pub fn moves_selection(self) -> bool {
+        matches!(
+            self,
+            Self::Up | Self::Down | Self::Left | Self::Right | Self::Tab
+        )
+    }
+
+    pub fn bytes(self) -> Vec<u8> {
+        match self {
+            Self::Enter => b"\r".to_vec(),
+            Self::Esc => b"\x1b".to_vec(),
+            Self::Tab => b"\t".to_vec(),
+            Self::Space => b" ".to_vec(),
+            Self::Backspace => b"\x7f".to_vec(),
+            Self::Up => b"\x1b[A".to_vec(),
+            Self::Down => b"\x1b[B".to_vec(),
+            Self::Right => b"\x1b[C".to_vec(),
+            Self::Left => b"\x1b[D".to_vec(),
+            Self::Y => b"y".to_vec(),
+            Self::N => b"n".to_vec(),
+            Self::Digit(digit) => vec![b'0' + digit.min(9)],
+            Self::CtrlC => b"\x03".to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeysSent {
+    pub sent: u32,
+    pub answered: Option<PromptKind>,
+    pub prompt: Option<BlockingPrompt>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     Agents,
@@ -282,6 +419,10 @@ pub enum Action {
         cwd: Option<String>,
         parent: Option<SessionId>,
         prompt: Option<String>,
+        #[serde(default)]
+        gh_user: Option<String>,
+        #[serde(default)]
+        trust: Option<bool>,
     },
     Bots,
     MessageBot {
@@ -295,6 +436,17 @@ pub enum Action {
     CallUser {
         reason: String,
         opening_line: String,
+    },
+    RenameAgent {
+        agent: SessionId,
+        name: String,
+    },
+    AgentPrompt {
+        agent: SessionId,
+    },
+    SendKeys {
+        agent: SessionId,
+        keys: Vec<Key>,
     },
 }
 
@@ -584,6 +736,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_allowlisted_keys_parse_and_each_has_its_bytes() {
+        for name in Key::NAMES {
+            assert!(Key::parse(name).is_some(), "{name}");
+        }
+        for name in [
+            "ctrl+z",
+            "ctrl+d",
+            "f1",
+            "a",
+            "10",
+            "",
+            "enter enter",
+            "\u{1b}",
+        ] {
+            assert_eq!(Key::parse(name), None, "{name}");
+        }
+        assert_eq!(Key::parse(" Down ").unwrap().bytes(), b"\x1b[B");
+        assert_eq!(Key::parse("7").unwrap().bytes(), b"7");
+        assert_eq!(Key::parse("ctrl+c").unwrap().bytes(), b"\x03");
+        assert_eq!(Key::Digit(200).bytes(), b"9");
+    }
+
+    #[test]
     fn postcard_discriminants_remain_backwards_compatible() {
         assert_eq!(postcard::to_stdvec(&BotsRequest::List).unwrap(), vec![0]);
         assert_eq!(postcard::to_stdvec(&BotsRequest::Watch).unwrap(), vec![26]);
@@ -603,6 +778,27 @@ mod tests {
         assert_eq!(postcard::to_stdvec(&Role::Compaction).unwrap(), vec![3]);
         assert_eq!(postcard::to_stdvec(&Action::Agents).unwrap(), vec![0]);
         assert_eq!(postcard::to_stdvec(&Action::Bots).unwrap(), vec![16]);
+        let agent = SessionId(1);
+        assert_eq!(
+            postcard::to_stdvec(&Action::RenameAgent {
+                agent,
+                name: String::new(),
+            })
+            .unwrap()[0],
+            20
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Action::AgentPrompt { agent }).unwrap()[0],
+            21
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Action::SendKeys {
+                agent,
+                keys: vec![Key::Enter, Key::CtrlC],
+            })
+            .unwrap(),
+            vec![22, 1, 2, 0, 12]
+        );
 
         let incoming = BotsRequest::ReceivePeerMessage {
             bot: BotId(2),
@@ -738,6 +934,8 @@ mod tests {
             voice_id: Some("voice-1".to_owned()),
             call_cooldown_secs: None,
             workspace: Some("/home/alice/repo".to_owned()),
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         };
         let create = BotsRequest::Create(spec.clone());
         let encoded = postcard::to_stdvec(&create).unwrap();

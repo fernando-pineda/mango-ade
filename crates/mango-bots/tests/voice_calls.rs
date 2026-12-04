@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES,
-    DEFAULT_MAX_WORKERS, FISH_API_KEY_VAULT_ENTRY, Host, VoiceEndpoints,
+    DEFAULT_MAX_WORKERS, FISH_API_KEY_VAULT_ENTRY, Host, NewWorker, VoiceEndpoints,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -66,13 +66,7 @@ impl Host for TestHost {
     async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
         Ok(Vec::new())
     }
-    async fn create_agent(
-        &self,
-        _bot: BotId,
-        _name: &str,
-        _cwd: Option<&str>,
-        _command: Vec<String>,
-    ) -> Result<SessionInfo, String> {
+    async fn create_agent(&self, _bot: BotId, _worker: NewWorker) -> Result<SessionInfo, String> {
         Err("unused".to_owned())
     }
     async fn prompt(&self, _agent: SessionId, _text: &str) -> Result<(), String> {
@@ -356,6 +350,8 @@ async fn compaction_preserves_instructions_soul_call_rules_turn_reminder_and_mem
         voice_id: Some("voice-sre".to_owned()),
         call_cooldown_secs: Some(180),
         workspace: None,
+        answer_prompts: Vec::new(),
+        trust_worker_dirs: false,
     };
     let BotsResponse::Bot(bot) = client
         .request::<Bots>(BotsRequest::Create(spec))
@@ -580,6 +576,8 @@ async fn voice_call_guardrails_lifecycle_audio_turn_and_history_persistence() {
             voice_id: None,
             call_cooldown_secs: Some(300),
             workspace: None,
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()
@@ -882,6 +880,8 @@ restricted = true
             voice_id: None,
             call_cooldown_secs: Some(0),
             workspace: None,
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()
@@ -1088,6 +1088,8 @@ restricted = true
             voice_id: None,
             call_cooldown_secs: Some(0),
             workspace: None,
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()
@@ -1553,6 +1555,8 @@ async fn voice_call_emits_immediate_spoken_ack_for_tools_and_slow_turns() {
             voice_id: Some("voice-1".to_owned()),
             call_cooldown_secs: Some(0),
             workspace: None,
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()
@@ -1875,6 +1879,8 @@ async fn late_tts_ack_is_suppressed_after_turn_finishes_or_call_ends() {
             voice_id: Some("voice-1".to_owned()),
             call_cooldown_secs: Some(0),
             workspace: None,
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()

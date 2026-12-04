@@ -3,8 +3,8 @@ use std::env;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
-    Action, Artifact, ArtifactKind, Bots, BotsError, BotsRequest, BotsResponse, Computer, Outcome,
-    ScrollDirection,
+    Action, Artifact, ArtifactKind, Bots, BotsError, BotsRequest, BotsResponse, Computer, Key,
+    MAX_SENT_KEYS, Outcome, ScrollDirection,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -32,12 +32,14 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || {
                 object(
                     json!({
-                        "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Display name for the new agent session." },
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Display name for the worker: the task in a few words, in the language the owner delegates in." },
                         "program": { "type": "string", "minLength": 1, "description": "Program or executable name to launch in the session." },
                         "args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra CLI arguments passed to the program." },
                         "dir": { "type": "string", "description": "Working directory for the worker (alias: cwd). Pass an explicit project directory; defaults to your project folder, else the daemon's project directory if not $HOME or /." },
                         "cwd": { "type": "string", "description": "Alias for dir: working directory for the agent." },
                         "prompt": { "type": "string", "minLength": 1, "description": "Optional initial task/prompt to send immediately after creation." },
+                        "trust": { "type": "boolean", "description": "Accept the coding agent's workspace trust prompt for this worker's folder so it starts without waiting on it. Defaults to your bot setting; true is refused unless the owner enabled it. Only folders owned by the owner and not writable by others are accepted, and login or permission prompts are never answered this way." },
+                        "gh_user": { "type": "string", "minLength": 1, "maxLength": 39, "description": "Optional GitHub login the worker acts as. The worker gets GH_TOKEN for that account from `gh auth token --user`, so gh and git use it without switching the machine's active account. The account must already be signed in with gh." },
                     }),
                     &["name", "program"],
                 )
@@ -132,6 +134,82 @@ pub fn tools() -> Vec<Tool> {
                     Ok(Action::CloseAgent {
                         agent: close.agent,
                         tree: close.tree.unwrap_or(true),
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "rename_agent",
+            description: "Rename one of your workers. Use a short name for its task, in the language the owner delegates in.",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0, "description": "Session id of the worker to rename." },
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "New display name: the task in a few words, in the owner's language." },
+                    }),
+                    &["agent", "name"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |rename: RenameAgent| {
+                    Ok(Action::RenameAgent {
+                        agent: rename.agent,
+                        name: rename.name,
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "agent_prompt",
+            description: "Describe the interactive prompt (workspace trust, permission or login) blocking one of your workers, as JSON: the harness, the prompt kind, its options with the selected one, and the screen excerpt.",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0, "description": "Session id of the worker to inspect." },
+                    }),
+                    &["agent"],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |prompt: AgentPrompt| {
+                    Ok(Action::AgentPrompt {
+                        agent: prompt.agent,
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "send_keys",
+            description: "Press keys in one of your workers' terminals to answer an interactive prompt or pick a menu option, for example down then enter to choose the second option. Read the prompt with agent_prompt first. When the screen shows a workspace trust, permission or login prompt, the keys are sent only if the owner allowed you to answer that kind of prompt, and sending stops at the key that answers it or as soon as the prompt changes, so one call answers at most one prompt. Returns JSON with the keys sent and the prompt still showing.",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0, "description": "Session id of the worker." },
+                        "keys": { "type": "array", "minItems": 1, "maxItems": MAX_SENT_KEYS, "items": { "type": "string", "enum": Key::NAMES }, "description": "Keys to press, in order." },
+                    }),
+                    &["agent", "keys"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |send: SendKeys| {
+                    let keys = send
+                        .keys
+                        .iter()
+                        .map(|name| {
+                            Key::parse(name).ok_or_else(|| {
+                                CommandError::Refused(format!(
+                                    "\"{name}\" is not an allowed key; allowed keys: {}",
+                                    Key::NAMES.join(", ")
+                                ))
+                            })
+                        })
+                        .collect::<Result<Vec<_>, CommandError>>()?;
+                    Ok(Action::SendKeys {
+                        agent: send.agent,
+                        keys,
                     })
                 })
             },
@@ -552,6 +630,26 @@ struct CloseAgent {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentPrompt {
+    agent: SessionId,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendKeys {
+    agent: SessionId,
+    keys: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameAgent {
+    agent: SessionId,
+    name: String,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Markdown,
@@ -702,6 +800,8 @@ struct CreateAgentArguments {
     dir: Option<String>,
     cwd: Option<String>,
     prompt: Option<String>,
+    gh_user: Option<String>,
+    trust: Option<bool>,
 }
 
 fn create_agent(arguments: CreateAgentArguments) -> Result<Action, CommandError> {
@@ -720,6 +820,8 @@ fn create_agent(arguments: CreateAgentArguments) -> Result<Action, CommandError>
         cwd,
         parent: None,
         prompt: arguments.prompt,
+        gh_user: arguments.gh_user,
+        trust: arguments.trust,
     })
 }
 

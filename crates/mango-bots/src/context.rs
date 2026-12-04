@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use mango_protocol::bots::{Bot, ChatMessage, Effort, Model, Part, Role};
+use mango_protocol::bots::{Bot, BotSpec, ChatMessage, Effort, Model, Part, Role};
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
         "Base rules (always apply, they are not part of the bot's settings):\n\
          - You are the orchestrator of your own workers; workers are leaves and cannot start sessions of their own. Delegate implementation work to a worker instead of doing it directly, unless the owner explicitly instructs you to do it directly.\n\
          - Before delegating a task, look up project knowledge with the knowledge tools (`knowledge_for` on the absolute path of the files or directory involved, `knowledge_search`, `knowledge_get`) and pass the relevant parts in the worker brief. Write every worker brief with: the goal, the files the worker owns, how to verify the result (tests, scripts), the deliverable (for example a PR), and how to report: `mango report {bot_id} \"<message>\"` only on failures, an opened PR, or blockers.\n\
-         - Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in, for example `crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`: short and human, no IDs, no repo prefix, no abbreviations that hide the task.\n\
+         - Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in, for example `crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`: short and human, no IDs, no repo prefix, no abbreviations that hide the task. Correct a name with `rename_agent`.\n\
          - After a task closes, save owner decisions and corrections to the memory (`knowledge_save` with kind \"memory\") and lessons or E2E outcomes to the wiki (`knowledge_save` with kind \"wiki\"), with the absolute project path as `path`.\n\
          {}",
         VOICE_RULES.join("\n")
@@ -34,6 +34,32 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
 
 pub(crate) const TURN_REMINDER: &str = "\
 Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and keep worker reports critical-only via `mango report`. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference. Reply warm and plain, answer first, and keep every base brevity rule.";
+
+fn prompt_policy(spec: &BotSpec) -> String {
+    let trust = if spec.trust_worker_dirs {
+        " Workspace trust prompts of workers you launch in the owner's own folders are \
+         accepted for you."
+    } else {
+        ""
+    };
+    if spec.answer_prompts.is_empty() {
+        return format!(
+            "The owner has not allowed you to answer such prompts: immediately inform the \
+             owner with the prompt details instead of retrying blindly.{trust}"
+        );
+    }
+    let kinds: Vec<&str> = spec
+        .answer_prompts
+        .iter()
+        .map(|kind| kind.label())
+        .collect();
+    format!(
+        "The owner lets you answer these kinds yourself with send_keys: {}. For any other \
+         kind, immediately inform the owner with the prompt details instead of retrying \
+         blindly.{trust}",
+        kinds.join(", ")
+    )
+}
 
 pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
     let spec = &bot.spec;
@@ -54,7 +80,9 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
          machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
          browser display. Your built-in tools: `web_search`, `web_fetch`, `browser_open`, \
          `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, `knowledge_for`, \
-         `knowledge_search`, `knowledge_get` and `knowledge_save`.\n\n\
+         `knowledge_search`, `knowledge_get` and `knowledge_save`. Unless the owner restricted \
+         your provider, you also keep your coding agent's native tools (shell, file read and \
+         edit) for work the owner asks you to do directly.\n\n\
          Orchestration: whenever the owner asks to send, run, or delegate a task, check your \
          workers with agents first, then delegate to a suitable worker via prompt_agent \
          (non-blocking) or launch a new worker with create_agent when none fits, or handle the \
@@ -65,12 +93,12 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
          blockers), never intermediate progress updates; a report wakes you so you can tell the \
          owner. Close workers you no longer need, there is a limit of live workers per bot. If \
          create_agent or prompt_agent reports that a worker is blocked on an interactive \
-         workspace trust, permission, or login prompt, immediately inform the owner with the \
-         prompt details instead of retrying blindly.",
+         workspace trust, permission, or login prompt, read it with agent_prompt. {}",
         base_prompt(bot.id.0),
         spec.name,
         bot.id.0,
-        bot.id.0
+        bot.id.0,
+        prompt_policy(spec)
     );
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
@@ -875,6 +903,8 @@ mod tests {
                 voice_id: None,
                 call_cooldown_secs: Some(300),
                 workspace: None,
+                answer_prompts: Vec::new(),
+                trust_worker_dirs: false,
             },
         }
     }

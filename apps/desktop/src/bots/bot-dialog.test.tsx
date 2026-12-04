@@ -122,4 +122,43 @@ describe("BotForm", () => {
     expect(edited).toContain('data-directory="/srv/repos/mango"')
     expect(edited).toContain("Clear")
   })
+
+  it("leaves worker prompts to the owner until a bot is allowed to answer them", () => {
+    const field = (html: string, name: string) => {
+      const tag = html.split("<").find((part) => part.includes(`data-bot-field="${name}"`))
+      return tag?.includes('aria-checked="true"')
+    }
+    const created = renderToStaticMarkup(
+      <Dialog open>
+        <BotForm editing={null} place="host" providers={READY_PROVIDERS} onSaved={noop} />
+      </Dialog>,
+    )
+    for (const name of ["trust_worker_dirs", "answer_prompts.trust", "answer_prompts.permission", "answer_prompts.login"]) {
+      expect(field(created, name)).toBe(false)
+    }
+
+    const allowed: Bot = {
+      id: 7,
+      spec: {
+        name: "Mango",
+        avatar: { shape: "mug", color: "#ff6a1a" },
+        provider: "demo",
+        model: null,
+        effort: null,
+        soul: "",
+        instructions: "",
+        answer_prompts: ["trust"],
+        trust_worker_dirs: true,
+      },
+    }
+    const edited = renderToStaticMarkup(
+      <Dialog open>
+        <BotForm editing={allowed} place="host" providers={READY_PROVIDERS} onSaved={noop} />
+      </Dialog>,
+    )
+    expect(field(edited, "trust_worker_dirs")).toBe(true)
+    expect(field(edited, "answer_prompts.trust")).toBe(true)
+    expect(field(edited, "answer_prompts.permission")).toBe(false)
+    expect(field(edited, "answer_prompts.login")).toBe(false)
+  })
 })

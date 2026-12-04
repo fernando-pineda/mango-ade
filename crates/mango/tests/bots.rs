@@ -10,7 +10,7 @@ use std::time::Duration;
 use mango_client::Client;
 use mango_protocol::bots::{
     Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Login,
-    Outcome, Part, Provider, ProviderStatus, Role,
+    Outcome, Part, PromptKind, Provider, ProviderStatus, Role,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
 use mango_test_support::{Guard, Owner};
@@ -359,6 +359,60 @@ fn fake_mcp_server() -> PathBuf {
     fake_agent().with_file_name("fake_mcp_server")
 }
 
+const TRUST_MENU: &str = r#"#!/bin/sh
+stty -icanon -echo min 1 time 0
+selected=0
+draw() {
+  printf '\033[H\033[J Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n' "$PWD"
+  if [ "$selected" = 0 ]; then
+    printf ' ❯ No, exit\n   Yes, I trust this folder\n'
+  else
+    printf '   No, exit\n ❯ Yes, I trust this folder\n'
+  fi
+  printf '\n Enter to confirm · Esc to cancel\n'
+}
+key() {
+  dd bs=1 count="$1" 2>/dev/null | od -An -tx1 | tr -d ' \n'
+}
+draw
+while :; do
+  case "$(key 1)" in
+    1b)
+      case "$(key 2)" in
+        5b42) selected=1 ;;
+        5b41) selected=0 ;;
+      esac
+      draw
+      ;;
+    0a | 0d) break ;;
+  esac
+done
+printf '\033[H\033[J'
+if [ "$selected" = 1 ]; then echo FOLDER_TRUSTED; else echo FOLDER_REFUSED; fi
+exec cat
+"#;
+
+fn trust_menu(dir: &Path, harness: &str) -> PathBuf {
+    let bin = dir.join("harness-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join(harness);
+    executable(&path, TRUST_MENU);
+    path
+}
+
+fn tool_text(events: &[BotEvent]) -> String {
+    events
+        .iter()
+        .find_map(|event| match event {
+            BotEvent::ToolEnded {
+                outcome: Outcome::Text(text),
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no tool text in {events:?}"))
+}
+
 fn executable(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -408,6 +462,8 @@ fn spec_with_effort(model: Option<&str>, effort: Option<&str>) -> BotSpec {
         voice_id: None,
         call_cooldown_secs: None,
         workspace: None,
+        answer_prompts: Vec::new(),
+        trust_worker_dirs: false,
     }
 }
 
@@ -439,8 +495,14 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     assert!(
         providers
             .iter()
-            .filter(|provider| !provider.restricted)
-            .all(|provider| provider.status == ProviderStatus::TurnedOff)
+            .filter(|provider| !["fake", "claude", "zai"].contains(&provider.id.as_str()))
+            .all(|provider| !provider.restricted && provider.status == ProviderStatus::TurnedOff)
+    );
+    assert!(
+        providers
+            .iter()
+            .filter(|provider| ["claude", "zai"].contains(&provider.id.as_str()))
+            .all(|provider| !provider.restricted && provider.status != ProviderStatus::TurnedOff)
     );
     let models = host
         .request(BotsRequest::Models {
@@ -728,7 +790,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -1786,6 +1848,30 @@ async fn idle_auto_compaction_summarizes_persists_broadcasts_and_restarts_contex
     assert!(messages.iter().any(|message| {
         message.role == Role::Compaction && message.parts == vec![Part::Text(summary.clone())]
     }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unrestricted_provider_keeps_its_native_tools() {
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"open\"\nlabel = \"Open\"\ncommand = \"{}\"\nrestricted = false\nenabled = true\n",
+        fake_provider(),
+        fake_agent().display(),
+    );
+    let host = Host::with_providers(&providers);
+    let mut open = spec(None);
+    open.provider = "open".to_owned();
+    let BotsResponse::Bot(open_bot) = host.request(BotsRequest::Create(open)).await else {
+        panic!("create failed");
+    };
+    assert_eq!(
+        said(&host.turn(open_bot.id, "permission").await),
+        "permission: \"selected\""
+    );
+    let restricted_bot = create(&host, None).await;
+    assert_eq!(
+        said(&host.turn(restricted_bot, "permission").await),
+        "permission: \"cancelled\""
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3389,6 +3475,8 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         voice_id: None,
         call_cooldown_secs: None,
         workspace: None,
+        answer_prompts: Vec::new(),
+        trust_worker_dirs: false,
     };
     let BotsResponse::Bot(created) = host
         .request(BotsRequest::Create(default_spec.clone()))
@@ -3530,6 +3618,8 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             voice_id: None,
             call_cooldown_secs: None,
             workspace: None,
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
     else {
@@ -3692,6 +3782,8 @@ async fn create_in(host: &Host, workspace: &Path) -> BotId {
     let created = host
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(workspace.to_string_lossy().into_owned()),
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
             ..spec(None)
         }))
         .await;
@@ -3784,6 +3876,8 @@ async fn a_bot_refuses_a_project_folder_that_is_not_a_directory() {
     let created = host
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(missing.to_string_lossy().into_owned()),
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
             ..spec(None)
         }))
         .await;
@@ -3816,6 +3910,311 @@ async fn bot_knowledge_tools_report_a_missing_cli_clearly() {
         ),
         "{events:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_create_agent_gives_a_worker_its_own_github_account() {
+    let host = Host::with_login(&fake_provider(), "export PATH=\"$HOME/login-bin:$PATH\"\n");
+    let bin = host.dir.join("home/login-bin");
+    std::fs::create_dir(&bin).unwrap();
+    executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nif [ \"$*\" = \"auth token --user=octo\" ] && [ -z \"$GH_TOKEN\" ]; then echo fake-token-octo; else echo \"no oauth token found for $3\" >&2; exit 1; fi\n",
+    );
+    let bot = create(&host, None).await;
+    let project = host.dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let launch = |name: &str, gh_user: &str| {
+        format!(
+            "tool create_agent {}",
+            serde_json::json!({
+                "name": name,
+                "program": "sh",
+                "args": ["-c", "echo token=$GH_TOKEN user=${MANGO_GH_USER:-unset}; exec cat"],
+                "dir": project.to_string_lossy(),
+                "gh_user": gh_user,
+            })
+        )
+    };
+
+    let created = host.turn(bot, &launch("octo-worker", "octo")).await;
+    assert_eq!(failed_tool(&created), None, "{created:?}");
+    let reply = said(&created);
+    assert!(reply.contains("GitHub account: octo"), "{reply}");
+    assert!(!reply.contains("fake-token-octo"), "{reply}");
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let worker = listed
+        .iter()
+        .find(|info| info.name == "octo-worker")
+        .expect("octo-worker in session ls");
+    host.wait_for_text(worker.id, "token=fake-token-octo user=unset");
+    let spec = std::fs::read(
+        host.dir
+            .join(format!("state/mango/session/sessions/{}/spec", worker.id.0)),
+    )
+    .unwrap();
+    let spec = String::from_utf8_lossy(&spec);
+    assert!(spec.contains("MANGO_GH_USER"), "{spec}");
+    assert!(!spec.contains("fake-token-octo"), "{spec}");
+
+    let unknown = host.turn(bot, &launch("ghost-worker", "ghost")).await;
+    assert!(
+        failed_tool(&unknown).is_some_and(|reason| reason.contains("GitHub account ghost")),
+        "{unknown:?}"
+    );
+    let flag = host.turn(bot, &launch("flag-worker", "--hostname")).await;
+    assert!(
+        failed_tool(&flag).is_some_and(|reason| reason.contains("not a valid GitHub login")),
+        "{flag:?}"
+    );
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_agent_prompt_describes_the_prompt_blocking_a_worker() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let claude = trust_menu(&host.dir, "claude");
+    let blocked = host
+        .worker(bot, "blocked", &[claude.to_str().unwrap()])
+        .await;
+    host.wait_for_text(blocked, "Enter to confirm");
+    let ask = |agent: SessionId| {
+        format!(
+            "tool agent_prompt {}",
+            serde_json::json!({ "agent": agent.0 })
+        )
+    };
+
+    let described = host.turn(bot, &ask(blocked)).await;
+    assert_eq!(failed_tool(&described), None, "{described:?}");
+    let report: serde_json::Value = serde_json::from_str(&tool_text(&described)).unwrap();
+    assert_eq!(report["blocked"], true, "{report}");
+    assert_eq!(report["prompt"]["harness"], "claude", "{report}");
+    assert_eq!(report["prompt"]["kind"], "trust", "{report}");
+    assert_eq!(
+        report["prompt"]["options"],
+        serde_json::json!([
+            { "index": 1, "label": "No, exit", "selected": true },
+            { "index": 2, "label": "Yes, I trust this folder", "selected": false },
+        ]),
+        "{report}"
+    );
+
+    let idle = host.worker(bot, "idle", &["cat"]).await;
+    let report: serde_json::Value =
+        serde_json::from_str(&tool_text(&host.turn(bot, &ask(idle)).await)).unwrap();
+    assert_eq!(
+        report,
+        serde_json::json!({ "agent": idle.0, "blocked": false, "prompt": null })
+    );
+
+    let owners = host.session(&["--name", "owner-session", "--", "cat"]);
+    let refused = host.turn(bot, &ask(owners)).await;
+    assert!(
+        failed_tool(&refused).is_some_and(|reason| reason.contains("not one of your workers")),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_send_keys_answers_only_the_prompt_kinds_the_owner_allowed() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let claude = trust_menu(&host.dir, "claude");
+    let blocked = host
+        .worker(bot, "blocked", &[claude.to_str().unwrap()])
+        .await;
+    host.wait_for_text(blocked, "Enter to confirm");
+    let press = |agent: SessionId, keys: &[&str]| {
+        format!(
+            "tool send_keys {}",
+            serde_json::json!({ "agent": agent.0, "keys": keys })
+        )
+    };
+
+    let refused = host.turn(bot, &press(blocked, &["down", "enter"])).await;
+    let reason = failed_tool(&refused).expect("an unanswerable prompt");
+    assert!(reason.contains("has not allowed you to answer"), "{reason}");
+    assert!(reason.contains("No, exit"), "{reason}");
+    let screen = host.mango(&["read", &blocked.0.to_string(), "--last", "20"]);
+    assert!(screen.contains("❯ No, exit"), "{screen}");
+
+    let mut allowed = spec(None);
+    allowed.answer_prompts = vec![PromptKind::Trust];
+    let updated = host
+        .request(BotsRequest::Update { bot, spec: allowed })
+        .await;
+    assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
+
+    let unknown = host.turn(bot, &press(blocked, &["ctrl+z"])).await;
+    assert!(
+        said(&unknown).contains("is not an allowed key"),
+        "{unknown:?}"
+    );
+    let too_many = host.turn(bot, &press(blocked, &["down"; 17])).await;
+    assert!(failed_tool(&too_many).is_some(), "{too_many:?}");
+
+    let answered = host
+        .turn(bot, &press(blocked, &["down", "enter", "y", "enter"]))
+        .await;
+    assert_eq!(failed_tool(&answered), None, "{answered:?}");
+    let report: serde_json::Value = serde_json::from_str(&tool_text(&answered)).unwrap();
+    assert_eq!(report["requested"], 4, "{report}");
+    assert_eq!(report["sent"], 2, "{report}");
+    assert_eq!(report["answered"], "trust", "{report}");
+    assert_eq!(report["prompt"], serde_json::Value::Null, "{report}");
+    host.wait_for_text(blocked, "FOLDER_TRUSTED");
+
+    let owners = host.session(&["--name", "owner-session", "--", "cat"]);
+    let foreign = host.turn(bot, &press(owners, &["enter"])).await;
+    assert!(
+        failed_tool(&foreign).is_some_and(|reason| reason.contains("not one of your workers")),
+        "{foreign:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_create_agent_pre_accepts_folder_trust_only_when_the_owner_allowed_it() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let claude = trust_menu(&host.dir, "claude");
+    let project = host.dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let shared = host.dir.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let launch = |name: &str, dir: &Path, trust: Option<bool>| {
+        let mut arguments = serde_json::json!({
+            "name": name,
+            "program": claude.to_string_lossy(),
+            "dir": dir.to_string_lossy(),
+        });
+        if let Some(trust) = trust {
+            arguments["trust"] = trust.into();
+        }
+        format!("tool create_agent {arguments}")
+    };
+    let worker = |host: &Host, name: &str| -> SessionId {
+        let listed: Vec<mango_protocol::session::SessionInfo> =
+            serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+        listed
+            .iter()
+            .find(|info| info.name == name)
+            .unwrap_or_else(|| panic!("{name} in {listed:?}"))
+            .id
+    };
+
+    let refused = host
+        .turn(bot, &launch("forbidden", &project, Some(true)))
+        .await;
+    assert!(
+        failed_tool(&refused)
+            .is_some_and(|reason| reason.contains("has not allowed you to pre-accept")),
+        "{refused:?}"
+    );
+    let blocked = host.turn(bot, &launch("blocked", &project, None)).await;
+    assert_eq!(failed_tool(&blocked), None, "{blocked:?}");
+    assert!(
+        !said(&blocked).contains("was accepted for you"),
+        "{blocked:?}"
+    );
+    host.wait_for_text(worker(&host, "blocked"), "❯ No, exit");
+
+    let mut allowed = spec(None);
+    allowed.trust_worker_dirs = true;
+    let updated = host
+        .request(BotsRequest::Update { bot, spec: allowed })
+        .await;
+    assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
+
+    let trusted = host.turn(bot, &launch("trusted", &project, None)).await;
+    assert_eq!(failed_tool(&trusted), None, "{trusted:?}");
+    assert!(
+        said(&trusted).contains("its claude workspace trust prompt was accepted for you"),
+        "{trusted:?}"
+    );
+    host.wait_for_text(worker(&host, "trusted"), "FOLDER_TRUSTED");
+
+    let declined = host
+        .turn(bot, &launch("declined", &project, Some(false)))
+        .await;
+    assert!(
+        !said(&declined).contains("was accepted for you"),
+        "{declined:?}"
+    );
+    host.wait_for_text(worker(&host, "declined"), "❯ No, exit");
+
+    let exposed = host.turn(bot, &launch("exposed", &shared, None)).await;
+    assert!(
+        said(&exposed).contains("folder trust was not pre-accepted")
+            && said(&exposed).contains("writable by other users"),
+        "{exposed:?}"
+    );
+    host.wait_for_text(worker(&host, "exposed"), "❯ No, exit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_rename_agent_renames_only_its_own_workers() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let worker = host.worker(bot, "worker", &["cat"]).await;
+    let names = |host: &Host| -> Vec<(SessionId, String)> {
+        let listed: Vec<mango_protocol::session::SessionInfo> =
+            serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+        listed
+            .into_iter()
+            .map(|info| (info.id, info.name))
+            .collect()
+    };
+
+    let renamed = host
+        .turn(
+            bot,
+            &format!(
+                "tool rename_agent {}",
+                serde_json::json!({ "agent": worker.0, "name": "arreglar login" })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&renamed), None, "{renamed:?}");
+    assert!(
+        said(&renamed).contains(&format!("renamed agent {} to ", worker.0)),
+        "{}",
+        said(&renamed)
+    );
+    assert!(names(&host).contains(&(worker, "arreglar login".to_owned())));
+
+    let blank = host
+        .turn(
+            bot,
+            &format!(
+                "tool rename_agent {}",
+                serde_json::json!({ "agent": worker.0, "name": "   " })
+            ),
+        )
+        .await;
+    assert!(failed_tool(&blank).is_some(), "{blank:?}");
+
+    let owners = host.session(&["--name", "owner-session", "--", "cat"]);
+    let refused = host
+        .turn(
+            bot,
+            &format!(
+                "tool rename_agent {}",
+                serde_json::json!({ "agent": owners.0, "name": "mine now" })
+            ),
+        )
+        .await;
+    assert!(
+        failed_tool(&refused).is_some_and(|reason| reason.contains("not one of your workers")),
+        "{refused:?}"
+    );
+    assert!(names(&host).contains(&(owners, "owner-session".to_owned())));
 }
 
 #[tokio::test(flavor = "multi_thread")]

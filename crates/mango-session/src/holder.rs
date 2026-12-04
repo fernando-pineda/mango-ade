@@ -27,6 +27,7 @@ use crate::clock::now_ms;
 use crate::detection::{Detector, write_detected};
 use crate::dir::SessionDir;
 use crate::foreground;
+use crate::gh_account::{self, GH_TOKEN_VARIABLE, GH_USER_VARIABLE};
 use crate::program_status::{self, QUERY_REPLY, Signal};
 use crate::screen::{Screen, Size};
 use crate::scrollback::ScrollbackWriter;
@@ -40,6 +41,7 @@ const LINK_QUEUE: usize = 1024;
 const MAX_PENDING_INPUT: usize = 4 * 1024 * 1024;
 const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(200);
 const STOPPED_POLL: Duration = Duration::from_millis(100);
+
 pub(crate) const SESSION_ENV_REMOVED: [&str; 2] = ["INVOCATION_ID", "JOURNAL_STREAM"];
 
 #[derive(Debug, thiserror::Error)]
@@ -154,6 +156,13 @@ fn spawn(spec: &HolderSpec) -> Result<(pty_process::Pty, Child), HolderError> {
         .envs(spec.env.iter().map(|(key, value)| (key, value)));
     for key in SESSION_ENV_REMOVED {
         command = command.env_remove(key);
+    }
+    if let Some((_, user)) = spec.env.iter().find(|(key, _)| key == GH_USER_VARIABLE) {
+        command = command.env_remove(GH_USER_VARIABLE);
+        match gh_account::token(user, &spec.env) {
+            Ok(token) => command = command.env(GH_TOKEN_VARIABLE, token),
+            Err(reason) => eprintln!("cannot use the GitHub account {user}: {reason}"),
+        }
     }
     let child = command.spawn(pts).map_err(HolderError::Pty)?;
     Ok((pty, child))

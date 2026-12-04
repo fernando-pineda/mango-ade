@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
-    DEFAULT_MAX_WORKERS, Host,
+    DEFAULT_MAX_WORKERS, Host, NewWorker,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -89,13 +89,7 @@ impl Host for QuicBotHost {
         Ok(Vec::new())
     }
 
-    async fn create_agent(
-        &self,
-        _bot: BotId,
-        _name: &str,
-        _cwd: Option<&str>,
-        _command: Vec<String>,
-    ) -> Result<SessionInfo, String> {
+    async fn create_agent(&self, _bot: BotId, _worker: NewWorker) -> Result<SessionInfo, String> {
         Err("not implemented".to_owned())
     }
 
@@ -318,6 +312,8 @@ impl MachineNode {
                 voice_id: None,
                 call_cooldown_secs: Some(300),
                 workspace: None,
+                answer_prompts: Vec::new(),
+                trust_worker_dirs: false,
             }))
             .await
             .unwrap()

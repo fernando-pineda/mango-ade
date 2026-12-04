@@ -1,28 +1,17 @@
 const SCAN_LINES: usize = 18;
 const EXCERPT_LINES: usize = 10;
 const MAX_EXCERPT_CHARS: usize = 600;
+const OPTION_SCAN_LINES: usize = 25;
+const MAX_OPTION_CHARS: usize = 120;
+const CURSORS: &[char] = &['❯', '▸', '►', '›', '●', '>'];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptKind {
-    Trust,
-    Permission,
-    Auth,
-}
-
-impl PromptKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Trust => "workspace trust",
-            Self::Permission => "permission/approval",
-            Self::Auth => "login/authentication",
-        }
-    }
-}
+pub use mango_protocol::bots::{PromptKind, PromptOption};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InteractivePrompt {
     pub kind: PromptKind,
     pub excerpt: String,
+    pub options: Vec<PromptOption>,
 }
 
 impl InteractivePrompt {
@@ -71,9 +60,10 @@ pub fn detect_excluding(
         return None;
     }
 
-    let kind = if is_trust_prompt(&eligible, tail.len()) {
+    let trust = is_trust_prompt(&eligible, tail.len());
+    let kind = if trust && !has_permission_header(&eligible) {
         PromptKind::Trust
-    } else if is_permission_prompt(&eligible, tail.len()) {
+    } else if trust || is_permission_prompt(&eligible, tail.len()) {
         PromptKind::Permission
     } else if is_auth_prompt(&eligible) {
         PromptKind::Auth
@@ -84,7 +74,97 @@ pub fn detect_excluding(
     Some(InteractivePrompt {
         kind,
         excerpt: excerpt(&raw_lines),
+        options: options(screen_text),
     })
+}
+
+struct Choice {
+    column: usize,
+    label: String,
+    selected: bool,
+    number: Option<u32>,
+}
+
+fn choice(line: &str) -> Option<Choice> {
+    let cleaned: String = line
+        .chars()
+        .map(|ch| if is_box_drawing(ch) { ' ' } else { ch })
+        .collect();
+    let cleaned = cleaned.trim_end();
+    let indent = cleaned.chars().take_while(|ch| ch.is_whitespace()).count();
+    let rest = cleaned.trim_start();
+    let after_cursor = rest
+        .strip_prefix(CURSORS)
+        .filter(|after| after.starts_with(char::is_whitespace));
+    let (selected, column, rest) = match after_cursor {
+        Some(after) => {
+            let gap = after.chars().take_while(|ch| ch.is_whitespace()).count();
+            (true, indent + 1 + gap, after.trim_start())
+        }
+        None => (false, indent, rest),
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let numbered = rest[digits..]
+        .strip_prefix(['.', ')'])
+        .filter(|label| digits > 0 && label.starts_with(' '));
+    let (number, label) = match numbered {
+        Some(label) => (rest[..digits].parse().ok(), label.trim()),
+        None => (None, rest),
+    };
+    (!label.is_empty()).then(|| Choice {
+        column,
+        label: truncate_chars(label, MAX_OPTION_CHARS),
+        selected,
+        number,
+    })
+}
+
+fn options(screen_text: &str) -> Vec<PromptOption> {
+    let lines: Vec<&str> = screen_text.lines().collect();
+    let start = lines.len().saturating_sub(OPTION_SCAN_LINES);
+    let choices: Vec<Option<Choice>> = lines[start..].iter().map(|line| choice(line)).collect();
+    let block = |anchor: usize| {
+        let column = choices[anchor].as_ref().map(|found| found.column);
+        let aligned = |index: usize| {
+            choices[index]
+                .as_ref()
+                .is_some_and(|found| Some(found.column) == column)
+        };
+        let mut first = anchor;
+        while first > 0 && aligned(first - 1) && !selected(&choices, first - 1) {
+            first -= 1;
+        }
+        let mut last = anchor;
+        while last + 1 < choices.len() && aligned(last + 1) && !selected(&choices, last + 1) {
+            last += 1;
+        }
+        first..=last
+    };
+    let anchor = (0..choices.len())
+        .rev()
+        .filter(|&index| selected(&choices, index))
+        .chain((0..choices.len()).rev().filter(|&index| {
+            choices[index]
+                .as_ref()
+                .is_some_and(|found| found.number == Some(1))
+        }))
+        .find(|&index| block(index).count() > 1);
+    let Some(anchor) = anchor else {
+        return Vec::new();
+    };
+    block(anchor)
+        .filter_map(|index| choices[index].as_ref())
+        .zip(1..)
+        .map(|(found, index)| PromptOption {
+            index,
+            label: found.label.clone(),
+            selected: found.selected,
+        })
+        .collect()
+}
+
+fn selected(choices: &[Option<Choice>], index: usize) -> bool {
+    choices[index].as_ref().is_some_and(|found| found.selected)
 }
 
 fn matches_pasted_input(norm_line: &str, input_lower: Option<&str>) -> bool {
@@ -220,37 +300,45 @@ fn is_trust_prompt(lines: &[(usize, &str, &str)], total: usize) -> bool {
     has_choice || (header_norm.ends_with('?') && total.saturating_sub(header_idx) <= 4)
 }
 
+const PERMISSION_HEADERS: &[&str] = &[
+    "permission required",
+    "approval required",
+    "requires approval",
+    "waiting for approval",
+    "wants to run",
+    "wants to execute",
+    "wants to edit",
+    "wants to write",
+    "wants to call",
+    "do you want to proceed",
+    "do you want to run",
+    "do you want to execute",
+    "do you want to allow",
+    "do you want to make this edit",
+    "allow this tool",
+    "allow tool",
+    "allow command",
+    "allow running",
+    "allow execution",
+    "approve this",
+    "approve command",
+    "approve tool",
+    "confirm execution",
+    "confirm tool",
+    "requesting permission",
+    "needs your approval",
+    "needs permission",
+    "grant permission",
+    "in bypass permissions mode",
+];
+
+fn has_permission_header(lines: &[(usize, &str, &str)]) -> bool {
+    lines.iter().any(|(_, raw, norm)| {
+        !is_quoted_literal(raw) && PERMISSION_HEADERS.iter().any(|p| norm.contains(p))
+    })
+}
+
 fn is_permission_prompt(lines: &[(usize, &str, &str)], total: usize) -> bool {
-    const PERMISSION_HEADERS: &[&str] = &[
-        "permission required",
-        "approval required",
-        "requires approval",
-        "waiting for approval",
-        "wants to run",
-        "wants to execute",
-        "wants to edit",
-        "wants to write",
-        "wants to call",
-        "do you want to proceed",
-        "do you want to run",
-        "do you want to execute",
-        "do you want to allow",
-        "do you want to make this edit",
-        "allow this tool",
-        "allow tool",
-        "allow command",
-        "allow running",
-        "allow execution",
-        "approve this",
-        "approve command",
-        "approve tool",
-        "confirm execution",
-        "confirm tool",
-        "requesting permission",
-        "needs your approval",
-        "needs permission",
-        "grant permission",
-    ];
     const PERMISSION_CUES: &[&str] = &[
         "allow once",
         "allow always",
@@ -309,9 +397,7 @@ fn is_permission_prompt(lines: &[(usize, &str, &str)], total: usize) -> bool {
         }
     }
 
-    let has_header = lines.iter().any(|(_, raw, norm)| {
-        !is_quoted_literal(raw) && PERMISSION_HEADERS.iter().any(|p| norm.contains(p))
-    });
+    let has_header = has_permission_header(lines);
     let has_cue = lines.iter().any(|(_, raw, norm)| {
         has_unquoted_yn(raw)
             || PERMISSION_CUES.iter().any(|cue| norm.contains(cue))
@@ -413,6 +499,120 @@ mod tests {
 
         let vibe = "Trust this directory? [y/N]";
         assert_eq!(detect(vibe).unwrap().kind, PromptKind::Trust);
+    }
+
+    fn labels(prompt: &InteractivePrompt) -> Vec<(u32, &str, bool)> {
+        prompt
+            .options
+            .iter()
+            .map(|option| (option.index, option.label.as_str(), option.selected))
+            .collect()
+    }
+
+    #[test]
+    fn captured_trust_screens_list_their_options_and_the_selected_one() {
+        let claude = detect(include_str!("fixtures/prompts/claude-trust.txt")).unwrap();
+        assert_eq!(claude.kind, PromptKind::Trust);
+        assert_eq!(
+            labels(&claude),
+            [
+                (1, "No, exit", true),
+                (2, "Yes, I trust this folder", false)
+            ]
+        );
+
+        let agy = detect(include_str!("fixtures/prompts/agy-trust.txt")).unwrap();
+        assert_eq!(agy.kind, PromptKind::Trust);
+        assert_eq!(
+            labels(&agy),
+            [
+                (1, "Yes, I trust this folder", true),
+                (2, "No, exit", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn captured_claude_login_screen_is_a_login_prompt_and_the_theme_picker_is_not() {
+        let login = detect(include_str!("fixtures/prompts/claude-login.txt")).unwrap();
+        assert_eq!(login.kind, PromptKind::Auth);
+        assert_eq!(
+            labels(&login),
+            [
+                (
+                    1,
+                    "Claude account with subscription · Individual, Team, or Enterprise",
+                    true
+                ),
+                (2, "Anthropic Console account · API usage billing", false),
+                (
+                    3,
+                    "3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI",
+                    false
+                )
+            ]
+        );
+        assert_eq!(
+            detect(include_str!("fixtures/prompts/claude-theme.txt")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_command_that_mentions_trust_is_still_a_permission_prompt() {
+        let screen = "\
+ Bash command
+
+   grep -rn workspace trust docs/
+   Search the docs
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for grep commands in /home/user/project
+   3. No, and tell Claude what to do differently (esc)";
+        let prompt = detect(screen).unwrap();
+        assert_eq!(prompt.kind, PromptKind::Permission);
+        assert_eq!(prompt.options.len(), 3);
+    }
+
+    #[test]
+    fn options_come_from_numbered_boxed_and_unselected_menus() {
+        let boxed = "\
+│ Do you trust the files in this folder?   │
+│ ❯ 1. Yes, proceed                        │
+│   2. No, exit                            │
+╰──────────────────────────────────────────╯";
+        assert_eq!(
+            labels(&detect(boxed).unwrap()),
+            [(1, "Yes, proceed", true), (2, "No, exit", false)]
+        );
+
+        let permission = "\
+> fix the build
+Permission required
+Tool: bash (rm -rf build/)
+  1. Allow once
+❯ 2. Allow always
+  3. Deny
+
+Enter to confirm";
+        assert_eq!(
+            labels(&detect(permission).unwrap()),
+            [
+                (1, "Allow once", false),
+                (2, "Allow always", true),
+                (3, "Deny", false)
+            ]
+        );
+
+        let unselected = "Not logged in.\nSelect login method:\n 1. Browser OAuth\n 2. API key";
+        assert_eq!(
+            labels(&detect(unselected).unwrap()),
+            [(1, "Browser OAuth", false), (2, "API key", false)]
+        );
+
+        let inline = detect("Trust this directory? [y/N]").unwrap();
+        assert_eq!(inline.options, Vec::new());
     }
 
     #[test]

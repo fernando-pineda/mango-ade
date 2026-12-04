@@ -12,10 +12,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
-    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotFile, BotId, BotImage, BotSpec,
-    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState,
-    Computer, DiscoveredMcp, Effort, ListedBot, Login, Model, Outcome, Part, PeerBot, Provider,
-    ProviderStatus, Role, TaskRunStatus,
+    Action, AutomatedTask, AutomatedTaskSpec, BlockingPrompt, Bot, BotEvent, BotFile, BotId,
+    BotImage, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
+    ComposioConnectionState, Computer, DiscoveredMcp, Effort, Key, KeysSent, ListedBot, Login,
+    MAX_SENT_KEYS, Model, Outcome, Part, PeerBot, PromptKind, Provider, ProviderStatus, Role,
+    TaskRunStatus,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -122,14 +123,29 @@ pub struct BotNotification {
     pub kind: BotNotificationKind,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewWorker {
+    pub name: String,
+    pub cwd: Option<String>,
+    pub command: Vec<String>,
+    pub gh_user: Option<String>,
+}
+
+fn prompt_report(agent: SessionId, prompt: Option<&BlockingPrompt>) -> String {
+    json!({
+        "agent": agent.0,
+        "blocked": prompt.is_some(),
+        "prompt": prompt,
+    })
+    .to_string()
+}
+
 pub trait Host: Send + Sync + 'static {
     fn agents(&self) -> impl Future<Output = Result<Vec<OwnedSession>, String>> + Send;
     fn create_agent(
         &self,
         bot: BotId,
-        name: &str,
-        cwd: Option<&str>,
-        command: Vec<String>,
+        worker: NewWorker,
     ) -> impl Future<Output = Result<SessionInfo, String>> + Send;
     fn prompt(
         &self,
@@ -146,6 +162,37 @@ pub trait Host: Send + Sync + 'static {
         agent: SessionId,
         tree: bool,
     ) -> impl Future<Output = Result<Vec<SessionId>, String>> + Send;
+    fn rename_agent(
+        &self,
+        agent: SessionId,
+        name: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        let _ = (agent, name);
+        async { Err("renaming workers is not supported by this host".to_owned()) }
+    }
+    fn agent_prompt(
+        &self,
+        agent: SessionId,
+    ) -> impl Future<Output = Result<Option<BlockingPrompt>, String>> + Send {
+        let _ = agent;
+        async { Err("reading worker prompts is not supported by this host".to_owned()) }
+    }
+    fn send_keys(
+        &self,
+        agent: SessionId,
+        keys: &[Key],
+        may_answer: &[PromptKind],
+    ) -> impl Future<Output = Result<KeysSent, String>> + Send {
+        let _ = (agent, keys, may_answer);
+        async { Err("sending keys to workers is not supported by this host".to_owned()) }
+    }
+    fn accept_trust(
+        &self,
+        agent: SessionId,
+    ) -> impl Future<Output = Result<Option<BlockingPrompt>, String>> + Send {
+        let _ = agent;
+        async { Ok(None) }
+    }
     fn default_agent_cwd(&self) -> impl Future<Output = Option<PathBuf>> + Send {
         async { None }
     }
@@ -839,7 +886,15 @@ impl<H: Host> Service for BotsService<H> {
                 command,
             } => {
                 shared
-                    .create_worker(bot, &name, cwd.as_deref(), command)
+                    .create_worker(
+                        bot,
+                        NewWorker {
+                            name,
+                            cwd,
+                            command,
+                            gh_user: None,
+                        },
+                    )
                     .await
             }
             BotsRequest::History(bot) => shared.history(bot),
@@ -1150,8 +1205,8 @@ impl<H: Host> Shared<H> {
             }
         }
         let mut params = json!({ "cwd": probe, "mcpServers": [] });
-        if let Some(meta) = &spec.meta {
-            params["_meta"] = meta.clone();
+        if let Some(meta) = spec.session_meta(true) {
+            params["_meta"] = meta;
         }
         match agent.request("session/new", params).await {
             Ok(session) => Ok(Probe {
@@ -2378,8 +2433,8 @@ impl<H: Host> Shared<H> {
                 "content": [{ "type": "text", "text": context::system_prompt(bot, &self.workspace(bot.id)) }],
             });
         }
-        if let Some(meta) = &spec.meta {
-            params["_meta"] = meta.clone();
+        if let Some(meta) = spec.session_meta(spec.restricted) {
+            params["_meta"] = meta;
         }
         let session = agent
             .request("session/new", params)
@@ -2633,6 +2688,8 @@ impl<H: Host> Shared<H> {
                 cwd,
                 parent: _,
                 prompt,
+                gh_user,
+                trust,
             } => self
                 .create_agent(
                     bot,
@@ -2642,6 +2699,8 @@ impl<H: Host> Shared<H> {
                         args,
                         cwd: cwd.as_deref(),
                         prompt: prompt.as_deref(),
+                        gh_user: gh_user.as_deref(),
+                        trust,
                     },
                 )
                 .await
@@ -2701,6 +2760,50 @@ impl<H: Host> Shared<H> {
                     .start_bot_call(bot, reason, opening_line)
                     .await?;
                 Ok(Outcome::Text(status))
+            }
+            Action::RenameAgent { agent, name } => {
+                self.worker(bot, agent).await?;
+                self.host.rename_agent(agent, &name).await?;
+                Ok(Outcome::Text(format!(
+                    "renamed agent {} to \"{}\"",
+                    agent.0,
+                    name.trim()
+                )))
+            }
+            Action::SendKeys { agent, keys } => {
+                self.worker(bot, agent).await?;
+                if keys.is_empty() || keys.len() > MAX_SENT_KEYS {
+                    return Err(format!("send between 1 and {MAX_SENT_KEYS} keys at a time"));
+                }
+                let record = self.store.bot(bot).map_err(|error| describe(&error))?;
+                let sent = self
+                    .host
+                    .send_keys(agent, &keys, &record.spec.answer_prompts)
+                    .await?;
+                if let Some(kind) = sent.answered {
+                    eprintln!(
+                        "bot {} answered the {} prompt of session {} with {} of {keys:?}",
+                        bot.0,
+                        kind.label(),
+                        agent.0,
+                        sent.sent
+                    );
+                }
+                Ok(Outcome::Text(
+                    json!({
+                        "agent": agent.0,
+                        "requested": keys.len(),
+                        "sent": sent.sent,
+                        "answered": sent.answered,
+                        "prompt": sent.prompt,
+                    })
+                    .to_string(),
+                ))
+            }
+            Action::AgentPrompt { agent } => {
+                self.worker(bot, agent).await?;
+                let prompt = self.host.agent_prompt(agent).await?;
+                Ok(Outcome::Text(prompt_report(agent, prompt.as_ref())))
             }
         }
     }
@@ -3419,9 +3522,54 @@ impl<H: Host> Shared<H> {
         let mut command = Vec::with_capacity(1 + spec.args.len());
         command.push(program.to_owned());
         command.extend(spec.args);
+        let allowed = self
+            .store
+            .bot(bot)
+            .map_err(|error| describe(&error))?
+            .spec
+            .trust_worker_dirs;
+        if spec.trust == Some(true) && !allowed {
+            return Err("the owner has not allowed you to pre-accept folder trust for your workers; launch without trust, or ask the owner to enable it in your bot settings".to_owned());
+        }
+        let trust = spec.trust.unwrap_or(allowed);
+        let gh_user = spec
+            .gh_user
+            .map(str::trim)
+            .filter(|user| !user.is_empty())
+            .map(str::to_owned);
+        let account = gh_user
+            .as_deref()
+            .map(|user| format!(", GitHub account: {user}"))
+            .unwrap_or_default();
         let created = self
-            .spawn_worker(bot, name, Some(cwd.as_str()), command)
+            .spawn_worker(
+                bot,
+                NewWorker {
+                    name: name.to_owned(),
+                    cwd: Some(cwd),
+                    command,
+                    gh_user,
+                },
+            )
             .await?;
+        let trusted = if trust {
+            match self.host.accept_trust(created.id).await {
+                Ok(Some(prompt)) => {
+                    eprintln!(
+                        "bot {} had the workspace trust prompt of session {} accepted in {}",
+                        bot.0, created.id.0, created.cwd
+                    );
+                    format!(
+                        "; its {} workspace trust prompt was accepted for you",
+                        prompt.harness.as_deref().unwrap_or(program)
+                    )
+                }
+                Ok(None) => String::new(),
+                Err(reason) => format!("; folder trust was not pre-accepted: {reason}"),
+            }
+        } else {
+            String::new()
+        };
         let prompt_status = match spec.prompt.map(str::trim).filter(|text| !text.is_empty()) {
             Some(prompt_text) => {
                 let record = self.store.bot(bot).map_err(|error| describe(&error))?;
@@ -3442,7 +3590,7 @@ impl<H: Host> Shared<H> {
             ),
         };
         Ok(format!(
-            "created worker {} (name: \"{}\", program: {}, cwd: {}); {prompt_status}",
+            "created worker {} (name: \"{}\", program: {}, cwd: {}{account}){trusted}; {prompt_status}",
             created.id.0, created.name, program, created.cwd
         ))
     }
@@ -3450,24 +3598,16 @@ impl<H: Host> Shared<H> {
     async fn create_worker(
         &self,
         bot: BotId,
-        name: &str,
-        cwd: Option<&str>,
-        command: Vec<String>,
+        worker: NewWorker,
     ) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
-        self.spawn_worker(bot, name, cwd, command)
+        self.spawn_worker(bot, worker)
             .await
             .map(BotsResponse::Worker)
             .map_err(BotsError::Refused)
     }
 
-    async fn spawn_worker(
-        &self,
-        bot: BotId,
-        name: &str,
-        cwd: Option<&str>,
-        command: Vec<String>,
-    ) -> Result<SessionInfo, String> {
+    async fn spawn_worker(&self, bot: BotId, worker: NewWorker) -> Result<SessionInfo, String> {
         let live = self
             .workers(bot)
             .await?
@@ -3480,7 +3620,7 @@ impl<H: Host> Shared<H> {
                 bot.0, self.config.max_workers
             ));
         }
-        self.host.create_agent(bot, name, cwd, command).await
+        self.host.create_agent(bot, worker).await
     }
 
     async fn workers(&self, bot: BotId) -> Result<Vec<SessionInfo>, String> {
@@ -3610,6 +3750,8 @@ struct NewAgent<'a> {
     args: Vec<String>,
     cwd: Option<&'a str>,
     prompt: Option<&'a str>,
+    gh_user: Option<&'a str>,
+    trust: Option<bool>,
 }
 
 fn is_agent_not_ready(error: &str) -> bool {
@@ -4401,6 +4543,7 @@ mod tests {
             optional_vault_env: BTreeMap::new(),
             login,
             meta: None,
+            restricted_meta: None,
             restricted: false,
             enabled: true,
         }
@@ -4742,6 +4885,8 @@ mod tests {
             voice_id: None,
             call_cooldown_secs: None,
             workspace: Some("  ".to_owned()),
+            answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         };
         prepare_spec(&mut spec).unwrap();
         assert_eq!(spec.workspace, None);

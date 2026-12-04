@@ -3,6 +3,7 @@ mod clock;
 mod detection;
 mod dir;
 mod foreground;
+mod gh_account;
 mod holder;
 mod identity;
 mod launch;
@@ -19,6 +20,7 @@ mod service;
 mod snapshot;
 mod store;
 mod sweep;
+mod trust;
 mod wire;
 
 pub use holder::{HolderError, run_holder};
@@ -30,6 +32,7 @@ pub use prompt_gate::{
     detect_excluding as detect_interactive_prompt_excluding,
 };
 pub use service::{
-    Lifecycle, PasteError, SessionConfig, SessionService, SessionServiceError, SessionStatusChange,
+    KeysError, Lifecycle, PasteError, SessionConfig, SessionService, SessionServiceError,
+    SessionStatusChange, TrustError,
 };
 pub use wire::SpecError;

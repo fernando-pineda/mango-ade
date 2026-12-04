@@ -16,9 +16,14 @@ import { settingsSectionStore, viewStore } from "@/state/view"
 import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
 import { DEFAULT_EFFORT, effortChoices } from "./effort"
 import { botEditorStore, usableProviders } from "./store"
-import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type Provider } from "./ipc"
+import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type PromptKind, type Provider } from "./ipc"
 
 const DEFAULT_MODEL = "default"
+const PROMPT_KINDS: readonly { id: PromptKind; label: string; detail: string }[] = [
+  { id: "trust", label: "Folder trust", detail: "Whether a coding agent may work in a folder." },
+  { id: "permission", label: "Permission", detail: "Whether a coding agent may run a command or edit a file." },
+  { id: "login", label: "Login", detail: "Sign-in and account choices of a coding agent." },
+]
 
 function FieldLabel({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -133,6 +138,8 @@ export function BotForm({
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
   const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
+  const [trustWorkerDirs, setTrustWorkerDirs] = useState(editing?.spec.trust_worker_dirs ?? false)
+  const [answerPrompts, setAnswerPrompts] = useState<readonly PromptKind[]>(editing?.spec.answer_prompts ?? [])
   const [callsEnabled, setCallsEnabled] = useState(editing?.spec.calls_enabled ?? false)
   const [callRules, setCallRules] = useState(editing?.spec.call_rules ?? "")
   const [voiceId, setVoiceId] = useState(editing?.spec.voice_id ?? "")
@@ -169,6 +176,8 @@ export function BotForm({
         voice_id: voiceId.trim() || null,
         call_cooldown_secs: callCooldownSecs.trim() === "" ? null : Math.max(0, Number.parseInt(callCooldownSecs, 10) || 0),
         workspace: workspace === "" ? null : workspace,
+        answer_prompts: PROMPT_KINDS.map((kind) => kind.id).filter((kind) => answerPrompts.includes(kind)),
+        trust_worker_dirs: trustWorkerDirs,
       }
       const bot = await saveBot(place, editing?.id ?? null, spec)
       if (memory.text !== null && memory.text !== memory.saved) {
@@ -340,6 +349,39 @@ export function BotForm({
             }}
           />
         </FieldLabel>
+        <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/20 p-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[13px] font-medium">Trust worker folders</span>
+              <span className="text-[11.5px] text-muted-foreground">
+                Accept the folder trust prompt of workers this bot starts in folders only you can write to.
+              </span>
+            </div>
+            <Switch
+              aria-label="Accept folder trust for this bot's workers"
+              checked={trustWorkerDirs}
+              data-bot-field="trust_worker_dirs"
+              onCheckedChange={setTrustWorkerDirs}
+            />
+          </div>
+          <span className="text-[13px] font-medium">Prompts this bot may answer in its workers</span>
+          {PROMPT_KINDS.map((kind) => (
+            <div key={kind.id} className="flex items-center justify-between gap-3">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[12.5px]">{kind.label}</span>
+                <span className="text-[11.5px] text-muted-foreground">{kind.detail}</span>
+              </div>
+              <Switch
+                aria-label={`Let this bot answer ${kind.label.toLowerCase()} prompts`}
+                checked={answerPrompts.includes(kind.id)}
+                data-bot-field={`answer_prompts.${kind.id}`}
+                onCheckedChange={(checked) => {
+                  setAnswerPrompts((kinds) => (checked ? [...kinds, kind.id] : kinds.filter((other) => other !== kind.id)))
+                }}
+              />
+            </div>
+          ))}
+        </div>
         <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/20 p-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex flex-col gap-0.5">

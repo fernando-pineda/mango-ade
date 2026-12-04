@@ -1,13 +1,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mango_bots::{BotNotification, BotNotificationKind, Host};
+use mango_bots::{BotNotification, BotNotificationKind, Host, NewWorker};
 use mango_daemon::{EventSink, Service};
-use mango_protocol::bots::{BotId, Computer, PeerBot};
+use mango_protocol::bots::{BlockingPrompt, BotId, Computer, Key, KeysSent, PeerBot, PromptKind};
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_push::{BotPushEvent, BotPushNotification, PushService};
-use mango_session::{PasteError, SessionService};
+use mango_session::{KeysError, PasteError, SessionService, TrustError};
 use mango_transport::{IdentitySource, TailscaleCli};
 use mango_vault::{
     Entry, EntryChange, Password, TypingFailed, Typist, VaultError, VaultRequest, VaultResponse,
@@ -32,14 +32,8 @@ impl<I: IdentitySource> Host for BotHost<I> {
         self.sessions.infos().map_err(describe)
     }
 
-    async fn create_agent(
-        &self,
-        bot: BotId,
-        name: &str,
-        cwd: Option<&str>,
-        command: Vec<String>,
-    ) -> Result<SessionInfo, String> {
-        if let Some(dir) = cwd {
+    async fn create_agent(&self, bot: BotId, worker: NewWorker) -> Result<SessionInfo, String> {
+        if let Some(dir) = worker.cwd.as_deref() {
             let meta = tokio::fs::metadata(dir)
                 .await
                 .map_err(|_| format!("working directory does not exist: {dir}"))?;
@@ -48,7 +42,7 @@ impl<I: IdentitySource> Host for BotHost<I> {
             }
         }
         self.sessions
-            .create_worker(bot, name.to_owned(), cwd.map(str::to_owned), command)
+            .create_worker(bot, worker.name, worker.cwd, worker.command, worker.gh_user)
             .await
             .map_err(describe)
     }
@@ -58,6 +52,44 @@ impl<I: IdentitySource> Host for BotHost<I> {
             .close_session(agent, tree)
             .await
             .map_err(describe)
+    }
+
+    async fn rename_agent(&self, agent: SessionId, name: &str) -> Result<(), String> {
+        self.sessions.rename_worker(agent, name).map_err(describe)
+    }
+
+    async fn agent_prompt(&self, agent: SessionId) -> Result<Option<BlockingPrompt>, String> {
+        self.sessions.blocking_prompt(agent).await.map_err(describe)
+    }
+
+    async fn send_keys(
+        &self,
+        agent: SessionId,
+        keys: &[Key],
+        may_answer: &[PromptKind],
+    ) -> Result<KeysSent, String> {
+        self.sessions
+            .send_keys(agent, keys, may_answer)
+            .await
+            .map_err(|error| match error {
+                KeysError::Session(error) => describe(error),
+                KeysError::NotAllowed(prompt) => format!(
+                    "session {} shows a {} prompt and the owner has not allowed you to answer that kind; no key was sent. Ask the owner to respond in the terminal or to allow it in your bot settings.\nPrompt: {}",
+                    agent.0,
+                    prompt.kind.label(),
+                    serde_json::json!(prompt)
+                ),
+            })
+    }
+
+    async fn accept_trust(&self, agent: SessionId) -> Result<Option<BlockingPrompt>, String> {
+        self.sessions
+            .accept_trust(agent)
+            .await
+            .map_err(|error| match error {
+                TrustError::Session(error) => describe(error),
+                TrustError::Skipped(reason) => reason,
+            })
     }
 
     async fn default_agent_cwd(&self) -> Option<PathBuf> {
@@ -81,10 +113,12 @@ impl<I: IdentitySource> Host for BotHost<I> {
                 PasteError::NotReading => {
                     "the agent is not reading its input; nothing was typed".to_owned()
                 }
-                PasteError::BlockedByPrompt { kind, excerpt } => format!(
-                    "session {} is blocked on an interactive {} prompt; the prompt was not delivered. Ask the owner to respond in the terminal.\nTerminal screen:\n{excerpt}",
+                PasteError::BlockedByPrompt(prompt) => format!(
+                    "session {} is blocked on an interactive {} prompt; the prompt was not delivered. Answer it with send_keys if the owner allowed you that kind of prompt, otherwise ask the owner to respond in the terminal.\nPrompt: {}\nTerminal screen:\n{}",
                     agent.0,
-                    kind.label()
+                    prompt.kind.label(),
+                    serde_json::json!(prompt),
+                    prompt.excerpt
                 ),
             })
     }

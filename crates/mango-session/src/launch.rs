@@ -35,6 +35,8 @@ pub(crate) enum LaunchError {
     NotReady(String),
     #[error("cannot read random bytes: {0}")]
     Random(getrandom::Error),
+    #[error("cannot use the GitHub account {0}: {1}")]
+    GhAccount(String, String),
 }
 
 pub(crate) async fn launch(

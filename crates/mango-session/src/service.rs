@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Evidence, Service};
-use mango_protocol::bots::BotId;
+use mango_protocol::bots::{BlockingPrompt, BotId, Key, KeysSent, PromptKind};
 use mango_protocol::session::{
     AgentState, OwnedSession, ReportedStatus, Session, SessionError, SessionEvent, SessionId,
     SessionInfo, SessionKey, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
@@ -21,20 +21,24 @@ use crate::clock::now_ms;
 use crate::detection::{Detected, combined, read_detected};
 use crate::dir::SessionDir;
 use crate::foreground::read_program;
+use crate::gh_account::{self, GH_USER_VARIABLE};
 use crate::identity::{self, Holders, Known, key_of, new_key};
 use crate::launch::{HolderCommand, LaunchError, launch};
 use crate::launch_alias::{Launch, LaunchAliases};
 use crate::live::{ConnectError, Connection, Live, Pending, Supervisor, connect};
 use crate::login_env::{Env, LoginEnv};
-use crate::prompt_gate::{self, PromptKind};
+use crate::prompt_gate::{self, InteractivePrompt};
 use crate::scrollback::read_range;
 use crate::store::{NewSession, Store, StoreError, StoredSession};
+use crate::trust;
 use crate::wire::{HolderSpec, PASTE_WIRE, ToHolder, read_spec};
 
 const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
 const MAX_SIZE: u16 = 1000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+const GH_ACCOUNT_TIMEOUT: Duration = Duration::from_secs(10);
+const KEY_SETTLE: Duration = Duration::from_millis(250);
 const SPLIT_QUEUE: usize = 64;
 const CONNECT_RETRY: Duration = Duration::from_secs(1);
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -210,10 +214,15 @@ impl SessionService {
         name: String,
         cwd: Option<String>,
         command: Vec<String>,
+        gh_user: Option<String>,
     ) -> Result<SessionInfo, SessionError> {
         self.0
-            .create_session(None, Some(bot), name, cwd, command)
+            .create_session(None, Some(bot), name, cwd, command, gh_user)
             .await
+    }
+
+    pub fn rename_worker(&self, session: SessionId, name: &str) -> Result<(), SessionError> {
+        self.0.rename(session, name).map(|_| ())
     }
 
     pub async fn close_session(
@@ -232,13 +241,8 @@ impl SessionService {
         let live = self.0.session(session)?;
         let stored = self.0.store.get(session).map_err(SessionError::from)?;
         let has_reported_status = stored.as_ref().is_some_and(|item| item.status.is_some());
-        let promptable = has_reported_status
-            || stored.as_ref().is_some_and(|stored| {
-                read_program(&live.dir).is_some_and(|program| is_agent_program(&program))
-                    || command_program(&stored.command)
-                        .is_some_and(|program| is_agent_program(&program))
-            });
-        if !promptable {
+        let harness = harness(&live, stored.as_ref());
+        if !has_reported_status && harness.is_none() {
             return Err(PasteError::NotReporting);
         }
         if live.wire() < PASTE_WIRE {
@@ -250,10 +254,7 @@ impl SessionService {
             && let Some(blocked) = prompt_gate::detect(&before)
         {
             live.reset_prompt_ready();
-            return Err(PasteError::BlockedByPrompt {
-                kind: blocked.kind,
-                excerpt: blocked.excerpt,
-            });
+            return Err(PasteError::BlockedByPrompt(blocking(harness, blocked)));
         }
         let pasted_text = text.clone();
         let (reply, queued) = oneshot::channel();
@@ -276,12 +277,139 @@ impl SessionService {
             && let Some(blocked) = prompt_gate::detect_excluding(&after, Some(&pasted_text))
         {
             live.reset_prompt_ready();
-            return Err(PasteError::BlockedByPrompt {
-                kind: blocked.kind,
-                excerpt: blocked.excerpt,
-            });
+            return Err(PasteError::BlockedByPrompt(blocking(harness, blocked)));
         }
         Ok(())
+    }
+
+    pub async fn send_keys(
+        &self,
+        session: SessionId,
+        keys: &[Key],
+        may_answer: &[PromptKind],
+    ) -> Result<KeysSent, KeysError> {
+        let live = self.0.session(session)?;
+        let stored = self.0.store.get(session).map_err(SessionError::from)?;
+        let harness = harness(&live, stored.as_ref());
+        let showing = self.showing(session).await?;
+        if let Some(prompt) = showing.clone()
+            && !may_answer.contains(&prompt.kind)
+        {
+            return Err(KeysError::NotAllowed(blocking(harness, prompt)));
+        }
+        let sent = self.press(session, keys, &showing).await?;
+        if showing.is_some() {
+            live.reset_prompt_ready();
+        }
+        Ok(KeysSent {
+            sent,
+            answered: showing.map(|prompt| prompt.kind),
+            prompt: self
+                .showing(session)
+                .await?
+                .map(|prompt| blocking(harness, prompt)),
+        })
+    }
+
+    pub async fn accept_trust(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<BlockingPrompt>, TrustError> {
+        let live = self.0.session(session)?;
+        let stored = self
+            .0
+            .store
+            .get(session)
+            .map_err(SessionError::from)?
+            .ok_or(SessionError::NotFound(session))?;
+        let Some(harness) = harness(&live, Some(&stored)) else {
+            return Ok(None);
+        };
+        if let Some(reason) = trust::refusal(&stored.cwd) {
+            return Err(TrustError::Skipped(reason));
+        }
+        live.wait_until_prompt_ready(false, STARTUP_READY_TIMEOUT, STARTUP_QUIET)
+            .await?;
+        let screen = self.0.read(session, PROMPT_SCAN_LINES).await?;
+        let Some(prompt) =
+            prompt_gate::detect(&screen).filter(|prompt| prompt.kind == PromptKind::Trust)
+        else {
+            return Ok(None);
+        };
+        if !trust::names(&screen, &stored.cwd) {
+            return Err(TrustError::Skipped(
+                "the trust prompt does not name the worker's folder".to_owned(),
+            ));
+        }
+        let Some(keys) = trust::accept_keys(&prompt.options) else {
+            return Err(TrustError::Skipped(
+                "the trust prompt has no single yes and no option to choose from".to_owned(),
+            ));
+        };
+        let sent = self.press(session, &keys, &Some(prompt.clone())).await?;
+        live.reset_prompt_ready();
+        if sent as usize != keys.len() {
+            return Err(TrustError::Skipped(
+                "the trust prompt changed before it was accepted".to_owned(),
+            ));
+        }
+        eprintln!(
+            "accepted the workspace trust prompt of session {} ({harness}) in {} with {keys:?}",
+            session.0,
+            stored.cwd.display()
+        );
+        Ok(Some(blocking(Some(harness), prompt)))
+    }
+
+    async fn press(
+        &self,
+        session: SessionId,
+        keys: &[Key],
+        showing: &Option<InteractivePrompt>,
+    ) -> Result<u32, SessionError> {
+        let menu = |prompt: &Option<InteractivePrompt>| {
+            prompt.as_ref().map(|prompt| {
+                let labels: Vec<String> = prompt
+                    .options
+                    .iter()
+                    .map(|option| option.label.clone())
+                    .collect();
+                (prompt.kind, labels)
+            })
+        };
+        let mut sent = 0;
+        for key in keys {
+            if menu(&self.showing(session).await?) != menu(showing) {
+                break;
+            }
+            self.0
+                .forward(session, ToHolder::Input(key.bytes()))
+                .await?;
+            sent += 1;
+            tokio::time::sleep(KEY_SETTLE).await;
+            if showing.is_some() && !key.moves_selection() {
+                break;
+            }
+        }
+        Ok(sent)
+    }
+
+    async fn showing(&self, session: SessionId) -> Result<Option<InteractivePrompt>, SessionError> {
+        Ok(prompt_gate::detect(
+            &self.0.read(session, PROMPT_SCAN_LINES).await?,
+        ))
+    }
+
+    pub async fn blocking_prompt(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<BlockingPrompt>, SessionError> {
+        let live = self.0.session(session)?;
+        let stored = self.0.store.get(session)?;
+        Ok(self
+            .showing(session)
+            .await?
+            .map(|prompt| blocking(harness(&live, stored.as_ref()), prompt)))
     }
 
     pub fn subtree(&self, session: SessionId) -> Result<Vec<SessionId>, SessionError> {
@@ -389,7 +517,31 @@ pub enum PasteError {
     NotReporting,
     Outdated,
     NotReading,
-    BlockedByPrompt { kind: PromptKind, excerpt: String },
+    BlockedByPrompt(BlockingPrompt),
+}
+
+#[derive(Debug)]
+pub enum TrustError {
+    Session(SessionError),
+    Skipped(String),
+}
+
+impl From<SessionError> for TrustError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
+    }
+}
+
+#[derive(Debug)]
+pub enum KeysError {
+    Session(SessionError),
+    NotAllowed(BlockingPrompt),
+}
+
+impl From<SessionError> for KeysError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
+    }
 }
 
 impl From<SessionError> for PasteError {
@@ -585,6 +737,10 @@ impl Shared {
         if let Some(bot) = session.owner_bot {
             env.push(("MANGO_BOT".to_owned(), bot.0.to_string()));
         }
+        env.retain(|(key, _)| key != GH_USER_VARIABLE);
+        if let Some(user) = &session.gh_user {
+            env.push((GH_USER_VARIABLE.to_owned(), user.clone()));
+        }
         env.extend(
             self.path_over(login_path.into_iter().map(|(_, path)| path).next())
                 .map(|path| ("PATH".to_owned(), path)),
@@ -596,6 +752,28 @@ impl Shared {
             cols: session.cols,
             rows: session.rows,
         })
+    }
+
+    async fn check_gh_account(&self, session: &StoredSession) -> Result<(), LaunchError> {
+        let Some(user) = session.gh_user.clone() else {
+            return Ok(());
+        };
+        let env = self.spec(session).await?.env;
+        let login = user.clone();
+        let checked = tokio::time::timeout(
+            GH_ACCOUNT_TIMEOUT,
+            tokio::task::spawn_blocking(move || gh_account::token(&login, &env).map(drop)),
+        )
+        .await;
+        match checked {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(reason))) => Err(LaunchError::GhAccount(user, reason)),
+            Ok(Err(error)) => Err(LaunchError::GhAccount(user, error.to_string())),
+            Err(_) => Err(LaunchError::GhAccount(
+                user,
+                "gh did not answer in time".to_owned(),
+            )),
+        }
     }
 
     fn apply_launch_aliases(&self, command: &[String], cwd: &str) -> Launch {
@@ -919,7 +1097,7 @@ impl Shared {
         cwd: Option<String>,
         command: Vec<String>,
     ) -> Outcome {
-        self.create_session(parent, None, name, cwd, command)
+        self.create_session(parent, None, name, cwd, command, None)
             .await
             .map(SessionResponse::Created)
     }
@@ -931,6 +1109,7 @@ impl Shared {
         name: String,
         cwd: Option<String>,
         command: Vec<String>,
+        gh_user: Option<String>,
     ) -> Result<SessionInfo, SessionError> {
         let name = session_name(&name)?;
         if command.is_empty() {
@@ -949,6 +1128,7 @@ impl Shared {
         let id = self.store.insert(&NewSession {
             parent,
             owner_bot,
+            gh_user: gh_user.as_deref(),
             name: &name,
             cwd: &cwd,
             command: &command,
@@ -966,10 +1146,14 @@ impl Shared {
             status: None,
             status_at_ms: 0,
             owner_bot,
+            gh_user,
         };
         let dir = self.session_dir(id);
         let started = match DirBuilder::new().mode(0o700).create(dir.path()) {
-            Ok(()) => self.start_holder(&stored).await,
+            Ok(()) => match self.check_gh_account(&stored).await {
+                Ok(()) => self.start_holder(&stored).await,
+                Err(error) => Err(error),
+            },
             Err(error) => Err(LaunchError::NotReady(format!(
                 "cannot create {}: {error}",
                 dir.path().display()
@@ -1337,6 +1521,25 @@ fn command_program(command: &[String]) -> Option<String> {
         .and_then(|program| Path::new(program).file_name())
         .and_then(|name| name.to_str())
         .map(str::to_owned)
+}
+
+fn harness(live: &Live, stored: Option<&StoredSession>) -> Option<String> {
+    read_program(&live.dir)
+        .filter(|program| is_agent_program(program))
+        .or_else(|| {
+            stored
+                .and_then(|stored| command_program(&stored.command))
+                .filter(|program| is_agent_program(program))
+        })
+}
+
+fn blocking(harness: Option<String>, prompt: InteractivePrompt) -> BlockingPrompt {
+    BlockingPrompt {
+        harness,
+        kind: prompt.kind,
+        options: prompt.options,
+        excerpt: prompt.excerpt,
+    }
 }
 
 fn is_agent_program(program: &str) -> bool {

@@ -35,7 +35,7 @@ const SCHEMA: &str = "
     );
     CREATE INDEX IF NOT EXISTS timeline_by_session ON timeline (session, id);
 ";
-const COLUMNS: &str = "id, parent, name, cwd, command, cols, rows, status_state, status_text, status_at_ms, owner_bot";
+const COLUMNS: &str = "id, parent, name, cwd, command, cols, rows, status_state, status_text, status_at_ms, owner_bot, gh_user";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StoreError {
@@ -63,11 +63,13 @@ pub(crate) struct StoredSession {
     pub status: Option<ReportedStatus>,
     pub status_at_ms: u64,
     pub owner_bot: Option<BotId>,
+    pub gh_user: Option<String>,
 }
 
 pub(crate) struct NewSession<'a> {
     pub parent: Option<SessionId>,
     pub owner_bot: Option<BotId>,
+    pub gh_user: Option<&'a str>,
     pub name: &'a str,
     pub cwd: &'a Path,
     pub command: &'a [String],
@@ -88,7 +90,8 @@ impl Store {
             .map_err(StoreError::File)?;
         let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
-        add_owner_bot_column(&connection)?;
+        add_column(&connection, "owner_bot", "INTEGER")?;
+        add_column(&connection, "gh_user", "TEXT")?;
         Ok(Self(Mutex::new(connection)))
     }
 
@@ -99,7 +102,7 @@ impl Store {
     pub(crate) fn insert(&self, session: &NewSession<'_>) -> Result<SessionId, StoreError> {
         let connection = self.connection();
         connection.execute(
-            "INSERT INTO sessions (parent, name, cwd, command, cols, rows, owner_bot) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO sessions (parent, name, cwd, command, cols, rows, owner_bot, gh_user) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 session.parent.map(|parent| parent.0),
                 session.name,
@@ -108,6 +111,7 @@ impl Store {
                 session.cols,
                 session.rows,
                 session.owner_bot.map(|bot| bot.0),
+                session.gh_user,
             ],
         )?;
         Ok(SessionId(connection.last_insert_rowid() as u64))
@@ -227,12 +231,12 @@ impl Store {
     }
 }
 
-fn add_owner_bot_column(connection: &Connection) -> Result<(), StoreError> {
+fn add_column(connection: &Connection, name: &str, kind: &str) -> Result<(), StoreError> {
     let has_column = connection
-        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'owner_bot'")?
-        .exists([])?;
+        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?1")?
+        .exists([name])?;
     if !has_column {
-        connection.execute_batch("ALTER TABLE sessions ADD COLUMN owner_bot INTEGER")?;
+        connection.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {name} {kind}"))?;
     }
     Ok(())
 }
@@ -287,6 +291,7 @@ type Columns = (
     Option<String>,
     u64,
     Option<u64>,
+    Option<String>,
 );
 
 fn read_columns(row: &Row<'_>) -> rusqlite::Result<Columns> {
@@ -302,11 +307,12 @@ fn read_columns(row: &Row<'_>) -> rusqlite::Result<Columns> {
         row.get(8)?,
         row.get(9)?,
         row.get(10)?,
+        row.get(11)?,
     ))
 }
 
 fn stored_session(columns: Columns) -> Result<StoredSession, StoreError> {
-    let (id, parent, name, cwd, command, cols, rows, state, text, status_at_ms, owner_bot) =
+    let (id, parent, name, cwd, command, cols, rows, state, text, status_at_ms, owner_bot, gh_user) =
         columns;
     let status = state
         .map(|state| {
@@ -327,6 +333,7 @@ fn stored_session(columns: Columns) -> Result<StoredSession, StoreError> {
         status,
         status_at_ms,
         owner_bot: owner_bot.map(BotId),
+        gh_user,
     })
 }
 
@@ -380,6 +387,7 @@ mod tests {
             .insert(&NewSession {
                 parent: None,
                 owner_bot: Some(BotId(3)),
+                gh_user: Some("octo"),
                 name: "worker",
                 cwd: Path::new("/tmp"),
                 command: &["sh".to_owned()],

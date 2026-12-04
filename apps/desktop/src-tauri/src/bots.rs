@@ -312,6 +312,7 @@ impl From<Action> for ActionDto {
                 cwd,
                 parent,
                 prompt,
+                ..
             } => Self::CreateAgent {
                 agent_name: name,
                 program,
@@ -338,6 +339,18 @@ impl From<Action> for ActionDto {
             } => Self::CallUser {
                 reason,
                 opening_line,
+            },
+            Action::SendKeys { agent, keys } => Self::ToolCall {
+                tool: format!("send_keys {}", agent.0),
+                input: format!("{keys:?}"),
+            },
+            Action::AgentPrompt { agent } => Self::ToolCall {
+                tool: "agent_prompt".to_owned(),
+                input: agent.0.to_string(),
+            },
+            Action::RenameAgent { agent, name } => Self::ToolCall {
+                tool: format!("rename_agent {}", agent.0),
+                input: name,
             },
         }
     }
