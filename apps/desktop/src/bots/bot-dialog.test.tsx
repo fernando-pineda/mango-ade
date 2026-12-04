@@ -123,7 +123,7 @@ describe("BotForm", () => {
     expect(edited).toContain("Clear")
   })
 
-  it("leaves worker prompts to the owner until a bot is allowed to answer them", () => {
+  it("lets a new bot answer every worker prompt kind until the owner narrows it", () => {
     const field = (html: string, name: string) => {
       const tag = html.split("<").find((part) => part.includes(`data-bot-field="${name}"`))
       return tag?.includes('aria-checked="true"')
@@ -133,8 +133,9 @@ describe("BotForm", () => {
         <BotForm editing={null} place="host" providers={READY_PROVIDERS} onSaved={noop} />
       </Dialog>,
     )
-    for (const name of ["trust_worker_dirs", "answer_prompts.trust", "answer_prompts.permission", "answer_prompts.login"]) {
-      expect(field(created, name)).toBe(false)
+    expect(field(created, "trust_worker_dirs")).toBe(false)
+    for (const name of ["answer_prompts.trust", "answer_prompts.permission", "answer_prompts.login"]) {
+      expect(field(created, name)).toBe(true)
     }
 
     const allowed: Bot = {

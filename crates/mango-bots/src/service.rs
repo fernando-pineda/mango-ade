@@ -1456,7 +1456,7 @@ impl<H: Host> Shared<H> {
         };
         let alert_text = format!(
             "Agent is waiting for interactive approval/input in {cwd}.\n{detail}\n\
-             Ask the owner how to proceed right away (or inspect with read_agent) before the CLI times out."
+             Read it with agent_prompt and answer it with send_keys if your settings allow that kind of prompt; otherwise ask the owner right away, before the CLI times out."
         );
         let now = Instant::now();
         let Ok(bot_record) = self.store.bot(bot) else {

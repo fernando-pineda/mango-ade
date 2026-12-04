@@ -15,6 +15,7 @@ getrandom.workspace = true
 mango-protocol.workspace = true
 mango-transport.workspace = true
 postcard.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 tokio-util.workspace = true

@@ -139,7 +139,7 @@ export function BotForm({
   const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
   const [trustWorkerDirs, setTrustWorkerDirs] = useState(editing?.spec.trust_worker_dirs ?? false)
-  const [answerPrompts, setAnswerPrompts] = useState<readonly PromptKind[]>(editing?.spec.answer_prompts ?? [])
+  const [answerPrompts, setAnswerPrompts] = useState<readonly PromptKind[]>(editing?.spec.answer_prompts ?? PROMPT_KINDS.map((kind) => kind.id))
   const [callsEnabled, setCallsEnabled] = useState(editing?.spec.calls_enabled ?? false)
   const [callRules, setCallRules] = useState(editing?.spec.call_rules ?? "")
   const [voiceId, setVoiceId] = useState(editing?.spec.voice_id ?? "")
