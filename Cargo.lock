@@ -3171,6 +3171,7 @@ version = "1.8.1"
 dependencies = [
  "quinn",
  "rcgen",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
