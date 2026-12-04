@@ -139,7 +139,7 @@ export function BotForm({
   const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
   const [trustWorkerDirs, setTrustWorkerDirs] = useState(editing?.spec.trust_worker_dirs ?? false)
-  const [answerPrompts, setAnswerPrompts] = useState<readonly PromptKind[]>(editing?.spec.answer_prompts ?? [])
+  const [answerPrompts, setAnswerPrompts] = useState<readonly PromptKind[]>(editing?.spec.answer_prompts ?? PROMPT_KINDS.map((kind) => kind.id))
   const [memory, setMemory] = useMemory(place, editing?.id ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

@@ -35,7 +35,7 @@ pub struct BotSpec {
     pub turn_reminder: String,
     #[serde(default)]
     pub workspace: Option<String>,
-    #[serde(default)]
+    #[serde(default = "PromptKind::all")]
     pub answer_prompts: Vec<PromptKind>,
     #[serde(default)]
     pub trust_worker_dirs: bool,
@@ -243,6 +243,12 @@ pub enum PromptKind {
 }
 
 impl PromptKind {
+    pub const ALL: [Self; 3] = [Self::Trust, Self::Permission, Self::Auth];
+
+    pub fn all() -> Vec<Self> {
+        Self::ALL.to_vec()
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Trust => "workspace trust",

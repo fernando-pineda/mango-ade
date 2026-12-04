@@ -1,12 +1,11 @@
 import type { BotUIMessage, UiHistory } from "@/bots/chunks"
 import { scheduleBotPreload } from "@/bots/history-cache"
-import type { Bot, BotReportEvent, StoredMessage } from "@/bots/ipc"
+import type { Bot } from "@/bots/ipc"
 import {
   botKey,
   botsStore,
   showBot,
   shownBotStore,
-  subscribeAllBotReports,
   subscribeBotFailures,
   type PlaceBots,
 } from "@/bots/store"
@@ -17,7 +16,7 @@ import { viewStore } from "@/state/view"
 
 import { notificationsEnabledStore } from "./notification-setting"
 
-export type BotNotificationKind = "finished" | "report" | "failed"
+export type BotNotificationKind = "finished" | "failed"
 
 export type BotToastItem = {
   id: string
@@ -49,7 +48,6 @@ export type BotNotificationStartOptions = {
 
 const MAX_TOASTS = 3
 const DEFAULT_TOAST_TTL_MS = 7000
-const MAX_SEEN_REPORTS = 200
 const RECENT_FAILURE_WINDOW_MS = 5000
 const DEFAULT_AVATAR: Bot["spec"]["avatar"] = { shape: "circle", color: "#ff6a1a" }
 const NOTIFICATION_TITLE = "Mango needs you"
@@ -139,15 +137,6 @@ function uiMessageSnippet(message: BotUIMessage): string | null {
   return trimmed === "" ? null : truncateText(trimmed, 140)
 }
 
-function storedMessageSnippet(message: StoredMessage): string | null {
-  const joined = message.parts
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join(" ")
-  const trimmed = joined.replace(/\s+/g, " ").trim()
-  return trimmed === "" ? null : truncateText(trimmed, 140)
-}
-
 export function classifyBotTurnOutcome(history: UiHistory | null): {
   kind: "finished" | "failed"
   detail: string | null
@@ -174,6 +163,21 @@ export function classifyBotTurnOutcome(history: UiHistory | null): {
     }
   }
   return { kind: "finished", detail: uiMessageSnippet(last) }
+}
+
+export function latestOwnerMessageAt(history: UiHistory | null): number | undefined {
+  return history?.messages.findLast((message) => message.role === "user")?.metadata?.sentAtMs
+}
+
+export function answersOwner(history: UiHistory | null, sinceMs?: number): boolean {
+  const messages = history?.messages ?? []
+  if (sinceMs !== undefined) {
+    const latest = latestOwnerMessageAt(history)
+    return latest !== undefined && latest > sinceMs && messages.at(-1)?.role === "assistant"
+  }
+  let index = messages.length - 1
+  while (index >= 0 && messages[index]?.role === "assistant") index -= 1
+  return messages[index]?.role === "user"
 }
 
 export function isBotFocused(place: PlaceId, bot: number, windowFocused: boolean): boolean {
@@ -205,33 +209,9 @@ function resolveBotInfo(place: PlaceId, botId: number): {
   }
 }
 
-function formatOsBody(
-  kind: BotNotificationKind,
-  botName: string,
-  placeLabel: string,
-  headline: string,
-  detail: string | null,
-): string {
-  const summary =
-    kind === "finished"
-      ? `${botName} finished · ${placeLabel}`
-      : kind === "failed"
-        ? `${botName} failed · ${placeLabel}`
-        : `${botName} (${placeLabel}) · ${headline}`
+function formatOsBody(kind: BotNotificationKind, botName: string, placeLabel: string, detail: string | null): string {
+  const summary = `${botName} ${kind} · ${placeLabel}`
   return detail === null ? summary : `${summary}\n${detail}`
-}
-
-function isAgentReport(report: BotReportEvent): boolean {
-  if (report.message.kind === "compaction") return false
-  return report.message.kind === "agent-report" || report.message.agent !== undefined
-}
-
-function reportDedupKey(report: BotReportEvent): string {
-  const text = report.message.parts
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join("\n")
-  return `${report.place}:${String(report.bot)}:${String(report.message.sentAtMs)}:${String(report.message.agent?.session ?? "")}:${text}`
 }
 
 function pruneDeletedBotToasts(byPlace: ReadonlyMap<PlaceId, PlaceBots>): void {
@@ -261,7 +241,7 @@ export function startBotNotifications({
   let active = true
   let previousReplying = new Map<string, boolean>()
   const recentFailureAt = new Map<string, number>()
-  const seenReports = new Set<string>()
+  const ownerMessageAt = new Map<string, number>()
 
   const snapshotReplying = (byPlace: ReadonlyMap<PlaceId, PlaceBots>) => {
     const next = new Map<string, boolean>()
@@ -299,7 +279,7 @@ export function startBotNotifications({
         place,
         bot,
         title: NOTIFICATION_TITLE,
-        body: formatOsBody(kind, info.botName, info.placeLabel, headline, detail),
+        body: formatOsBody(kind, info.botName, info.placeLabel, detail),
       })
     }
   }
@@ -322,11 +302,15 @@ export function startBotNotifications({
           recentFailureAt.delete(key)
           continue
         }
-        if (wasReplying === true && !isBotFocused(place, entry.bot.id, isWindowFocused()) && notificationsEnabledStore.get()) {
+        if (wasReplying === true) {
           void scheduleBotPreload(place, entry.bot.id, { force: true, priority: true }).then((history) => {
+            const since = ownerMessageAt.get(key)
+            const latest = latestOwnerMessageAt(history)
+            if (latest !== undefined) ownerMessageAt.set(key, latest)
             if (!active || isBotFocused(place, entry.bot.id, isWindowFocused()) || !notificationsEnabledStore.get()) return
             const failedAt = recentFailureAt.get(key)
             if (failedAt !== undefined && Date.now() - failedAt < RECENT_FAILURE_WINDOW_MS) return
+            if (!answersOwner(history, since)) return
             const outcome = classifyBotTurnOutcome(history)
             if (outcome.kind === "failed") {
               recentFailureAt.set(key, Date.now())
@@ -339,26 +323,6 @@ export function startBotNotifications({
       }
     }
     previousReplying = nextReplying
-  })
-
-  const unsubReports = subscribeAllBotReports((report) => {
-    if (!isAgentReport(report)) return
-    const dedup = reportDedupKey(report)
-    if (seenReports.has(dedup)) return
-    seenReports.add(dedup)
-    if (seenReports.size > MAX_SEEN_REPORTS) {
-      const oldest = seenReports.keys().next().value
-      if (oldest !== undefined) seenReports.delete(oldest)
-    }
-    const agent = report.message.agent
-    const agentName = agent?.name.trim() || (agent ? `Agent #${String(agent.session)}` : "Agent")
-    emitNotification(
-      report.place,
-      report.bot,
-      "report",
-      `${agentName} sent a report`,
-      storedMessageSnippet(report.message),
-    )
   })
 
   const unsubFailures = subscribeBotFailures((failure) => {
@@ -376,7 +340,6 @@ export function startBotNotifications({
   return () => {
     active = false
     unsubBots()
-    unsubReports()
     unsubFailures()
     unsubShown()
     unsubView()

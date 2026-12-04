@@ -88,7 +88,6 @@ impl AgentNotification {
 pub enum BotPushEvent {
     Finished { snippet: Option<String> },
     Failed { error: String },
-    AgentReport { agent_name: String, text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,13 +107,6 @@ impl BotPushNotification {
                 snippet.as_deref().and_then(compact_snippet),
             ),
             BotPushEvent::Failed { error } => (format!("{name} failed"), compact_snippet(error)),
-            BotPushEvent::AgentReport { agent_name, text } => {
-                let agent = trimmed_or(agent_name, "Agent");
-                (
-                    format!("{name} · {agent} sent a report"),
-                    compact_snippet(text),
-                )
-            }
         };
         let body = match detail {
             Some(detail) => format!("{headline}\n{detail}"),

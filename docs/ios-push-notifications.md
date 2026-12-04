@@ -4,7 +4,7 @@ The Mango daemon can deliver Apple Push Notification service (APNs) alerts over 
 
 Push notifications are sent for:
 - Main agent sessions (`parent == None`) transitioning to `Waiting` or `Done` (skipped when actively viewed on mobile).
-- Bot turn completion, turn failure, and incoming agent `mango report` alerts.
+- Bot replies to the owner: completion or failure of a turn that answers an owner message, and incoming bot calls. Worker reports (`mango report`), waiting-worker alerts, peer-bot messages and the bot turns they trigger never notify.
 
 If APNs is not configured, the daemon still accepts device registrations over `FamilyId::PUSH` (`FamilyId(8)`) and reports `configured: false`.
 
