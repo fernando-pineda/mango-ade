@@ -12,8 +12,6 @@ import { StateIndicator, type IndicatorState } from "./state-indicator"
 const INDENT = 14
 const ICON = 14
 export const ROW_START = 6
-export const ROW_HEIGHT = 32
-export const ROW_GAP = 2
 
 type RowProps = {
   entry: SessionEntry

@@ -110,7 +110,7 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
             <SettingsRow
               key={snapshot.place}
               detail={detail}
-              icon={<PlaceIcon place={snapshot.place} size={16} />}
+              icon={<PlaceIcon place={snapshot.place} />}
               title={`${snapshot.label} daemon`}
             >
               {updating ? (

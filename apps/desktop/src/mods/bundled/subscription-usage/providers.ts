@@ -1,8 +1,8 @@
+import { createElement } from "react"
+import { Icon as SymbolIcon } from "rift-ds"
 import * as v from "valibot"
 
 import type { Icon, UsageItem } from "../../api"
-
-import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 
 import { ClaudeMark, GeminiMark } from "../program-icons/marks"
 import { FalMark, MistralMark } from "./marks"
@@ -272,6 +272,8 @@ export function parseGeneric(stdout: string): UsageItem[] {
   })
 }
 
+const GaugeMark: Icon = () => createElement(SymbolIcon, { name: "speed", size: "500" })
+
 const sh = (script: string) => ["sh", "-c", script]
 
 export const KINDS: Readonly<Record<string, Kind>> = {
@@ -291,7 +293,7 @@ export const KINDS: Readonly<Record<string, Kind>> = {
   },
   daytona: {
     name: "Daytona",
-    icon: GaugeIcon,
+    icon: GaugeMark,
     standard: {
       command: ["mango", "secret", "run", "--env", "DAYTONA_KEY=daytona", "--", ...sh(DAYTONA_SCRIPT)],
       programs: ["curl"],
@@ -301,4 +303,4 @@ export const KINDS: Readonly<Record<string, Kind>> = {
   },
 }
 
-export const GENERIC: Omit<Kind, "name"> = { icon: GaugeIcon, parse: parseGeneric }
+export const GENERIC: Omit<Kind, "name"> = { icon: GaugeMark, parse: parseGeneric }

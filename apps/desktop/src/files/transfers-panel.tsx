@@ -1,10 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useRef } from "react"
+import { Button, Icon, IconButton, ProgressBar, Text } from "rift-ds"
 
-import { DownloadIcon } from "@/components/animate-ui/icons/download"
-import { UploadIcon } from "@/components/animate-ui/icons/upload"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { HaloProgress } from "@/components/ui/halo-progress"
 import type { Transfer } from "@/lib/ipc"
 import { report } from "@/lib/report"
 
@@ -30,34 +27,32 @@ function stateText(transfer: Transfer): string {
 }
 
 function TransferRow({ transfer, onRemove }: { transfer: Transfer; onRemove: () => void }) {
-  const Icon = transfer.direction === "upload" ? UploadIcon : DownloadIcon
   const finished = isFinished(transfer)
+  const failed = transfer.state.kind === "failed"
   return (
     <>
-      <Icon className="shrink-0 text-muted-foreground" size={14} />
+      <Icon className="shrink-0" name={transfer.direction === "upload" ? "upload" : "download"} size="500" tone="neutral" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 items-baseline gap-2">
-          <span className="min-w-0 shrink truncate">{transfer.name}</span>
-          <span
-            className={
-              transfer.state.kind === "failed"
-                ? "min-w-0 flex-1 truncate text-[12px] text-destructive"
-                : "min-w-0 flex-1 truncate text-[12px] text-muted-foreground tabular-nums"
-            }
-          >
+          <Text truncate as="span" className="min-w-0 shrink" tier="paragraph-sm">
+            {transfer.name}
+          </Text>
+          <Text truncate as="span" className="min-w-0 flex-1" numeric={!failed} tier="caption" tone={failed ? "error" : "neutral"}>
             {stateText(transfer)}
-          </span>
+          </Text>
         </div>
-        {finished ? null : <HaloProgress aria-label={transfer.name} max={Math.max(transfer.size, 1)} value={transfer.transferred} />}
+        {finished ? null : (
+          <ProgressBar aria-label={transfer.name} size="compact" value={(transfer.transferred / Math.max(transfer.size, 1)) * 100} />
+        )}
       </div>
-      <button
-        aria-label={finished ? `Remove ${transfer.name}` : `Cancel ${transfer.name}`}
-        className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        type="button"
+      <IconButton
+        className="shrink-0"
+        icon="close"
+        label={finished ? `Remove ${transfer.name}` : `Cancel ${transfer.name}`}
+        size="compact"
+        variant="tertiary"
         onClick={onRemove}
-      >
-        <XIcon size={14} />
-      </button>
+      />
     </>
   )
 }
@@ -81,18 +76,19 @@ export function TransfersPanel({
   if (transfers.length === 0) return null
   return (
     <section aria-label="Transfers" className="flex shrink-0 flex-col gap-1 border-t pt-2" data-slot="transfers">
-      <div className="flex h-7 items-center justify-between text-[12px] text-muted-foreground">
-        <span>Transfers</span>
-        <button
-          className="rounded px-2 py-1 transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+      <div className="flex h-7 items-center justify-between">
+        <Text as="span" tier="caption" tone="neutral">
+          Transfers
+        </Text>
+        <Button
           disabled={finished.length === 0}
-          type="button"
+          label="Clear finished"
+          size="compact"
+          variant="tertiary"
           onClick={() => {
             onRemove(finished).catch(report)
           }}
-        >
-          Clear finished
-        </button>
+        />
       </div>
       <div ref={scroller} className="max-h-44 overflow-y-auto">
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
@@ -102,7 +98,7 @@ export function TransfersPanel({
             return (
               <div
                 key={transfer.id}
-                className="absolute inset-x-0 top-0 flex items-center gap-2 px-1 text-[13px]"
+                className="absolute inset-x-0 top-0 flex items-center gap-2 px-1"
                 data-transfer={transfer.state.kind}
                 style={{ height: virtual.size, transform: `translateY(${String(virtual.start)}px)` }}
               >

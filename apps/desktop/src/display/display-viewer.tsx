@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react"
+import { Button, Input, Text } from "rift-ds"
 
-import { GlobeIcon } from "@/components/animate-ui/icons/globe"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { addressUrl } from "@/display/address"
 import {
   controlDisplay,
@@ -213,12 +211,12 @@ function Overlay({ phase, onStart }: { phase: Phase; onStart: () => void }) {
     unsupported: "This system cannot decode H.264 video, so the display cannot be shown.",
   }[phase.kind]
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background/80 p-6 text-center text-muted-foreground">
-      <p className="max-w-md">{text}</p>
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-(--color-bg-page-primary)/80 p-6">
+      <Text align="center" className="max-w-md" tone="neutral">
+        {text}
+      </Text>
       {phase.kind === "closed" || phase.kind === "failed" ? (
-        <Button size="sm" type="button" variant="outline" onClick={onStart}>
-          Start
-        </Button>
+        <Button label="Start" size="compact" variant="secondary" onClick={onStart} />
       ) : null}
     </div>
   )
@@ -236,7 +234,7 @@ export function DisplayViewer({
   const [run, setRun] = useState(0)
   const visible = useDocumentVisible()
   const targetKey = `${target.place}:${String(target.session)}:${String(target.tab ?? "")}`
-  if (!visible) return <div className="size-full bg-background" />
+  if (!visible) return <div className="size-full bg-(--color-bg-page-primary)" />
   return (
     <DisplayStream
       key={`${targetKey}:${String(browser)}:${String(run)}`}
@@ -488,8 +486,8 @@ function DisplayStream({
   }
 
   return (
-    <div className="flex size-full flex-col bg-background">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-2.5">
+    <div className="flex size-full flex-col bg-(--color-bg-page-primary)">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-(--color-bg-container-border) bg-(--color-bg-page-primary) px-2.5">
         {pageOnly && isLive ? (
           <form
             className="min-w-0 max-w-2xl flex-1"
@@ -498,38 +496,37 @@ function DisplayStream({
               openAddress()
             }}
           >
-            <div className="relative flex items-center">
-              <GlobeIcon className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground" size={13} />
-              <Input
-                aria-label="Address"
-                className="h-7 rounded-full border-border/60 bg-muted/50 pr-3 pl-7 text-[13px] focus-visible:bg-background"
-                placeholder="Open a URL"
-                value={address}
-                onBlur={() => {
-                  addressFocused.current = false
-                }}
-                onChange={(event) => {
-                  setAddress(event.target.value)
-                }}
-                onFocus={() => {
-                  addressFocused.current = true
-                }}
-              />
-            </div>
+            <Input
+              aria-label="Address"
+              iconLeft="language"
+              placeholder="Open a URL"
+              size="compact"
+              value={address}
+              onBlur={() => {
+                addressFocused.current = false
+              }}
+              onChange={(event) => {
+                setAddress(event.target.value)
+              }}
+              onFocus={() => {
+                addressFocused.current = true
+              }}
+            />
           </form>
         ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {held ? <span className="text-xs text-muted-foreground">Another viewer has control</span> : null}
+          {held ? (
+            <Text as="span" tier="caption" tone="neutral">
+              Another viewer has control
+            </Text>
+          ) : null}
           <Button
-            className="h-7 px-2.5 text-xs"
             disabled={phase.kind !== "live"}
-            size="sm"
-            type="button"
-            variant={control ? "default" : "outline"}
+            label={control ? "Release control" : "Take control"}
+            size="compact"
+            variant={control ? "primary" : "secondary"}
             onClick={toggleControl}
-          >
-            {control ? "Release control" : "Take control"}
-          </Button>
+          />
         </div>
       </div>
       <div ref={area} className="relative min-h-0 flex-1 overflow-hidden">

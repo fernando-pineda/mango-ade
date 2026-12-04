@@ -1,12 +1,11 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type CSSProperties } from "react"
+import { Icon, Kbd, Spinner, StatusDot, Text, Waveform } from "rift-ds"
 
-import { CheckIcon } from "@/components/animate-ui/icons/check"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
 import { onDictationState, type DictationEvent, type DictationPhase } from "@/dictation/ipc"
-import { cn } from "@/lib/utils"
 
 const BAR_WEIGHTS = [0.35, 0.58, 0.82, 0.96, 1.0, 0.92, 0.78, 0.54, 0.32] as const
+
+const LOCKED_WAVE = { "--ds-waveform-color": "var(--color-status-warning-icon)" } as CSSProperties
 
 const IDLE_EVENT: DictationEvent = {
   phase: "idle",
@@ -16,43 +15,20 @@ const IDLE_EVENT: DictationEvent = {
   autoPasted: false,
 }
 
-function LockMark() {
-  return (
-    <svg
-      aria-hidden="true"
-      className="size-3.5 shrink-0 text-amber-400"
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      viewBox="0 0 24 24"
-    >
-      <rect height="11" rx="2" width="18" x="3" y="11" />
-      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-    </svg>
-  )
-}
-
 function WaveformBars({ level, locked }: { level: number; locked: boolean }) {
   const clamped = Math.max(0, Math.min(1, level))
+  const levels = BAR_WEIGHTS.map((weight) => {
+    const dynamic = Math.max(0.18, Math.min(1, 0.16 + clamped * weight * 0.95))
+    return (4 + dynamic * 14) / 18
+  })
   return (
-    <div aria-hidden="true" className="flex h-5 items-center gap-[3px]" data-waveform="">
-      {BAR_WEIGHTS.map((weight, index) => {
-        const dynamic = Math.max(0.18, Math.min(1, 0.16 + clamped * weight * 0.95))
-        const heightPx = Math.round(4 + dynamic * 14)
-        return (
-          <span
-            key={index}
-            className={cn(
-              "w-[3px] rounded-full transition-[height] duration-75",
-              locked ? "bg-amber-300" : "bg-white/90",
-            )}
-            style={{ height: `${String(heightPx)}px` }}
-          />
-        )
-      })}
-    </div>
+    <Waveform
+      aria-hidden="true"
+      data-waveform=""
+      levels={levels}
+      size="compact"
+      style={locked ? LOCKED_WAVE : undefined}
+    />
   )
 }
 
@@ -61,49 +37,58 @@ export function DictationOverlayPill({ state }: { state: DictationEvent }) {
 
   return (
     <div
-      className="inline-flex h-10 max-w-[236px] items-center gap-2.5 rounded-full border border-white/15 bg-neutral-950/92 px-3.5 text-[12px] font-medium text-white shadow-[0_8px_30px_rgba(0,0,0,0.45)] backdrop-blur-xl select-none"
+      className="inline-flex h-10 max-w-[236px] items-center gap-2.5 rounded-full border border-(--color-bg-container-border) bg-(--color-bg-page-primary) px-3.5 shadow-(--shadow-floating) select-none"
       data-dictation-overlay=""
       data-phase={state.phase}
       role="status"
     >
       {state.phase === "listening" ? (
         <>
-          <span className="relative flex size-2 shrink-0">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
-            <span className="relative inline-flex size-2 rounded-full bg-rose-500" />
-          </span>
+          <StatusDot decorative pulse size="xs" variant="error" />
           <WaveformBars level={state.level} locked={false} />
         </>
       ) : null}
 
       {state.phase === "locked" ? (
         <>
-          <LockMark />
+          <Text as="span" className="flex shrink-0" tone="warning">
+            <Icon name="lock" size="500" tone="inherit" />
+          </Text>
           <WaveformBars level={state.level} locked />
-          <kbd className="rounded border border-white/15 bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-white/70">
-            Esc
-          </kbd>
+          <Kbd size="compact">Esc</Kbd>
         </>
       ) : null}
 
       {state.phase === "transcribing" ? (
         <>
-          <LoaderIcon animate className="shrink-0 text-amber-300" loop size={14} />
-          <span className="truncate text-white/90">Transcribing…</span>
+          <Text as="span" className="flex shrink-0" tone="warning">
+            <Spinner size="sm" tone="inherit" />
+          </Text>
+          <Text as="span" tier="paragraph-sm" truncate weight="emphasis">
+            Transcribing…
+          </Text>
         </>
       ) : null}
 
       {state.phase === "pasted" ? (
         <>
-          <CheckIcon className="shrink-0 text-emerald-400" size={14} />
-          <span className="truncate text-white/95">{state.autoPasted ? "Pasted" : "Copied"}</span>
+          <Text as="span" className="flex shrink-0" tone="positive">
+            <Icon name="check" size="500" tone="inherit" />
+          </Text>
+          <Text as="span" tier="paragraph-sm" truncate weight="emphasis">
+            {state.autoPasted ? "Pasted" : "Copied"}
+          </Text>
         </>
       ) : null}
 
       {state.phase === "error" ? (
         <>
-          <TriangleAlertIcon className="shrink-0 text-rose-400" size={14} />
-          <span className="truncate text-rose-200">{state.error ?? "Dictation failed"}</span>
+          <Text as="span" className="flex shrink-0" tone="error">
+            <Icon name="warning" size="500" tone="inherit" />
+          </Text>
+          <Text as="span" tier="paragraph-sm" tone="error" truncate weight="emphasis">
+            {state.error ?? "Dictation failed"}
+          </Text>
         </>
       ) : null}
     </div>

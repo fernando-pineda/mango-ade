@@ -1,22 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react"
+import { Breadcrumb, ContextMenu, Heading, IconButton, Text, type DropdownMenuEntry } from "rift-ds"
 
 import { newAgent } from "@/actions"
-import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
-import { DownloadIcon } from "@/components/animate-ui/icons/download"
-import { EyeIcon } from "@/components/animate-ui/icons/eye"
-import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
-import { SendIcon } from "@/components/animate-ui/icons/send"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from "@/components/ui/breadcrumb"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { PlaceSwitch } from "@/components/place-switch"
 import { usePlaceHome } from "@/dialogs/directory-field"
 import { childOf, parentOf } from "@/dialogs/directory-path"
@@ -41,32 +26,15 @@ const ACTION_LABELS: Record<FileAction["action"], string> = {
   send: "Send path to an agent",
 }
 
-const ACTION_ICONS: Record<FileAction["action"], ReactNode> = {
-  download: <DownloadIcon size={15} />,
-  terminal: <TerminalIcon size={15} />,
-  send: <SendIcon size={15} />,
+const ACTION_ICONS: Record<FileAction["action"], string> = {
+  download: "download",
+  terminal: "terminal",
+  send: "send",
 }
 
-function ToolButton({
-  label,
-  disabled,
-  onClick,
-  children,
-}: {
-  label: string
-  disabled?: boolean
-  onClick: () => void
-  children: ReactNode
-}) {
+function CrumbButton({ href, className, children }: { href: string; className?: string; children?: ReactNode }) {
   return (
-    <button
-      aria-label={label}
-      className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-      disabled={disabled}
-      title={label}
-      type="button"
-      onClick={onClick}
-    >
+    <button className={className} data-path={href} type="button">
       {children}
     </button>
   )
@@ -74,29 +42,17 @@ function ToolButton({
 
 function PathBar({ dir, home, onOpen }: { dir: string; home: string; onOpen: (path: string) => void }) {
   const crumbs = pathCrumbs(dir, home)
+  const onClick = (event: MouseEvent) => {
+    const path = event.target instanceof Element ? event.target.closest("[data-path]")?.getAttribute("data-path") : null
+    if (path) onOpen(path)
+  }
   return (
-    <Breadcrumb className="min-w-0 flex-1 overflow-hidden">
-      <BreadcrumbList className="flex-nowrap text-[13px]">
-        {crumbs.map((crumb, index) => (
-          <BreadcrumbItem key={crumb.path} className="min-w-0">
-            {index > 0 ? <BreadcrumbSeparator /> : null}
-            {index === crumbs.length - 1 ? (
-              <BreadcrumbPage className="truncate">{crumb.label}</BreadcrumbPage>
-            ) : (
-              <BreadcrumbLink
-                className="truncate"
-                render={<button type="button" />}
-                onClick={() => {
-                  onOpen(crumb.path)
-                }}
-              >
-                {crumb.label}
-              </BreadcrumbLink>
-            )}
-          </BreadcrumbItem>
-        ))}
-      </BreadcrumbList>
-    </Breadcrumb>
+    <Breadcrumb
+      className="min-w-0 flex-1 overflow-hidden [&_li]:min-w-0 [&_li>*]:truncate [&_ol]:flex-nowrap"
+      items={crumbs.map((crumb) => ({ label: crumb.label, href: crumb.path }))}
+      linkComponent={CrumbButton}
+      onClick={onClick}
+    />
   )
 }
 
@@ -190,85 +146,94 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
         setSendTarget(selectedPath ?? dir)
     }
   }
+  const menuItems: DropdownMenuEntry[] = [
+    ...(selected !== null && opensAsFolder(selected)
+      ? [
+          {
+            label: "Open",
+            icon: "folder_open",
+            onClick: () => {
+              openEntry(selected)
+            },
+          },
+        ]
+      : []),
+    ...actions.map(({ action, enabled }) => ({
+      label: ACTION_LABELS[action],
+      icon: ACTION_ICONS[action],
+      disabled: !enabled,
+      onClick: () => {
+        run(action)
+      },
+    })),
+  ]
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 p-4" data-slot="files-browser">
       <div className="flex h-8 shrink-0 items-center gap-1">
-        <ToolButton disabled={dir === "/"} label="Parent folder" onClick={goUp}>
-          <ArrowUpIcon size={15} />
-        </ToolButton>
-        <ToolButton label="Refresh" onClick={refresh}>
-          <RefreshCwIcon size={15} />
-        </ToolButton>
+        <IconButton
+          className="shrink-0"
+          disabled={dir === "/"}
+          icon="arrow_upward"
+          label="Parent folder"
+          size="compact"
+          variant="tertiary"
+          onClick={goUp}
+        />
+        <IconButton className="shrink-0" icon="refresh" label="Refresh" size="compact" variant="tertiary" onClick={refresh} />
         <PathBar dir={dir} home={home} onOpen={openPath} />
-        <ToolButton
+        <IconButton
+          className="shrink-0"
+          icon={showHidden ? "visibility_off" : "visibility"}
           label={showHidden ? "Hide hidden files" : "Show hidden files"}
+          size="compact"
+          variant="tertiary"
           onClick={() => {
             showHiddenStore.set(!showHidden)
           }}
-        >
-          {showHidden ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />}
-        </ToolButton>
+        />
         {actions.map(({ action, enabled }) => (
-          <ToolButton
+          <IconButton
             key={action}
+            className="shrink-0"
             disabled={!enabled}
+            icon={ACTION_ICONS[action]}
             label={ACTION_LABELS[action]}
+            size="compact"
+            variant="tertiary"
             onClick={() => {
               run(action)
             }}
-          >
-            {ACTION_ICONS[action]}
-          </ToolButton>
+          />
         ))}
       </div>
       {status !== null ? (
-        <p className="shrink-0 truncate text-[12px] text-destructive" role="alert">
+        <Text truncate className="shrink-0" role="alert" tier="paragraph-sm" tone="error">
           {status}
-        </p>
+        </Text>
       ) : null}
       <div className="flex min-h-0 flex-1 gap-4">
-        <ContextMenu>
-          <ContextMenuTrigger className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {shown?.error ? (
-              <p className="p-2 text-destructive">{shown.error}</p>
-            ) : shown === null || entries.length === 0 ? (
-              <p className="p-2 text-muted-foreground">{shown === null ? "Loading…" : "This folder is empty."}</p>
-            ) : null}
-            <FileList
-              dir={dir}
-              dropDir={dropDir}
-              entries={entries}
-              selected={selectedName}
-              onOpen={openEntry}
-              onSelect={(name) => {
-                selectedFileStore.set({ ...selectedFileStore.get(), [place]: { dir, name } })
-              }}
-              onUp={goUp}
-            />
-          </ContextMenuTrigger>
-          <ContextMenuContent>
-            {selected !== null && opensAsFolder(selected) ? (
-              <ContextMenuItem
-                onClick={() => {
-                  openEntry(selected)
-                }}
-              >
-                Open
-              </ContextMenuItem>
-            ) : null}
-            {actions.map(({ action, enabled }) => (
-              <ContextMenuItem
-                key={action}
-                disabled={!enabled}
-                onClick={() => {
-                  run(action)
-                }}
-              >
-                {ACTION_LABELS[action]}
-              </ContextMenuItem>
-            ))}
-          </ContextMenuContent>
+        <ContextMenu aria-label="File actions" className="flex min-h-0 min-w-0 flex-1 flex-col" items={menuItems} size="compact">
+          {shown?.error ? (
+            <Text className="p-2" tone="error">
+              {shown.error}
+            </Text>
+          ) : shown === null || entries.length === 0 ? (
+            <Text className="p-2" tone="neutral">
+              {shown === null ? "Loading…" : "This folder is empty."}
+            </Text>
+          ) : null}
+          <FileList
+            dir={dir}
+            dropDir={dropDir}
+            entries={entries}
+            selected={selectedName}
+            onOpen={openEntry}
+            onSelect={(name) => {
+              selectedFileStore.set({ ...selectedFileStore.get(), [place]: { dir, name } })
+            }}
+            onUp={goUp}
+          />
         </ContextMenu>
         <FilePreview entry={selected} path={selectedPath} place={place} />
       </div>
@@ -286,7 +251,12 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
 
 function PlaceFiles({ place }: { place: PlaceId }) {
   const home = usePlaceHome(place)
-  if (home === null) return <p className="p-4 text-muted-foreground">Loading…</p>
+  if (home === null)
+    return (
+      <Text className="p-4" tone="neutral">
+        Loading…
+      </Text>
+    )
   return <Browser home={home} place={place} />
 }
 
@@ -300,15 +270,22 @@ function FilesBody() {
   const remembered = filesPlaceStore.use((place) => place)
   const place = placesStore.use((state) => shownPlace(state.places, remembered)?.place)
   const notice = placesStore.use((state) => placeNotice(shownPlace(state.places, remembered)))
-  if (place === undefined || notice !== null) return <p className="p-4 text-muted-foreground">{notice}</p>
+  if (place === undefined || notice !== null)
+    return (
+      <Text className="p-4" tone="neutral">
+        {notice}
+      </Text>
+    )
   return <PlaceFiles key={place} place={place} />
 }
 
 export function FilesScreen() {
   return (
     <section className="flex h-full flex-col" data-screen="files">
-      <header className="flex h-10 shrink-0 items-center border-b px-4 font-medium" data-tauri-drag-region>
-        Files
+      <header className="flex h-10 shrink-0 items-center border-b px-4" data-tauri-drag-region>
+        <Heading level={1} tier="heading-3">
+          Files
+        </Heading>
       </header>
       <div className="flex shrink-0 items-center px-4 pt-3">
         <FilesPlaceSwitch />

@@ -1,5 +1,6 @@
 import { useState } from "react"
 
+import { StatusDot } from "rift-ds"
 import { GlobeIcon } from "@/components/animate-ui/icons/globe"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
@@ -10,7 +11,7 @@ import { Input } from "@/components/ui/input"
 import { clearPlaceBotQueues } from "@/bots/queue"
 import { keepPlaces, shownBotStore } from "@/bots/store"
 import { saveHost, type PlaceSnapshot, type Settings } from "@/lib/ipc"
-import { placeDot, placeText } from "@/lib/place-status"
+import { placeVariant, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import { pruneGone } from "@/state/workspace"
 import { disposeGone } from "@/terminal/warm-terminals"
@@ -73,7 +74,7 @@ export function MobileHostSetup({
           <div className="mb-4 flex items-center justify-between rounded-xl border border-white/[0.08] bg-black/50 px-3 py-2">
             <span className="truncate text-[13px] font-medium text-white">{host.label}</span>
             <Badge className="border-white/[0.12] bg-white/[0.04] text-white/85" variant="outline">
-              <span className={cn("size-1.5 rounded-full", placeDot(host))} />
+              <StatusDot decorative size="xs" variant={placeVariant(host)} />
               {placeText(host)}
             </Badge>
           </div>

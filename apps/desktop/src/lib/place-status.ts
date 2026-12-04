@@ -1,3 +1,5 @@
+import type { StatusDotProps } from "rift-ds"
+
 import {
   DEFAULT_HOST_PLACE_ID,
   isLocalPlace,
@@ -12,20 +14,20 @@ export function isConnected(snapshot: PlaceSnapshot | undefined): boolean {
   return snapshot?.status.kind === "connected"
 }
 
-export function placeDot(snapshot: PlaceSnapshot): string {
+export function placeVariant(snapshot: PlaceSnapshot): NonNullable<StatusDotProps["variant"]> {
   switch (snapshot.status.kind) {
     case "connected":
-      return "bg-emerald-400"
+      return "positive"
     case "connecting":
     case "updating":
     case "lost":
-      return "bg-primary"
+      return "info"
     case "unreachable":
-      return "bg-muted-foreground"
+      return "neutral"
     case "mismatch":
     case "unsupported":
     case "invalid":
-      return "bg-destructive"
+      return "error"
   }
 }
 

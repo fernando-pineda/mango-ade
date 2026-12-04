@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { PlaceSnapshot, Settings } from "@/lib/ipc"
 
-import { placeAddress, placeChoices, placeDot, placeText } from "./place-status"
+import { placeAddress, placeChoices, placeText, placeVariant } from "./place-status"
 
 describe("place choices", () => {
   it("disables a place that is not connected and names its state", () => {
@@ -34,7 +34,7 @@ describe("place choices", () => {
       status: { kind: "updating", targetVersion: null },
       sessions: [],
     }
-    expect(placeDot(targeted)).toBe("bg-primary")
+    expect(placeVariant(targeted)).toBe("info")
     expect(placeText(targeted)).toBe("updating to 1.5.0")
     expect(placeText(untargeted)).toBe("updating")
     expect(placeChoices([targeted])).toEqual([{ value: "host", label: "vps · updating to 1.5.0", disabled: true }])

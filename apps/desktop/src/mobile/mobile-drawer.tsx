@@ -1,4 +1,5 @@
 import { AnimatePresence, motion } from "motion/react"
+import { StatusDot } from "rift-ds"
 import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 
 import { useNetworkOnline } from "@/bots/background-sync"
@@ -34,7 +35,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { age } from "@/lib/age"
 import { useNow } from "@/lib/clock"
 import type { PlaceSnapshot, Session } from "@/lib/ipc"
-import { isConnected, placeDot, placeText } from "@/lib/place-status"
+import { isConnected, placeVariant, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import type { Icon } from "@/mods/api"
 import { useDocumentVisible } from "@/lib/visibility"
@@ -448,7 +449,7 @@ function MobileDrawerContent({
                     className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] text-white/60"
                     data-mobile-place={snapshot.place}
                   >
-                    <span className={cn("size-1.5 rounded-full", placeDot(snapshot))} />
+                    <StatusDot decorative size="xs" variant={placeVariant(snapshot)} />
                     {snapshot.label}
                   </span>
                 ))}

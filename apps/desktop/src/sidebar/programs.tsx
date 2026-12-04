@@ -1,6 +1,6 @@
 import { createElement } from "react"
+import { Icon as SymbolIcon } from "rift-ds"
 
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import type { Icon } from "@/mods/api"
 import { ClaudeMark, CopilotMark, CursorMark, GeminiMark, OpenCodeMark } from "@/mods/bundled/program-icons/marks"
 import { MistralMark } from "@/mods/bundled/subscription-usage/marks"
@@ -37,5 +37,5 @@ export function ProgramIcon({ program, size }: { program: string | null; size: n
   const icons = modsStore.use((state) => state.programIcons)
   const key = program?.toLowerCase() ?? null
   const mark = key === null ? undefined : (icons.get(key) ?? BUILTIN_MARKS[key])
-  return mark ? createElement(mark, { size }) : <TerminalIcon size={size} />
+  return mark ? createElement(mark, { size }) : <SymbolIcon name="terminal" size="500" />
 }

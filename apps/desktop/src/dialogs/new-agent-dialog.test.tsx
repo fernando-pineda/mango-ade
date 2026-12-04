@@ -98,9 +98,10 @@ describe("ProviderPicker and auth badges", () => {
 
 describe("ProgramIcon built-in provider marks", () => {
   it("renders SVG marks for all seven CLI providers and falls back to terminal icon", () => {
-    for (const program of ["claude", "codex", "opencode", "agy", "cursor-agent", "gemini", "vibe", null]) {
+    for (const program of ["claude", "codex", "opencode", "agy", "cursor-agent", "gemini", "vibe"]) {
       const html = renderToStaticMarkup(<ProgramIcon program={program} size={14} />)
       expect(html).toContain("<svg")
     }
+    expect(renderToStaticMarkup(<ProgramIcon program={null} size={14} />)).toContain(">terminal<")
   })
 })

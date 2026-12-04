@@ -50,7 +50,7 @@ describe("usage footer", () => {
     read: () => Promise.resolve([]),
   })
 
-  it("renders ProviderCard labels in white, threshold colors on percentages, and Updated time", () => {
+  it("renders ProviderCard labels in the primary tone, threshold tones on percentages, and Updated time", () => {
     const provider = stubProvider("antigravity", "Antigravity")
     const reading: Reading = {
       at: new Date(2026, 10, 30, 16, 30).getTime(),
@@ -63,12 +63,12 @@ describe("usage footer", () => {
       ],
     }
     const html = renderToStaticMarkup(<ProviderCard provider={provider} reading={reading} />)
-    expect(html).toContain("grid-cols-[minmax(0,1fr)_auto]")
-    expect(html).toContain('<dt class="text-foreground">Gemini, 5-hour</dt><dd class="text-right whitespace-nowrap tabular-nums text-foreground">69%</dd>')
-    expect(html).toContain('<dt class="text-foreground">Gemini, Weekly</dt><dd class="text-right whitespace-nowrap tabular-nums text-amber-400">70%</dd>')
-    expect(html).toContain('<dt class="text-foreground">Claude &amp; GPT, 5-hour</dt><dd class="text-right whitespace-nowrap tabular-nums text-destructive">90%</dd>')
-    expect(html).toContain('<dt class="text-foreground">Balance</dt><dd class="text-right whitespace-nowrap tabular-nums text-foreground">$1.20</dd>')
-    expect(html).toContain('<dt class="text-muted-foreground">Updated</dt>')
+    expect(html).toContain("ds-description-list--inline ds-description-list--compact ds-description-list--term-wide ds-description-list--align-end")
+    expect(html).toContain('<dt class="ds-description-list__term"><span class="ds-text ds-text--paragraph-sm">Gemini, 5-hour</span></dt><dd class="ds-description-list__details"><span class="ds-description-list__value"><span class="ds-text ds-text--paragraph-sm ds-text--numeric whitespace-nowrap">69%</span>')
+    expect(html).toContain('<dt class="ds-description-list__term"><span class="ds-text ds-text--paragraph-sm">Gemini, Weekly</span></dt><dd class="ds-description-list__details"><span class="ds-description-list__value"><span class="ds-text ds-text--paragraph-sm ds-text--tone-warning ds-text--numeric whitespace-nowrap">70%</span>')
+    expect(html).toContain('<dt class="ds-description-list__term"><span class="ds-text ds-text--paragraph-sm">Claude &amp; GPT, 5-hour</span></dt><dd class="ds-description-list__details"><span class="ds-description-list__value"><span class="ds-text ds-text--paragraph-sm ds-text--tone-error ds-text--numeric whitespace-nowrap">90%</span>')
+    expect(html).toContain('<dt class="ds-description-list__term"><span class="ds-text ds-text--paragraph-sm">Balance</span></dt><dd class="ds-description-list__details"><span class="ds-description-list__value"><span class="ds-text ds-text--paragraph-sm ds-text--numeric whitespace-nowrap">$1.20</span>')
+    expect(html).toContain('<dt class="ds-description-list__term">Updated</dt><dd class="ds-description-list__details"><span class="ds-description-list__value"><span class="ds-text ds-text--paragraph-sm ds-text--tone-neutral ds-text--numeric whitespace-nowrap">')
   })
 
   it("renders Reading state when no reading exists yet", () => {

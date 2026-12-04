@@ -1,4 +1,4 @@
-import { Button } from "rift-ds"
+import { Button, Icon, Text } from "rift-ds"
 
 import { settingsSectionStore, viewStore } from "@/state/view"
 
@@ -18,7 +18,11 @@ export function ModsFooter() {
       {problem ? (
         <Button
           data-mods-problem=""
-          iconLeft="warning"
+          iconLeft={
+            <Text as="span" className="flex" tone="warning">
+              <Icon name="warning" size="500" tone="inherit" />
+            </Text>
+          }
           label={problem}
           size="compact"
           variant="tertiary"

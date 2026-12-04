@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 
+import { StatusDot } from "rift-ds"
 import { CheckIcon } from "@/components/animate-ui/icons/check"
 import { CopyIcon } from "@/components/animate-ui/icons/copy"
 import { GlobeIcon } from "@/components/animate-ui/icons/globe"
@@ -33,7 +34,7 @@ import {
   type PlaceSnapshot,
   type Settings,
 } from "@/lib/ipc"
-import { placeAddress, placeDot, placeText } from "@/lib/place-status"
+import { placeAddress, placeVariant, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import { placesStore, removePlace, type SessionKey } from "@/state/places"
 import { pruneGone } from "@/state/workspace"
@@ -115,11 +116,11 @@ function MachineRow({
     <SettingsRow
       data-machine={snapshot.place}
       detail={machineDetail(snapshot, settings)}
-      icon={<PlaceIcon place={snapshot.place} size={16} />}
+      icon={<PlaceIcon place={snapshot.place} />}
       title={snapshot.label}
     >
       <Badge variant="outline">
-        <span className={cn("size-1.5 rounded-full", placeDot(snapshot))} />
+        <StatusDot decorative size="xs" variant={placeVariant(snapshot)} />
         {placeText(snapshot)}
       </Badge>
       {remote && editable ? (

@@ -58,7 +58,7 @@ function MachineSkill({ snapshot, folders }: { snapshot: PlaceSnapshot; folders:
   return (
     <SettingsGroup data-skill-machine={place} title={snapshot.label}>
       {connected ? null : (
-        <SettingsRow detail={placeText(snapshot)} icon={<PlaceIcon place={place} size={16} />} title="Not connected" />
+        <SettingsRow detail={placeText(snapshot)} icon={<PlaceIcon place={place} />} title="Not connected" />
       )}
       {status?.error ? (
         <SettingsRow

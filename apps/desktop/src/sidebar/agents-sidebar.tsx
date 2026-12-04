@@ -19,9 +19,10 @@ import { viewStore, type View } from "@/state/view"
 import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
 
 import { RenameField } from "./rename-field"
-import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows } from "./rows"
 import { SectionHeader } from "./section-header"
-import { ROW_GAP, ROW_HEIGHT, SessionRow } from "./session-row"
+import { ROW_GAP, ROW_HEIGHT } from "./metrics"
+import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows } from "./rows"
+import { SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
 

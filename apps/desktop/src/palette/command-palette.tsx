@@ -1,10 +1,7 @@
 import { useMemo, useState } from "react"
+import { CommandPalette as RiftCommandPalette, type CommandPaletteCommand, type CommandPaletteGroup } from "rift-ds"
 
 import { newSessionIn } from "@/actions"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { Dialog, DialogContent } from "@/components/ui/dialog"
-import { VirtualPicker } from "@/components/virtual-picker"
 import { report } from "@/lib/report"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { openSession, workspaceStore } from "@/state/workspace"
@@ -27,58 +24,6 @@ function itemKey(item: Item): string {
   return item.kind === "session" ? item.entry.key : item.kind
 }
 
-function PaletteList({ onClose, onNewAgent }: { onClose: () => void; onNewAgent: () => void }) {
-  const sessions = placesStore.use((state) => state.sessions)
-  const active = workspaceStore.use((workspace) => workspace.active)
-  const [query, setQuery] = useState("")
-
-  const items = useMemo(() => {
-    const all: Item[] = [{ kind: "new-agent", label: "New agent…" }]
-    const activeEntry = active === null ? undefined : sessions.get(active)
-    if (activeEntry) all.push({ kind: "new-session", label: `New session in ${activeEntry.session.name}`, agentKey: activeEntry.key })
-    for (const entry of sessions.values()) all.push({ kind: "session", label: entry.session.name, entry })
-    const needle = query.trim().toLowerCase()
-    return all.filter((item) => matches(item, needle))
-  }, [sessions, active, query])
-
-  const run = (item: Item | null) => {
-    if (!item) return
-    onClose()
-    if (item.kind === "new-agent") onNewAgent()
-    else if (item.kind === "new-session") newSessionIn(item.agentKey).catch(report)
-    else openSession(item.entry.agentKey, item.entry.key)
-  }
-
-  return (
-    <VirtualPicker
-      empty="Nothing matches."
-      itemKey={itemKey}
-      itemLabel={(item) => item.label}
-      items={items}
-      label="Search sessions"
-      placeholder="Jump to a session or run a command"
-      query={query}
-      onPick={run}
-      onQueryChange={setQuery}
-    >
-      {(item) => {
-        const Icon = item.kind === "session" ? TerminalIcon : PlusIcon
-        return (
-          <>
-            <Icon className="shrink-0 text-muted-foreground" size={14} />
-            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            {item.kind === "session" ? (
-              <span className="truncate text-[11px] text-muted-foreground">
-                {item.entry.placeLabel} · {item.entry.session.cwd}
-              </span>
-            ) : null}
-          </>
-        )
-      }}
-    </VirtualPicker>
-  )
-}
-
 export function CommandPalette({
   open,
   onOpenChange,
@@ -88,16 +33,57 @@ export function CommandPalette({
   onOpenChange: (open: boolean) => void
   onNewAgent: () => void
 }) {
+  const sessions = placesStore.use((state) => state.sessions)
+  const active = workspaceStore.use((workspace) => workspace.active)
+  const [query, setQuery] = useState("")
+  const [wasOpen, setWasOpen] = useState(open)
+  if (wasOpen !== open) {
+    setWasOpen(open)
+    if (!open) setQuery("")
+  }
+
+  const groups = useMemo(() => {
+    const all: Item[] = [{ kind: "new-agent", label: "New agent…" }]
+    const activeEntry = active === null ? undefined : sessions.get(active)
+    if (activeEntry) all.push({ kind: "new-session", label: `New session in ${activeEntry.session.name}`, agentKey: activeEntry.key })
+    for (const entry of sessions.values()) all.push({ kind: "session", label: entry.session.name, entry })
+    const needle = query.trim().toLowerCase()
+
+    const run = (item: Item) => {
+      onOpenChange(false)
+      if (item.kind === "new-agent") onNewAgent()
+      else if (item.kind === "new-session") newSessionIn(item.agentKey).catch(report)
+      else openSession(item.entry.agentKey, item.entry.key)
+    }
+
+    const command = (item: Item): CommandPaletteCommand => ({
+      id: itemKey(item),
+      label: item.label,
+      description: item.kind === "session" ? `${item.entry.placeLabel} · ${item.entry.session.cwd}` : undefined,
+      icon: item.kind === "session" ? "terminal" : "add",
+      onSelect: () => {
+        run(item)
+      },
+    })
+
+    const shown = all.filter((item) => matches(item, needle))
+    const result: CommandPaletteGroup[] = [
+      { label: "Commands", commands: shown.filter((item) => item.kind !== "session").map(command) },
+      { label: "Sessions", commands: shown.filter((item) => item.kind === "session").map(command) },
+    ]
+    return result
+  }, [sessions, active, query, onOpenChange, onNewAgent])
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-label="Command palette" className="top-[15%] w-[560px] translate-y-0 p-2">
-        <PaletteList
-          onClose={() => {
-            onOpenChange(false)
-          }}
-          onNewAgent={onNewAgent}
-        />
-      </DialogContent>
-    </Dialog>
+    <RiftCommandPalette
+      manualFiltering
+      emptyMessage="Nothing matches."
+      groups={groups}
+      hotkey={false}
+      open={open}
+      placeholder="Jump to a session or run a command"
+      onOpenChange={onOpenChange}
+      onSearchChange={setQuery}
+    />
   )
 }

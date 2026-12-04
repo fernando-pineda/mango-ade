@@ -1,11 +1,7 @@
 import { useEffect, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { Alert, Button, EmptyState, Heading, Input, Spinner, Text } from "rift-ds"
 
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { SearchIcon } from "@/components/animate-ui/icons/search"
 import { PlaceSwitch } from "@/components/place-switch"
-import { Button } from "@/components/ui/button"
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import {
   copyPassword,
@@ -87,7 +83,9 @@ export function VaultScreen() {
   if (place === undefined || current === undefined) {
     return (
       <VaultFrame>
-        <p className="px-4 py-3 text-muted-foreground">No place configured.</p>
+        <Text className="px-4 py-3" tone="neutral">
+          No place configured.
+        </Text>
       </VaultFrame>
     )
   }
@@ -160,47 +158,32 @@ export function VaultScreen() {
             setNotice(null)
           }}
         />
-        <InputGroup className="min-w-0 flex-1">
-          <InputGroupAddon align="inline-start">
-            <SearchIcon size={14} />
-          </InputGroupAddon>
-          <InputGroupInput
-            aria-label="Search by name"
-            placeholder="Search by name"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value)
-            }}
-          />
-        </InputGroup>
+        <Input
+          aria-label="Search by name"
+          className="min-w-0 flex-1"
+          iconLeft="search"
+          placeholder="Search by name"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value)
+          }}
+        />
         <Button
           className="shrink-0"
           disabled={!connected}
-          type="button"
+          iconLeft="add"
+          label="New entry"
           onClick={() => {
             setEditor({ open: true, entry: null, name: "" })
           }}
-        >
-          <PlusIcon data-icon="inline-start" size={14} />
-          New entry
-        </Button>
+        />
       </div>
       <div aria-live="polite" className="h-6 shrink-0 px-4">
-        <AnimatePresence initial={false} mode="wait">
-          {notice === null ? null : (
-            <motion.p
-              key={notice.text}
-              animate={{ opacity: 1, y: 0 }}
-              className={notice.tone === "error" ? "truncate text-[12px] text-destructive" : "truncate text-[12px] text-muted-foreground"}
-              exit={{ opacity: 0, y: -4 }}
-              initial={{ opacity: 0, y: 4 }}
-              title={notice.text}
-              transition={{ duration: 0.15 }}
-            >
-              {notice.text}
-            </motion.p>
-          )}
-        </AnimatePresence>
+        {notice === null ? null : (
+          <Text tier="caption" title={notice.text} tone={notice.tone === "error" ? "error" : "neutral"} truncate>
+            {notice.text}
+          </Text>
+        )}
       </div>
       <VaultBody
         actions={actions}
@@ -240,8 +223,10 @@ export function VaultScreen() {
 function VaultFrame({ children }: { children: React.ReactNode }) {
   return (
     <section className="flex h-full flex-col" data-screen="vault">
-      <header className="flex h-10 shrink-0 items-center border-b px-4 font-medium" data-tauri-drag-region>
-        Vault
+      <header className="flex h-10 shrink-0 items-center border-b px-4" data-tauri-drag-region>
+        <Heading level={1} tier="title-body">
+          Vault
+        </Heading>
       </header>
       {children}
     </section>
@@ -265,17 +250,26 @@ function VaultBody({
   targets: readonly CopyTarget[]
   actions: EntryActions
 }) {
-  if (!connected) return <p className="px-4 py-3 text-muted-foreground">{label} is not connected.</p>
-  if (loaded === null) return <p className="px-4 py-3 text-muted-foreground">Loading…</p>
-  if (loaded.entries === null) {
+  if (!connected) {
     return (
-      <p className="px-4 py-3 break-words text-destructive" role="alert">
-        {loaded.error}
-      </p>
+      <Text className="px-4 py-3" tone="neutral">
+        {label} is not connected.
+      </Text>
     )
   }
-  if (loaded.entries.length === 0) return <p className="px-4 py-3 text-muted-foreground">No entries in {label} yet.</p>
+  if (loaded === null) {
+    return (
+      <div className="flex items-center gap-2 px-4 py-3">
+        <Spinner size="sm" tone="neutral" />
+        <Text tone="neutral">Loading…</Text>
+      </div>
+    )
+  }
+  if (loaded.entries === null) {
+    return <Alert className="mx-4 my-3 break-words" description={loaded.error} size="compact" variant="error" />
+  }
+  if (loaded.entries.length === 0) return <EmptyState icon="key" size="compact" title={`No entries in ${label} yet.`} />
   const entries = matching(loaded.entries, query)
-  if (entries.length === 0) return <p className="px-4 py-3 break-words text-muted-foreground">No entry matches “{query.trim()}”.</p>
+  if (entries.length === 0) return <EmptyState icon="search" size="compact" title={`No entry matches “${query.trim()}”.`} />
   return <EntryList actions={actions} entries={entries} revealed={revealed} targets={targets} />
 }

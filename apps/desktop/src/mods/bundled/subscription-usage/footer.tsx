@@ -1,9 +1,8 @@
-import { Fragment, useEffect } from "react"
+import { useEffect } from "react"
+import { DescriptionList, HoverCard, Text } from "rift-ds"
 
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
-import { cn } from "@/lib/utils"
 
 import type { UsageItem, UsageProvider } from "../../api"
 
@@ -60,41 +59,65 @@ function useReadings(providers: readonly UsageProvider[]): ReadonlyMap<string, R
   return readingsStore.use((readings) => readings)
 }
 
-function usageColor(percent: number | undefined): string {
-  if (percent === undefined || percent < WARM) return "text-foreground"
-  if (percent < HOT) return "text-amber-400"
-  return "text-destructive"
+function usageTone(percent: number | undefined): "default" | "warning" | "error" {
+  if (percent === undefined || percent < WARM) return "default"
+  if (percent < HOT) return "warning"
+  return "error"
 }
 
 function Value({ item }: { item: UsageItem }) {
   return (
     <span className="flex items-center gap-1 whitespace-nowrap">
-      <span className="text-muted-foreground">{item.label}</span>
-      <span className={cn("transition-colors duration-300", usageColor(item.percent))}>{item.text}</span>
+      <Text as="span" tier="caption" tone="neutral">
+        {item.label}
+      </Text>
+      <Text as="span" className="transition-colors duration-300" numeric tier="caption" tone={usageTone(item.percent)}>
+        {item.text}
+      </Text>
     </span>
   )
 }
 
 export function ProviderCard({ provider, reading }: { provider: UsageProvider; reading: Reading | undefined }) {
   return (
-    <div className="flex flex-col gap-2 text-[12px]" data-usage-card={provider.id}>
-      <span className="font-medium text-foreground">{provider.name}</span>
-      {reading?.error ? <p className="text-destructive">{reading.error}</p> : null}
+    <div className="flex flex-col gap-2" data-usage-card={provider.id}>
+      <Text as="span" tier="paragraph-sm" weight="emphasis">
+        {provider.name}
+      </Text>
+      {reading?.error ? (
+        <Text tier="paragraph-sm" tone="error">
+          {reading.error}
+        </Text>
+      ) : null}
       {reading ? (
-        <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-1">
-          {reading.items?.map((item, index) => (
-            <Fragment key={index}>
-              <dt className="text-foreground">{item.detail ?? item.label}</dt>
-              <dd className={cn("text-right whitespace-nowrap tabular-nums", usageColor(item.percent))}>{item.text}</dd>
-            </Fragment>
-          ))}
-          <dt className="text-muted-foreground">Updated</dt>
-          <dd className="text-right whitespace-nowrap text-muted-foreground tabular-nums">
-            {new Date(reading.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-          </dd>
-        </dl>
+        <DescriptionList
+          align="end"
+          items={[
+            ...(reading.items ?? []).map((item) => ({
+              term: <Text as="span" tier="paragraph-sm">{item.detail ?? item.label}</Text>,
+              details: (
+                <Text as="span" className="whitespace-nowrap" numeric tier="paragraph-sm" tone={usageTone(item.percent)}>
+                  {item.text}
+                </Text>
+              ),
+            })),
+            {
+              term: "Updated",
+              details: (
+                <Text as="span" className="whitespace-nowrap" numeric tier="paragraph-sm" tone="neutral">
+                  {new Date(reading.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                </Text>
+              ),
+            },
+          ]}
+          layout="inline"
+          size="compact"
+          termWidth="wide"
+        />
       ) : (
-        <p className="text-muted-foreground">Reading…</p>
+        <Text tier="paragraph-sm" tone="neutral">
+          Reading…
+        </Text>
       )}
     </div>
   )
@@ -103,24 +126,29 @@ export function ProviderCard({ provider, reading }: { provider: UsageProvider; r
 function ProviderUsage({ provider, reading }: { provider: UsageProvider; reading: Reading | undefined }) {
   const Icon = provider.icon
   return (
-    <HoverCard>
-      <HoverCardTrigger
-        render={<div />}
+    <HoverCard className="h-full" content={<ProviderCard provider={provider} reading={reading} />} position="top">
+      <button
         aria-label={provider.name}
-        className="flex h-full cursor-default items-center gap-2 rounded-md px-1.5 transition-colors duration-100 hover:bg-accent/60"
+        className="flex h-full cursor-default items-center gap-2 rounded-md px-1.5 transition-colors duration-100 hover:bg-(--color-bg-container-secondary)"
         data-provider={provider.id}
         data-state={reading === undefined ? "reading" : reading.error === null ? "ok" : "error"}
+        type="button"
       >
-        <span className={cn("flex shrink-0", reading?.error ? "text-muted-foreground/60" : "text-foreground")}>
+        <Text as="span" className="flex shrink-0" tone={reading?.error ? "neutral" : "default"}>
           <Icon size={13} />
-        </span>
-        {reading === undefined ? <span className="text-muted-foreground">…</span> : null}
-        {reading?.error ? <span className="text-destructive">!</span> : null}
+        </Text>
+        {reading === undefined ? (
+          <Text as="span" tier="caption" tone="neutral">
+            …
+          </Text>
+        ) : null}
+        {reading?.error ? (
+          <Text as="span" tier="caption" tone="error">
+            !
+          </Text>
+        ) : null}
         {reading?.items?.map((item, index) => <Value key={index} item={item} />)}
-      </HoverCardTrigger>
-      <HoverCardContent className="w-auto min-w-64 max-w-sm" side="top">
-        <ProviderCard provider={provider} reading={reading} />
-      </HoverCardContent>
+      </button>
     </HoverCard>
   )
 }
@@ -130,7 +158,11 @@ export function UsageBar({ providers, readings }: { providers: readonly UsagePro
     <div className="flex h-full min-w-0 items-center justify-end gap-1 overflow-hidden" data-usage-bar="">
       {providers.map((provider, index) => (
         <div key={provider.id} className="flex h-full items-center gap-1">
-          {index > 0 ? <span className="text-muted-foreground/50">·</span> : null}
+          {index > 0 ? (
+            <Text as="span" tier="caption" tone="neutral">
+              ·
+            </Text>
+          ) : null}
           <ProviderUsage provider={provider} reading={readings.get(provider.id)} />
         </div>
       ))}
