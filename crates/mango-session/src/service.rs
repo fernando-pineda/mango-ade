@@ -297,27 +297,7 @@ impl SessionService {
         {
             return Err(KeysError::NotAllowed(blocking(harness, prompt)));
         }
-        let menu = |prompt: &Option<InteractivePrompt>| {
-            prompt.as_ref().map(|prompt| {
-                let labels: Vec<String> = prompt
-                    .options
-                    .iter()
-                    .map(|option| option.label.clone())
-                    .collect();
-                (prompt.kind, labels)
-            })
-        };
-        let mut sent = 0;
-        for key in keys {
-            if sent > 0 && menu(&self.showing(session).await?) != menu(&showing) {
-                break;
-            }
-            self.0
-                .forward(session, ToHolder::Input(key.bytes()))
-                .await?;
-            sent += 1;
-            tokio::time::sleep(KEY_SETTLE).await;
-        }
+        let sent = self.press(session, keys, &showing).await?;
         if showing.is_some() {
             live.reset_prompt_ready();
         }
@@ -343,40 +323,75 @@ impl SessionService {
             .map_err(SessionError::from)?
             .ok_or(SessionError::NotFound(session))?;
         let Some(harness) = harness(&live, Some(&stored)) else {
-            return Err(TrustError::Skipped(
-                "the worker does not run a recognised coding agent".to_owned(),
-            ));
+            return Ok(None);
         };
         if let Some(reason) = trust::refusal(&stored.cwd) {
             return Err(TrustError::Skipped(reason));
         }
         live.wait_until_prompt_ready(false, STARTUP_READY_TIMEOUT, STARTUP_QUIET)
             .await?;
-        let Some(prompt) = self
-            .showing(session)
-            .await?
-            .filter(|prompt| prompt.kind == PromptKind::Trust)
+        let screen = self.0.read(session, PROMPT_SCAN_LINES).await?;
+        let Some(prompt) =
+            prompt_gate::detect(&screen).filter(|prompt| prompt.kind == PromptKind::Trust)
         else {
             return Ok(None);
         };
+        if !trust::names(&screen, &stored.cwd) {
+            return Err(TrustError::Skipped(
+                "the trust prompt does not name the worker's folder".to_owned(),
+            ));
+        }
         let Some(keys) = trust::accept_keys(&prompt.options) else {
             return Err(TrustError::Skipped(
                 "the trust prompt has no single yes and no option to choose from".to_owned(),
             ));
         };
-        for key in &keys {
-            self.0
-                .forward(session, ToHolder::Input(key.bytes()))
-                .await?;
-            tokio::time::sleep(KEY_SETTLE).await;
-        }
+        let sent = self.press(session, &keys, &Some(prompt.clone())).await?;
         live.reset_prompt_ready();
+        if sent as usize != keys.len() {
+            return Err(TrustError::Skipped(
+                "the trust prompt changed before it was accepted".to_owned(),
+            ));
+        }
         eprintln!(
             "accepted the workspace trust prompt of session {} ({harness}) in {} with {keys:?}",
             session.0,
             stored.cwd.display()
         );
         Ok(Some(blocking(Some(harness), prompt)))
+    }
+
+    async fn press(
+        &self,
+        session: SessionId,
+        keys: &[Key],
+        showing: &Option<InteractivePrompt>,
+    ) -> Result<u32, SessionError> {
+        let menu = |prompt: &Option<InteractivePrompt>| {
+            prompt.as_ref().map(|prompt| {
+                let labels: Vec<String> = prompt
+                    .options
+                    .iter()
+                    .map(|option| option.label.clone())
+                    .collect();
+                (prompt.kind, labels)
+            })
+        };
+        let mut sent = 0;
+        for key in keys {
+            if menu(&self.showing(session).await?) != menu(showing) {
+                break;
+            }
+            self.0
+                .forward(session, ToHolder::Input(key.bytes()))
+                .await?;
+            sent += 1;
+            tokio::time::sleep(KEY_SETTLE).await;
+            if showing.is_some() && !key.moves_selection() {
+                break;
+            }
+        }
+        Ok(sent)
     }
 
     async fn showing(&self, session: SessionId) -> Result<Option<InteractivePrompt>, SessionError> {

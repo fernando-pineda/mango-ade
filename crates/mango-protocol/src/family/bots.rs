@@ -341,6 +341,13 @@ impl Key {
         })
     }
 
+    pub fn moves_selection(self) -> bool {
+        matches!(
+            self,
+            Self::Up | Self::Down | Self::Left | Self::Right | Self::Tab
+        )
+    }
+
     pub fn bytes(self) -> Vec<u8> {
         match self {
             Self::Enter => b"\r".to_vec(),
@@ -771,6 +778,27 @@ mod tests {
         assert_eq!(postcard::to_stdvec(&Role::Compaction).unwrap(), vec![3]);
         assert_eq!(postcard::to_stdvec(&Action::Agents).unwrap(), vec![0]);
         assert_eq!(postcard::to_stdvec(&Action::Bots).unwrap(), vec![16]);
+        let agent = SessionId(1);
+        assert_eq!(
+            postcard::to_stdvec(&Action::RenameAgent {
+                agent,
+                name: String::new(),
+            })
+            .unwrap()[0],
+            20
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Action::AgentPrompt { agent }).unwrap()[0],
+            21
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Action::SendKeys {
+                agent,
+                keys: vec![Key::Enter, Key::CtrlC],
+            })
+            .unwrap(),
+            vec![22, 1, 2, 0, 12]
+        );
 
         let incoming = BotsRequest::ReceivePeerMessage {
             bot: BotId(2),

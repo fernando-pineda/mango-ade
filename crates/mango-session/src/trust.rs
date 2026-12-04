@@ -23,14 +23,26 @@ pub(crate) fn refusal(cwd: &Path) -> Option<String> {
     if metadata.mode() & 0o022 != 0 {
         return Some(format!("{} is writable by other users", dir.display()));
     }
-    None
+    dir.ancestors().skip(1).find_map(|ancestor| {
+        let mode = ancestor.metadata().ok()?.mode();
+        (mode & 0o022 != 0 && mode & 0o1000 == 0)
+            .then(|| format!("{} can be replaced by other users", ancestor.display()))
+    })
+}
+
+pub(crate) fn names(screen: &str, cwd: &Path) -> bool {
+    let shown = |dir: &Path| dir.to_str().is_some_and(|dir| screen.contains(dir));
+    shown(cwd) || cwd.canonicalize().is_ok_and(|dir| shown(&dir))
 }
 
 pub(crate) fn accept_keys(options: &[PromptOption]) -> Option<Vec<Key>> {
-    let affirmative: Vec<&PromptOption> = options.iter().filter(|option| accepts(option)).collect();
+    let affirmative: Vec<&PromptOption> = options.iter().filter(affirms).collect();
     let [accept] = affirmative.as_slice() else {
         return None;
     };
+    if negates(&label(accept)) {
+        return None;
+    }
     let selected: Vec<&PromptOption> = options.iter().filter(|option| option.selected).collect();
     let [selected] = selected.as_slice() else {
         return None;
@@ -48,15 +60,22 @@ pub(crate) fn accept_keys(options: &[PromptOption]) -> Option<Vec<Key>> {
     Some(keys)
 }
 
-fn accepts(option: &&PromptOption) -> bool {
-    let label = option.label.to_ascii_lowercase();
-    (label.starts_with("yes") || label.starts_with("trust"))
-        && !NEGATIONS.iter().any(|word| label.contains(word))
+fn label(option: &PromptOption) -> String {
+    option.label.to_ascii_lowercase()
+}
+
+fn negates(label: &str) -> bool {
+    NEGATIONS.iter().any(|word| label.contains(word))
+}
+
+fn affirms(option: &&PromptOption) -> bool {
+    let label = label(option);
+    label.starts_with("yes") || label.starts_with("trust")
 }
 
 fn declines(option: &PromptOption) -> bool {
-    let label = option.label.to_ascii_lowercase();
-    label.starts_with("no") || NEGATIONS.iter().any(|word| label.contains(word))
+    let label = label(option);
+    !affirms(&option) && (label.starts_with("no") || negates(&label))
 }
 
 #[cfg(test)]
@@ -109,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bypass_mode_warning_is_not_a_trust_prompt() {
+    fn a_bypass_mode_warning_is_a_permission_prompt_and_never_accepted() {
         let warning = "\
 WARNING: Claude Code running in Bypass Permissions mode
 In Bypass Permissions mode, Claude Code will not ask for your approval before running
@@ -120,9 +139,13 @@ Permissions mode.
   2. Yes, I accept
 
 Enter to confirm · Esc to cancel";
-        assert_ne!(
+        assert_eq!(
             detect(warning).map(|prompt| prompt.kind),
-            Some(PromptKind::Trust)
+            Some(PromptKind::Permission)
+        );
+        assert_eq!(
+            keys("Do you trust this folder?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. Exit"),
+            None
         );
     }
 
@@ -140,6 +163,25 @@ Enter to confirm · Esc to cancel";
 
         assert!(refusal(Path::new("/")).unwrap().contains("root"));
         assert!(refusal(&dir.join("missing")).is_some());
+
+        let inner = dir.join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::set_permissions(&inner, Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            refusal(&inner)
+                .unwrap()
+                .contains("can be replaced by other users")
+        );
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(refusal(&inner), None);
+        assert!(names(
+            "Accessing workspace:\n /srv/project\n",
+            Path::new("/srv/project")
+        ));
+        assert!(!names(
+            "Accessing workspace:\n /srv/other\n",
+            Path::new("/srv/project")
+        ));
         std::fs::remove_dir_all(&dir).unwrap();
         if rustix::process::geteuid().as_raw() != 0 {
             assert!(refusal(Path::new("/usr")).unwrap().contains("another user"));

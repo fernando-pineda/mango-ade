@@ -182,7 +182,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "send_keys",
-            description: "Press keys in one of your workers' terminals to answer an interactive prompt or pick a menu option, for example down then enter to choose the second option. Read the prompt with agent_prompt first. When the screen shows a workspace trust, permission or login prompt, the keys are sent only if the owner allowed you to answer that kind of prompt, and sending stops as soon as the prompt changes. Returns JSON with the keys sent and the prompt still showing.",
+            description: "Press keys in one of your workers' terminals to answer an interactive prompt or pick a menu option, for example down then enter to choose the second option. Read the prompt with agent_prompt first. When the screen shows a workspace trust, permission or login prompt, the keys are sent only if the owner allowed you to answer that kind of prompt, and sending stops at the key that answers it or as soon as the prompt changes, so one call answers at most one prompt. Returns JSON with the keys sent and the prompt still showing.",
             input_schema: || {
                 object(
                     json!({

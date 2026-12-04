@@ -363,7 +363,7 @@ const TRUST_MENU: &str = r#"#!/bin/sh
 stty -icanon -echo min 1 time 0
 selected=0
 draw() {
-  printf '\033[H\033[J Quick safety check: Is this a project you created or one you trust?\n\n'
+  printf '\033[H\033[J Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n' "$PWD"
   if [ "$selected" = 0 ]; then
     printf ' ❯ No, exit\n   Yes, I trust this folder\n'
   else
