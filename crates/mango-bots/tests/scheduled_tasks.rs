@@ -142,7 +142,7 @@ impl TestNode {
             BotsConfig {
                 state_dir: dir.join("bots"),
                 providers_file: agent.providers_file(),
-                mango_program: PathBuf::from("mango"),
+                mango_program: agent.mango_program(),
                 daemon_socket: socket.clone(),
                 composio_base_url: None,
                 mcp_home: None,
