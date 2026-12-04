@@ -32,6 +32,17 @@ models = [
     { id = "glm-5.3", name = "GLM-5.3" },
     { id = "glm-5.3-flash", name = "GLM-5.3-Flash" },
 ]
+efforts = [
+    { id = "low", name = "Low" },
+    { id = "medium", name = "Medium" },
+    { id = "high", name = "High" },
+    { id = "xhigh", name = "Xhigh" },
+    { id = "max", name = "Max" },
+]
+
+[provider.model_env]
+ANTHROPIC_CUSTOM_MODEL_OPTION = "{model}"
+ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES = "effort,xhigh_effort,max_effort,thinking"
 
 [provider.env]
 ENABLE_CLAUDEAI_MCP_SERVERS = "false"
