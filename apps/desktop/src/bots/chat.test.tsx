@@ -20,7 +20,7 @@ import { historyToUi, type BotUIMessage } from "./chunks"
 import { BOT_DRAFTS_STORAGE_KEY, clearBotDraft, getBotDraft, setBotDraft } from "./drafts"
 import type { DynamicToolUIPart } from "ai"
 import type { Bot, Effort } from "./ipc"
-import { AssistantParts, ToolGroupRow } from "./parts"
+import { AssistantParts } from "./parts"
 import { BotQueuePanel } from "./queue-panel"
 import {
   botsStore,
@@ -182,7 +182,8 @@ describe("BotChat", () => {
     expect(html).toContain('data-slot="bubble"')
     expect(html).toContain("Check example.com and summarize")
     expect(html).toContain('data-slot="trace"')
-    expect(html).toContain("Thought")
+    expect(html).toContain("Reasoning")
+    expect(html).not.toContain("Thought")
     expect(html).toContain("Open https://example.com")
     expect(html).toContain('sandbox=""')
     expect(html).toContain('data-slot="markdown"')
@@ -1534,10 +1535,30 @@ function countOccurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1
 }
 
-describe("AssistantParts repeated tool collapsing", () => {
-  it("collapses N consecutive identical completed tool calls into one row with counter and splits distinct tool names", () => {
+const TOOL_CALL = 'data-slot="tool-call"'
+const STEP_TRIGGER = 'aria-expanded="false" data-slot="trace-collapsible-trigger"'
+
+describe("AssistantParts renders every step on its own", () => {
+  it("renders three consecutive bash calls as three compact lines, each with its own dropdown", () => {
+    const parts = [
+      bashPart("1", "git status", "output-available", "clean"),
+      bashPart("2", "pnpm test", "output-available", "42 passed"),
+      bashPart("3", "pnpm build", "output-available", "built"),
+    ]
+
+    const html = renderToStaticMarkup(<AssistantParts parts={parts} streaming={false} />)
+    expect(countOccurrences(html, TOOL_CALL)).toBe(3)
+    expect(countOccurrences(html, ">bash</span>")).toBe(3)
+    expect(countOccurrences(html, ">Done</span>")).toBe(3)
+    for (const command of ["git status", "pnpm test", "pnpm build"]) expect(html).toContain(command)
+    expect(countOccurrences(html, STEP_TRIGGER)).toBe(3)
+    expect(html).not.toContain(">Output<")
+    expect(html).not.toContain("×")
+  })
+
+  it("never merges a run of identical tool calls into a counter row", () => {
     const parts: DynamicToolUIPart[] = [
-      ...Array.from({ length: 7 }, (_, index) => bashPart(String(index + 1), `cmd-${String(index + 1)}`)),
+      ...Array.from({ length: 7 }, (_, index) => bashPart(String(index + 1), "ls")),
       {
         type: "dynamic-tool",
         toolCallId: "8",
@@ -1550,111 +1571,77 @@ describe("AssistantParts repeated tool collapsing", () => {
         type: "dynamic-tool",
         toolCallId: "9",
         toolName: "tool_call",
-        input: { tool: "read_file", input: '{"path":"b.ts"}' },
+        input: { tool: "read_file", input: '{"path":"a.ts"}' },
         state: "output-available",
-        output: { type: "text", text: "b" },
+        output: { type: "text", text: "a" },
       },
     ]
 
     const html = renderToStaticMarkup(<AssistantParts parts={parts} streaming={false} />)
-    expect(countOccurrences(html, 'data-slot="trace-collapsible"')).toBe(2)
-    expect(countOccurrences(html, 'data-slot="trace-line"')).toBe(2)
-    expect(html).toContain(">bash</span>")
-    expect(html).toContain(">×7</span>")
-    expect(html).toContain(">read_file</span>")
-    expect(html).toContain(">×2</span>")
-    expect(html).toContain('aria-expanded="false"')
-    expect(html).not.toContain('data-slot="trace-collapsible-content"')
+    expect(countOccurrences(html, TOOL_CALL)).toBe(9)
+    expect(countOccurrences(html, ">bash</span>")).toBe(7)
+    expect(countOccurrences(html, ">read_file</span>")).toBe(2)
+    expect(countOccurrences(html, STEP_TRIGGER)).toBe(9)
+    expect(html).not.toMatch(/×\d/)
   })
 
-  it("reveals all N individual tool calls when the collapsed group is expanded", () => {
-    const parts = Array.from({ length: 7 }, (_, index) =>
-      bashPart(String(index + 1), `echo step-${String(index + 1)}`, "output-available", `out-${String(index + 1)}`),
-    )
-
-    const html = renderToStaticMarkup(<ToolGroupRow defaultOpen parts={parts} streaming={false} />)
-    expect(html).toContain('aria-expanded="true"')
-    expect(html).toContain('data-slot="trace-collapsible-content"')
-    expect(countOccurrences(html, 'data-slot="trace-line"')).toBe(8)
-    for (let index = 1; index <= 7; index += 1) {
-      expect(html).toContain(`echo step-${String(index)}`)
-    }
-  })
-
-  it("breaks groups on errored or denied calls and keeps errors prominently highlighted", () => {
+  it("marks failed and denied calls as errors on their own items", () => {
     const parts: DynamicToolUIPart[] = [
       bashPart("1", "ls"),
-      bashPart("2", "pwd"),
-      bashPart("3", "bad-cmd", "output-error", "exit code 127"),
-      bashPart("4", "denied-cmd", "output-denied"),
-      bashPart("5", "echo after-1"),
-      bashPart("6", "echo after-2"),
+      bashPart("2", "bad-cmd", "output-error", "exit code 127"),
+      bashPart("3", "denied-cmd", "output-denied"),
+      bashPart("4", "echo after"),
     ]
 
     const html = renderToStaticMarkup(<AssistantParts parts={parts} streaming={false} />)
-    expect(countOccurrences(html, 'data-slot="trace-collapsible"')).toBe(4)
-    expect(countOccurrences(html, ">×2</span>")).toBe(2)
-    expect(countOccurrences(html, 'data-status="error"')).toBe(2)
-    expect(html).not.toContain(">×4</span>")
-    expect(html).not.toContain(">×6</span>")
+    expect(countOccurrences(html, TOOL_CALL)).toBe(4)
+    expect(countOccurrences(html, `${TOOL_CALL} data-status="error"`)).toBe(2)
+    expect(countOccurrences(html, ">Failed</span>")).toBe(2)
+    expect(countOccurrences(html, STEP_TRIGGER)).toBe(4)
   })
 
-  it("keeps a currently running tool call visible as an active row with spinner", () => {
-    const parts: DynamicToolUIPart[] = [
-      bashPart("1", "git status"),
-      bashPart("2", "pnpm typecheck"),
-      bashPart("3", "pnpm test"),
-      bashPart("4", "pnpm build", "input-available"),
-    ]
+  it("shows a running call with its input while the reply streams", () => {
+    const parts: DynamicToolUIPart[] = [bashPart("1", "git status"), bashPart("2", "pnpm build", "input-available")]
 
     const html = renderToStaticMarkup(<AssistantParts parts={parts} streaming />)
-    expect(countOccurrences(html, 'data-slot="trace-collapsible"')).toBe(2)
-    expect(html).toContain(">×3</span>")
-    expect(countOccurrences(html, 'data-status="running"')).toBe(1)
+    expect(countOccurrences(html, TOOL_CALL)).toBe(2)
+    expect(countOccurrences(html, `${TOOL_CALL} data-status="running"`)).toBe(1)
+    expect(html).toContain(">Running</span>")
+    expect(html).toContain("pnpm build")
   })
 
-  it("preserves single tool calls, reasoning steps, and show_artifact rendering", () => {
-    const history: BotUIMessage[] = [
+  it("renders reasoning as its own named dropdown next to tools and artifacts", () => {
+    const parts: BotUIMessage["parts"] = [
+      { type: "reasoning", text: "Planning the checks", state: "done" },
+      bashPart("1", "echo 1"),
+      bashPart("2", "echo 2"),
       {
-        id: "a-mixed",
-        role: "assistant",
-        parts: [
-          { type: "reasoning", text: "Planning checks", state: "done" },
-          bashPart("1", "echo 1"),
-          bashPart("2", "echo 2"),
-          bashPart("3", "echo 3"),
-          {
-            type: "dynamic-tool",
-            toolCallId: "4",
-            toolName: "show_artifact",
-            input: { title: "Check Report", kind: "markdown", language: null, content: "All good" },
-            state: "output-available",
-            output: { type: "text", text: "ok" },
-          },
-          {
-            type: "dynamic-tool",
-            toolCallId: "5",
-            toolName: "web_search",
-            input: { query: "vitest", max_results: 3 },
-            state: "output-available",
-            output: { type: "text", text: "results" },
-          },
-          bashPart("6", "echo 4"),
-          bashPart("7", "echo 5"),
-        ],
+        type: "dynamic-tool",
+        toolCallId: "3",
+        toolName: "show_artifact",
+        input: { title: "Check Report", kind: "markdown", language: null, content: "All good" },
+        state: "output-available",
+        output: { type: "text", text: "ok" },
+      },
+      {
+        type: "dynamic-tool",
+        toolCallId: "4",
+        toolName: "web_search",
+        input: { query: "vitest", max_results: 3 },
+        state: "output-available",
+        output: { type: "text", text: "results" },
       },
     ]
 
-    const first = history[0]
-    expect(first).toBeDefined()
-    if (first === undefined) return
-    const html = renderToStaticMarkup(<AssistantParts parts={first.parts} streaming={false} />)
-    expect(html).toContain("Thought")
-    expect(html).toContain(">×3</span>")
+    const html = renderToStaticMarkup(<AssistantParts parts={parts} streaming={false} />)
+    expect(countOccurrences(html, 'data-slot="reasoning-step"')).toBe(1)
+    expect(html).toContain(">Reasoning</span>")
+    expect(html).not.toContain("Thought")
+    expect(countOccurrences(html, TOOL_CALL)).toBe(3)
+    expect(countOccurrences(html, STEP_TRIGGER)).toBe(4)
     expect(html).toContain("Check Report")
     expect(html).toContain("All good")
     expect(html).toContain('Search &quot;vitest&quot;')
-    expect(html).toContain(">×2</span>")
-    expect(html).not.toContain(">×1</span>")
   })
 })
+

@@ -1,9 +1,8 @@
-import { useState, type ReactNode } from "react"
+import type { ReactNode } from "react"
 import type { DynamicToolUIPart, UIMessage } from "ai"
 import * as v from "valibot"
 
 import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
-import { CircleCheckIcon } from "@/components/animate-ui/icons/circle-check"
 import { CircleXIcon } from "@/components/animate-ui/icons/circle-x"
 import { EyeIcon } from "@/components/animate-ui/icons/eye"
 import { FileIcon } from "@/components/animate-ui/icons/file"
@@ -150,12 +149,6 @@ function toolLabel(part: DynamicToolUIPart, action: BotAction | null): string {
   return action === null ? `Unknown tool ${part.toolName}` : toolTitle(action)
 }
 
-function toolGroupKey(part: DynamicToolUIPart, action: BotAction | null): string | null {
-  const outcome = asOutcome(part)
-  if (part.state !== "output-available" || outcome?.type === "failed") return null
-  return `${part.toolName}\0${toolLabel(part, action)}`
-}
-
 function formatInput(action: BotAction | null, input: DynamicToolUIPart["input"]): string | null {
   if (action?.name === "tool_call") {
     const raw = action.input.trim()
@@ -267,43 +260,49 @@ function ToolDetailCodeBlock({
   )
 }
 
-function ReasoningRow({ text, running }: { text: string; running: boolean }) {
-  const [open, setOpen] = useState<boolean>()
+function StepItem({ line, children }: { line: ReactNode; children: ReactNode }) {
+  if (children === null) return line
   return (
-    <TraceCollapsible open={open ?? running} onOpenChange={setOpen}>
-      <TraceCollapsibleTrigger>
-        <TraceLine status={running ? "running" : undefined}>
-          <TraceIcon>
-            {running ? <LoaderIcon animate loop size={14} /> : <CircleCheckIcon size={14} />}
-          </TraceIcon>
-          <TraceTitle>{running ? "Thinking" : "Thought"}</TraceTitle>
-        </TraceLine>
-      </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>
-        <CollapsibleText fadeClassName="from-background" text={text}>
-          <span className="block whitespace-pre-wrap">{text}</span>
-        </CollapsibleText>
-      </TraceCollapsibleContent>
+    <TraceCollapsible>
+      <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+      <TraceCollapsibleContent className="flex flex-col gap-2">{children}</TraceCollapsibleContent>
     </TraceCollapsible>
   )
 }
 
-function ToolRow({
-  part,
-  streaming,
-  showSummary = false,
-}: {
-  part: DynamicToolUIPart
-  streaming: boolean
-  showSummary?: boolean
-}) {
+function ReasoningRow({ text, running }: { text: string; running: boolean }) {
+  return (
+    <div className="min-w-0" data-slot="reasoning-step">
+      <StepItem
+        line={
+          <TraceLine status={running ? "running" : undefined}>
+            <TraceIcon>
+              {running ? <LoaderIcon animate loop size={14} /> : <SparklesIcon size={14} />}
+            </TraceIcon>
+            <TraceTitle>{running ? "Thinking" : "Reasoning"}</TraceTitle>
+          </TraceLine>
+        }
+      >
+        {text.length > 0 ? <p className="whitespace-pre-wrap">{text}</p> : null}
+      </StepItem>
+    </div>
+  )
+}
+
+function toolStatusLabel(status: "running" | "error" | undefined): string {
+  if (status === "running") return "Running"
+  if (status === "error") return "Failed"
+  return "Done"
+}
+
+function ToolRow({ part, streaming }: { part: DynamicToolUIPart; streaming: boolean }) {
   const action = asAction(part)
   const outcome = asOutcome(part)
   const failed = part.state === "output-error" || part.state === "output-denied" || outcome?.type === "failed"
   const done = part.state === "output-available" && !failed
   const status = failed ? "error" : done ? undefined : streaming ? "running" : "error"
   const title = toolLabel(part, action)
-  const summary = showSummary ? compactInputSummary(action, part.input) : null
+  const summary = compactInputSummary(action, part.input)
   const inputText = formatInput(action, part.input)
   const errorText =
     part.state === "output-error"
@@ -315,120 +314,42 @@ function ToolRow({
           : null
   const hasDetails = inputText !== null || errorText !== null || outcome !== null
 
-  const line = (
-    <TraceLine status={status}>
-      <TraceIcon>{toolIcon(action, status)}</TraceIcon>
-      <TraceTitle>{title}</TraceTitle>
-      {summary === null ? null : <TraceDescription className="min-w-0 shrink truncate">{summary}</TraceDescription>}
-    </TraceLine>
-  )
-
-  if (!hasDetails) return line
-
   return (
-    <TraceCollapsible defaultOpen={outcome?.type === "image"}>
-      <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
-      <TraceCollapsibleContent className="flex flex-col gap-2">
-        {inputText === null ? null : <ToolDetailCodeBlock title="Parameters" value={inputText} />}
-        {errorText === null ? null : <ToolDetailCodeBlock title="Error" value={errorText} variant="destructive" />}
-        {outcome?.type === "text" ? <ToolDetailCodeBlock title="Result" value={outcome.text} /> : null}
-        {outcome?.type === "image" ? (
-          <img alt="What the bot's screen showed" className="max-h-96 max-w-full self-start rounded-md border" src={screenshotSource(outcome.data)} />
+    <div className="min-w-0" data-slot="tool-call" data-status={status ?? "done"}>
+      <StepItem
+        line={
+          <TraceLine status={status}>
+            <TraceIcon>{toolIcon(action, status)}</TraceIcon>
+            <TraceTitle className="shrink-0">{title}</TraceTitle>
+            {summary === null ? null : <TraceDescription className="min-w-0 shrink truncate">{summary}</TraceDescription>}
+            <TraceDescription data-slot="tool-call-status">{toolStatusLabel(status)}</TraceDescription>
+          </TraceLine>
+        }
+      >
+        {hasDetails ? (
+          <>
+            {inputText === null ? null : <ToolDetailCodeBlock title="Input" value={inputText} />}
+            {errorText === null ? null : <ToolDetailCodeBlock title="Error" value={errorText} variant="destructive" />}
+            {outcome?.type === "text" ? <ToolDetailCodeBlock title="Output" value={outcome.text} /> : null}
+            {outcome?.type === "image" ? (
+              <img alt="What the bot's screen showed" className="max-h-96 max-w-full self-start rounded-md border" src={screenshotSource(outcome.data)} />
+            ) : null}
+          </>
         ) : null}
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+      </StepItem>
+    </div>
   )
 }
 
-export function ToolGroupRow({
-  parts,
-  streaming,
-  defaultOpen = false,
-}: {
-  parts: readonly DynamicToolUIPart[]
-  streaming: boolean
-  defaultOpen?: boolean
-}) {
-  const first = parts[0]
-  if (first === undefined) return null
-  const action = asAction(first)
-  const title = toolLabel(first, action)
-
-  return (
-    <TraceCollapsible defaultOpen={defaultOpen}>
-      <TraceCollapsibleTrigger>
-        <TraceLine>
-          <TraceIcon>{toolIcon(action, undefined)}</TraceIcon>
-          <TraceTitle>{title}</TraceTitle>
-          <TraceDescription>{`×${String(parts.length)}`}</TraceDescription>
-        </TraceLine>
-      </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>
-        <Trace>
-          {parts.map((part, index) => (
-            <ToolRow key={`${part.toolCallId}-${String(index)}`} part={part} showSummary streaming={streaming} />
-          ))}
-        </Trace>
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
-  )
-}
-
-type TraceStep =
-  | { kind: "single"; part: StepPart }
-  | { kind: "tool-group"; parts: DynamicToolUIPart[] }
-
-function groupTraceSteps(steps: readonly StepPart[]): TraceStep[] {
-  const grouped: TraceStep[] = []
-  let pending: { key: string; parts: DynamicToolUIPart[] } | null = null
-
-  const flush = () => {
-    if (pending === null) return
-    const [first] = pending.parts
-    if (pending.parts.length === 1 && first !== undefined) {
-      grouped.push({ kind: "single", part: first })
-    } else {
-      grouped.push({ kind: "tool-group", parts: pending.parts })
-    }
-    pending = null
+function StepRow({ part, streaming }: { part: StepPart; streaming: boolean }) {
+  if (part.type === "reasoning") {
+    return <ReasoningRow running={part.state === "streaming"} text={part.text} />
   }
-
-  for (const step of steps) {
-    if (step.type === "reasoning") {
-      flush()
-      grouped.push({ kind: "single", part: step })
-      continue
-    }
-    const key = toolGroupKey(step, asAction(step))
-    if (key === null) {
-      flush()
-      grouped.push({ kind: "single", part: step })
-      continue
-    }
-    if (pending !== null && pending.key === key) {
-      pending.parts.push(step)
-    } else {
-      flush()
-      pending = { key, parts: [step] }
-    }
-  }
-
-  flush()
-  return grouped
-}
-
-function StepRow({ step, streaming }: { step: TraceStep; streaming: boolean }) {
-  if (step.kind === "tool-group") {
-    return <ToolGroupRow parts={step.parts} streaming={streaming} />
-  }
-  if (step.part.type === "reasoning") {
-    return <ReasoningRow running={step.part.state === "streaming"} text={step.part.text} />
-  }
-  return <ToolRow part={step.part} streaming={streaming} />
+  return <ToolRow part={part} streaming={streaming} />
 }
 
 type Segment =
-  | { kind: "trace"; steps: TraceStep[] }
+  | { kind: "trace"; steps: StepPart[] }
   | { kind: "artifact"; action: ArtifactAction }
   | { kind: "text"; text: string; isLast: boolean }
 
@@ -437,7 +358,7 @@ function groupParts(parts: readonly Part[]): Segment[] {
   let steps: StepPart[] = []
   const flush = () => {
     if (steps.length === 0) return
-    segments.push({ kind: "trace", steps: groupTraceSteps(steps) })
+    segments.push({ kind: "trace", steps })
     steps = []
   }
 
@@ -486,8 +407,8 @@ export function AssistantParts({
           case "trace":
             return (
               <Trace key={`trace-${String(index)}`}>
-                {segment.steps.map((step, stepIndex) => (
-                  <StepRow key={`step-${String(stepIndex)}`} step={step} streaming={streaming} />
+                {segment.steps.map((part, stepIndex) => (
+                  <StepRow key={`step-${String(stepIndex)}`} part={part} streaming={streaming} />
                 ))}
               </Trace>
             )
@@ -499,11 +420,7 @@ export function AssistantParts({
             return (
               <div key={`text-${String(index)}`} className="min-w-0 space-y-2">
                 {body.length > 0 ? (
-                  <CollapsibleText fadeClassName="from-background" text={body}>
-                    <Markdown isAnimating={streaming && segment.isLast && errorRaw === null}>
-                      {body}
-                    </Markdown>
-                  </CollapsibleText>
+                  <Markdown isAnimating={streaming && segment.isLast && errorRaw === null}>{body}</Markdown>
                 ) : null}
                 {errorRaw !== null ? (
                   <BotApiErrorCard error={errorRaw} tone={tone} onRetry={retryHandler} />
