@@ -51,7 +51,7 @@ function sampleStatus(overrides?: Partial<DictationStatus>): DictationStatus {
 }
 
 describe("DictationSection", () => {
-  it("renders local Parakeet model card, hotkey presets, and macOS permissions using shadcn primitives", () => {
+  it("renders local Parakeet model card, hotkey presets, and macOS permissions using Rift primitives", () => {
     const html = renderToStaticMarkup(<DictationSection initialStatus={sampleStatus()} />)
 
     expect(html).toContain("Dictation")
@@ -104,8 +104,9 @@ describe("DictationSection", () => {
     expect(html).toContain("Custom (OpenAI-compatible)")
     expect(html).toContain("Spanish")
     expect(html).toContain("Saved (gsk_•••9876)")
-    expect(html).toContain('data-slot="input"')
-    expect(html).toContain('data-slot="input-group"')
+    expect(html).toMatch(/<input[^>]*name="cloudModel"/)
+    expect(html).toMatch(/<input[^>]*name="cloudApiKey"[^>]*type="password"|<input[^>]*type="password"[^>]*name="cloudApiKey"/)
+    expect(html).toContain('aria-label="Show API key"')
     expect(html).toContain("Test")
     expect(html).not.toContain("halo-input")
   })

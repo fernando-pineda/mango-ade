@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { Alert, Button, Dropdown, Icon, Input, Text, TimePicker, ToggleSwitch } from "rift-ds"
 
 import { playAudioClip, unlockCallAudio } from "@/bots/calls-audio"
 import {
@@ -12,22 +13,6 @@ import {
   type VoiceSettings,
 } from "@/bots/calls-ipc"
 import { updateCachedVoiceSettings } from "@/bots/calls-store"
-import { BellIcon } from "@/components/animate-ui/icons/bell"
-import { CheckIcon } from "@/components/animate-ui/icons/check"
-import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
-import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
-import { KeyIcon } from "@/components/animate-ui/icons/key"
-import { LayersIcon } from "@/components/animate-ui/icons/layers"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { MicIcon } from "@/components/animate-ui/icons/mic"
-import { PhoneIcon, Volume2Icon } from "@/bots/call-icons"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
-import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { openUpdatesSettings } from "@/state/compatibility"
@@ -42,13 +27,13 @@ const TTS_LABELS: Record<VoiceProvider, string> = {
   mistral: "Mistral (Voxtral)",
 }
 
-const STT_LABELS: Record<SttProvider, string> = {
-  auto: "Auto (match TTS provider)",
-  "fish-audio": "Fish Audio ASR",
-  "eleven-labs": "ElevenLabs Scribe",
-  "open-ai": "OpenAI Whisper / Transcribe",
-  mistral: "Mistral Voxtral",
-}
+const STT_OPTIONS: { value: SttProvider; label: string }[] = [
+  { value: "auto", label: "Auto (match TTS provider)" },
+  { value: "fish-audio", label: "Fish Audio ASR" },
+  { value: "eleven-labs", label: "ElevenLabs Scribe" },
+  { value: "open-ai", label: "OpenAI Whisper / Transcribe" },
+  { value: "mistral", label: "Mistral Voxtral" },
+]
 
 function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
   const [loaded, setLoaded] = useState<VoiceSettings | null>(null)
@@ -216,9 +201,9 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
   if (loadError !== null) {
     return (
       <SettingsGroup data-voice-settings={snapshot.place} title={snapshot.label}>
-        <p className="py-2 text-[13px] break-words text-destructive" role="alert">
+        <Text className="py-2 break-words" role="alert" tone="error">
           {loadError}
-        </p>
+        </Text>
       </SettingsGroup>
     )
   }
@@ -226,7 +211,9 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
   if (loaded === null) {
     return (
       <SettingsGroup data-voice-settings={snapshot.place} title={snapshot.label}>
-        <p className="py-2.5 text-[13px] text-muted-foreground">Loading voice settings…</p>
+        <Text className="py-2.5" tone="neutral">
+          Loading voice settings…
+        </Text>
       </SettingsGroup>
     )
   }
@@ -239,20 +226,22 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
             loaded.protocolWarning?.message ??
             "Update the Mango daemon on this machine to enable bot voice calls."
           }
-          icon={<TriangleAlertIcon className="text-amber-400" size={16} />}
+          icon={
+            <Text as="span" tone="warning">
+              <Icon name="warning" size="500" tone="inherit" />
+            </Text>
+          }
           title="Voice calls not supported by this daemon"
         >
           <Button
-            size="sm"
-            type="button"
-            variant="outline"
+            iconLeft="cloud_download"
+            label="Open Updates"
+            size="compact"
+            variant="secondary"
             onClick={() => {
               openUpdatesSettings()
             }}
-          >
-            <CloudDownloadIcon aria-hidden data-icon="inline-start" size={13} />
-            Open Updates
-          </Button>
+          />
         </SettingsRow>
       </SettingsGroup>
     )
@@ -287,41 +276,55 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
   return (
     <div className="space-y-4" data-voice-settings={snapshot.place}>
       {compatibilityWarning !== null ? (
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[12.5px] text-amber-950 dark:text-amber-200"
+        <Alert
+          action={
+            <Button
+              iconLeft="cloud_download"
+              label="Open Updates"
+              size="compact"
+              variant="secondary"
+              onClick={() => {
+                openUpdatesSettings()
+              }}
+            />
+          }
           data-voice-compatibility-notice={snapshot.place}
+          description={compatibilityWarning.message}
           role="status"
-        >
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <TriangleAlertIcon aria-hidden className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" size={15} />
-            <p className="min-w-0 leading-relaxed">{compatibilityWarning.message}</p>
-          </div>
-          <Button
-            className="text-foreground"
-            size="xs"
-            type="button"
-            variant="outline"
-            onClick={() => {
-              openUpdatesSettings()
-            }}
-          >
-            <CloudDownloadIcon aria-hidden data-icon="inline-start" size={12} />
-            Open Updates
-          </Button>
-        </div>
+          size="compact"
+          variant="warning"
+        />
       ) : null}
       <SettingsGroup title={`${snapshot.label} · Providers`}>
         <SettingsRow
           detail="Allow bots with calling enabled to ring you and let you start live voice calls."
-          icon={<PhoneIcon size={16} />}
+          icon={<Icon name="call" size="500" />}
           render={<label />}
           title="Enable bot voice calls"
         >
-          <Switch checked={enabled} data-setting="voice-enabled" onCheckedChange={setEnabled} />
+          <ToggleSwitch
+            checked={enabled}
+            data-setting="voice-enabled"
+            label="Enable bot voice calls"
+            showLabel={false}
+            onCheckedChange={setEnabled}
+          />
         </SettingsRow>
 
-        <SettingsRow detail="Synthesizes bot speech during calls." icon={<Volume2Icon size={16} />} title="Text-to-speech provider">
-          <Select
+        <SettingsRow detail="Synthesizes bot speech during calls." icon={<Icon name="volume_up" size="500" />} title="Text-to-speech provider">
+          <Dropdown
+            aria-label="Text-to-speech provider"
+            className="w-[180px]"
+            options={[
+              { value: "fish-audio", label: TTS_LABELS["fish-audio"] },
+              { value: "eleven-labs", label: TTS_LABELS["eleven-labs"] },
+              {
+                value: "mistral",
+                label: v1Compatibility ? "Mistral (Voxtral · update daemon)" : TTS_LABELS.mistral,
+                disabled: v1Compatibility,
+              },
+            ]}
+            size="compact"
             value={ttsProvider}
             onValueChange={(value) => {
               if (value === "fish-audio" || value === "eleven-labs" || value === "mistral") {
@@ -329,53 +332,28 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
                 setVoices([])
               }
             }}
-          >
-            <SelectTrigger aria-label="Text-to-speech provider" className="w-[180px]">
-              <SelectValue>{TTS_LABELS[ttsProvider]}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="fish-audio">Fish Audio</SelectItem>
-              <SelectItem value="eleven-labs">ElevenLabs</SelectItem>
-              <SelectItem disabled={v1Compatibility} value="mistral">
-                {v1Compatibility ? "Mistral (Voxtral · update daemon)" : "Mistral (Voxtral)"}
-              </SelectItem>
-            </SelectContent>
-          </Select>
+          />
         </SettingsRow>
 
-        <SettingsRow detail="Transcribes your voice during live calls." icon={<MicIcon size={16} />} title="Speech-to-text provider">
-          <Select
+        <SettingsRow detail="Transcribes your voice during live calls." icon={<Icon name="mic" size="500" />} title="Speech-to-text provider">
+          <Dropdown
+            aria-label="Speech-to-text provider"
+            className="w-[220px]"
+            options={STT_OPTIONS}
+            size="compact"
             value={sttProvider}
             onValueChange={(value) => {
-              if (
-                value === "auto" ||
-                value === "fish-audio" ||
-                value === "eleven-labs" ||
-                value === "open-ai" ||
-                value === "mistral"
-              ) {
-                setSttProvider(value)
-              }
+              const next = STT_OPTIONS.find((option) => option.value === value)
+              if (next) setSttProvider(next.value)
             }}
-          >
-            <SelectTrigger aria-label="Speech-to-text provider" className="w-[220px]">
-              <SelectValue>{STT_LABELS[sttProvider]}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="auto">Auto (match TTS provider)</SelectItem>
-              <SelectItem value="fish-audio">Fish Audio ASR</SelectItem>
-              <SelectItem value="eleven-labs">ElevenLabs Scribe</SelectItem>
-              <SelectItem value="open-ai">OpenAI Whisper / Transcribe</SelectItem>
-              <SelectItem value="mistral">Mistral Voxtral</SelectItem>
-            </SelectContent>
-          </Select>
+          />
         </SettingsRow>
       </SettingsGroup>
 
       <SettingsGroup title={`${snapshot.label} · API keys (Mango Vault)`}>
         <SettingsRow
           detail={loaded.hasFishApiKey ? "Saved in Mango Vault." : "Required for Fish Audio TTS / ASR."}
-          icon={<KeyIcon size={16} />}
+          icon={<Icon name="key" size="500" />}
           title="Fish Audio API key"
         >
           <Input
@@ -392,7 +370,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
 
         <SettingsRow
           detail={loaded.hasElevenlabsApiKey ? "Saved in Mango Vault." : "Required for ElevenLabs TTS / Scribe."}
-          icon={<KeyIcon size={16} />}
+          icon={<Icon name="key" size="500" />}
           title="ElevenLabs API key"
         >
           <Input
@@ -410,7 +388,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         {sttProvider === "open-ai" || loaded.hasOpenaiApiKey ? (
           <SettingsRow
             detail={loaded.hasOpenaiApiKey ? "Saved in Mango Vault." : "Used for OpenAI STT."}
-            icon={<KeyIcon size={16} />}
+            icon={<Icon name="key" size="500" />}
             title="OpenAI API key"
           >
             <Input
@@ -434,7 +412,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
                 ? "Used for Mistral Voxtral STT (Mistral TTS requires updating this daemon)."
                 : "Required for Mistral Voxtral TTS / STT."
           }
-          icon={<KeyIcon size={16} />}
+          icon={<Icon name="key" size="500" />}
           title="Mistral API key"
         >
           <Input
@@ -453,31 +431,25 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
       <SettingsGroup title={`${snapshot.label} · Default voice`}>
         <SettingsRow
           detail="Default voice ID used when a bot does not set its own voice override."
-          icon={<SparklesIcon size={16} />}
+          icon={<Icon name="auto_awesome" size="500" />}
           title="Voice"
         >
           <div className="flex flex-wrap items-center justify-end gap-2">
             {voices.length > 0 ? (
-              <Select
+              <Dropdown
+                aria-label="Voice preset"
+                className="w-[180px]"
+                options={[
+                  { value: "__default__", label: "Provider default" },
+                  ...voices.map((voice) => ({ value: voice.id, label: voice.name })),
+                ]}
+                placeholder={activeVoiceId}
+                size="compact"
                 value={activeVoiceId || "__default__"}
                 onValueChange={(value) => {
-                  if (typeof value === "string") setActiveVoiceId(value === "__default__" ? "" : value)
+                  setActiveVoiceId(value === "__default__" ? "" : value)
                 }}
-              >
-                <SelectTrigger aria-label="Voice preset" className="w-[180px]">
-                  <SelectValue>
-                    {voices.find((voice) => voice.id === activeVoiceId)?.name ?? (activeVoiceId || "Provider default")}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__default__">Provider default</SelectItem>
-                  {voices.map((voice) => (
-                    <SelectItem key={voice.id} value={voice.id}>
-                      {voice.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              />
             ) : null}
             <Input
               aria-label="Voice ID"
@@ -489,23 +461,21 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
               }}
             />
             <Button
-              disabled={loadingVoices}
-              size="sm"
-              type="button"
-              variant="outline"
+              iconLeft="refresh"
+              label="Load voices"
+              loading={loadingVoices}
+              size="compact"
+              variant="secondary"
               onClick={() => {
                 void handleLoadVoices()
               }}
-            >
-              {loadingVoices ? <LoaderIcon animate loop size={13} /> : <RefreshCwIcon size={13} />}
-              Load voices
-            </Button>
+            />
           </div>
         </SettingsRow>
 
         <SettingsRow
           detail="Leave blank to use the provider default model."
-          icon={<LayersIcon size={16} />}
+          icon={<Icon name="layers" size="500" />}
           title="TTS model"
         >
           <Input
@@ -521,65 +491,72 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
 
         <SettingsRow
           detail="Synthesize and play a short sample sentence using the selected provider and voice."
-          icon={<Volume2Icon size={16} />}
+          icon={<Icon name="volume_up" size="500" />}
           title="Test voice"
         >
           <Button
             data-voice-test=""
-            disabled={testing || saving}
-            size="sm"
-            type="button"
-            variant="outline"
+            disabled={saving}
+            iconLeft="volume_up"
+            label={testing ? "Testing…" : "Test voice"}
+            loading={testing}
+            size="compact"
+            variant="secondary"
             onClick={() => {
               void handleTestVoice()
             }}
-          >
-            {testing ? <LoaderIcon animate loop size={13} /> : <Volume2Icon size={13} />}
-            {testing ? "Testing…" : "Test voice"}
-          </Button>
+          />
         </SettingsRow>
       </SettingsGroup>
 
       <SettingsGroup title={`${snapshot.label} · Guardrails & quiet hours`}>
         <SettingsRow
           detail="Block unsolicited bot-initiated calls during quiet hours unless you explicitly asked the bot to call."
-          icon={<BellIcon size={16} />}
+          icon={<Icon name="notifications" size="500" />}
           render={<label />}
           title="Quiet hours"
         >
-          <Switch checked={quietHoursEnabled} data-setting="voice-quiet-hours" onCheckedChange={setQuietHoursEnabled} />
+          <ToggleSwitch
+            checked={quietHoursEnabled}
+            data-setting="voice-quiet-hours"
+            label="Quiet hours"
+            showLabel={false}
+            onCheckedChange={setQuietHoursEnabled}
+          />
         </SettingsRow>
 
         {quietHoursEnabled ? (
-          <SettingsRow detail="Local time range (HH:MM) when unsolicited calls are blocked." icon={<BellIcon size={16} />} title="Quiet window">
+          <SettingsRow detail="Local time range (HH:MM) when unsolicited calls are blocked." icon={<Icon name="notifications" size="500" />} title="Quiet window">
             <div className="flex items-center gap-2">
-              <Input
+              <TimePicker
                 aria-label="Quiet hours start"
-                className="w-[108px] font-mono"
-                type="time"
+                hourFormat="24"
+                maxTime="23:59"
+                size="compact"
+                stepMinutes={1}
                 value={quietHoursStart}
-                onChange={(event) => {
-                  setQuietHoursStart(event.target.value)
-                }}
+                onValueChange={setQuietHoursStart}
               />
-              <span className="text-[12px] text-muted-foreground">to</span>
-              <Input
+              <Text as="span" tier="caption" tone="neutral">
+                to
+              </Text>
+              <TimePicker
                 aria-label="Quiet hours end"
-                className="w-[108px] font-mono"
-                type="time"
+                hourFormat="24"
+                maxTime="23:59"
+                size="compact"
+                stepMinutes={1}
                 value={quietHoursEnd}
-                onChange={(event) => {
-                  setQuietHoursEnd(event.target.value)
-                }}
+                onValueChange={setQuietHoursEnd}
               />
             </div>
           </SettingsRow>
         ) : null}
 
-        <SettingsRow detail="Minimum seconds between unsolicited bot-initiated calls." icon={<GaugeIcon size={16} />} title="Default cooldown (seconds)">
+        <SettingsRow detail="Minimum seconds between unsolicited bot-initiated calls." icon={<Icon name="speed" size="500" />} title="Default cooldown (seconds)">
           <Input
             aria-label="Default cooldown seconds"
-            className="w-[110px] font-mono"
+            className="w-[110px]"
             min={0}
             type="number"
             value={defaultCooldownSecs}
@@ -589,10 +566,10 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
           />
         </SettingsRow>
 
-        <SettingsRow detail="Maximum call length before Mango ends the call automatically." icon={<GaugeIcon size={16} />} title="Max call duration (seconds)">
+        <SettingsRow detail="Maximum call length before Mango ends the call automatically." icon={<Icon name="speed" size="500" />} title="Max call duration (seconds)">
           <Input
             aria-label="Max call duration seconds"
-            className="w-[110px] font-mono"
+            className="w-[110px]"
             min={30}
             type="number"
             value={maxCallDurationSecs}
@@ -604,30 +581,26 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
       </SettingsGroup>
 
       {error !== null ? (
-        <p className="text-[12.5px] break-words text-destructive" role="alert">
+        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
           {error}
-        </p>
+        </Text>
       ) : null}
       {statusMessage !== null ? (
-        <p className="flex items-center gap-1.5 text-[12.5px] text-emerald-400">
-          <CheckIcon size={13} />
+        <Text className="flex items-center gap-1.5" tier="paragraph-sm" tone="positive">
+          <Icon name="check" size="500" tone="inherit" />
           {statusMessage}
-        </p>
+        </Text>
       ) : null}
 
       <div className="flex justify-end">
         <Button
-          aria-busy={saving || undefined}
           data-voice-save=""
-          disabled={saving}
-          type="button"
+          label={saving ? "Saving…" : "Save voice settings"}
+          loading={saving}
           onClick={() => {
             void persist()
           }}
-        >
-          {saving ? <LoaderIcon animate loop size={13} /> : null}
-          {saving ? "Saving…" : "Save voice settings"}
-        </Button>
+        />
       </div>
     </div>
   )
@@ -642,7 +615,7 @@ export function VoiceSection() {
         detail="Configure two-way bot voice calls, TTS/STT providers, API keys in Mango Vault, and quiet hours."
         title="Voice"
       />
-      {connected.length === 0 ? <p className="text-muted-foreground">No machine is connected.</p> : null}
+      {connected.length === 0 ? <Text tone="neutral">No machine is connected.</Text> : null}
       <div className="space-y-6">
         {connected.map((snapshot) => (
           <PlaceVoiceSettings key={snapshot.place} snapshot={snapshot} />

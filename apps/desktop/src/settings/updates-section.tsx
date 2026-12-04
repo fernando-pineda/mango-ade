@@ -1,9 +1,7 @@
-import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
+import { Button, Text } from "rift-ds"
+
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { PlaceIcon } from "@/components/place-icon"
-import { Button } from "@/components/ui/button"
 import { isLocalPlace, type Settings } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
@@ -59,30 +57,28 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
       <SettingsGroup title="Versions">
         <SettingsRow
           detail={
-            appInstall.kind === "error" ? <span className="text-destructive">{appInstall.message}</span> : undefined
+            appInstall.kind === "error" ? (
+              <Text as="span" tier="caption" tone="error">
+                {appInstall.message}
+              </Text>
+            ) : undefined
           }
           icon={<MangoLogo className="size-4" />}
           title="App"
         >
-          <span className="tabular-nums" data-version="app">
+          <Text numeric as="span" data-version="app" tier="paragraph-sm">
             {settings.appVersion}
-          </span>
+          </Text>
           {!hideAppUpdate && !IS_MOBILE && appTag ? (
             <Button
-              disabled={appBusyLabel !== null}
-              size="xs"
-              type="button"
+              iconLeft="cloud_download"
+              label={appBusyLabel ?? "Install and relaunch"}
+              loading={appBusyLabel !== null}
+              size="compact"
               onClick={() => {
                 void startAppUpdate(appTag)
               }}
-            >
-              {appBusyLabel !== null ? (
-                <LoaderIcon animate loop size={12} />
-              ) : (
-                <CloudDownloadIcon aria-hidden data-icon="inline-start" size={12} />
-              )}
-              {appBusyLabel ?? "Install and relaunch"}
-            </Button>
+            />
           ) : null}
         </SettingsRow>
         {shownPlaces.map((snapshot) => {
@@ -102,7 +98,9 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
             daemonState?.kind === "unsupported" ? (
               "Update this daemon once manually to enable one-click updates."
             ) : daemonState?.kind === "error" ? (
-              <span className="text-destructive">{daemonState.message}</span>
+              <Text as="span" tier="caption" tone="error">
+                {daemonState.message}
+              </Text>
             ) : macLocalOlder ? (
               "Updates automatically with the Mango app."
             ) : undefined
@@ -114,25 +112,20 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
               title={`${snapshot.label} daemon`}
             >
               {updating ? (
-                <Button disabled data-version={snapshot.place} size="xs" type="button">
-                  <LoaderIcon animate loop size={12} />
-                  Updating…
-                </Button>
+                <Button loading data-version={snapshot.place} label="Updating…" size="compact" />
               ) : (
                 <>
-                  <span className="tabular-nums" data-version={snapshot.place}>
+                  <Text numeric as="span" data-version={snapshot.place} tier="paragraph-sm">
                     {snapshot.status.kind === "connected" ? snapshot.status.daemonVersion : placeText(snapshot)}
-                  </span>
+                  </Text>
                   {connected && daemonTarget ? (
                     <Button
-                      size="xs"
-                      type="button"
+                      label="Update"
+                      size="compact"
                       onClick={() => {
                         void startDaemonUpdate(snapshot.place, daemonTarget)
                       }}
-                    >
-                      Update
-                    </Button>
+                    />
                   ) : null}
                 </>
               )}
@@ -144,28 +137,24 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
         <SettingsRow
           detail={
             check ? (
-              <span className={check.kind === "error" ? "text-destructive" : undefined} data-update-check={check.kind}>
+              <Text as="span" data-update-check={check.kind} tier="caption" tone={check.kind === "error" ? "error" : "neutral"}>
                 {checkText(check, settings.appVersion)}
-              </span>
+              </Text>
             ) : (
               "Compares this app with the latest GitHub release."
             )
           }
-          icon={<RefreshCwIcon size={16} />}
+          icon="refresh"
           title="Check for updates"
         >
           <Button
-            aria-busy={busy || undefined}
-            disabled={busy}
-            size="xs"
-            type="button"
+            label={busy ? "Checking…" : "Check"}
+            loading={busy}
+            size="compact"
             onClick={() => {
               checkForUpdates().catch(report)
             }}
-          >
-            {busy ? <LoaderIcon animate loop size={12} /> : null}
-            {busy ? "Checking…" : "Check"}
-          </Button>
+          />
         </SettingsRow>
       </SettingsGroup>
     </div>

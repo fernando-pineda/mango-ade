@@ -1,18 +1,6 @@
-import { Heading } from "rift-ds"
+import { Heading, SideNav } from "rift-ds"
 
-import { BellIcon } from "@/components/animate-ui/icons/bell"
-import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { BrushIcon } from "@/components/animate-ui/icons/brush"
-import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
-import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
-import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
-import { LayersIcon } from "@/components/animate-ui/icons/layers"
-import { PhoneIcon } from "@/bots/call-icons"
-import { MicIcon } from "@/components/animate-ui/icons/mic"
-import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import type { Icon } from "@/mods/api"
+import type { Settings } from "@/lib/ipc"
 import { settingsSectionStore, type SettingsSection } from "@/state/view"
 
 import { AgentsSection } from "./agents-section"
@@ -28,23 +16,30 @@ import { UsageSection } from "./usage-section"
 import { useSettings } from "./use-settings"
 import { VoiceSection } from "./voice-section"
 
+type Render = (settings: Settings, reload: () => void) => React.ReactNode
+
 const SECTIONS = [
-  { id: "appearance", title: "Appearance", icon: BrushIcon },
-  { id: "skill", title: "Skill", icon: SparklesIcon },
-  { id: "machines", title: "Machines", icon: CircuitBoardIcon },
-  { id: "agents", title: "Agents", icon: BotIcon },
-  { id: "providers", title: "Providers", icon: LayersIcon },
-  { id: "voice", title: "Voice", icon: PhoneIcon },
-  { id: "dictation", title: "Dictation", icon: MicIcon },
-  { id: "notifications", title: "Notifications", icon: BellIcon },
-  { id: "updates", title: "Updates", icon: CloudDownloadIcon },
-  { id: "usage", title: "Usage", icon: GaugeIcon },
-  { id: "mods", title: "Mods", icon: BlocksIcon },
-] as const satisfies readonly { id: SettingsSection; title: string; icon: Icon }[]
+  { id: "appearance", title: "Appearance", icon: "brush", render: () => <AppearanceSection /> },
+  { id: "skill", title: "Skill", icon: "auto_awesome", render: (settings, reload) => <SkillSection settings={settings} onSaved={reload} /> },
+  { id: "machines", title: "Machines", icon: "developer_board", render: (settings, reload) => <MachinesSection settings={settings} onSaved={reload} /> },
+  { id: "agents", title: "Agents", icon: "smart_toy", render: () => <AgentsSection /> },
+  { id: "providers", title: "Providers", icon: "layers", render: () => <ProvidersSection /> },
+  { id: "voice", title: "Voice", icon: "call", render: () => <VoiceSection /> },
+  { id: "dictation", title: "Dictation", icon: "mic", render: () => <DictationSection /> },
+  { id: "notifications", title: "Notifications", icon: "notifications", render: () => <NotificationsSection /> },
+  { id: "updates", title: "Updates", icon: "cloud_download", render: (settings) => <UpdatesSection settings={settings} /> },
+  { id: "usage", title: "Usage", icon: "speed", render: () => <UsageSection /> },
+  { id: "mods", title: "Mods", icon: "extension", render: () => <ModsSection /> },
+] as const satisfies readonly { id: SettingsSection; title: string; icon: string; render: Render }[]
+
+function SectionLink({ href, ...props }: React.ComponentProps<"a"> & { href: string }) {
+  return <a data-settings-section={href.slice(1)} href={href} {...props} />
+}
 
 export function SettingsScreen() {
   const [settings, reload] = useSettings()
   const section = settingsSectionStore.use((current) => current)
+  const shown = SECTIONS.find((candidate) => candidate.id === section)
   return (
     <section className="flex h-full flex-col" data-screen="settings">
       <header className="flex h-10 shrink-0 items-center border-b px-4" data-tauri-drag-region>
@@ -52,60 +47,23 @@ export function SettingsScreen() {
           Settings
         </Heading>
       </header>
-      <Tabs
-        className="min-h-0 flex-1 overflow-y-auto p-4"
-        value={section}
-        onValueChange={(value: string) => {
-          const picked = SECTIONS.find((candidate) => candidate.id === value)
-          if (picked) settingsSectionStore.set(picked.id)
-        }}
-      >
-        <TabsList>
-          {SECTIONS.map((section) => (
-            <TabsTrigger key={section.id} data-settings-section={section.id} value={section.id}>
-              <section.icon size={14} />
-              {section.title}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-        {settings ? (
-          <>
-            <TabsContent value="appearance">
-              <AppearanceSection />
-            </TabsContent>
-            <TabsContent value="skill">
-              <SkillSection settings={settings} onSaved={reload} />
-            </TabsContent>
-            <TabsContent value="machines">
-              <MachinesSection settings={settings} onSaved={reload} />
-            </TabsContent>
-            <TabsContent value="agents">
-              <AgentsSection />
-            </TabsContent>
-            <TabsContent value="providers">
-              <ProvidersSection />
-            </TabsContent>
-            <TabsContent value="voice">
-              <VoiceSection />
-            </TabsContent>
-            <TabsContent value="dictation">
-              <DictationSection />
-            </TabsContent>
-            <TabsContent value="notifications">
-              <NotificationsSection />
-            </TabsContent>
-            <TabsContent value="updates">
-              <UpdatesSection settings={settings} />
-            </TabsContent>
-            <TabsContent value="usage">
-              <UsageSection />
-            </TabsContent>
-            <TabsContent value="mods">
-              <ModsSection />
-            </TabsContent>
-          </>
-        ) : null}
-      </Tabs>
+      <div className="flex min-h-0 flex-1">
+        <nav aria-label="Settings sections" className="flex w-52 shrink-0 flex-col p-2">
+          <SideNav
+            scrollable
+            currentHref={`#${section}`}
+            items={SECTIONS.map(({ id, title, icon }) => ({ id, label: title, href: `#${id}`, icon }))}
+            linkComponent={SectionLink}
+            size="compact"
+            onNavigate={(item, event) => {
+              event.preventDefault()
+              const picked = SECTIONS.find((candidate) => candidate.id === item.id)
+              if (picked) settingsSectionStore.set(picked.id)
+            }}
+          />
+        </nav>
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">{settings && shown ? shown.render(settings, reload) : null}</div>
+      </div>
     </section>
   )
 }

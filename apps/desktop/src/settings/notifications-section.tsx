@@ -1,10 +1,7 @@
 import { useState } from "react"
 
-import { BellIcon } from "@/components/animate-ui/icons/bell"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
+import { Button, Icon, Text, ToggleSwitch } from "rift-ds"
+
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import {
@@ -28,7 +25,11 @@ function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boo
           : "Allow notifications for Mango in system settings.",
       action: "Check again",
       loadingText: "Checking…",
-      icon: <TriangleAlertIcon className="text-amber-400" size={16} />,
+      icon: (
+        <Text as="span" tone="warning">
+          <Icon name="warning" size="500" tone="inherit" />
+        </Text>
+      ),
     }
   }
   if (permission === "default") {
@@ -37,7 +38,7 @@ function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boo
       detail: "Allow notifications so Mango can alert you when an agent waits or finishes.",
       action: "Allow",
       loadingText: "Requesting…",
-      icon: <BellIcon size={16} />,
+      icon: "notifications",
     }
   }
   return null
@@ -65,13 +66,15 @@ export function NotificationsSection() {
       <SettingsGroup title="System notifications">
         <SettingsRow
           detail="On by default, kept in this app."
-          icon={<BellIcon size={16} />}
+          icon="notifications"
           render={<label />}
           title="Notify when an agent waits or finishes"
         >
-          <Switch
+          <ToggleSwitch
+            aria-label="Notify when an agent waits or finishes"
             checked={enabled}
             data-setting="notifications"
+            showLabel={false}
             onCheckedChange={(checked) => {
               notificationsEnabledStore.set(checked)
               if (checked && permission !== "granted") syncPermission(permission === "denied" ? "refresh" : "request")
@@ -86,17 +89,13 @@ export function NotificationsSection() {
             title={notice.title}
           >
             <Button
-              aria-busy={requesting || undefined}
-              disabled={requesting}
-              size="sm"
-              type="button"
+              label={requesting ? notice.loadingText : notice.action}
+              loading={requesting}
+              size="compact"
               onClick={() => {
                 syncPermission(permission === "denied" ? "refresh" : "request")
               }}
-            >
-              {requesting ? <LoaderIcon animate loop size={13} /> : null}
-              {requesting ? notice.loadingText : notice.action}
-            </Button>
+            />
           </SettingsRow>
         )}
       </SettingsGroup>

@@ -1,21 +1,12 @@
 import { useEffect, useState } from "react"
+import { Button, CopyButton, IconButton, Text, ToggleSwitch } from "rift-ds"
 
 import { newAgent } from "@/actions"
 import type { Provider } from "@/bots/ipc"
 import { botsStore, checkProviders, loadProviders, setProviderEnabled } from "@/bots/store"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { CheckIcon } from "@/components/animate-ui/icons/check"
-import { CopyIcon } from "@/components/animate-ui/icons/copy"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
 import { placesStore } from "@/state/places"
 import { vaultRequestStore, viewStore } from "@/state/view"
 
@@ -37,31 +28,20 @@ function firstLine(text: string): string {
 function CommandLine({ place, name, command }: { place: PlaceId; name: string; command: string }) {
   return (
     <span className="flex items-center gap-1" data-provider-command="">
-      <code className="min-w-0 flex-1 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground" title={command}>
+      <Text truncate as="span" className="min-w-0 flex-1" tier="code" title={command}>
         {command}
-      </code>
-      <button
-        aria-label="Copy the command"
-        className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        title="Copy"
-        type="button"
-        onClick={() => {
-          void navigator.clipboard.writeText(command)
-        }}
-      >
-        <CopyIcon animateOnHover size={12} />
-      </button>
-      <button
-        aria-label="Run the command in a new terminal"
-        className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        title="Run in a new terminal"
-        type="button"
+      </Text>
+      <CopyButton iconOnly copyLabel="Copy the command" copyText="Copy" size="compact" value={command} variant="tertiary" />
+      <IconButton
+        icon="terminal"
+        label="Run the command in a new terminal"
+        size="compact"
+        tooltip="Run in a new terminal"
+        variant="tertiary"
         onClick={() => {
           void newAgent(place, name, null, command)
         }}
-      >
-        <TerminalIcon animateOnHover size={12} />
-      </button>
+      />
     </span>
   )
 }
@@ -106,7 +86,9 @@ function Extra({ place, provider }: { place: PlaceId; provider: Provider }) {
     return status.logins.map((login) => (
       <span key={login.name} className="mt-1 flex flex-col gap-0.5">
         <span>
-          <span className="text-foreground">{login.name}</span>
+          <Text as="span" tier="caption">
+            {login.name}
+          </Text>
           {login.description === "" ? null : ` · ${login.description}`}
         </span>
         <CommandLine command={commandText(login.command)} name={`${provider.label} login`} place={place} />
@@ -116,10 +98,10 @@ function Extra({ place, provider }: { place: PlaceId; provider: Provider }) {
   return <span>{toolsNote(provider)}</span>
 }
 
-function statusIcon(status: Provider["status"]) {
-  if (status.state === "ready") return <CheckIcon size={16} />
-  if (status.state === "turned-off") return <BotIcon size={16} />
-  return <TriangleAlertIcon size={16} />
+function statusIcon(status: Provider["status"]): string {
+  if (status.state === "ready") return "check"
+  if (status.state === "turned-off") return "smart_toy"
+  return "warning"
 }
 
 function ProviderRow({
@@ -148,7 +130,9 @@ function ProviderRow({
       data-provider-state={status.state}
       detail={
         <span className="flex flex-col gap-0.5">
-          <span className={cn(line.tone === "error" ? "text-destructive" : "text-muted-foreground")}>{line.text}</span>
+          <Text as="span" tier="caption" tone={line.tone === "error" ? "error" : "neutral"}>
+            {line.text}
+          </Text>
           <Extra place={place} provider={provider} />
         </span>
       }
@@ -159,20 +143,19 @@ function ProviderRow({
         {status.state === "needs-vault-entry" ? (
           <Button
             data-provider-vault={status.entry}
-            size="sm"
-            type="button"
-            variant="outline"
+            label="Open Vault"
+            size="compact"
+            variant="secondary"
             onClick={() => {
               vaultRequestStore.set({ place, name: status.entry })
               viewStore.set("vault")
             }}
-          >
-            Open Vault
-          </Button>
+          />
         ) : null}
-        <Switch
+        <ToggleSwitch
           aria-label={`Turn on ${provider.label}`}
           checked={status.state !== "turned-off"}
+          showLabel={false}
           onCheckedChange={(checked) => {
             if (checked && !provider.restricted) {
               onConfirm({
@@ -198,14 +181,18 @@ function PlaceProviders({ snapshot, onConfirm }: { snapshot: PlaceSnapshot; onCo
   const error = failure ?? loaded?.providersError ?? null
   return (
     <SettingsGroup data-providers={snapshot.place} title={snapshot.label}>
-      {providers === null && error === null ? <p className="py-2.5 text-muted-foreground">Checking…</p> : null}
+      {providers === null && error === null ? (
+        <Text tier="paragraph-sm" tone="neutral">
+          Checking…
+        </Text>
+      ) : null}
       {(providers ?? []).map((provider) => (
         <ProviderRow key={provider.id} provider={provider} snapshot={snapshot} onConfirm={onConfirm} onFailure={setFailure} />
       ))}
       {error === null ? null : (
-        <p className="py-2 break-words text-destructive" role="alert">
+        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
           {error}
-        </p>
+        </Text>
       )}
     </SettingsGroup>
   )
@@ -225,25 +212,25 @@ export function ProvidersSection() {
     <div className="max-w-2xl" data-settings="providers">
       <SectionTitle detail="The agent programs bots run on. Each machine is checked for the program, its login and its vault entries." title="Providers" />
       <SettingsGroup title="Machines">
-        <SettingsRow detail="Looks for each provider again on every connected machine." icon={<RefreshCwIcon size={16} />} title="Check again">
+        <SettingsRow detail="Looks for each provider again on every connected machine." icon="refresh" title="Check again">
           <Button
-            aria-busy={checking || undefined}
-            disabled={checking}
-            size="sm"
-            type="button"
+            label={checking ? "Checking…" : "Check again"}
+            loading={checking}
+            size="compact"
             onClick={() => {
               setChecking(true)
               void Promise.allSettled(connected.map((snapshot) => checkProviders(snapshot.place))).finally(() => {
                 setChecking(false)
               })
             }}
-          >
-            {checking ? <LoaderIcon animate loop size={13} /> : null}
-            {checking ? "Checking…" : "Check again"}
-          </Button>
+          />
         </SettingsRow>
       </SettingsGroup>
-      {connected.length === 0 ? <p className="text-muted-foreground">No machine is connected.</p> : null}
+      {connected.length === 0 ? (
+        <Text tier="paragraph-sm" tone="neutral">
+          No machine is connected.
+        </Text>
+      ) : null}
       {connected.map((snapshot) => (
         <PlaceProviders
           key={snapshot.place}

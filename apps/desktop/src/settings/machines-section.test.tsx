@@ -481,6 +481,7 @@ const harness = vi.hoisted(() => {
     TouchEvent: FakeTouchEvent,
     addEventListener: () => {},
     removeEventListener: () => {},
+    scrollTo: () => {},
     getComputedStyle,
     requestAnimationFrame,
     cancelAnimationFrame,
@@ -514,7 +515,6 @@ const harness = vi.hoisted(() => {
 })
 
 
-import { Dialog } from "@/components/ui/dialog"
 import type { PlaceSnapshot, Settings } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 
@@ -793,16 +793,10 @@ describe("MachinesSection multi-host", () => {
     try {
       const toggle = harness.container.querySelector('[aria-label="Remote access over Tailscale"]')
       expect(toggle).not.toBeNull()
-      const checkbox = harness.doc
-        .querySelectorAll("input")
-        .find((el) => el.getAttribute("aria-hidden") === "true")
-      expect(checkbox).toBeDefined()
+      expect(toggle?.getAttribute("role")).toBe("switch")
+      expect(toggle?.getAttribute("aria-checked")).toBe("false")
       await act(async () => {
-        if (checkbox) {
-          const onChange = reactProps(checkbox)?.onChange
-          if (!onChange) throw new Error("missing switch onChange")
-          onChange({ target: checkbox, currentTarget: { checked: true }, nativeEvent: {} })
-        }
+        toggle?.click()
         await flush()
       })
       expect(mocks.setLocalRemoteAccess).toHaveBeenCalledWith(true)
@@ -821,18 +815,15 @@ describe("MachinesSection multi-host", () => {
 })
 
 describe("Vault EntryForm inputs", () => {
-  it("renders InputGroup password toggle and shadcn Textarea", () => {
+  it("renders Rift inputs with an inline password toggle and a Rift Textarea", () => {
     const html = renderToStaticMarkup(
-      <Dialog open>
-        <EntryForm editing={null} initialName="" place="local" onSaved={() => {}} />
-      </Dialog>,
+      <EntryForm editing={null} initialName="" place="local" onCancel={() => {}} onSaved={() => {}} />,
     )
 
-    expect(html).toContain('data-slot="input"')
-    expect(html).toContain('data-slot="input-group"')
-    expect(html).toContain('data-align="inline-end"')
-    expect(html).toContain('aria-label="Show password"')
-    expect(html).toContain('data-slot="textarea"')
+    expect(html).toContain('class="ds-input')
+    expect(html).toContain('type="password"')
+    expect(html).toMatch(/class="ds-input__action"><button[^>]*aria-label="Show password"/)
+    expect(html).toContain('class="ds-textarea')
     expect(html).not.toContain("halo-input")
     expect(html).not.toContain("animated-textarea")
   })

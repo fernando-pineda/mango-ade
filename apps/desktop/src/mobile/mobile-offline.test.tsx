@@ -389,6 +389,7 @@ function createDomHarness() {
   vi.stubGlobal("requestAnimationFrame", requestAnimationFrame)
   vi.stubGlobal("cancelAnimationFrame", cancelAnimationFrame)
   vi.stubGlobal("getComputedStyle", getComputedStyle)
+  vi.stubGlobal("CSS", { escape: (value: string) => value })
 
   return {
     container: container as unknown as HTMLElement,

@@ -1,24 +1,7 @@
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
+import { Badge, Button, Dialog, IconButton, Input, Text, ToggleSwitch } from "rift-ds"
 
-import { StatusDot } from "rift-ds"
-import { CheckIcon } from "@/components/animate-ui/icons/check"
-import { CopyIcon } from "@/components/animate-ui/icons/copy"
-import { GlobeIcon } from "@/components/animate-ui/icons/globe"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PencilIcon } from "@/components/animate-ui/icons/pencil"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import { PlaceIcon } from "@/components/place-icon"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogTitle,
-} from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
 import { clearPlaceBotQueues } from "@/bots/queue"
 import { keepPlaces, shownBotStore } from "@/bots/store"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
@@ -34,8 +17,8 @@ import {
   type PlaceSnapshot,
   type Settings,
 } from "@/lib/ipc"
+import { useFieldId } from "@/lib/field-id"
 import { placeAddress, placeVariant, placeText } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
 import { placesStore, removePlace, type SessionKey } from "@/state/places"
 import { pruneGone } from "@/state/workspace"
 import { disposeGone } from "@/terminal/warm-terminals"
@@ -44,6 +27,8 @@ import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
 
 type Notice = { tone: "ok" | "error"; text: string }
+
+const NOTICE_TONE = { ok: "positive", error: "error" } as const
 
 function isPlaceKey(place: PlaceId): (key: SessionKey) => boolean {
   const prefix = `${place}:`
@@ -81,20 +66,18 @@ function configuredName(snapshot: PlaceSnapshot, settings: Settings): string {
 function MachineRow({
   snapshot,
   settings,
+  onEdit,
+  onRemove,
   onSaved,
   onNotice,
 }: {
   snapshot: PlaceSnapshot
   settings: Settings
+  onEdit: (snapshot: PlaceSnapshot) => void
+  onRemove: (confirmation: Confirmation) => void
   onSaved: () => void
   onNotice: (notice: Notice) => void
 }) {
-  const [editOpen, setEditOpen] = useState(false)
-  const [removeOpen, setRemoveOpen] = useState(false)
-  const [address, setAddress] = useState(() => configuredAddress(snapshot, settings))
-  const [name, setName] = useState(() => configuredName(snapshot, settings))
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const remote = !isLocalPlace(snapshot.place)
   const editable = snapshot.status.kind !== "invalid" || settings.hosts.some((host) => host.id === snapshot.place)
 
@@ -119,200 +102,131 @@ function MachineRow({
       icon={<PlaceIcon place={snapshot.place} />}
       title={snapshot.label}
     >
-      <Badge variant="outline">
-        <StatusDot decorative size="xs" variant={placeVariant(snapshot)} />
-        {placeText(snapshot)}
-      </Badge>
+      <Badge label={placeText(snapshot)} variant={placeVariant(snapshot)} />
       {remote && editable ? (
         <>
-          <Button
-            aria-label={`Edit ${snapshot.label}`}
+          <IconButton
             data-machine-edit={snapshot.place}
-            size="icon-xs"
-            title="Edit"
-            type="button"
-            variant="ghost"
+            icon="edit"
+            label={`Edit ${snapshot.label}`}
+            size="compact"
+            tooltip="Edit"
+            variant="tertiary"
             onClick={() => {
-              setAddress(configuredAddress(snapshot, settings))
-              setName(configuredName(snapshot, settings))
-              setError(null)
-              setEditOpen(true)
+              onEdit(snapshot)
             }}
-          >
-            <PencilIcon size={13} />
-          </Button>
-          <Button
-            aria-label={`Remove ${snapshot.label}`}
+          />
+          <IconButton
             data-machine-remove={snapshot.place}
-            size="icon-xs"
-            title="Remove"
-            type="button"
-            variant="ghost"
+            icon="delete"
+            label={`Remove ${snapshot.label}`}
+            size="compact"
+            tooltip="Remove"
+            variant="tertiary"
             onClick={() => {
-              setRemoveOpen(true)
+              onRemove(confirmation)
             }}
-          >
-            <Trash2Icon size={13} />
-          </Button>
-          <Dialog open={editOpen} onOpenChange={setEditOpen}>
-            <DialogContent className="w-[420px] p-5">
-              <DialogTitle className="mb-3 text-[15px] font-medium">Edit {snapshot.label}</DialogTitle>
-              <form
-                className="flex flex-col gap-3"
-                data-machine-form="edit"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  setBusy(true)
-                  setError(null)
-                  updateRemoteHost(snapshot.place, address.trim(), name.trim()).then(
-                    (moved) => {
-                      if (moved) prunePlace(snapshot.place)
-                      onNotice({ tone: "ok", text: moved ? "Saved. Reconnecting." : "Saved." })
-                      setBusy(false)
-                      setEditOpen(false)
-                      onSaved()
-                    },
-                    (failure: unknown) => {
-                      setError(String(failure))
-                      setBusy(false)
-                    },
-                  )
-                }}
-              >
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-[12px] text-muted-foreground">Name</span>
-                  <Input
-                    name="name"
-                    placeholder="Mac"
-                    value={name}
-                    onChange={(event) => {
-                      setName(event.target.value)
-                    }}
-                  />
-                </label>
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-[12px] text-muted-foreground">Tailscale IP or address</span>
-                  <Input
-                    name="address"
-                    placeholder="100.64.0.7 or 100.64.0.7:4433"
-                    value={address}
-                    onChange={(event) => {
-                      setAddress(event.target.value)
-                    }}
-                  />
-                </label>
-                {error !== null ? (
-                  <p className="text-[12px] break-words text-destructive" role="alert">
-                    {error}
-                  </p>
-                ) : null}
-                <div className="mt-1 flex justify-end gap-2">
-                  <DialogClose render={<Button type="button" variant="ghost" />}>Cancel</DialogClose>
-                  <Button aria-busy={busy || undefined} disabled={busy || address.trim() === ""} type="submit">
-                    {busy ? <LoaderIcon animate loop size={13} /> : null}
-                    {busy ? "Saving…" : "Save"}
-                  </Button>
-                </div>
-              </form>
-            </DialogContent>
-          </Dialog>
-          <ConfirmDialog confirmation={confirmation} open={removeOpen} onOpenChange={setRemoveOpen} />
+          />
         </>
       ) : null}
     </SettingsRow>
   )
 }
 
-function AddMachineDialog({
+type MachineForm = { place: PlaceId | null; title: string; name: string; address: string }
+
+const ADD_FORM: MachineForm = { place: null, title: "Add machine", name: "", address: "" }
+
+function MachineDialog({
+  form,
   open,
   onOpenChange,
-  onSaved,
-  onNotice,
+  onSubmit,
 }: {
+  form: MachineForm
   open: boolean
   onOpenChange: (open: boolean) => void
-  onSaved: () => void
-  onNotice: (notice: Notice) => void
+  onSubmit: (address: string, name: string) => Promise<void>
 }) {
-  const [address, setAddress] = useState("")
-  const [name, setName] = useState("")
+  const fieldId = useFieldId()
+  const formId = useId()
+  const [address, setAddress] = useState(form.address)
+  const [name, setName] = useState(form.name)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  const reset = () => {
-    setAddress("")
-    setName("")
-    setBusy(false)
-    setError(null)
-  }
+  const adding = form.place === null
 
   return (
     <Dialog
+      footer={
+        <>
+          <Button
+            label="Cancel"
+            variant="tertiary"
+            onClick={() => {
+              onOpenChange(false)
+            }}
+          />
+          <Button
+            disabled={address.trim() === ""}
+            form={formId}
+            label={busy ? (adding ? "Adding…" : "Saving…") : adding ? "Add machine" : "Save"}
+            loading={busy}
+            type="submit"
+          />
+        </>
+      }
       open={open}
-      onOpenChange={(next) => {
-        if (!next) reset()
-        onOpenChange(next)
-      }}
+      size="sm"
+      title={form.title}
+      onOpenChange={onOpenChange}
     >
-      <DialogContent className="w-[420px] p-5">
-        <DialogTitle className="mb-3 text-[15px] font-medium">Add machine</DialogTitle>
-        <form
-          className="flex flex-col gap-3"
-          data-machine-form="add"
-          onSubmit={(event) => {
-            event.preventDefault()
-            setBusy(true)
-            setError(null)
-            addRemoteHost(address.trim(), name.trim()).then(
-              () => {
-                reset()
-                onOpenChange(false)
-                onNotice({ tone: "ok", text: "Machine added." })
-                onSaved()
-              },
-              (failure: unknown) => {
-                setError(String(failure))
-                setBusy(false)
-              },
-            )
+      <form
+        className="flex flex-col gap-3"
+        data-machine-form={adding ? "add" : "edit"}
+        id={formId}
+        onSubmit={(event) => {
+          event.preventDefault()
+          setBusy(true)
+          setError(null)
+          onSubmit(address.trim(), name.trim()).then(
+            () => {
+              setBusy(false)
+            },
+            (failure: unknown) => {
+              setError(String(failure))
+              setBusy(false)
+            },
+          )
+        }}
+      >
+        <Input
+          autoFocus
+          id={fieldId("name")}
+          label="Name"
+          name="name"
+          placeholder="Mac"
+          value={name}
+          onChange={(event) => {
+            setName(event.target.value)
           }}
-        >
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-muted-foreground">Name</span>
-            <Input
-              name="name"
-              placeholder="Mac"
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value)
-              }}
-            />
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-muted-foreground">Tailscale IP or address</span>
-            <Input
-              name="address"
-              placeholder="100.64.0.7 or 100.64.0.7:4433"
-              value={address}
-              onChange={(event) => {
-                setAddress(event.target.value)
-              }}
-            />
-          </label>
-          {error !== null ? (
-            <p className="text-[12px] break-words text-destructive" role="alert">
-              {error}
-            </p>
-          ) : null}
-          <div className="mt-1 flex justify-end gap-2">
-            <DialogClose render={<Button type="button" variant="ghost" />}>Cancel</DialogClose>
-            <Button aria-busy={busy || undefined} disabled={busy || address.trim() === ""} type="submit">
-              {busy ? <LoaderIcon animate loop size={13} /> : null}
-              {busy ? "Adding…" : "Add machine"}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
+        />
+        <Input
+          id={fieldId("tailscale-ip-or-address")}
+          label="Tailscale IP or address"
+          name="address"
+          placeholder="100.64.0.7 or 100.64.0.7:4433"
+          value={address}
+          onChange={(event) => {
+            setAddress(event.target.value)
+          }}
+        />
+        {error !== null ? (
+          <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+            {error}
+          </Text>
+        ) : null}
+      </form>
     </Dialog>
   )
 }
@@ -353,13 +267,14 @@ function RemoteAccessGroup({ settings, onSaved }: { settings: Settings; onSaved:
     <SettingsGroup title="Remote access">
       <SettingsRow
         detail="Allow your other devices on Tailscale to connect to this computer's local daemon."
-        icon={<GlobeIcon size={16} />}
+        icon="language"
         title="Remote access over Tailscale"
       >
-        <Switch
+        <ToggleSwitch
           aria-label="Remote access over Tailscale"
           checked={remoteAccess}
           disabled={saving}
+          showLabel={false}
           onCheckedChange={(next) => {
             setPending(next)
             setSaving(true)
@@ -380,41 +295,35 @@ function RemoteAccessGroup({ settings, onSaved }: { settings: Settings; onSaved:
           }}
         />
       </SettingsRow>
-      <p className="pb-2 text-[12px] text-muted-foreground">
+      <Text tier="caption" tone="neutral">
         Toggling restarts the local daemon. Running sessions keep running.
-      </p>
+      </Text>
       {remoteAccess || tailscaleAddress !== null ? (
         <SettingsRow
           detail="Add this address on another device in Settings > Machines to access this computer over Tailscale."
-          icon={<CopyIcon size={16} />}
+          icon="content_copy"
           title="Tailscale address"
         >
-          <span className="font-mono text-[12px]" data-tailscale-address>
+          <Text as="span" data-tailscale-address tier="code">
             {tailscaleAddress ?? "Tailscale not detected"}
-          </span>
+          </Text>
           <Button
             aria-label="Copy Tailscale address"
             disabled={tailscaleAddress === null}
-            size="xs"
-            type="button"
-            variant="outline"
+            iconLeft={copied ? "check" : "content_copy"}
+            label={copied ? "Copied" : "Copy"}
+            size="compact"
+            variant="secondary"
             onClick={() => {
               void copy()
             }}
-          >
-            {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-            {copied ? "Copied" : "Copy"}
-          </Button>
+          />
         </SettingsRow>
       ) : null}
       {message !== null ? (
-        <p
-          className={cn("py-2 text-[12px]", message.tone === "error" ? "text-destructive" : "text-emerald-400")}
-          data-remote-access-result={message.tone}
-          role="status"
-        >
+        <Text data-remote-access-result={message.tone} role="status" tier="paragraph-sm" tone={NOTICE_TONE[message.tone]}>
           {message.text}
-        </p>
+        </Text>
       ) : null}
     </SettingsGroup>
   )
@@ -422,46 +331,88 @@ function RemoteAccessGroup({ settings, onSaved }: { settings: Settings; onSaved:
 
 export function MachinesSection({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
   const places = placesStore.use((state) => state.places)
-  const [addOpen, setAddOpen] = useState(false)
+  const [dialog, setDialog] = useState({ open: false, key: 0, form: ADD_FORM })
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
+  const [confirming, setConfirming] = useState(false)
   const hasLocal = places.some((snapshot) => isLocalPlace(snapshot.place))
+  const openDialog = (form: MachineForm) => {
+    setDialog((current) => ({ open: true, key: current.key + 1, form }))
+  }
+  const closeDialog = () => {
+    setDialog((current) => ({ ...current, open: false }))
+  }
+  const submit = async (address: string, name: string) => {
+    const { place } = dialog.form
+    if (place === null) {
+      await addRemoteHost(address, name)
+      setNotice({ tone: "ok", text: "Machine added." })
+    } else {
+      const moved = await updateRemoteHost(place, address, name)
+      if (moved) prunePlace(place)
+      setNotice({ tone: "ok", text: moved ? "Saved. Reconnecting." : "Saved." })
+    }
+    closeDialog()
+    onSaved()
+  }
   return (
     <div className="max-w-2xl">
       <SectionTitle detail="Manage connected machines and remote access." title="Machines" />
       {settings.hostError !== null ? (
-        <p className="mb-3 text-[12px] break-words text-destructive" data-host-error role="alert">
+        <Text className="mb-3 break-words" data-host-error role="alert" tier="paragraph-sm" tone="error">
           {settings.hostError}
-        </p>
+        </Text>
       ) : null}
       {notice !== null ? (
-        <p
-          className={cn("mb-3 text-[12px]", notice.tone === "error" ? "text-destructive" : "text-emerald-400")}
-          data-machines-result={notice.tone}
-          role="status"
-        >
+        <Text className="mb-3" data-machines-result={notice.tone} role="status" tier="paragraph-sm" tone={NOTICE_TONE[notice.tone]}>
           {notice.text}
-        </p>
+        </Text>
       ) : null}
       <SettingsGroup title="Machines">
         {places.map((snapshot) => (
-          <MachineRow key={snapshot.place} settings={settings} snapshot={snapshot} onNotice={setNotice} onSaved={onSaved} />
+          <MachineRow
+            key={snapshot.place}
+            settings={settings}
+            snapshot={snapshot}
+            onEdit={(target) => {
+              openDialog({
+                place: target.place,
+                title: `Edit ${target.label}`,
+                name: configuredName(target, settings),
+                address: configuredAddress(target, settings),
+              })
+            }}
+            onNotice={setNotice}
+            onRemove={(next) => {
+              setConfirmation(next)
+              setConfirming(true)
+            }}
+            onSaved={onSaved}
+          />
         ))}
       </SettingsGroup>
       <div className="mb-6 flex justify-end">
         <Button
           data-add-machine
-          size="sm"
-          type="button"
-          variant="outline"
+          iconLeft="add"
+          label="Add machine"
+          size="compact"
+          variant="secondary"
           onClick={() => {
-            setAddOpen(true)
+            openDialog(ADD_FORM)
           }}
-        >
-          <PlusIcon data-icon="inline-start" size={13} />
-          Add machine
-        </Button>
+        />
       </div>
-      <AddMachineDialog open={addOpen} onNotice={setNotice} onOpenChange={setAddOpen} onSaved={onSaved} />
+      <MachineDialog
+        key={dialog.key}
+        form={dialog.form}
+        open={dialog.open}
+        onOpenChange={(open) => {
+          if (!open) closeDialog()
+        }}
+        onSubmit={submit}
+      />
+      <ConfirmDialog confirmation={confirmation} open={confirming} onOpenChange={setConfirming} />
       {hasLocal ? <RemoteAccessGroup settings={settings} onSaved={onSaved} /> : null}
     </div>
   )

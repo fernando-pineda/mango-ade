@@ -1,6 +1,5 @@
-import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { Badge } from "@/components/ui/badge"
+import { Badge, Text } from "rift-ds"
+
 import type { LoadedMod } from "@/mods/loader"
 import { modsStore } from "@/mods/store"
 
@@ -20,13 +19,17 @@ function ModRow({ mod }: { mod: LoadedMod }) {
       detail={
         <>
           {mod.location}
-          {mod.error === null ? null : <span className="block text-destructive">{mod.error}</span>}
+          {mod.error === null ? null : (
+            <Text as="span" className="block" tier="caption" tone="error">
+              {mod.error}
+            </Text>
+          )}
         </>
       }
-      icon={<BlocksIcon size={16} />}
+      icon="extension"
       title={mod.name}
     >
-      {mod.error === null ? <Badge variant="secondary">Loaded</Badge> : <Badge variant="destructive">Failed</Badge>}
+      {mod.error === null ? <Badge label="Loaded" variant="neutral" /> : <Badge label="Failed" variant="error" />}
     </SettingsRow>
   )
 }
@@ -38,8 +41,12 @@ export function ModsList({ mods, configError }: { mods: readonly LoadedMod[]; co
         <SettingsGroup title="Configuration">
           <SettingsRow
             data-mods-config-error=""
-            detail={<span className="text-destructive">{configError}</span>}
-            icon={<TriangleAlertIcon size={16} />}
+            detail={
+              <Text as="span" tier="caption" tone="error">
+                {configError}
+              </Text>
+            }
+            icon="warning"
             title="Could not read the mods"
           />
         </SettingsGroup>

@@ -1,4 +1,5 @@
-import { HaloSegmented } from "@/components/ui/halo-segmented"
+import { SegmentedControl } from "rift-ds"
+
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { placeChoices } from "@/lib/place-status"
 
@@ -12,9 +13,11 @@ export function PlaceSwitch({
   onValueChange: (place: PlaceId) => void
 }) {
   return (
-    <HaloSegmented
+    <SegmentedControl
+      aria-label="Machine"
       className="shrink-0"
-      items={placeChoices(places)}
+      segments={placeChoices(places)}
+      size="compact"
       value={value ?? ""}
       onValueChange={(next) => {
         const picked = places.find((snapshot) => snapshot.place === next)

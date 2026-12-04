@@ -107,7 +107,7 @@ describe("UpdatesSection app updates", () => {
     )
 
     expect(html).toContain("Checksum mismatch.")
-    expect(html).toContain("text-destructive")
+    expect(html).toContain("ds-text--tone-error")
     expect(html).toContain("Install and relaunch")
   })
 })
@@ -173,6 +173,6 @@ describe("UpdatesSection daemon updates", () => {
     )
 
     expect(html).toContain("connection lost")
-    expect(html).toContain("text-destructive")
+    expect(html).toContain("ds-text--tone-error")
   })
 })

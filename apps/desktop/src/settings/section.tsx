@@ -1,8 +1,14 @@
+import { Heading, Stack, Text } from "rift-ds"
+
 export function SectionTitle({ title, detail }: { title: string; detail: string }) {
   return (
-    <div className="mb-4 flex flex-col gap-1">
-      <h2 className="text-[15px] font-medium">{title}</h2>
-      <p className="text-muted-foreground">{detail}</p>
-    </div>
+    <Stack className="mb-4" gap="100">
+      <Heading level={2} tier="heading-3">
+        {title}
+      </Heading>
+      <Text tier="paragraph-sm" tone="neutral">
+        {detail}
+      </Text>
+    </Stack>
   )
 }

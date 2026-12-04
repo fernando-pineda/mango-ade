@@ -397,10 +397,9 @@ const harness = vi.hoisted(() => {
     removeEventListener: () => {},
     getComputedStyle: () => ({ getPropertyValue: () => "", display: "block" }),
     matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
-    requestAnimationFrame: (cb: FrameRequestCallback) => {
-      cb(0)
-      return 1
-    },
+    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => {
+      cb(performance.now())
+    }, 0),
     cancelAnimationFrame: () => {},
     ResizeObserver: class {
       observe() {}
@@ -435,6 +434,7 @@ const harness = vi.hoisted(() => {
   vi.stubGlobal("requestAnimationFrame", win.requestAnimationFrame)
   vi.stubGlobal("cancelAnimationFrame", win.cancelAnimationFrame)
   vi.stubGlobal("navigator", win.navigator)
+  vi.stubGlobal("CSS", { escape: (value: string) => value })
 
   return { doc, container }
 })

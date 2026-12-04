@@ -1,30 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
+import { Badge, Button, Dropdown, Icon, IconButton, Input, Kbd, Panel, ProgressBar, Spinner, Text, ToggleSwitch } from "rift-ds"
 
-import { CheckIcon } from "@/components/animate-ui/icons/check"
-import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
-import { CopyIcon } from "@/components/animate-ui/icons/copy"
-import { DownloadIcon } from "@/components/animate-ui/icons/download"
-import { EyeIcon } from "@/components/animate-ui/icons/eye"
-import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
-import { GlobeIcon } from "@/components/animate-ui/icons/globe"
-import { KeyIcon } from "@/components/animate-ui/icons/key"
-import { LayersIcon } from "@/components/animate-ui/icons/layers"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { MicIcon } from "@/components/animate-ui/icons/mic"
-import { PlayIcon } from "@/components/animate-ui/icons/play"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
-import { SettingsIcon } from "@/components/animate-ui/icons/settings"
-import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
-import { SquareIcon } from "@/components/animate-ui/icons/square"
-import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
 import {
   cancelDictationDownload,
   CLOUD_PROVIDER_DEFAULTS,
@@ -61,7 +37,7 @@ const IDLE_UNLOAD_OPTIONS = [
   { value: "120", label: "After 2 minutes" },
   { value: "300", label: "After 5 minutes" },
   { value: "never", label: "Never" },
-] as const
+]
 
 const LANGUAGE_OPTIONS = [
   { value: "auto", label: "Auto-detect" },
@@ -73,7 +49,11 @@ const LANGUAGE_OPTIONS = [
   { value: "it", label: "Italian" },
   { value: "ja", label: "Japanese" },
   { value: "zh", label: "Chinese" },
-] as const
+]
+
+const CLOUD_PROVIDERS = Object.keys(CLOUD_PROVIDER_DEFAULTS) as CloudProvider[]
+
+const PROVIDER_OPTIONS = CLOUD_PROVIDERS.map((key) => ({ value: key, label: CLOUD_PROVIDER_DEFAULTS[key].label }))
 
 const DEFAULT_DEVICE_VALUE = "__default__"
 
@@ -111,16 +91,16 @@ function valueToIdleUnload(value: string): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 120
 }
 
-function permissionBadge(state: PermissionState): { label: string; variant: "default" | "secondary" | "destructive" | "outline" } {
+function permissionBadge(state: PermissionState): { label: string; variant: "positive" | "error" | "neutral" } {
   switch (state) {
     case "granted":
-      return { label: "Granted", variant: "secondary" }
+      return { label: "Granted", variant: "positive" }
     case "denied":
-      return { label: "Required", variant: "destructive" }
+      return { label: "Required", variant: "error" }
     case "notDetermined":
-      return { label: "Not set", variant: "outline" }
+      return { label: "Not set", variant: "neutral" }
     default:
-      return { label: "Unknown", variant: "outline" }
+      return { label: "Unknown", variant: "neutral" }
   }
 }
 
@@ -241,7 +221,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
           detail="System-wide speech-to-text with push-to-talk, double-tap hands-free lock, and instant auto-paste."
           title="Dictation"
         />
-        <p className="text-destructive">{loadError}</p>
+        <Text tone="error">{loadError}</Text>
       </div>
     )
   }
@@ -253,14 +233,13 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
           detail="System-wide speech-to-text with push-to-talk, double-tap hands-free lock, and instant auto-paste."
           title="Dictation"
         />
-        <div className="flex items-center gap-2 text-muted-foreground">
-          <LoaderIcon animate loop size={14} />
-          Loading dictation settings…
+        <div className="flex items-center gap-2">
+          <Spinner size="sm" tone="neutral" />
+          <Text tone="neutral">Loading dictation settings…</Text>
         </div>
       </div>
     )
   }
-
   const { config, model, permissions, inputDevices, phase, hotkeyError } = status
   const isDownloading = model.downloading || progress?.state === "downloading"
   const isListeningTest = phase === "listening" || phase === "locked"
@@ -350,27 +329,21 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
     cloudApiKey.trim().length > 0
 
   const modelStatusBadge = model.loaded
-    ? { label: "Loaded in RAM", variant: "default" as const }
+    ? { label: "Loaded in RAM", variant: "positive" as const }
     : isDownloading
-      ? { label: "Downloading", variant: "outline" as const }
+      ? { label: "Downloading", variant: "info" as const }
       : model.downloaded
-        ? { label: "Ready", variant: "secondary" as const }
-        : { label: "Not downloaded", variant: "outline" as const }
+        ? { label: "Ready", variant: "neutral" as const }
+        : { label: "Not downloaded", variant: "neutral" as const }
 
-  const idleSelectValue = idleUnloadToValue(config.idleUnloadSecs)
-  const idleSelectLabel =
-    IDLE_UNLOAD_OPTIONS.find((option) => option.value === idleSelectValue)?.label ?? "After 2 minutes"
-  const providerLabel = CLOUD_PROVIDER_DEFAULTS[config.cloud.provider].label
   const languageSelectValue = config.cloud.language ?? "auto"
-  const languageSelectLabel =
-    LANGUAGE_OPTIONS.find((option) => option.value === languageSelectValue)?.label ?? languageSelectValue
-  const deviceSelectValue = config.inputDevice ?? DEFAULT_DEVICE_VALUE
-  const selectedDevice = inputDevices.find((device) => device.id === deviceSelectValue)
-  const deviceSelectLabel = selectedDevice
-    ? selectedDevice.isDefault
-      ? `${selectedDevice.name} (Default)`
-      : selectedDevice.name
-    : "System default"
+  const deviceOptions = [
+    { value: DEFAULT_DEVICE_VALUE, label: "System default" },
+    ...inputDevices.map((device) => ({
+      value: device.id,
+      label: device.isDefault ? `${device.name} (Default)` : device.name,
+    })),
+  ]
 
   return (
     <div className="max-w-2xl" data-dictation-section="">
@@ -382,14 +355,16 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
       <SettingsGroup title="Enable & hotkey">
         <SettingsRow
           detail="Listen for the global shortcut across macOS apps without stealing focus."
-          icon={<MicIcon size={16} />}
+          icon={<Icon name="mic" size="500" />}
           render={<label />}
           title="Enable dictation"
         >
-          <Switch
+          <ToggleSwitch
             checked={config.enabled}
             data-dictation-enabled=""
             disabled={saving}
+            label="Enable dictation"
+            showLabel={false}
             onCheckedChange={(checked) => {
               commitPatch(toPatch(status, { enabled: checked }))
             }}
@@ -407,45 +382,44 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
                     <Button
                       key={preset.key}
                       data-hotkey-preset={preset.key}
-                      size="sm"
-                      type="button"
-                      variant={selected ? "default" : "outline"}
+                      label={preset.label}
+                      size="compact"
+                      variant={selected ? "primary" : "secondary"}
                       onClick={() => {
                         updateHotkey({ kind: "modifier", key: preset.key })
                       }}
-                    >
-                      {preset.label}
-                    </Button>
+                    />
                   )
                 })}
                 <Button
                   data-hotkey-record=""
-                  size="sm"
-                  type="button"
-                  variant={recordingHotkey || activeCustomHotkey ? "secondary" : "outline"}
+                  label={
+                    recordingHotkey
+                      ? "Press shortcut… (Esc to cancel)"
+                      : activeCustomHotkey
+                        ? `Custom: ${formatHotkey(config.hotkey)}`
+                        : "Record shortcut"
+                  }
+                  size="compact"
+                  tone={recordingHotkey || activeCustomHotkey ? "neutral" : "default"}
+                  variant={recordingHotkey || activeCustomHotkey ? "primary" : "secondary"}
                   onClick={() => {
                     setRecordingHotkey((prev) => !prev)
                   }}
-                >
-                  {recordingHotkey
-                    ? "Press shortcut… (Esc to cancel)"
-                    : activeCustomHotkey
-                      ? `Custom: ${formatHotkey(config.hotkey)}`
-                      : "Record shortcut"}
-                </Button>
+                />
               </div>
               {hotkeyError ? (
-                <div className="flex items-center gap-1.5 text-[12px] text-amber-400">
-                  <TriangleAlertIcon size={13} />
-                  <span>{hotkeyError}</span>
-                </div>
+                <Text className="flex items-center gap-1.5" tier="caption" tone="warning">
+                  <Icon name="warning" size="500" tone="inherit" />
+                  {hotkeyError}
+                </Text>
               ) : null}
             </div>
           }
-          icon={<KeyIcon size={16} />}
+          icon={<Icon name="key" size="500" />}
           title="Global hotkey"
         >
-          <Badge variant="outline">{formatHotkey(config.hotkey)}</Badge>
+          <Kbd>{formatHotkey(config.hotkey)}</Kbd>
         </SettingsRow>
       </SettingsGroup>
 
@@ -454,83 +428,76 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
           <Button
             aria-checked={config.engine === "local"}
             data-engine="local"
+            iconLeft="auto_awesome"
+            label="Local (Open Weights)"
             role="radio"
-            size="sm"
-            type="button"
-            variant={config.engine === "local" ? "default" : "outline"}
+            size="compact"
+            variant={config.engine === "local" ? "primary" : "secondary"}
             onClick={() => {
               commitPatch(toPatch(status, { engine: "local" }))
             }}
-          >
-            <SparklesIcon size={13} />
-            Local (Open Weights)
-          </Button>
+          />
           <Button
             aria-checked={config.engine === "cloud"}
             data-engine="cloud"
+            iconLeft="public"
+            label="Cloud Provider"
             role="radio"
-            size="sm"
-            type="button"
-            variant={config.engine === "cloud" ? "default" : "outline"}
+            size="compact"
+            variant={config.engine === "cloud" ? "primary" : "secondary"}
             onClick={() => {
               commitPatch(toPatch(status, { engine: "cloud" }))
             }}
-          >
-            <GlobeIcon size={13} />
-            Cloud Provider
-          </Button>
+          />
         </div>
 
         {config.engine === "local" ? (
           <>
-            <div className="mb-2 rounded-lg border border-border/80 bg-card/60 p-3.5" data-local-model-card="">
+            <Panel bordered className="mb-2" data-local-model-card="" padding="compact">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-[13px] font-medium">{model.name}</span>
-                    <Badge data-model-status="" variant={modelStatusBadge.variant}>
-                      {modelStatusBadge.label}
-                    </Badge>
+                    <Text as="span" weight="emphasis">
+                      {model.name}
+                    </Text>
+                    <Badge data-model-status="" {...modelStatusBadge} />
                   </div>
-                  <p className="mt-1 text-[12px] text-muted-foreground">
+                  <Text className="mt-1" tier="caption" tone="neutral">
                     Multilingual open-weight ONNX model (25 languages including English and Spanish) with automatic
                     punctuation and capitalization.{" "}
                     {model.downloaded
                       ? `${formatBytes(model.diskBytes)} on disk.`
                       : `~${formatBytes(model.approxTotalBytes)} download.`}
-                  </p>
+                  </Text>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
                   {isDownloading ? (
                     <Button
-                      size="sm"
-                      type="button"
-                      variant="outline"
+                      iconLeft="close"
+                      label="Cancel"
+                      size="compact"
+                      variant="secondary"
                       onClick={() => {
                         cancelDictationDownload().catch(report)
                       }}
-                    >
-                      <XIcon size={13} />
-                      Cancel
-                    </Button>
+                    />
                   ) : model.downloaded ? (
                     <Button
-                      size="sm"
-                      type="button"
-                      variant="outline"
+                      iconLeft="delete"
+                      label="Delete"
+                      size="compact"
+                      variant="secondary"
                       onClick={() => {
                         deleteDictationModel().then(syncFromStatus).catch(report)
                       }}
-                    >
-                      <Trash2Icon size={13} />
-                      Delete
-                    </Button>
+                    />
                   ) : (
                     <Button
                       data-download-model=""
-                      size="sm"
-                      type="button"
+                      iconLeft="download"
+                      label="Download"
+                      size="compact"
                       onClick={() => {
                         setProgress({
                           modelId: model.id,
@@ -543,231 +510,189 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
                         })
                         downloadDictationModel().catch(report)
                       }}
-                    >
-                      <DownloadIcon size={13} />
-                      Download
-                    </Button>
+                    />
                   )}
                 </div>
               </div>
 
               {isDownloading && progress ? (
-                <div className="mt-3 flex flex-col gap-1.5" data-download-progress="">
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full bg-primary transition-[width] duration-150"
-                      style={{ width: `${String(Math.round(progress.percent))}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                    <span className="truncate">
+                <div className="flex flex-col gap-1.5" data-download-progress="">
+                  <ProgressBar aria-label="Model download" size="compact" value={Math.round(progress.percent)} />
+                  <div className="flex items-center justify-between gap-2">
+                    <Text truncate as="span" tier="caption" tone="neutral">
                       {progress.currentFile ? `Downloading ${progress.currentFile}` : "Preparing download…"}
-                    </span>
-                    <span className="shrink-0 tabular-nums">
+                    </Text>
+                    <Text numeric as="span" className="shrink-0" tier="caption" tone="neutral">
                       {Math.round(progress.percent)}% · {formatBytes(progress.downloadedBytes)} /{" "}
                       {formatBytes(progress.totalBytes)}
-                    </span>
+                    </Text>
                   </div>
                 </div>
               ) : null}
 
               {progress?.state === "error" && progress.error ? (
-                <p className="mt-2 text-[12px] text-destructive">{progress.error}</p>
+                <Text tier="caption" tone="error">
+                  {progress.error}
+                </Text>
               ) : null}
-            </div>
+            </Panel>
 
             <SettingsRow
               detail="Automatically free model weights from RAM when dictation is idle."
-              icon={<CloudDownloadIcon size={16} />}
+              icon={<Icon name="cloud_download" size="500" />}
               title="Unload from memory"
             >
-              <Select
-                value={idleSelectValue}
+              <Dropdown
+                aria-label="Unload from memory"
+                className="w-44"
+                data-idle-unload=""
+                options={IDLE_UNLOAD_OPTIONS}
+                size="compact"
+                value={idleUnloadToValue(config.idleUnloadSecs)}
                 onValueChange={(value) => {
-                  if (!value) return
                   commitPatch(toPatch(status, { idleUnloadSecs: valueToIdleUnload(value) }))
                 }}
-              >
-                <SelectTrigger className="h-8 w-44 text-[12px]" data-idle-unload="">
-                  <SelectValue>{idleSelectLabel}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {IDLE_UNLOAD_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              />
             </SettingsRow>
           </>
         ) : (
-          <div className="flex flex-col gap-3 rounded-lg border border-border/80 bg-card/60 p-3.5" data-cloud-panel="">
+          <Panel bordered data-cloud-panel="" padding="compact">
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5">
-                <span className="text-[12px] text-muted-foreground">Provider</span>
-                <Select
-                  value={config.cloud.provider}
-                  onValueChange={(value) => {
-                    if (!value) return
-                    handleProviderChange(value)
-                  }}
-                >
-                  <SelectTrigger className="h-8 text-[12px]" data-cloud-provider="">
-                    <SelectValue>{providerLabel}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(Object.keys(CLOUD_PROVIDER_DEFAULTS) as CloudProvider[]).map((key) => (
-                      <SelectItem key={key} value={key}>
-                        {CLOUD_PROVIDER_DEFAULTS[key].label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </label>
+              <Dropdown
+                data-cloud-provider=""
+                label="Provider"
+                options={PROVIDER_OPTIONS}
+                size="compact"
+                value={config.cloud.provider}
+                onValueChange={(value) => {
+                  const provider = CLOUD_PROVIDERS.find((key) => key === value)
+                  if (provider) handleProviderChange(provider)
+                }}
+              />
 
-              <label className="flex flex-col gap-1.5">
-                <span className="text-[12px] text-muted-foreground">Model</span>
-                <Input
-                  name="cloudModel"
-                  placeholder={CLOUD_PROVIDER_DEFAULTS[config.cloud.provider].model}
-                  value={cloudModel}
-                  onChange={(event) => {
-                    setCloudModel(event.target.value)
-                  }}
-                />
-              </label>
+              <Input
+                label="Model"
+                name="cloudModel"
+                placeholder={CLOUD_PROVIDER_DEFAULTS[config.cloud.provider].model}
+                size="compact"
+                value={cloudModel}
+                onValueChange={setCloudModel}
+              />
             </div>
 
             {config.cloud.provider === "custom" ? (
-              <label className="flex flex-col gap-1.5">
-                <span className="text-[12px] text-muted-foreground">Base URL</span>
-                <Input
-                  name="cloudBaseUrl"
-                  placeholder={CLOUD_PROVIDER_DEFAULTS.custom.placeholderUrl}
-                  value={cloudBaseUrl}
-                  onChange={(event) => {
-                    setCloudBaseUrl(event.target.value)
-                  }}
-                />
-              </label>
+              <Input
+                label="Base URL"
+                name="cloudBaseUrl"
+                placeholder={CLOUD_PROVIDER_DEFAULTS.custom.placeholderUrl}
+                size="compact"
+                value={cloudBaseUrl}
+                onValueChange={setCloudBaseUrl}
+              />
             ) : null}
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-muted-foreground">API key</span>
+                  <Text as="label" htmlFor="cloudApiKey" tier="caption" tone="neutral">
+                    API key
+                  </Text>
                   {config.cloud.hasApiKey ? (
-                    <Badge data-api-key-saved="" variant="secondary">
-                      Saved {config.cloud.apiKeyHint ? `(${config.cloud.apiKeyHint})` : ""}
-                    </Badge>
+                    <Badge
+                      data-api-key-saved=""
+                      label={config.cloud.apiKeyHint ? `Saved (${config.cloud.apiKeyHint})` : "Saved"}
+                      variant="positive"
+                    />
                   ) : null}
                 </div>
-                <InputGroup>
-                  <InputGroupInput
-                    autoComplete="off"
-                    name="cloudApiKey"
-                    placeholder={config.cloud.hasApiKey ? "Enter new key to replace" : "Paste provider API key"}
-                    type={showApiKey ? "text" : "password"}
-                    value={cloudApiKey}
-                    onChange={(event) => {
-                      setCloudApiKey(event.target.value)
-                    }}
-                  />
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupButton
-                      aria-label={showApiKey ? "Hide API key" : "Show API key"}
-                      size="icon-xs"
-                      type="button"
+                <Input
+                  action={
+                    <IconButton
+                      icon={showApiKey ? "visibility_off" : "visibility"}
+                      label={showApiKey ? "Hide API key" : "Show API key"}
+                      size="compact"
+                      variant="tertiary"
                       onClick={() => {
                         setShowApiKey((prev) => !prev)
                       }}
-                    >
-                      {showApiKey ? <EyeOffIcon size={13} /> : <EyeIcon size={13} />}
-                    </InputGroupButton>
-                  </InputGroupAddon>
-                </InputGroup>
+                    />
+                  }
+                  autoComplete="off"
+                  name="cloudApiKey"
+                  placeholder={config.cloud.hasApiKey ? "Enter new key to replace" : "Paste provider API key"}
+                  size="compact"
+                  type={showApiKey ? "text" : "password"}
+                  value={cloudApiKey}
+                  onValueChange={setCloudApiKey}
+                />
               </div>
 
-              <label className="flex flex-col gap-1.5">
-                <span className="text-[12px] text-muted-foreground">Language</span>
-                <Select
-                  value={languageSelectValue}
-                  onValueChange={(value) => {
-                    if (!value) return
-                    saveCloudFields({ language: value === "auto" ? null : value })
-                  }}
-                >
-                  <SelectTrigger className="h-8 text-[12px]" data-cloud-language="">
-                    <SelectValue>{languageSelectLabel}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {LANGUAGE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </label>
+              <Dropdown
+                data-cloud-language=""
+                label="Language"
+                options={LANGUAGE_OPTIONS}
+                placeholder={languageSelectValue}
+                size="compact"
+                value={languageSelectValue}
+                onValueChange={(value) => {
+                  saveCloudFields({ language: value === "auto" ? null : value })
+                }}
+              />
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <Button
                 disabled={saving || !cloudDirty}
-                size="sm"
-                type="button"
+                label="Save cloud settings"
+                size="compact"
                 onClick={() => {
                   saveCloudFields()
                 }}
-              >
-                Save cloud settings
-              </Button>
+              />
               <Button
                 data-test-cloud=""
-                disabled={testingCloud || (!config.cloud.hasApiKey && !cloudApiKey.trim())}
-                size="sm"
-                type="button"
-                variant="outline"
+                disabled={!config.cloud.hasApiKey && !cloudApiKey.trim()}
+                iconLeft="check"
+                label={testingCloud ? "Testing…" : "Test"}
+                loading={testingCloud}
+                size="compact"
+                variant="secondary"
                 onClick={handleTestCloud}
-              >
-                {testingCloud ? <LoaderIcon animate loop size={13} /> : <CheckIcon size={13} />}
-                {testingCloud ? "Testing…" : "Test"}
-              </Button>
+              />
               {config.cloud.hasApiKey ? (
                 <Button
                   disabled={saving}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
+                  label="Clear key"
+                  size="compact"
+                  variant="tertiary"
                   onClick={() => {
                     saveCloudFields({ clearApiKey: true, apiKey: null })
                   }}
-                >
-                  Clear key
-                </Button>
+                />
               ) : null}
               {cloudResult ? (
-                <span className={cloudResult.ok ? "text-[12px] text-emerald-400" : "text-[12px] text-destructive"}>
+                <Text as="span" tier="caption" tone={cloudResult.ok ? "positive" : "error"}>
                   {cloudResult.text}
-                </span>
+                </Text>
               ) : null}
             </div>
-          </div>
+          </Panel>
         )}
       </SettingsGroup>
 
       <SettingsGroup title="Output & audio">
         <SettingsRow
           detail="Always copies transcripts to the system clipboard. When enabled, also pastes at the active cursor."
-          icon={<CopyIcon size={16} />}
+          icon={<Icon name="content_copy" size="500" />}
           render={<label />}
           title="Auto-paste at cursor"
         >
-          <Switch
+          <ToggleSwitch
             checked={config.autoPaste}
             data-auto-paste=""
             disabled={saving}
+            label="Auto-paste at cursor"
+            showLabel={false}
             onCheckedChange={(checked) => {
               commitPatch(toPatch(status, { autoPaste: checked }))
             }}
@@ -776,40 +701,35 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
 
         <SettingsRow
           detail="Show a compact floating pill at the bottom of your active display while dictating."
-          icon={<LayersIcon size={16} />}
+          icon={<Icon name="layers" size="500" />}
           render={<label />}
           title="Floating indicator"
         >
-          <Switch
+          <ToggleSwitch
             checked={config.showOverlay}
             data-show-overlay=""
             disabled={saving}
+            label="Floating indicator"
+            showLabel={false}
             onCheckedChange={(checked) => {
               commitPatch(toPatch(status, { showOverlay: checked }))
             }}
           />
         </SettingsRow>
 
-        <SettingsRow detail="Input microphone used for dictation capture." icon={<MicIcon size={16} />} title="Microphone">
-          <Select
-            value={deviceSelectValue}
+        <SettingsRow detail="Input microphone used for dictation capture." icon={<Icon name="mic" size="500" />} title="Microphone">
+          <Dropdown
+            aria-label="Microphone"
+            className="w-52"
+            data-input-device=""
+            options={deviceOptions}
+            placeholder="System default"
+            size="compact"
+            value={config.inputDevice ?? DEFAULT_DEVICE_VALUE}
             onValueChange={(value) => {
-              if (!value) return
               commitPatch(toPatch(status, { inputDevice: value === DEFAULT_DEVICE_VALUE ? null : value }))
             }}
-          >
-            <SelectTrigger className="h-8 w-52 text-[12px]" data-input-device="">
-              <SelectValue>{deviceSelectLabel}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={DEFAULT_DEVICE_VALUE}>System default</SelectItem>
-              {inputDevices.map((device) => (
-                <SelectItem key={device.id} value={device.id}>
-                  {device.isDefault ? `${device.name} (Default)` : device.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          />
         </SettingsRow>
 
         <SettingsRow
@@ -821,34 +741,20 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
                 ? lastEvent.error
                 : "Record a quick sample to verify your microphone and transcription engine.")
           }
-          icon={isListeningTest ? <SquareIcon size={16} /> : <PlayIcon size={16} />}
+          icon={<Icon name={isListeningTest ? "stop" : "play_arrow"} size="500" />}
           title="Test dictation"
         >
           <Button
             data-test-dictation=""
-            disabled={testingMic || phase === "transcribing"}
-            size="sm"
-            type="button"
-            variant={isListeningTest ? "destructive" : "outline"}
+            disabled={testingMic}
+            iconLeft={isListeningTest ? "stop" : "play_arrow"}
+            label={phase === "transcribing" ? "Transcribing…" : isListeningTest ? "Stop & transcribe" : "Start test"}
+            loading={phase === "transcribing"}
+            size="compact"
+            tone={isListeningTest ? "destructive" : "default"}
+            variant="secondary"
             onClick={handleTestDictation}
-          >
-            {phase === "transcribing" ? (
-              <>
-                <LoaderIcon animate loop size={13} />
-                Transcribing…
-              </>
-            ) : isListeningTest ? (
-              <>
-                <SquareIcon size={13} />
-                Stop & transcribe
-              </>
-            ) : (
-              <>
-                <PlayIcon size={13} />
-                Start test
-              </>
-            )}
-          </Button>
+          />
         </SettingsRow>
       </SettingsGroup>
 
@@ -856,78 +762,63 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
         <SettingsGroup data-macos-permissions="" title="macOS permissions">
           <SettingsRow
             detail="Required to capture speech from your microphone."
-            icon={<MicIcon size={16} />}
+            icon={<Icon name="mic" size="500" />}
             title="Microphone"
           >
             <div className="flex items-center gap-2">
-              <Badge variant={permissionBadge(permissions.microphone).variant}>
-                {permissionBadge(permissions.microphone).label}
-              </Badge>
+              <Badge {...permissionBadge(permissions.microphone)} />
               <Button
-                size="sm"
-                type="button"
-                variant="outline"
+                iconLeft="settings"
+                label="Open Settings"
+                size="compact"
+                variant="secondary"
                 onClick={() => {
                   openPermission("microphone")
                 }}
-              >
-                <SettingsIcon size={13} />
-                Open Settings
-              </Button>
+              />
             </div>
           </SettingsRow>
 
           <SettingsRow
             detail="Required to auto-paste transcripts into the active application."
-            icon={<CopyIcon size={16} />}
+            icon={<Icon name="content_copy" size="500" />}
             title="Accessibility"
           >
             <div className="flex items-center gap-2">
-              <Badge variant={permissionBadge(permissions.accessibility).variant}>
-                {permissionBadge(permissions.accessibility).label}
-              </Badge>
+              <Badge {...permissionBadge(permissions.accessibility)} />
               <Button
-                size="sm"
-                type="button"
-                variant="outline"
+                iconLeft="settings"
+                label="Open Settings"
+                size="compact"
+                variant="secondary"
                 onClick={() => {
                   openPermission("accessibility")
                 }}
-              >
-                <SettingsIcon size={13} />
-                Open Settings
-              </Button>
+              />
             </div>
           </SettingsRow>
 
           <SettingsRow
             detail="Required to detect the global shortcut while using other apps."
-            icon={<KeyIcon size={16} />}
+            icon={<Icon name="key" size="500" />}
             title="Input Monitoring"
           >
             <div className="flex items-center gap-2">
-              <Badge variant={permissionBadge(permissions.inputMonitoring).variant}>
-                {permissionBadge(permissions.inputMonitoring).label}
-              </Badge>
+              <Badge {...permissionBadge(permissions.inputMonitoring)} />
               <Button
-                size="sm"
-                type="button"
-                variant="outline"
+                iconLeft="settings"
+                label="Open Settings"
+                size="compact"
+                variant="secondary"
                 onClick={() => {
                   openPermission("inputMonitoring")
                 }}
-              >
-                <SettingsIcon size={13} />
-                Open Settings
-              </Button>
+              />
             </div>
           </SettingsRow>
 
           <div className="mt-2">
-            <Button size="sm" type="button" variant="ghost" onClick={reload}>
-              <RefreshCwIcon size={13} />
-              Refresh permissions
-            </Button>
+            <Button iconLeft="refresh" label="Refresh permissions" size="compact" variant="tertiary" onClick={reload} />
           </div>
         </SettingsGroup>
       ) : null}

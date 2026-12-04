@@ -1,5 +1,5 @@
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Switch } from "@/components/ui/switch"
+import { ToggleSwitch } from "rift-ds"
+
 import { confirmCloseStore } from "@/state/close-confirmation"
 
 import { SectionTitle } from "./section"
@@ -14,12 +14,14 @@ export function AgentsSection() {
         <SettingsRow
           data-setting="confirm-close"
           detail="Ask before a session and the sessions under it close."
-          icon={<XIcon size={16} />}
+          icon="close"
           render={<label />}
           title="Confirm before closing"
         >
-          <Switch
+          <ToggleSwitch
+            aria-label="Confirm before closing"
             checked={confirmClose}
+            showLabel={false}
             onCheckedChange={(checked) => {
               confirmCloseStore.set(checked)
             }}

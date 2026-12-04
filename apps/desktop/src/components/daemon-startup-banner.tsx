@@ -1,16 +1,6 @@
 import { useEffect, useState } from "react"
+import { Alert, Text } from "rift-ds"
 
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Button } from "@/components/ui/button"
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemMedia,
-  ItemTitle,
-} from "@/components/ui/item"
 import {
   loadLocalDaemonIssue,
   onLocalDaemonIssue,
@@ -37,46 +27,29 @@ export function DaemonStartupNotice({
 
   return (
     <div className="px-4 pt-3">
-      <Item
-        className="items-start border-destructive/40 bg-destructive/10 text-foreground"
+      <Alert
         data-daemon-startup-banner={issue.kind}
-        role="alert"
-        variant="outline"
-      >
-        <ItemMedia className="text-destructive" variant="icon">
-          <TriangleAlertIcon aria-hidden size={16} />
-        </ItemMedia>
-        <ItemContent className="min-w-0 gap-1">
-          <ItemTitle className="w-full line-clamp-none font-semibold text-foreground">
-            {title}
-          </ItemTitle>
-          <ItemDescription className="line-clamp-none text-foreground/85">
-            {issue.kind === "appTranslocated" ? (
-              <>
-                {"Move Mango.app to /Applications or ~/Applications and relaunch it so the local daemon can start. "}
-                <span className="font-mono text-xs text-muted-foreground">{`Path: ${issue.path}`}</span>
-              </>
-            ) : (
-              issue.message
-            )}
-          </ItemDescription>
-          <p className="font-mono text-xs text-muted-foreground break-all">{`Log: ${logPath}`}</p>
-        </ItemContent>
-        {onDismiss ? (
-          <ItemActions className="-mt-1 -mr-1 shrink-0">
-            <Button
-              aria-label="Dismiss daemon startup warning"
-              className="rounded-full text-muted-foreground hover:text-foreground"
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-              onClick={onDismiss}
-            >
-              <XIcon aria-hidden size={14} />
-            </Button>
-          </ItemActions>
-        ) : null}
-      </Item>
+        description={
+          <>
+            <Text tier="paragraph-sm">
+              {issue.kind === "appTranslocated" ? (
+                <>
+                  {"Move Mango.app to /Applications or ~/Applications and relaunch it so the local daemon can start. "}
+                  <Text as="span" tier="code" tone="neutral">{`Path: ${issue.path}`}</Text>
+                </>
+              ) : (
+                issue.message
+              )}
+            </Text>
+            <Text className="break-all" tier="code" tone="neutral">{`Log: ${logPath}`}</Text>
+          </>
+        }
+        dismissLabel="Dismiss daemon startup warning"
+        dismissible={onDismiss !== undefined}
+        title={title}
+        variant="error"
+        onDismiss={onDismiss}
+      />
     </div>
   )
 }
