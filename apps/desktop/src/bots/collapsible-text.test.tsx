@@ -20,6 +20,7 @@ function repeatLines(prefix: string, count: number): string {
 
 function createInteractiveDom() {
   const noop = () => {}
+  const scrolled: unknown[] = []
   const listeners = new WeakMap<object, Map<string, Array<(event: unknown) => void>>>()
 
   class MockElement {
@@ -89,6 +90,10 @@ function createInteractiveDom() {
 
     hasAttribute(name: string): boolean {
       return this.attributes.has(name)
+    }
+
+    scrollIntoView() {
+      scrolled.push(this)
     }
 
     removeAttribute(name: string) {
@@ -287,6 +292,7 @@ function createInteractiveDom() {
 
   return {
     container: container as unknown as HTMLElement,
+    scrolled,
     findToggleButtons: () =>
       findAll((el) => el.tagName === "BUTTON" && el.getAttribute("data-slot") === "collapsible-text-toggle"),
     findBySlot: (slot: string) => findAll((el) => el.getAttribute("data-slot") === slot),
@@ -385,7 +391,7 @@ describe("CollapsibleText and chat integrations", () => {
     act(() => {
       root.render(<AssistantParts parts={[longErrorToolPart]} streaming={false} />)
     })
-    const trigger = dom.findBySlot("trace-collapsible-trigger")[0]
+    const trigger = dom.findBySlot("tool-call-trigger")[0]
     expect(trigger?.textContent).toContain("bash")
     expect(trigger?.textContent).toContain("pnpm test")
     expect(trigger?.textContent).toContain("Failed")
@@ -498,7 +504,7 @@ describe("CollapsibleText and chat integrations", () => {
       )
     })
 
-    const triggers = dom.findBySlot("trace-collapsible-trigger")
+    const triggers = dom.findBySlot("tool-call-trigger")
     expect(triggers).toHaveLength(2)
     expect(dom.findBySlot("tool-call")).toHaveLength(2)
     expect(dom.findToggleButtons()).toHaveLength(0)
@@ -519,7 +525,7 @@ describe("CollapsibleText and chat integrations", () => {
     expect(toggles[0]?.textContent).toContain("Show less")
   })
 
-  it("opens one reasoning block to its full text with no clamp", () => {
+  it("folds every reasoning block into one toggle that opens to the full text", () => {
     const dom = createInteractiveDom()
     const root = createRoot(dom.container)
     const reasoning = repeatLines("Planning step", 60)
@@ -535,17 +541,92 @@ describe("CollapsibleText and chat integrations", () => {
         />,
       )
     })
-    const triggers = dom.findBySlot("trace-collapsible-trigger")
-    expect(triggers).toHaveLength(2)
-    expect(triggers[0]?.textContent).toBe("Reasoning")
+    const triggers = dom.findBySlot("reasoning-trigger")
+    expect(triggers).toHaveLength(1)
+    expect(triggers[0]?.textContent).toBe("Reasoned")
 
     act(() => {
       triggers[0]?.click()
     })
     const content = dom.findBySlot("trace-collapsible-content-inner")
     expect(content).toHaveLength(1)
-    expect(content[0]?.textContent).toBe(reasoning)
+    expect(content[0]?.textContent).toBe(`${reasoning}Second thought block`)
     expect(dom.findToggleButtons()).toHaveLength(0)
+  })
+
+  it("keeps a 20 call, 10 reasoning turn near six lines at rest and reaches every call", () => {
+    const dom = createInteractiveDom()
+    const root = createRoot(dom.container)
+    const parts: BotUIMessage["parts"] = Array.from({ length: 20 }, (_, index) => [
+      ...(index % 2 === 0 ? [{ type: "reasoning" as const, text: `Step ${String(index)}`, state: "done" as const }] : []),
+      {
+        type: "dynamic-tool" as const,
+        toolCallId: `c${String(index)}`,
+        toolName: "tool_call",
+        input: { tool: "bash", input: JSON.stringify({ command: `check ${String(index)}` }) },
+        state: "output-available" as const,
+        output: { type: "text", text: `ok ${String(index)}` },
+      },
+    ]).flat()
+
+    act(() => {
+      root.render(<AssistantParts parts={[...parts, { type: "text", text: "Done.", state: "done" }]} streaming={false} />)
+    })
+    const reasoning = dom.findBySlot("reasoning-trigger")
+    const run = dom.findBySlot("tool-run")
+    const calls = dom.findBySlot("tool-call-trigger")
+    expect(reasoning).toHaveLength(1)
+    expect(run).toHaveLength(1)
+    expect(calls).toHaveLength(20)
+    expect(run[0]?.getAttribute("data-capped")).toBe("true")
+    expect(run[0]?.className).toContain("max-h-20")
+    expect(run[0]?.className).toContain("overflow-y-auto")
+    for (const line of [...reasoning, ...calls]) expect(line.className).toContain("h-4")
+
+    act(() => {
+      calls[16]?.click()
+    })
+    expect(calls[16]?.getAttribute("aria-expanded")).toBe("true")
+    expect(run[0]?.getAttribute("data-capped")).toBe("false")
+    expect(run[0]?.className).not.toContain("max-h-20")
+    expect(dom.container.textContent).toContain("check 16")
+    expect(dom.container.textContent).toContain("ok 16")
+    expect(dom.findBySlot("tool-call-trigger")).toHaveLength(20)
+    expect(dom.scrolled.at(-1)).toBe(calls[16])
+
+    act(() => {
+      calls[3]?.click()
+    })
+    expect(calls[3]?.getAttribute("aria-expanded")).toBe("true")
+    expect(dom.scrolled.at(-1)).toBe(calls[3])
+
+    act(() => {
+      calls[3]?.click()
+      calls[16]?.click()
+    })
+    expect(calls.every((call) => call.getAttribute("aria-expanded") === "false")).toBe(true)
+    expect(run[0]?.getAttribute("data-capped")).toBe("true")
+  })
+
+  it("leaves a run of five calls uncapped", () => {
+    const dom = createInteractiveDom()
+    const root = createRoot(dom.container)
+    const parts: DynamicToolUIPart[] = Array.from({ length: 5 }, (_, index) => ({
+      type: "dynamic-tool",
+      toolCallId: `f${String(index)}`,
+      toolName: "tool_call",
+      input: { tool: "bash", input: JSON.stringify({ command: `step ${String(index)}` }) },
+      state: "output-available",
+      output: { type: "text", text: "ok" },
+    }))
+
+    act(() => {
+      root.render(<AssistantParts parts={parts} streaming={false} />)
+    })
+    const run = dom.findBySlot("tool-run")
+    expect(run[0]?.getAttribute("data-capped")).toBe("false")
+    expect(run[0]?.className).not.toContain("max-h-20")
+    expect(dom.findBySlot("tool-call-trigger")).toHaveLength(5)
   })
 
   it("renders long user messages in full in desktop and mobile tones", () => {

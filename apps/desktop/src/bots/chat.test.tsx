@@ -181,8 +181,8 @@ describe("BotChat", () => {
     expect(html).toContain('data-slot="message-scroller"')
     expect(html).toContain('data-slot="bubble"')
     expect(html).toContain("Check example.com and summarize")
-    expect(html).toContain('data-slot="trace"')
-    expect(html).toContain("Reasoning")
+    expect(html).toContain('data-slot="tool-run"')
+    expect(html).toContain("Reasoned")
     expect(html).not.toContain("Thought")
     expect(html).toContain("Open https://example.com")
     expect(html).toContain('sandbox=""')
@@ -1536,9 +1536,9 @@ function countOccurrences(haystack: string, needle: string): number {
 }
 
 const TOOL_CALL = 'data-slot="tool-call"'
-const STEP_TRIGGER = 'aria-expanded="false" data-slot="trace-collapsible-trigger"'
+const STEP_TRIGGER = 'data-slot="tool-call-trigger"'
 
-describe("AssistantParts renders every step on its own", () => {
+describe("AssistantParts renders every call as its own thin row", () => {
   it("renders three consecutive bash calls as three compact lines, each with its own dropdown", () => {
     const parts = [
       bashPart("1", "git status", "output-available", "clean"),
@@ -1553,6 +1553,7 @@ describe("AssistantParts renders every step on its own", () => {
     for (const command of ["git status", "pnpm test", "pnpm build"]) expect(html).toContain(command)
     expect(countOccurrences(html, STEP_TRIGGER)).toBe(3)
     expect(html).not.toContain(">Output<")
+    expect(html).not.toContain('aria-expanded="true"')
     expect(html).not.toContain("×")
   })
 
@@ -1582,7 +1583,8 @@ describe("AssistantParts renders every step on its own", () => {
     expect(countOccurrences(html, ">bash</span>")).toBe(7)
     expect(countOccurrences(html, ">read_file</span>")).toBe(2)
     expect(countOccurrences(html, STEP_TRIGGER)).toBe(9)
-    expect(html).not.toMatch(/×\d/)
+    expect(countOccurrences(html, 'data-slot="tool-run"')).toBe(1)
+    expect(html).not.toMatch(/×\d|\+\d+ more/)
   })
 
   it("marks failed and denied calls as errors on their own items", () => {
@@ -1595,7 +1597,7 @@ describe("AssistantParts renders every step on its own", () => {
 
     const html = renderToStaticMarkup(<AssistantParts parts={parts} streaming={false} />)
     expect(countOccurrences(html, TOOL_CALL)).toBe(4)
-    expect(countOccurrences(html, `${TOOL_CALL} data-status="error"`)).toBe(2)
+    expect(countOccurrences(html, 'data-status="error"')).toBe(2)
     expect(countOccurrences(html, ">Failed</span>")).toBe(2)
     expect(countOccurrences(html, STEP_TRIGGER)).toBe(4)
   })
@@ -1605,12 +1607,12 @@ describe("AssistantParts renders every step on its own", () => {
 
     const html = renderToStaticMarkup(<AssistantParts parts={parts} streaming />)
     expect(countOccurrences(html, TOOL_CALL)).toBe(2)
-    expect(countOccurrences(html, `${TOOL_CALL} data-status="running"`)).toBe(1)
+    expect(countOccurrences(html, 'data-status="running"')).toBe(1)
     expect(html).toContain(">Running</span>")
     expect(html).toContain("pnpm build")
   })
 
-  it("renders reasoning as its own named dropdown next to tools and artifacts", () => {
+  it("folds reasoning into one named toggle per message next to tools and artifacts", () => {
     const parts: BotUIMessage["parts"] = [
       { type: "reasoning", text: "Planning the checks", state: "done" },
       bashPart("1", "echo 1"),
@@ -1634,11 +1636,11 @@ describe("AssistantParts renders every step on its own", () => {
     ]
 
     const html = renderToStaticMarkup(<AssistantParts parts={parts} streaming={false} />)
-    expect(countOccurrences(html, 'data-slot="reasoning-step"')).toBe(1)
-    expect(html).toContain(">Reasoning</span>")
+    expect(countOccurrences(html, 'data-slot="reasoning-trigger"')).toBe(1)
+    expect(html).toContain(">Reasoned</span>")
     expect(html).not.toContain("Thought")
     expect(countOccurrences(html, TOOL_CALL)).toBe(3)
-    expect(countOccurrences(html, STEP_TRIGGER)).toBe(4)
+    expect(countOccurrences(html, STEP_TRIGGER)).toBe(3)
     expect(html).toContain("Check Report")
     expect(html).toContain("All good")
     expect(html).toContain('Search &quot;vitest&quot;')
