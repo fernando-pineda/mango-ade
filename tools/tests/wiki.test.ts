@@ -21,6 +21,7 @@ const ENV_KEYS = [
   "MANGO_SESSION",
   "MANGO_SESSION_KEY",
   "MANGO_PARENT",
+  "MANGO_BOT",
   "MANGO_SOCK",
   "MANGO_ROLE",
   "PATH",
@@ -407,6 +408,8 @@ describe("hooks: session brief and inbox", () => {
     expect(out.hookSpecificOutput.hookEventName).toBe("PostToolUse");
     expect(out.hookSpecificOutput.additionalContext).toContain("from 155");
     expect(out.hookSpecificOutput.additionalContext).toContain("do the thing now");
+    const botWorker = hook("adapters/claude/hooks.ts", payload, { ...env, PATH: [fakeBin, ...env.PATH.split(delimiter)].join(delimiter), MANGO_SESSION: "173", MANGO_BOT: "7" });
+    expect(JSON.parse(botWorker.stdout.toString()).hookSpecificOutput.additionalContext).toContain("do the thing now");
     // orchestrator session (no MANGO_PARENT): no drain
     const orchestrator = hook("adapters/claude/hooks.ts", payload, { ...env, PATH: [fakeBin, ...env.PATH.split(delimiter)].join(delimiter), MANGO_SESSION: "155" });
     expect(orchestrator.stdout.toString()).toBe("");

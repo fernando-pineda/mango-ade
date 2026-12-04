@@ -131,6 +131,7 @@ pub async fn run(args: DoctorArgs) -> Result<(), CommandError> {
         launch_aliases(),
         session_env(),
     ];
+    checks.extend(tool_clis(std::env::var_os("PATH")));
     #[cfg(target_os = "linux")]
     checks.extend(linux::checks().await);
     #[cfg(target_os = "macos")]
@@ -244,6 +245,30 @@ fn launch_aliases() -> Check {
         Ok(aliases) => Check::ok(NAME, false, format!("{} loaded", aliases.count())),
         Err(error) => Check::missing(NAME, false, error, None),
     }
+}
+
+const TOOL_CLIS: [&str; 3] = ["mango-tools", "mango-mem", "mango-wiki"];
+const TOOLS_FIX: &str = "run install.sh again without --no-tools";
+
+fn tool_clis(path: Option<std::ffi::OsString>) -> Vec<Check> {
+    TOOL_CLIS
+        .iter()
+        .map(|name| {
+            let found = path.as_ref().and_then(|path| {
+                std::env::split_paths(path)
+                    .map(|dir| dir.join(name))
+                    .find(|file| {
+                        file.metadata().is_ok_and(|meta| {
+                            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+                        })
+                    })
+            });
+            match found {
+                Some(file) => Check::ok(*name, false, file.display().to_string()),
+                None => Check::missing(*name, false, "not on PATH".to_owned(), Some(TOOLS_FIX)),
+            }
+        })
+        .collect()
 }
 
 fn session_env() -> Check {
@@ -401,7 +426,8 @@ mod display {
 
 #[cfg(test)]
 mod tests {
-    use super::{MACOS_INSTALL_FIX, macos_daemon_fixes};
+    use super::{MACOS_INSTALL_FIX, TOOLS_FIX, macos_daemon_fixes, tool_clis};
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -424,6 +450,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn doctor_reports_each_tool_cli_found_on_path_and_how_to_get_the_others() {
+        let dir = TempDir::new();
+        for (name, mode) in [("mango-mem", 0o755), ("mango-wiki", 0o644)] {
+            let file = dir.0.join(name);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let checks = tool_clis(Some(dir.0.clone().into_os_string()));
+        let lines: Vec<(&str, bool, &str, Option<&str>)> = checks
+            .iter()
+            .map(|check| {
+                (
+                    check.name.as_str(),
+                    check.ok,
+                    check.detail.as_str(),
+                    check.fix.as_deref(),
+                )
+            })
+            .collect();
+        let found = dir.0.join("mango-mem").display().to_string();
+        assert_eq!(
+            lines,
+            [
+                ("mango-tools", false, "not on PATH", Some(TOOLS_FIX)),
+                ("mango-mem", true, found.as_str(), None),
+                ("mango-wiki", false, "not on PATH", Some(TOOLS_FIX)),
+            ]
+        );
+        assert!(checks.iter().all(|check| !check.required));
     }
 
     #[test]

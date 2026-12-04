@@ -135,6 +135,12 @@ jobs:
           path: assets
           merge-multiple: true
       - run: chmod 755 assets/mango-*
+      - name: Pack mango-tools
+        run: |
+          (cd tools && npm pack --pack-destination "$RUNNER_TEMP")
+          mv "$RUNNER_TEMP"/mango-ade-tools-*.tgz assets/mango-tools.tgz
+          tar -tzf assets/mango-tools.tgz | grep -qx package/core/setup.ts
+          tar -tzf assets/mango-tools.tgz | grep -qx package/mango-orchestration/tool.ts
       - name: Prepare release notes
         run: |
           notarized="false"
@@ -147,6 +153,7 @@ jobs:
           sha_linux=$(sha256sum assets/mango-linux-x86_64 | awk '{print $1}')
           sha_macos=$(sha256sum assets/mango-macos-aarch64 | awk '{print $1}')
           sha_app=$(sha256sum assets/Mango-macos-aarch64.app.zip | awk '{print $1}')
+          sha_tools=$(sha256sum assets/mango-tools.tgz | awk '{print $1}')
 
           {
             echo "## Installation"
@@ -177,14 +184,16 @@ jobs:
             echo "| `mango-linux-x86_64` | `${sha_linux}` |"
             echo "| `mango-macos-aarch64` | `${sha_macos}` |"
             echo "| `Mango-macos-aarch64.app.zip` | `${sha_app}` |"
+            echo "| `mango-tools.tgz` | `${sha_tools}` |"
           } > release-notes.md
 
           {
             echo "${sha_linux}  mango-linux-x86_64"
             echo "${sha_macos}  mango-macos-aarch64"
             echo "${sha_app}  Mango-macos-aarch64.app.zip"
+            echo "${sha_tools}  mango-tools.tgz"
           } > assets/SHA256SUMS.txt
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes-file release-notes.md assets/mango-linux-x86_64 assets/mango-macos-aarch64 assets/Mango-macos-aarch64.app.zip assets/SHA256SUMS.txt skill/mango/SKILL.md
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes-file release-notes.md assets/mango-linux-x86_64 assets/mango-macos-aarch64 assets/Mango-macos-aarch64.app.zip assets/mango-tools.tgz assets/SHA256SUMS.txt skill/mango/SKILL.md

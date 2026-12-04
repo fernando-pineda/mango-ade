@@ -14,7 +14,7 @@ const SOURCE = join(import.meta.dir, "..");
 const PACKAGE = readJson(join(SOURCE, "package.json"), {});
 const VERSION = PACKAGE.version;
 const PROVIDERS_FILE = join(CONFIG, "providers.json");
-const USAGE = `usage: mango-tools [--tools a,b | --all] [--providers a,b]  install or change the installed tools
+const USAGE = `usage: mango-tools [--tools a,b | --add a,b | --all] [--providers a,b]  install or change the installed tools; --add keeps the installed ones
        mango-tools mem <cmd> [args]                         manage markdown memories (same as mango-mem)
        mango-tools wiki <cmd> [args]                        manage wiki pages (same as mango-wiki)
        mango-tools --update                                 install the newest version from npm with the same tools
@@ -48,7 +48,7 @@ function savedProviderIds(): string[] | null {
   return Array.isArray(stored) ? stored.filter((item): item is string => typeof item === "string") : null;
 }
 
-async function targetAdapters(explicitIds?: readonly string[], root = SOURCE): Promise<Adapter[]> {
+async function targetAdapters(explicitIds?: readonly string[], root = SOURCE, widen = false): Promise<Adapter[]> {
   const all = await allAdapters(root);
   if (explicitIds && explicitIds.length > 0) {
     const valid = all.map((adapter) => adapter.id);
@@ -57,7 +57,7 @@ async function targetAdapters(explicitIds?: readonly string[], root = SOURCE): P
   }
   const saved = savedProviderIds();
   if (saved && saved.length > 0) {
-    const set = new Set(saved);
+    const set = new Set([...saved, ...(widen ? detectedAdapters(all).map((adapter) => adapter.id) : [])]);
     return all.filter((adapter) => set.has(adapter.id));
   }
   const detected = detectedAdapters(all);
@@ -82,15 +82,15 @@ function selfTest(chosen: readonly string[]) {
   try {
     const env = { ...process.env, XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state") };
     if (chosen.includes("mango-mem")) {
-      const setRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "set", "smoke/test", "hello body", "-d", "smoke", "-p", "src/**", "--cwd", dir], { env });
-      const forRun = Bun.spawnSync(["bun", join(CONFIG, "mango-mem/cli.ts"), "for", "src/a.ts", "--cwd", dir, "--json"], { env });
+      const setRun = Bun.spawnSync([process.execPath, join(CONFIG, "mango-mem/cli.ts"), "set", "smoke/test", "hello body", "-d", "smoke", "-p", "src/**", "--cwd", dir], { env });
+      const forRun = Bun.spawnSync([process.execPath, join(CONFIG, "mango-mem/cli.ts"), "for", "src/a.ts", "--cwd", dir, "--json"], { env });
       if (setRun.exitCode !== 0 || forRun.exitCode !== 0 || !forRun.stdout.toString().includes("smoke/test")) {
         fail(`mango-mem self-test failed\n${setRun.stdout}${setRun.stderr}\n${forRun.stdout}${forRun.stderr}`);
       }
     }
     if (chosen.includes("mango-wiki")) {
-      const setRun = Bun.spawnSync(["bun", join(CONFIG, "mango-wiki/cli.ts"), "set", "smoke/page", "hello body", "-d", "smoke", "-p", "src/**", "--cwd", dir], { env });
-      const forRun = Bun.spawnSync(["bun", join(CONFIG, "mango-wiki/cli.ts"), "for", "src/a.ts", "--cwd", dir, "--json"], { env });
+      const setRun = Bun.spawnSync([process.execPath, join(CONFIG, "mango-wiki/cli.ts"), "set", "smoke/page", "hello body", "-d", "smoke", "-p", "src/**", "--cwd", dir], { env });
+      const forRun = Bun.spawnSync([process.execPath, join(CONFIG, "mango-wiki/cli.ts"), "for", "src/a.ts", "--cwd", dir, "--json"], { env });
       if (setRun.exitCode !== 0 || forRun.exitCode !== 0 || !forRun.stdout.toString().includes("smoke/page")) {
         fail(`mango-wiki self-test failed\n${setRun.stdout}${setRun.stderr}\n${forRun.stdout}${forRun.stderr}`);
       }
@@ -113,13 +113,16 @@ async function install(args: string[]) {
   const usable = tools.filter(available).map((tool) => tool.name);
   const before = isInstalled() ? selection() : {};
   const flag = args.indexOf("--tools");
+  const addFlag = args.indexOf("--add");
   const providersFlag = args.indexOf("--providers");
   const explicitProviders = providersFlag >= 0 ? (args[providersFlag + 1] ?? "").split(",").filter(Boolean) : undefined;
   const chosenRaw = args.includes("--all")
     ? usable
     : flag >= 0
       ? (args[flag + 1] ?? "").split(",").filter(Boolean).map(known)
-      : process.stdin.isTTY && process.stdout.isTTY
+      : addFlag >= 0
+        ? [...Object.keys(before).filter((name) => tools.some((tool) => tool.name === name)), ...(args[addFlag + 1] ?? "").split(",").filter(Boolean).map(known)]
+        : process.stdin.isTTY && process.stdout.isTTY
         ? await choose("Select the tools to install", tools.map((tool) => ({ name: tool.name, description: tool.description, checked: Object.keys(before).length ? tool.name in before : true, unavailable: available(tool) ? undefined : `not available: ${tool.skill!.file} is missing` })))
         : Object.keys(before).length
           ? Object.keys(before)
@@ -131,7 +134,7 @@ async function install(args: string[]) {
   if (missing.length) fail(`not available: ${missing.map((tool) => tool.name).join(", ")}`);
 
   const adapters = await allAdapters(SOURCE);
-  const targets = await targetAdapters(explicitProviders, SOURCE);
+  const targets = await targetAdapters(explicitProviders, SOURCE, addFlag >= 0);
   const bad = requirements(selected, adapters).filter((check) => check.state === "fail");
   if (bad.length) {
     for (const check of bad) step(check.state, check.label, check.detail);
@@ -175,7 +178,7 @@ else if (command === "mem" || command === "wiki") {
   process.exit(await (await import(cli)).main(rest));
 } else if (command === "--update") latest(["--tools", Object.keys(installed()).join(",")]);
 else if (command === "--doctor" || command === "doctor") process.exit((await check()) ? 0 : 1);
-else if (command === "install" || command === "--tools" || command === "--all" || command === "--providers") await install(Bun.argv.slice(2));
+else if (["install", "--tools", "--add", "--all", "--providers"].includes(command)) await install(Bun.argv.slice(2));
 else if (command === "--off" || command === "--on") {
   const names = (() => {
     const chosen = installed();

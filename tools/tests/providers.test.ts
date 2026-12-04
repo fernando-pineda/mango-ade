@@ -35,6 +35,7 @@ const ENV_KEYS = [
   "MISTRAL_API_KEY",
   "MANGO_PROVIDER",
   "MANGO_PARENT",
+  "MANGO_BOT",
   "MANGO_SESSION",
   "MANGO_SESSION_KEY",
   "MANGO_SOCK",
@@ -67,7 +68,7 @@ beforeEach(() => {
 });
 
 function clearMangoEnv() {
-  for (const key of ["MANGO_SESSION", "MANGO_SESSION_KEY", "MANGO_PARENT", "MANGO_SOCK", "MANGO_ROLE", "MANGO_PROVIDER"]) delete process.env[key];
+  for (const key of ["MANGO_SESSION", "MANGO_SESSION_KEY", "MANGO_PARENT", "MANGO_BOT", "MANGO_SOCK", "MANGO_ROLE", "MANGO_PROVIDER"]) delete process.env[key];
 }
 
 afterEach(() => {
@@ -210,6 +211,22 @@ describe("orchestration provider profiles and doctor", () => {
     });
     expect(text).toContain("--provider codex");
     expect(text).toContain("gpt-5.4");
+  });
+
+  test("worker sessions are told to read and save memory and wiki, and bot workers report to their bot", () => {
+    const ctx = { harness: "claude", cwd: tempDir, model: "m", role: undefined, turnStarted: Date.now(), response: () => "", mine: {}, turn: {} };
+    process.env.MANGO_PARENT = "155";
+    const child = orchestration.session!(ctx);
+    for (const expected of ["mango-mem for <path>", "mango-wiki for <path>", "mango-mem set", "mango-wiki set", 'mango send "$MANGO_PARENT"']) expect(child).toContain(expected);
+    expect(orchestration.reminder!(ctx)).toContain("save decisions to mango-mem and this task's E2E outcome and lessons to mango-wiki");
+    delete process.env.MANGO_PARENT;
+    process.env.MANGO_BOT = "7";
+    const botWorker = orchestration.session!(ctx);
+    expect(botWorker).toContain('mango report "$MANGO_BOT"');
+    expect(botWorker).toContain("mango-wiki set");
+    expect(botWorker).not.toContain("Triage:");
+    delete process.env.MANGO_BOT;
+    expect(orchestration.session!(ctx)).toContain("Triage:");
   });
 
   test("doctor requirements fail only if zero provider CLIs are installed", async () => {

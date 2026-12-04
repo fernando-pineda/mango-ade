@@ -228,6 +228,7 @@ fn mango(dir: &Path, session: Option<&str>) -> Command {
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env_remove("MANGO_SESSION")
+        .env_remove("MANGO_BOT")
         .env_remove("MANGO_SESSION_KEY")
         .env_remove("INVOCATION_ID");
     if let Some(session) = session {
@@ -377,6 +378,9 @@ fn doctor_reports_every_check_as_json() {
             "tailscale",
             "launch aliases",
             "session env",
+            "mango-tools",
+            "mango-mem",
+            "mango-wiki",
             "display",
             "service",
             "linger",
@@ -388,6 +392,9 @@ fn doctor_reports_every_check_as_json() {
             "tailscale",
             "launch aliases",
             "session env",
+            "mango-tools",
+            "mango-mem",
+            "mango-wiki",
             "chrome",
             "ffmpeg",
         ]
@@ -413,7 +420,7 @@ fn doctor_reports_every_check_as_json() {
     assert_eq!(aliases["ok"], true);
     assert_eq!(aliases["detail"], "0 loaded");
     if cfg!(target_os = "linux") {
-        let display = checks[5].1;
+        let display = checks[8].1;
         assert_eq!(display["ok"], false);
         assert!(
             display["detail"].as_str().unwrap().contains("family 3"),
@@ -1007,13 +1014,14 @@ fn install_without_service_leaves_the_binary_the_skill_and_a_passing_doctor() {
     for _ in 0..2 {
         let installed = Command::new("sh")
             .arg(repo.join("install.sh"))
-            .args(["--no-service", "--from"])
+            .args(["--no-service", "--no-tools", "--from"])
             .arg(format!("file://{}", assets.display()))
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_STATE_HOME", host.dir.join("state"))
             .env("MANGO_SOCK", host.dir.join("mango.sock"))
             .env_remove("MANGO_SESSION")
+            .env_remove("MANGO_BOT")
             .output()
             .unwrap();
         assert!(
@@ -1067,6 +1075,7 @@ fn install_without_service_leaves_the_binary_the_skill_and_a_passing_doctor() {
         .env("XDG_STATE_HOME", host.dir.join("state"))
         .env("MANGO_SOCK", host.dir.join("mango.sock"))
         .env_remove("MANGO_SESSION")
+        .env_remove("MANGO_BOT")
         .output()
         .unwrap();
     assert!(doctor.status.success(), "{doctor:?}");
@@ -1090,13 +1099,14 @@ fn install_no_app_skips_macos_app_bundle() {
 
     let installed = Command::new("sh")
         .arg(repo.join("install.sh"))
-        .args(["--no-service", "--no-app", "--from"])
+        .args(["--no-service", "--no-app", "--no-tools", "--from"])
         .arg(format!("file://{}", assets.display()))
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_STATE_HOME", host.dir.join("state"))
         .env("MANGO_SOCK", host.dir.join("mango.sock"))
         .env_remove("MANGO_SESSION")
+        .env_remove("MANGO_BOT")
         .output()
         .unwrap();
     assert!(
@@ -1163,7 +1173,7 @@ fn install_app_dir_uses_requested_directory_and_starts_local_daemon() {
         .arg(repo.join("install.sh"))
         .args(["--app-dir"])
         .arg(&custom_apps)
-        .args(["--from"])
+        .args(["--no-tools", "--from"])
         .arg(format!("file://{}", assets.display()))
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -1171,6 +1181,7 @@ fn install_app_dir_uses_requested_directory_and_starts_local_daemon() {
         .env_remove("XDG_RUNTIME_DIR")
         .env_remove("MANGO_SOCK")
         .env_remove("MANGO_SESSION")
+        .env_remove("MANGO_BOT")
         .env_remove("MANGO_SESSION_KEY")
         .env_remove("MANGO_PARENT")
         .output()
