@@ -46,12 +46,14 @@ mod shared {
             services: Services,
             vault_dir: PathBuf,
             state_dir: PathBuf,
+            bot_profiles: PathBuf,
             login_path: RunPath,
             timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
             browser_opened: mpsc::UnboundedSender<SessionId>,
         ) -> Result<(Services, Self), DaemonCommandError> {
             let displays = DisplayService::new(
                 state_dir,
+                bot_profiles,
                 DISPLAY_IDLE,
                 login_path,
                 timeline.clone(),
@@ -161,9 +163,11 @@ mod shared {
 
         pub async fn close_bot(&self, bot: BotId) {
             let Some(displays) = &self.0 else { return };
-            match displays.close(Target::Bot(bot)).await {
-                Ok(()) | Err(DisplayError::NotOpen(_)) => {}
-                Err(error) => eprintln!("cannot close the display of bot {}: {error}", bot.0),
+            if let Err(error) = displays.delete_bot(bot).await {
+                eprintln!(
+                    "cannot close the display or remove the browser profile of bot {}: {error}",
+                    bot.0
+                );
             }
         }
     }
@@ -201,6 +205,7 @@ impl Displays {
         services: Services,
         vault_dir: PathBuf,
         _state_dir: PathBuf,
+        _bot_profiles: PathBuf,
         _login_path: RunPath,
         timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
         _browser_opened: mpsc::UnboundedSender<SessionId>,

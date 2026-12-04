@@ -251,7 +251,9 @@ export const DISPLAY_FAILED = 4
 export const DISPLAY_LIVE = 5
 export const DISPLAY_PAGE = 6
 
-export type DisplayTarget = { kind: "session"; place: PlaceId; session: number; tab?: number }
+export type DisplayTarget =
+  | { kind: "session"; place: PlaceId; session: number; tab?: number }
+  | { kind: "bot"; place: PlaceId; bot: number }
 
 export type DisplayPage = { title: string; url: string | null }
 

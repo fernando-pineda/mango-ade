@@ -17,10 +17,11 @@ use mango_display::family::{
     DisplayResponse, DoctorReport, Point, Surface, Target, VideoFrame, WatchId,
 };
 use mango_display::{DisplayService, LoginPath};
+use mango_protocol::bots::BotId;
 use mango_protocol::session::{SessionId, SessionKey, TimelineEvent};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use x11rb::connection::Connection;
@@ -37,6 +38,10 @@ const XAUTH_COOKIE_LENGTH: usize = 16;
 
 pub fn agent(id: u64) -> Target {
     Target::Agent(SessionId(id))
+}
+
+pub fn bot(id: u64) -> Target {
+    Target::Bot(BotId(id))
 }
 
 #[derive(Clone)]
@@ -319,6 +324,19 @@ impl Harness {
         false
     }
 
+    pub async fn has_driver_stack(&mut self) -> bool {
+        if !self.has_stack(true).await {
+            return false;
+        }
+        let report = self.doctor().await;
+        if *check(&report, "bun") == Check::Ok {
+            return true;
+        }
+        assert!(std::env::var_os("CI").is_some(), "bun missing: {report:?}");
+        eprintln!("skipping, bun missing on CI: {report:?}");
+        false
+    }
+
     pub async fn watch(&self, target: Target) -> Watcher {
         self.watch_tab(target, None).await
     }
@@ -414,6 +432,7 @@ async fn start_daemon(
     let no_login_path: LoginPath = Arc::new(|| Box::pin(async { None }));
     let service = DisplayService::new(
         state.to_owned(),
+        state.join("bots"),
         idle_timeout,
         no_login_path,
         recorder,
@@ -671,6 +690,8 @@ const PAGE: &str = r#"<!doctype html>
 <script>
 const report = (kind, value) => fetch(`/event?kind=${kind}&value=${encodeURIComponent(value)}`);
 report('cookie', document.cookie);
+report('webdriver', String(navigator.webdriver));
+report('webgl', document.createElement('canvas').getContext('webgl') ? 'on' : 'off');
 if (location.search.includes('set=1')) {
   document.cookie = 'mango=kept; max-age=86400; path=/';
   report('cookie-set', document.cookie);
@@ -814,6 +835,32 @@ impl From<DisplayInfo> for Shown {
             slice,
             profiles: info.profiles,
         }
+    }
+}
+
+pub async fn page_targets(port: &str) -> usize {
+    let mut stream = TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap()))
+        .await
+        .unwrap();
+    stream
+        .write_all(b"GET /json/list HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    loop {
+        let text = String::from_utf8_lossy(&answer);
+        if let Some((head, body)) = text.split_once("\r\n\r\n")
+            && let Some(length) = head
+                .lines()
+                .find_map(|line| line.strip_prefix("Content-Length:"))
+            && body.len() >= length.trim().parse::<usize>().unwrap()
+        {
+            return body.matches(r#""type": "page""#).count();
+        }
+        let mut chunk = [0; 4096];
+        let read = stream.read(&mut chunk).await.unwrap();
+        assert_ne!(read, 0, "DevTools closed the connection");
+        answer.extend_from_slice(&chunk[..read]);
     }
 }
 

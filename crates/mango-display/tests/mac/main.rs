@@ -126,6 +126,7 @@ impl Harness {
         let (browser_opened, _) = tokio::sync::mpsc::unbounded_channel();
         let service = DisplayService::new(
             dir.join("state"),
+            dir.join("bots"),
             IDLE_NEVER,
             no_login_path,
             timeline,

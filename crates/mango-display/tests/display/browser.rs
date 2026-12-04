@@ -5,10 +5,11 @@ use mango_display::family::{
 };
 
 use mango_display::family::{Display, DisplayEvent, DisplayRequest, TabId, Target};
+use mango_protocol::bots::BotId;
 
 use crate::support::{
-    Harness, IDLE_NEVER, TestPage, agent, cgroup_of, chrome_has_focus, chrome_windows, pids_in,
-    processes_naming, wait_until,
+    Harness, IDLE_NEVER, TestPage, agent, bot, cgroup_of, chrome_has_focus, chrome_windows,
+    page_targets, pids_in, processes_naming, wait_until,
 };
 
 pub const FIELD: Point = Point { x: 640, y: 100 };
@@ -198,6 +199,105 @@ async fn named_profile_is_held_and_keeps_cookies() {
         DisplayResponse::Opened
     );
     page.expect("cookie", "mango=kept").await;
+}
+
+#[tokio::test]
+async fn bot_profile_persists_and_belongs_to_one_bot() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    let first_profile = harness.state.join("bots/1/browser-profile");
+    let set_url = format!("{}?set=1", page.url);
+    assert_eq!(
+        harness.open(bot(1), &set_url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie-set", "mango=kept").await;
+    assert!(!processes_naming(&first_profile).is_empty());
+
+    assert_eq!(
+        harness.open(bot(2), &page.url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie", "").await;
+    assert!(!processes_naming(&harness.state.join("bots/2/browser-profile")).is_empty());
+
+    harness.close(bot(1)).await;
+    harness.restart(IDLE_NEVER).await;
+    assert_eq!(
+        harness.open(bot(1), &page.url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie", "mango=kept").await;
+
+    harness.service.delete_bot(BotId(1)).await.unwrap();
+    assert_eq!(processes_naming(&first_profile), Vec::<String>::new());
+    assert!(!harness.state.join("bots/1").exists());
+    assert!(harness.state.join("bots/2/browser-profile").exists());
+}
+
+#[tokio::test]
+async fn bot_browser_is_driven_in_place_over_a_fresh_debugging_port() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_driver_stack().await {
+        return;
+    }
+    let profile = harness.state.join("bots/1/browser-profile");
+    let active_port = profile.join("DevToolsActivePort");
+    let stale = "1\n/devtools/browser/stale\n";
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(&active_port, stale).unwrap();
+    let mut page = TestPage::serve().await;
+    assert_eq!(
+        harness.open(bot(1), &page.url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("webdriver", "false").await;
+    let active = std::fs::read_to_string(&active_port).unwrap();
+    assert_ne!(active, stale);
+    let port = active.lines().next().unwrap();
+
+    assert_eq!(
+        harness
+            .open(bot(1), &format!("{}?set=1", page.url), None)
+            .await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie-set", "mango=kept").await;
+    assert_eq!(page_targets(port).await, 1);
+    let number = harness.display(bot(1)).await.number;
+    assert_eq!(chrome_windows(&harness.state, bot(1), number), 1);
+
+    let refused = harness.open(bot(1), "http://127.0.0.1:1/", None).await;
+    assert!(
+        matches!(&refused, DisplayResponse::Error(DisplayError::ChromeFailed(reason)) if reason.contains("net::ERR_UNSAFE_PORT")),
+        "{refused:?}"
+    );
+
+    harness.restart(IDLE_NEVER).await;
+    assert_eq!(
+        harness.open(bot(1), &page.url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie", "mango=kept").await;
+    assert_eq!(page_targets(port).await, 1);
+}
+
+#[tokio::test]
+async fn browser_has_webgl_and_no_webdriver() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    assert_eq!(
+        harness.open(bot(1), &page.url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("webdriver", "false").await;
+    page.expect("webgl", "on").await;
 }
 
 #[tokio::test]

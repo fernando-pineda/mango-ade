@@ -827,13 +827,6 @@ pub async fn memory(connector: &Connector, bot: u64) -> Result<Vec<String>, Comm
     }
 }
 
-pub async fn screen(connector: &Connector, bot: u64) -> Result<String, CommandError> {
-    match request(connector, BotsRequest::Screen(BotId(bot))).await? {
-        BotsResponse::Acted(Outcome::Image { png }) => Ok(STANDARD.encode(png)),
-        _ => Err(CommandError::Unexpected),
-    }
-}
-
 pub async fn composio_status(
     connector: &Connector,
     bot: u64,

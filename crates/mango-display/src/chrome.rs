@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use x11rb::protocol::xproto::Window;
 
+use crate::driver;
 use crate::family::DisplayError;
 use crate::files::{self, failed};
 use crate::systemd::Slice;
@@ -19,6 +20,11 @@ const POLL: Duration = Duration::from_millis(100);
 const PREVIOUS_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 const LOG: &str = "chrome.log";
 const SINGLETON_LOCK: &str = "SingletonLock";
+const DEBUGGING: [&str; 3] = [
+    "--remote-debugging-port=0",
+    "--disable-blink-features=AutomationControlled",
+    "--test-type",
+];
 
 pub struct Launch<'a> {
     pub slice: &'a Slice,
@@ -26,6 +32,7 @@ pub struct Launch<'a> {
     pub dir: &'a Path,
     pub xauthority: &'a Path,
     pub screen: SharedScreen,
+    pub debugging: bool,
 }
 
 pub async fn open(
@@ -48,6 +55,9 @@ pub async fn open(
         .collect();
     if before.is_empty() {
         wait_for_previous_exit(profile).await;
+        if launch.debugging {
+            driver::forget_endpoint(profile)?;
+        }
     }
     let (width, height) = on_screen(&launch.screen, |screen| {
         Ok((screen.width(), screen.height()))
@@ -64,7 +74,12 @@ pub async fn open(
             "--no-default-browser-check",
             "--password-store=basic",
             "--window-position=0,0",
+            "--use-angle=gl",
+            "--ignore-gpu-blocklist",
         ]);
+    if launch.debugging {
+        command.args(DEBUGGING);
+    }
     if new_window && !before.is_empty() {
         command.arg("--new-window");
     }
@@ -115,6 +130,9 @@ pub async fn open(
         })
         .await?;
         if let Some(window) = found {
+            if launch.debugging && before.is_empty() {
+                driver::wait_for_endpoint(profile).await;
+            }
             return Ok(Some(window));
         }
         tokio::time::sleep(POLL).await;

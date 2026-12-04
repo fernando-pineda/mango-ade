@@ -242,7 +242,6 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::refresh_bot,
             commands::bot_memory,
             commands::set_bot_memory,
-            commands::bot_screen,
             commands::bot_composio_status,
             commands::bot_composio_connect,
             commands::bot_composio_disconnect,

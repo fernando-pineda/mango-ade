@@ -314,7 +314,3 @@ export async function botMemory(place: PlaceId, bot: number): Promise<string[]> 
 export async function setBotMemory(place: PlaceId, bot: number, memory: string[]): Promise<void> {
   await invoke("set_bot_memory", { place, bot, memory })
 }
-
-export async function botScreen(place: PlaceId, bot: number): Promise<string> {
-  return v.parse(v.string(), await invoke("bot_screen", { place, bot }))
-}

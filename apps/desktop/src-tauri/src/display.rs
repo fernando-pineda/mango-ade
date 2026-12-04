@@ -8,6 +8,7 @@ use mango_display::family::{
     PageInfo, Surface, TabId, Target, WatchId,
 };
 use mango_protocol::RequestError;
+use mango_protocol::bots::BotId;
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -25,6 +26,9 @@ pub const FAILED: u8 = 4;
 pub const LIVE: u8 = 5;
 pub const PAGE: u8 = 6;
 
+const NO_BOT_SCREEN: &str =
+    "No screen is open. The bot opens one when it uses its browser or computer.";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ViewTarget {
@@ -33,6 +37,10 @@ pub enum ViewTarget {
         session: u64,
         #[serde(default)]
         tab: Option<u64>,
+    },
+    Bot {
+        place: PlaceId,
+        bot: u64,
     },
 }
 
@@ -44,6 +52,7 @@ impl ViewTarget {
                 session,
                 tab,
             } => (place, Target::Agent(SessionId(session)), tab.map(TabId)),
+            Self::Bot { place, bot } => (place, Target::Bot(BotId(bot)), None),
         }
     }
 }
@@ -451,6 +460,14 @@ async fn follow(
     backoff: &mut Backoff,
 ) -> Result<Stop, ClientError> {
     let mut client = connector.connect().await?;
+    if let Target::Bot(_) = target {
+        match listed(&mut client, target).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(Stop::Failed(NO_BOT_SCREEN.to_owned())),
+            Err(CommandError::Client(error)) => return Err(error),
+            Err(error) => return Ok(Stop::Failed(error.to_string())),
+        }
+    }
     let size = *watching.size.borrow();
     if let Some(size) = size {
         match client.request::<Display>(resize(target, size)).await {

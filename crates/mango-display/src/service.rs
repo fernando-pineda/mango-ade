@@ -6,13 +6,16 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service};
+use mango_protocol::bots::BotId;
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::{Mutex, Notify, mpsc, watch};
+use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::action;
 use crate::control::Control;
+#[cfg(target_os = "linux")]
+use crate::driver::{self, Driver};
 use crate::family::{
     Action, ActionOutput, Display, DisplayError, DisplayEvent, DisplayInfo, DisplayRequest,
     DisplayResponse, DoctorReport, OwnerInput, PageInfo, TabId, Target, VideoFrame, WatchId,
@@ -26,6 +29,9 @@ use crate::video::{SharedFrame, Subscription, Video};
 
 const DISPOSABLE_PROFILE: &str = "chrome-profile";
 const OWNER_PROFILE: &str = "owner-profile";
+const BOT_PROFILE: &str = "browser-profile";
+#[cfg(target_os = "linux")]
+const DRIVER_DIR: &str = "browser-driver";
 const NEW_TAB: &str = "chrome://newtab/";
 const MAX_PROFILE_NAME: usize = 64;
 const CHROME_REOPEN_GUARD: Duration = Duration::from_secs(5);
@@ -40,6 +46,7 @@ pub struct DisplayService {
 
 struct Inner {
     state_dir: PathBuf,
+    bot_profiles: PathBuf,
     instance: String,
     backend: Backend,
     idle_timeout: Duration,
@@ -50,6 +57,8 @@ struct Inner {
     doctor: Mutex<()>,
     timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
     browser_opened: mpsc::UnboundedSender<SessionId>,
+    #[cfg(target_os = "linux")]
+    driver: Driver,
 }
 
 #[derive(Default)]
@@ -75,6 +84,7 @@ struct Live {
 impl DisplayService {
     pub async fn new(
         state_dir: PathBuf,
+        bot_profiles: PathBuf,
         idle_timeout: Duration,
         login_path: LoginPath,
         timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
@@ -83,7 +93,10 @@ impl DisplayService {
         files::create_private_dir(&state_dir)?;
         let state = State::load_or_create(&state_dir)?;
         let inner = Arc::new(Inner {
+            #[cfg(target_os = "linux")]
+            driver: Driver::new(state_dir.join(DRIVER_DIR)),
             state_dir,
+            bot_profiles,
             backend: Backend::new(&state.instance),
             instance: state.instance,
             idle_timeout,
@@ -164,6 +177,16 @@ impl DisplayService {
         self.inner.finish_close(&live).await
     }
 
+    pub async fn delete_bot(&self, bot: BotId) -> Result<(), DisplayError> {
+        let closed = match self.close(Target::Bot(bot)).await {
+            Err(DisplayError::NotOpen(_)) => Ok(()),
+            closed => closed,
+        };
+        drop(self.inner.settled(Target::Bot(bot)).await);
+        let removed = files::remove_dir(&self.inner.bot_profiles.join(bot.0.to_string()));
+        closed.and(removed)
+    }
+
     pub async fn open_url(
         &self,
         target: Target,
@@ -175,11 +198,15 @@ impl DisplayService {
         }
         let live = self.inner.display(target).await?;
         let _busy = live.busy();
+        #[cfg(target_os = "linux")]
+        if matches!(target, Target::Bot(_)) && profile.is_none() && self.drive(&live, url).await? {
+            return Ok(());
+        }
         let _starting = live.chrome_start.lock().await;
         live.is_chrome_left_closed.store(false, Ordering::SeqCst);
         let profile_dir = match profile {
             Some(name) => self.inner.hold_profile(name, target).await?,
-            None => live.dir.join(DISPOSABLE_PROFILE),
+            None => self.inner.chrome_profile(&live).await,
         };
         live.open_chrome(&profile_dir, None, url).await?;
         self.inner.watch_chrome(&live);
@@ -187,6 +214,31 @@ impl DisplayService {
             let _ = self.inner.browser_opened.send(session);
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn drive(&self, live: &Arc<Live>, url: &str) -> Result<bool, DisplayError> {
+        let bun = match self.inner.driver.ready().await {
+            Ok(bun) => bun,
+            Err(error) => return Ok(without_driver(live.target, error)),
+        };
+        let endpoint = {
+            let _starting = live.chrome_start.lock().await;
+            live.is_chrome_left_closed.store(false, Ordering::SeqCst);
+            let profile_dir = self.inner.chrome_profile(live).await;
+            live.open_browser_tab(&profile_dir, None, "about:blank")
+                .await?;
+            self.inner.watch_chrome(live);
+            driver::endpoint(&profile_dir)
+        };
+        let Some(endpoint) = endpoint else {
+            return Ok(false);
+        };
+        drop(live.control.agent_input().await);
+        match self.inner.driver.goto(&bun, &endpoint, url).await {
+            Err(error @ DisplayError::Unavailable(_)) => Ok(without_driver(live.target, error)),
+            driven => driven.map(|()| true),
+        }
     }
 
     async fn navigate(
@@ -479,7 +531,7 @@ impl Inner {
         Ok(Arc::new(Live::new(record.target, dir, stack)))
     }
 
-    async fn display(self: &Arc<Self>, target: Target) -> Result<Arc<Live>, DisplayError> {
+    async fn settled(&self, target: Target) -> MutexGuard<'_, Registry> {
         let mut registry = self.registry.lock().await;
         while let Some(closed) = registry.closing.get(&target).cloned() {
             let notified = closed.notified();
@@ -487,6 +539,11 @@ impl Inner {
             notified.await;
             registry = self.registry.lock().await;
         }
+        registry
+    }
+
+    async fn display(self: &Arc<Self>, target: Target) -> Result<Arc<Live>, DisplayError> {
+        let mut registry = self.settled(target).await;
         if let Some(live) = registry.displays.get(&target) {
             return Ok(live.clone());
         }
@@ -588,13 +645,20 @@ impl Inner {
             .is_some_and(|current| Arc::ptr_eq(current, live))
     }
 
+    fn bot_profile(&self, bot: BotId) -> PathBuf {
+        self.bot_profiles.join(bot.0.to_string()).join(BOT_PROFILE)
+    }
+
     fn default_profile(&self, registry: &Registry, target: Target, dir: &Path) -> PathBuf {
         match target {
             Target::Owner => self.state_dir.join(OWNER_PROFILE),
             Target::Agent(_) | Target::Bot(_) => {
                 match registry.profiles_of(target).into_iter().next() {
                     Some(name) => self.state_dir.join("profiles").join(name),
-                    None => dir.join(DISPOSABLE_PROFILE),
+                    None => match target {
+                        Target::Bot(bot) => self.bot_profile(bot),
+                        _ => dir.join(DISPOSABLE_PROFILE),
+                    },
                 }
             }
         }
@@ -947,6 +1011,12 @@ pub(crate) fn clean_page_title(raw: &str) -> String {
         return String::new();
     }
     stripped.to_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn without_driver(target: Target, error: DisplayError) -> bool {
+    eprintln!("{target:?} opens URLs without Playwright: {error}");
+    false
 }
 
 fn validate_profile(name: &str) -> Result<(), DisplayError> {

@@ -1,0 +1,14 @@
+{
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "dependencies": {
+        "patchright-core": "1.64.3",
+      },
+    },
+  },
+  "packages": {
+    "patchright-core": ["patchright-core@1.64.3", "", { "bin": { "patchright-core": "cli.js" } }, "sha512-AikBjQ6CcsEtk7pJGlZ7ITxIInVd0a8HWPtuGjx2Y0Ogb88sj1wqICiYFz4du6fbaLQStLNEnWCmYm5uODsEzQ=="],
+  }
+}

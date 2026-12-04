@@ -1052,15 +1052,6 @@ pub async fn set_bot_memory(
 }
 
 #[tauri::command]
-pub async fn bot_screen(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-) -> Result<String, CommandError> {
-    bots::screen(&places.connector(place)?, bot).await
-}
-
-#[tauri::command]
 pub async fn bot_composio_status(
     places: State<'_, Places>,
     place: PlaceId,

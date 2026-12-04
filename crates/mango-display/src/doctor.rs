@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::family::{Check, DisplayError, DoctorCheck, DoctorReport};
 use crate::files;
 use crate::systemd::Slice;
-use crate::tools::{self, CHROME, FFMPEG, SYSTEMCTL, SYSTEMD_RUN, XVFB};
+use crate::tools::{self, BUN, CHROME, FFMPEG, SYSTEMCTL, SYSTEMD_RUN, XVFB};
 use crate::xvfb;
 
 const MAX_USER_NAMESPACES: &str = "/proc/sys/user/max_user_namespaces";
@@ -47,6 +47,11 @@ pub async fn report(instance: &str, probe_dir: &Path) -> DoctorReport {
                 "sudo sysctl -w user.max_user_namespaces=15000 or sudo sysctl -w kernel.unprivileged_userns_clone=1, whichever the detail names",
             ),
             DoctorCheck::new("ffmpeg", ffmpeg, "sudo apt install ffmpeg"),
+            DoctorCheck::new(
+                "bun",
+                presence(BUN),
+                "install bun from https://bun.sh so bots drive their browser with Playwright",
+            ),
         ],
     }
 }
