@@ -1045,7 +1045,7 @@ impl<H: Host> Shared<H> {
         match agent.request("session/new", params).await {
             Ok(session) => Ok(Probe {
                 signed_out: None,
-                models: context::models(&session),
+                models: context::provider_models(&spec.models, &session),
                 efforts: context::efforts(&session),
             }),
             Err(AcpError::Refused {
@@ -4506,6 +4506,7 @@ mod tests {
             restricted: false,
             enabled: true,
             compaction: false,
+            models: Vec::new(),
         }
     }
 
