@@ -359,6 +359,60 @@ fn fake_mcp_server() -> PathBuf {
     fake_agent().with_file_name("fake_mcp_server")
 }
 
+const TRUST_MENU: &str = r#"#!/bin/sh
+stty -icanon -echo min 1 time 0
+selected=0
+draw() {
+  printf '\033[2J\033[H Quick safety check: Is this a project you created or one you trust?\n\n'
+  if [ "$selected" = 0 ]; then
+    printf ' ❯ No, exit\n   Yes, I trust this folder\n'
+  else
+    printf '   No, exit\n ❯ Yes, I trust this folder\n'
+  fi
+  printf '\n Enter to confirm · Esc to cancel\n'
+}
+key() {
+  dd bs=1 count="$1" 2>/dev/null | od -An -tx1 | tr -d ' \n'
+}
+draw
+while :; do
+  case "$(key 1)" in
+    1b)
+      case "$(key 2)" in
+        5b42) selected=1 ;;
+        5b41) selected=0 ;;
+      esac
+      draw
+      ;;
+    0a | 0d) break ;;
+  esac
+done
+printf '\033[2J\033[H'
+if [ "$selected" = 1 ]; then echo FOLDER_TRUSTED; else echo FOLDER_REFUSED; fi
+exec cat
+"#;
+
+fn trust_menu(dir: &Path, harness: &str) -> PathBuf {
+    let bin = dir.join("harness-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join(harness);
+    executable(&path, TRUST_MENU);
+    path
+}
+
+fn tool_text(events: &[BotEvent]) -> String {
+    events
+        .iter()
+        .find_map(|event| match event {
+            BotEvent::ToolEnded {
+                outcome: Outcome::Text(text),
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no tool text in {events:?}"))
+}
+
 fn executable(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -734,7 +788,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -3907,6 +3961,53 @@ async fn bot_create_agent_gives_a_worker_its_own_github_account() {
     let listed: Vec<mango_protocol::session::SessionInfo> =
         serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_agent_prompt_describes_the_prompt_blocking_a_worker() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let claude = trust_menu(&host.dir, "claude");
+    let blocked = host
+        .worker(bot, "blocked", &[claude.to_str().unwrap()])
+        .await;
+    host.wait_for_text(blocked, "Enter to confirm");
+    let ask = |agent: SessionId| {
+        format!(
+            "tool agent_prompt {}",
+            serde_json::json!({ "agent": agent.0 })
+        )
+    };
+
+    let described = host.turn(bot, &ask(blocked)).await;
+    assert_eq!(failed_tool(&described), None, "{described:?}");
+    let report: serde_json::Value = serde_json::from_str(&tool_text(&described)).unwrap();
+    assert_eq!(report["blocked"], true, "{report}");
+    assert_eq!(report["prompt"]["harness"], "claude", "{report}");
+    assert_eq!(report["prompt"]["kind"], "trust", "{report}");
+    assert_eq!(
+        report["prompt"]["options"],
+        serde_json::json!([
+            { "index": 1, "label": "No, exit", "selected": true },
+            { "index": 2, "label": "Yes, I trust this folder", "selected": false },
+        ]),
+        "{report}"
+    );
+
+    let idle = host.worker(bot, "idle", &["cat"]).await;
+    let report: serde_json::Value =
+        serde_json::from_str(&tool_text(&host.turn(bot, &ask(idle)).await)).unwrap();
+    assert_eq!(
+        report,
+        serde_json::json!({ "agent": idle.0, "blocked": false, "prompt": null })
+    );
+
+    let owners = host.session(&["--name", "owner-session", "--", "cat"]);
+    let refused = host.turn(bot, &ask(owners)).await;
+    assert!(
+        failed_tool(&refused).is_some_and(|reason| reason.contains("not one of your workers")),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

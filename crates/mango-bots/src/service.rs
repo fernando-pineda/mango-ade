@@ -12,10 +12,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
-    Action, AutomatedTask, AutomatedTaskSpec, Bot, BotEvent, BotFile, BotId, BotImage, BotSpec,
-    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, ComposioConnectionState,
-    Computer, DiscoveredMcp, Effort, ListedBot, Login, Model, Outcome, Part, PeerBot, Provider,
-    ProviderStatus, Role, TaskRunStatus,
+    Action, AutomatedTask, AutomatedTaskSpec, BlockingPrompt, Bot, BotEvent, BotFile, BotId,
+    BotImage, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage,
+    ComposioConnectionState, Computer, DiscoveredMcp, Effort, ListedBot, Login, Model, Outcome,
+    Part, PeerBot, Provider, ProviderStatus, Role, TaskRunStatus,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -130,6 +130,15 @@ pub struct NewWorker {
     pub gh_user: Option<String>,
 }
 
+fn prompt_report(agent: SessionId, prompt: Option<&BlockingPrompt>) -> String {
+    serde_json::json!({
+        "agent": agent.0,
+        "blocked": prompt.is_some(),
+        "prompt": prompt,
+    })
+    .to_string()
+}
+
 pub trait Host: Send + Sync + 'static {
     fn agents(&self) -> impl Future<Output = Result<Vec<OwnedSession>, String>> + Send;
     fn create_agent(
@@ -159,6 +168,13 @@ pub trait Host: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), String>> + Send {
         let _ = (agent, name);
         async { Err("renaming workers is not supported by this host".to_owned()) }
+    }
+    fn agent_prompt(
+        &self,
+        agent: SessionId,
+    ) -> impl Future<Output = Result<Option<BlockingPrompt>, String>> + Send {
+        let _ = agent;
+        async { Err("reading worker prompts is not supported by this host".to_owned()) }
     }
     fn default_agent_cwd(&self) -> impl Future<Output = Option<PathBuf>> + Send {
         async { None }
@@ -2734,6 +2750,11 @@ impl<H: Host> Shared<H> {
                     agent.0,
                     name.trim()
                 )))
+            }
+            Action::AgentPrompt { agent } => {
+                self.worker(bot, agent).await?;
+                let prompt = self.host.agent_prompt(agent).await?;
+                Ok(Outcome::Text(prompt_report(agent, prompt.as_ref())))
             }
         }
     }

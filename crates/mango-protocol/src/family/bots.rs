@@ -237,6 +237,40 @@ pub enum Computer {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptKind {
+    Trust,
+    Permission,
+    #[serde(rename = "login")]
+    Auth,
+}
+
+impl PromptKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Trust => "workspace trust",
+            Self::Permission => "permission/approval",
+            Self::Auth => "login/authentication",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptOption {
+    pub index: u32,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockingPrompt {
+    pub harness: Option<String>,
+    pub kind: PromptKind,
+    pub options: Vec<PromptOption>,
+    pub excerpt: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     Agents,
@@ -301,6 +335,9 @@ pub enum Action {
     RenameAgent {
         agent: SessionId,
         name: String,
+    },
+    AgentPrompt {
+        agent: SessionId,
     },
 }
 

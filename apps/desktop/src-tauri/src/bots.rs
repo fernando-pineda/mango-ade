@@ -340,6 +340,10 @@ impl From<Action> for ActionDto {
                 reason,
                 opening_line,
             },
+            Action::AgentPrompt { agent } => Self::ToolCall {
+                tool: "agent_prompt".to_owned(),
+                input: agent.0.to_string(),
+            },
             Action::RenameAgent { agent, name } => Self::ToolCall {
                 tool: format!("rename_agent {}", agent.0),
                 input: name,

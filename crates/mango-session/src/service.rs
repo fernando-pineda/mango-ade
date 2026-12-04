@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Evidence, Service};
-use mango_protocol::bots::BotId;
+use mango_protocol::bots::{BlockingPrompt, BotId};
 use mango_protocol::session::{
     AgentState, OwnedSession, ReportedStatus, Session, SessionError, SessionEvent, SessionId,
     SessionInfo, SessionKey, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
@@ -27,7 +27,7 @@ use crate::launch::{HolderCommand, LaunchError, launch};
 use crate::launch_alias::{Launch, LaunchAliases};
 use crate::live::{ConnectError, Connection, Live, Pending, Supervisor, connect};
 use crate::login_env::{Env, LoginEnv};
-use crate::prompt_gate::{self, PromptKind};
+use crate::prompt_gate::{self, InteractivePrompt};
 use crate::scrollback::read_range;
 use crate::store::{NewSession, Store, StoreError, StoredSession};
 use crate::wire::{HolderSpec, PASTE_WIRE, ToHolder, read_spec};
@@ -239,13 +239,8 @@ impl SessionService {
         let live = self.0.session(session)?;
         let stored = self.0.store.get(session).map_err(SessionError::from)?;
         let has_reported_status = stored.as_ref().is_some_and(|item| item.status.is_some());
-        let promptable = has_reported_status
-            || stored.as_ref().is_some_and(|stored| {
-                read_program(&live.dir).is_some_and(|program| is_agent_program(&program))
-                    || command_program(&stored.command)
-                        .is_some_and(|program| is_agent_program(&program))
-            });
-        if !promptable {
+        let harness = harness(&live, stored.as_ref());
+        if !has_reported_status && harness.is_none() {
             return Err(PasteError::NotReporting);
         }
         if live.wire() < PASTE_WIRE {
@@ -257,10 +252,7 @@ impl SessionService {
             && let Some(blocked) = prompt_gate::detect(&before)
         {
             live.reset_prompt_ready();
-            return Err(PasteError::BlockedByPrompt {
-                kind: blocked.kind,
-                excerpt: blocked.excerpt,
-            });
+            return Err(PasteError::BlockedByPrompt(blocking(harness, blocked)));
         }
         let pasted_text = text.clone();
         let (reply, queued) = oneshot::channel();
@@ -283,12 +275,20 @@ impl SessionService {
             && let Some(blocked) = prompt_gate::detect_excluding(&after, Some(&pasted_text))
         {
             live.reset_prompt_ready();
-            return Err(PasteError::BlockedByPrompt {
-                kind: blocked.kind,
-                excerpt: blocked.excerpt,
-            });
+            return Err(PasteError::BlockedByPrompt(blocking(harness, blocked)));
         }
         Ok(())
+    }
+
+    pub async fn blocking_prompt(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<BlockingPrompt>, SessionError> {
+        let live = self.0.session(session)?;
+        let stored = self.0.store.get(session)?;
+        let screen = self.0.read(session, PROMPT_SCAN_LINES).await?;
+        Ok(prompt_gate::detect(&screen)
+            .map(|prompt| blocking(harness(&live, stored.as_ref()), prompt)))
     }
 
     pub fn subtree(&self, session: SessionId) -> Result<Vec<SessionId>, SessionError> {
@@ -396,7 +396,7 @@ pub enum PasteError {
     NotReporting,
     Outdated,
     NotReading,
-    BlockedByPrompt { kind: PromptKind, excerpt: String },
+    BlockedByPrompt(BlockingPrompt),
 }
 
 impl From<SessionError> for PasteError {
@@ -1376,6 +1376,25 @@ fn command_program(command: &[String]) -> Option<String> {
         .and_then(|program| Path::new(program).file_name())
         .and_then(|name| name.to_str())
         .map(str::to_owned)
+}
+
+fn harness(live: &Live, stored: Option<&StoredSession>) -> Option<String> {
+    read_program(&live.dir)
+        .filter(|program| is_agent_program(program))
+        .or_else(|| {
+            stored
+                .and_then(|stored| command_program(&stored.command))
+                .filter(|program| is_agent_program(program))
+        })
+}
+
+fn blocking(harness: Option<String>, prompt: InteractivePrompt) -> BlockingPrompt {
+    BlockingPrompt {
+        harness,
+        kind: prompt.kind,
+        options: prompt.options,
+        excerpt: prompt.excerpt,
+    }
 }
 
 fn is_agent_program(program: &str) -> bool {

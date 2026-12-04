@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use mango_bots::{BotNotification, BotNotificationKind, Host, NewWorker};
 use mango_daemon::{EventSink, Service};
-use mango_protocol::bots::{BotId, Computer, PeerBot};
+use mango_protocol::bots::{BlockingPrompt, BotId, Computer, PeerBot};
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_push::{BotPushEvent, BotPushNotification, PushService};
@@ -58,6 +58,10 @@ impl<I: IdentitySource> Host for BotHost<I> {
         self.sessions.rename_worker(agent, name).map_err(describe)
     }
 
+    async fn agent_prompt(&self, agent: SessionId) -> Result<Option<BlockingPrompt>, String> {
+        self.sessions.blocking_prompt(agent).await.map_err(describe)
+    }
+
     async fn default_agent_cwd(&self) -> Option<PathBuf> {
         std::env::current_dir().ok()
     }
@@ -79,10 +83,12 @@ impl<I: IdentitySource> Host for BotHost<I> {
                 PasteError::NotReading => {
                     "the agent is not reading its input; nothing was typed".to_owned()
                 }
-                PasteError::BlockedByPrompt { kind, excerpt } => format!(
-                    "session {} is blocked on an interactive {} prompt; the prompt was not delivered. Ask the owner to respond in the terminal.\nTerminal screen:\n{excerpt}",
+                PasteError::BlockedByPrompt(prompt) => format!(
+                    "session {} is blocked on an interactive {} prompt; the prompt was not delivered. Ask the owner to respond in the terminal.\nPrompt: {}\nTerminal screen:\n{}",
                     agent.0,
-                    kind.label()
+                    prompt.kind.label(),
+                    serde_json::json!(prompt),
+                    prompt.excerpt
                 ),
             })
     }

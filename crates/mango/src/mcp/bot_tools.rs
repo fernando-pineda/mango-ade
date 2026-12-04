@@ -160,6 +160,26 @@ pub fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "agent_prompt",
+            description: "Describe the interactive prompt (workspace trust, permission or login) blocking one of your workers, as JSON: the harness, the prompt kind, its options with the selected one, and the screen excerpt.",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0, "description": "Session id of the worker to inspect." },
+                    }),
+                    &["agent"],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |prompt: AgentPrompt| {
+                    Ok(Action::AgentPrompt {
+                        agent: prompt.agent,
+                    })
+                })
+            },
+        },
+        Tool {
             name: "show_artifact",
             description: "Show the owner an artifact in the chat: a markdown document, a self-contained HTML page (shown sandboxed, without network) or code.",
             input_schema: || {
@@ -572,6 +592,12 @@ struct WaitAgent {
 struct CloseAgent {
     agent: SessionId,
     tree: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentPrompt {
+    agent: SessionId,
 }
 
 #[derive(Deserialize)]
