@@ -45,6 +45,10 @@ const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
 pub const DEFAULT_COMPACT_AFTER: Duration = Duration::from_secs(30 * 60);
 pub const DEFAULT_COMPACT_MIN_MESSAGES: usize = 4;
 pub const DEFAULT_MAX_WORKERS: usize = 8;
+pub const DEFAULT_REFRESH: RefreshPolicy = RefreshPolicy {
+    after_turns: 40,
+    after: Duration::from_secs(120 * 60),
+};
 const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const LOCAL_MCP_PROBE_TTL: Duration = Duration::from_secs(60);
@@ -252,25 +256,53 @@ pub struct BotsConfig {
     pub compact_after: Duration,
     pub compact_min_messages: usize,
     pub max_workers: usize,
+    pub refresh: RefreshPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshPolicy {
+    pub after_turns: usize,
+    pub after: Duration,
 }
 
 #[derive(Default, Deserialize)]
-struct WorkerLimitFile {
-    bots: Option<WorkerLimitSection>,
+struct BotsFile {
+    bots: Option<BotsSection>,
 }
 
 #[derive(Default, Deserialize)]
-struct WorkerLimitSection {
+struct BotsSection {
     max_workers: Option<usize>,
+    refresh_after_turns: Option<usize>,
+    refresh_after_minutes: Option<u64>,
+}
+
+fn read_bots_section(config_path: &Path) -> BotsSection {
+    std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|text| toml::from_str::<BotsFile>(&text).ok())
+        .and_then(|file| file.bots)
+        .unwrap_or_default()
 }
 
 pub fn read_max_workers(config_path: &Path) -> usize {
-    std::fs::read_to_string(config_path)
-        .ok()
-        .and_then(|text| toml::from_str::<WorkerLimitFile>(&text).ok())
-        .and_then(|file| file.bots)
-        .and_then(|bots| bots.max_workers)
+    read_bots_section(config_path)
+        .max_workers
         .unwrap_or(DEFAULT_MAX_WORKERS)
+}
+
+pub fn read_refresh(config_path: &Path) -> RefreshPolicy {
+    let section = read_bots_section(config_path);
+    RefreshPolicy {
+        after_turns: section
+            .refresh_after_turns
+            .unwrap_or(DEFAULT_REFRESH.after_turns),
+        after: section
+            .refresh_after_minutes
+            .map_or(DEFAULT_REFRESH.after, |minutes| {
+                Duration::from_secs(minutes.saturating_mul(60))
+            }),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -333,6 +365,7 @@ struct BotState {
     turn: Option<Arc<Turn>>,
     idle: u64,
     unseen_reports: Vec<ChatMessage>,
+    refresh: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -349,6 +382,9 @@ struct Running {
     key: String,
     primed: bool,
     caps: PromptCaps,
+    started: Instant,
+    turns: usize,
+    fallback: bool,
 }
 
 #[derive(Clone)]
@@ -388,6 +424,8 @@ struct Turn {
     timed_out: AtomicBool,
     next_call: AtomicU64,
     ended: CancellationToken,
+    compacted: AtomicBool,
+    voice: bool,
 }
 
 impl Turn {
@@ -406,6 +444,8 @@ impl Turn {
             timed_out: AtomicBool::new(false),
             next_call: AtomicU64::new(1),
             ended: CancellationToken::new(),
+            compacted: AtomicBool::new(false),
+            voice: false,
         }
     }
 
@@ -685,7 +725,10 @@ impl<H: Host> BotsService<H> {
             if state.turn.is_some() {
                 return Err("the bot is currently busy with another turn".to_owned());
             }
-            let turn = Arc::new(Turn::new());
+            let turn = Arc::new(Turn {
+                voice: true,
+                ..Turn::new()
+            });
             state.turn = Some(turn.clone());
             turn
         };
@@ -924,6 +967,7 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
             BotsRequest::Clear(bot) => shared.clear(bot),
+            BotsRequest::Refresh(bot) => shared.refresh(bot),
             BotsRequest::Memory(bot) => shared.memory(bot),
             BotsRequest::SetMemory { bot, memory } => shared.set_memory(bot, &memory),
             BotsRequest::Screen(bot) => shared.screen(bot).await,
@@ -1671,6 +1715,26 @@ impl<H: Host> Shared<H> {
         BotsResponse::Accepted
     }
 
+    fn refresh(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let mut live = self.live();
+        let live = &mut *live;
+        if let Some(state) = live.bots.get_mut(&bot) {
+            if state.turn.is_some() {
+                state.refresh = true;
+            } else if let Some(running) = state.agent.take() {
+                live.keys.remove(&running.key);
+            }
+        }
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn fallback_due(&self, running: &Running) -> bool {
+        let policy = self.config.refresh;
+        (running.fallback && policy.after_turns > 0 && running.turns >= policy.after_turns)
+            || (!policy.after.is_zero() && running.started.elapsed() >= policy.after)
+    }
+
     fn discard_agent(&self, bot: BotId) -> Option<Arc<Turn>> {
         let turn = self
             .live()
@@ -2078,12 +2142,13 @@ impl<H: Host> Shared<H> {
     ) -> Result<(), ReplyError> {
         let idle = {
             let mut live = self.live();
-            let idle = live
-                .bots
-                .get_mut(&bot.id)
-                .and_then(|state| state.agent.take());
+            let state = live.bots.get_mut(&bot.id);
+            let stale = state
+                .as_ref()
+                .is_some_and(|state| state.refresh && !turn.voice);
+            let idle = state.and_then(|state| state.agent.take());
             match idle {
-                Some(running) if running.agent.is_stopped() => {
+                Some(running) if stale || running.agent.is_stopped() => {
                     live.keys.remove(&running.key);
                     None
                 }
@@ -2128,7 +2193,12 @@ impl<H: Host> Shared<H> {
                     return Err(ReplyError::Fatal(describe(&error)));
                 }
             };
-            let system = context::system_prompt(bot, &self.workspace(bot.id));
+            let mut system = context::system_prompt(bot, &self.workspace(bot.id));
+            if let Ok(workers) = self.workers(bot.id).await
+                && !workers.is_empty()
+            {
+                system.push_str(&context::live_workers(&workers));
+            }
             let prior_recent = context::without_unseen(recent, unseen);
             context::first_prompt(Some(&system), &memory, &prior_recent, &body)
         };
@@ -2144,8 +2214,15 @@ impl<H: Host> Shared<H> {
         let result = self.prompt(&mut running, blocks, turn).await;
         match result {
             Ok(()) if !turn.discard.load(Ordering::Relaxed) && !running.agent.is_stopped() => {
+                running.turns += 1;
                 let mut live = self.live();
-                if live.keys.contains_key(&running.key) {
+                let refresh = live.bots.get_mut(&bot.id).is_some_and(|state| {
+                    state.refresh |= turn.compacted.load(Ordering::Relaxed);
+                    state.refresh
+                });
+                if !turn.voice && (refresh || self.fallback_due(&running)) {
+                    live.keys.remove(&running.key);
+                } else if live.keys.contains_key(&running.key) {
                     live.bots.entry(bot.id).or_default().agent = Some(running);
                 }
                 Ok(())
@@ -2467,7 +2544,13 @@ impl<H: Host> Shared<H> {
                 .await
                 .map_err(|error| self.classify_agent_failure(&spec.id, error))?;
         }
-        self.live().keys.insert(key.clone(), bot.id);
+        {
+            let mut live = self.live();
+            live.keys.insert(key.clone(), bot.id);
+            if let Some(state) = live.bots.get_mut(&bot.id) {
+                state.refresh = false;
+            }
+        }
         Ok(Running {
             agent,
             updates,
@@ -2475,6 +2558,9 @@ impl<H: Host> Shared<H> {
             key,
             primed: false,
             caps,
+            started: Instant::now(),
+            turns: 0,
+            fallback: !spec.compaction,
         })
     }
 
@@ -2495,6 +2581,9 @@ impl<H: Host> Shared<H> {
             }
             Some("tool_call" | "tool_call_update") => {
                 self.apply_tool_update(turn, update);
+            }
+            Some("compaction_update") if update["status"] == "completed" => {
+                turn.compacted.store(true, Ordering::Relaxed);
             }
             _ => {}
         }
@@ -2932,7 +3021,11 @@ impl<H: Host> Shared<H> {
             .collect();
         let env = self.host.login_env().await;
         if tool == "local_mcp_list" {
-            return Ok(local_mcp::list_all(&servers, &env).await);
+            let bindings = self
+                .store
+                .local_mcps(bot)
+                .map_err(|error| describe(&error))?;
+            return Ok(local_mcp::list_all(&bindings, &servers, &env).await);
         }
         let args: local_mcp::CallArgs = serde_json::from_str(input)
             .map_err(|error| format!("invalid local_mcp_call arguments: {error}"))?;
@@ -4546,7 +4639,32 @@ mod tests {
             restricted_meta: None,
             restricted: false,
             enabled: true,
+            compaction: false,
         }
+    }
+
+    #[test]
+    fn refresh_limits_come_from_the_bots_section_and_zero_disables_them() {
+        let dir = std::env::temp_dir().join(format!("mango-refresh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
+        assert_eq!(read_refresh(&config), DEFAULT_REFRESH);
+        std::fs::write(
+            &config,
+            "[bots]\nmax_workers = 3\nrefresh_after_turns = 0\nrefresh_after_minutes = 15\n",
+        )
+        .unwrap();
+        let policy = read_refresh(&config);
+        let workers = read_max_workers(&config);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            policy,
+            RefreshPolicy {
+                after_turns: 0,
+                after: Duration::from_secs(15 * 60),
+            }
+        );
+        assert_eq!(workers, 3);
     }
 
     #[test]

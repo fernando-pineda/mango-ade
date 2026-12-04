@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::Args;
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES, Runners,
-    read_max_workers,
+    read_max_workers, read_refresh,
 };
 use mango_bus::BusService;
 use mango_daemon::{
@@ -158,6 +158,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             compact_after,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: read_max_workers(&config_file),
+            refresh: read_refresh(&config_file),
         },
         BotHost {
             sessions: sessions.clone(),

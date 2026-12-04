@@ -16,7 +16,7 @@ import { formatBotApiError } from "./error-format"
 import { effortLabel } from "./effort"
 import { BotHeaderMenu } from "./header-menu"
 import { ComposioDialog } from "./composio-dialog"
-import { saveBot, type Bot, type Provider } from "./ipc"
+import { refreshBot, saveBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
 import { TasksDialog } from "./tasks-dialog"
 import {
@@ -41,6 +41,7 @@ export function BotHeaderActions({
   onOpenTasks,
   onOpenScreen,
   onEditBot,
+  onRefreshSession,
   onDeleteBot,
 }: {
   onStartCall?: () => void
@@ -50,6 +51,7 @@ export function BotHeaderActions({
   onOpenTasks: () => void
   onOpenScreen: () => void
   onEditBot: () => void
+  onRefreshSession?: () => void
   onDeleteBot: () => void
 }) {
   return (
@@ -76,6 +78,7 @@ export function BotHeaderActions({
         onEditBot={onEditBot}
         onOpenConnectMcps={onOpenConnectMcps}
         onOpenTasks={onOpenTasks}
+        onRefreshSession={onRefreshSession}
       />
     </div>
   )
@@ -99,6 +102,7 @@ function ChatPane({
   const [savingEffort, setSavingEffort] = useState(false)
   const [effortFailure, setEffortFailure] = useState<string | null>(null)
   const [callFailure, setCallFailure] = useState<string | null>(null)
+  const [refreshFailure, setRefreshFailure] = useState<string | null>(null)
   const callBusy = callStore.use((current) => current.busy || current.call !== null)
   const voiceReady = voiceSettingsCacheStore.use((cache) => isVoiceConfigured(cache.get(place)))
   const history = useBotHistory(place, bot.id, version)
@@ -143,6 +147,12 @@ function ChatPane({
       onOpenConnectMcps={() => { setComposioOpen(true) }}
       onOpenScreen={() => { setScreenOpen(true) }}
       onOpenTasks={() => { setTasksOpen(true) }}
+      onRefreshSession={() => {
+        setRefreshFailure(null)
+        void refreshBot(place, bot.id).catch((failure: unknown) => {
+          setRefreshFailure(String(failure))
+        })
+      }}
     />
   )
 
@@ -161,6 +171,7 @@ function ChatPane({
         savingEffort={savingEffort}
         subtitle={
           callFailure ??
+          refreshFailure ??
           effortFailure ??
           (history.error === null ? subtitle : `Could not refresh: ${formatBotApiError(history.error).summary}`)
         }

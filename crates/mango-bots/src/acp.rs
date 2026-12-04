@@ -219,6 +219,7 @@ impl Agent {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
                     "auth": { "terminal": true },
+                    "session": { "compaction": {} },
                 },
                 "clientInfo": { "name": "mango", "version": env!("CARGO_PKG_VERSION") },
             }),

@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use mango_bots::{
     BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES,
-    DEFAULT_MAX_WORKERS, FISH_API_KEY_VAULT_ENTRY, Host, NewWorker, VoiceEndpoints,
+    DEFAULT_MAX_WORKERS, DEFAULT_REFRESH, FISH_API_KEY_VAULT_ENTRY, Host, NewWorker,
+    VoiceEndpoints,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -306,6 +307,7 @@ async fn compaction_preserves_instructions_soul_call_rules_turn_reminder_and_mem
             compact_after: Duration::from_millis(120),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         host,
     )
@@ -524,6 +526,7 @@ async fn voice_call_guardrails_lifecycle_audio_turn_and_history_persistence() {
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         host.clone(),
         VoiceEndpoints {
@@ -830,6 +833,7 @@ restricted = true
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         host,
         VoiceEndpoints {
@@ -1038,6 +1042,7 @@ restricted = true
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         host,
         VoiceEndpoints {
@@ -1216,6 +1221,7 @@ async fn single_daemon_serves_calls_v1_and_v2_concurrently_and_preserves_mistral
             compact_after: Duration::from_secs(3600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         host,
         VoiceEndpoints {
@@ -1498,6 +1504,7 @@ async fn voice_call_emits_immediate_spoken_ack_for_tools_and_slow_turns() {
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         host,
         VoiceEndpoints {
@@ -1829,6 +1836,7 @@ async fn late_tts_ack_is_suppressed_after_turn_finishes_or_call_ends() {
             compact_after: Duration::from_secs(600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         host,
         VoiceEndpoints {

@@ -671,6 +671,7 @@ pub enum BotsRequest {
         path: String,
         enabled: bool,
     },
+    Refresh(BotId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

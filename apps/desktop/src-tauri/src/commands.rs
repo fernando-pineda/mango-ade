@@ -1021,6 +1021,15 @@ pub async fn stop_bot(
 }
 
 #[tauri::command]
+pub async fn refresh_bot(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(&places.connector(place)?, BotsRequest::Refresh(BotId(bot))).await
+}
+
+#[tauri::command]
 pub async fn bot_memory(
     places: State<'_, Places>,
     place: PlaceId,

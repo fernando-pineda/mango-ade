@@ -5,6 +5,7 @@ import { ChevronDownIcon } from "@/components/animate-ui/icons/chevron-down"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
+import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import { Button } from "@/components/ui/button"
@@ -24,10 +25,11 @@ export type BotHeaderMenuHandlers = {
   onOpenTasks: () => void
   onOpenScreen?: () => void
   onEditBot: () => void
+  onRefreshSession?: () => void
   onDeleteBot: () => void
 }
 
-type PrimaryActionKey = "onOpenConnectMcps" | "onOpenTasks" | "onOpenScreen" | "onEditBot"
+type PrimaryActionKey = "onOpenConnectMcps" | "onOpenTasks" | "onOpenScreen" | "onEditBot" | "onRefreshSession"
 
 type PrimaryAction = {
   id: string
@@ -66,6 +68,13 @@ const PRIMARY_ACTIONS: readonly PrimaryAction[] = [
     icon: PencilIcon,
     handlerKey: "onEditBot",
   },
+  {
+    id: "refresh-session",
+    label: "Refresh session",
+    description: "Reload rules & tools next turn",
+    icon: RefreshCwIcon,
+    handlerKey: "onRefreshSession",
+  },
 ]
 
 export function BotHeaderMenuItems({
@@ -75,6 +84,7 @@ export function BotHeaderMenuItems({
   onOpenTasks,
   onOpenScreen,
   onEditBot,
+  onRefreshSession,
   onDeleteBot,
 }: BotHeaderMenuHandlers & {
   disabled?: boolean
@@ -85,6 +95,7 @@ export function BotHeaderMenuItems({
     onOpenTasks,
     onOpenScreen,
     onEditBot,
+    onRefreshSession,
   }
   const mobile = tone === "mobile"
 
@@ -147,6 +158,7 @@ export function BotHeaderMenu({
   onOpenTasks,
   onOpenScreen,
   onEditBot,
+  onRefreshSession,
   onDeleteBot,
 }: BotHeaderMenuHandlers & {
   defaultOpen?: boolean
@@ -205,6 +217,7 @@ export function BotHeaderMenu({
           onOpenConnectMcps={onOpenConnectMcps}
           onOpenScreen={onOpenScreen}
           onOpenTasks={onOpenTasks}
+          onRefreshSession={onRefreshSession}
         />
       </DropdownMenuContent>
     </DropdownMenu>
