@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotsConfig, BotsService, COMPOSIO_VAULT_ENTRY, DEFAULT_COMPACT_AFTER,
-    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, Host, NewWorker,
+    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, DEFAULT_REFRESH, Host, NewWorker,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -642,6 +642,7 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
             compact_after: DEFAULT_COMPACT_AFTER,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         host.clone(),
     )
@@ -944,6 +945,7 @@ async fn composio_connect_consumer_key_flow_and_deduped_401() {
             compact_after: DEFAULT_COMPACT_AFTER,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         host.clone(),
     )
@@ -1100,6 +1102,7 @@ impl TestDaemon {
                 compact_after: DEFAULT_COMPACT_AFTER,
                 compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
                 max_workers: DEFAULT_MAX_WORKERS,
+                refresh: DEFAULT_REFRESH,
             },
             host,
         )

@@ -5,6 +5,7 @@ command = "claude-agent-acp"
 install = "npm install -g @agentclientprotocol/claude-agent-acp"
 transport = "acp"
 restricted = false
+compaction = true
 
 [provider.env]
 ENABLE_CLAUDEAI_MCP_SERVERS = "false"
@@ -25,6 +26,7 @@ command = "claude-agent-acp"
 install = "npm install -g @agentclientprotocol/claude-agent-acp"
 transport = "acp"
 restricted = false
+compaction = true
 
 [provider.env]
 ENABLE_CLAUDEAI_MCP_SERVERS = "false"

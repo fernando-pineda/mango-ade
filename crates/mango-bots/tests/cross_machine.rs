@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
-    DEFAULT_MAX_WORKERS, Host, NewWorker,
+    DEFAULT_MAX_WORKERS, DEFAULT_REFRESH, Host, NewWorker,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -260,6 +260,7 @@ impl MachineNode {
                 compact_after: DEFAULT_COMPACT_AFTER,
                 compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
                 max_workers: DEFAULT_MAX_WORKERS,
+                refresh: DEFAULT_REFRESH,
             },
             host.clone(),
         )
@@ -570,6 +571,7 @@ async fn bidirectional_cross_machine_bot_discovery_and_messaging_over_quic() {
             compact_after: DEFAULT_COMPACT_AFTER,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
         },
         mac.host.clone(),
     )

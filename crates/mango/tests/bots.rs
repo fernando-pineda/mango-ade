@@ -4860,7 +4860,11 @@ async fn a_bot_uses_an_enabled_local_mcp_server_without_seeing_its_secrets() {
     );
 
     let listed = said(&host.turn(bot, "tool local_mcp_list {}").await);
-    assert!(listed.contains("echo: Echo the text back."), "{listed}");
+    assert!(
+        listed.contains("enabled, loaded, tools: 2")
+            && listed.contains("echo: Echo the text back."),
+        "{listed}"
+    );
     let echoed = said(&host.turn(bot, call).await);
     assert!(
         echoed.contains("echo: hi") && echoed.contains("token present"),

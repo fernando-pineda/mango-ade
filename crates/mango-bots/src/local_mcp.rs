@@ -228,15 +228,27 @@ pub(crate) fn format_call_result(result: &Value) -> Result<String, String> {
     }
 }
 
-pub(crate) async fn list_all(servers: &[LocalServer], env: &[(String, String)]) -> String {
-    if servers.is_empty() {
-        return "no local MCP servers are enabled for this bot".to_owned();
+pub(crate) async fn list_all(
+    bindings: &[(String, String)],
+    servers: &[LocalServer],
+    env: &[(String, String)],
+) -> String {
+    if bindings.is_empty() {
+        return "no local MCP servers are registered for this bot; the owner enables them in the bot's MCP settings".to_owned();
     }
-    let listed = futures_util::future::join_all(servers.iter().map(|server| async move {
+    let listed = futures_util::future::join_all(bindings.iter().map(|(name, path)| async move {
+        let Some(server) = servers
+            .iter()
+            .find(|server| server.found.name == *name && server.found.path == *path)
+        else {
+            return format!(
+                "## {name} ({path})\nenabled, not loaded: {path} no longer configures it\n"
+            );
+        };
         match list_tools(server, env).await {
             Ok(tools) => describe_tools(&server.found, &tools),
             Err(error) => format!(
-                "## {} ({} {})\nunavailable: {error}\n",
+                "## {} ({} {})\nenabled, not loaded: {error}\n",
                 server.found.name, server.found.source, server.found.path
             ),
         }
@@ -250,6 +262,7 @@ fn describe_tools(server: &DiscoveredMcp, tools: &[LocalTool]) -> String {
         "## {} ({}, {} {})\n",
         server.name, server.transport, server.source, server.path
     );
+    text.push_str(&format!("enabled, loaded, tools: {}\n", tools.len()));
     for tool in tools {
         text.push_str(&format!("- {}: {}\n", tool.name, tool.description.trim()));
         if !tool.input_schema.is_null() {
@@ -789,7 +802,37 @@ mod tests {
         }];
         assert_eq!(
             describe_tools(&found(), &tools),
-            "## tracker (,  )\n- echo: Echo.\n  input: {\"type\":\"object\"}\n"
+            "## tracker (,  )\nenabled, loaded, tools: 1\n- echo: Echo.\n  input: {\"type\":\"object\"}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_list_shows_every_registered_server_as_loaded_or_not() {
+        assert!(
+            list_all(&[], &[], &[])
+                .await
+                .starts_with("no local MCP servers are registered for this bot")
+        );
+        let broken = LocalServer {
+            found: DiscoveredMcp {
+                path: "/home/.mcp.json".to_owned(),
+                ..found()
+            },
+            transport: Transport::Stdio {
+                command: "mango-local-mcp-missing".to_owned(),
+                args: Vec::new(),
+                env: Vec::new(),
+                cwd: None,
+            },
+        };
+        let bindings = [
+            ("gone".to_owned(), "/home/.mcp.json".to_owned()),
+            ("tracker".to_owned(), "/home/.mcp.json".to_owned()),
+        ];
+        assert_eq!(
+            list_all(&bindings, &[broken], &[]).await,
+            "## gone (/home/.mcp.json)\nenabled, not loaded: /home/.mcp.json no longer configures it\n\
+             ## tracker ( /home/.mcp.json)\nenabled, not loaded: mango-local-mcp-missing was not found on this machine\n"
         );
     }
 }

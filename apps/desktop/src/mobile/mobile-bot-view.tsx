@@ -8,7 +8,7 @@ import { ChatEventNotice } from "@/bots/chat-event-notice"
 import type { BotUIMessage } from "@/bots/chunks"
 import { botSlashCommands } from "@/bots/commands"
 import { useBotDraft } from "@/bots/drafts"
-import type { Bot, Provider } from "@/bots/ipc"
+import { refreshBot, type Bot, type Provider } from "@/bots/ipc"
 import { BotApiErrorCard } from "@/bots/error-card"
 import { COLD_LOAD_RETRY_DELAYS_MS, formatBotApiError } from "@/bots/error-format"
 import { useBotErrorRecovery } from "@/bots/error-recovery"
@@ -166,6 +166,12 @@ function MobileBotChat({
                 }}
                 onOpenTasks={() => {
                   setTasksOpen(true)
+                }}
+                onRefreshSession={() => {
+                  setActionError(null)
+                  void refreshBot(place, bot.id).catch((failure: unknown) => {
+                    setActionError(String(failure))
+                  })
                 }}
               />
             }

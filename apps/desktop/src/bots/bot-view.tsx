@@ -13,7 +13,7 @@ import { formatBotApiError } from "./error-format"
 import { effortLabel } from "./effort"
 import { BotHeaderMenu } from "./header-menu"
 import { ComposioDialog } from "./composio-dialog"
-import { saveBot, type Bot, type Provider } from "./ipc"
+import { refreshBot, saveBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
 import { TasksDialog } from "./tasks-dialog"
 import {
@@ -35,12 +35,14 @@ export function BotHeaderActions({
   onOpenTasks,
   onOpenScreen,
   onEditBot,
+  onRefreshSession,
   onDeleteBot,
 }: {
   onOpenConnectMcps: () => void
   onOpenTasks: () => void
   onOpenScreen: () => void
   onEditBot: () => void
+  onRefreshSession?: () => void
   onDeleteBot: () => void
 }) {
   return (
@@ -53,6 +55,7 @@ export function BotHeaderActions({
         onEditBot={onEditBot}
         onOpenConnectMcps={onOpenConnectMcps}
         onOpenTasks={onOpenTasks}
+        onRefreshSession={onRefreshSession}
       />
     </div>
   )
@@ -75,6 +78,7 @@ function ChatPane({
   const [tasksOpen, setTasksOpen] = useState(false)
   const [savingEffort, setSavingEffort] = useState(false)
   const [effortFailure, setEffortFailure] = useState<string | null>(null)
+  const [refreshFailure, setRefreshFailure] = useState<string | null>(null)
   const history = useBotHistory(place, bot.id, version)
   const matchedProvider = providers?.find((candidate) => candidate.id === bot.spec.provider)
   const provider = matchedProvider?.label ?? bot.spec.provider
@@ -104,6 +108,12 @@ function ChatPane({
       onOpenConnectMcps={() => { setComposioOpen(true) }}
       onOpenScreen={() => { setScreenOpen(true) }}
       onOpenTasks={() => { setTasksOpen(true) }}
+      onRefreshSession={() => {
+        setRefreshFailure(null)
+        void refreshBot(place, bot.id).catch((failure: unknown) => {
+          setRefreshFailure(String(failure))
+        })
+      }}
     />
   )
 
@@ -121,6 +131,7 @@ function ChatPane({
         replying={history.loaded.replying}
         savingEffort={savingEffort}
         subtitle={
+          refreshFailure ??
           effortFailure ??
           (history.error === null ? subtitle : `Could not refresh: ${formatBotApiError(history.error).summary}`)
         }

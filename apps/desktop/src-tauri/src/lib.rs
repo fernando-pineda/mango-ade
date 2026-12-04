@@ -239,6 +239,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::send_to_bot,
             commands::subscribe_bot,
             commands::stop_bot,
+            commands::refresh_bot,
             commands::bot_memory,
             commands::set_bot_memory,
             commands::bot_screen,

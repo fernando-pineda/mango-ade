@@ -139,6 +139,7 @@ mango report <bot-id> "Checks green; PR ready for review"
 mango bots list                          # list bots across local and connected peer hosts
 mango bots list --json
 mango bots send vps:1 "Check latest CI status"
+mango bots refresh 1                     # start a fresh bot session (rules, tools) on its next turn
 mango inbox                              # print unread messages and mark read
 mango inbox --wait                       # block until a message arrives
 mango inbox --last 10 --json             # inspect recent sent/received history

@@ -557,6 +557,7 @@ describe("BotHeaderMenu", () => {
     expect(html).toContain('data-bot-action="automate-tasks"')
     expect(html).toContain("Automate tasks")
     expect(html).not.toContain('data-bot-action="view-screen"')
+    expect(html).not.toContain('data-bot-action="refresh-session"')
     expect(html).toContain('data-bot-action="edit-bot"')
     expect(html).toContain("Edit bot")
     expect(html).toContain('data-bot-action="delete-bot"')
@@ -569,12 +570,14 @@ describe("BotHeaderMenu", () => {
     const onOpenConnectMcps = vi.fn()
     const onOpenTasks = vi.fn()
     const onEditBot = vi.fn()
+    const onRefreshSession = vi.fn()
     const onDeleteBot = vi.fn()
 
     const cases: Array<{ action: string; spy: ReturnType<typeof vi.fn> }> = [
       { action: "connect-mcps", spy: onOpenConnectMcps },
       { action: "automate-tasks", spy: onOpenTasks },
       { action: "edit-bot", spy: onEditBot },
+      { action: "refresh-session", spy: onRefreshSession },
       { action: "delete-bot", spy: onDeleteBot },
     ]
 
@@ -586,6 +589,7 @@ describe("BotHeaderMenu", () => {
           onEditBot={onEditBot}
           onOpenConnectMcps={onOpenConnectMcps}
           onOpenTasks={onOpenTasks}
+          onRefreshSession={onRefreshSession}
         />,
       )
     })

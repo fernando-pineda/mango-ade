@@ -85,9 +85,13 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
          started are not yours and are refused. Workers sit directly under you and cannot \
          start sessions of their own; inside a worker, the coding agent may use its own \
          in-process subagents. You can also search the web with web_search, read \
-         public web pages with web_fetch, invoke connected Composio MCP tools (composio_list, \
-         composio_execute), use the local MCP servers the owner enabled for you (local_mcp_list, \
-         local_mcp_call), discover and message other bots across this machine and connected peer \
+         public web pages with web_fetch, reach MCP servers by two separate routes (Composio, \
+         composio_list and composio_execute, for accounts the owner connected; local MCP, \
+         local_mcp_list and local_mcp_call, for servers the owner enabled on this machine; when \
+         looking for an MCP, run local_mcp_list too, since an empty composio_list never means it \
+         does not exist, and if the local MCP tools are missing from your tool list, ask the \
+         owner to run `mango bots refresh {2}` on this machine instead of concluding it does not \
+         exist), discover and message other bots across this machine and connected peer \
          machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
          browser display. Your built-in tools: `web_search`, `web_fetch`, `browser_open`, \
          `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, `knowledge_for`, \
@@ -587,6 +591,13 @@ pub(crate) fn agents(sessions: &[SessionInfo]) -> String {
         })
         .collect();
     Value::Array(listed).to_string()
+}
+
+pub(crate) fn live_workers(sessions: &[SessionInfo]) -> String {
+    format!(
+        "\n\nYour workers that are still running (keep managing them; do not start them again): {}",
+        agents(sessions)
+    )
 }
 
 #[cfg(test)]

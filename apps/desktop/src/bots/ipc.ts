@@ -303,6 +303,10 @@ export async function stopBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("stop_bot", { place, bot })
 }
 
+export async function refreshBot(place: PlaceId, bot: number): Promise<void> {
+  await invoke("refresh_bot", { place, bot })
+}
+
 export async function botMemory(place: PlaceId, bot: number): Promise<string[]> {
   return v.parse(v.array(v.string()), await invoke("bot_memory", { place, bot }))
 }

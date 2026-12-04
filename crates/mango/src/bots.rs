@@ -1,5 +1,5 @@
 use clap::{Args, Subcommand};
-use mango_protocol::bots::{Bots, BotsRequest, BotsResponse, PeerBot};
+use mango_protocol::bots::{BotId, Bots, BotsRequest, BotsResponse, PeerBot};
 use serde::Serialize;
 
 use crate::command::{CommandError, connect};
@@ -8,6 +8,7 @@ use crate::command::{CommandError, connect};
 pub enum BotsCommand {
     List(ListArgs),
     Send(SendBotArgs),
+    Refresh(RefreshArgs),
 }
 
 #[derive(Args)]
@@ -25,6 +26,11 @@ pub struct SendBotArgs {
     from: Option<String>,
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+pub struct RefreshArgs {
+    id: u64,
 }
 
 #[derive(Serialize)]
@@ -48,6 +54,7 @@ pub async fn run(command: BotsCommand) -> Result<(), CommandError> {
     match command {
         BotsCommand::List(args) => list(args).await,
         BotsCommand::Send(args) => send(args).await,
+        BotsCommand::Refresh(args) => refresh(args).await,
     }
 }
 
@@ -98,6 +105,21 @@ async fn send(args: SendBotArgs) -> Result<(), CommandError> {
             } else {
                 println!("delivered to {name} ({place}:{})", bot.0);
             }
+            Ok(())
+        }
+        BotsResponse::Error(error) => Err(CommandError::from(error)),
+        _ => Err(CommandError::UnexpectedReply),
+    }
+}
+
+async fn refresh(args: RefreshArgs) -> Result<(), CommandError> {
+    let mut client = connect().await?;
+    match client
+        .request::<Bots>(BotsRequest::Refresh(BotId(args.id)))
+        .await?
+    {
+        BotsResponse::Accepted => {
+            println!("bot {} starts a fresh session on its next turn", args.id);
             Ok(())
         }
         BotsResponse::Error(error) => Err(CommandError::from(error)),
