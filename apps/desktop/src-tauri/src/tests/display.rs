@@ -9,6 +9,7 @@ use mango_display::family::{
     Action, ActionOutput, Check, Display, DisplayInfo, DisplayRequest, DisplayResponse, OwnerInput,
     Point, Surface, Target,
 };
+use mango_protocol::bots::BotId;
 use mango_protocol::session::SessionId;
 use tokio::sync::mpsc;
 
@@ -21,6 +22,7 @@ use crate::watch::Split;
 const IDLE_NEVER: Duration = Duration::from_secs(3600);
 const SESSION: u64 = 7;
 const AGENT: Target = Target::Agent(SessionId(SESSION));
+const BOT: Target = Target::Bot(BotId(3));
 fn host_session() -> ViewTarget {
     ViewTarget::Session {
         place: PlaceId::host(),
@@ -37,6 +39,7 @@ pub(super) async fn service(
 ) -> DisplayService {
     DisplayService::new(
         state.join("displays"),
+        state.join("bots"),
         IDLE_NEVER,
         Arc::new(|| Box::pin(async { None })),
         mpsc::unbounded_channel().0,
@@ -240,6 +243,58 @@ async fn a_daemon_without_displays_fails_with_the_reason() {
     let (tag, reason) = frames.next().await;
     assert_eq!(tag, display::FAILED);
     assert!(String::from_utf8_lossy(&reason).contains("family"));
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_screen_is_watched_only_while_open_and_the_owner_can_control_it() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::Display).await;
+    let _cleanup = SliceCleanup(host.state());
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    if !has_video_stack(&mut client).await {
+        return;
+    }
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+    let bot = ViewTarget::Bot {
+        place: PlaceId::host(),
+        bot: 3,
+    };
+
+    let (closed, mut frames) = watch(&viewers, &places, bot.clone());
+    let (tag, reason) = frames.next().await;
+    assert_eq!(tag, display::FAILED);
+    assert!(String::from_utf8_lossy(&reason).contains("No screen is open"));
+    assert!(displays(&mut client).await.is_empty());
+    viewers.unwatch(closed);
+
+    let opened = DisplayRequest::OpenUrl {
+        target: BOT,
+        url: "about:blank".to_owned(),
+        profile: None,
+    };
+    assert_eq!(request(&mut client, opened).await, DisplayResponse::Opened);
+    let (viewer, mut frames) = watch(&viewers, &places, bot);
+    frames.until_tag(display::KEY).await;
+    assert_eq!(
+        viewers.control(viewer, true).await.unwrap(),
+        ControlOutcome::Controlled
+    );
+    assert_eq!(
+        viewers.input(viewer, POINTER).await.unwrap(),
+        InputOutcome::Delivered
+    );
+    assert_eq!(
+        viewers.control(viewer, false).await.unwrap(),
+        ControlOutcome::Released
+    );
+    viewers.unwatch(viewer);
+    assert_eq!(
+        request(&mut client, DisplayRequest::Close { target: BOT }).await,
+        DisplayResponse::Closed
+    );
+    assert!(host.state().join("bots/3/browser-profile").exists());
     daemon.stop().await;
 }
 

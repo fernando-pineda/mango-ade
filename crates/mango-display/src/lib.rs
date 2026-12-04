@@ -10,6 +10,8 @@ mod chrome;
 mod control;
 #[cfg(target_os = "linux")]
 mod doctor;
+#[cfg(target_os = "linux")]
+mod driver;
 pub mod family;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;

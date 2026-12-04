@@ -235,7 +235,8 @@ export function DisplayViewer({
 }) {
   const [run, setRun] = useState(0)
   const visible = useDocumentVisible()
-  const targetKey = `${target.place}:${String(target.session)}:${String(target.tab ?? "")}`
+  const targetKey =
+    target.kind === "session" ? `${target.place}:${String(target.session)}:${String(target.tab ?? "")}` : `${target.place}:bot:${String(target.bot)}`
   if (!visible) return <div className="size-full bg-background" />
   return (
     <DisplayStream
@@ -271,6 +272,7 @@ function DisplayStream({
   const swallowNativePaste = useRef(false)
   const onTitleRef = useRef(onTitle)
   const addressFocused = useRef(false)
+  const followsSize = target.kind === "session"
   const [phase, setPhase] = useState<Phase>(() =>
     typeof VideoDecoder === "undefined" ? { kind: "unsupported" } : { kind: "connecting" },
   )
@@ -313,7 +315,7 @@ function DisplayStream({
     }
     sender.current = inputSender(() => viewer.current, release)
     let closed = false
-    size.current = sizeOf(area.current)
+    size.current = followsSize ? sizeOf(area.current) : null
     watchDisplay(target, browser, size.current, (tag, bytes) => {
       if (tag === DISPLAY_KEY || tag === DISPLAY_DELTA) decoder.decode(tag === DISPLAY_KEY, bytes)
       else if (tag === DISPLAY_LIVE) decoder.restart()
@@ -341,7 +343,7 @@ function DisplayStream({
         }
         viewer.current = id
         setViewerId(id)
-        const now = sizeOf(area.current)
+        const now = followsSize ? sizeOf(area.current) : null
         if (now && (now.width !== size.current?.width || now.height !== size.current.height)) {
           size.current = now
           resizeDisplay(id, now).catch(report)
@@ -362,7 +364,7 @@ function DisplayStream({
 
   useEffect(() => {
     const element = area.current
-    if (!element) return
+    if (!element || !followsSize) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
@@ -380,7 +382,7 @@ function DisplayStream({
       clearTimeout(timer)
       observer.disconnect()
     }
-  }, [])
+  }, [followsSize])
 
   useEffect(() => {
     controlStore.set(control)

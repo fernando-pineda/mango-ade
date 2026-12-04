@@ -54,6 +54,7 @@ pub struct Stack {
     screen: SharedScreen,
     tabs: Arc<TabState>,
     is_title_watched: AtomicBool,
+    debugging: bool,
 }
 
 struct TabState {
@@ -152,7 +153,13 @@ impl Backend {
         tools::require(XVFB)?;
         let slice = Slice::of(&self.instance, target);
         let started = xvfb::start(&slice, dir).await?;
-        Ok(Stack::new(started.number, slice, dir, started.screen))
+        Ok(Stack::new(
+            started.number,
+            slice,
+            dir,
+            started.screen,
+            matches!(target, Target::Bot(_)),
+        ))
     }
 
     pub async fn adopt(&self, record: &Record, dir: &Path) -> Result<Stack, DisplayError> {
@@ -165,7 +172,13 @@ impl Backend {
         }
         slice.stop_video().await?;
         let screen = xvfb::reconnect(record.number, dir).await?;
-        Ok(Stack::new(record.number, slice, dir, screen))
+        Ok(Stack::new(
+            record.number,
+            slice,
+            dir,
+            screen,
+            matches!(record.target, Target::Bot(_)),
+        ))
     }
 
     pub async fn sweep(&self, adopted: &[&Stack]) -> Result<(), DisplayError> {
@@ -190,7 +203,7 @@ impl Backend {
 }
 
 impl Stack {
-    fn new(number: u32, slice: Slice, dir: &Path, screen: Screen) -> Self {
+    fn new(number: u32, slice: Slice, dir: &Path, screen: Screen, debugging: bool) -> Self {
         Self {
             number,
             slice,
@@ -198,6 +211,7 @@ impl Stack {
             screen: Arc::new(Mutex::new(screen)),
             tabs: Arc::new(TabState::new()),
             is_title_watched: AtomicBool::new(false),
+            debugging,
         }
     }
 
@@ -327,6 +341,7 @@ impl Stack {
             dir: &self.dir,
             xauthority: &xauthority,
             screen: self.screen.clone(),
+            debugging: self.debugging,
         };
         let window = chrome::open(launch, profile_dir, url, new_window).await?;
         if let Some(window) = window {

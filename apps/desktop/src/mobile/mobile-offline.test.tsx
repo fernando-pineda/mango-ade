@@ -15,7 +15,6 @@ vi.mock("@/bots/ipc", () => ({
   onBotReport: vi.fn(),
   setBotProviderEnabled: vi.fn(),
   readBotAttachment: vi.fn(),
-  botScreen: vi.fn(),
 }))
 
 vi.mock("open-bot-avatar/dom", () => ({

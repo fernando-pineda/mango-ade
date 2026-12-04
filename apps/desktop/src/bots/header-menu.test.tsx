@@ -407,6 +407,7 @@ const harness = vi.hoisted(() => {
 
   const win = {
     document: doc,
+    location: { search: "" },
     HTMLElement: FakeElement,
     Element: FakeElement,
     Node: FakeNode,

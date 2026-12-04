@@ -135,6 +135,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             services,
             vault_dir.clone(),
             root.join("display"),
+            root.join("bots"),
             run_path(sessions.clone()),
             timeline,
             browser_opened,
