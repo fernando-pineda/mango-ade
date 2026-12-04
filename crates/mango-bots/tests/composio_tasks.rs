@@ -681,7 +681,7 @@ async fn composio_oauth_and_direct_action_use_the_bot_account() {
         BotsConfig {
             state_dir: temp.0.join("state"),
             providers_file: agent.providers_file(),
-            mango_program: PathBuf::from("mango"),
+            mango_program: agent.mango_program(),
             daemon_socket: socket.clone(),
             composio_base_url: Some(server.base_url.clone()),
             mcp_home: Some(home),
@@ -881,7 +881,7 @@ async fn composio_connect_consumer_key_flow_and_deduped_401() {
         BotsConfig {
             state_dir: temp.0.join("state"),
             providers_file: agent.providers_file(),
-            mango_program: PathBuf::from("mango"),
+            mango_program: agent.mango_program(),
             daemon_socket: socket.clone(),
             composio_base_url: Some(server.base_url.clone()),
             mcp_home: Some(temp.0.join("empty-home")),
@@ -1014,7 +1014,7 @@ impl TestDaemon {
             BotsConfig {
                 state_dir: dir.0.join("state"),
                 providers_file: agent.providers_file(),
-                mango_program: PathBuf::from("mango"),
+                mango_program: agent.mango_program(),
                 daemon_socket: socket.clone(),
                 composio_base_url: Some(server.base_url.clone()),
                 mcp_home: Some(dir.0.join("empty-home")),

@@ -20,6 +20,9 @@ impl FakeAgent {
         )
         .unwrap();
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let wrapper = dir.join("fake-mango");
+        std::fs::write(&wrapper, FAKE_MANGO).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(
             dir.join("providers.toml"),
             format!(
@@ -31,6 +34,10 @@ impl FakeAgent {
         Self {
             dir: dir.to_owned(),
         }
+    }
+
+    pub fn mango_program(&self) -> PathBuf {
+        self.dir.join("fake-mango")
     }
 
     pub fn providers_file(&self) -> PathBuf {
@@ -104,6 +111,9 @@ impl FakeAgent {
             .collect()
     }
 }
+
+const FAKE_MANGO: &str =
+    "#!/usr/bin/env python3\nimport os, sys\nos.setsid()\nos.execv(sys.argv[2], sys.argv[2:])\n";
 
 const FAKE_AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time

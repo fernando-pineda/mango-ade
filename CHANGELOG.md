@@ -2,6 +2,15 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.8.1 (2026-12-04)
+
+Desktop, iOS and daemon must be updated together: the bots wire format changed in this release (protocol version 11).
+
+### Features
+
+- **bots**: per-bot Automated tasks are replaced by scheduled agent prompts the daemon runs as normal bot turns on a manual, interval (60 s to 366 days) or 5-field cron schedule; missed slots are skipped instead of replayed, runs queue while the bot is mid-turn, and old Composio tasks migrate to prompts that call `composio_execute` (#169)
+- **bots**: bots manage only their own tasks with the new `schedule_list`, `schedule_create`, `schedule_update`, `schedule_delete` and `schedule_run` tools, and the owner panel is now Scheduled tasks on Desktop and Mobile with create, edit, enable, run now, status and last output (#169)
+
 ## v1.7.0 (2026-12-03)
 
 Desktop, iOS and daemon must be updated together: the bots wire format changed in this release.

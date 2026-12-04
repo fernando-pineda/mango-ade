@@ -264,7 +264,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v1.8.0** (bot in-app voice calls are removed, bot sessions refresh on compaction, after a turn count or time limit and on demand with `mango bots refresh`, bots answer the trust, permission and login prompts of their own workers by default while worker folders stay private, push and toast notifications fire only when a bot answers the owner, and workers save knowledge with `mango-mem` and `mango-wiki`; Desktop, iOS and daemon must be updated together because the bots wire format changed). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v1.8.1** (per-bot Automated tasks are replaced by scheduled agent prompts the daemon runs as normal bot turns on a manual, interval or cron schedule, bots manage their own tasks with the `schedule_list`, `schedule_create`, `schedule_update`, `schedule_delete` and `schedule_run` tools, and the owner panel is now Scheduled tasks on Desktop and Mobile; Desktop, iOS and daemon must be updated together because the protocol version is now 11). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
