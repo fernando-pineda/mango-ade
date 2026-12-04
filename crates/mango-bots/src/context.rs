@@ -512,6 +512,14 @@ pub(crate) fn provider_models(configured: &[Model], session: &Value) -> Vec<Mode
     }
 }
 
+pub(crate) fn provider_efforts(configured: &[Effort], session: &Value) -> Vec<Effort> {
+    if configured.is_empty() {
+        efforts(session)
+    } else {
+        configured.to_vec()
+    }
+}
+
 pub(crate) fn efforts(session: &Value) -> Vec<Effort> {
     let Some(option) = effort_option(session) else {
         return Vec::new();
@@ -681,6 +689,19 @@ mod tests {
         }];
         assert_eq!(provider_models(&configured, &session), configured);
         assert_eq!(provider_models(&[], &session)[0].id, "m");
+    }
+
+    #[test]
+    fn a_provider_effort_list_replaces_the_agent_effort_list() {
+        let session = json!({ "configOptions": [
+            { "id": "effort", "category": "thought_level", "options": [{ "value": "low", "name": "Low" }] },
+        ]});
+        let configured = vec![Effort {
+            id: "max".to_owned(),
+            name: "Max".to_owned(),
+        }];
+        assert_eq!(provider_efforts(&configured, &session), configured);
+        assert_eq!(provider_efforts(&[], &session)[0].id, "low");
     }
 
     #[test]

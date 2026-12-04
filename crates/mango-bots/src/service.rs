@@ -1046,7 +1046,7 @@ impl<H: Host> Shared<H> {
             Ok(session) => Ok(Probe {
                 signed_out: None,
                 models: context::provider_models(&spec.models, &session),
-                efforts: context::efforts(&session),
+                efforts: context::provider_efforts(&spec.efforts, &session),
             }),
             Err(AcpError::Refused {
                 code: AUTH_REQUIRED,
@@ -2368,10 +2368,17 @@ impl<H: Host> Shared<H> {
     }
 
     async fn start(&self, bot: &Bot) -> Result<Running, ReplyError> {
-        let Usable { spec, program, env } = self
+        let Usable {
+            spec,
+            program,
+            mut env,
+        } = self
             .usable_provider(&bot.spec.provider)
             .await
             .map_err(|error| ReplyError::Fatal(describe(&error)))?;
+        if let Some(model) = &bot.spec.model {
+            env.extend(spec.model_env(model));
+        }
         let private = self.workspace(bot.id);
         private_dir(&private).map_err(|error| ReplyError::Fatal(describe(&storage(error))))?;
         let workspace = match bot.spec.workspace.as_deref() {
@@ -4505,6 +4512,8 @@ mod tests {
             enabled: true,
             compaction: false,
             models: Vec::new(),
+            efforts: Vec::new(),
+            model_env: BTreeMap::new(),
         }
     }
 

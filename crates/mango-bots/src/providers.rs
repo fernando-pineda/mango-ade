@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
-use mango_protocol::bots::Model;
+use mango_protocol::bots::{Effort, Model};
 use serde::Deserialize;
 use serde_json::Value;
 use toml::Table;
@@ -58,6 +58,10 @@ pub(crate) struct ProviderSpec {
     pub compaction: bool,
     #[serde(default)]
     pub models: Vec<Model>,
+    #[serde(default)]
+    pub efforts: Vec<Effort>,
+    #[serde(default)]
+    pub model_env: BTreeMap<String, String>,
 }
 
 fn enabled_by_default() -> bool {
@@ -67,6 +71,12 @@ fn enabled_by_default() -> bool {
 impl ProviderSpec {
     pub(crate) fn program(&self, path: Option<&str>) -> Option<PathBuf> {
         find_program(&self.command, path)
+    }
+
+    pub(crate) fn model_env(&self, model: &str) -> impl Iterator<Item = (String, String)> {
+        self.model_env
+            .iter()
+            .map(|(variable, value)| (variable.clone(), value.replace("{model}", model)))
     }
 
     pub(crate) fn session_meta(&self, restricted: bool) -> Option<Value> {
@@ -331,6 +341,33 @@ mod tests {
                 .filter(|other| other.id != target.id)
                 .all(|other| !other.restricted)
         );
+    }
+
+    #[test]
+    fn the_zai_provider_declares_glm_efforts_and_per_model_capabilities() {
+        let bundled = load(Path::new("/nonexistent/providers.toml"));
+        let provider = |id: &str| bundled.iter().find(|provider| provider.id == id).unwrap();
+        let zai = provider("zai");
+        let efforts: Vec<&str> = zai
+            .efforts
+            .iter()
+            .map(|effort| effort.id.as_str())
+            .collect();
+        assert_eq!(efforts, ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(
+            zai.model_env("glm-5.4").collect::<Vec<_>>(),
+            [
+                (
+                    "ANTHROPIC_CUSTOM_MODEL_OPTION".to_owned(),
+                    "glm-5.4".to_owned()
+                ),
+                (
+                    "ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES".to_owned(),
+                    "effort,xhigh_effort,max_effort,thinking".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(provider("claude").model_env("opus").count(), 0);
     }
 
     #[test]
