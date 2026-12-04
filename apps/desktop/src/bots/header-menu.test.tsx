@@ -505,7 +505,7 @@ describe("BotHeaderMenu", () => {
     expect(actionsHtml).not.toContain("data-connect-mcps")
     expect(actionsHtml).not.toContain("data-automated-tasks")
     expect(actionsHtml).not.toContain("Connect MCPs")
-    expect(actionsHtml).not.toContain("Automate tasks")
+    expect(actionsHtml).not.toContain("Scheduled tasks")
     expect(actionsHtml).not.toContain("Automated tasks")
     expect(actionsHtml).not.toContain('aria-label="Edit bot"')
     expect(actionsHtml).not.toContain('aria-label="Delete bot"')
@@ -539,7 +539,7 @@ describe("BotHeaderMenu", () => {
     expect(chatHtml).not.toContain("data-automated-tasks")
   })
 
-  it("exposes Connect MCPs, Automate tasks, Edit bot, and destructive Delete bot when open", () => {
+  it("exposes Connect MCPs, Scheduled tasks, Edit bot, and destructive Delete bot when open", () => {
     const html = renderToStaticMarkup(
       <DropdownMenu open>
         <BotHeaderMenuItems
@@ -554,8 +554,8 @@ describe("BotHeaderMenu", () => {
     expect(html).toContain("Bot actions")
     expect(html).toContain('data-bot-action="connect-mcps"')
     expect(html).toContain("Connect MCPs")
-    expect(html).toContain('data-bot-action="automate-tasks"')
-    expect(html).toContain("Automate tasks")
+    expect(html).toContain('data-bot-action="scheduled-tasks"')
+    expect(html).toContain("Scheduled tasks")
     expect(html).not.toContain('data-bot-action="view-screen"')
     expect(html).not.toContain('data-bot-action="refresh-session"')
     expect(html).toContain('data-bot-action="edit-bot"')
@@ -575,7 +575,7 @@ describe("BotHeaderMenu", () => {
 
     const cases: Array<{ action: string; spy: ReturnType<typeof vi.fn> }> = [
       { action: "connect-mcps", spy: onOpenConnectMcps },
-      { action: "automate-tasks", spy: onOpenTasks },
+      { action: "scheduled-tasks", spy: onOpenTasks },
       { action: "edit-bot", spy: onEditBot },
       { action: "refresh-session", spy: onRefreshSession },
       { action: "delete-bot", spy: onDeleteBot },
@@ -639,7 +639,7 @@ describe("BotHeaderMenu", () => {
     )
 
     expect(html).toContain('data-bot-action="connect-mcps"')
-    expect(html).toContain('data-bot-action="automate-tasks"')
+    expect(html).toContain('data-bot-action="scheduled-tasks"')
     expect(html).toContain('data-bot-action="view-screen"')
     expect(html).toContain("View screen")
     expect(html).toContain('data-bot-action="edit-bot"')

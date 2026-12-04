@@ -25,6 +25,7 @@ mango-session = { path = "crates/mango-session" }
 mango-test-support = { path = "crates/mango-test-support" }
 mango-transport = { path = "crates/mango-transport" }
 mango-vault = { path = "crates/mango-vault" }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6.10", features = ["derive"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 getrandom = "0.4.3"

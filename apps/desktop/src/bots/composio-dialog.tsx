@@ -21,7 +21,7 @@ import {
   type ComposioConnectionState,
   type ComposioOverview,
   type DiscoveredMcp,
-} from "./composio-tasks"
+} from "./composio"
 import type { Bot } from "./ipc"
 import { ProviderIcon } from "./provider-icon"
 

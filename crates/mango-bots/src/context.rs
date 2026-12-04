@@ -92,8 +92,10 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
          does not exist, and if the local MCP tools are missing from your tool list, ask the \
          owner to run `mango bots refresh {2}` on this machine instead of concluding it does not \
          exist), discover and message other bots across this machine and connected peer \
-         machines (bots, message_bot), show artifacts in the chat, keep a memory, and use your own \
-         browser display. Your built-in tools: `web_search`, `web_fetch`, `browser_open`, \
+         machines (bots, message_bot), show artifacts in the chat, keep a memory, use your own \
+         browser display, and manage your scheduled tasks (schedule_list, schedule_create, \
+         schedule_update, schedule_delete, schedule_run): prompts the daemon runs as your own \
+         turns on a 5-field cron or interval schedule, even when nobody is chatting. Your built-in tools: `web_search`, `web_fetch`, `browser_open`, \
          `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, `knowledge_for`, \
          `knowledge_search`, `knowledge_get` and `knowledge_save`. Unless the owner restricted \
          your provider, you also keep your coding agent's native tools (shell, file read and \
@@ -163,6 +165,21 @@ const REPORT_INSTRUCTION: &str = "One of your workers sent the report above. Giv
 const PEER_BOT_INSTRUCTION: &str = "Another bot sent the message above. Handle the request or \
     give the owner a concise update in chat, and reply via message_bot only when a reply is \
     needed so you do not create a loop.";
+
+const TASK_INSTRUCTION: &str = "Your scheduled task below started this turn, not the owner, \
+    who is not waiting in the chat. Do the task, then reply with a short result; it is kept in \
+    the chat and in the task's last output.";
+
+pub(crate) fn task_prompt(reports: &[ChatMessage], name: &str, prompt: &str) -> String {
+    with_reports(
+        reports,
+        &format!(
+            "<mango-scheduled-task name=\"{}\">\n{TASK_INSTRUCTION}\n</mango-scheduled-task>\n\n{}",
+            sanitize_display_name(name),
+            prompt.trim()
+        ),
+    )
+}
 
 pub(crate) fn with_reports(reports: &[ChatMessage], text: &str) -> String {
     let formatted = conversation(reports);
@@ -267,6 +284,7 @@ pub(crate) fn compaction_summary(
             Role::Bot => format!("Bot: {excerpt}"),
             Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
             Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
+            Role::Task { name, .. } => format!("Scheduled task {name}: {excerpt}"),
             Role::Compaction => continue,
         };
         let extra = if kept.is_empty() {
@@ -448,6 +466,7 @@ fn conversation(recent: &[ChatMessage]) -> String {
             Role::PeerBot { place, bot, name } => {
                 format!("Bot {name} ({place}:{}) sent: {trimmed}", bot.0)
             }
+            Role::Task { name, .. } => format!("Scheduled task {name} started: {trimmed}"),
             Role::Compaction => format!("Previous conversation summary: {trimmed}"),
         };
         used += line.len();
@@ -982,6 +1001,8 @@ mod tests {
             "forget",
             "bots",
             "message_bot",
+            "schedule_create",
+            "schedule_run",
         ] {
             assert!(
                 empty_prompt.contains(capability),

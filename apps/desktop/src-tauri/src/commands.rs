@@ -1102,21 +1102,11 @@ pub async fn bot_composio_disconnect(
 }
 
 #[tauri::command]
-pub async fn bot_composio_actions(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-    toolkit: String,
-) -> Result<Vec<bots::ComposioActionInfoDto>, CommandError> {
-    bots::composio_actions(&places.connector(place)?, bot, toolkit).await
-}
-
-#[tauri::command]
 pub async fn bot_tasks(
     places: State<'_, Places>,
     place: PlaceId,
     bot: u64,
-) -> Result<Vec<bots::AutomatedTaskDto>, CommandError> {
+) -> Result<Vec<bots::ScheduledTaskDto>, CommandError> {
     bots::list_tasks(&places.connector(place)?, bot).await
 }
 
@@ -1125,8 +1115,8 @@ pub async fn bot_create_task(
     places: State<'_, Places>,
     place: PlaceId,
     bot: u64,
-    spec: bots::AutomatedTaskSpecInput,
-) -> Result<bots::AutomatedTaskDto, CommandError> {
+    spec: bots::ScheduledTaskSpecInput,
+) -> Result<bots::ScheduledTaskDto, CommandError> {
     bots::create_task(&places.connector(place)?, bot, spec).await
 }
 
@@ -1136,8 +1126,8 @@ pub async fn bot_update_task(
     place: PlaceId,
     bot: u64,
     task: u64,
-    spec: bots::AutomatedTaskSpecInput,
-) -> Result<bots::AutomatedTaskDto, CommandError> {
+    spec: bots::ScheduledTaskSpecInput,
+) -> Result<bots::ScheduledTaskDto, CommandError> {
     bots::update_task(&places.connector(place)?, bot, task, spec).await
 }
 
@@ -1164,7 +1154,7 @@ pub async fn bot_run_task(
     place: PlaceId,
     bot: u64,
     task: u64,
-) -> Result<bots::AutomatedTaskDto, CommandError> {
+) -> Result<bots::ScheduledTaskDto, CommandError> {
     bots::run_task(&places.connector(place)?, bot, task).await
 }
 

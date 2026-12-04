@@ -539,6 +539,100 @@ pub fn tools() -> Vec<Tool> {
                 })
             },
         },
+        Tool {
+            name: "schedule_list",
+            description: "List your scheduled tasks with their schedule, next run and last status and output, as JSON.",
+            input_schema: || object(json!({}), &[]),
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |args: ScheduleArgs| {
+                    knowledge_action("schedule_list", &args)
+                })
+            },
+        },
+        Tool {
+            name: "schedule_create",
+            description: "Create a scheduled task: the daemon starts a turn of yours with the prompt on schedule, even when nobody is chatting. Give at most one of cron, every_seconds or manual; without one the task runs only on demand.",
+            input_schema: || {
+                object(
+                    json!({
+                        "name": { "type": "string", "minLength": 1, "description": "Short task name shown to the owner." },
+                        "prompt": { "type": "string", "minLength": 1, "description": "What to do when the task runs; it starts a turn of yours with this text." },
+                        "cron": { "type": "string", "minLength": 1, "description": "Five-field cron in the owner's local time, for example \"30 9 * * mon-fri\"." },
+                        "every_seconds": { "type": "integer", "minimum": 60, "maximum": 31622400, "description": "Run every this many seconds." },
+                        "manual": { "type": "boolean", "const": true, "description": "Run only on demand." },
+                        "enabled": { "type": "boolean" },
+                    }),
+                    &["name", "prompt"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: ScheduleArgs| {
+                    knowledge_action("schedule_create", &args)
+                })
+            },
+        },
+        Tool {
+            name: "schedule_update",
+            description: "Change a scheduled task; omitted fields keep their value. Give at most one of cron, every_seconds or manual.",
+            input_schema: || {
+                object(
+                    json!({
+                        "id": { "type": "integer", "minimum": 1, "description": "Task id from schedule_list." },
+                        "name": { "type": "string", "minLength": 1, "description": "Short task name shown to the owner." },
+                        "prompt": { "type": "string", "minLength": 1, "description": "What to do when the task runs; it starts a turn of yours with this text." },
+                        "cron": { "type": "string", "minLength": 1, "description": "Five-field cron in the owner's local time, for example \"30 9 * * mon-fri\"." },
+                        "every_seconds": { "type": "integer", "minimum": 60, "maximum": 31622400, "description": "Run every this many seconds." },
+                        "manual": { "type": "boolean", "const": true, "description": "Run only on demand." },
+                        "enabled": { "type": "boolean" },
+                    }),
+                    &["id"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: ScheduleArgs| {
+                    knowledge_action("schedule_update", &args)
+                })
+            },
+        },
+        Tool {
+            name: "schedule_delete",
+            description: "Delete a scheduled task.",
+            input_schema: || {
+                object(
+                    json!({
+                        "id": { "type": "integer", "minimum": 1, "description": "Task id from schedule_list." },
+                    }),
+                    &["id"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: ScheduleArgs| {
+                    knowledge_action("schedule_delete", &args)
+                })
+            },
+        },
+        Tool {
+            name: "schedule_run",
+            description: "Run a scheduled task now. It starts after your current turn ends.",
+            input_schema: || {
+                object(
+                    json!({
+                        "id": { "type": "integer", "minimum": 1, "description": "Task id from schedule_list." },
+                    }),
+                    &["id"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: ScheduleArgs| {
+                    knowledge_action("schedule_run", &args)
+                })
+            },
+        },
     ]
 }
 
@@ -858,6 +952,25 @@ struct KnowledgeSave {
     body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cron: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    every_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manual: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
 }
 
 fn knowledge_action(tool: &str, args: &impl Serialize) -> Result<Action, CommandError> {

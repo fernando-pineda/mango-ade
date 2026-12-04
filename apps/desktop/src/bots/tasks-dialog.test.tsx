@@ -1,111 +1,148 @@
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const invokeMock = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}))
 
 import { Dialog } from "@/components/ui/dialog"
 
 import { BotHeaderActions } from "./bot-view"
-import type { AutomatedTask, ComposioOverview } from "./composio-tasks"
-import { TasksDialogBody } from "./tasks-dialog"
+import {
+  botCreateTask,
+  botRunTask,
+  formatSchedule,
+  scheduleChoice,
+  scheduleFromChoice,
+  type ScheduledTask,
+} from "./scheduled-tasks"
+import { TaskForm, TasksDialogBody } from "./tasks-dialog"
 
 const noop = () => {}
 
-const CONFIGURED_OVERVIEW: ComposioOverview = {
-  configured: true,
-  vaultEntry: "composio",
-  detectedMcps: [],
-  integrations: [
-    {
-      toolkit: "github",
-      label: "GitHub",
-      logo: "https://logos.composio.dev/api/github",
-      description: null,
-      category: "Developer Tools",
-      state: "connected",
-      connectedAccountId: "acc_1",
-      authConfigId: null,
-    },
-  ],
-  error: null,
-}
-
-const SAMPLE_TASK: AutomatedTask = {
+const SAMPLE_TASK: ScheduledTask = {
   id: 7,
   botId: 1,
-  name: "Sync issues",
-  toolkit: "github",
-  action: "GITHUB_LIST_ISSUES",
-  paramsJson: "{}",
-  scheduleSecs: 3600,
+  name: "Morning digest",
+  prompt: "Summarize unread email and open pull requests.",
+  schedule: { kind: "cron", expression: "0 9 * * 1-5" },
   enabled: true,
   lastRunMs: 1700000000000,
+  nextRunMs: 1700086400000,
   lastStatus: "succeeded",
-  lastOutput: "Fetched 4 issues",
+  lastOutput: "3 emails need a reply",
 }
 
-describe("TasksDialogBody", () => {
-  it("renders standalone automated tasks table with task status, schedule, and actions", () => {
-    const html = renderToStaticMarkup(
-      <Dialog open>
-        <TasksDialogBody
-          actionError={null}
-          botName="OpsBot"
-          busyTaskIds={new Set()}
-          creatingTask={false}
-          loadError={null}
-          loaded
-          loading={false}
-          overview={CONFIGURED_OVERVIEW}
-          tasks={[SAMPLE_TASK]}
-          onDeleteTask={noop}
-          onRefresh={noop}
-          onRunTask={noop}
-          onStartCreate={noop}
-          onToggleTask={noop}
-        />
-      </Dialog>,
-    )
-    expect(html).toContain("Automated tasks")
-    expect(html).toContain("New task")
-    expect(html).toContain("Sync issues")
-    expect(html).toContain("GITHUB_LIST_ISSUES")
-    expect(html).toContain("Hourly")
-    expect(html).toContain("Completed")
-    expect(html).toContain("Fetched 4 issues")
-    expect(html).toContain('aria-label="Enable Sync issues"')
-    expect(html).toContain('aria-label="Delete Sync issues"')
-    expect(html).not.toContain('data-slot="mcps-table"')
+function renderBody(tasks: readonly ScheduledTask[], editing = false, form?: React.ReactNode) {
+  return renderToStaticMarkup(
+    <Dialog open>
+      <TasksDialogBody
+        actionError={null}
+        botName="OpsBot"
+        busyTaskIds={new Set()}
+        editing={editing}
+        form={form}
+        loadError={null}
+        loaded
+        loading={false}
+        tasks={tasks}
+        onDeleteTask={noop}
+        onEditTask={noop}
+        onRefresh={noop}
+        onRunTask={noop}
+        onStartCreate={noop}
+        onToggleTask={noop}
+      />
+    </Dialog>,
+  )
+}
+
+describe("scheduled task helpers", () => {
+  it("formats manual, interval and cron schedules", () => {
+    expect(formatSchedule({ kind: "manual" })).toBe("Manual")
+    expect(formatSchedule({ kind: "every", secs: 900 })).toBe("Every 15 min")
+    expect(formatSchedule({ kind: "every", secs: 3600 })).toBe("Hourly")
+    expect(formatSchedule({ kind: "every", secs: 21600 })).toBe("Every 6 h")
+    expect(formatSchedule({ kind: "every", secs: 86400 })).toBe("Daily")
+    expect(formatSchedule({ kind: "cron", expression: "0 9 * * 1-5" })).toBe("Cron 0 9 * * 1-5")
   })
 
-  it("renders unconfigured hint and empty state when no tasks exist", () => {
-    const unconfigured: ComposioOverview = {
-      configured: false,
-      vaultEntry: "composio",
-      detectedMcps: [],
-      integrations: [],
-      error: null,
-    }
-    const html = renderToStaticMarkup(
-      <Dialog open>
-        <TasksDialogBody
-          actionError={null}
-          botName="OpsBot"
-          busyTaskIds={new Set()}
-          creatingTask={false}
-          loadError={null}
-          loaded
-          loading={false}
-          overview={unconfigured}
-          tasks={[]}
-          onDeleteTask={noop}
-          onRefresh={noop}
-          onRunTask={noop}
-          onStartCreate={noop}
-          onToggleTask={noop}
-        />
-      </Dialog>,
+  it("maps schedules to form choices and back", () => {
+    expect(scheduleChoice({ kind: "every", secs: 3600 })).toBe("every:3600")
+    expect(scheduleFromChoice("every:3600", "")).toEqual({ kind: "every", secs: 3600 })
+    expect(scheduleChoice({ kind: "cron", expression: "*/5 * * * *" })).toBe("cron")
+    expect(scheduleFromChoice("cron", " */5 * * * * ")).toEqual({ kind: "cron", expression: "*/5 * * * *" })
+    expect(scheduleFromChoice("manual", "0 9 * * *")).toEqual({ kind: "manual" })
+  })
+})
+
+describe("scheduled task IPC", () => {
+  beforeEach(() => {
+    invokeMock.mockReset()
+  })
+
+  it("sends the prompt spec and parses queued and skipped statuses", async () => {
+    invokeMock.mockResolvedValueOnce({ ...SAMPLE_TASK, lastStatus: "queued" })
+    const spec = { name: "Morning digest", prompt: "Summarize", schedule: { kind: "every" as const, secs: 3600 }, enabled: true }
+    const created = await botCreateTask("local", 1, spec)
+    expect(invokeMock).toHaveBeenCalledWith("bot_create_task", { place: "local", bot: 1, spec })
+    expect(created.lastStatus).toBe("queued")
+
+    invokeMock.mockResolvedValueOnce({ ...SAMPLE_TASK, lastStatus: "skipped", lastOutput: "skipped: missed" })
+    const ran = await botRunTask("local", 1, 7)
+    expect(invokeMock).toHaveBeenLastCalledWith("bot_run_task", { place: "local", bot: 1, task: 7 })
+    expect(ran.lastStatus).toBe("skipped")
+  })
+
+  it("rejects the removed automated task shape", async () => {
+    invokeMock.mockResolvedValueOnce({ ...SAMPLE_TASK, prompt: undefined, toolkit: "github", scheduleSecs: 60 })
+    await expect(botRunTask("local", 1, 7)).rejects.toThrow()
+  })
+})
+
+describe("TasksDialogBody", () => {
+  it("renders scheduled tasks with prompt, schedule, next run, status, output and actions", () => {
+    const html = renderBody([SAMPLE_TASK, { ...SAMPLE_TASK, id: 8, name: "Weekly cleanup", lastStatus: "skipped", lastOutput: "skipped: missed while the daemon was not running" }])
+    expect(html).toContain("Scheduled tasks")
+    expect(html).toContain("New task")
+    expect(html).toContain("Morning digest")
+    expect(html).toContain("Summarize unread email and open pull requests.")
+    expect(html).toContain("Cron 0 9 * * 1-5")
+    expect(html).toContain("Next ")
+    expect(html).toContain("Completed")
+    expect(html).toContain("Skipped")
+    expect(html).toContain("3 emails need a reply")
+    expect(html).toContain('aria-label="Enable Morning digest"')
+    expect(html).toContain('aria-label="Edit Morning digest"')
+    expect(html).toContain('aria-label="Delete Morning digest"')
+    expect(html).not.toContain("MCP")
+  })
+
+  it("disables run while a task is queued", () => {
+    const html = renderBody([{ ...SAMPLE_TASK, lastStatus: "queued" }])
+    expect(html).toContain("Queued")
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Run<\/button>/)
+  })
+
+  it("renders the empty state without a Composio gate", () => {
+    const html = renderBody([])
+    expect(html).toContain("No scheduled tasks yet.")
+    expect(html).not.toContain("Composio")
+  })
+
+  it("renders the edit form prefilled from the task", () => {
+    const html = renderBody(
+      [SAMPLE_TASK],
+      true,
+      <TaskForm botId={1} place="local" task={SAMPLE_TASK} onCancel={noop} onSaved={noop} />,
     )
-    expect(html).toContain("Add your Composio API key in Connect MCPs to create and run automated tasks.")
-    expect(html).toContain("No automated tasks yet.")
+    expect(html).toContain('data-slot="task-form"')
+    expect(html).toContain("Edit Morning digest")
+    expect(html).toContain('value="0 9 * * 1-5"')
+    expect(html).toContain("Save task")
+    expect(html).not.toContain("New task")
   })
 })
 
@@ -124,7 +161,6 @@ describe("BotHeaderActions", () => {
     expect(html).toContain('aria-label="Bot actions"')
     expect(html).toContain('aria-label="View screen"')
     expect(html).not.toContain("data-connect-mcps")
-    expect(html).not.toContain("data-automated-tasks")
     expect(html).not.toContain('aria-label="Edit bot"')
     expect(html).not.toContain('aria-label="Delete bot"')
   })

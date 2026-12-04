@@ -319,7 +319,7 @@ export function createBotSyncController(place: PlaceId, bot: number, actions: Bo
     generation += 1
     actions.setMessages((current) => appendReport(current, report))
     void actions.refreshBots(place)
-    if (report.kind !== "agent-report") return
+    if (report.kind === "compaction") return
     if (isActiveStatus(actions.getStatus()) || syncing) {
       pendingReportAttach = true
       return

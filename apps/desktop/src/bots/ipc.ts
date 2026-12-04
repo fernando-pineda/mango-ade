@@ -151,7 +151,7 @@ const agentOriginSchema = v.object({
   program: v.nullable(v.string()),
 })
 
-const eventKindSchema = v.picklist(["agent-report", "compaction"])
+const eventKindSchema = v.picklist(["agent-report", "compaction", "scheduled-task"])
 
 const messageSchema = v.object({
   role: v.picklist(["user", "assistant", "system"]),

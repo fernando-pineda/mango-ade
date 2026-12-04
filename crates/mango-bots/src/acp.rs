@@ -581,7 +581,9 @@ pub(crate) fn explicit_tool_name(tool_call: &Value) -> Option<&str> {
 fn matches_mango_tool_name(name: &str) -> bool {
     MANGO_TOOL_PREFIXES.iter().any(|prefix| {
         name.strip_prefix(prefix).is_some_and(|tool| {
-            MANGO_TOOLS.contains(&tool) || crate::knowledge::KNOWLEDGE_TOOLS.contains(&tool)
+            MANGO_TOOLS.contains(&tool)
+                || crate::knowledge::KNOWLEDGE_TOOLS.contains(&tool)
+                || crate::schedule::SCHEDULE_TOOLS.contains(&tool)
         })
     })
 }
