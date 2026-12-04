@@ -24,7 +24,8 @@ pub use providers::TransportKind;
 pub use runners::{Runners, exec_agent};
 pub use service::{
     BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER,
-    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, Host, OpenError, read_max_workers,
+    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, Host, NewWorker, OpenError,
+    read_max_workers,
 };
 pub use store::{LEGACY_DEFAULT_INSTRUCTIONS, LEGACY_DEFAULT_TURN_REMINDERS};
 pub use voice::{

@@ -312,6 +312,7 @@ impl From<Action> for ActionDto {
                 cwd,
                 parent,
                 prompt,
+                ..
             } => Self::CreateAgent {
                 agent_name: name,
                 program,

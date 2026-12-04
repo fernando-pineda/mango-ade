@@ -3,6 +3,7 @@ mod clock;
 mod detection;
 mod dir;
 mod foreground;
+mod gh_account;
 mod holder;
 mod identity;
 mod launch;

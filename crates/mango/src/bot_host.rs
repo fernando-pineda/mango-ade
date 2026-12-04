@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mango_bots::{BotNotification, BotNotificationKind, Host};
+use mango_bots::{BotNotification, BotNotificationKind, Host, NewWorker};
 use mango_daemon::{EventSink, Service};
 use mango_protocol::bots::{BotId, Computer, PeerBot};
 use mango_protocol::session::SessionError;
@@ -32,14 +32,8 @@ impl<I: IdentitySource> Host for BotHost<I> {
         self.sessions.infos().map_err(describe)
     }
 
-    async fn create_agent(
-        &self,
-        bot: BotId,
-        name: &str,
-        cwd: Option<&str>,
-        command: Vec<String>,
-    ) -> Result<SessionInfo, String> {
-        if let Some(dir) = cwd {
+    async fn create_agent(&self, bot: BotId, worker: NewWorker) -> Result<SessionInfo, String> {
+        if let Some(dir) = worker.cwd.as_deref() {
             let meta = tokio::fs::metadata(dir)
                 .await
                 .map_err(|_| format!("working directory does not exist: {dir}"))?;
@@ -48,7 +42,7 @@ impl<I: IdentitySource> Host for BotHost<I> {
             }
         }
         self.sessions
-            .create_worker(bot, name.to_owned(), cwd.map(str::to_owned), command)
+            .create_worker(bot, worker.name, worker.cwd, worker.command, worker.gh_user)
             .await
             .map_err(describe)
     }

@@ -21,6 +21,7 @@ use crate::clock::now_ms;
 use crate::detection::{Detected, combined, read_detected};
 use crate::dir::SessionDir;
 use crate::foreground::read_program;
+use crate::gh_account::{self, GH_USER_VARIABLE};
 use crate::identity::{self, Holders, Known, key_of, new_key};
 use crate::launch::{HolderCommand, LaunchError, launch};
 use crate::launch_alias::{Launch, LaunchAliases};
@@ -35,6 +36,7 @@ const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
 const MAX_SIZE: u16 = 1000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+const GH_ACCOUNT_TIMEOUT: Duration = Duration::from_secs(10);
 const SPLIT_QUEUE: usize = 64;
 const CONNECT_RETRY: Duration = Duration::from_secs(1);
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -210,9 +212,10 @@ impl SessionService {
         name: String,
         cwd: Option<String>,
         command: Vec<String>,
+        gh_user: Option<String>,
     ) -> Result<SessionInfo, SessionError> {
         self.0
-            .create_session(None, Some(bot), name, cwd, command)
+            .create_session(None, Some(bot), name, cwd, command, gh_user)
             .await
     }
 
@@ -589,6 +592,10 @@ impl Shared {
         if let Some(bot) = session.owner_bot {
             env.push(("MANGO_BOT".to_owned(), bot.0.to_string()));
         }
+        env.retain(|(key, _)| key != GH_USER_VARIABLE);
+        if let Some(user) = &session.gh_user {
+            env.push((GH_USER_VARIABLE.to_owned(), user.clone()));
+        }
         env.extend(
             self.path_over(login_path.into_iter().map(|(_, path)| path).next())
                 .map(|path| ("PATH".to_owned(), path)),
@@ -600,6 +607,28 @@ impl Shared {
             cols: session.cols,
             rows: session.rows,
         })
+    }
+
+    async fn check_gh_account(&self, session: &StoredSession) -> Result<(), LaunchError> {
+        let Some(user) = session.gh_user.clone() else {
+            return Ok(());
+        };
+        let env = self.spec(session).await?.env;
+        let login = user.clone();
+        let checked = tokio::time::timeout(
+            GH_ACCOUNT_TIMEOUT,
+            tokio::task::spawn_blocking(move || gh_account::token(&login, &env).map(drop)),
+        )
+        .await;
+        match checked {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(reason))) => Err(LaunchError::GhAccount(user, reason)),
+            Ok(Err(error)) => Err(LaunchError::GhAccount(user, error.to_string())),
+            Err(_) => Err(LaunchError::GhAccount(
+                user,
+                "gh did not answer in time".to_owned(),
+            )),
+        }
     }
 
     fn apply_launch_aliases(&self, command: &[String], cwd: &str) -> Launch {
@@ -923,7 +952,7 @@ impl Shared {
         cwd: Option<String>,
         command: Vec<String>,
     ) -> Outcome {
-        self.create_session(parent, None, name, cwd, command)
+        self.create_session(parent, None, name, cwd, command, None)
             .await
             .map(SessionResponse::Created)
     }
@@ -935,6 +964,7 @@ impl Shared {
         name: String,
         cwd: Option<String>,
         command: Vec<String>,
+        gh_user: Option<String>,
     ) -> Result<SessionInfo, SessionError> {
         let name = session_name(&name)?;
         if command.is_empty() {
@@ -953,6 +983,7 @@ impl Shared {
         let id = self.store.insert(&NewSession {
             parent,
             owner_bot,
+            gh_user: gh_user.as_deref(),
             name: &name,
             cwd: &cwd,
             command: &command,
@@ -970,10 +1001,14 @@ impl Shared {
             status: None,
             status_at_ms: 0,
             owner_bot,
+            gh_user,
         };
         let dir = self.session_dir(id);
         let started = match DirBuilder::new().mode(0o700).create(dir.path()) {
-            Ok(()) => self.start_holder(&stored).await,
+            Ok(()) => match self.check_gh_account(&stored).await {
+                Ok(()) => self.start_holder(&stored).await,
+                Err(error) => Err(error),
+            },
             Err(error) => Err(LaunchError::NotReady(format!(
                 "cannot create {}: {error}",
                 dir.path().display()

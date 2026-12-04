@@ -3849,6 +3849,67 @@ async fn bot_knowledge_tools_report_a_missing_cli_clearly() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bot_create_agent_gives_a_worker_its_own_github_account() {
+    let host = Host::with_login(&fake_provider(), "export PATH=\"$HOME/login-bin:$PATH\"\n");
+    let bin = host.dir.join("home/login-bin");
+    std::fs::create_dir(&bin).unwrap();
+    executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nif [ \"$*\" = \"auth token --user=octo\" ] && [ -z \"$GH_TOKEN\" ]; then echo fake-token-octo; else echo \"no oauth token found for $3\" >&2; exit 1; fi\n",
+    );
+    let bot = create(&host, None).await;
+    let project = host.dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let launch = |name: &str, gh_user: &str| {
+        format!(
+            "tool create_agent {}",
+            serde_json::json!({
+                "name": name,
+                "program": "sh",
+                "args": ["-c", "echo token=$GH_TOKEN user=${MANGO_GH_USER:-unset}; exec cat"],
+                "dir": project.to_string_lossy(),
+                "gh_user": gh_user,
+            })
+        )
+    };
+
+    let created = host.turn(bot, &launch("octo-worker", "octo")).await;
+    assert_eq!(failed_tool(&created), None, "{created:?}");
+    let reply = said(&created);
+    assert!(reply.contains("GitHub account: octo"), "{reply}");
+    assert!(!reply.contains("fake-token-octo"), "{reply}");
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let worker = listed
+        .iter()
+        .find(|info| info.name == "octo-worker")
+        .expect("octo-worker in session ls");
+    host.wait_for_text(worker.id, "token=fake-token-octo user=unset");
+    let spec = std::fs::read(
+        host.dir
+            .join(format!("state/mango/session/sessions/{}/spec", worker.id.0)),
+    )
+    .unwrap();
+    let spec = String::from_utf8_lossy(&spec);
+    assert!(spec.contains("MANGO_GH_USER"), "{spec}");
+    assert!(!spec.contains("fake-token-octo"), "{spec}");
+
+    let unknown = host.turn(bot, &launch("ghost-worker", "ghost")).await;
+    assert!(
+        failed_tool(&unknown).is_some_and(|reason| reason.contains("GitHub account ghost")),
+        "{unknown:?}"
+    );
+    let flag = host.turn(bot, &launch("flag-worker", "--hostname")).await;
+    assert!(
+        failed_tool(&flag).is_some_and(|reason| reason.contains("not a valid GitHub login")),
+        "{flag:?}"
+    );
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_rename_agent_renames_only_its_own_workers() {
     let host = Host::start();
     let bot = create(&host, None).await;

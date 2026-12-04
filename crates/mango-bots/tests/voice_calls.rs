@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES,
-    DEFAULT_MAX_WORKERS, FISH_API_KEY_VAULT_ENTRY, Host, VoiceEndpoints,
+    DEFAULT_MAX_WORKERS, FISH_API_KEY_VAULT_ENTRY, Host, NewWorker, VoiceEndpoints,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -66,13 +66,7 @@ impl Host for TestHost {
     async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
         Ok(Vec::new())
     }
-    async fn create_agent(
-        &self,
-        _bot: BotId,
-        _name: &str,
-        _cwd: Option<&str>,
-        _command: Vec<String>,
-    ) -> Result<SessionInfo, String> {
+    async fn create_agent(&self, _bot: BotId, _worker: NewWorker) -> Result<SessionInfo, String> {
         Err("unused".to_owned())
     }
     async fn prompt(&self, _agent: SessionId, _text: &str) -> Result<(), String> {

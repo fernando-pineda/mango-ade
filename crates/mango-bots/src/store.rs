@@ -1104,6 +1104,32 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_create_agent_part_stored_before_gh_user_still_loads() {
+        let part = Part::Tool {
+            call: 1,
+            action: Action::CreateAgent {
+                name: "worker".to_owned(),
+                program: "cat".to_owned(),
+                args: Vec::new(),
+                cwd: None,
+                parent: None,
+                prompt: None,
+                gh_user: None,
+            },
+            outcome: None,
+        };
+        let mut stored = serde_json::to_value(vec![part.clone()]).unwrap();
+        let fields = stored[0]["Tool"]["action"]["CreateAgent"]
+            .as_object_mut()
+            .unwrap();
+        assert!(fields.remove("gh_user").is_some());
+        assert_eq!(
+            serde_json::from_value::<Vec<Part>>(stored).unwrap(),
+            vec![part]
+        );
+    }
+
     fn spec(name: &str) -> BotSpec {
         BotSpec {
             name: name.to_owned(),

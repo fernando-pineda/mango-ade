@@ -282,6 +282,8 @@ pub enum Action {
         cwd: Option<String>,
         parent: Option<SessionId>,
         prompt: Option<String>,
+        #[serde(default)]
+        gh_user: Option<String>,
     },
     Bots,
     MessageBot {
