@@ -6,6 +6,10 @@ import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 
 const avatarSchema = v.object({ shape: v.string(), color: v.string() })
 
+const promptKindSchema = v.picklist(["trust", "permission", "login"])
+
+export type PromptKind = v.InferOutput<typeof promptKindSchema>
+
 const specSchema = v.object({
   name: v.string(),
   avatar: avatarSchema,
@@ -19,6 +23,8 @@ const specSchema = v.object({
   voice_id: v.optional(v.nullable(v.string())),
   call_cooldown_secs: v.optional(v.nullable(v.number())),
   workspace: v.optional(v.nullable(v.string())),
+  answer_prompts: v.optional(v.array(promptKindSchema)),
+  trust_worker_dirs: v.optional(v.boolean()),
 })
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })
