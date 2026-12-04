@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-    echo "usage: install.sh [--no-service] [--no-app] [--app-dir <dir>] [--from <release url>]" >&2
+    echo "usage: install.sh [--no-service] [--no-app] [--no-tools] [--app-dir <dir>] [--from <release url>]" >&2
     exit 2
 }
 
@@ -57,16 +57,43 @@ install_macos_app() {
     echo "installed $app_dir/Mango.app"
 }
 
+install_tools() {
+    release_url=$1
+    stage_dir=$2
+    bin_dir=$3
+
+    bun_bin=$(command -v bun || true)
+    if [ -z "$bun_bin" ] && [ -x "$HOME/.bun/bin/bun" ]; then
+        bun_bin=$HOME/.bun/bin/bun
+    fi
+    if [ -z "$bun_bin" ]; then
+        echo "install.sh: mango-tools needs bun 1.3 or newer (https://bun.sh); install it and run install.sh again, or pass --no-tools" >&2
+        exit 1
+    fi
+
+    mkdir -p "$stage_dir/tools"
+    if ! curl -fsSL -o "$stage_dir/mango-tools.tgz" "$release_url/mango-tools.tgz" || ! tar -xzf "$stage_dir/mango-tools.tgz" -C "$stage_dir/tools"; then
+        echo "install.sh: this release has no usable mango-tools.tgz; pass --no-tools or retry after the next release" >&2
+        exit 1
+    fi
+    if ! PATH="$bin_dir:$(dirname "$bun_bin"):$PATH" "$bun_bin" "$stage_dir/tools/package/core/setup.ts" --add mango-mem,mango-wiki,mango-orchestration < /dev/null; then
+        echo "install.sh: mango-tools did not install; fix the items above and run install.sh again, or pass --no-tools" >&2
+        exit 1
+    fi
+}
+
 main() {
     release_url=https://github.com/fernando-pineda/mango-ade/releases/latest/download
     service=yes
     app=yes
+    tools=yes
     app_dir=$HOME/Applications
 
     while [ $# -gt 0 ]; do
         case $1 in
             --no-service) service=no ;;
             --no-app) app=no ;;
+            --no-tools) tools=no ;;
             --app-dir)
                 [ $# -ge 2 ] || usage
                 [ -n "$2" ] || usage
@@ -114,8 +141,11 @@ main() {
     staged_skill=$stage_dir/SKILL.md
     curl -fsSL -o "$staged_binary" "$release_url/mango-$os-$arch"
     chmod 755 "$staged_binary"
-    mv -f "$staged_binary" "$mango"
     curl -fsSL -o "$staged_skill" "$release_url/SKILL.md"
+    if [ "$tools" = yes ]; then
+        install_tools "$release_url" "$stage_dir" "$bin_dir"
+    fi
+    mv -f "$staged_binary" "$mango"
     mv -f "$staged_skill" "$skill_dir/SKILL.md"
     if [ "$os" = macos ]; then
         xattr -dr com.apple.quarantine "$mango" > /dev/null 2>&1 || true

@@ -50,8 +50,11 @@ bunx @mango-ade/tools@latest               # interactive picker (recommended)
 bunx @mango-ade/tools@latest --all         # install all tools for all detected providers
 bunx @mango-ade/tools@latest --all --providers claude,codex
 bunx @mango-ade/tools@latest --tools mango-mem,mango-ade
+bunx @mango-ade/tools@latest --add mango-wiki   # keep the installed tools and add these
 npx @mango-ade/tools@latest --all          # Node shim (still requires bun >= 1.3.0 on PATH)
 ```
+
+The Mango `install.sh` installs this package from the release's `mango-tools.tgz` with `--add mango-mem,mango-wiki,mango-orchestration`, so a fresh Mango install has the three CLIs on `PATH` and the worker rules in every detected provider.
 
 From a local checkout of `mango-ade`, `tools/setup.sh` accepts the same arguments:
 
@@ -78,11 +81,11 @@ The installer copies the selected tools to `~/.config/mango-tools/`, registers h
 | Tool | What it installs |
 | --- | --- |
 | `mango-mem` | Per-project and global markdown memories outside the repository, with `paths:` glob scoping, nested IDs, and the `mango-mem` CLI. Installs skill, session rule, turn reminder, and stop check. At session start, hookable providers inject the brief of memories relevant to the working directory. |
-| `mango-wiki` | Per-project wiki pages outside the repository (`~/.config/mango-tools/wiki/<project>/`), with optional `paths:` scoping, an `INDEX.md` page listed first in `--brief`, non-git ancestor buckets (up to `$HOME`), the `mango-wiki` CLI, and `migrate --from` for the legacy `~/.prime/agent/wiki`. Installs skill and session brief. |
+| `mango-wiki` | Per-project wiki pages outside the repository (`~/.config/mango-tools/wiki/<project>/`), with optional `paths:` scoping, an `INDEX.md` page listed first in `--brief`, non-git ancestor buckets (up to `$HOME`), the `mango-wiki` CLI, and `migrate --from <dir>` to import a legacy wiki directory. Installs skill and session brief. |
 | `mango-ade` | The `mango` skill (`skill/mango/SKILL.md`) for driving Mango sessions, messages, displays, and secrets. Installs skill only. |
 | `de-slop-communication` | Direct, verified writing rules for replies and user-facing messages. Installs skill, session rule, turn reminder, and final-reply stop check. |
 | `coding-best-practices` | Coding rules, stack best-practice skill discovery via `npx skills`, and a per-project review pack. Installs skill, session rule, turn reminder, and stop check. |
-| `mango-orchestration` | Task triage with a single-session worktree worker model per complexity level and workspace hygiene rules. Installs session rule and turn reminder; on `claude` and `vibe` workers it also drains `mango inbox` after each tool call (PostToolUse/post_tool `additionalContext`), so `mango send <session> "..."` reaches a busy worker. Model table lives in `mango-orchestration/providers/<harness>.json`. |
+| `mango-orchestration` | Task triage with a single-session worktree worker model per complexity level and workspace hygiene rules. Installs session rule and turn reminder; worker sessions (`MANGO_ROLE`, `MANGO_PARENT` or a bot's `MANGO_BOT`) are told to look up `mango-mem` and `mango-wiki` before a task and to save decisions, corrections, lessons and E2E outcomes before reporting; on `claude` and `vibe` workers it also drains `mango inbox` after each tool call (PostToolUse/post_tool `additionalContext`), so `mango send <session> "..."` reaches a busy worker. Model table lives in `mango-orchestration/providers/<harness>.json`. |
 
 ## CLI Reference
 
@@ -163,8 +166,8 @@ mango-wiki search daytona
 mango-wiki rm old-note
 mango-wiki dir
 
-# One-time migration of the legacy prime-agent wiki (copies, never deletes)
-mango-wiki migrate --from ~/.prime/agent/wiki
+# One-time migration of a legacy wiki directory (copies, never deletes)
+mango-wiki migrate --from /path/to/old-wiki
 ```
 
 Global flags supported by every `mango-wiki` command:

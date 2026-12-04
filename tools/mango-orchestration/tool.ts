@@ -53,14 +53,21 @@ export function resolveProvider(harness?: string): { id: string; profile: Provid
 }
 
 const effectiveRole = (role: string | undefined): string | undefined =>
-  role || (process.env.MANGO_PARENT ? "worker" : undefined);
+  role || (process.env.MANGO_PARENT || process.env.MANGO_BOT ? "worker" : undefined);
+
+const KNOWLEDGE =
+  "- Knowledge, on every task, small ones included: before you start, run `mango-mem for <path>` and `mango-wiki for <path>` on the files and directories the task touches. Before you report, unless the brief says otherwise, save the owner's decisions and corrections with `mango-mem set`, and record this task's E2E outcome (what you ran and what it showed) and any lesson with `mango-wiki set`, updating the entry that already covers it.";
+
+const report = () =>
+  process.env.MANGO_BOT ? `\`mango report "$MANGO_BOT" "<message>"\` with the exact report requested` : `\`mango status done\` and \`mango send "$MANGO_PARENT" ...\` with the exact report requested`;
 
 function workerSession(role: string, table: ProviderProfile): string {
   return [
     `mango-orchestration: you are the single-session ${role} for this task, working in your own git worktree. Own the entire lifecycle end-to-end: recon, best-practice skill exploration, planning (when Medium/Large), implementation, review, checks, and evidence.`,
     `- Delegation: use ONLY native subagents (\`invoke_subagent\` on \`${table.subagent}\`) if you need helpers (recon, checks, review). NEVER spawn nested \`mango session new\` sessions or external CLI models.`,
     "- Deliverable: inside a git repo (unless the brief explicitly says otherwise), open a PR with Conventional Commits (subject <= 72 chars), zero Claude attribution, and a brief body carrying real `Evidence` tables (UI before/after screenshots via `--attach` or backend request/output) and exact `Checks`. Never merge PRs.",
-    "- Hygiene & reporting: before reporting, stop every process you started, delete scratch/temp files and build/cache leftovers you created (keep committed/pushed work), then report via `mango status done` and `mango send \"$MANGO_PARENT\" ...` with the exact report requested.",
+    KNOWLEDGE,
+    `- Hygiene & reporting: before reporting, stop every process you started, delete scratch/temp files and build/cache leftovers you created (keep committed/pushed work), then report via ${report()}.`,
   ].join("\n");
 }
 
@@ -86,7 +93,7 @@ function session({ harness, model, role }: Context): string {
 function reminder({ role }: Context): string {
   const activeRole = effectiveRole(role);
   return activeRole
-    ? `mango-orchestration: single-session ${activeRole} in your worktree; own recon, skills, plan, code, review, checks, PR with Evidence + Checks; use ONLY native subagents (never mango session new); clean leftovers before reporting.`
+    ? `mango-orchestration: single-session ${activeRole} in your worktree; look up mango-mem and mango-wiki first; own recon, skills, plan, code, review, checks, PR with Evidence + Checks; use ONLY native subagents (never mango session new); save decisions to mango-mem and this task's E2E outcome and lessons to mango-wiki, clean leftovers, then report.`
     : "mango-orchestration: first line `Triage: <level>, <reason>`; delegate fast to ONE worker session per task in pre-trusted parallel worktrees (never split plan/build/review sessions); verify PRs, never merge by default; clean worktrees, builds, caches, scratch, branches, processes.";
 }
 

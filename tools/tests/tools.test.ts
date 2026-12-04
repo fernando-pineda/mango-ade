@@ -21,6 +21,7 @@ const ENV_KEYS = [
   "MANGO_SESSION",
   "MANGO_SESSION_KEY",
   "MANGO_PARENT",
+  "MANGO_BOT",
   "MANGO_SOCK",
   "MANGO_ROLE",
   "PATH",
@@ -47,7 +48,7 @@ beforeEach(() => {
   process.env.XDG_CACHE_HOME = join(tempDir, ".cache");
   process.env.XDG_STATE_HOME = join(tempDir, ".local", "state");
   process.env.CODEX_HOME = join(tempDir, ".codex");
-  for (const key of ["MANGO_SESSION", "MANGO_SESSION_KEY", "MANGO_PARENT", "MANGO_SOCK", "MANGO_ROLE", "VIBE_HOME", "MISTRAL_API_KEY"]) delete process.env[key];
+  for (const key of ["MANGO_SESSION", "MANGO_SESSION_KEY", "MANGO_PARENT", "MANGO_BOT", "MANGO_SOCK", "MANGO_ROLE", "VIBE_HOME", "MISTRAL_API_KEY"]) delete process.env[key];
 });
 
 afterEach(() => {

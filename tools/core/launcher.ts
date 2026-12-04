@@ -21,7 +21,7 @@ function linkOne(name: string, entry: string) {
   const file = join(dirs.find(onPath) ?? dirs[0], name);
   if (existsSync(file) && !ours(file)) return `${tilde(file)} exists and is not the mango-tools launcher; move it and install again`;
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `#!/bin/sh\n${MARK}\nexec bun "${join(configDir(), entry)}" "$@"\n`);
+  writeFileSync(file, `#!/bin/sh\n${MARK}\nbun=$(command -v bun) || bun="${process.execPath}"\nexec "$bun" "${join(configDir(), entry)}" "$@"\n`);
   chmodSync(file, 0o755);
 }
 

@@ -54,13 +54,13 @@ Truecolor installer banner with `mango-tools --doctor` checks and path-scoped ma
 
 ### CLI, Daemon, and macOS App (`install.sh`)
 
-Install the `mango` binary (`~/.local/bin/mango`), the agent skill (`~/.claude/skills/mango/SKILL.md`), `Mango.app` in `~/Applications` with local daemon startup on macOS, and the `mango.service` user systemd unit on Linux:
+Install the `mango` binary (`~/.local/bin/mango`), the agent skill (`~/.claude/skills/mango/SKILL.md`), `mango-tools` with `mango-mem`, `mango-wiki` and `mango-orchestration` for every detected coding agent CLI (needs Bun 1.3 or newer), `Mango.app` in `~/Applications` with local daemon startup on macOS, and the `mango.service` user systemd unit on Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh
 ```
 
-Supported installer flags: `--no-service` (skip systemd unit / local daemon startup), `--no-app` (skip `Mango.app` on macOS), `--app-dir <dir>` (override `~/Applications`), and `--from <url>` (install from a custom release URL):
+Supported installer flags: `--no-service` (skip systemd unit / local daemon startup), `--no-app` (skip `Mango.app` on macOS), `--no-tools` (skip `mango-tools`), `--app-dir <dir>` (override `~/Applications`), and `--from <url>` (install from a custom release URL):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fernando-pineda/mango-ade/develop/install.sh | sh -s -- --no-app --no-service
@@ -73,6 +73,7 @@ Tagged releases (`v*`) publish the following assets on [GitHub Releases](https:/
 - `Mango-macos-aarch64.app.zip`: Native macOS Apple Silicon Tauri desktop application.
 - `mango-macos-aarch64`: macOS Apple Silicon CLI and daemon binary.
 - `mango-linux-x86_64`: Linux x86_64 CLI and daemon binary.
+- `mango-tools.tgz`: `@mango-ade/tools` from the same commit, installed by `install.sh`.
 - `SKILL.md`: Agent skill instructions for driving Mango from inside a session.
 
 ### iOS Companion App (TestFlight / Local Build)
@@ -102,7 +103,7 @@ See [tools/README.md](tools/README.md) for the full `@mango-ade/tools` reference
 
 ## CLI & Workflow Reference
 
-Inside a Mango terminal session, the daemon sets `MANGO_SESSION`, `MANGO_PARENT`, `MANGO_SOCK`, and `MANGO_SESSION_KEY` automatically. The daemon authenticates each local connection from process, cgroup, and session-key evidence and scopes actions to the calling session and its descendants.
+Inside a Mango terminal session, the daemon sets `MANGO_SESSION`, `MANGO_PARENT`, `MANGO_SOCK`, and `MANGO_SESSION_KEY` automatically, plus `MANGO_BOT` in a bot's workers. The daemon authenticates each local connection from process, cgroup, and session-key evidence and scopes actions to the calling session and its descendants.
 
 ### Sessions, Status, Messaging, and Layout
 
@@ -206,7 +207,7 @@ Keep durable per-project wiki pages (lessons, maps, E2E notes) outside the repos
 ```bash
 printf "E2E runs on a temp socket with an isolated daemon.\n" | mango-wiki set e2e -d "E2E notes" -p "e2e/**" --stdin
 mango-wiki for crates/mango-daemon/src/lib.rs --brief
-mango-wiki migrate --from ~/.prime/agent/wiki   # one-time legacy wiki import
+mango-wiki migrate --from /path/to/old-wiki   # one-time legacy wiki import
 ```
 
 Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update`, `--off`, `--on`, `--stats`, `--uninstall`), and hooks lives in [tools/README.md](tools/README.md).

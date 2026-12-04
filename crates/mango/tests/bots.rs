@@ -318,6 +318,7 @@ fn mango(dir: &Path) -> Command {
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env_remove("MANGO_SESSION")
+        .env_remove("MANGO_BOT")
         .env_remove(SessionKey::VARIABLE)
         .env_remove("INVOCATION_ID");
     command
@@ -704,6 +705,17 @@ async fn stop_ends_a_reply_and_delete_removes_the_bot() {
         host.request(BotsRequest::History(bot)).await,
         BotsResponse::Error(BotsError::NotFound(bot))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_workers_get_their_bot_in_the_environment() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let script = "echo bot=${MANGO_BOT:-none}; exec cat";
+    let worker = host.worker(bot, "worker", &["sh", "-c", script]).await;
+    let plain = host.session(&["--name", "plain", "--", "sh", "-c", script]);
+    assert_eq!(host.line_starting(worker, "bot="), bot.0.to_string());
+    assert_eq!(host.line_starting(plain, "bot="), "none");
 }
 
 #[tokio::test(flavor = "multi_thread")]

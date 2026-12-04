@@ -46,7 +46,7 @@ mango-wiki set deploy/vps -d "VPS deploy notes" -p "scripts/**" <<'BODY'
 BODY
 mango-wiki rm old-note
 mango-wiki dir
-mango-wiki migrate --from ~/.prime/agent/wiki
+mango-wiki migrate --from /path/to/old-wiki
 ```
 
 Pass `--project <dir>` or `--cwd <dir>` to target another project. `migrate --from <dir>` copies a legacy wiki

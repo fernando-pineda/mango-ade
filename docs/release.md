@@ -46,7 +46,7 @@ bun test                                           # inside tools/ when tools/ c
 2. Update `README.md` (and `tools/README.md` if `tools/` changed).
 3. Run `./scripts/release-check --against origin/develop` and `./scripts/check`.
 4. Merge to `develop` and wait for `.github/workflows/check.yml` (and `check-macos.yml` when triggered) to pass.
-5. Tag and push `vX.Y.Z` to trigger `.github/workflows/release.yml`, which asserts `v$version == $GITHUB_REF_NAME`, builds `mango-linux-x86_64`, `mango-macos-aarch64`, and `Mango-macos-aarch64.app.zip` (via `apps/desktop/scripts/bundle`), computes SHA-256 checksums, and creates the GitHub Release with `skill/mango/SKILL.md`.
+5. Tag and push `vX.Y.Z` to trigger `.github/workflows/release.yml`, which asserts `v$version == $GITHUB_REF_NAME`, builds `mango-linux-x86_64`, `mango-macos-aarch64`, and `Mango-macos-aarch64.app.zip` (via `apps/desktop/scripts/bundle`), packs `tools/` into `mango-tools.tgz` (which `install.sh` installs), computes SHA-256 checksums, and creates the GitHub Release with `skill/mango/SKILL.md`. A release built by hand must attach `mango-tools.tgz` too (`cd tools && npm pack`, renamed), or `install.sh` fails at the tools step.
 
 For a local macOS bundle build:
 

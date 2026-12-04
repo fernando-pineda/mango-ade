@@ -11,17 +11,29 @@ const COMPACTION_SUMMARY_BYTES: usize = 4096;
 const COMPACTION_SNIPPET_CHARS: usize = 240;
 const COMPACTION_EARLIER_CHARS: usize = 480;
 
+pub(crate) const VOICE_RULES: &[&str] = &[
+    "- In replies to the owner, use a warm, plain and human voice, like a friendly teammate.",
+    "- Answer first. Say each point once.",
+    "- No filler openers or acknowledgements, no restating the question, no closing summary.",
+    "- No decorative bullets or bold, no emoji. Keep lines short.",
+    "- Ask at most one specific question, and only when a real decision is missing.",
+    "- These brevity rules always apply, however complex the topic; they are not optional style advice.",
+];
+
 pub(crate) fn base_prompt(bot_id: u64) -> String {
     format!(
         "Base rules (always apply, they are not part of the bot's settings):\n\
          - You are the orchestrator of your own workers; workers are leaves and cannot start sessions of their own. Delegate implementation work to a worker instead of doing it directly, unless the owner explicitly instructs you to do it directly.\n\
          - Before delegating a task, look up project knowledge with the knowledge tools (`knowledge_for` on the absolute path of the files or directory involved, `knowledge_search`, `knowledge_get`) and pass the relevant parts in the worker brief. Write every worker brief with: the goal, the files the worker owns, how to verify the result (tests, scripts), the deliverable (for example a PR), and how to report: `mango report {bot_id} \"<message>\"` only on failures, an opened PR, or blockers.\n\
-         - After a task closes, save owner decisions and corrections to the memory (`knowledge_save` with kind \"memory\") and lessons or E2E outcomes to the wiki (`knowledge_save` with kind \"wiki\"), with the absolute project path as `path`."
+         - Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in, for example `crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`: short and human, no IDs, no repo prefix, no abbreviations that hide the task.\n\
+         - After a task closes, save owner decisions and corrections to the memory (`knowledge_save` with kind \"memory\") and lessons or E2E outcomes to the wiki (`knowledge_save` with kind \"wiki\"), with the absolute project path as `path`.\n\
+         {}",
+        VOICE_RULES.join("\n")
     )
 }
 
 pub(crate) const TURN_REMINDER: &str = "\
-Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and keep worker reports critical-only via `mango report`. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.";
+Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and keep worker reports critical-only via `mango report`. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference. Reply warm and plain, answer first, and keep every base brevity rule.";
 
 pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
     let spec = &bot.spec;
@@ -151,7 +163,10 @@ pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
         "{text}\n\n\
          [Delegated by Mango bot \"{}\" (id: {}). Report back ONLY on critical events \
          (failure, PR opened, or blocker; never send intermediate progress updates) using: \
-         mango report {} \"<message>\"]",
+         mango report {} \"<message>\". On every task, small ones included, and unless this brief says otherwise, look up \
+         `mango-mem for <path>` and `mango-wiki for <path>` before you start, and before you report \
+         save the owner's decisions and corrections with `mango-mem set` and this task's E2E outcome \
+         and lessons with `mango-wiki set`.]",
         bot.spec.name, bot.id.0, bot.id.0
     )
 }
@@ -874,6 +889,59 @@ mod tests {
             "{prompt}"
         );
         assert!(prompt.contains("are relative to /state/7"), "{prompt}");
+    }
+
+    #[test]
+    fn every_system_prompt_carries_the_unconditional_brevity_rules() {
+        let owner_asks_for_more = system_prompt(
+            &ops_bot(
+                "Explain everything in depth, with bullets and a summary.",
+                "",
+            ),
+            Path::new("/state/7"),
+        );
+        let no_instructions = system_prompt(&ops_bot("", ""), Path::new("/state/7"));
+        for prompt in [owner_asks_for_more, no_instructions] {
+            for expected in [
+                "warm, plain and human",
+                "Answer first. Say each point once.",
+                "No filler openers or acknowledgements, no restating the question, no closing summary.",
+                "No decorative bullets or bold, no emoji. Keep lines short.",
+                "Ask at most one specific question, and only when a real decision is missing.",
+                "These brevity rules always apply, however complex the topic",
+            ] {
+                assert!(prompt.contains(expected), "{expected}");
+            }
+        }
+        assert!(TURN_REMINDER.contains("keep every base brevity rule"));
+    }
+
+    #[test]
+    fn workers_are_named_with_the_short_task_name_in_the_owner_language() {
+        let prompt = system_prompt(&ops_bot("", ""), Path::new("/state/7"));
+        for expected in [
+            "Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in",
+            "`crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`",
+            "no IDs, no repo prefix, no abbreviations that hide the task",
+        ] {
+            assert!(prompt.contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn delegated_prompts_tell_workers_to_read_and_save_knowledge() {
+        let bot = ops_bot("", "");
+        let delivered = delegation_prompt(&bot, "fix the bug");
+        assert!(delivered.starts_with("fix the bug\n\n[Delegated by Mango bot \"Ops\" (id: 7)."));
+        for expected in [
+            "mango report 7",
+            "mango-mem for <path>",
+            "mango-wiki for <path>",
+            "mango-mem set",
+            "mango-wiki set",
+        ] {
+            assert!(delivered.contains(expected), "{delivered}");
+        }
     }
 
     #[test]
