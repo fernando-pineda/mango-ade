@@ -310,19 +310,11 @@ pub(crate) fn is_connect_key(raw: &str) -> bool {
     matches!(classify_key(raw), Ok(AuthMode::Connect(_)))
 }
 
-pub(crate) fn connect_catalog_slugs(
-    detected_mcps: &[DiscoveredMcp],
-    extra_slugs: &[String],
-) -> Vec<String> {
+pub(crate) fn connect_catalog_slugs(extra_slugs: &[String]) -> Vec<String> {
     let mut slugs: Vec<String> = CONNECT_TOOLKITS
         .iter()
         .map(|(slug, _, _, _)| (*slug).to_owned())
         .collect();
-    for mcp in detected_mcps {
-        if !mcp.toolkit.is_empty() && !slugs.contains(&mcp.toolkit) {
-            slugs.push(mcp.toolkit.clone());
-        }
-    }
     for extra in extra_slugs {
         let normalized = normalize_toolkit(extra);
         if !normalized.is_empty() && !slugs.contains(&normalized) {
@@ -339,7 +331,7 @@ pub(crate) fn build_overview(
     toolkits: &[ToolkitEntry],
     errors: Vec<String>,
 ) -> ComposioOverview {
-    let integrations = merge_integrations(&detected_mcps, accounts, toolkits);
+    let integrations = merge_integrations(accounts, toolkits);
     ComposioOverview {
         configured,
         vault_entry: COMPOSIO_VAULT_ENTRY.to_owned(),
@@ -1102,34 +1094,42 @@ pub(crate) fn discover_mcps(home_override: Option<&Path>) -> Vec<DiscoveredMcp> 
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
     for source in parsed.source {
-        let path = home.join(&source.path);
-        let Ok(raw) = std::fs::read_to_string(&path) else {
+        let Ok(raw) = std::fs::read_to_string(home.join(&source.path)) else {
             continue;
         };
         let Ok(json) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        collect_mcp_tables(&json, &source.label, &mut seen, &mut found);
+        let origin = McpOrigin {
+            label: &source.label,
+            path: format!("~/{}", source.path),
+        };
+        collect_mcp_tables(&json, &origin, &mut seen, &mut found);
     }
     found
 }
 
+struct McpOrigin<'a> {
+    label: &'a str,
+    path: String,
+}
+
 fn collect_mcp_tables(
     root: &Value,
-    source_label: &str,
-    seen: &mut BTreeSet<(String, String, String)>,
+    origin: &McpOrigin<'_>,
+    seen: &mut BTreeSet<(String, String)>,
     out: &mut Vec<DiscoveredMcp>,
 ) {
     for key in ["mcpServers", "mcp_servers", "servers"] {
         if let Some(table) = root.get(key).and_then(Value::as_object) {
-            collect_servers(table, source_label, seen, out);
+            collect_servers(table, origin, seen, out);
         }
     }
     if let Some(projects) = root.get("projects").and_then(Value::as_object) {
         for project in projects.values() {
             for key in ["mcpServers", "mcp_servers"] {
                 if let Some(table) = project.get(key).and_then(Value::as_object) {
-                    collect_servers(table, source_label, seen, out);
+                    collect_servers(table, origin, seen, out);
                 }
             }
         }
@@ -1138,22 +1138,21 @@ fn collect_mcp_tables(
 
 fn collect_servers(
     table: &serde_json::Map<String, Value>,
-    source_label: &str,
-    seen: &mut BTreeSet<(String, String, String)>,
+    origin: &McpOrigin<'_>,
+    seen: &mut BTreeSet<(String, String)>,
     out: &mut Vec<DiscoveredMcp>,
 ) {
     for (name, config) in table {
-        let toolkit = infer_toolkit(name, config);
-        if toolkit.is_empty() || toolkit == "mango" {
+        let normalized = normalize_toolkit(name);
+        if normalized.is_empty() || normalized == "mango" {
             continue;
         }
         let (transport, target) = server_transport(config);
-        let dedupe_key = (toolkit.clone(), name.clone(), source_label.to_owned());
-        if seen.insert(dedupe_key) {
+        if seen.insert((name.clone(), origin.path.clone())) {
             out.push(DiscoveredMcp {
                 name: name.clone(),
-                toolkit,
-                source: source_label.to_owned(),
+                source: origin.label.to_owned(),
+                path: origin.path.clone(),
                 transport,
                 target,
             });
@@ -1163,28 +1162,20 @@ fn collect_servers(
 
 fn server_transport(config: &Value) -> (String, String) {
     if let Some(url) = first_str(config, &["url", "serverUrl", "httpUrl"]) {
-        return ("http".to_owned(), url.to_owned());
+        let endpoint = url.split(['?', '#']).next().unwrap_or_default();
+        let visible = match endpoint.split_once("://") {
+            Some((scheme, rest)) => {
+                let host = rest.split_once('@').map_or(rest, |(_, host)| host);
+                format!("{scheme}://{host}")
+            }
+            None => endpoint.to_owned(),
+        };
+        return ("http".to_owned(), visible);
     }
     if let Some(command) = config.get("command").and_then(Value::as_str) {
         return ("stdio".to_owned(), command.to_owned());
     }
     ("configured".to_owned(), String::new())
-}
-
-fn infer_toolkit(name: &str, config: &Value) -> String {
-    let from_name = normalize_toolkit(name);
-    if !from_name.is_empty() && from_name != "composio" {
-        return from_name;
-    }
-    if let Some(url) = first_str(config, &["url", "serverUrl", "httpUrl"])
-        && let Some(segment) = url.split('/').rfind(|part| !part.is_empty())
-    {
-        let from_url = normalize_toolkit(segment);
-        if !from_url.is_empty() && from_url != "mcp" && from_url != "sse" {
-            return from_url;
-        }
-    }
-    from_name
 }
 
 pub(crate) fn normalize_toolkit(raw: &str) -> String {
@@ -1223,7 +1214,6 @@ pub(crate) fn normalize_toolkit(raw: &str) -> String {
 }
 
 fn merge_integrations(
-    detected: &[DiscoveredMcp],
     accounts: &[ConnectedAccount],
     toolkits: &[ToolkitEntry],
 ) -> Vec<ComposioIntegration> {
@@ -1237,31 +1227,11 @@ fn merge_integrations(
                 logo: toolkit.logo.clone(),
                 description: toolkit.description.clone(),
                 category: toolkit.category.clone(),
-                detected_from: Vec::new(),
                 state: ComposioConnectionState::Disconnected,
                 connected_account_id: None,
                 auth_config_id: None,
             },
         );
-    }
-    for mcp in detected {
-        let entry = by_slug
-            .entry(mcp.toolkit.clone())
-            .or_insert_with(|| ComposioIntegration {
-                toolkit: mcp.toolkit.clone(),
-                label: title_case(&mcp.toolkit),
-                logo: None,
-                description: None,
-                category: None,
-                detected_from: Vec::new(),
-                state: ComposioConnectionState::Disconnected,
-                connected_account_id: None,
-                auth_config_id: None,
-            });
-        let origin = format!("{} ({})", mcp.name, mcp.source);
-        if !entry.detected_from.contains(&origin) {
-            entry.detected_from.push(origin);
-        }
     }
     for account in accounts {
         let entry = by_slug
@@ -1272,7 +1242,6 @@ fn merge_integrations(
                 logo: None,
                 description: None,
                 category: None,
-                detected_from: Vec::new(),
                 state: ComposioConnectionState::Disconnected,
                 connected_account_id: None,
                 auth_config_id: None,
@@ -1289,13 +1258,11 @@ fn merge_integrations(
     list.sort_by(|left, right| {
         let left_key = (
             std::cmp::Reverse(state_rank(left.state)),
-            left.detected_from.is_empty(),
             left.label.to_lowercase(),
             left.toolkit.as_str(),
         );
         let right_key = (
             std::cmp::Reverse(state_rank(right.state)),
-            right.detected_from.is_empty(),
             right.label.to_lowercase(),
             right.toolkit.as_str(),
         );
@@ -1917,7 +1884,7 @@ mod tests {
         .await;
 
         let client = ComposioClient::new(Some(server.base_url.clone()));
-        let slugs = connect_catalog_slugs(&[], &[]);
+        let slugs = connect_catalog_slugs(&[]);
         let accounts = client
             .list_remote_accounts("  ck_valid_123 \n", BotId(7), &slugs)
             .await
@@ -2051,7 +2018,7 @@ mod tests {
     async fn live_connect_overview_and_actions() {
         let key = std::env::var("COMPOSIO_LIVE_KEY").expect("COMPOSIO_LIVE_KEY env var");
         let client = ComposioClient::new(None);
-        let slugs = connect_catalog_slugs(&[], &[]);
+        let slugs = connect_catalog_slugs(&[]);
         let accounts = client
             .list_remote_accounts(&key, BotId(1), &slugs)
             .await
@@ -2072,5 +2039,85 @@ mod tests {
             overview.integrations.len(),
             actions.len()
         );
+    }
+
+    #[test]
+    fn local_mcps_keep_their_source_and_never_become_composio_toolkits() {
+        let home = std::env::temp_dir().join(format!("mango-mcp-discovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".config/mango")).unwrap();
+        std::fs::write(
+            home.join(".config/mango/mcp.json"),
+            json!({
+                "mcpServers": {
+                    "comsec-slack": {
+                        "command": "npx",
+                        "args": ["-y", "slack-mcp", "--token", "xoxb-secret"],
+                        "env": { "SLACK_TOKEN": "xoxb-secret" }
+                    },
+                    "tracker": { "serverUrl": "https://user:secret@mcp.example.com/tracker?api_key=secret#frag" },
+                    "mango": { "command": "mango", "args": ["mcp"] }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        std::fs::write(
+            home.join(".cursor/mcp.json"),
+            json!({ "mcpServers": { "comsec-slack": { "command": "uvx" } } }).to_string(),
+        )
+        .unwrap();
+
+        let detected = discover_mcps(Some(&home));
+        let _ = std::fs::remove_dir_all(&home);
+
+        assert_eq!(
+            detected,
+            vec![
+                DiscoveredMcp {
+                    name: "comsec-slack".to_owned(),
+                    source: "Editor MCP config".to_owned(),
+                    path: "~/.cursor/mcp.json".to_owned(),
+                    transport: "stdio".to_owned(),
+                    target: "uvx".to_owned(),
+                },
+                DiscoveredMcp {
+                    name: "comsec-slack".to_owned(),
+                    source: "Mango MCP config".to_owned(),
+                    path: "~/.config/mango/mcp.json".to_owned(),
+                    transport: "stdio".to_owned(),
+                    target: "npx".to_owned(),
+                },
+                DiscoveredMcp {
+                    name: "tracker".to_owned(),
+                    source: "Mango MCP config".to_owned(),
+                    path: "~/.config/mango/mcp.json".to_owned(),
+                    transport: "http".to_owned(),
+                    target: "https://mcp.example.com/tracker".to_owned(),
+                },
+            ]
+        );
+        assert!(
+            detected
+                .iter()
+                .all(|mcp| !format!("{mcp:?}").contains("secret"))
+        );
+
+        let overview = build_overview(
+            true,
+            detected.clone(),
+            &[],
+            &connect_catalog_toolkits(),
+            Vec::new(),
+        );
+        assert_eq!(overview.detected_mcps, detected);
+        assert!(
+            overview
+                .integrations
+                .iter()
+                .all(|item| item.toolkit != "comsec_slack" && item.toolkit != "tracker")
+        );
+        assert_eq!(connect_catalog_slugs(&[]).len(), CONNECT_TOOLKITS.len());
     }
 }

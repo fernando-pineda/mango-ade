@@ -686,19 +686,18 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
     };
     assert!(!initial.configured);
     assert_eq!(initial.vault_entry, COMPOSIO_VAULT_ENTRY);
-    assert_eq!(initial.detected_mcps.len(), 2);
-    assert!(
+    assert_eq!(
         initial
-            .integrations
+            .detected_mcps
             .iter()
-            .any(|item| item.toolkit == "github")
+            .map(|mcp| (mcp.name.as_str(), mcp.path.as_str(), mcp.transport.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("github-mcp", "~/.config/mango/mcp.json", "stdio"),
+            ("slack", "~/.config/mango/mcp.json", "http"),
+        ]
     );
-    assert!(
-        initial
-            .integrations
-            .iter()
-            .any(|item| item.toolkit == "slack")
-    );
+    assert!(initial.integrations.is_empty());
 
     host.set_secret(COMPOSIO_VAULT_ENTRY, "test-composio-secret");
 
@@ -757,14 +756,16 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
         github_connected.category.as_deref(),
         Some("Developer Tools")
     );
-    assert_eq!(connected.integrations.len(), 5);
-    assert_eq!(connected.integrations[0].toolkit, "github");
-    assert_eq!(connected.integrations[1].toolkit, "slack");
-    assert_eq!(connected.integrations[2].toolkit, "asana");
-    assert_eq!(connected.integrations[3].toolkit, "linear");
-    assert_eq!(connected.integrations[4].toolkit, "notion");
     assert_eq!(
-        connected.integrations[4].logo.as_deref(),
+        connected
+            .integrations
+            .iter()
+            .map(|item| item.toolkit.as_str())
+            .collect::<Vec<_>>(),
+        vec!["github", "asana", "linear", "notion"]
+    );
+    assert_eq!(
+        connected.integrations[3].logo.as_deref(),
         Some("https://logos.composio.dev/api/notion")
     );
 
@@ -789,10 +790,7 @@ async fn composio_oauth_direct_action_and_scheduled_task_persist_to_chat() {
         .iter()
         .map(|item| item.toolkit.as_str())
         .collect();
-    assert_eq!(
-        ordered,
-        vec!["github", "notion", "slack", "asana", "linear"]
-    );
+    assert_eq!(ordered, vec!["github", "notion", "asana", "linear"]);
     let _ = notion_link;
 
     let actions = match send(

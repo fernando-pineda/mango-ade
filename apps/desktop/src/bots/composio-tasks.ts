@@ -5,8 +5,8 @@ import { addVaultEntry, updateVaultEntry, vaultEntries, type PlaceId } from "@/l
 
 const discoveredMcpSchema = v.object({
   name: v.string(),
-  toolkit: v.string(),
   source: v.string(),
+  path: v.string(),
   transport: v.string(),
   target: v.string(),
 })
@@ -19,7 +19,6 @@ const integrationSchema = v.object({
   logo: v.nullable(v.string()),
   description: v.nullable(v.string()),
   category: v.nullable(v.string()),
-  detectedFrom: v.array(v.string()),
   state: connectionStateSchema,
   connectedAccountId: v.nullable(v.string()),
   authConfigId: v.nullable(v.string()),
@@ -130,8 +129,6 @@ export function sortIntegrations(items: readonly ComposioIntegration[]): Composi
   return [...items].sort((left, right) => {
     const stateDiff = rank(right.state) - rank(left.state)
     if (stateDiff !== 0) return stateDiff
-    const detectedDiff = Number(left.detectedFrom.length === 0) - Number(right.detectedFrom.length === 0)
-    if (detectedDiff !== 0) return detectedDiff
     const labelDiff = left.label.toLowerCase().localeCompare(right.label.toLowerCase())
     if (labelDiff !== 0) return labelDiff
     return left.toolkit.localeCompare(right.toolkit)

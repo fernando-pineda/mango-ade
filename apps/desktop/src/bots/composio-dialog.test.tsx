@@ -29,7 +29,6 @@ function makeIntegration(overrides: Partial<ComposioIntegration> & { toolkit: st
     logo: null,
     description: null,
     category: null,
-    detectedFrom: [],
     state: "disconnected",
     connectedAccountId: null,
     authConfigId: null,
@@ -60,21 +59,21 @@ describe("composio task helpers", () => {
     expect(validateParamsJson("{broken")).toContain("Invalid JSON")
   })
 
-  it("sorts connected first, then pending, then host-detected, then alphabetically", () => {
+  it("sorts connected first, then pending, then alphabetically", () => {
     const sorted = sortIntegrations([
       makeIntegration({ toolkit: "zendesk", label: "Zendesk" }),
-      makeIntegration({ toolkit: "slack", label: "Slack", detectedFrom: ["slack (Local)"] }),
+      makeIntegration({ toolkit: "slack", label: "Slack" }),
       makeIntegration({ toolkit: "notion", label: "Notion", state: "connected" }),
       makeIntegration({ toolkit: "asana", label: "Asana" }),
       makeIntegration({ toolkit: "linear", label: "Linear", state: "pending" }),
-      makeIntegration({ toolkit: "github", label: "GitHub", state: "connected", detectedFrom: ["github (Local)"] }),
+      makeIntegration({ toolkit: "github", label: "GitHub", state: "connected" }),
     ])
     expect(sorted.map((item) => item.toolkit)).toEqual([
       "github",
       "notion",
       "linear",
-      "slack",
       "asana",
+      "slack",
       "zendesk",
     ])
   })
@@ -302,6 +301,70 @@ describe("ComposioDialogBody", () => {
     expect(html).toContain("Connect")
     expect(html).not.toContain("Disconnect")
     expect(html).not.toContain("Reconnect")
+  })
+
+  it("lists local MCPs with their source file apart from Composio and offers no Connect action", () => {
+    const overview: ComposioOverview = {
+      configured: true,
+      vaultEntry: "composio",
+      detectedMcps: [
+        {
+          name: "comsec-slack",
+          source: "Mango MCP config",
+          path: "~/.config/mango/mcp.json",
+          transport: "stdio",
+          target: "npx",
+        },
+      ],
+      integrations: [makeIntegration({ toolkit: "github", label: "GitHub", category: "Developer Tools" })],
+      error: null,
+    }
+    const render = (filter: "all" | "local") =>
+      renderToStaticMarkup(
+        <Dialog open>
+          <ComposioDialogBody
+            actionError={null}
+            botName="Mango"
+            connectingToolkit={null}
+            disconnectingToolkit={null}
+            filter={filter}
+            loadError={null}
+            loading={false}
+            overview={overview}
+            page={1}
+            pollingToolkit={null}
+            search=""
+            showKeyForm={false}
+            onCancelKeyForm={noop}
+            onConnect={noop}
+            onDisconnect={noop}
+            onFilterChange={noop}
+            onPageChange={noop}
+            onRefresh={noop}
+            onSaveKey={noopSave}
+            onSearchChange={noop}
+            onShowKeyForm={noop}
+            onToggleKeyForm={noop}
+          />
+        </Dialog>,
+      )
+
+    const all = render("all")
+    expect(all).toContain("Local (1)")
+    expect(all).toContain('data-toolkit="github"')
+    expect(all).not.toContain("comsec")
+
+    const local = render("local")
+    expect(local).toContain('data-slot="local-mcps-table"')
+    expect(local).toContain('data-local-mcp="comsec-slack"')
+    expect(local).toContain("Mango MCP config")
+    expect(local).toContain("~/.config/mango/mcp.json")
+    expect(local).toContain("Not usable yet")
+    expect(local).not.toContain('data-slot="mcps-table"')
+    expect(local).not.toContain("&gt;Connect&lt;")
+    expect(mcpEmptyMessage({ search: "", filter: "local", overview })).toBe(
+      "No local MCP servers found in the known config files.",
+    )
   })
 })
 

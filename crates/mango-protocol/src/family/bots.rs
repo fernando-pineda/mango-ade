@@ -301,8 +301,9 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredMcp {
     pub name: String,
-    pub toolkit: String,
     pub source: String,
+    #[serde(default)]
+    pub path: String,
     pub transport: String,
     pub target: String,
 }
@@ -321,7 +322,6 @@ pub struct ComposioIntegration {
     pub logo: Option<String>,
     pub description: Option<String>,
     pub category: Option<String>,
-    pub detected_from: Vec<String>,
     pub state: ComposioConnectionState,
     pub connected_account_id: Option<String>,
     pub auth_config_id: Option<String>,

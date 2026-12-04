@@ -20,7 +20,6 @@ const CONFIGURED_OVERVIEW: ComposioOverview = {
       logo: "https://logos.composio.dev/api/github",
       description: null,
       category: "Developer Tools",
-      detectedFrom: [],
       state: "connected",
       connectedAccountId: "acc_1",
       authConfigId: null,
