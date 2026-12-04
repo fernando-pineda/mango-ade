@@ -16,7 +16,6 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { cn } from "@/lib/utils"
 
 import { parseBotAttachmentUrl, type BotUIMessage } from "./chunks"
-import { CollapsibleText } from "./collapsible-text"
 import { readBotAttachment } from "./ipc"
 
 type PreviewImage = {
@@ -402,9 +401,7 @@ export function UserMessageContent({
           </div>
         ) : null}
         {text.length > 0 ? (
-          <CollapsibleText fadeClassName="from-muted" text={text}>
-            <span className="block whitespace-pre-wrap">{text}</span>
-          </CollapsibleText>
+          <span className="block whitespace-pre-wrap">{text}</span>
         ) : null}
       </div>
       <ImageLightbox

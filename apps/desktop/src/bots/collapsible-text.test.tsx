@@ -11,7 +11,7 @@ import {
   CollapsibleText,
   shouldCollapseText,
 } from "./collapsible-text"
-import { AssistantParts, ToolGroupRow } from "./parts"
+import { AssistantParts } from "./parts"
 import { UserMessageContent } from "./user-message-content"
 
 function repeatLines(prefix: string, count: number): string {
@@ -20,6 +20,7 @@ function repeatLines(prefix: string, count: number): string {
 
 function createInteractiveDom() {
   const noop = () => {}
+  const scrolled: unknown[] = []
   const listeners = new WeakMap<object, Map<string, Array<(event: unknown) => void>>>()
 
   class MockElement {
@@ -89,6 +90,10 @@ function createInteractiveDom() {
 
     hasAttribute(name: string): boolean {
       return this.attributes.has(name)
+    }
+
+    scrollIntoView() {
+      scrolled.push(this)
     }
 
     removeAttribute(name: string) {
@@ -287,6 +292,7 @@ function createInteractiveDom() {
 
   return {
     container: container as unknown as HTMLElement,
+    scrolled,
     findToggleButtons: () =>
       findAll((el) => el.tagName === "BUTTON" && el.getAttribute("data-slot") === "collapsible-text-toggle"),
     findBySlot: (slot: string) => findAll((el) => el.getAttribute("data-slot") === slot),
@@ -332,33 +338,48 @@ describe("CollapsibleText and chat integrations", () => {
     expect(assistantHtml).not.toContain('data-slot="collapsible-text-fade"')
   })
 
-  it("renders long assistant text, user transcripts, and tool outputs collapsed by default with gradient and accessible toggle", () => {
-    const longUser: BotUIMessage = {
-      id: "u-long",
-      role: "user",
-      parts: [{ type: "text", text: repeatLines("Transcript entry", 28) }],
-    }
-    const userHtml = renderToStaticMarkup(<UserMessageContent message={longUser} />)
-    expect(userHtml).toContain("Show more")
-    expect(userHtml).toContain('aria-expanded="false"')
-    expect(userHtml).toContain('data-slot="collapsible-text-fade"')
-    expect(userHtml).toContain("bg-gradient-to-t")
-    expect(userHtml).toContain("pointer-events-none")
-    expect(userHtml).toContain("select-text")
-    expect(userHtml).toContain("select-none")
-
-    const longAssistantHtml = renderToStaticMarkup(
-      <AssistantParts
-        parts={[{ type: "text", text: repeatLines("Assistant analysis paragraph", 30), state: "done" }]}
-        streaming={false}
-      />,
+  it("renders long user and assistant text in full with no toggle, clamp or fade", () => {
+    const longUserText = repeatLines("Transcript entry", 28)
+    const userHtml = renderToStaticMarkup(
+      <UserMessageContent message={{ id: "u-long", role: "user", parts: [{ type: "text", text: longUserText }] }} />,
     )
-    expect(longAssistantHtml).toContain("Show more")
-    expect(longAssistantHtml).toContain('aria-expanded="false"')
-    expect(longAssistantHtml).toContain('data-slot="collapsible-text-fade"')
-    expect(longAssistantHtml).toContain("select-text")
-    expect(longAssistantHtml).toContain("select-none")
+    expect(userHtml).toContain("Transcript entry line 28")
+    expect(userHtml).not.toContain("Show more")
+    expect(userHtml).not.toContain('data-slot="collapsible-text')
+    expect(userHtml).not.toContain("overflow-hidden")
 
+    for (const lines of [COLLAPSIBLE_TEXT_MAX_LINES + 1, 30, 400]) {
+      const html = renderToStaticMarkup(
+        <AssistantParts
+          parts={[{ type: "text", text: repeatLines("Assistant analysis paragraph", lines), state: "done" }]}
+          streaming={false}
+        />,
+      )
+      expect(html).toContain(`Assistant analysis paragraph line ${String(lines)}`)
+      expect(html).not.toContain("Show more")
+      expect(html).not.toContain('data-slot="collapsible-text')
+      expect(html).not.toContain("max-h-")
+    }
+  })
+
+  it("renders a very long assistant message completely", () => {
+    const paragraphs = Array.from(
+      { length: 300 },
+      (_, index) => `Paragraph ${String(index + 1)} explains one more detail of the deploy.`,
+    )
+    const text = paragraphs.join("\n\n")
+    expect(text.length).toBeGreaterThan(COLLAPSIBLE_TEXT_MAX_CHARS * 10)
+
+    const html = renderToStaticMarkup(
+      <AssistantParts parts={[{ type: "text", text, state: "done" }]} streaming={false} />,
+    )
+    for (const paragraph of paragraphs) expect(html).toContain(paragraph)
+    expect(html).not.toContain("Show more")
+  })
+
+  it("keeps the explicit expand on long tool errors inside the call's own dropdown", () => {
+    const dom = createInteractiveDom()
+    const root = createRoot(dom.container)
     const longErrorToolPart: DynamicToolUIPart = {
       type: "dynamic-tool",
       toolCallId: "t-err",
@@ -367,11 +388,21 @@ describe("CollapsibleText and chat integrations", () => {
       state: "output-error",
       errorText: repeatLines("Error stack frame", 30),
     }
-    const toolGroupWithErrorHtml = renderToStaticMarkup(
-      <ToolGroupRow defaultOpen parts={[longErrorToolPart]} streaming={false} />,
-    )
-    expect(toolGroupWithErrorHtml).toContain("bash")
-    expect(toolGroupWithErrorHtml).toContain("pnpm test")
+    act(() => {
+      root.render(<AssistantParts parts={[longErrorToolPart]} streaming={false} />)
+    })
+    const trigger = dom.findBySlot("tool-call-trigger")[0]
+    expect(trigger?.textContent).toContain("bash")
+    expect(trigger?.textContent).toContain("pnpm test")
+    expect(trigger?.textContent).toContain("Failed")
+    expect(dom.findToggleButtons()).toHaveLength(0)
+
+    act(() => {
+      trigger?.click()
+    })
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true")
+    expect(dom.findToggleButtons()[0]?.textContent).toContain("Show more")
+    expect(dom.findBySlot("collapsible-text-fade")).toHaveLength(1)
   })
 
   it("toggles between Show more and Show less interactively and updates aria-expanded", () => {
@@ -418,57 +449,28 @@ describe("CollapsibleText and chat integrations", () => {
     expect(dom.findBySlot("collapsible-text-fade")).toHaveLength(1)
   })
 
-  it("keeps streaming updates collapsed by default and preserves user-expanded state across new chunks", () => {
+  it("never adds a toggle to assistant text while it streams past the old threshold", () => {
     const dom = createInteractiveDom()
     const root = createRoot(dom.container)
-
-    act(() => {
-      root.render(
-        <AssistantParts parts={[{ type: "text", text: "Initial short chunk", state: "streaming" }]} streaming />,
-      )
-    })
-    expect(dom.findToggleButtons()).toHaveLength(0)
-
     const chunk1 = repeatLines("Streaming chunk", 20)
-    act(() => {
-      root.render(
-        <AssistantParts parts={[{ type: "text", text: chunk1, state: "streaming" }]} streaming />,
-      )
-    })
+    const chunk2 = `${chunk1}\n${repeatLines("Final streaming", 30)}`
 
-    let button = dom.findToggleButtons()[0]
-    if (!button) throw new Error("Expected toggle button once streaming exceeds threshold")
-    expect(button.getAttribute("aria-expanded")).toBe("false")
-
-    const chunk2 = `${chunk1}\n${repeatLines("More streaming", 5)}`
-    act(() => {
-      root.render(
-        <AssistantParts parts={[{ type: "text", text: chunk2, state: "streaming" }]} streaming />,
-      )
-    })
-    button = dom.findToggleButtons()[0]
-    expect(button?.getAttribute("aria-expanded")).toBe("false")
-
-    act(() => {
-      button?.click()
-    })
-    expect(button?.getAttribute("aria-expanded")).toBe("true")
-    expect(button?.textContent).toContain("Show less")
-
-    const chunk3 = `${chunk2}\n${repeatLines("Final streaming", 5)}`
-    act(() => {
-      root.render(
-        <AssistantParts parts={[{ type: "text", text: chunk3, state: "done" }]} streaming={false} />,
-      )
-    })
-
-    button = dom.findToggleButtons()[0]
-    expect(button?.getAttribute("aria-expanded")).toBe("true")
-    expect(button?.textContent).toContain("Show less")
-    expect(dom.findBySlot("collapsible-text-fade")).toHaveLength(0)
+    for (const [text, streaming] of [
+      ["Initial short chunk", true],
+      [chunk1, true],
+      [chunk2, false],
+    ] as const) {
+      act(() => {
+        root.render(
+          <AssistantParts parts={[{ type: "text", text, state: streaming ? "streaming" : "done" }]} streaming={streaming} />,
+        )
+      })
+      expect(dom.findToggleButtons()).toHaveLength(0)
+      expect(dom.findBySlot("collapsible-text-body")).toHaveLength(0)
+    }
   })
 
-  it("collapses large tool outputs inside expanded tool rows and coexists with repeated tool groups and show_artifact", () => {
+  it("gives every tool call its own dropdown with an output expand and leaves the reply text whole", () => {
     const dom = createInteractiveDom()
     const root = createRoot(dom.container)
     const longOutput = repeatLines("PASS test suite", 30)
@@ -486,9 +488,10 @@ describe("CollapsibleText and chat integrations", () => {
         <AssistantParts
           parts={[
             bashPart("1", "pnpm test", longOutput),
+            bashPart("2", "echo 2", "short"),
             {
               type: "dynamic-tool",
-              toolCallId: "2",
+              toolCallId: "3",
               toolName: "show_artifact",
               input: { title: "Artifact Preview", kind: "markdown", language: null, content: "Artifact body" },
               state: "output-available",
@@ -501,51 +504,132 @@ describe("CollapsibleText and chat integrations", () => {
       )
     })
 
-    const traceTriggers = dom.findBySlot("trace-collapsible-trigger")
-    expect(traceTriggers).toHaveLength(1)
-    expect(dom.findToggleButtons()).toHaveLength(1)
+    const triggers = dom.findBySlot("tool-call-trigger")
+    expect(triggers).toHaveLength(2)
+    expect(dom.findBySlot("tool-call")).toHaveLength(2)
+    expect(dom.findToggleButtons()).toHaveLength(0)
 
     act(() => {
-      traceTriggers[0]?.click()
+      triggers[0]?.click()
     })
-
-    const togglesAfterToolOpen = dom.findToggleButtons()
-    expect(togglesAfterToolOpen).toHaveLength(2)
-    expect(togglesAfterToolOpen[0]?.getAttribute("aria-expanded")).toBe("false")
-    expect(togglesAfterToolOpen[1]?.getAttribute("aria-expanded")).toBe("false")
+    expect(triggers[0]?.getAttribute("aria-expanded")).toBe("true")
+    expect(triggers[1]?.getAttribute("aria-expanded")).toBe("false")
+    const toggles = dom.findToggleButtons()
+    expect(toggles).toHaveLength(1)
+    expect(toggles[0]?.getAttribute("aria-expanded")).toBe("false")
 
     act(() => {
-      togglesAfterToolOpen[0]?.click()
+      toggles[0]?.click()
     })
-    expect(togglesAfterToolOpen[0]?.getAttribute("aria-expanded")).toBe("true")
-    expect(togglesAfterToolOpen[0]?.textContent).toContain("Show less")
-
-    const groupedHtml = renderToStaticMarkup(
-      <AssistantParts
-        parts={[
-          bashPart("1", "echo 1", repeatLines("ok", 25)),
-          bashPart("2", "echo 2", "short"),
-          {
-            type: "dynamic-tool",
-            toolCallId: "3",
-            toolName: "show_artifact",
-            input: { title: "Artifact Preview", kind: "markdown", language: null, content: "Artifact body" },
-            state: "output-available",
-            output: { type: "text", text: "ok" },
-          },
-          { type: "text", text: repeatLines("Summary line", 24), state: "done" },
-        ]}
-        streaming={false}
-      />,
-    )
-
-    expect(groupedHtml).toContain(">×2</span>")
-    expect(groupedHtml).toContain("Artifact Preview")
-    expect(groupedHtml).toContain("Artifact body")
-    expect(groupedHtml).toContain("Show more")
+    expect(toggles[0]?.getAttribute("aria-expanded")).toBe("true")
+    expect(toggles[0]?.textContent).toContain("Show less")
   })
 
-  it("toggles long user messages in desktop and mobile tones and wires aria-controls to body id", () => {
+  it("folds every reasoning block into one toggle that opens to the full text", () => {
+    const dom = createInteractiveDom()
+    const root = createRoot(dom.container)
+    const reasoning = repeatLines("Planning step", 60)
+
+    act(() => {
+      root.render(
+        <AssistantParts
+          parts={[
+            { type: "reasoning", text: reasoning, state: "done" },
+            { type: "reasoning", text: "Second thought block", state: "done" },
+          ]}
+          streaming={false}
+        />,
+      )
+    })
+    const triggers = dom.findBySlot("reasoning-trigger")
+    expect(triggers).toHaveLength(1)
+    expect(triggers[0]?.textContent).toBe("Reasoned")
+
+    act(() => {
+      triggers[0]?.click()
+    })
+    const content = dom.findBySlot("trace-collapsible-content-inner")
+    expect(content).toHaveLength(1)
+    expect(content[0]?.textContent).toBe(`${reasoning}Second thought block`)
+    expect(dom.findToggleButtons()).toHaveLength(0)
+  })
+
+  it("keeps a 20 call, 10 reasoning turn near six lines at rest and reaches every call", () => {
+    const dom = createInteractiveDom()
+    const root = createRoot(dom.container)
+    const parts: BotUIMessage["parts"] = Array.from({ length: 20 }, (_, index) => [
+      ...(index % 2 === 0 ? [{ type: "reasoning" as const, text: `Step ${String(index)}`, state: "done" as const }] : []),
+      {
+        type: "dynamic-tool" as const,
+        toolCallId: `c${String(index)}`,
+        toolName: "tool_call",
+        input: { tool: "bash", input: JSON.stringify({ command: `check ${String(index)}` }) },
+        state: "output-available" as const,
+        output: { type: "text", text: `ok ${String(index)}` },
+      },
+    ]).flat()
+
+    act(() => {
+      root.render(<AssistantParts parts={[...parts, { type: "text", text: "Done.", state: "done" }]} streaming={false} />)
+    })
+    const reasoning = dom.findBySlot("reasoning-trigger")
+    const run = dom.findBySlot("tool-run")
+    const calls = dom.findBySlot("tool-call-trigger")
+    expect(reasoning).toHaveLength(1)
+    expect(run).toHaveLength(1)
+    expect(calls).toHaveLength(20)
+    expect(run[0]?.getAttribute("data-capped")).toBe("true")
+    expect(run[0]?.className).toContain("max-h-20")
+    expect(run[0]?.className).toContain("overflow-y-auto")
+    for (const line of [...reasoning, ...calls]) expect(line.className).toContain("h-4")
+
+    act(() => {
+      calls[16]?.click()
+    })
+    expect(calls[16]?.getAttribute("aria-expanded")).toBe("true")
+    expect(run[0]?.getAttribute("data-capped")).toBe("false")
+    expect(run[0]?.className).not.toContain("max-h-20")
+    expect(dom.container.textContent).toContain("check 16")
+    expect(dom.container.textContent).toContain("ok 16")
+    expect(dom.findBySlot("tool-call-trigger")).toHaveLength(20)
+    expect(dom.scrolled.at(-1)).toBe(calls[16])
+
+    act(() => {
+      calls[3]?.click()
+    })
+    expect(calls[3]?.getAttribute("aria-expanded")).toBe("true")
+    expect(dom.scrolled.at(-1)).toBe(calls[3])
+
+    act(() => {
+      calls[3]?.click()
+      calls[16]?.click()
+    })
+    expect(calls.every((call) => call.getAttribute("aria-expanded") === "false")).toBe(true)
+    expect(run[0]?.getAttribute("data-capped")).toBe("true")
+  })
+
+  it("leaves a run of five calls uncapped", () => {
+    const dom = createInteractiveDom()
+    const root = createRoot(dom.container)
+    const parts: DynamicToolUIPart[] = Array.from({ length: 5 }, (_, index) => ({
+      type: "dynamic-tool",
+      toolCallId: `f${String(index)}`,
+      toolName: "tool_call",
+      input: { tool: "bash", input: JSON.stringify({ command: `step ${String(index)}` }) },
+      state: "output-available",
+      output: { type: "text", text: "ok" },
+    }))
+
+    act(() => {
+      root.render(<AssistantParts parts={parts} streaming={false} />)
+    })
+    const run = dom.findBySlot("tool-run")
+    expect(run[0]?.getAttribute("data-capped")).toBe("false")
+    expect(run[0]?.className).not.toContain("max-h-20")
+    expect(dom.findBySlot("tool-call-trigger")).toHaveLength(5)
+  })
+
+  it("renders long user messages in full in desktop and mobile tones", () => {
     const dom = createInteractiveDom()
     const root = createRoot(dom.container)
     const longUserMessage: BotUIMessage = {
@@ -554,21 +638,12 @@ describe("CollapsibleText and chat integrations", () => {
       parts: [{ type: "text", text: repeatLines("Pasted transcript", 24) }],
     }
 
-    act(() => {
-      root.render(<UserMessageContent message={longUserMessage} tone="mobile" />)
-    })
-
-    const button = dom.findToggleButtons()[0]
-    const body = dom.findBySlot("collapsible-text-body")[0]
-    expect(button).toBeDefined()
-    expect(body).toBeDefined()
-    expect(button?.getAttribute("aria-controls")).toBe(body?.getAttribute("id"))
-    expect(button?.getAttribute("aria-expanded")).toBe("false")
-
-    act(() => {
-      button?.click()
-    })
-    expect(button?.getAttribute("aria-expanded")).toBe("true")
-    expect(button?.textContent).toContain("Show less")
+    for (const tone of ["desktop", "mobile"] as const) {
+      act(() => {
+        root.render(<UserMessageContent message={longUserMessage} tone={tone} />)
+      })
+      expect(dom.findToggleButtons()).toHaveLength(0)
+      expect(dom.findBySlot("collapsible-text-body")).toHaveLength(0)
+    }
   })
 })
