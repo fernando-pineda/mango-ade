@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { parseAntigravity, parseClaude, parseDaytona, parseFal, parseGeneric, parseMistral } from "./providers"
+import { parseAntigravity, parseClaude, parseDaytona, parseFal, parseGeneric, parseMistral, parseZai } from "./providers"
 
 const shown = (items: { label: string; text: string }[]) => items.map((item) => `${item.label} ${item.text}`)
 
@@ -73,6 +73,26 @@ describe("subscription usage parsers", () => {
     expect(shown(parseDaytona(`sandboxes ${sandboxes}\nwallet Error: not logged in\n`))).toEqual(["workers 2", "bal —"])
     expect(() => parseDaytona('sandboxes {"message":"Unauthorized"}\nwallet {"error":{"message":"expired"}}\n')).toThrow("expired")
     expect(() => parseDaytona("")).toThrow("no reply from Daytona")
+  })
+
+  it("reads z.ai quota limits and turns failures into errors", () => {
+    const reply = JSON.stringify({
+      code: 200,
+      msg: "Operation successful",
+      data: {
+        limits: [
+          { type: "TIME_LIMIT", unit: 5, number: 1, usage: 1000, currentValue: 7, remaining: 993, percentage: 1, nextResetTime: 1798063381984, usageDetails: [] },
+          { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 18, nextResetTime: 1796409801722 },
+        ],
+        level: "pro",
+      },
+      success: true,
+    })
+    expect(shown(parseZai(reply))).toEqual(["5h 1%", "tok 18%"])
+    expect(parseZai(reply)[1]?.detail).toMatch(/^Tokens, resets /)
+    expect(() => parseZai(JSON.stringify({ code: 401, msg: "invalid api key", success: false }))).toThrow("invalid api key")
+    expect(() => parseZai(JSON.stringify({ code: 200, msg: "ok", data: { limits: [{ type: "TOKENS_LIMIT", percentage: null }] } }))).toThrow("no usage limits from z.ai")
+    expect(() => parseZai("")).toThrow("z.ai")
   })
 
   it("reads the generic items format and refuses anything else", () => {

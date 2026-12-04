@@ -19,3 +19,9 @@ export function MistralMark({ size }: { size: number }) {
 export function FalMark({ size }: { size: number }) {
   return <Mark path={FAL_PATH} size={size} />
 }
+
+const ZAI_PATH = "M3 4h18v3.5L8.6 17H21v3H3v-3.5L15.4 7H3z"
+
+export function ZaiMark({ size }: { size: number }) {
+  return <Mark path={ZAI_PATH} size={size} />
+}
