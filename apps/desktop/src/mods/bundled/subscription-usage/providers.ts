@@ -5,7 +5,7 @@ import type { Icon, UsageItem } from "../../api"
 import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 
 import { ClaudeMark, GeminiMark } from "../program-icons/marks"
-import { FalMark, MistralMark } from "./marks"
+import { FalMark, MistralMark, ZaiMark } from "./marks"
 
 type Standard = {
   command: readonly string[]
@@ -42,6 +42,8 @@ const ANTIGRAVITY_SCRIPT = `mkdir -p "$HOME/.cache/mango-usage/agy" && cd "$HOME
 const FAL_SCRIPT = `printf 'header = "Authorization: Key %s"\\n' "$FAL_KEY" | curl -sS -m 15 -K - "https://api.fal.ai/v1/account/billing?expand=credits"`
 
 const DAYTONA_SCRIPT = `printf 'sandboxes '; printf 'header = "Authorization: Bearer %s"\\n' "$DAYTONA_KEY" | curl -sS -m 15 -K - "https://app.daytona.io/api/sandbox?states=started"; echo; printf 'wallet '; daytona billing wallet -o json 2>&1 | tr -d '\\n'; echo`
+
+const ZAI_SCRIPT = `printf 'header = "Authorization: %s"\\n' "$ZAI_KEY" | curl -sS -m 15 -K - "https://api.z.ai/api/monitor/usage/quota/limit"`
 
 const resetSchema = v.nullish(v.union([v.number(), v.string()]))
 
@@ -255,6 +257,38 @@ export function parseDaytona(stdout: string): UsageItem[] {
   ]
 }
 
+const zaiLimitSchema = v.object({
+  type: v.nullish(v.string()),
+  percentage: v.nullish(v.number()),
+  nextResetTime: resetSchema,
+})
+
+const zaiReplySchema = jsonOf(
+  v.object({
+    code: v.number(),
+    msg: v.nullish(v.string()),
+    data: v.nullish(v.object({ limits: v.nullish(v.array(zaiLimitSchema)) })),
+  }),
+)
+
+const ZAI_LABELS: Record<string, { short: string; long: string }> = {
+  TIME_LIMIT: { short: "5h", long: "5-hour" },
+  TOKENS_LIMIT: { short: "tok", long: "Tokens" },
+}
+
+export function parseZai(stdout: string): UsageItem[] {
+  const reply = reading(zaiReplySchema, stdout, "z.ai (is it a coding plan key?)")
+  if (reply.data == null) throw new Error(reply.msg ?? `z.ai answered ${String(reply.code)}`)
+  const items = (reply.data.limits ?? []).flatMap((limit) => {
+    if (limit.percentage == null) return []
+    const label = ZAI_LABELS[limit.type ?? ""] ?? { short: "use", long: "Usage" }
+    const resetsAt = typeof limit.nextResetTime === "number" ? limit.nextResetTime / 1000 : limit.nextResetTime
+    return [percentItem(label.short, label.long, limit.percentage, resetsAt)]
+  })
+  if (items.length === 0) throw new Error("no usage limits from z.ai")
+  return items
+}
+
 const genericReplySchema = jsonOf(
   v.object({
     items: v.array(
@@ -298,6 +332,16 @@ export const KINDS: Readonly<Record<string, Kind>> = {
       vault: "daytona",
     },
     parse: parseDaytona,
+  },
+  zai: {
+    name: "Z.ai",
+    icon: ZaiMark,
+    standard: {
+      command: ["mango", "secret", "run", "--env", "ZAI_KEY=zai-api-key", "--", ...sh(ZAI_SCRIPT)],
+      programs: ["curl"],
+      vault: "zai-api-key",
+    },
+    parse: parseZai,
   },
 }
 
