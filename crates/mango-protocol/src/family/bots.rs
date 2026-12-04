@@ -45,6 +45,8 @@ pub struct BotSpec {
     pub workspace: Option<String>,
     #[serde(default)]
     pub answer_prompts: Vec<PromptKind>,
+    #[serde(default)]
+    pub trust_worker_dirs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,6 +414,8 @@ pub enum Action {
         prompt: Option<String>,
         #[serde(default)]
         gh_user: Option<String>,
+        #[serde(default)]
+        trust: Option<bool>,
     },
     Bots,
     MessageBot {
@@ -903,6 +907,7 @@ mod tests {
             call_cooldown_secs: None,
             workspace: Some("/home/alice/repo".to_owned()),
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         };
         let create = BotsRequest::Create(spec.clone());
         let encoded = postcard::to_stdvec(&create).unwrap();

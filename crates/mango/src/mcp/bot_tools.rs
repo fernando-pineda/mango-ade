@@ -38,6 +38,7 @@ pub fn tools() -> Vec<Tool> {
                         "dir": { "type": "string", "description": "Working directory for the worker (alias: cwd). Pass an explicit project directory; defaults to your project folder, else the daemon's project directory if not $HOME or /." },
                         "cwd": { "type": "string", "description": "Alias for dir: working directory for the agent." },
                         "prompt": { "type": "string", "minLength": 1, "description": "Optional initial task/prompt to send immediately after creation." },
+                        "trust": { "type": "boolean", "description": "Accept the coding agent's workspace trust prompt for this worker's folder so it starts without waiting on it. Defaults to your bot setting; true is refused unless the owner enabled it. Only folders owned by the owner and not writable by others are accepted, and login or permission prompts are never answered this way." },
                         "gh_user": { "type": "string", "minLength": 1, "maxLength": 39, "description": "Optional GitHub login the worker acts as. The worker gets GH_TOKEN for that account from `gh auth token --user`, so gh and git use it without switching the machine's active account. The account must already be signed in with gh." },
                     }),
                     &["name", "program"],
@@ -800,6 +801,7 @@ struct CreateAgentArguments {
     cwd: Option<String>,
     prompt: Option<String>,
     gh_user: Option<String>,
+    trust: Option<bool>,
 }
 
 fn create_agent(arguments: CreateAgentArguments) -> Result<Action, CommandError> {
@@ -819,6 +821,7 @@ fn create_agent(arguments: CreateAgentArguments) -> Result<Action, CommandError>
         parent: None,
         prompt: arguments.prompt,
         gh_user: arguments.gh_user,
+        trust: arguments.trust,
     })
 }
 

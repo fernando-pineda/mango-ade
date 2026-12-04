@@ -30,6 +30,7 @@ use crate::login_env::{Env, LoginEnv};
 use crate::prompt_gate::{self, InteractivePrompt};
 use crate::scrollback::read_range;
 use crate::store::{NewSession, Store, StoreError, StoredSession};
+use crate::trust;
 use crate::wire::{HolderSpec, PASTE_WIRE, ToHolder, read_spec};
 
 const DEFAULT_COLS: u16 = 80;
@@ -330,6 +331,54 @@ impl SessionService {
         })
     }
 
+    pub async fn accept_trust(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<BlockingPrompt>, TrustError> {
+        let live = self.0.session(session)?;
+        let stored = self
+            .0
+            .store
+            .get(session)
+            .map_err(SessionError::from)?
+            .ok_or(SessionError::NotFound(session))?;
+        let Some(harness) = harness(&live, Some(&stored)) else {
+            return Err(TrustError::Skipped(
+                "the worker does not run a recognised coding agent".to_owned(),
+            ));
+        };
+        if let Some(reason) = trust::refusal(&stored.cwd) {
+            return Err(TrustError::Skipped(reason));
+        }
+        live.wait_until_prompt_ready(false, STARTUP_READY_TIMEOUT, STARTUP_QUIET)
+            .await?;
+        let Some(prompt) = self
+            .showing(session)
+            .await?
+            .filter(|prompt| prompt.kind == PromptKind::Trust)
+        else {
+            return Ok(None);
+        };
+        let Some(keys) = trust::accept_keys(&prompt.options) else {
+            return Err(TrustError::Skipped(
+                "the trust prompt has no single yes and no option to choose from".to_owned(),
+            ));
+        };
+        for key in &keys {
+            self.0
+                .forward(session, ToHolder::Input(key.bytes()))
+                .await?;
+            tokio::time::sleep(KEY_SETTLE).await;
+        }
+        live.reset_prompt_ready();
+        eprintln!(
+            "accepted the workspace trust prompt of session {} ({harness}) in {} with {keys:?}",
+            session.0,
+            stored.cwd.display()
+        );
+        Ok(Some(blocking(Some(harness), prompt)))
+    }
+
     async fn showing(&self, session: SessionId) -> Result<Option<InteractivePrompt>, SessionError> {
         Ok(prompt_gate::detect(
             &self.0.read(session, PROMPT_SCAN_LINES).await?,
@@ -454,6 +503,18 @@ pub enum PasteError {
     Outdated,
     NotReading,
     BlockedByPrompt(BlockingPrompt),
+}
+
+#[derive(Debug)]
+pub enum TrustError {
+    Session(SessionError),
+    Skipped(String),
+}
+
+impl From<SessionError> for TrustError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
+    }
 }
 
 #[derive(Debug)]

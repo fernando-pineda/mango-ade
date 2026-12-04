@@ -20,6 +20,7 @@ mod service;
 mod snapshot;
 mod store;
 mod sweep;
+mod trust;
 mod wire;
 
 pub use holder::{HolderError, run_holder};
@@ -32,6 +33,6 @@ pub use prompt_gate::{
 };
 pub use service::{
     KeysError, Lifecycle, PasteError, SessionConfig, SessionService, SessionServiceError,
-    SessionStatusChange,
+    SessionStatusChange, TrustError,
 };
 pub use wire::SpecError;

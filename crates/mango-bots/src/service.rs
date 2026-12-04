@@ -186,6 +186,13 @@ pub trait Host: Send + Sync + 'static {
         let _ = (agent, keys, may_answer);
         async { Err("sending keys to workers is not supported by this host".to_owned()) }
     }
+    fn accept_trust(
+        &self,
+        agent: SessionId,
+    ) -> impl Future<Output = Result<Option<BlockingPrompt>, String>> + Send {
+        let _ = agent;
+        async { Ok(None) }
+    }
     fn default_agent_cwd(&self) -> impl Future<Output = Option<PathBuf>> + Send {
         async { None }
     }
@@ -2682,6 +2689,7 @@ impl<H: Host> Shared<H> {
                 parent: _,
                 prompt,
                 gh_user,
+                trust,
             } => self
                 .create_agent(
                     bot,
@@ -2692,6 +2700,7 @@ impl<H: Host> Shared<H> {
                         cwd: cwd.as_deref(),
                         prompt: prompt.as_deref(),
                         gh_user: gh_user.as_deref(),
+                        trust,
                     },
                 )
                 .await
@@ -3513,6 +3522,16 @@ impl<H: Host> Shared<H> {
         let mut command = Vec::with_capacity(1 + spec.args.len());
         command.push(program.to_owned());
         command.extend(spec.args);
+        let allowed = self
+            .store
+            .bot(bot)
+            .map_err(|error| describe(&error))?
+            .spec
+            .trust_worker_dirs;
+        if spec.trust == Some(true) && !allowed {
+            return Err("the owner has not allowed you to pre-accept folder trust for your workers; launch without trust, or ask the owner to enable it in your bot settings".to_owned());
+        }
+        let trust = spec.trust.unwrap_or(allowed);
         let gh_user = spec
             .gh_user
             .map(str::trim)
@@ -3533,6 +3552,24 @@ impl<H: Host> Shared<H> {
                 },
             )
             .await?;
+        let trusted = if trust {
+            match self.host.accept_trust(created.id).await {
+                Ok(Some(prompt)) => {
+                    eprintln!(
+                        "bot {} had the workspace trust prompt of session {} accepted in {}",
+                        bot.0, created.id.0, created.cwd
+                    );
+                    format!(
+                        "; its {} workspace trust prompt was accepted for you",
+                        prompt.harness.as_deref().unwrap_or(program)
+                    )
+                }
+                Ok(None) => String::new(),
+                Err(reason) => format!("; folder trust was not pre-accepted: {reason}"),
+            }
+        } else {
+            String::new()
+        };
         let prompt_status = match spec.prompt.map(str::trim).filter(|text| !text.is_empty()) {
             Some(prompt_text) => {
                 let record = self.store.bot(bot).map_err(|error| describe(&error))?;
@@ -3553,7 +3590,7 @@ impl<H: Host> Shared<H> {
             ),
         };
         Ok(format!(
-            "created worker {} (name: \"{}\", program: {}, cwd: {}{account}); {prompt_status}",
+            "created worker {} (name: \"{}\", program: {}, cwd: {}{account}){trusted}; {prompt_status}",
             created.id.0, created.name, program, created.cwd
         ))
     }
@@ -3714,6 +3751,7 @@ struct NewAgent<'a> {
     cwd: Option<&'a str>,
     prompt: Option<&'a str>,
     gh_user: Option<&'a str>,
+    trust: Option<bool>,
 }
 
 fn is_agent_not_ready(error: &str) -> bool {
@@ -4848,6 +4886,7 @@ mod tests {
             call_cooldown_secs: None,
             workspace: Some("  ".to_owned()),
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         };
         prepare_spec(&mut spec).unwrap();
         assert_eq!(spec.workspace, None);

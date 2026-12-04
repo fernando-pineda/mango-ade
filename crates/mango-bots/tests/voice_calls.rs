@@ -351,6 +351,7 @@ async fn compaction_preserves_instructions_soul_call_rules_turn_reminder_and_mem
         call_cooldown_secs: Some(180),
         workspace: None,
         answer_prompts: Vec::new(),
+        trust_worker_dirs: false,
     };
     let BotsResponse::Bot(bot) = client
         .request::<Bots>(BotsRequest::Create(spec))
@@ -576,6 +577,7 @@ async fn voice_call_guardrails_lifecycle_audio_turn_and_history_persistence() {
             call_cooldown_secs: Some(300),
             workspace: None,
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()
@@ -879,6 +881,7 @@ restricted = true
             call_cooldown_secs: Some(0),
             workspace: None,
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()
@@ -1086,6 +1089,7 @@ restricted = true
             call_cooldown_secs: Some(0),
             workspace: None,
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()
@@ -1552,6 +1556,7 @@ async fn voice_call_emits_immediate_spoken_ack_for_tools_and_slow_turns() {
             call_cooldown_secs: Some(0),
             workspace: None,
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()
@@ -1875,6 +1880,7 @@ async fn late_tts_ack_is_suppressed_after_turn_finishes_or_call_ends() {
             call_cooldown_secs: Some(0),
             workspace: None,
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
         .unwrap()

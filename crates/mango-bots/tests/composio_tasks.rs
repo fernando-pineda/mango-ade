@@ -599,6 +599,7 @@ fn test_bot_spec(name: &str) -> BotSpec {
         call_cooldown_secs: Some(300),
         workspace: None,
         answer_prompts: Vec::new(),
+        trust_worker_dirs: false,
     }
 }
 

@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS bots (
     voice_id TEXT,
     call_cooldown_secs INTEGER,
     workspace TEXT,
-    answer_prompts TEXT
+    answer_prompts TEXT,
+    trust_worker_dirs INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -123,7 +124,7 @@ fn fold_legacy_turn_reminder(spec: &mut BotSpec) {
     spec.turn_reminder.clear();
 }
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace, answer_prompts";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace, answer_prompts, trust_worker_dirs";
 const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,8 +173,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace, answer_prompts)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, calls_enabled, call_rules, voice_id, call_cooldown_secs, workspace, answer_prompts, trust_worker_dirs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -188,7 +189,8 @@ impl Store {
                     spec.voice_id,
                     spec.call_cooldown_secs.map(i64::from),
                     spec.workspace,
-                    prompt_kinds(&spec.answer_prompts)
+                    prompt_kinds(&spec.answer_prompts),
+                    i64::from(spec.trust_worker_dirs)
                 ],
             )
             .map_err(storage)?;
@@ -202,7 +204,7 @@ impl Store {
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
                  effort = ?7, soul = ?8, instructions = ?9,
-                 calls_enabled = ?10, call_rules = ?11, voice_id = ?12, call_cooldown_secs = ?13, workspace = ?14, answer_prompts = ?15 WHERE id = ?1",
+                 calls_enabled = ?10, call_rules = ?11, voice_id = ?12, call_cooldown_secs = ?13, workspace = ?14, answer_prompts = ?15, trust_worker_dirs = ?16 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -218,7 +220,8 @@ impl Store {
                     spec.voice_id,
                     spec.call_cooldown_secs.map(i64::from),
                     spec.workspace,
-                    prompt_kinds(&spec.answer_prompts)
+                    prompt_kinds(&spec.answer_prompts),
+                    i64::from(spec.trust_worker_dirs)
                 ],
             )
             .map_err(storage)?;
@@ -904,6 +907,12 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "call_cooldown_secs", "INTEGER")?;
     add_column_if_missing(connection, "bots", "workspace", "TEXT")?;
     add_column_if_missing(connection, "bots", "answer_prompts", "TEXT")?;
+    add_column_if_missing(
+        connection,
+        "bots",
+        "trust_worker_dirs",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
@@ -1060,6 +1069,7 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
                 .get::<_, Option<String>>(14)?
                 .and_then(|kinds| serde_json::from_str(&kinds).ok())
                 .unwrap_or_default(),
+            trust_worker_dirs: row.get::<_, Option<i64>>(15)?.unwrap_or(0) != 0,
         },
     })
 }
@@ -1128,6 +1138,7 @@ mod tests {
                 parent: None,
                 prompt: None,
                 gh_user: None,
+                trust: None,
             },
             outcome: None,
         };
@@ -1136,6 +1147,7 @@ mod tests {
             .as_object_mut()
             .unwrap();
         assert!(fields.remove("gh_user").is_some());
+        assert!(fields.remove("trust").is_some());
         assert_eq!(
             serde_json::from_value::<Vec<Part>>(stored).unwrap(),
             vec![part]
@@ -1161,6 +1173,7 @@ mod tests {
             call_cooldown_secs: None,
             workspace: None,
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }
     }
 
@@ -1192,10 +1205,13 @@ mod tests {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let created = store.create(spec("Mango")).unwrap();
         assert_eq!(store.bot(created.id).unwrap().spec.answer_prompts, []);
+        assert!(!store.bot(created.id).unwrap().spec.trust_worker_dirs);
 
         let mut allowed = spec("Mango");
         allowed.answer_prompts = vec![PromptKind::Trust, PromptKind::Auth];
+        allowed.trust_worker_dirs = true;
         store.update(created.id, allowed).unwrap();
+        assert!(store.bot(created.id).unwrap().spec.trust_worker_dirs);
         assert_eq!(
             store.bot(created.id).unwrap().spec.answer_prompts,
             [PromptKind::Trust, PromptKind::Auth]

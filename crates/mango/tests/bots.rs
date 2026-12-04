@@ -463,6 +463,7 @@ fn spec_with_effort(model: Option<&str>, effort: Option<&str>) -> BotSpec {
         call_cooldown_secs: None,
         workspace: None,
         answer_prompts: Vec::new(),
+        trust_worker_dirs: false,
     }
 }
 
@@ -3475,6 +3476,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         call_cooldown_secs: None,
         workspace: None,
         answer_prompts: Vec::new(),
+        trust_worker_dirs: false,
     };
     let BotsResponse::Bot(created) = host
         .request(BotsRequest::Create(default_spec.clone()))
@@ -3617,6 +3619,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             call_cooldown_secs: None,
             workspace: None,
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
         }))
         .await
     else {
@@ -3780,6 +3783,7 @@ async fn create_in(host: &Host, workspace: &Path) -> BotId {
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(workspace.to_string_lossy().into_owned()),
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
             ..spec(None)
         }))
         .await;
@@ -3873,6 +3877,7 @@ async fn a_bot_refuses_a_project_folder_that_is_not_a_directory() {
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(missing.to_string_lossy().into_owned()),
             answer_prompts: Vec::new(),
+            trust_worker_dirs: false,
             ..spec(None)
         }))
         .await;
@@ -4070,6 +4075,87 @@ async fn bot_send_keys_answers_only_the_prompt_kinds_the_owner_allowed() {
         failed_tool(&foreign).is_some_and(|reason| reason.contains("not one of your workers")),
         "{foreign:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_create_agent_pre_accepts_folder_trust_only_when_the_owner_allowed_it() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let claude = trust_menu(&host.dir, "claude");
+    let project = host.dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let shared = host.dir.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let launch = |name: &str, dir: &Path, trust: Option<bool>| {
+        let mut arguments = serde_json::json!({
+            "name": name,
+            "program": claude.to_string_lossy(),
+            "dir": dir.to_string_lossy(),
+        });
+        if let Some(trust) = trust {
+            arguments["trust"] = trust.into();
+        }
+        format!("tool create_agent {arguments}")
+    };
+    let worker = |host: &Host, name: &str| -> SessionId {
+        let listed: Vec<mango_protocol::session::SessionInfo> =
+            serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+        listed
+            .iter()
+            .find(|info| info.name == name)
+            .unwrap_or_else(|| panic!("{name} in {listed:?}"))
+            .id
+    };
+
+    let refused = host
+        .turn(bot, &launch("forbidden", &project, Some(true)))
+        .await;
+    assert!(
+        failed_tool(&refused)
+            .is_some_and(|reason| reason.contains("has not allowed you to pre-accept")),
+        "{refused:?}"
+    );
+    let blocked = host.turn(bot, &launch("blocked", &project, None)).await;
+    assert_eq!(failed_tool(&blocked), None, "{blocked:?}");
+    assert!(
+        !said(&blocked).contains("was accepted for you"),
+        "{blocked:?}"
+    );
+    host.wait_for_text(worker(&host, "blocked"), "❯ No, exit");
+
+    let mut allowed = spec(None);
+    allowed.trust_worker_dirs = true;
+    let updated = host
+        .request(BotsRequest::Update { bot, spec: allowed })
+        .await;
+    assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
+
+    let trusted = host.turn(bot, &launch("trusted", &project, None)).await;
+    assert_eq!(failed_tool(&trusted), None, "{trusted:?}");
+    assert!(
+        said(&trusted).contains("its claude workspace trust prompt was accepted for you"),
+        "{trusted:?}"
+    );
+    host.wait_for_text(worker(&host, "trusted"), "FOLDER_TRUSTED");
+
+    let declined = host
+        .turn(bot, &launch("declined", &project, Some(false)))
+        .await;
+    assert!(
+        !said(&declined).contains("was accepted for you"),
+        "{declined:?}"
+    );
+    host.wait_for_text(worker(&host, "declined"), "❯ No, exit");
+
+    let exposed = host.turn(bot, &launch("exposed", &shared, None)).await;
+    assert!(
+        said(&exposed).contains("folder trust was not pre-accepted")
+            && said(&exposed).contains("writable by other users"),
+        "{exposed:?}"
+    );
+    host.wait_for_text(worker(&host, "exposed"), "❯ No, exit");
 }
 
 #[tokio::test(flavor = "multi_thread")]

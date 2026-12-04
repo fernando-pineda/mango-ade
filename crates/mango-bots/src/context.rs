@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use mango_protocol::bots::{Bot, ChatMessage, Effort, Model, Part, PromptKind, Role};
+use mango_protocol::bots::{Bot, BotSpec, ChatMessage, Effort, Model, Part, Role};
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
 
@@ -35,16 +35,28 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
 pub(crate) const TURN_REMINDER: &str = "\
 Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and keep worker reports critical-only via `mango report`. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference. Reply warm and plain, answer first, and keep every base brevity rule.";
 
-fn prompt_policy(answer_prompts: &[PromptKind]) -> String {
-    if answer_prompts.is_empty() {
-        return "The owner has not allowed you to answer such prompts: immediately inform the \
-                owner with the prompt details instead of retrying blindly."
-            .to_owned();
+fn prompt_policy(spec: &BotSpec) -> String {
+    let trust = if spec.trust_worker_dirs {
+        " Workspace trust prompts of workers you launch in the owner's own folders are \
+         accepted for you."
+    } else {
+        ""
+    };
+    if spec.answer_prompts.is_empty() {
+        return format!(
+            "The owner has not allowed you to answer such prompts: immediately inform the \
+             owner with the prompt details instead of retrying blindly.{trust}"
+        );
     }
-    let kinds: Vec<&str> = answer_prompts.iter().map(|kind| kind.label()).collect();
+    let kinds: Vec<&str> = spec
+        .answer_prompts
+        .iter()
+        .map(|kind| kind.label())
+        .collect();
     format!(
         "The owner lets you answer these kinds yourself with send_keys: {}. For any other \
-         kind, immediately inform the owner with the prompt details instead of retrying blindly.",
+         kind, immediately inform the owner with the prompt details instead of retrying \
+         blindly.{trust}",
         kinds.join(", ")
     )
 }
@@ -86,7 +98,7 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
         spec.name,
         bot.id.0,
         bot.id.0,
-        prompt_policy(&spec.answer_prompts)
+        prompt_policy(spec)
     );
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
@@ -892,6 +904,7 @@ mod tests {
                 call_cooldown_secs: Some(300),
                 workspace: None,
                 answer_prompts: Vec::new(),
+                trust_worker_dirs: false,
             },
         }
     }

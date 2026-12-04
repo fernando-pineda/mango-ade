@@ -7,7 +7,7 @@ use mango_protocol::bots::{BlockingPrompt, BotId, Computer, Key, KeysSent, PeerB
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_push::{BotPushEvent, BotPushNotification, PushService};
-use mango_session::{KeysError, PasteError, SessionService};
+use mango_session::{KeysError, PasteError, SessionService, TrustError};
 use mango_transport::{IdentitySource, TailscaleCli};
 use mango_vault::{
     Entry, EntryChange, Password, TypingFailed, Typist, VaultError, VaultRequest, VaultResponse,
@@ -79,6 +79,16 @@ impl<I: IdentitySource> Host for BotHost<I> {
                     prompt.kind.label(),
                     serde_json::json!(prompt)
                 ),
+            })
+    }
+
+    async fn accept_trust(&self, agent: SessionId) -> Result<Option<BlockingPrompt>, String> {
+        self.sessions
+            .accept_trust(agent)
+            .await
+            .map_err(|error| match error {
+                TrustError::Session(error) => describe(error),
+                TrustError::Skipped(reason) => reason,
             })
     }
 
