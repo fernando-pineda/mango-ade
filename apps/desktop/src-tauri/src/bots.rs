@@ -339,6 +339,10 @@ impl From<Action> for ActionDto {
                 reason,
                 opening_line,
             },
+            Action::RenameAgent { agent, name } => Self::ToolCall {
+                tool: format!("rename_agent {}", agent.0),
+                input: name,
+            },
         }
     }
 }

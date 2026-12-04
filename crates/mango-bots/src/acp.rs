@@ -38,6 +38,7 @@ const MANGO_TOOLS: &[&str] = &[
     "read_agent",
     "wait_agent",
     "close_agent",
+    "rename_agent",
     "show_artifact",
     "remember",
     "forget",

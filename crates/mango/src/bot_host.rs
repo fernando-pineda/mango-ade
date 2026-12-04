@@ -60,6 +60,10 @@ impl<I: IdentitySource> Host for BotHost<I> {
             .map_err(describe)
     }
 
+    async fn rename_agent(&self, agent: SessionId, name: &str) -> Result<(), String> {
+        self.sessions.rename_worker(agent, name).map_err(describe)
+    }
+
     async fn default_agent_cwd(&self) -> Option<PathBuf> {
         std::env::current_dir().ok()
     }

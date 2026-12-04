@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 8;
+    const VERSION: u16 = 9;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -295,6 +295,10 @@ pub enum Action {
     CallUser {
         reason: String,
         opening_line: String,
+    },
+    RenameAgent {
+        agent: SessionId,
+        name: String,
     },
 }
 

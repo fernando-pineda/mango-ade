@@ -32,7 +32,7 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || {
                 object(
                     json!({
-                        "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Display name for the new agent session." },
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Display name for the worker: the task in a few words, in the language the owner delegates in." },
                         "program": { "type": "string", "minLength": 1, "description": "Program or executable name to launch in the session." },
                         "args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra CLI arguments passed to the program." },
                         "dir": { "type": "string", "description": "Working directory for the worker (alias: cwd). Pass an explicit project directory; defaults to your project folder, else the daemon's project directory if not $HOME or /." },
@@ -132,6 +132,28 @@ pub fn tools() -> Vec<Tool> {
                     Ok(Action::CloseAgent {
                         agent: close.agent,
                         tree: close.tree.unwrap_or(true),
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "rename_agent",
+            description: "Rename one of your workers. Use a short name for its task, in the language the owner delegates in.",
+            input_schema: || {
+                object(
+                    json!({
+                        "agent": { "type": "integer", "minimum": 0, "description": "Session id of the worker to rename." },
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "New display name: the task in a few words, in the owner's language." },
+                    }),
+                    &["agent", "name"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |rename: RenameAgent| {
+                    Ok(Action::RenameAgent {
+                        agent: rename.agent,
+                        name: rename.name,
                     })
                 })
             },
@@ -549,6 +571,13 @@ struct WaitAgent {
 struct CloseAgent {
     agent: SessionId,
     tree: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameAgent {
+    agent: SessionId,
+    name: String,
 }
 
 #[derive(Deserialize)]

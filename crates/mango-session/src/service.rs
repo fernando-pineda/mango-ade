@@ -216,6 +216,10 @@ impl SessionService {
             .await
     }
 
+    pub fn rename_worker(&self, session: SessionId, name: &str) -> Result<(), SessionError> {
+        self.0.rename(session, name).map(|_| ())
+    }
+
     pub async fn close_session(
         &self,
         session: SessionId,

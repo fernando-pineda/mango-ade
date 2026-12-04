@@ -734,7 +734,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -3846,6 +3846,65 @@ async fn bot_knowledge_tools_report_a_missing_cli_clearly() {
         ),
         "{events:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_rename_agent_renames_only_its_own_workers() {
+    let host = Host::start();
+    let bot = create(&host, None).await;
+    let worker = host.worker(bot, "worker", &["cat"]).await;
+    let names = |host: &Host| -> Vec<(SessionId, String)> {
+        let listed: Vec<mango_protocol::session::SessionInfo> =
+            serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+        listed
+            .into_iter()
+            .map(|info| (info.id, info.name))
+            .collect()
+    };
+
+    let renamed = host
+        .turn(
+            bot,
+            &format!(
+                "tool rename_agent {}",
+                serde_json::json!({ "agent": worker.0, "name": "arreglar login" })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&renamed), None, "{renamed:?}");
+    assert!(
+        said(&renamed).contains(&format!("renamed agent {} to ", worker.0)),
+        "{}",
+        said(&renamed)
+    );
+    assert!(names(&host).contains(&(worker, "arreglar login".to_owned())));
+
+    let blank = host
+        .turn(
+            bot,
+            &format!(
+                "tool rename_agent {}",
+                serde_json::json!({ "agent": worker.0, "name": "   " })
+            ),
+        )
+        .await;
+    assert!(failed_tool(&blank).is_some(), "{blank:?}");
+
+    let owners = host.session(&["--name", "owner-session", "--", "cat"]);
+    let refused = host
+        .turn(
+            bot,
+            &format!(
+                "tool rename_agent {}",
+                serde_json::json!({ "agent": owners.0, "name": "mine now" })
+            ),
+        )
+        .await;
+    assert!(
+        failed_tool(&refused).is_some_and(|reason| reason.contains("not one of your workers")),
+        "{refused:?}"
+    );
+    assert!(names(&host).contains(&(owners, "owner-session".to_owned())));
 }
 
 #[tokio::test(flavor = "multi_thread")]

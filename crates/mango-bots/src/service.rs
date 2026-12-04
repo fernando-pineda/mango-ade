@@ -146,6 +146,14 @@ pub trait Host: Send + Sync + 'static {
         agent: SessionId,
         tree: bool,
     ) -> impl Future<Output = Result<Vec<SessionId>, String>> + Send;
+    fn rename_agent(
+        &self,
+        agent: SessionId,
+        name: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        let _ = (agent, name);
+        async { Err("renaming workers is not supported by this host".to_owned()) }
+    }
     fn default_agent_cwd(&self) -> impl Future<Output = Option<PathBuf>> + Send {
         async { None }
     }
@@ -2701,6 +2709,15 @@ impl<H: Host> Shared<H> {
                     .start_bot_call(bot, reason, opening_line)
                     .await?;
                 Ok(Outcome::Text(status))
+            }
+            Action::RenameAgent { agent, name } => {
+                self.worker(bot, agent).await?;
+                self.host.rename_agent(agent, &name).await?;
+                Ok(Outcome::Text(format!(
+                    "renamed agent {} to \"{}\"",
+                    agent.0,
+                    name.trim()
+                )))
             }
         }
     }
