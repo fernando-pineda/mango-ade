@@ -58,7 +58,6 @@ export const protocolWarningSchema = v.object({
   client: v.number(),
   daemon: v.number(),
   update: v.picklist(["app", "daemon"]),
-  compatibilityMode: v.boolean(),
   message: v.string(),
 })
 

@@ -19,8 +19,6 @@ pub struct Aps {
     pub sound: &'static str,
     #[serde(rename = "mutable-content")]
     pub mutable_content: u8,
-    #[serde(rename = "interruption-level", skip_serializing_if = "Option::is_none")]
-    pub interruption_level: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -32,12 +30,6 @@ pub struct ApnsPayload {
     pub session: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bot_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub call_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,15 +75,11 @@ impl AgentNotification {
                 },
                 sound: "default",
                 mutable_content: 1,
-                interruption_level: None,
             },
             kind: "agent",
             place: DEFAULT_PLACE.to_owned(),
             session: Some(self.session.0),
             bot: None,
-            bot_name: None,
-            call_id: None,
-            reason: None,
         }
     }
 }
@@ -101,7 +89,6 @@ pub enum BotPushEvent {
     Finished { snippet: Option<String> },
     Failed { error: String },
     AgentReport { agent_name: String, text: String },
-    IncomingCall { call_id: String, reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,30 +103,6 @@ impl BotPushNotification {
         let fallback = format!("Bot #{}", self.bot.0);
         let name = trimmed_or(&self.bot_name, &fallback);
         let (headline, detail) = match &self.event {
-            BotPushEvent::IncomingCall { call_id, reason } => {
-                let clean_reason = compact_snippet(reason);
-                let body = clean_reason
-                    .clone()
-                    .unwrap_or_else(|| "Incoming voice call".to_owned());
-                return ApnsPayload {
-                    aps: Aps {
-                        alert: ApsAlert {
-                            title: format!("{name} is calling"),
-                            body,
-                        },
-                        sound: "default",
-                        mutable_content: 1,
-                        interruption_level: Some("time-sensitive"),
-                    },
-                    kind: "call",
-                    place: DEFAULT_PLACE.to_owned(),
-                    session: None,
-                    bot: Some(self.bot.0),
-                    bot_name: Some(name.to_owned()),
-                    call_id: Some(call_id.clone()),
-                    reason: clean_reason,
-                };
-            }
             BotPushEvent::Finished { snippet } => (
                 format!("{name} finished"),
                 snippet.as_deref().and_then(compact_snippet),
@@ -165,15 +128,11 @@ impl BotPushNotification {
                 },
                 sound: "default",
                 mutable_content: 1,
-                interruption_level: None,
             },
             kind: "bot",
             place: DEFAULT_PLACE.to_owned(),
             session: None,
             bot: Some(self.bot.0),
-            bot_name: None,
-            call_id: None,
-            reason: None,
         }
     }
 }
@@ -213,32 +172,5 @@ fn compact_snippet(text: &str) -> Option<String> {
         Some(format!("{snippet}..."))
     } else {
         Some(snippet)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn incoming_call_payload_sets_time_sensitive_and_call_fields() {
-        let payload = BotPushNotification {
-            bot: BotId(7),
-            bot_name: "Ops Bot".to_owned(),
-            event: BotPushEvent::IncomingCall {
-                call_id: "call-42".to_owned(),
-                reason: "Production API error rate spiked".to_owned(),
-            },
-        }
-        .to_apns_payload();
-
-        let json = serde_json::to_value(&payload).unwrap();
-        assert_eq!(json["kind"], "call");
-        assert_eq!(json["bot"], 7);
-        assert_eq!(json["bot_name"], "Ops Bot");
-        assert_eq!(json["call_id"], "call-42");
-        assert_eq!(json["reason"], "Production API error rate spiked");
-        assert_eq!(json["aps"]["alert"]["title"], "Ops Bot is calling");
-        assert_eq!(json["aps"]["interruption-level"], "time-sensitive");
     }
 }

@@ -2,14 +2,11 @@ import { useEffect, useState } from "react"
 
 import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
-import { PhoneIcon } from "./call-icons"
 import { Button } from "@/components/ui/button"
 import type { PlaceId } from "@/lib/ipc"
 import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
-import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { useBotHistory } from "./background-sync"
-import { callStore, isVoiceConfigured, startCallWithBot, voiceSettingsCacheStore } from "./calls-store"
 import { BotChat } from "./chat"
 import { BotApiErrorCard } from "./error-card"
 import { formatBotApiError } from "./error-format"
@@ -34,18 +31,12 @@ import {
 
 
 export function BotHeaderActions({
-  onStartCall,
-  callDisabled = false,
-  callLabel = "Call bot",
   onOpenConnectMcps,
   onOpenTasks,
   onOpenScreen,
   onEditBot,
   onDeleteBot,
 }: {
-  onStartCall?: () => void
-  callDisabled?: boolean
-  callLabel?: string
   onOpenConnectMcps: () => void
   onOpenTasks: () => void
   onOpenScreen: () => void
@@ -54,20 +45,6 @@ export function BotHeaderActions({
 }) {
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      {onStartCall ? (
-        <Button
-          aria-label={callLabel}
-          data-bot-action="call-bot"
-          disabled={callDisabled}
-          size="icon-sm"
-          title={callLabel}
-          type="button"
-          variant="ghost"
-          onClick={onStartCall}
-        >
-          <PhoneIcon animateOnHover size={14} />
-        </Button>
-      ) : null}
       <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={onOpenScreen}>
         <MaximizeIcon animateOnHover size={14} />
       </Button>
@@ -98,9 +75,6 @@ function ChatPane({
   const [tasksOpen, setTasksOpen] = useState(false)
   const [savingEffort, setSavingEffort] = useState(false)
   const [effortFailure, setEffortFailure] = useState<string | null>(null)
-  const [callFailure, setCallFailure] = useState<string | null>(null)
-  const callBusy = callStore.use((current) => current.busy || current.call !== null)
-  const voiceReady = voiceSettingsCacheStore.use((cache) => isVoiceConfigured(cache.get(place)))
   const history = useBotHistory(place, bot.id, version)
   const matchedProvider = providers?.find((candidate) => candidate.id === bot.spec.provider)
   const provider = matchedProvider?.label ?? bot.spec.provider
@@ -125,19 +99,6 @@ function ChatPane({
 
   const actions = (
     <BotHeaderActions
-      callDisabled={callBusy}
-      callLabel={voiceReady ? "Call bot" : "Set up voice calls"}
-      onStartCall={() => {
-        if (!voiceReady) {
-          settingsSectionStore.set("voice")
-          viewStore.set("settings")
-          return
-        }
-        setCallFailure(null)
-        void startCallWithBot(place, bot.id).catch((failure: unknown) => {
-          setCallFailure(String(failure))
-        })
-      }}
       onDeleteBot={() => { botDeletionStore.set({ place, bot }) }}
       onEditBot={() => { botEditorStore.set({ place, bot }) }}
       onOpenConnectMcps={() => { setComposioOpen(true) }}
@@ -160,7 +121,6 @@ function ChatPane({
         replying={history.loaded.replying}
         savingEffort={savingEffort}
         subtitle={
-          callFailure ??
           effortFailure ??
           (history.error === null ? subtitle : `Could not refresh: ${formatBotApiError(history.error).summary}`)
         }

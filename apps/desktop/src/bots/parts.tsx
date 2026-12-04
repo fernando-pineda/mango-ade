@@ -77,8 +77,6 @@ function toolTitle(action: BotAction): string {
       return "List connected MCPs"
     case "composio_execute":
       return `${action.toolkit} · ${action.action}`
-    case "call_user":
-      return `Call you · ${action.reason}`
   }
 }
 

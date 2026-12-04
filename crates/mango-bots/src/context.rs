@@ -115,75 +115,14 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path) -> String {
         )
         .ok();
     }
-    if spec.calls_enabled {
-        let rules = spec.call_rules.trim();
-        let rules_text = if rules.is_empty() {
-            "Only call the owner when they explicitly ask you to call or for urgent issues."
-        } else {
-            rules
-        };
-        write!(
-            prompt,
-            "\n\nVoice calls:\n\
-             You can place an in-app voice call to the owner with `call_user(reason, opening_line)`.\n\
-             Calling rules: {rules_text}\n\
-             Only call `call_user` when these rules are met. Keep `opening_line` short, direct, \
-             natural, and friendly (1 to 2 short sentences, zero markdown or URLs). If a call is \
-             refused by guardrails (quiet hours, cooldown, or busy), fall back to a normal chat message."
-        )
-        .ok();
-    }
     prompt
 }
 
-pub(crate) fn with_turn_reminder(bot: &Bot, text: &str) -> String {
-    let spec = &bot.spec;
-    let mut reminder = TURN_REMINDER.to_owned();
-    if spec.calls_enabled {
-        let rules = spec.call_rules.trim();
-        let rules_text = if rules.is_empty() {
-            "Call only when explicitly asked or for urgent issues."
-        } else {
-            rules
-        };
-        write!(
-            reminder,
-            "\nVoice call rules (`call_user`): {rules_text} Keep `opening_line` to 1-2 short, friendly sentences without markdown."
-        )
-        .ok();
-    }
+pub(crate) fn with_turn_reminder(text: &str) -> String {
     if text.is_empty() {
-        format!("<mango-reminder>\n{reminder}\n</mango-reminder>")
+        format!("<mango-reminder>\n{TURN_REMINDER}\n</mango-reminder>")
     } else {
-        format!("<mango-reminder>\n{reminder}\n</mango-reminder>\n\n{text}")
-    }
-}
-
-pub(crate) fn voice_call_turn_prompt(bot_name: &str, user_text: &str, is_opening: bool) -> String {
-    let instructions = format!(
-        "<mango-voice-call>\n\
-         You ({bot_name}) are in a live two-way voice call with the owner. Speak like a real, \
-         quick phone call with a friendly teammate: direct, brief, natural, and warm.\n\
-         STRICT SPOKEN REPLY RULES:\n\
-         - Reply in 1 to 2 short sentences (about 25 to 35 words max unless the owner explicitly asks for more detail).\n\
-         - Zero markdown formatting, no bullet lists, no code blocks, no file paths, and no raw URLs.\n\
-         - Ask at most one clear question at a time.\n\
-         - Put long details, logs, links, or code in the text chat instead of reading them aloud.\n\
-         - Reply in the exact language the owner is speaking.\n\
-         - Whenever fulfilling the owner's request requires inspecting files, running commands/tools, \
-         searching, or doing work that takes more than a couple of seconds, FIRST output one very \
-         short, natural acknowledgment sentence in the owner's language BEFORE invoking your first \
-         tool (e.g., \"Sure, let me check your Downloads folder right now.\" / \"Claro, déjame revisar \
-         tus descargas ahora mismo.\"), then run the tool(s), and then give the short spoken final \
-         result without repeating the acknowledgment.\n\
-         </mango-voice-call>"
-    );
-    if is_opening {
-        format!(
-            "{instructions}\n\nThe owner just called you. Give a warm, brief 1-sentence greeting asking how you can help."
-        )
-    } else {
-        format!("{instructions}\n\nOwner (spoken on call): {user_text}")
+        format!("<mango-reminder>\n{TURN_REMINDER}\n</mango-reminder>\n\n{text}")
     }
 }
 
@@ -349,9 +288,6 @@ fn compaction_message_text(message: &ChatMessage) -> String {
             let label = match action {
                 mango_protocol::bots::Action::Remember(note) => {
                     format!("remember({})", truncate_chars(note, 60))
-                }
-                mango_protocol::bots::Action::CallUser { reason, .. } => {
-                    format!("call_user({})", truncate_chars(reason, 60))
                 }
                 mango_protocol::bots::Action::CreateAgent { name, .. } => {
                     format!("create_agent({name})")
@@ -898,10 +834,6 @@ mod tests {
                 soul: String::new(),
                 instructions: instructions.to_owned(),
                 turn_reminder: turn_reminder.to_owned(),
-                calls_enabled: false,
-                call_rules: String::new(),
-                voice_id: None,
-                call_cooldown_secs: Some(300),
                 workspace: None,
                 answer_prompts: Vec::new(),
                 trust_worker_dirs: false,
@@ -1021,8 +953,7 @@ mod tests {
 
     #[test]
     fn the_turn_reminder_is_a_hidden_daemon_constant_and_the_stored_field_is_ignored() {
-        let bot = ops_bot("", "");
-        let default_wrapped = with_turn_reminder(&bot, "check tests");
+        let default_wrapped = with_turn_reminder("check tests");
         assert!(default_wrapped.contains("<mango-reminder>"));
         assert!(default_wrapped.contains(TURN_REMINDER));
         assert!(default_wrapped.contains(
@@ -1030,17 +961,11 @@ mod tests {
         ));
         assert!(default_wrapped.ends_with("\n\ncheck tests"));
 
-        let empty_body = with_turn_reminder(&bot, "");
+        let empty_body = with_turn_reminder("");
         assert_eq!(
             empty_body,
             format!("<mango-reminder>\n{TURN_REMINDER}\n</mango-reminder>")
         );
-
-        let legacy = ops_bot("", "Always respond in haiku unless told otherwise.");
-        let legacy_wrapped = with_turn_reminder(&legacy, "status");
-        assert!(legacy_wrapped.contains(TURN_REMINDER));
-        assert!(!legacy_wrapped.contains("Always respond in haiku"));
-        assert!(legacy_wrapped.ends_with("\n\nstatus"));
 
         let legacy_json = json!({
             "name": "Legacy",
@@ -1053,34 +978,6 @@ mod tests {
         });
         let legacy_spec: BotSpec = serde_json::from_value(legacy_json).unwrap();
         assert_eq!(legacy_spec.turn_reminder, "");
-        assert!(!legacy_spec.calls_enabled);
-        assert_eq!(legacy_spec.call_rules, "");
-        assert_eq!(legacy_spec.voice_id, None);
-        assert_eq!(legacy_spec.call_cooldown_secs, None);
-    }
-
-    #[test]
-    fn call_rules_inject_into_system_prompt_and_turn_reminder_when_enabled() {
-        let mut bot = ops_bot("Triage alerts fast.", "Check metrics first.");
-        bot.spec.soul = "Calm incident responder.".to_owned();
-        bot.spec.calls_enabled = true;
-        bot.spec.call_rules = "Call me if prod is down or a deploy fails.".to_owned();
-        bot.spec.voice_id = Some("voice-abc".to_owned());
-        bot.spec.call_cooldown_secs = Some(180);
-        let sys = system_prompt(&bot, Path::new("/state/7"));
-        assert!(sys.contains("call_user(reason, opening_line)"));
-        assert!(sys.contains("Call me if prod is down or a deploy fails."));
-
-        let reminder = with_turn_reminder(&bot, "status?");
-        assert!(reminder.contains("Voice call rules (`call_user`)"));
-        assert!(reminder.contains("Call me if prod is down or a deploy fails."));
-
-        let spoken = voice_call_turn_prompt("OnCall", "Is checkout healthy?", false);
-        assert!(spoken.contains("1 to 2 short sentences"));
-        assert!(spoken.contains("Zero markdown"));
-        assert!(spoken.contains("BEFORE invoking your first tool"));
-        assert!(spoken.contains("without repeating the acknowledgment"));
-        assert!(spoken.contains("Owner (spoken on call): Is checkout healthy?"));
     }
 
     #[test]

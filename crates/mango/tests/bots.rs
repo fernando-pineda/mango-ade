@@ -457,10 +457,6 @@ fn spec_with_effort(model: Option<&str>, effort: Option<&str>) -> BotSpec {
         soul: "cheerful".to_owned(),
         instructions: "be brief".to_owned(),
         turn_reminder: String::new(),
-        calls_enabled: false,
-        call_rules: String::new(),
-        voice_id: None,
-        call_cooldown_secs: None,
         workspace: None,
         answer_prompts: Vec::new(),
         trust_worker_dirs: false,
@@ -790,7 +786,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host, None).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,call_user"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,show_artifact,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -3470,10 +3466,6 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         soul: String::new(),
         instructions: String::new(),
         turn_reminder: String::new(),
-        calls_enabled: false,
-        call_rules: String::new(),
-        voice_id: None,
-        call_cooldown_secs: None,
         workspace: None,
         answer_prompts: Vec::new(),
         trust_worker_dirs: false,
@@ -3613,10 +3605,6 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             soul: String::new(),
             instructions: String::new(),
             turn_reminder: String::new(),
-            calls_enabled: false,
-            call_rules: String::new(),
-            voice_id: None,
-            call_cooldown_secs: None,
             workspace: None,
             answer_prompts: Vec::new(),
             trust_worker_dirs: false,

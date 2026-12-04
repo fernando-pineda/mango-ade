@@ -16,8 +16,6 @@ import { placesStore, sessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { openSession } from "@/state/workspace"
 
-import { syncActiveCall } from "@/bots/calls-store"
-
 import { openBotFromNotification } from "./bot-notifications"
 import { notificationPermissionStore, notificationsEnabledStore } from "./notification-setting"
 
@@ -43,14 +41,6 @@ const pushTapPayloadSchema = v.variant("kind", [
     kind: v.literal("bot"),
     place: placeIdSchema,
     bot: v.number(),
-  }),
-  v.object({
-    kind: v.literal("call"),
-    place: placeIdSchema,
-    bot: v.number(),
-    callId: v.optional(v.nullable(v.string()), null),
-    botName: v.optional(v.nullable(v.string()), null),
-    reason: v.optional(v.nullable(v.string()), null),
   }),
 ])
 
@@ -137,12 +127,6 @@ export async function startPushNotifications(mobile = IS_MOBILE): Promise<() => 
   }
 
   const routePushTap = (payload: PushTapPayload) => {
-    if (payload.kind === "call") {
-      state.pendingAgentTap = null
-      openBotFromNotification(payload.place, payload.bot)
-      void syncActiveCall(payload.place)
-      return
-    }
     if (payload.kind === "bot") {
       state.pendingAgentTap = null
       openBotFromNotification(payload.place, payload.bot)
