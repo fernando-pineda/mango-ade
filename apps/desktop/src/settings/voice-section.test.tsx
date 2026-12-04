@@ -434,7 +434,7 @@ const harness = vi.hoisted(() => {
   vi.stubGlobal("requestAnimationFrame", win.requestAnimationFrame)
   vi.stubGlobal("cancelAnimationFrame", win.cancelAnimationFrame)
   vi.stubGlobal("navigator", win.navigator)
-  vi.stubGlobal("CSS", { escape: (value: string) => value })
+  vi.stubGlobal("CSS", { supports: () => false, escape: (value: string) => value })
 
   return { doc, container }
 })

@@ -569,3 +569,38 @@ export async function prepareBotMessagePayload(
 
   return { text: finalText, files: [...mediaParts, ...fileParts], notices }
 }
+
+export function createAttachment(file: File): PromptInputAttachmentFile {
+  const rawMediaType = file.type || "application/octet-stream"
+  const videoMime = normalizedVideoMime({ mediaType: rawMediaType, name: file.name })
+  const mediaType = videoMime ?? rawMediaType
+  const isMedia = mediaType.startsWith("image/") || videoMime !== null
+  const url = isMedia && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : ""
+  const id =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${file.name}-${String(file.size)}-${String(Date.now())}-${String(Math.random())}`
+  const path = extractFilePath(file)
+  return path === undefined
+    ? { id, name: file.name, mediaType, size: file.size, url, file }
+    : { id, name: file.name, mediaType, size: file.size, url, file, path }
+}
+
+export function revokeAttachmentUrl(attachment: PromptInputAttachmentFile): void {
+  if (attachment.url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(attachment.url)
+  }
+}
+
+export function shouldSubmitOnPromptKeyDown(event: {
+  key: string
+  shiftKey: boolean
+  altKey: boolean
+  isComposing?: boolean
+  nativeEvent?: { isComposing?: boolean }
+}): boolean {
+  if (event.isComposing === true || event.nativeEvent?.isComposing === true || event.key === "Process") {
+    return false
+  }
+  return event.key === "Enter" && !event.shiftKey && !event.altKey
+}

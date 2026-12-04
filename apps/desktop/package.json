@@ -35,6 +35,8 @@
     "open-bot-avatar": "0.5.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "rift-ds": "1.43.3",
     "shiki": "^4.6.0",
     "streamdown": "2.8.1",

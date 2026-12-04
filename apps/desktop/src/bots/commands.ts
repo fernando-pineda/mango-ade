@@ -1,6 +1,11 @@
-import type { PromptInputCommand } from "@/components/ai-elements/prompt-input"
+export type BotSlashCommand = {
+  id: string
+  name: string
+  description: string
+  insert: string
+}
 
-export function botSlashCommands(): PromptInputCommand[] {
+export function botSlashCommands(): BotSlashCommand[] {
   return [
     {
       id: "agents",

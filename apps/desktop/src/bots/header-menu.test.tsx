@@ -452,11 +452,9 @@ const harness = vi.hoisted(() => {
   return { doc, container }
 })
 
-import { DropdownMenu } from "@/components/ui/dropdown-menu"
-
 import { BotHeaderActions } from "./bot-view"
 import { BotChat } from "./chat"
-import { BotHeaderMenu, BotHeaderMenuItems } from "./header-menu"
+import { BotHeaderMenu, botHeaderMenuItems } from "./header-menu"
 import type { Bot, Effort } from "./ipc"
 
 const noop = () => {}
@@ -480,6 +478,16 @@ const TEST_EFFORTS: readonly Effort[] = [
   { id: "high", name: "High" },
 ]
 
+function menuItem(label: string) {
+  return harness.doc.querySelectorAll('[role="menuitem"]').find((item) => item.textContent.includes(label)) ?? null
+}
+
+function itemLabels(entries: ReturnType<typeof botHeaderMenuItems>): string[] {
+  return entries.flatMap((entry) =>
+    entry.type === "separator" ? [] : entry.type === "group" ? entry.items.map((item) => ("label" in item ? item.label : "")) : [entry.label],
+  )
+}
+
 describe("BotHeaderMenu", () => {
   afterAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -502,11 +510,8 @@ describe("BotHeaderMenu", () => {
     expect(actionsHtml).toContain('aria-expanded="false"')
     expect(actionsHtml).toContain('aria-haspopup="menu"')
     expect(actionsHtml).toContain('aria-label="View screen"')
-    expect(actionsHtml).not.toContain("data-connect-mcps")
-    expect(actionsHtml).not.toContain("data-automated-tasks")
     expect(actionsHtml).not.toContain("Connect MCPs")
     expect(actionsHtml).not.toContain("Automate tasks")
-    expect(actionsHtml).not.toContain("Automated tasks")
     expect(actionsHtml).not.toContain('aria-label="Edit bot"')
     expect(actionsHtml).not.toContain('aria-label="Delete bot"')
 
@@ -535,34 +540,22 @@ describe("BotHeaderMenu", () => {
     expect(chatHtml).toContain("Ops Assistant")
     expect(chatHtml).toContain("Demo · model-a · Medium")
     expect(chatHtml).toContain('data-bot-actions-trigger=""')
-    expect(chatHtml).not.toContain("data-connect-mcps")
-    expect(chatHtml).not.toContain("data-automated-tasks")
+    expect(chatHtml).not.toContain("Connect MCPs")
   })
 
   it("exposes Connect MCPs, Automate tasks, Edit bot, and destructive Delete bot when open", () => {
     const html = renderToStaticMarkup(
-      <DropdownMenu open>
-        <BotHeaderMenuItems
-          onDeleteBot={noop}
-          onEditBot={noop}
-          onOpenConnectMcps={noop}
-          onOpenTasks={noop}
-        />
-      </DropdownMenu>,
+      <BotHeaderMenu defaultOpen onDeleteBot={noop} onEditBot={noop} onOpenConnectMcps={noop} onOpenTasks={noop} />,
     )
 
     expect(html).toContain("Bot actions")
-    expect(html).toContain('data-bot-action="connect-mcps"')
     expect(html).toContain("Connect MCPs")
-    expect(html).toContain('data-bot-action="automate-tasks"')
     expect(html).toContain("Automate tasks")
-    expect(html).not.toContain('data-bot-action="view-screen"')
-    expect(html).toContain('data-bot-action="edit-bot"')
+    expect(html).not.toContain("View screen")
     expect(html).toContain("Edit bot")
-    expect(html).toContain('data-bot-action="delete-bot"')
     expect(html).toContain("Delete bot")
-    expect(html).toContain('data-variant="destructive"')
-    expect(html).toContain("data-[variant=destructive]:text-destructive")
+    expect(html).toContain("ds-dropdown-menu__item--destructive")
+    expect(html.match(/role="menuitem"/g)).toHaveLength(4)
   })
 
   it("opens on trigger click, closes cleanly on item select, and invokes each action handler", () => {
@@ -571,11 +564,11 @@ describe("BotHeaderMenu", () => {
     const onEditBot = vi.fn()
     const onDeleteBot = vi.fn()
 
-    const cases: Array<{ action: string; spy: ReturnType<typeof vi.fn> }> = [
-      { action: "connect-mcps", spy: onOpenConnectMcps },
-      { action: "automate-tasks", spy: onOpenTasks },
-      { action: "edit-bot", spy: onEditBot },
-      { action: "delete-bot", spy: onDeleteBot },
+    const cases: Array<{ label: string; spy: ReturnType<typeof vi.fn> }> = [
+      { label: "Connect MCPs", spy: onOpenConnectMcps },
+      { label: "Automate tasks", spy: onOpenTasks },
+      { label: "Edit bot", spy: onEditBot },
+      { label: "Delete bot", spy: onDeleteBot },
     ]
 
     const root = createRoot(harness.container as unknown as HTMLElement)
@@ -599,12 +592,10 @@ describe("BotHeaderMenu", () => {
         closedTrigger?.click()
       })
 
-      const openTrigger = harness.container.querySelector("[data-bot-actions-trigger]")
-      expect(openTrigger?.getAttribute("aria-expanded")).toBe("true")
-      const menu = harness.doc.querySelector("[data-bot-actions-menu]")
-      expect(menu).not.toBeNull()
+      expect(harness.container.querySelector("[data-bot-actions-trigger]")?.getAttribute("aria-expanded")).toBe("true")
+      expect(harness.doc.querySelector("[data-bot-actions-menu]")).not.toBeNull()
 
-      const item = harness.doc.querySelector(`[data-bot-action="${entry.action}"]`)
+      const item = menuItem(entry.label)
       expect(item).not.toBeNull()
 
       act(() => {
@@ -621,39 +612,25 @@ describe("BotHeaderMenu", () => {
   })
 
   it("includes View screen in mobile mode when onOpenScreen is provided and respects disabled", () => {
-    const html = renderToStaticMarkup(
-      <DropdownMenu open>
-        <BotHeaderMenuItems
-          tone="mobile"
-          onDeleteBot={noop}
-          onEditBot={noop}
-          onOpenConnectMcps={noop}
-          onOpenScreen={noop}
-          onOpenTasks={noop}
-        />
-      </DropdownMenu>,
-    )
-
-    expect(html).toContain('data-bot-action="connect-mcps"')
-    expect(html).toContain('data-bot-action="automate-tasks"')
-    expect(html).toContain('data-bot-action="view-screen"')
-    expect(html).toContain("View screen")
-    expect(html).toContain('data-bot-action="edit-bot"')
-    expect(html).toContain('data-bot-action="delete-bot"')
-
     const onOpenScreen = vi.fn()
+    const handlers = {
+      onDeleteBot: noop,
+      onEditBot: noop,
+      onOpenConnectMcps: noop,
+      onOpenScreen,
+      onOpenTasks: noop,
+    }
+    expect(itemLabels(botHeaderMenuItems(handlers))).toEqual([
+      "Connect MCPs",
+      "Automate tasks",
+      "View screen",
+      "Edit bot",
+      "Delete bot",
+    ])
+
     const root = createRoot(harness.container as unknown as HTMLElement)
     act(() => {
-      root.render(
-        <BotHeaderMenu
-          tone="mobile"
-          onDeleteBot={noop}
-          onEditBot={noop}
-          onOpenConnectMcps={noop}
-          onOpenScreen={onOpenScreen}
-          onOpenTasks={noop}
-        />,
-      )
+      root.render(<BotHeaderMenu tone="mobile" {...handlers} />)
     })
 
     const trigger = harness.container.querySelector("[data-bot-actions-trigger]")
@@ -661,7 +638,7 @@ describe("BotHeaderMenu", () => {
     act(() => {
       trigger?.click()
     })
-    const screenItem = harness.doc.querySelector('[data-bot-action="view-screen"]')
+    const screenItem = menuItem("View screen")
     expect(screenItem).not.toBeNull()
     act(() => {
       screenItem?.click()
@@ -670,17 +647,7 @@ describe("BotHeaderMenu", () => {
     expect(harness.container.querySelector("[data-bot-actions-trigger]")?.getAttribute("aria-expanded")).toBe("false")
 
     act(() => {
-      root.render(
-        <BotHeaderMenu
-          disabled
-          tone="mobile"
-          onDeleteBot={noop}
-          onEditBot={noop}
-          onOpenConnectMcps={noop}
-          onOpenScreen={onOpenScreen}
-          onOpenTasks={noop}
-        />,
-      )
+      root.render(<BotHeaderMenu disabled tone="mobile" {...handlers} />)
     })
 
     const disabledTrigger = harness.container.querySelector("[data-bot-actions-trigger]")

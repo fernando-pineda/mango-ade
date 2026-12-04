@@ -5,14 +5,8 @@ import type { DynamicToolUIPart } from "ai"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { BotUIMessage } from "./chunks"
-import {
-  COLLAPSIBLE_TEXT_MAX_CHARS,
-  COLLAPSIBLE_TEXT_MAX_LINES,
-  CollapsibleText,
-  shouldCollapseText,
-} from "./collapsible-text"
 import { AssistantParts } from "./parts"
-import { UserMessageContent } from "./user-message-content"
+import { ImageLightbox, UserMessageContent } from "./user-message-content"
 
 function repeatLines(prefix: string, count: number): string {
   return Array.from({ length: count }, (_, index) => `${prefix} line ${String(index + 1)}`).join("\n")
@@ -98,6 +92,31 @@ function createInteractiveDom() {
 
     removeAttribute(name: string) {
       this.attributes.delete(name)
+    }
+
+    contains(node: unknown): boolean {
+      return node === this || this.children.some((child) => child.contains(node))
+    }
+
+    getAttributeNames(): string[] {
+      return [...this.attributes.keys()]
+    }
+
+    querySelectorAll(selector: string): MockElement[] {
+      const match = /^\[([\w-]+)="([^"]*)"\]$/.exec(selector)
+      const found: MockElement[] = []
+      const visit = (node: MockElement) => {
+        for (const child of node.children) {
+          if (match !== null && child.getAttribute(match[1] ?? "") === match[2]) found.push(child)
+          visit(child)
+        }
+      }
+      visit(this)
+      return found
+    }
+
+    querySelector(selector: string): MockElement | null {
+      return this.querySelectorAll(selector)[0] ?? null
     }
 
     appendChild<T extends MockNode>(node: T): T {
@@ -248,6 +267,11 @@ function createInteractiveDom() {
     Node: MockElement,
     addEventListener: noop,
     removeEventListener: noop,
+    scrollTo: noop,
+    scrollX: 0,
+    scrollY: 0,
+    innerWidth: 1024,
+    innerHeight: 768,
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
     matchMedia: () => ({
       matches: false,
@@ -263,7 +287,7 @@ function createInteractiveDom() {
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
     requestAnimationFrame: (cb: FrameRequestCallback) =>
       globalThis.setTimeout(() => {
-        cb(Date.now())
+        if (globalThis.document === (doc as unknown as Document)) cb(Date.now())
       }, 0),
     cancelAnimationFrame: (id: number) => {
       globalThis.clearTimeout(id)
@@ -279,8 +303,11 @@ function createInteractiveDom() {
   vi.stubGlobal("HTMLIFrameElement", MockHTMLIFrameElement)
   vi.stubGlobal("Node", MockElement)
   vi.stubGlobal("getComputedStyle", win.getComputedStyle)
+  vi.stubGlobal("CSS", { supports: () => false, escape: (value: string) => value })
+  vi.stubGlobal("requestAnimationFrame", win.requestAnimationFrame)
+  vi.stubGlobal("cancelAnimationFrame", win.cancelAnimationFrame)
 
-  const findAll = (predicate: (el: MockElement) => boolean, root: MockElement = container): MockElement[] => {
+  const findAll = (predicate: (el: MockElement) => boolean, root: MockElement = doc.body): MockElement[] => {
     const out: MockElement[] = []
     const visit = (node: MockElement) => {
       if (predicate(node)) out.push(node)
@@ -293,27 +320,14 @@ function createInteractiveDom() {
   return {
     container: container as unknown as HTMLElement,
     scrolled,
-    findToggleButtons: () =>
-      findAll((el) => el.tagName === "BUTTON" && el.getAttribute("data-slot") === "collapsible-text-toggle"),
+    findToggleButtons: () => findAll((el) => el.className.split(" ").includes("ds-code-block__toggle")),
+    findByClass: (name: string) => findAll((el) => el.className.split(" ").includes(name)),
     findBySlot: (slot: string) => findAll((el) => el.getAttribute("data-slot") === slot),
+    findByAttribute: (name: string, value: string) => findAll((el) => el.getAttribute(name) === value),
   }
 }
 
-describe("shouldCollapseText", () => {
-  it("never collapses short or normal text within line and character thresholds", () => {
-    expect(shouldCollapseText("")).toBe(false)
-    expect(shouldCollapseText("Short message")).toBe(false)
-    expect(shouldCollapseText(repeatLines("Normal", COLLAPSIBLE_TEXT_MAX_LINES))).toBe(false)
-    expect(shouldCollapseText("a".repeat(COLLAPSIBLE_TEXT_MAX_CHARS))).toBe(false)
-  })
-
-  it("collapses text exceeding line or character thresholds", () => {
-    expect(shouldCollapseText(repeatLines("Long", COLLAPSIBLE_TEXT_MAX_LINES + 1))).toBe(true)
-    expect(shouldCollapseText("a".repeat(COLLAPSIBLE_TEXT_MAX_CHARS + 1))).toBe(true)
-  })
-})
-
-describe("CollapsibleText and chat integrations", () => {
+describe("Long content in bot messages and tool rows", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
   })
@@ -326,7 +340,7 @@ describe("CollapsibleText and chat integrations", () => {
     }
     const userHtml = renderToStaticMarkup(<UserMessageContent message={userMessage} />)
     expect(userHtml).not.toContain("Show more")
-    expect(userHtml).not.toContain('data-slot="collapsible-text-fade"')
+    expect(userHtml).not.toContain("ds-code-block__toggle")
 
     const assistantHtml = renderToStaticMarkup(
       <AssistantParts
@@ -335,7 +349,7 @@ describe("CollapsibleText and chat integrations", () => {
       />,
     )
     expect(assistantHtml).not.toContain("Show more")
-    expect(assistantHtml).not.toContain('data-slot="collapsible-text-fade"')
+    expect(assistantHtml).not.toContain("ds-code-block__toggle")
   })
 
   it("renders long user and assistant text in full with no toggle, clamp or fade", () => {
@@ -345,10 +359,10 @@ describe("CollapsibleText and chat integrations", () => {
     )
     expect(userHtml).toContain("Transcript entry line 28")
     expect(userHtml).not.toContain("Show more")
-    expect(userHtml).not.toContain('data-slot="collapsible-text')
+    expect(userHtml).not.toContain("ds-code-block__toggle")
     expect(userHtml).not.toContain("overflow-hidden")
 
-    for (const lines of [COLLAPSIBLE_TEXT_MAX_LINES + 1, 30, 400]) {
+    for (const lines of [17, 30, 400]) {
       const html = renderToStaticMarkup(
         <AssistantParts
           parts={[{ type: "text", text: repeatLines("Assistant analysis paragraph", lines), state: "done" }]}
@@ -357,7 +371,7 @@ describe("CollapsibleText and chat integrations", () => {
       )
       expect(html).toContain(`Assistant analysis paragraph line ${String(lines)}`)
       expect(html).not.toContain("Show more")
-      expect(html).not.toContain('data-slot="collapsible-text')
+      expect(html).not.toContain("ds-code-block__toggle")
       expect(html).not.toContain("max-h-")
     }
   })
@@ -368,7 +382,7 @@ describe("CollapsibleText and chat integrations", () => {
       (_, index) => `Paragraph ${String(index + 1)} explains one more detail of the deploy.`,
     )
     const text = paragraphs.join("\n\n")
-    expect(text.length).toBeGreaterThan(COLLAPSIBLE_TEXT_MAX_CHARS * 10)
+    expect(text.length).toBeGreaterThan(12000)
 
     const html = renderToStaticMarkup(
       <AssistantParts parts={[{ type: "text", text, state: "done" }]} streaming={false} />,
@@ -391,62 +405,26 @@ describe("CollapsibleText and chat integrations", () => {
     act(() => {
       root.render(<AssistantParts parts={[longErrorToolPart]} streaming={false} />)
     })
-    const trigger = dom.findBySlot("tool-call-trigger")[0]
+    const trigger = dom.findByClass("ds-tool-call__header")[0]
     expect(trigger?.textContent).toContain("bash")
     expect(trigger?.textContent).toContain("pnpm test")
     expect(trigger?.textContent).toContain("Failed")
-    expect(dom.findToggleButtons()).toHaveLength(0)
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false")
 
     act(() => {
       trigger?.click()
     })
     expect(trigger?.getAttribute("aria-expanded")).toBe("true")
-    expect(dom.findToggleButtons()[0]?.textContent).toContain("Show more")
-    expect(dom.findBySlot("collapsible-text-fade")).toHaveLength(1)
-  })
-
-  it("toggles between Show more and Show less interactively and updates aria-expanded", () => {
-    const dom = createInteractiveDom()
-    const root = createRoot(dom.container)
-    const longText = repeatLines("Detailed log line", 26)
+    expect(dom.container.textContent).toContain("Error stack frame line 30")
+    const toggles = dom.findToggleButtons()
+    expect(toggles).toHaveLength(2)
+    expect(toggles[1]?.getAttribute("aria-expanded")).toBe("true")
 
     act(() => {
-      root.render(
-        <CollapsibleText text={longText}>
-          <span className="block whitespace-pre-wrap">{longText}</span>
-        </CollapsibleText>,
-      )
+      toggles[1]?.click()
     })
-
-    const buttons = dom.findToggleButtons()
-    expect(buttons).toHaveLength(1)
-    const button = buttons[0]
-    if (!button) throw new Error("Expected toggle button")
-
-    expect(button.textContent).toContain("Show more")
-    expect(button.getAttribute("type")).toBe("button")
-    expect(button.getAttribute("aria-expanded")).toBe("false")
-    expect(button.className).toContain("select-none")
-    expect(dom.findBySlot("collapsible-text-fade")).toHaveLength(1)
-    expect(dom.findBySlot("collapsible-text-body")[0]?.className).toContain("select-text")
-    expect(dom.findBySlot("collapsible-text-body")[0]?.className).toContain("overflow-hidden")
-
-    act(() => {
-      button.click()
-    })
-
-    expect(button.textContent).toContain("Show less")
-    expect(button.getAttribute("aria-expanded")).toBe("true")
-    expect(dom.findBySlot("collapsible-text-fade")).toHaveLength(0)
-    expect(dom.findBySlot("collapsible-text-body")[0]?.className).not.toContain("overflow-hidden")
-
-    act(() => {
-      button.click()
-    })
-
-    expect(button.textContent).toContain("Show more")
-    expect(button.getAttribute("aria-expanded")).toBe("false")
-    expect(dom.findBySlot("collapsible-text-fade")).toHaveLength(1)
+    expect(toggles[1]?.getAttribute("aria-expanded")).toBe("false")
+    expect(toggles[1]?.getAttribute("aria-label")).toBe("Expand code")
   })
 
   it("never adds a toggle to assistant text while it streams past the old threshold", () => {
@@ -466,7 +444,7 @@ describe("CollapsibleText and chat integrations", () => {
         )
       })
       expect(dom.findToggleButtons()).toHaveLength(0)
-      expect(dom.findBySlot("collapsible-text-body")).toHaveLength(0)
+      expect(dom.container.textContent).not.toContain("Show more")
     }
   })
 
@@ -504,10 +482,10 @@ describe("CollapsibleText and chat integrations", () => {
       )
     })
 
-    const triggers = dom.findBySlot("tool-call-trigger")
+    const triggers = dom.findByClass("ds-tool-call__header")
     expect(triggers).toHaveLength(2)
     expect(dom.findBySlot("tool-call")).toHaveLength(2)
-    expect(dom.findToggleButtons()).toHaveLength(0)
+    expect(triggers.every((trigger) => trigger.getAttribute("aria-expanded") === "false")).toBe(true)
 
     act(() => {
       triggers[0]?.click()
@@ -515,14 +493,16 @@ describe("CollapsibleText and chat integrations", () => {
     expect(triggers[0]?.getAttribute("aria-expanded")).toBe("true")
     expect(triggers[1]?.getAttribute("aria-expanded")).toBe("false")
     const toggles = dom.findToggleButtons()
-    expect(toggles).toHaveLength(1)
-    expect(toggles[0]?.getAttribute("aria-expanded")).toBe("false")
+    expect(toggles).toHaveLength(4)
+    expect(toggles[1]?.getAttribute("aria-expanded")).toBe("true")
+    expect(dom.container.textContent).toContain("PASS test suite line 30")
 
     act(() => {
-      toggles[0]?.click()
+      toggles[1]?.click()
     })
-    expect(toggles[0]?.getAttribute("aria-expanded")).toBe("true")
-    expect(toggles[0]?.textContent).toContain("Show less")
+    expect(toggles[1]?.getAttribute("aria-expanded")).toBe("false")
+    expect(toggles[1]?.getAttribute("aria-label")).toBe("Expand code")
+    expect(dom.container.textContent).toContain("Summary line line 24")
   })
 
   it("folds every reasoning block into one toggle that opens to the full text", () => {
@@ -541,14 +521,15 @@ describe("CollapsibleText and chat integrations", () => {
         />,
       )
     })
-    const triggers = dom.findBySlot("reasoning-trigger")
+    const triggers = dom.findByClass("ds-reasoning__trigger")
     expect(triggers).toHaveLength(1)
-    expect(triggers[0]?.textContent).toBe("Reasoned")
+    expect(triggers[0]?.textContent).toContain("Reasoned")
 
     act(() => {
       triggers[0]?.click()
     })
-    const content = dom.findBySlot("trace-collapsible-content-inner")
+    expect(triggers[0]?.getAttribute("aria-expanded")).toBe("true")
+    const content = dom.findByClass("ds-reasoning__content")
     expect(content).toHaveLength(1)
     expect(content[0]?.textContent).toBe(`${reasoning}Second thought block`)
     expect(dom.findToggleButtons()).toHaveLength(0)
@@ -572,33 +553,35 @@ describe("CollapsibleText and chat integrations", () => {
     act(() => {
       root.render(<AssistantParts parts={[...parts, { type: "text", text: "Done.", state: "done" }]} streaming={false} />)
     })
-    const reasoning = dom.findBySlot("reasoning-trigger")
+    const reasoning = dom.findByClass("ds-reasoning__trigger")
     const run = dom.findBySlot("tool-run")
-    const calls = dom.findBySlot("tool-call-trigger")
+    const rows = dom.findBySlot("tool-call")
+    const calls = dom.findByClass("ds-tool-call__header")
     expect(reasoning).toHaveLength(1)
     expect(run).toHaveLength(1)
     expect(calls).toHaveLength(20)
     expect(run[0]?.getAttribute("data-capped")).toBe("true")
-    expect(run[0]?.className).toContain("max-h-20")
+    expect(run[0]?.className).toContain("max-h-48")
     expect(run[0]?.className).toContain("overflow-y-auto")
-    for (const line of [...reasoning, ...calls]) expect(line.className).toContain("h-4")
+    expect(rows).toHaveLength(20)
+    for (const row of rows) expect(row.className).toContain("ds-tool-call")
 
     act(() => {
       calls[16]?.click()
     })
     expect(calls[16]?.getAttribute("aria-expanded")).toBe("true")
     expect(run[0]?.getAttribute("data-capped")).toBe("false")
-    expect(run[0]?.className).not.toContain("max-h-20")
+    expect(run[0]?.className).not.toContain("max-h-48")
     expect(dom.container.textContent).toContain("check 16")
     expect(dom.container.textContent).toContain("ok 16")
-    expect(dom.findBySlot("tool-call-trigger")).toHaveLength(20)
-    expect(dom.scrolled.at(-1)).toBe(calls[16])
+    expect(dom.findByClass("ds-tool-call__header")).toHaveLength(20)
+    expect(dom.scrolled.at(-1)).toBe(rows[16])
 
     act(() => {
       calls[3]?.click()
     })
     expect(calls[3]?.getAttribute("aria-expanded")).toBe("true")
-    expect(dom.scrolled.at(-1)).toBe(calls[3])
+    expect(dom.scrolled.at(-1)).toBe(rows[3])
 
     act(() => {
       calls[3]?.click()
@@ -625,8 +608,8 @@ describe("CollapsibleText and chat integrations", () => {
     })
     const run = dom.findBySlot("tool-run")
     expect(run[0]?.getAttribute("data-capped")).toBe("false")
-    expect(run[0]?.className).not.toContain("max-h-20")
-    expect(dom.findBySlot("tool-call-trigger")).toHaveLength(5)
+    expect(run[0]?.className ?? "").not.toContain("max-h-48")
+    expect(dom.findByClass("ds-tool-call__header")).toHaveLength(5)
   })
 
   it("renders long user messages in full in desktop and mobile tones", () => {
@@ -643,7 +626,34 @@ describe("CollapsibleText and chat integrations", () => {
         root.render(<UserMessageContent message={longUserMessage} tone={tone} />)
       })
       expect(dom.findToggleButtons()).toHaveLength(0)
-      expect(dom.findBySlot("collapsible-text-body")).toHaveLength(0)
+      expect(dom.container.textContent).not.toContain("Show more")
     }
+  })
+
+  it("opens attached images in a full-size lightbox with an English close button", () => {
+    const dom = createInteractiveDom()
+    const root = createRoot(dom.container)
+    const onOpenChange = vi.fn()
+
+    act(() => {
+      root.render(<ImageLightbox image={{ url: "data:image/png;base64,AQID", alt: "bug.png" }} onOpenChange={onOpenChange} />)
+    })
+    const dialog = dom.findByAttribute("role", "dialog")
+    expect(dialog).toHaveLength(1)
+    expect(dom.findByClass("ds-lightbox--open")).toHaveLength(1)
+    expect(dialog[0]?.getAttribute("aria-label")).toBe("bug.png")
+    expect(dom.findByAttribute("src", "data:image/png;base64,AQID")).toHaveLength(1)
+    const close = dom.findByAttribute("aria-label", "Close image preview")
+    expect(close).toHaveLength(1)
+
+    act(() => {
+      close[0]?.click()
+    })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+
+    act(() => {
+      root.render(<ImageLightbox image={null} onOpenChange={onOpenChange} />)
+    })
+    expect(dom.findByClass("ds-lightbox--open")).toHaveLength(0)
   })
 })

@@ -1,19 +1,13 @@
 import { useEffect, useState } from "react"
 import type { FileUIPart } from "ai"
+import { AttachmentTile, Figure, Lightbox, Spinner, Stack, Text } from "rift-ds"
+import { getFileKind } from "rift-ds/components/Attachment/fileTypes"
 
 import {
   formatAttachmentSize,
   isSupportedImageMime,
   isSupportedVideoMime,
 } from "@/components/ai-elements/prompt-attachments"
-import { FileTextIcon } from "@/components/animate-ui/icons/file-text"
-import { FileIcon } from "@/components/animate-ui/icons/file"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PlayIcon } from "@/components/animate-ui/icons/play"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { cn } from "@/lib/utils"
 
 import { parseBotAttachmentUrl, type BotUIMessage } from "./chunks"
 import { readBotAttachment } from "./ipc"
@@ -48,23 +42,6 @@ function estimateDataUrlBytes(url: string): number | null {
   if (encoded.length === 0) return 0
   const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0
   return Math.max(0, Math.floor((encoded.length * 3) / 4) - padding)
-}
-
-function videoFormatBadge(mimeType: string): string {
-  switch (mimeType.toLowerCase()) {
-    case "video/mp4":
-      return "MP4"
-    case "video/webm":
-      return "WEBM"
-    case "video/quicktime":
-      return "MOV"
-    case "video/x-matroska":
-      return "MKV"
-    case "video/ogg":
-      return "OGG"
-    default:
-      return "VIDEO"
-  }
 }
 
 export function imagePartsOf(message: BotUIMessage): FileUIPart[] {
@@ -120,32 +97,6 @@ export function dispatchPreparedBotMessage(
   return sendMessage({ text: payload.text, ...target })
 }
 
-export function ImageLightboxBody({ image }: { image: PreviewImage | null }) {
-  return (
-    <>
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <DialogTitle className="min-w-0 truncate text-sm font-medium">
-          {image?.alt ?? "Attached image"}
-        </DialogTitle>
-        <DialogClose
-          render={
-            <Button aria-label="Close image preview" size="icon-sm" type="button" variant="ghost">
-              <XIcon size={14} />
-            </Button>
-          }
-        />
-      </div>
-      {image === null ? null : (
-        <img
-          alt={image.alt}
-          className="max-h-[80vh] max-w-full rounded-lg object-contain"
-          src={image.url}
-        />
-      )}
-    </>
-  )
-}
-
 export function ImageLightbox({
   image,
   onOpenChange,
@@ -154,15 +105,38 @@ export function ImageLightbox({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog open={image !== null} onOpenChange={onOpenChange}>
-      <DialogContent className="w-auto max-w-[min(92vw,960px)] p-3">
-        <ImageLightboxBody image={image} />
-      </DialogContent>
-    </Dialog>
+    <Lightbox
+      alt={image?.alt ?? "Attached image"}
+      caption={image?.alt}
+      closeLabel="Close image preview"
+      open={image !== null}
+      src={image?.url}
+      onOpenChange={onOpenChange}
+    />
   )
 }
 
-function UserVideoAttachment({ part, tone }: { part: FileUIPart; tone: "desktop" | "mobile" }) {
+function attachmentBytes(part: FileUIPart): number | null {
+  const ref = parseBotAttachmentUrl(part.url)
+  return ref !== null ? (ref.size > 0 ? ref.size : null) : estimateDataUrlBytes(part.url)
+}
+
+function fileExtensionBadge(name: string, mediaType: string): string {
+  const dot = name.lastIndexOf(".")
+  if (dot > 0 && dot < name.length - 1) return name.slice(dot + 1).toUpperCase().slice(0, 5)
+  if (mediaType === "application/pdf") return "PDF"
+  if (isSupportedVideoMime(mediaType)) return mediaType.slice("video/".length).toUpperCase().slice(0, 5)
+  return "FILE"
+}
+
+function attachmentMeta(part: FileUIPart, label: string): string {
+  const bytes = attachmentBytes(part)
+  return [bytes === null ? null : formatAttachmentSize(bytes), fileExtensionBadge(label, part.mediaType)]
+    .filter((entry) => entry !== null)
+    .join(" · ")
+}
+
+function UserVideoAttachment({ part }: { part: FileUIPart }) {
   const ref = parseBotAttachmentUrl(part.url)
   const refPlace = ref?.place
   const refBot = ref?.bot
@@ -205,145 +179,29 @@ function UserVideoAttachment({ part, tone }: { part: FileUIPart; tone: "desktop"
   }, [cacheKey, part.mediaType, refAttachmentId, refBot, refPlace])
 
   const label = part.filename ?? "Attached video"
-  const sizeBytes = ref !== null ? (ref.size > 0 ? ref.size : null) : estimateDataUrlBytes(part.url)
-  const badge = videoFormatBadge(part.mediaType)
-  const mobile = tone === "mobile"
 
   return (
-    <div
-      className={cn(
-        "w-full max-w-[300px] overflow-hidden rounded-lg border",
-        mobile ? "border-white/15 bg-black/40" : "border-border/70 bg-background/50",
-      )}
-      data-user-video=""
-    >
+    <Figure caption={`${label} · ${attachmentMeta(part, label)}`} data-user-video="">
       {resolvedSrc !== null ? (
-        <video
-          aria-label={label}
-          className="block max-h-56 w-full bg-black object-contain"
-          controls
-          playsInline
-          preload="metadata"
-          src={resolvedSrc}
-        />
+        <video aria-label={label} controls playsInline preload="metadata" src={resolvedSrc} />
       ) : failed ? (
-        <div
-          className={cn(
-            "flex h-28 items-center justify-center gap-2 px-3 text-xs",
-            mobile ? "text-white/60" : "text-muted-foreground",
-          )}
-        >
-          <PlayIcon size={14} />
-          <span>Video preview unavailable</span>
-        </div>
+        <Text tier="caption" tone="neutral">
+          Video preview unavailable
+        </Text>
       ) : (
-        <div
-          className={cn(
-            "flex h-28 items-center justify-center gap-2 px-3 text-xs",
-            mobile ? "text-white/60" : "text-muted-foreground",
-          )}
-        >
-          <LoaderIcon className="animate-spin" size={14} />
-          <span>Loading video...</span>
-        </div>
+        <Stack align="center" direction="row" gap="100">
+          <Spinner size="sm" />
+          <Text tier="caption" tone="neutral">
+            Loading video...
+          </Text>
+        </Stack>
       )}
-      <div
-        className={cn(
-          "flex items-center justify-between gap-2 border-t px-2.5 py-1.5 text-[11px]",
-          mobile ? "border-white/10 text-white/80" : "border-border/60 text-muted-foreground",
-        )}
-      >
-        <span
-          className={cn("min-w-0 truncate font-medium", mobile ? "text-white/90" : "text-foreground/90")}
-          title={label}
-        >
-          {label}
-        </span>
-        <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
-          {sizeBytes !== null ? <span>{formatAttachmentSize(sizeBytes)}</span> : null}
-          <span
-            className={cn(
-              "rounded px-1 py-0.5 text-[10px] font-medium tracking-wide",
-              mobile ? "bg-white/10 text-white/75" : "bg-muted text-muted-foreground",
-            )}
-          >
-            {badge}
-          </span>
-        </span>
-      </div>
-    </div>
-  )
-}
-
-const TEXTUAL_MIME_PREFIXES = ["text/", "application/json", "application/xml", "application/javascript", "application/toml", "application/yaml"]
-
-function isTextualMime(mediaType: string): boolean {
-  const mime = mediaType.toLowerCase()
-  return TEXTUAL_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix))
-}
-
-function fileExtensionBadge(name: string, mediaType: string): string {
-  const dot = name.lastIndexOf(".")
-  if (dot > 0 && dot < name.length - 1) return name.slice(dot + 1).toUpperCase().slice(0, 5)
-  if (mediaType === "application/pdf") return "PDF"
-  return "FILE"
-}
-
-function UserFileChip({ part, tone }: { part: FileUIPart; tone: "desktop" | "mobile" }) {
-  const ref = parseBotAttachmentUrl(part.url)
-  const label = part.filename ?? "Attached file"
-  const sizeBytes = ref !== null ? (ref.size > 0 ? ref.size : null) : estimateDataUrlBytes(part.url)
-  const badge = fileExtensionBadge(label, part.mediaType)
-  const Icon = isTextualMime(part.mediaType) ? FileTextIcon : FileIcon
-  const mobile = tone === "mobile"
-
-  return (
-    <div
-      className={cn(
-        "flex w-full max-w-[300px] items-center gap-2.5 rounded-lg border px-2.5 py-2",
-        mobile ? "border-white/15 bg-black/40" : "border-border/70 bg-background/50",
-      )}
-      data-user-file=""
-    >
-      <span
-        className={cn(
-          "flex size-8 shrink-0 items-center justify-center rounded-md",
-          mobile ? "bg-white/10 text-white/80" : "bg-muted text-muted-foreground",
-        )}
-      >
-        <Icon size={15} />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span
-          className={cn("truncate text-xs font-medium", mobile ? "text-white/90" : "text-foreground/90")}
-          title={label}
-        >
-          {label}
-        </span>
-        <span
-          className={cn(
-            "flex items-center gap-1.5 text-[11px] tabular-nums",
-            mobile ? "text-white/60" : "text-muted-foreground",
-          )}
-        >
-          {sizeBytes !== null ? <span>{formatAttachmentSize(sizeBytes)}</span> : null}
-          <span
-            className={cn(
-              "rounded px-1 py-0.5 text-[10px] font-medium tracking-wide",
-              mobile ? "bg-white/10 text-white/75" : "bg-muted text-muted-foreground",
-            )}
-          >
-            {badge}
-          </span>
-        </span>
-      </span>
-    </div>
+    </Figure>
   )
 }
 
 export function UserMessageContent({
   message,
-  tone = "desktop",
 }: {
   message: BotUIMessage
   tone?: "desktop" | "mobile"
@@ -353,57 +211,52 @@ export function UserMessageContent({
   const videos = videoPartsOf(message)
   const files = filePartsOf(message)
   const text = textOfUserMessage(message)
-  const single = images.length === 1
 
   return (
     <>
-      <div className="flex flex-col gap-2">
+      <Stack gap="200">
         {images.length > 0 ? (
-          <div className="flex flex-wrap gap-2">
+          <Stack direction="row" gap="200" wrap>
             {images.map((part, index) => {
               const alt = part.filename ?? "Attached image"
               return (
-                <button
+                <AttachmentTile
                   key={`${message.id}-img-${String(index)}`}
-                  aria-label={`Open ${alt}`}
-                  className={cn(
-                    "group/img block overflow-hidden rounded-lg border transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                    tone === "mobile" ? "border-white/15 bg-black/30" : "border-border/70 bg-background/40",
-                  )}
                   data-user-image=""
-                  type="button"
+                  kind="image"
+                  name={alt}
+                  previewAlt={alt}
+                  previewSrc={part.url}
                   onClick={() => {
                     setPreview({ url: part.url, alt })
                   }}
-                >
-                  <img
-                    alt={alt}
-                    className={single ? "max-h-60 max-w-64 object-cover" : "size-24 object-cover"}
-                    src={part.url}
-                  />
-                </button>
+                />
               )
             })}
-          </div>
+          </Stack>
         ) : null}
-        {videos.length > 0 ? (
-          <div className="flex flex-col gap-2">
-            {videos.map((part, index) => (
-              <UserVideoAttachment key={`${message.id}-vid-${String(index)}`} part={part} tone={tone} />
-            ))}
-          </div>
-        ) : null}
+        {videos.map((part, index) => (
+          <UserVideoAttachment key={`${message.id}-vid-${String(index)}`} part={part} />
+        ))}
         {files.length > 0 ? (
-          <div className="flex flex-col gap-2">
-            {files.map((part, index) => (
-              <UserFileChip key={`${message.id}-file-${String(index)}`} part={part} tone={tone} />
-            ))}
-          </div>
+          <Stack direction="row" gap="200" wrap>
+            {files.map((part, index) => {
+              const label = part.filename ?? "Attached file"
+              return (
+                <AttachmentTile
+                  key={`${message.id}-file-${String(index)}`}
+                  data-user-file=""
+                  kind={getFileKind({ name: label, type: part.mediaType })}
+                  meta={attachmentMeta(part, label)}
+                  name={label}
+                  typeLabel={fileExtensionBadge(label, part.mediaType)}
+                />
+              )
+            })}
+          </Stack>
         ) : null}
-        {text.length > 0 ? (
-          <span className="block whitespace-pre-wrap">{text}</span>
-        ) : null}
-      </div>
+        {text.length > 0 ? <span className="block whitespace-pre-wrap">{text}</span> : null}
+      </Stack>
       <ImageLightbox
         image={preview}
         onOpenChange={(open) => {

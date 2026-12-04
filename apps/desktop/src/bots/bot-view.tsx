@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react"
 
-import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
-import { PhoneIcon } from "./call-icons"
-import { Button } from "@/components/ui/button"
+import { EmptyState, IconButton, Stack, Text } from "rift-ds"
+
 import type { PlaceId } from "@/lib/ipc"
 import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
 import { settingsSectionStore, viewStore } from "@/state/view"
@@ -53,31 +51,26 @@ export function BotHeaderActions({
   onDeleteBot: () => void
 }) {
   return (
-    <div className="flex shrink-0 items-center gap-1.5">
+    <Stack align="center" className="shrink-0" direction="row" gap="050">
       {onStartCall ? (
-        <Button
-          aria-label={callLabel}
+        <IconButton
           data-bot-action="call-bot"
           disabled={callDisabled}
-          size="icon-sm"
-          title={callLabel}
-          type="button"
-          variant="ghost"
+          icon="call"
+          label={callLabel}
+          size="compact"
+          variant="tertiary"
           onClick={onStartCall}
-        >
-          <PhoneIcon animateOnHover size={14} />
-        </Button>
+        />
       ) : null}
-      <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={onOpenScreen}>
-        <MaximizeIcon animateOnHover size={14} />
-      </Button>
+      <IconButton icon="fullscreen" label="View screen" size="compact" variant="tertiary" onClick={onOpenScreen} />
       <BotHeaderMenu
         onDeleteBot={onDeleteBot}
         onEditBot={onEditBot}
         onOpenConnectMcps={onOpenConnectMcps}
         onOpenTasks={onOpenTasks}
       />
-    </div>
+    </Stack>
   )
 }
 
@@ -108,7 +101,13 @@ function ChatPane({
   const activeEffort = effortLabel(efforts, bot.spec.effort)
   const subtitle = [provider, bot.spec.model, activeEffort].filter((part): part is string => part !== null).join(" · ")
 
-  if (history === null) return <p className="px-4 py-3 text-muted-foreground">Loading…</p>
+  if (history === null) {
+    return (
+      <Text className="px-4 py-3" tone="neutral">
+        Loading…
+      </Text>
+    )
+  }
   if (history.loaded === null) {
     return history.error === null ? null : (
       <div className="p-4">
@@ -209,10 +208,9 @@ export function BotView() {
   return (
     <section className="flex h-full flex-col" data-screen="bots">
       {shown === null || bot === undefined ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-muted-foreground">
-          <BotIcon animate loop size={32} />
-          <p>Choose a bot in the sidebar, or add one with +.</p>
-        </div>
+        <Stack align="center" className="flex-1" justify="center">
+          <EmptyState description="Choose a bot in the sidebar, or add one with +." icon="smart_toy" title="No bot selected" />
+        </Stack>
       ) : (
         <ChatPane
           key={`${shown.place}-${String(bot.id)}`}

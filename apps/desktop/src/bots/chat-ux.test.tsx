@@ -8,8 +8,8 @@ import {
   PromptInputQueueButton,
   PromptInputSubmit,
   PromptInputTextarea,
-  shouldSubmitOnPromptKeyDown,
 } from "@/components/ai-elements/prompt-input"
+import { shouldSubmitOnPromptKeyDown } from "@/components/ai-elements/prompt-attachments"
 import { MobileBotView } from "@/mobile/mobile-bot-view"
 
 import { BOT_MESSAGE_SELECTION_CLASS, BotChat } from "./chat"
@@ -133,15 +133,14 @@ describe("BotChat text selection and composer UX", () => {
     expect(BOT_MESSAGE_SELECTION_CLASS).toContain("select-text")
     expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_button]:select-none")
     expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_[data-slot=chat-event]]:select-none")
-    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_[data-slot=trace-collapsible-trigger]]:select-none")
-    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_[data-slot=trace-line]]:select-none")
-    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_[data-slot=code-block-header]]:select-none")
-    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_[data-slot=badge]]:select-none")
+    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_.ds-code-block__header]:select-none")
+    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_.ds-badge]:select-none")
 
-    expect(html).toContain('data-slot="message-scroller-content"')
-    expect(html).toMatch(/data-slot="bubble-content"[^>]*class="[^"]*select-text/)
-    expect(html).toMatch(/data-slot="message-content"[^>]*class="[^"]*select-text/)
-    expect(html).not.toMatch(/class="flex shrink-0 items-center gap-3 border-b px-4 py-2[^"]*select-text/)
+    expect(html).toMatch(/class="ds-chat-thread [^"]*select-text/)
+    expect(html).toContain('class="ds-chat-message ds-chat-message--user ds-chat-message--bubble"')
+    expect(html).toContain('class="ds-chat-message ds-chat-message--assistant ds-chat-message--plain"')
+    expect(html).not.toMatch(/class="ds-chat-header[^"]*select-text/)
+    expect(html).not.toMatch(/class="ds-composer[^"]*select-text/)
   })
 
   it("enables select-text on mobile bot message containers and preserves select-none on chrome", () => {
@@ -165,7 +164,7 @@ describe("BotChat text selection and composer UX", () => {
     expect(html).toContain('data-screen="mobile-bot"')
     expect(html).toMatch(/data-slot="bubble-content"[^>]*class="[^"]*select-text/)
     expect(html).toMatch(/data-slot="message-content"[^>]*class="[^"]*select-text/)
-    expect(html).toContain("[&amp;_[data-slot=trace-collapsible-trigger]]:select-none")
+    expect(html).toContain("[&amp;_.ds-code-block__header]:select-none")
     expect(html).toContain("[&amp;_[data-slot=chat-event]]:select-none")
   })
 
@@ -189,8 +188,7 @@ describe("BotChat text selection and composer UX", () => {
       />,
     )
 
-    expect(html).toMatch(/data-slot="message-content"[^>]*class="[^"]*select-text/)
-    expect(html).toContain("Streaming reply")
+    expect(html).toMatch(/class="ds-chat-thread [^"]*select-text[^>]*>(?:(?!ds-composer).)*Streaming reply/)
   })
 
   it("submits on plain Enter, keeps newline on Shift+Enter and Alt+Enter, and ignores IME composing", () => {

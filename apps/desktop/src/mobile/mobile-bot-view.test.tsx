@@ -606,39 +606,42 @@ describe("MobileBotView header actions menu", () => {
         })
       }
 
+      const menuItem = (label: string) =>
+        harness.doc.querySelectorAll('[role="menuitem"]').find((item) => item.textContent.includes(label)) ?? null
+
       openMenu()
-      expect(harness.doc.querySelector('[data-bot-action="connect-mcps"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="automate-tasks"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="view-screen"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="edit-bot"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="delete-bot"]')).not.toBeNull()
+      expect(menuItem("Connect MCPs")).not.toBeNull()
+      expect(menuItem("Automate tasks")).not.toBeNull()
+      expect(menuItem("View screen")).not.toBeNull()
+      expect(menuItem("Edit bot")).not.toBeNull()
+      expect(menuItem("Delete bot")).not.toBeNull()
 
       act(() => {
-        harness.doc.querySelector('[data-bot-action="connect-mcps"]')?.click()
+        menuItem("Connect MCPs")?.click()
       })
       expect(harness.container.querySelector("[data-mock-composio-open]")).not.toBeNull()
 
       openMenu()
       act(() => {
-        harness.doc.querySelector('[data-bot-action="automate-tasks"]')?.click()
+        menuItem("Automate tasks")?.click()
       })
       expect(harness.container.querySelector("[data-mock-tasks-open]")).not.toBeNull()
 
       openMenu()
       act(() => {
-        harness.doc.querySelector('[data-bot-action="view-screen"]')?.click()
+        menuItem("View screen")?.click()
       })
       expect(harness.container.querySelector("[data-mock-screen-open]")).not.toBeNull()
 
       openMenu()
       act(() => {
-        harness.doc.querySelector('[data-bot-action="edit-bot"]')?.click()
+        menuItem("Edit bot")?.click()
       })
       expect(botEditorStore.get()).toEqual({ place: "host", bot: TEST_BOT })
 
       openMenu()
       act(() => {
-        harness.doc.querySelector('[data-bot-action="delete-bot"]')?.click()
+        menuItem("Delete bot")?.click()
       })
       expect(botDeletionStore.get()).toEqual({ place: "host", bot: TEST_BOT })
     } finally {

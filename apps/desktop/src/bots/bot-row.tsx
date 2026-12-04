@@ -1,9 +1,7 @@
 import type { AvatarState } from "open-bot-avatar"
 import { useEffect, useMemo } from "react"
+import { ContextMenu, IconButton, Text, type DropdownMenuEntry } from "rift-ds"
 
-import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
-import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
 import type { PlaceId, PlaceSnapshot, Session } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { useDocumentVisible } from "@/lib/visibility"
@@ -104,6 +102,7 @@ export function useBotEntries(): BotEntry[] {
 export type BotMenuAction = {
   id: "worker" | "pin" | "edit" | "delete"
   label: string
+  icon: string
   run: () => void
   destructive?: boolean
 }
@@ -113,6 +112,7 @@ export function botMenuActions(place: PlaceId, bot: Bot, pinned: boolean): BotMe
     {
       id: "worker",
       label: "New worker",
+      icon: "add",
       run: () => {
         botWorkerStore.set({ place, bot })
       },
@@ -120,6 +120,7 @@ export function botMenuActions(place: PlaceId, bot: Bot, pinned: boolean): BotMe
     {
       id: "pin",
       label: pinned ? "Unpin" : "Pin",
+      icon: "keep",
       run: () => {
         togglePinBot(place, bot.id)
       },
@@ -127,6 +128,7 @@ export function botMenuActions(place: PlaceId, bot: Bot, pinned: boolean): BotMe
     {
       id: "edit",
       label: "Edit",
+      icon: "edit",
       run: () => {
         botEditorStore.set({ place, bot })
       },
@@ -134,6 +136,7 @@ export function botMenuActions(place: PlaceId, bot: Bot, pinned: boolean): BotMe
     {
       id: "delete",
       label: "Delete",
+      icon: "delete",
       destructive: true,
       run: () => {
         botDeletionStore.set({ place, bot })
@@ -142,35 +145,13 @@ export function botMenuActions(place: PlaceId, bot: Bot, pinned: boolean): BotMe
   ]
 }
 
-export function BotContextMenu({
-  place,
-  bot,
-  pinned,
-  triggerClassName,
-  children,
-}: {
-  place: PlaceId
-  bot: Bot
-  pinned: boolean
-  triggerClassName?: string
-  children: React.ReactNode
-}) {
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger className={triggerClassName}>{children}</ContextMenuTrigger>
-      <ContextMenuContent>
-        {botMenuActions(place, bot, pinned).map((action) => (
-          <ContextMenuItem
-            key={action.id}
-            variant={action.destructive ? "destructive" : undefined}
-            onClick={action.run}
-          >
-            {action.label}
-          </ContextMenuItem>
-        ))}
-      </ContextMenuContent>
-    </ContextMenu>
-  )
+export function botMenuEntries(actions: readonly BotMenuAction[]): DropdownMenuEntry[] {
+  return actions.map((action) => ({
+    label: action.label,
+    icon: action.icon,
+    destructive: action.destructive,
+    onClick: action.run,
+  }))
 }
 
 export function BotRow({
@@ -196,42 +177,47 @@ export function BotRow({
   const { bot } = listed
   const rollup = botRollupSection(entry, workers)
   return (
-    <BotContextMenu bot={bot} pinned={pinned} place={place} triggerClassName="block h-full">
-      <Collapsible
+    <ContextMenu aria-label="Bot actions" className="h-full" items={botMenuEntries(botMenuActions(place, bot, pinned))} size="compact">
+      <div
         className={rowClass(selected, entering)}
         data-bot={entry.key}
         data-bot-avatar-state={avatarState}
         data-bot-state={rollup}
         data-bot-unseen={unseen ? "true" : undefined}
-        open={!collapsed}
         style={{ paddingLeft: ROW_START }}
         title={bot.spec.name}
-        onOpenChange={onToggleCollapse}
         onClick={() => {
           showBot(place, bot.id)
         }}
       >
         <TreeLines guides={[]} open={hasWorkers && !collapsed} />
         <BotStatusAvatar avatar={bot.spec.avatar} size={AVATAR} state={avatarState} stillWhenIdle />
-        <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
-        <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span>
+        <Text truncate as="span" className="min-w-0 flex-1">
+          {bot.spec.name}
+        </Text>
+        <Text as="span" className="shrink-0" tier="caption" tone="neutral">
+          {entry.placeLabel}
+        </Text>
         {hasWorkers ? (
-          <CollapsibleTrigger
-            aria-label={collapsed ? "Expand workers" : "Collapse workers"}
-            className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors duration-100 hover:bg-accent hover:text-foreground data-panel-open:[&_svg]:rotate-90 [&_svg]:transition-transform [&_svg]:duration-150 motion-reduce:[&_svg]:transition-none"
+          <IconButton
+            aria-expanded={!collapsed}
+            icon={collapsed ? "chevron_right" : "expand_more"}
+            label={collapsed ? "Expand workers" : "Collapse workers"}
+            size="compact"
+            tooltip={false}
+            variant="tertiary"
             onClick={(event) => {
               event.stopPropagation()
+              onToggleCollapse()
             }}
             onPointerDown={(event) => {
               event.stopPropagation()
             }}
-          >
-            <ChevronRightIcon size={12} />
-          </CollapsibleTrigger>
+          />
         ) : null}
         <StateIndicator state={botRollupIndicator(entry, workers)} />
-      </Collapsible>
-    </BotContextMenu>
+      </div>
+    </ContextMenu>
   )
 }
 

@@ -98,7 +98,7 @@ describe("BotChat", () => {
     vi.unstubAllGlobals()
   })
 
-  it("renders empty state, effort selector, and PromptInput composer when history is empty", () => {
+  it("renders empty state, effort selector, and composer when history is empty", () => {
     const html = renderToStaticMarkup(
       <BotChat
         actions={null}
@@ -112,19 +112,18 @@ describe("BotChat", () => {
         onEffortChange={() => {}}
       />,
     )
-    expect(html).toContain('data-slot="empty"')
+    expect(html).toContain('class="ds-empty-state')
     expect(html).toContain("No messages yet")
-    expect(html).toContain('data-slot="prompt-input"')
-    expect(html).toContain('data-slot="prompt-input-textarea"')
-    expect(html).toContain('data-slot="prompt-input-toolbar"')
+    expect(html).toContain('class="ds-composer ')
+    expect(html).toContain('class="ds-composer__textarea"')
+    expect(html).toContain('class="ds-composer__footer"')
     expect(html).toContain('placeholder="Ask Helper"')
     expect(html).toContain('aria-label="Ask Helper"')
     expect(html).toContain('aria-label="Attach files"')
     expect(html).toContain('aria-label="Thinking level"')
     expect(html).toContain("Medium")
-    expect(html).toContain('aria-label="Voice input"')
-    expect(html).toContain("disabled")
-    expect(html).not.toContain('aria-label="Send"')
+    expect(html).toMatch(/disabled="" aria-label="Voice input"/)
+    expect(html).toMatch(/disabled="" aria-label="Send"/)
   })
 
   it("renders user bubbles, Trace steps, artifacts, and markdown replies", () => {
@@ -178,8 +177,9 @@ describe("BotChat", () => {
         onEffortChange={() => {}}
       />,
     )
-    expect(html).toContain('data-slot="message-scroller"')
-    expect(html).toContain('data-slot="bubble"')
+    expect(html).toContain('class="ds-chat-thread ')
+    expect(html).toContain('class="ds-chat-message ds-chat-message--user ds-chat-message--bubble"')
+    expect(html).toContain('class="ds-chat-message ds-chat-message--assistant ds-chat-message--plain"')
     expect(html).toContain("Check example.com and summarize")
     expect(html).toContain('data-slot="tool-run"')
     expect(html).toContain("Reasoned")
@@ -588,19 +588,6 @@ describe("BotChat", () => {
     expect(html).toContain('aria-label="Stop"')
   })
 
-  it("renders ImageLightboxBody with full-size image and English close button", async () => {
-    const { Dialog } = await import("@/components/ui/dialog")
-    const { ImageLightboxBody } = await import("./user-message-content")
-    const html = renderToStaticMarkup(
-      <Dialog open>
-        <ImageLightboxBody image={{ url: "data:image/png;base64,AQID", alt: "bug.png" }} />
-      </Dialog>,
-    )
-    expect(html).toContain("bug.png")
-    expect(html).toContain("data:image/png;base64,AQID")
-    expect(html).toContain('aria-label="Close image preview"')
-  })
-
   it("renders create_agent trace summary in English", () => {
     const history: BotUIMessage[] = [
       {
@@ -641,7 +628,7 @@ describe("BotChat", () => {
     expect(html).toContain("Create agent api-worker (demo-agent)")
   })
 
-  it("renders MessageScrollerItem without content-visibility auto so initial bottom scroll height is exact", () => {
+  it("renders every message as a ChatMessage without content-visibility auto so initial bottom scroll height is exact", () => {
     const history: BotUIMessage[] = Array.from({ length: 30 }, (_, index) => ({
       id: `m-${String(index)}`,
       role: index % 2 === 0 ? "user" : "assistant",
@@ -661,7 +648,7 @@ describe("BotChat", () => {
         onEffortChange={() => {}}
       />,
     )
-    expect(html).toContain('data-slot="message-scroller-item"')
+    expect(countOccurrences(html, 'class="ds-chat-message ')).toBe(30)
     expect(html).not.toContain("[content-visibility:auto]")
     expect(html).not.toContain("[contain-intrinsic-size:auto_10rem]")
   })
@@ -840,7 +827,7 @@ describe("BotView history cache rendering", () => {
   })
 
 
-  it("shows Send button when draft text is present and keeps it hidden when empty or whitespace-only", () => {
+  it("enables Send when draft text is present and keeps it disabled when empty or whitespace-only", () => {
     setBotDraft("local", TEST_BOT.id, { text: "   ", selectionStart: 3, selectionEnd: 3 })
     const whitespaceHtml = renderToStaticMarkup(
       <BotChat
@@ -855,7 +842,7 @@ describe("BotView history cache rendering", () => {
         onEffortChange={() => {}}
       />,
     )
-    expect(whitespaceHtml).not.toContain('aria-label="Send"')
+    expect(whitespaceHtml).toMatch(/disabled="" aria-label="Send"/)
 
     setBotDraft("local", SECOND_BOT.id, { text: "Check build status", selectionStart: 18, selectionEnd: 18 })
     const typedHtml = renderToStaticMarkup(
@@ -873,13 +860,12 @@ describe("BotView history cache rendering", () => {
     )
     expect(typedHtml).toContain('placeholder="Ask Planner"')
     expect(typedHtml).toContain('aria-label="Send"')
-    expect(typedHtml).toContain('data-composer-send=""')
+    expect(typedHtml).not.toMatch(/disabled="" aria-label="Send"/)
   })
 
-  it("maps effort choices with Gemini-style descriptions and renders checked ThinkingLevelMenuItems", async () => {
-    const { DropdownMenu } = await import("@/components/ui/dropdown-menu")
+  it("maps effort choices with Gemini-style descriptions and renders a checked ThinkingLevelMenu", async () => {
     const { DEFAULT_EFFORT, effortChoices } = await import("./effort")
-    const { ThinkingLevelMenuItems } = await import("./thinking-menu")
+    const { ThinkingLevelMenu, thinkingLevelItems } = await import("./thinking-menu")
 
     const choices = effortChoices(TEST_EFFORTS, "medium")
     expect(choices).toEqual([
@@ -890,9 +876,7 @@ describe("BotView history cache rendering", () => {
     ])
 
     const html = renderToStaticMarkup(
-      <DropdownMenu open>
-        <ThinkingLevelMenuItems choices={choices} value="medium" onChange={() => {}} />
-      </DropdownMenu>,
+      <ThinkingLevelMenu choices={choices} currentLabel="Medium" defaultOpen disabled={false} value="medium" onChange={() => {}} />,
     )
     expect(html).toContain("Thinking level")
     expect(html).toContain("Default")
@@ -903,33 +887,51 @@ describe("BotView history cache rendering", () => {
     expect(html).toContain("Balanced depth")
     expect(html).toContain("High")
     expect(html).toContain("Extra thorough")
-    expect(html).toContain('data-effort-option="medium"')
-    expect(html).toContain('aria-checked="true"')
+    expect(countOccurrences(html, 'role="menuitemradio"')).toBe(4)
+    expect(countOccurrences(html, 'aria-checked="true"')).toBe(1)
+    expect(html).toMatch(/role="menuitemradio" aria-checked="true">(?:(?!<\/li>).)*Medium/)
+
+    const onChange = vi.fn()
+    const [group] = thinkingLevelItems(choices, "medium", onChange)
+    if (group?.type !== "group") throw new Error("expected a thinking level group")
+    for (const item of group.items) if (item.type !== "separator" && item.type !== "group") item.onClick?.()
+    expect(onChange.mock.calls).toEqual([[null], ["low"], ["medium"], ["high"]])
   })
 
-  it("renders slash command menu when typing / in BotChat", () => {
-    setBotDraft("local", TEST_BOT.id, { text: "/", selectionStart: 1, selectionEnd: 1 })
-    const allCommandsHtml = renderToStaticMarkup(
-      <BotChat
-        actions={null}
-        bot={TEST_BOT}
-        efforts={TEST_EFFORTS}
-        history={[]}
-        replying={null}
-        savingEffort={false}
-        subtitle="Demo · model-a · Medium"
-        place="local"
-        onEffortChange={() => {}}
-      />,
-    )
-    expect(allCommandsHtml).toContain('data-slot="prompt-input-slash-menu"')
-    expect(allCommandsHtml).toContain('data-slash-command="agents"')
-    expect(allCommandsHtml).toContain('data-slash-command="status"')
-    expect(allCommandsHtml).toContain('data-slash-command="summarize"')
-    expect(allCommandsHtml).toContain('data-slash-command="help"')
+  it("offers the slash commands as a composer mention source that inserts the command prompt", async () => {
+    const { useBotComposer } = await import("./use-composer")
+    const { botSlashCommands } = await import("./commands")
+    vi.stubGlobal("requestAnimationFrame", vi.fn())
+    const onValueChange = vi.fn()
+    const captured: { composer?: ReturnType<typeof useBotComposer> } = {}
+    function Probe() {
+      captured.composer = useBotComposer({
+        value: "/",
+        onValueChange,
+        onSubmit: () => {},
+        initialHistory: [],
+        commands: botSlashCommands(),
+        textareaRef: { current: null },
+      })
+      return null
+    }
+    renderToStaticMarkup(<Probe />)
+    const composer = captured.composer
+    const source = composer?.mentions[0]
+    expect(source?.trigger).toBe("/")
+    expect(source?.items.map((item) => item.id)).toEqual(["agents", "status", "summarize", "help"])
+    const { filterMentionItems } = await import("rift-ds/components/Mention/mentions")
+    const filtered = filterMentionItems(source?.items ?? [], "ag").map((item) => item.id)
+    expect(filtered).toContain("agents")
+    expect(filtered).not.toContain("help")
 
-    setBotDraft("local", TEST_BOT.id, { text: "/ag", selectionStart: 3, selectionEnd: 3 })
-    const filteredHtml = renderToStaticMarkup(
+    const agents = source?.items[0]
+    if (agents === undefined) throw new Error("expected the agents command")
+    composer?.onMentionSelect(agents)
+    expect(onValueChange).toHaveBeenCalledWith("Check on my active agents and report their current status.")
+
+    setBotDraft("local", TEST_BOT.id, { text: "/", selectionStart: 1, selectionEnd: 1 })
+    const html = renderToStaticMarkup(
       <BotChat
         actions={null}
         bot={TEST_BOT}
@@ -942,8 +944,91 @@ describe("BotView history cache rendering", () => {
         onEffortChange={() => {}}
       />,
     )
-    expect(filteredHtml).toContain('data-slash-command="agents"')
-    expect(filteredHtml).not.toContain('data-slash-command="help"')
+    expect(html).toContain("ds-composer--mentions")
+    expect(html).toContain('aria-autocomplete="list"')
+
+    setBotDraft("local", TEST_BOT.id, { text: "run /help", selectionStart: 9, selectionEnd: 9 })
+    const midSentenceHtml = renderToStaticMarkup(
+      <BotChat
+        actions={null}
+        bot={TEST_BOT}
+        efforts={TEST_EFFORTS}
+        history={[]}
+        replying={null}
+        savingEffort={false}
+        subtitle="Demo · model-a · Medium"
+        place="local"
+        onEffortChange={() => {}}
+      />,
+    )
+    expect(midSentenceHtml).not.toContain("ds-composer--mentions")
+  })
+
+  it("keeps composer Enter, history and focus behaviour on the Rift composer", async () => {
+    const { useBotComposer } = await import("./use-composer")
+    const { botSlashCommands } = await import("./commands")
+    vi.stubGlobal("requestAnimationFrame", vi.fn())
+    const focus = vi.fn()
+    const onSubmit = vi.fn()
+    const onValueChange = vi.fn()
+    const probe = (value: string) => {
+      const captured: { composer?: ReturnType<typeof useBotComposer> } = {}
+      function Probe() {
+        captured.composer = useBotComposer({
+          value,
+          onValueChange,
+          onSubmit,
+          initialHistory: ["earlier prompt"],
+          commands: botSlashCommands(),
+          textareaRef: { current: { focus } as unknown as HTMLTextAreaElement },
+        })
+        return null
+      }
+      renderToStaticMarkup(<Probe />)
+      if (captured.composer === undefined) throw new Error("expected the composer hook")
+      return captured.composer
+    }
+    const keyDown = (key: string, init: { altKey?: boolean; isComposing?: boolean; value?: string } = {}) => {
+      const value = init.value ?? ""
+      return {
+        key,
+        shiftKey: false,
+        altKey: init.altKey ?? false,
+        ctrlKey: false,
+        metaKey: false,
+        nativeEvent: { isComposing: init.isComposing ?? false },
+        currentTarget: { selectionStart: value.length, selectionEnd: value.length },
+        preventDefault: vi.fn(),
+      } as unknown as Parameters<ReturnType<typeof useBotComposer>["onKeyDown"]>[0]
+    }
+
+    const composing = probe("こんにちは")
+    composing.onKeyDown(keyDown("Enter", { isComposing: true, value: "こんにちは" }))
+    composing.submit("こんにちは")
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    const altEnter = probe("draft")
+    altEnter.onKeyDown(keyDown("Enter", { altKey: true, value: "draft" }))
+    altEnter.submit("draft")
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    const plain = probe("ship it")
+    plain.onKeyDown(keyDown("Enter", { value: "ship it" }))
+    plain.submit("ship it")
+    expect(onSubmit).toHaveBeenCalledWith({ text: "ship it", files: [] })
+    expect(focus).toHaveBeenCalled()
+
+    const slash = probe("/ag")
+    const preventSlash = vi.fn()
+    slash.onKeyDown({ ...keyDown("ArrowUp", { value: "/ag" }), preventDefault: preventSlash })
+    expect(preventSlash).not.toHaveBeenCalled()
+
+    for (const value of ["/zzz", "hello /a"]) {
+      const recalled = probe(value)
+      recalled.onKeyDown(keyDown("ArrowUp", { value }))
+      expect(onValueChange).toHaveBeenLastCalledWith("earlier prompt")
+    }
+    expect(probe("hello /a").mentions).toEqual([])
   })
 })
 
@@ -1536,7 +1621,7 @@ function countOccurrences(haystack: string, needle: string): number {
 }
 
 const TOOL_CALL = 'data-slot="tool-call"'
-const STEP_TRIGGER = 'data-slot="tool-call-trigger"'
+const STEP_TRIGGER = 'class="ds-tool-call__header"'
 
 describe("AssistantParts renders every call as its own thin row", () => {
   it("renders three consecutive bash calls as three compact lines, each with its own dropdown", () => {
@@ -1552,8 +1637,8 @@ describe("AssistantParts renders every call as its own thin row", () => {
     expect(countOccurrences(html, ">Done</span>")).toBe(3)
     for (const command of ["git status", "pnpm test", "pnpm build"]) expect(html).toContain(command)
     expect(countOccurrences(html, STEP_TRIGGER)).toBe(3)
-    expect(html).not.toContain(">Output<")
-    expect(html).not.toContain('aria-expanded="true"')
+    expect(countOccurrences(html, 'class="ds-tool-call__header" aria-expanded="false"')).toBe(3)
+    expect(html).not.toContain('class="ds-tool-call__header" aria-expanded="true"')
     expect(html).not.toContain("×")
   })
 
@@ -1636,7 +1721,7 @@ describe("AssistantParts renders every call as its own thin row", () => {
     ]
 
     const html = renderToStaticMarkup(<AssistantParts parts={parts} streaming={false} />)
-    expect(countOccurrences(html, 'data-slot="reasoning-trigger"')).toBe(1)
+    expect(countOccurrences(html, 'class="ds-reasoning__trigger"')).toBe(1)
     expect(html).toContain(">Reasoned</span>")
     expect(html).not.toContain("Thought")
     expect(countOccurrences(html, TOOL_CALL)).toBe(3)

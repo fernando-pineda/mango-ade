@@ -78,6 +78,10 @@ function createLinkDom() {
       this.attributes.delete(name)
     }
 
+    getAttributeNames(): string[] {
+      return [...this.attributes.keys()]
+    }
+
     appendChild<T extends MockNode>(node: T): T {
       this.removeChild(node)
       node.parentElement = this
@@ -292,14 +296,14 @@ describe("Markdown", () => {
     vi.unstubAllGlobals()
   })
 
-  it("renders external links as anchors without Streamdown link-safety modal buttons", () => {
+  it("renders external links as anchors without link-safety modal buttons", () => {
     const html = renderToStaticMarkup(
       <Markdown>{"Visit [Mango](https://mango.app/docs?tab=mobile) or http://localhost:3000"}</Markdown>,
     )
 
     expect(html).toContain('<a ')
     expect(html).toContain('href="https://mango.app/docs?tab=mobile"')
-    expect(html).toContain('href="http://localhost:3000/"')
+    expect(html).toContain('href="http://localhost:3000"')
     expect(html).not.toContain("<button")
     expect(html).not.toContain("Open external link")
   })
@@ -332,26 +336,24 @@ describe("Markdown", () => {
     expect(openUrlMock).toHaveBeenNthCalledWith(2, "http://example.com/status")
   })
 
-  it("does not invoke openUrl for incomplete streaming links or anchor links", () => {
+  it("does not invoke openUrl for anchor links and keeps an unfinished link label as text", () => {
     const dom = createLinkDom()
     const root = createRoot(dom.container as unknown as HTMLElement)
 
     act(() => {
-      root.render(<Markdown isAnimating>{"[Section](#details) and [Loading](https://example.com/incomplete"}</Markdown>)
+      root.render(<Markdown>{"[Section](#details) and [Loading](https://example.com/incomplete"}</Markdown>)
     })
 
     const anchors = dom.findAnchors()
-    expect(anchors).toHaveLength(2)
+    expect(anchors.map((anchor) => anchor.textContent)).toEqual(["Section", "https://example.com/incomplete"])
+    expect(dom.container.textContent).toContain("[Loading](")
 
     let anchorEvent: { defaultPrevented: boolean } | undefined
-    let incompleteEvent: { defaultPrevented: boolean } | undefined
     act(() => {
       anchorEvent = anchors[0]?.click()
-      incompleteEvent = anchors[1]?.click()
     })
 
     expect(anchorEvent?.defaultPrevented).toBe(false)
-    expect(incompleteEvent?.defaultPrevented).toBe(true)
     expect(openUrlMock).not.toHaveBeenCalled()
   })
 })

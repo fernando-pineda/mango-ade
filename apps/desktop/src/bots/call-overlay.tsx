@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react"
+import {
+  Alert,
+  Badge,
+  Button,
+  ChatMessage,
+  Heading,
+  IconButton,
+  Input,
+  Meter,
+  Panel,
+  StatusDot,
+  Stack,
+  Text,
+} from "rift-ds"
 
-import { MicIcon } from "@/components/animate-ui/icons/mic"
-import { SendIcon } from "@/components/animate-ui/icons/send"
-import { MicOffIcon, PhoneIcon, PhoneOffIcon, Volume2Icon } from "./call-icons"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 
 import { BotAvatar } from "./bot-avatar"
@@ -274,6 +283,33 @@ function phaseAvatarState(phase: CallLivePhase): "idle" | "working" | "thinking"
   return "idle"
 }
 
+function CallControl({
+  label,
+  caption,
+  ...props
+}: Omit<ComponentProps<typeof IconButton>, "label" | "tooltip"> & { label: string; caption: string }) {
+  return (
+    <Stack align="center" gap="100">
+      <IconButton label={label} tooltip={false} {...props} />
+      <Text as="span" tier="caption" tone="neutral">
+        {caption}
+      </Text>
+    </Stack>
+  )
+}
+
+function overlayClass(mobile: boolean, desktopSize: string): string {
+  return mobile
+    ? "mobile-safe-top mobile-safe-bottom fixed inset-0 z-50"
+    : cn("fixed right-5 bottom-5 z-50 shadow-2xl", desktopSize)
+}
+
+function phaseDot(phase: CallLivePhase): "warning" | "info" | "positive" {
+  if (phase === "speaking") return "warning"
+  if (phase === "thinking") return "info"
+  return "positive"
+}
+
 export function IncomingCallCard({
   call,
   ringtoneMuted,
@@ -286,98 +322,62 @@ export function IncomingCallCard({
   mobile: boolean
 }) {
   return (
-    <div
-      className={cn(
-        mobile
-          ? "mobile-safe-top mobile-safe-bottom fixed inset-0 z-50 flex flex-col items-center justify-between bg-[#0a0c10] px-6 py-10 text-white"
-          : "fixed right-5 bottom-5 z-50 flex w-[340px] flex-col gap-5 rounded-2xl border border-white/[0.12] bg-[#14161b]/95 p-5 text-white shadow-2xl backdrop-blur-md",
-      )}
-      data-call-overlay="incoming"
+    <Panel
+      bordered={!mobile}
+      className={overlayClass(mobile, "w-[340px]")}
       data-call-id={call.callId}
+      data-call-overlay="incoming"
     >
-      <div className={cn("flex flex-col items-center text-center", mobile ? "mt-10 gap-5" : "gap-3")}>
-        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 text-[11px] font-medium tracking-wide text-emerald-300 uppercase">
-          Incoming bot call
-        </span>
-        <div className="relative flex items-center justify-center">
-          <span
-            aria-hidden
-            className="absolute inset-0 -m-3 animate-ping rounded-full border-2 border-emerald-400/35"
-          />
-          <span
-            aria-hidden
-            className="absolute inset-0 -m-1.5 rounded-full border border-emerald-400/50"
-          />
-          <div className="relative overflow-hidden rounded-full bg-white/[0.08] p-2">
-            <BotAvatar avatar={call.botAvatar} size={mobile ? 96 : 68} state="working" />
-          </div>
-        </div>
-        <div className="space-y-1">
-          <h2 className={cn("font-semibold tracking-tight", mobile ? "text-2xl" : "text-lg")}>
+      <Stack align="center" className={mobile ? "flex-1 py-10" : undefined} gap="400" justify={mobile ? "between" : undefined}>
+        <Stack align="center" gap="300">
+          <Badge label="Incoming bot call" variant="positive" />
+          <BotAvatar avatar={call.botAvatar} size={mobile ? 96 : 68} state="working" />
+          <Heading align="center" level={2} tier={mobile ? "heading-2" : "heading-3"}>
             {call.botName}
-          </h2>
-          <p className="max-w-xs text-[13px] leading-snug text-white/70">{call.reason}</p>
-        </div>
-      </div>
-
-      <div className="flex w-full flex-col items-center gap-4">
-        <Button
-          className="h-8 rounded-full border-white/[0.12] bg-white/[0.06] px-3 text-[12px] text-white/80 hover:bg-white/[0.12]"
-          data-call-mute-ring=""
-          size="sm"
-          type="button"
-          variant="outline"
-          onClick={() => {
-            setRingtoneMuted(!ringtoneMuted)
-          }}
-        >
-          <Volume2Icon size={14} />
-          {ringtoneMuted ? "Ringtone muted" : "Mute ringtone"}
-        </Button>
-
-        <div className="flex w-full items-center justify-center gap-6">
-          <div className="flex flex-col items-center gap-1.5">
-            <Button
-              aria-label="Decline call"
-              className={cn(
-                "rounded-full bg-red-600 text-white hover:bg-red-500",
-                mobile ? "size-16" : "size-13",
-              )}
+          </Heading>
+          <Text align="center" tier="caption" tone="neutral">
+            {call.reason}
+          </Text>
+        </Stack>
+        <Stack align="center" gap="400">
+          <Button
+            data-call-mute-ring=""
+            iconLeft={ringtoneMuted ? "volume_off" : "volume_up"}
+            label={ringtoneMuted ? "Ringtone muted" : "Mute ringtone"}
+            size="compact"
+            variant="tertiary"
+            onClick={() => {
+              setRingtoneMuted(!ringtoneMuted)
+            }}
+          />
+          <Stack direction="row" gap="500">
+            <CallControl
+              caption="Decline"
               data-call-action="decline"
               disabled={busy}
-              size="icon-lg"
-              type="button"
+              icon="call_end"
+              label="Decline call"
+              tone="destructive"
+              variant="primary"
               onClick={() => {
                 void rejectIncomingCall()
               }}
-            >
-              <PhoneOffIcon size={mobile ? 26 : 22} />
-            </Button>
-            <span className="text-[11px] text-white/65">Decline</span>
-          </div>
-
-          <div className="flex flex-col items-center gap-1.5">
-            <Button
-              aria-label="Accept call"
-              className={cn(
-                "rounded-full bg-emerald-600 text-white hover:bg-emerald-500",
-                mobile ? "size-16" : "size-13",
-              )}
+            />
+            <CallControl
+              caption="Accept"
               data-call-action="accept"
               disabled={busy}
-              size="icon-lg"
-              type="button"
+              icon="call"
+              label="Accept call"
+              variant="primary"
               onClick={() => {
                 void acceptIncomingCall()
               }}
-            >
-              <PhoneIcon animate loop size={mobile ? 26 : 22} />
-            </Button>
-            <span className="text-[11px] text-white/65">Accept</span>
-          </div>
-        </div>
-      </div>
-    </div>
+            />
+          </Stack>
+        </Stack>
+      </Stack>
+    </Panel>
   )
 }
 
@@ -427,232 +427,154 @@ export function ActiveCallPanel({
   const levelPercent = Math.min(100, Math.round(audioLevel * 100))
 
   return (
-    <div
-      className={cn(
-        mobile
-          ? "mobile-safe-top mobile-safe-bottom fixed inset-0 z-50 flex flex-col bg-[#08090c] text-white"
-          : "fixed right-5 bottom-5 z-50 flex h-[540px] w-[380px] flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#12141a]/98 text-white shadow-2xl backdrop-blur-md",
-      )}
-      data-call-overlay="active"
+    <Panel
+      bordered={!mobile}
+      className={cn(overlayClass(mobile, "h-[540px] w-[380px]"), "overflow-hidden")}
       data-call-id={call.callId}
+      data-call-overlay="active"
       data-call-phase={phase}
+      padding="none"
     >
-      <div className="flex flex-col items-center gap-3 border-b border-white/[0.08] px-5 pt-5 pb-4 text-center">
-        <div className="relative flex items-center justify-center">
-          {phase === "speaking" || recording ? (
-            <span
-              aria-hidden
-              className={cn(
-                "absolute inset-0 -m-2.5 animate-pulse rounded-full border-2",
-                phase === "speaking" ? "border-amber-400/50" : "border-emerald-400/50",
-              )}
-            />
-          ) : null}
-          <div className="relative overflow-hidden rounded-full bg-white/[0.08] p-1.5">
-            <BotAvatar avatar={call.botAvatar} size={mobile ? 76 : 60} state={phaseAvatarState(phase)} />
-          </div>
-        </div>
-        <div className="space-y-0.5">
-          <h2 className="text-[17px] font-semibold tracking-tight">{call.botName}</h2>
-          <div className="flex items-center justify-center gap-2 text-[12px] text-white/65">
-            <span
-              className={cn(
-                "inline-block size-2 rounded-full",
-                phase === "speaking"
-                  ? "bg-amber-400"
-                  : phase === "thinking"
-                    ? "bg-sky-400"
-                    : "bg-emerald-400",
-              )}
-            />
-            <span data-call-status="">{phaseLabel(phase, recording)}</span>
-            <span>·</span>
-            <span className="font-mono tabular-nums" data-call-timer="">
-              {timer}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex w-full max-w-[220px] items-center gap-2">
-          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.1]">
-            <div
-              className={cn(
-                "h-full rounded-full transition-all duration-100",
-                muted ? "bg-white/20" : recording ? "bg-emerald-400" : "bg-amber-400/80",
-              )}
-              data-call-level=""
-              style={{ width: `${String(Math.max(4, levelPercent))}%` }}
-            />
-          </div>
+      <Stack align="center" className="px-5 pt-5" gap="200">
+        <BotAvatar avatar={call.botAvatar} size={mobile ? 76 : 60} state={phaseAvatarState(phase)} />
+        <Heading align="center" level={2} tier="heading-3">
+          {call.botName}
+        </Heading>
+        <Stack align="center" direction="row" gap="200">
+          <StatusDot decorative pulse={phase === "speaking" || recording} variant={phaseDot(phase)} />
+          <Text as="span" data-call-status="" tier="caption" tone="neutral">
+            {phaseLabel(phase, recording)}
+          </Text>
+          <Text numeric as="span" data-call-timer="" tier="caption" tone="neutral">
+            {timer}
+          </Text>
+        </Stack>
+        <Stack align="center" className="w-full max-w-[260px]" direction="row" gap="200">
+          <Meter
+            className="flex-1"
+            data-call-level=""
+            label="Microphone level"
+            size="compact"
+            value={muted ? 0 : levelPercent}
+            variant={muted ? "neutral" : recording ? "positive" : "warning"}
+          />
           <Button
-            className="h-6 px-1.5 text-[11px] text-white/65 hover:bg-white/[0.08] hover:text-white"
             data-call-vad-toggle=""
-            size="xs"
-            type="button"
-            variant="ghost"
+            label={autoVad ? "Auto-VAD" : "Tap-to-talk"}
+            size="compact"
+            variant="tertiary"
             onClick={() => {
               setCallAutoVad(!autoVad)
             }}
-          >
-            {autoVad ? "Auto-VAD" : "Tap-to-talk"}
-          </Button>
-        </div>
-      </div>
+          />
+        </Stack>
+      </Stack>
 
-      <div
-        ref={transcriptRef}
-        className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 py-3"
-        data-call-transcript=""
-      >
+      <div ref={transcriptRef} className="min-h-0 flex-1 overflow-y-auto px-4" data-call-transcript="">
         {call.turns.length === 0 ? (
-          <p className="py-6 text-center text-[12px] text-white/45">
+          <Text align="center" className="py-6" tier="caption" tone="neutral">
             Connected. Speak naturally whenever you are ready.
-          </p>
+          </Text>
         ) : (
-          call.turns.map((turn, index) => (
-            <div
-              key={`${String(turn.atMs)}-${String(index)}`}
-              className={cn("flex", turn.speaker === "user" ? "justify-end" : "justify-start")}
-            >
-              <div
-                className={cn(
-                  "max-w-[85%] rounded-2xl px-3.5 py-2 text-[13px] leading-snug",
-                  turn.speaker === "user"
-                    ? "bg-emerald-600/25 text-emerald-50"
-                    : "bg-white/[0.08] text-white/90",
-                )}
+          <Stack gap="200">
+            {call.turns.map((turn, index) => (
+              <ChatMessage
+                key={`${String(turn.atMs)}-${String(index)}`}
+                bubble
+                author={turn.speaker === "user" ? "You" : call.botName}
+                role={turn.speaker === "user" ? "user" : "assistant"}
+                size="compact"
               >
-                <p className="mb-0.5 text-[10px] font-medium tracking-wide text-white/45 uppercase">
-                  {turn.speaker === "user" ? "You" : call.botName}
-                </p>
-                <p>{turn.text}</p>
-              </div>
-            </div>
-          ))
+                {turn.text}
+              </ChatMessage>
+            ))}
+          </Stack>
         )}
       </div>
 
-      {displayError ? (
-        <p className="border-t border-red-500/20 bg-red-500/10 px-4 py-2 text-[11.5px] text-red-200">
-          {displayError}
-        </p>
-      ) : null}
+      {displayError ? <Alert description={displayError} size="compact" variant="error" /> : null}
 
-      <div className="border-t border-white/[0.08] px-4 py-3">
+      <Stack className="px-4 pb-4" gap="300">
         <form
-          className="mb-3 flex items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault()
             sendTypedTurn()
           }}
         >
           <Input
-            className="h-8 border-white/[0.12] bg-white/[0.06] text-[12.5px] text-white placeholder:text-white/40"
+            action={
+              <IconButton
+                disabled={busy || draft.trim() === ""}
+                icon="send"
+                label="Send spoken line"
+                size="compact"
+                type="submit"
+                variant="tertiary"
+              />
+            }
+            aria-label="Type a line"
             disabled={busy}
             placeholder="Type a quick line if mic is unavailable…"
+            size="compact"
             value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value)
-            }}
+            onValueChange={setDraft}
           />
-          <Button
-            aria-label="Send spoken line"
-            className="h-8 shrink-0"
-            disabled={busy || draft.trim() === ""}
-            size="icon-sm"
-            type="submit"
-            variant="secondary"
-          >
-            <SendIcon size={14} />
-          </Button>
         </form>
 
-        <div className="flex items-center justify-center gap-4">
-          <div className="flex flex-col items-center gap-1">
-            <Button
-              aria-label={muted ? "Unmute microphone" : "Mute microphone"}
-              className={cn(
-                "size-12 rounded-full",
-                muted
-                  ? "bg-white text-black hover:bg-white/90"
-                  : "border-white/[0.15] bg-white/[0.08] text-white hover:bg-white/[0.15]",
-              )}
-              data-call-action="mute"
-              size="icon-lg"
-              type="button"
-              variant={muted ? "default" : "outline"}
-              onClick={() => {
-                setCallMuted(!muted)
-              }}
-            >
-              {muted ? <MicOffIcon size={20} /> : <MicIcon size={20} />}
-            </Button>
-            <span className="text-[10.5px] text-white/60">{muted ? "Unmute" : "Mute"}</span>
-          </div>
-
+        <Stack direction="row" gap="400" justify="center">
+          <CallControl
+            caption={muted ? "Unmute" : "Mute"}
+            data-call-action="mute"
+            icon={muted ? "mic_off" : "mic"}
+            label={muted ? "Unmute microphone" : "Mute microphone"}
+            tone="neutral"
+            variant={muted ? "primary" : "secondary"}
+            onClick={() => {
+              setCallMuted(!muted)
+            }}
+          />
           {!autoVad && micReady ? (
-            <div className="flex flex-col items-center gap-1">
-              <Button
-                aria-label={recording ? "Send recording" : "Hold or tap to speak"}
-                className={cn(
-                  "size-12 rounded-full",
-                  recording
-                    ? "bg-emerald-500 text-white hover:bg-emerald-400"
-                    : "border-white/[0.15] bg-white/[0.08] text-white hover:bg-white/[0.15]",
-                )}
-                data-call-action="ptt"
-                disabled={muted || busy}
-                size="icon-lg"
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  if (recording) stopRecording()
-                  else startRecording()
-                }}
-              >
-                <MicIcon size={20} />
-              </Button>
-              <span className="text-[10.5px] text-white/60">{recording ? "Send" : "Talk"}</span>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center gap-1">
-              <Button
-                aria-label="Interrupt bot speech"
-                className="size-12 rounded-full border-white/[0.15] bg-white/[0.08] text-white hover:bg-white/[0.15]"
-                data-call-action="interrupt"
-                disabled={phase !== "speaking"}
-                size="icon-lg"
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  stopCurrentSpeech()
-                }}
-              >
-                <Volume2Icon size={20} />
-              </Button>
-              <span className="text-[10.5px] text-white/60">Interrupt</span>
-            </div>
-          )}
-
-          <div className="flex flex-col items-center gap-1">
-            <Button
-              aria-label="End call"
-              className="size-12 rounded-full bg-red-600 text-white hover:bg-red-500"
-              data-call-action="end"
-              disabled={busy}
-              size="icon-lg"
-              type="button"
+            <CallControl
+              caption={recording ? "Send" : "Talk"}
+              data-call-action="ptt"
+              disabled={muted || busy}
+              icon="mic"
+              label={recording ? "Send recording" : "Hold or tap to speak"}
+              variant={recording ? "primary" : "secondary"}
               onClick={() => {
-                void hangupActiveCall()
+                if (recording) stopRecording()
+                else startRecording()
               }}
-            >
-              <PhoneOffIcon size={20} />
-            </Button>
-            <span className="text-[10.5px] text-white/60">End</span>
-          </div>
-        </div>
-      </div>
-    </div>
+            />
+          ) : (
+            <CallControl
+              caption="Interrupt"
+              data-call-action="interrupt"
+              disabled={phase !== "speaking"}
+              icon="volume_up"
+              label="Interrupt bot speech"
+              tone="neutral"
+              variant="secondary"
+              onClick={() => {
+                stopCurrentSpeech()
+              }}
+            />
+          )}
+          <CallControl
+            caption="End"
+            data-call-action="end"
+            disabled={busy}
+            icon="call_end"
+            label="End call"
+            tone="destructive"
+            variant="primary"
+            onClick={() => {
+              void hangupActiveCall()
+            }}
+          />
+        </Stack>
+      </Stack>
+    </Panel>
   )
 }
 

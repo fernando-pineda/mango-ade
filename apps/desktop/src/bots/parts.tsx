@@ -1,31 +1,17 @@
 import { useLayoutEffect, useRef, useState } from "react"
 import type { DynamicToolUIPart, UIMessage } from "ai"
+import { ArtifactPanel, CodeBlock, Figure, Reasoning, Stack, ToolCall, type ToolCallStatus } from "rift-ds"
 import * as v from "valibot"
 
-import { FileIcon } from "@/components/animate-ui/icons/file"
 import { Markdown } from "@/components/markdown"
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockLine,
-  CodeBlockTitle,
-} from "@/components/ui/code-block"
-import { CollapsibleTrigger } from "@/components/ui/collapsible"
-import { TraceCollapsible, TraceCollapsibleContent } from "@/components/ui/trace"
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
-import { cn } from "@/lib/utils"
 
-import { CollapsibleText } from "./collapsible-text"
 import { BotApiErrorCard } from "./error-card"
 import { splitAssistantErrorSuffix } from "./error-format"
 import { actionSchema, outcomeSchema, type BotAction, type BotOutcome } from "./ipc"
 
 type Part = UIMessage["parts"][number]
 type ReasoningPart = Extract<Part, { type: "reasoning" }>
-type ToolStatus = "running" | "error" | undefined
 type ArtifactAction = Extract<BotAction, { name: "show_artifact" }>
 
 function asAction(part: DynamicToolUIPart): BotAction | null {
@@ -137,123 +123,57 @@ function compactInputSummary(action: BotAction | null, input: DynamicToolUIPart[
   return formatted === null ? null : formatted.replace(/\s+/g, " ").trim()
 }
 
+const DETAIL_MAX_HEIGHT = 176
+const RUN_VISIBLE_ROWS = 5
+
 function screenshotSource(data: string): string {
   return `data:image/png;base64,${data}`
 }
 
-function CodeArtifactContent({ code, language }: { code: string; language: string }) {
-  const lines = useHighlightedCode(code, language)
-  return (
-    <CodeBlockContent className="max-h-[480px] scroll-fade-y" lineNumbers>
-      {lines.map((line, index) => (
-        <CodeBlockLine key={index}>{line}</CodeBlockLine>
-      ))}
-    </CodeBlockContent>
-  )
-}
-
 function ArtifactView({ action }: { action: ArtifactAction }) {
+  const language = action.kind === "html" ? "html" : action.kind === "code" ? (action.language ?? "") : "markdown"
+  const lines = useHighlightedCode(action.content, language)
   return (
-    <CodeBlock className="bg-card">
-      <CodeBlockHeader className="border-b pb-2.5">
-        <CodeBlockTitle className="flex items-center gap-2">
-          <FileIcon size={14} />
-          <span className="truncate">{action.title}</span>
-        </CodeBlockTitle>
-        <CodeBlockActions>
-          <CodeBlockCopyButton value={action.content} />
-        </CodeBlockActions>
-      </CodeBlockHeader>
-      {action.kind === "html" ? (
-        <iframe className="h-[400px] w-full bg-white" sandbox="" srcDoc={action.content} title={action.title} />
-      ) : action.kind === "code" ? (
-        <CodeArtifactContent code={action.content} language={action.language ?? ""} />
-      ) : (
-        <div className="max-h-[480px] overflow-y-auto px-3 py-3 text-sm">
-          <Markdown>{action.content}</Markdown>
-        </div>
-      )}
-    </CodeBlock>
+    <ArtifactPanel
+      code={action.content}
+      frameTitle={action.title}
+      html={action.kind === "html" ? action.content : undefined}
+      icon="draft"
+      language={language}
+      layout="inline"
+      lines={lines}
+      sandbox=""
+      title={action.title}
+    >
+      {action.kind === "markdown" ? <Markdown size="sm">{action.content}</Markdown> : undefined}
+    </ArtifactPanel>
   )
 }
 
-function ToolDetailCodeBlock({
-  title,
-  value,
-  variant = "default",
-}: {
-  title: string
-  value: string
-  variant?: "default" | "destructive"
-}) {
-  const destructive = variant === "destructive"
-  return (
-    <CodeBlock className={destructive ? undefined : "bg-card dark:bg-card"} size="sm" variant={variant}>
-      <CodeBlockHeader>
-        <CodeBlockTitle>{title}</CodeBlockTitle>
-        <CodeBlockActions>
-          <CodeBlockCopyButton value={value} />
-        </CodeBlockActions>
-      </CodeBlockHeader>
-      <CollapsibleText
-        buttonContainerClassName="mx-2 mb-2"
-        collapsedMaxHeightClass="max-h-44"
-        fadeClassName={destructive ? "from-background" : "from-card"}
-        text={value}
-      >
-        <CodeBlockContent wrap>{value}</CodeBlockContent>
-      </CollapsibleText>
-    </CodeBlock>
-  )
-}
-
-const STEP_LINE_CLASS =
-  "flex h-4 w-full min-w-0 items-center gap-1.5 overflow-hidden text-left font-mono text-[11px] leading-4 whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
-
-const RUN_VISIBLE_ROWS = 5
-
-function StatusDot({ status }: { status: ToolStatus }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        "size-1.5 shrink-0 rounded-full",
-        status === "running" ? "animate-pulse bg-foreground motion-reduce:animate-none" : status === "error" ? "bg-destructive" : "bg-muted-foreground/40",
-      )}
-    />
-  )
+function ToolDetail({ title, value }: { title: string; value: string }) {
+  return <CodeBlock code={value} collapsible filename={title} maxHeight={DETAIL_MAX_HEIGHT} />
 }
 
 function ReasoningToggle({ parts, running }: { parts: ReasoningPart[]; running: boolean }) {
   return (
-    <TraceCollapsible className="w-full" data-slot="reasoning">
-      <CollapsibleTrigger className={cn(STEP_LINE_CLASS, "w-fit cursor-pointer")} data-slot="reasoning-trigger">
-        <StatusDot status={running ? "running" : undefined} />
-        <span>{running ? "Reasoning" : "Reasoned"}</span>
-      </CollapsibleTrigger>
-      <TraceCollapsibleContent className="flex flex-col gap-2 whitespace-pre-wrap">
-        {parts
-          .filter((part) => part.text.trim() !== "")
-          .map((part, index) => (
-            <p key={`reasoning-${String(index)}`}>{part.text}</p>
-          ))}
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+    <Reasoning data-slot="reasoning" doneLabel="Reasoned" size="compact" streaming={running} thinkingLabel="Reasoning">
+      {parts
+        .filter((part) => part.text.trim() !== "")
+        .map((part, index) => (
+          <p key={`reasoning-${String(index)}`}>{part.text}</p>
+        ))}
+    </Reasoning>
   )
 }
 
-function toolStatus(part: DynamicToolUIPart, streaming: boolean): ToolStatus {
+function toolStatus(part: DynamicToolUIPart, streaming: boolean): ToolCallStatus {
   const outcome = asOutcome(part)
   if (part.state === "output-error" || part.state === "output-denied" || outcome?.type === "failed") return "error"
-  if (part.state === "output-available") return undefined
+  if (part.state === "output-available") return "success"
   return streaming ? "running" : "error"
 }
 
-function toolStatusLabel(status: ToolStatus): string {
-  if (status === "running") return "Running"
-  if (status === "error") return "Failed"
-  return "Done"
-}
+const DATA_STATUS: Record<ToolCallStatus, string> = { pending: "pending", running: "running", success: "done", error: "error" }
 
 function ToolRow({
   part,
@@ -262,13 +182,12 @@ function ToolRow({
 }: {
   part: DynamicToolUIPart
   streaming: boolean
-  onToggle: (open: boolean, row: HTMLElement | null) => void
+  onToggle: (open: boolean, row: HTMLDivElement | null) => void
 }) {
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const rowRef = useRef<HTMLDivElement>(null)
   const action = asAction(part)
   const outcome = asOutcome(part)
   const status = toolStatus(part, streaming)
-  const summary = compactInputSummary(action, part.input)
   const inputText = formatInput(action, part.input)
   const errorText =
     part.state === "output-error"
@@ -278,40 +197,33 @@ function ToolRow({
         : outcome?.type === "failed"
           ? outcome.reason
           : null
-  const line = (
-    <>
-      <StatusDot status={status} />
-      <span className="max-w-[60%] shrink-0 truncate text-foreground/80">{toolLabel(part, action)}</span>
-      {summary === null ? null : <span className="min-w-0 flex-1 truncate">{summary}</span>}
-      <span className="sr-only" data-slot="tool-call-status">{toolStatusLabel(status)}</span>
-    </>
-  )
-  const lineClass = cn(STEP_LINE_CLASS, status === "error" && "text-destructive hover:text-destructive")
-
   const empty = inputText === null && errorText === null && outcome === null
 
   return (
-    <TraceCollapsible
-      className="w-full"
+    <ToolCall
+      ref={rowRef}
       data-slot="tool-call"
-      data-status={status ?? "done"}
-      disabled={empty}
+      data-status={DATA_STATUS[status]}
+      name={toolLabel(part, action)}
+      status={status}
+      summary={compactInputSummary(action, part.input) ?? undefined}
       onOpenChange={(open) => {
-        onToggle(open, triggerRef.current)
+        onToggle(open, rowRef.current)
       }}
     >
-      <CollapsibleTrigger ref={triggerRef} className={cn(lineClass, !empty && "cursor-pointer")} data-slot="tool-call-trigger">
-        {line}
-      </CollapsibleTrigger>
-      <TraceCollapsibleContent className="flex flex-col gap-2">
-        {inputText === null ? null : <ToolDetailCodeBlock title="Input" value={inputText} />}
-        {errorText === null ? null : <ToolDetailCodeBlock title="Error" value={errorText} variant="destructive" />}
-        {outcome?.type === "text" ? <ToolDetailCodeBlock title="Output" value={outcome.text} /> : null}
-        {outcome?.type === "image" ? (
-          <img alt="What the bot's screen showed" className="max-h-96 max-w-full self-start rounded-md border" src={screenshotSource(outcome.data)} />
-        ) : null}
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+      {empty ? null : (
+        <Stack gap="200">
+          {inputText === null ? null : <ToolDetail title="Input" value={inputText} />}
+          {errorText === null ? null : <ToolDetail title="Error" value={errorText} />}
+          {outcome?.type === "text" ? <ToolDetail title="Output" value={outcome.text} /> : null}
+          {outcome?.type === "image" ? (
+            <Figure caption="What the bot's screen showed">
+              <img alt="What the bot's screen showed" src={screenshotSource(outcome.data)} />
+            </Figure>
+          ) : null}
+        </Stack>
+      )}
+    </ToolCall>
   )
 }
 
@@ -333,11 +245,12 @@ function ToolRun({ parts, streaming }: { parts: DynamicToolUIPart[]; streaming: 
   }, [openIds])
 
   return (
-    <div
+    <Stack
       ref={viewportRef}
-      className={cn("flex min-w-0 flex-col border-l pl-2", overflowing && "max-h-20 overflow-y-auto scroll-fade-y")}
+      className={overflowing ? "max-h-48 overflow-y-auto" : undefined}
       data-capped={overflowing ? "true" : "false"}
       data-slot="tool-run"
+      gap="050"
       onScroll={(event) => {
         const viewport = event.currentTarget
         followRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 4
@@ -359,7 +272,7 @@ function ToolRun({ parts, streaming }: { parts: DynamicToolUIPart[]; streaming: 
           }}
         />
       ))}
-    </div>
+    </Stack>
   )
 }
 
@@ -427,14 +340,10 @@ export function AssistantParts({
             const { body, errorRaw } = splitAssistantErrorSuffix(segment.text)
             const retryHandler = segment.isLast && !streaming ? onRetryError : undefined
             return (
-              <div key={`text-${String(index)}`} className="min-w-0 space-y-2">
-                {body.length > 0 ? (
-                  <Markdown isAnimating={streaming && segment.isLast && errorRaw === null}>{body}</Markdown>
-                ) : null}
-                {errorRaw !== null ? (
-                  <BotApiErrorCard error={errorRaw} tone={tone} onRetry={retryHandler} />
-                ) : null}
-              </div>
+              <Stack key={`text-${String(index)}`} gap="200">
+                {body.length > 0 ? <Markdown>{body}</Markdown> : null}
+                {errorRaw !== null ? <BotApiErrorCard error={errorRaw} tone={tone} onRetry={retryHandler} /> : null}
+              </Stack>
             )
           }
         }

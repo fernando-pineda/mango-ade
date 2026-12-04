@@ -1,13 +1,12 @@
-import type { ComponentProps, MouseEvent } from "react"
-import { Streamdown, useIsCodeFenceIncomplete, type ExtraProps } from "streamdown"
+import { Children, isValidElement, type ComponentProps, type MouseEvent, type ReactElement, type ReactNode } from "react"
+import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown"
+import remarkGfm from "remark-gfm"
+import { CodeBlock, Prose } from "rift-ds"
+import { MarkdownCode, markdownComponents } from "rift-ds/markdown"
 
-import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block"
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 import { openUrl } from "@/lib/ipc"
 import { report } from "@/lib/report"
-import { cn } from "@/lib/utils"
-
-const INCOMPLETE_LINK_HREF = "streamdown:incomplete-link"
 
 function isExternalHttpUrl(href: string | undefined): href is string {
   if (!href) return false
@@ -19,26 +18,10 @@ function isExternalHttpUrl(href: string | undefined): href is string {
   }
 }
 
-function MarkdownLink({
-  children,
-  className,
-  href,
-  onClick,
-  rel = "noreferrer",
-  target = "_blank",
-  ...props
-}: ComponentProps<"a"> & ExtraProps) {
+function MarkdownLink({ children, href, ...props }: ComponentProps<"a"> & ExtraProps) {
   const domProps = { ...props }
   delete domProps.node
-  const incomplete = href === INCOMPLETE_LINK_HREF
-
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
-    onClick?.(event)
-    if (event.defaultPrevented) return
-    if (incomplete) {
-      event.preventDefault()
-      return
-    }
     if (isExternalHttpUrl(href)) {
       event.preventDefault()
       void openUrl(href).catch(report)
@@ -46,82 +29,39 @@ function MarkdownLink({
   }
 
   return (
-    <a
-      className={cn("wrap-anywhere font-medium text-primary underline", className)}
-      data-incomplete={incomplete}
-      data-streamdown="link"
-      href={href}
-      rel={rel}
-      target={target}
-      {...domProps}
-      onClick={handleClick}
-    >
+    <a {...domProps} href={href} rel="noreferrer" target="_blank" onClick={handleClick}>
       {children}
     </a>
   )
 }
 
-function MarkdownCodeBlock({ code, language }: { code: string; language: string }) {
-  const incomplete = useIsCodeFenceIncomplete()
-  const lines = useHighlightedCode(code, language)
-
-  return (
-    <CodeBlock>
-      <CodeBlockHeader>
-        <CodeBlockTitle>{language || "text"}</CodeBlockTitle>
-        <CodeBlockActions>
-          <CodeBlockCopyButton disabled={incomplete} value={code} />
-        </CodeBlockActions>
-      </CodeBlockHeader>
-      <CodeBlockContent lineNumbers>
-        {lines.map((line, index) => (
-          <CodeBlockLine key={index}>{line}</CodeBlockLine>
-        ))}
-      </CodeBlockContent>
-    </CodeBlock>
+function fenceOf(children: ReactNode): { code: string; language: string } | null {
+  const element = Children.toArray(children).find(
+    (child): child is ReactElement<ComponentProps<"code">> => isValidElement(child) && child.type === "code",
   )
-}
-
-function MarkdownCode({ className, children, ...props }: ComponentProps<"code"> & ExtraProps) {
-  if (!("data-block" in props)) {
-    const domProps = { ...props }
-    delete domProps.node
-    return (
-      <code className={cn("rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.9em]", className)} {...domProps}>
-        {children}
-      </code>
-    )
+  const text = element?.props.children
+  if (typeof text !== "string") return null
+  return {
+    code: text.replace(/\n$/, ""),
+    language: /language-(\S+)/.exec(element?.props.className ?? "")?.[1] ?? "",
   }
-
-  return (
-    <MarkdownCodeBlock
-      code={typeof children === "string" ? children : ""}
-      language={/language-(\S+)/.exec(className ?? "")?.[1] ?? ""}
-    />
-  )
 }
 
-const DEFAULT_COMPONENTS = { a: MarkdownLink, code: MarkdownCode }
-const DEFAULT_LINK_SAFETY: NonNullable<ComponentProps<typeof Streamdown>["linkSafety"]> = {
-  enabled: false,
+function MarkdownPre({ children, ...props }: ComponentProps<"pre"> & ExtraProps) {
+  const fence = fenceOf(children)
+  const lines = useHighlightedCode(fence?.code ?? "", fence?.language ?? "")
+  if (fence === null || (fence.language !== "" && lines === undefined)) return <MarkdownCode {...props}>{children}</MarkdownCode>
+  return <CodeBlock code={fence.code} language={fence.language === "" ? undefined : fence.language} lines={lines} />
 }
 
-export function Markdown({
-  className,
-  components,
-  controls = false,
-  linkSafety = DEFAULT_LINK_SAFETY,
-  ...props
-}: ComponentProps<typeof Streamdown>) {
-  const resolvedComponents = components ? { ...DEFAULT_COMPONENTS, ...components } : DEFAULT_COMPONENTS
+const COMPONENTS: Components = { ...markdownComponents, a: MarkdownLink, pre: MarkdownPre }
+
+export function Markdown({ children, size }: { children: string; size?: ComponentProps<typeof Prose>["size"] }) {
   return (
-    <Streamdown
-      className={cn("cn-markdown w-full min-w-0 overflow-hidden", className)}
-      components={resolvedComponents}
-      controls={controls}
-      data-slot="markdown"
-      linkSafety={linkSafety}
-      {...props}
-    />
+    <Prose data-slot="markdown" size={size}>
+      <ReactMarkdown components={COMPONENTS} remarkPlugins={[remarkGfm]}>
+        {children}
+      </ReactMarkdown>
+    </Prose>
   )
 }

@@ -1,9 +1,11 @@
 import { useState } from "react"
+import { Button, ChatMarker, Stack, Text } from "rift-ds"
 
-import { cn } from "@/lib/utils"
 import { ProgramIcon } from "@/sidebar/programs"
 
 import type { BotUIMessage } from "./chunks"
+
+const LONG_EVENT_TEXT = 120
 
 function eventText(message: BotUIMessage): string {
   return message.parts
@@ -14,13 +16,7 @@ function eventText(message: BotUIMessage): string {
     .trim()
 }
 
-export function ChatEventNotice({
-  message,
-  tone = "default",
-}: {
-  message: BotUIMessage
-  tone?: "default" | "mobile"
-}) {
+export function ChatEventNotice({ message }: { message: BotUIMessage; tone?: "default" | "mobile" }) {
   const [expanded, setExpanded] = useState(false)
   const agent = message.metadata?.agent
   const kind = message.metadata?.kind ?? (agent === undefined ? "compaction" : "agent-report")
@@ -31,43 +27,43 @@ export function ChatEventNotice({
       : `${agent.name.trim() === "" ? `Agent #${String(agent.session)}` : agent.name} sent a message`
 
   return (
-    <div
-      className="flex w-full min-w-0 flex-col items-center gap-0.5 py-1 text-center"
+    <Stack
+      align="center"
       data-agent-session={agent === undefined ? undefined : String(agent.session)}
       data-event-kind={kind}
       data-slot="chat-event"
+      gap="050"
       role="status"
     >
-      <div
-        className={cn(
-          "inline-flex max-w-full items-center justify-center gap-1.5 text-[12px] leading-4",
-          tone === "mobile" ? "text-white/55" : "text-muted-foreground",
-        )}
+      <ChatMarker
+        icon={
+          agent === undefined ? (
+            "compress"
+          ) : (
+            <span data-program={agent.program ?? ""}>
+              <ProgramIcon program={agent.program} size={13} />
+            </span>
+          )
+        }
       >
-        {agent === undefined ? null : (
-          <span className="inline-flex shrink-0 items-center" data-program={agent.program ?? ""}>
-            <ProgramIcon program={agent.program} size={13} />
-          </span>
-        )}
-        <span className="truncate">{label}</span>
-      </div>
+        {label}
+      </ChatMarker>
       {text === "" ? null : (
-        <button
+        <Text align="center" lines={expanded ? undefined : 1} tier="caption" title={text} tone="neutral">
+          {text}
+        </Text>
+      )}
+      {text.length > LONG_EVENT_TEXT ? (
+        <Button
           aria-expanded={expanded}
-          className={cn(
-            "max-w-[min(100%,28rem)] cursor-pointer bg-transparent p-0 text-center text-[12px] leading-4 focus-visible:outline-none",
-            expanded ? "break-words whitespace-normal" : "truncate",
-            tone === "mobile" ? "text-white/40 hover:text-white/60" : "text-muted-foreground/75 hover:text-muted-foreground",
-          )}
-          title={text}
-          type="button"
+          label={expanded ? "Show less" : "Show more"}
+          size="compact"
+          variant="tertiary"
           onClick={() => {
             setExpanded((current) => !current)
           }}
-        >
-          {text}
-        </button>
-      )}
-    </div>
+        />
+      ) : null}
+    </Stack>
   )
 }
