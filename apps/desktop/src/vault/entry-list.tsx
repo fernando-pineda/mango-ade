@@ -4,6 +4,8 @@ import { DropdownMenu, IconButton, Text } from "rift-ds"
 
 import type { PlaceId, VaultEntry } from "@/lib/ipc"
 
+import "./vault.css"
+
 const ROW_HEIGHT = 52
 const COPIED_MS = 1500
 const MASK = "••••••••"
@@ -95,10 +97,10 @@ function EntryRow({
 }) {
   return (
     <div
-      className="group flex h-full items-center gap-3 rounded-md px-3 hover:bg-[var(--color-action-passive-bg-hover)]"
+      className="vault-row"
       data-entry={entry.name}
     >
-      <div className="flex w-56 min-w-0 shrink-0 flex-col">
+      <div className="vault-row-identity">
         <Text as="span" title={entry.name} truncate weight="emphasis">
           {entry.name}
         </Text>
@@ -106,10 +108,10 @@ function EntryRow({
           {entry.user}
         </Text>
       </div>
-      <div className="w-44 min-w-0 shrink-0">
+      <div className="vault-row-secret">
         <Text
           as="span"
-          className={password === undefined ? "block" : "block select-text"}
+          className="vault-password"
           data-password={password === undefined ? "masked" : "shown"}
           tier="code"
           title={password}
@@ -119,10 +121,10 @@ function EntryRow({
           {password ?? MASK}
         </Text>
       </div>
-      <Text as="span" className="min-w-0 flex-1" tier="caption" title={entry.note} tone="neutral" truncate>
+      <Text as="span" className="vault-row-note" tier="caption" title={entry.note} tone="neutral" truncate>
         {entry.note}
       </Text>
-      <div className="flex shrink-0 items-center gap-0.5">
+      <div className="vault-row-actions">
         <RowAction
           icon={password === undefined ? "visibility" : "visibility_off"}
           label={password === undefined ? "Show password" : "Hide password"}
@@ -171,15 +173,15 @@ export function EntryList({
   })
 
   return (
-    <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+    <div ref={scroller} className="vault-list">
+      <div className="vault-list-body" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => {
           const entry = entries[item.index]
           if (!entry) return null
           return (
             <div
               key={entry.name}
-              className="absolute inset-x-0 top-0"
+              className="vault-list-item"
               style={{ height: item.size, transform: `translateY(${String(item.start)}px)` }}
             >
               <EntryRow actions={actions} entry={entry} password={revealed.get(entry.name)} targets={targets} />

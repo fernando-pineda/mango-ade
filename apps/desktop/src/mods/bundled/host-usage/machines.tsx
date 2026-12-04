@@ -7,6 +7,7 @@ import { placeAddress, placeText, placeVariant } from "@/lib/place-status"
 import { ROW_HEIGHT } from "@/sidebar/metrics"
 
 import type { ModApi } from "../../api"
+import "../../mods.css"
 
 const POLL_MS = 3_000
 const WARM = 0.6
@@ -44,11 +45,11 @@ function useHostStats(snapshot: PlaceSnapshot, mango: ModApi): HostStats | null 
 
 function Value({ icon, label, percent, load }: { icon: string; label: string; percent: number; load: number }) {
   return (
-    <span aria-label={label} className="flex items-center gap-1" data-level={load >= HOT ? "hot" : load >= WARM ? "warm" : "calm"}>
+    <span aria-label={label} className="mods-value" data-level={load >= HOT ? "hot" : load >= WARM ? "warm" : "calm"}>
       <Icon name={icon} size="500" tone="inherit" />
       <Text
         as="span"
-        className="transition-colors duration-300"
+        className="mods-value-text"
         numeric
         tier="caption"
         tone={load >= HOT ? "error" : load >= WARM ? "warning" : "default"}
@@ -116,8 +117,8 @@ function MachineCard({ snapshot, card }: { snapshot: PlaceSnapshot; card: Card |
     ...(card ? [{ term: "Address", details: card.address }] : []),
   ]
   return (
-    <div className="flex flex-col gap-2" data-machine-card={snapshot.place}>
-      <div className="flex items-center justify-between gap-2">
+    <div className="mods-card" data-machine-card={snapshot.place}>
+      <div className="mods-card-head">
         <Text as="span" tier="paragraph-sm" truncate weight="emphasis">
           {details?.hostname ?? snapshot.label}
         </Text>
@@ -140,7 +141,7 @@ function MachineRow({ snapshot, mango }: { snapshot: PlaceSnapshot; mango: ModAp
   return (
     <Popover
       aria-label={snapshot.label}
-      className="grid"
+      className="mods-machine-grid"
       content={<MachineCard card={card} snapshot={snapshot} />}
       open={open}
       position="right"
@@ -148,21 +149,21 @@ function MachineRow({ snapshot, mango }: { snapshot: PlaceSnapshot; mango: ModAp
       onOpenChange={setOpen}
     >
       <button
-        className="flex w-full cursor-default items-center rounded-md px-2 transition-colors duration-100 hover:bg-(--color-bg-container-secondary)"
+        className="mods-machine"
         data-place={snapshot.place}
         data-status={snapshot.status.kind}
         style={{ height: ROW_HEIGHT }}
         type="button"
       >
-        <Text as="span" className="flex w-full items-center gap-2" numeric tier="caption" tone="neutral">
-        <span className="relative flex shrink-0">
+        <Text as="span" className="mods-machine-line" numeric tier="caption" tone="neutral">
+        <span className="mods-machine-icon">
           <PlaceIcon place={snapshot.place} />
-          <StatusDot className="absolute -right-0.5 -bottom-0.5" decorative size="xs" variant={placeVariant(snapshot)} />
+          <StatusDot className="mods-machine-dot" decorative size="xs" variant={placeVariant(snapshot)} />
         </span>
-        <Text as="span" className="min-w-0" tier="caption" truncate>
+        <Text as="span" className="mods-machine-label" tier="caption" truncate>
           {snapshot.label}
         </Text>
-        <span className="ml-auto flex items-center gap-1.5" data-host-stats={stats ? "" : undefined}>
+        <span className="mods-machine-stats" data-host-stats={stats ? "" : undefined}>
           {stats ? (
             <>
               <Value icon="memory" label="CPU" load={stats.cpuPercent / 100} percent={stats.cpuPercent} />

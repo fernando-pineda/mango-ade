@@ -360,7 +360,6 @@ describe("Long content in bot messages and tool rows", () => {
     expect(userHtml).toContain("Transcript entry line 28")
     expect(userHtml).not.toContain("Show more")
     expect(userHtml).not.toContain("ds-code-block__toggle")
-    expect(userHtml).not.toContain("overflow-hidden")
 
     for (const lines of [17, 30, 400]) {
       const html = renderToStaticMarkup(
@@ -372,7 +371,7 @@ describe("Long content in bot messages and tool rows", () => {
       expect(html).toContain(`Assistant analysis paragraph line ${String(lines)}`)
       expect(html).not.toContain("Show more")
       expect(html).not.toContain("ds-code-block__toggle")
-      expect(html).not.toContain("max-h-")
+      expect(html).not.toContain('data-capped="true"')
     }
   })
 
@@ -561,8 +560,7 @@ describe("Long content in bot messages and tool rows", () => {
     expect(run).toHaveLength(1)
     expect(calls).toHaveLength(20)
     expect(run[0]?.getAttribute("data-capped")).toBe("true")
-    expect(run[0]?.className).toContain("max-h-48")
-    expect(run[0]?.className).toContain("overflow-y-auto")
+    expect(run[0]?.className).toContain("bots-tool-run")
     expect(rows).toHaveLength(20)
     for (const row of rows) expect(row.className).toContain("ds-tool-call")
 
@@ -571,7 +569,6 @@ describe("Long content in bot messages and tool rows", () => {
     })
     expect(calls[16]?.getAttribute("aria-expanded")).toBe("true")
     expect(run[0]?.getAttribute("data-capped")).toBe("false")
-    expect(run[0]?.className).not.toContain("max-h-48")
     expect(dom.container.textContent).toContain("check 16")
     expect(dom.container.textContent).toContain("ok 16")
     expect(dom.findByClass("ds-tool-call__header")).toHaveLength(20)
@@ -608,7 +605,6 @@ describe("Long content in bot messages and tool rows", () => {
     })
     const run = dom.findBySlot("tool-run")
     expect(run[0]?.getAttribute("data-capped")).toBe("false")
-    expect(run[0]?.className ?? "").not.toContain("max-h-48")
     expect(dom.findByClass("ds-tool-call__header")).toHaveLength(5)
   })
 

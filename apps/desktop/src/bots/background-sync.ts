@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import type { ChatStatus, FileUIPart } from "ai"
 import type { AvatarState } from "open-bot-avatar"
 
-import { prepareBotMessagePayload, type PromptInputAttachmentFile } from "@/components/ai-elements/prompt-attachments"
+import { prepareBotMessagePayload, type PromptInputAttachmentFile } from "@/bots/prompt-attachments"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 

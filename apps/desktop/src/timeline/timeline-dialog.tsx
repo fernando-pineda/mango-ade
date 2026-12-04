@@ -7,6 +7,8 @@ import { useDocumentVisible } from "@/lib/visibility"
 import { timelineStore } from "@/notifications/targets"
 import { placesStore, sessionKey, type SessionEntry } from "@/state/places"
 
+import "./timeline.css"
+
 const TIMELINE_REFRESH_MS = 2_000
 const ROW_ESTIMATE = 40
 
@@ -85,7 +87,7 @@ function TimelineList({ entry }: { entry: SessionEntry }) {
 
   if (loaded === null) {
     return (
-      <div className="flex items-center gap-2">
+      <div className="timeline-loading">
         <Spinner size="sm" tone="neutral" />
         <Text tone="neutral">Loading…</Text>
       </div>
@@ -93,22 +95,22 @@ function TimelineList({ entry }: { entry: SessionEntry }) {
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="timeline-list">
       {loaded.error !== null ? (
-        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+        <Text className="timeline-error" role="alert" tier="paragraph-sm" tone="error">
           {loaded.error}
         </Text>
       ) : null}
       {entries.length === 0 ? <Text tone="neutral">Nothing recorded yet.</Text> : null}
       <div
         ref={scroller}
-        className="max-h-[min(60vh,calc(var(--mobile-vv-height,100vh)-8rem))] overflow-y-auto"
+        className="timeline-scroll"
         onScroll={(event) => {
           const element = event.currentTarget
           pinnedToEnd.current = element.scrollHeight - element.scrollTop - element.clientHeight < ROW_ESTIMATE
         }}
       >
-        <ol className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+        <ol className="timeline-rows" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((virtual) => {
             const row = entries[virtual.index]
             if (row === undefined) return null
@@ -116,18 +118,18 @@ function TimelineList({ entry }: { entry: SessionEntry }) {
               <li
                 key={virtual.key}
                 ref={virtualizer.measureElement}
-                className="absolute inset-x-0 top-0 flex flex-col gap-1 border-b border-(--color-bg-container-border) py-2.5 sm:grid sm:grid-cols-[6.5rem_5rem_1fr] sm:gap-x-3 sm:py-2"
+                className="timeline-row"
                 data-index={virtual.index}
                 data-timeline-kind={row.kind}
                 style={{ transform: `translateY(${String(virtual.start)}px)` }}
               >
-                <Text as="div" className="flex items-center gap-2 sm:contents" numeric tier="caption" tone="neutral">
-                  <time className="whitespace-nowrap" dateTime={new Date(row.atMs).toISOString()}>
+                <Text as="div" className="timeline-row-meta" numeric tier="caption" tone="neutral">
+                  <time className="timeline-row-time" dateTime={new Date(row.atMs).toISOString()}>
                     {new Date(row.atMs).toLocaleTimeString()}
                   </time>
                   <span>{KIND_LABEL[row.kind]}</span>
                 </Text>
-                <Text as="span" className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]" tier="paragraph-sm">
+                <Text as="span" className="timeline-row-text" tier="paragraph-sm">
                   {describe(row, name)}
                 </Text>
               </li>

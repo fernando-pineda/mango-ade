@@ -1,0 +1,22 @@
+.detail-label {
+  color: var(--color-text-secondary);
+}
+
+.detail-value {
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.daemon-banner {
+  padding: var(--padding-300) var(--padding-400) 0;
+}
+
+.daemon-banner-log {
+  word-break: break-all;
+}
+
+.place-switch {
+  flex-shrink: 0;
+}

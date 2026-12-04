@@ -7,10 +7,11 @@ import {
   formatAttachmentSize,
   isSupportedImageMime,
   isSupportedVideoMime,
-} from "@/components/ai-elements/prompt-attachments"
+} from "@/bots/prompt-attachments"
 
 import { parseBotAttachmentUrl, type BotUIMessage } from "./chunks"
 import { readBotAttachment } from "./ipc"
+import "./bots.css"
 
 type PreviewImage = {
   url: string
@@ -255,7 +256,7 @@ export function UserMessageContent({
             })}
           </Stack>
         ) : null}
-        {text.length > 0 ? <span className="block whitespace-pre-wrap">{text}</span> : null}
+        {text.length > 0 ? <span className="bots-user-text">{text}</span> : null}
       </Stack>
       <ImageLightbox
         image={preview}

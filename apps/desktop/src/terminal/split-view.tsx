@@ -1,8 +1,9 @@
 import { useRef } from "react"
 
 import { clampRatio, type Divider } from "@/layout/tree"
-import { cn } from "@/lib/utils"
 import { resizeSplit } from "@/state/workspace"
+
+import "./terminal.css"
 
 export function percent(value: number): string {
   return `${String(value * 100)}%`
@@ -29,11 +30,9 @@ export function SplitHandle({ divider }: { divider: Divider }) {
   return (
     <div
       ref={handle}
+      className="split-handle"
+      data-axis={axis}
       data-split={splitId}
-      className={cn(
-        "absolute z-20 -translate-x-1/2 -translate-y-0 touch-none bg-transparent hover:bg-primary/40",
-        row ? "w-1.5 cursor-col-resize" : "h-1.5 -translate-x-0 -translate-y-1/2 cursor-row-resize",
-      )}
       style={position}
       onPointerDown={(event) => {
         event.currentTarget.setPointerCapture(event.pointerId)

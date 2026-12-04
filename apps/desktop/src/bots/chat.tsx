@@ -22,9 +22,9 @@ import { BotQueuePanel } from "./queue-panel"
 import { ThinkingLevelMenu } from "./thinking-menu"
 import { botTransport } from "./transport"
 import { composerProps, useBotComposer } from "./use-composer"
+import "./bots.css"
 
-export const BOT_MESSAGE_SELECTION_CLASS =
-  "select-text [&_button]:select-none [&_.ds-badge]:select-none [&_[data-slot=chat-event]]:select-none [&_.ds-code-block__header]:select-none"
+export const BOT_MESSAGE_SELECTION_CLASS = "selectable"
 
 export function avatarState(status: ChatStatus, messages: readonly BotUIMessage[], replying: boolean): AvatarState {
   if (status === "error") return "blocked"
@@ -62,7 +62,7 @@ export function BotThread({
   onRetryAssistantError: ComponentProps<typeof AssistantParts>["onRetryError"]
 }) {
   return (
-    <ChatThread anchor aria-busy={busy} className={`min-h-0 flex-1 ${BOT_MESSAGE_SELECTION_CLASS}`} jumpLabel="Jump to latest">
+    <ChatThread anchor aria-busy={busy} className={`bots-thread ${BOT_MESSAGE_SELECTION_CLASS}`} jumpLabel="Jump to latest">
       {messages.map((message, index) => {
         const itemKey = `${message.role}-${String(index)}`
         if (message.role === "user") {
@@ -261,13 +261,13 @@ export function BotChat({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-bot-state={state}>
+    <div className="bots-pane" data-bot-state={state}>
       <ChatHeader
         actions={actions}
         title={
           <Stack align="center" direction="row" gap="300">
             <BotStatusAvatar avatar={bot.spec.avatar} size={40} state={state} />
-            <Stack className="min-w-0" gap="050">
+            <Stack className="bots-header-text" gap="050">
               <Text as="span" truncate weight="emphasis">
                 {bot.spec.name}
               </Text>
@@ -279,7 +279,7 @@ export function BotChat({
         }
       />
       {showEmpty ? (
-        <Stack align="center" className="min-h-0 flex-1" justify="center">
+        <Stack align="center" className="bots-pane-empty" justify="center">
           <EmptyState
             description={`Ask ${bot.spec.name} to check on your agents, prompt one, or look something up.`}
             icon="smart_toy"
@@ -306,7 +306,7 @@ export function BotChat({
         onRemoveItem={removeQueuedItem}
         onResume={resumeQueue}
       />
-      <div className="shrink-0 px-4 pt-1 pb-4">
+      <div className="bots-composer-dock">
         <BotComposer
           actions={
             showEffort ? (

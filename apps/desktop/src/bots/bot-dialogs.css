@@ -1,0 +1,256 @@
+.bot-dialogs-stack,
+.bot-dialogs-stack-xs,
+.bot-dialogs-stack-md,
+.bot-dialogs-stack-lg {
+  display: flex;
+  flex-direction: column;
+}
+
+.bot-dialogs-stack-xs {
+  gap: var(--gap-100);
+}
+
+.bot-dialogs-stack {
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-stack-md {
+  gap: var(--gap-300);
+}
+
+.bot-dialogs-stack-lg {
+  gap: var(--gap-400);
+}
+
+.bot-dialogs-cell,
+.bot-dialogs-cell-tight,
+.bot-dialogs-cell-snug {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.bot-dialogs-cell-tight {
+  gap: var(--gap-050);
+}
+
+.bot-dialogs-cell-snug {
+  gap: var(--gap-100);
+}
+
+.bot-dialogs-inline,
+.bot-dialogs-inline-end,
+.bot-dialogs-inline-wide,
+.bot-dialogs-inline-fill,
+.bot-dialogs-key-controls {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.bot-dialogs-inline,
+.bot-dialogs-key-controls {
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-inline-end {
+  justify-content: flex-end;
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-inline-wide {
+  gap: var(--gap-300);
+}
+
+.bot-dialogs-inline-fill {
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-state-label {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-200);
+  padding-block: var(--padding-1000);
+}
+
+.bot-dialogs-toolbar,
+.bot-dialogs-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.bot-dialogs-toolbar {
+  gap: var(--gap-300);
+}
+
+.bot-dialogs-row-between {
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--gap-100);
+}
+
+.bot-dialogs-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-fill {
+  min-width: 0;
+  flex: 1;
+}
+
+.bot-dialogs-search {
+  min-width: 180px;
+  flex: 1;
+}
+
+.bot-dialogs-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-row-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-task-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--gap-100);
+}
+
+.bot-dialogs-key-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-table {
+  table-layout: fixed;
+}
+
+.bot-dialogs-block {
+  display: block;
+}
+
+.bot-dialogs-wrap {
+  overflow-wrap: break-word;
+}
+
+.bot-dialogs-grid,
+.bot-dialogs-grid-2 {
+  display: grid;
+}
+
+.bot-dialogs-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-300);
+}
+
+.bot-dialogs-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-300);
+}
+
+.bot-dialogs-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-400);
+}
+
+.bot-dialogs-identity-fields {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--gap-300);
+}
+
+.bot-dialogs-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-avatar {
+  border-radius: var(--radius-400);
+  background: var(--color-bg-container-secondary);
+}
+
+.bot-dialogs-self-start {
+  align-self: flex-start;
+}
+
+.bot-dialogs-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--gap-200);
+}
+
+.bot-dialogs-screen-frame {
+  display: flex;
+  min-height: 192px;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-200);
+  overflow: hidden;
+  border: var(--border-025) solid var(--color-bg-container-border);
+  border-radius: var(--radius-300);
+  background: var(--color-bg-container-tertiary);
+}
+
+.bot-dialogs-screen-image {
+  width: 100%;
+  max-height: 70vh;
+  object-fit: contain;
+}
+
+.bot-dialogs-screen-error {
+  padding: var(--padding-400);
+  overflow-wrap: break-word;
+}
+
+@media (min-width: 600px) {
+  .bot-dialogs-key-row {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .bot-dialogs-key-controls {
+    width: 288px;
+  }
+
+  .bot-dialogs-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

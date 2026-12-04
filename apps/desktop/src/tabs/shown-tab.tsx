@@ -11,6 +11,8 @@ import { PANE_BORDER_PX, PANE_PADDING_PX, type Box } from "@/terminal/pane-grid"
 import { TerminalPane } from "@/terminal/terminal-pane"
 import { pasteDropped } from "@/terminal/warm-terminals"
 
+import "./tabs.css"
+
 const INSET_PX = 2 * (PANE_BORDER_PX + PANE_PADDING_PX)
 
 function TerminalTab({ entry }: { entry: SessionEntry }) {
@@ -50,7 +52,7 @@ function TerminalTab({ entry }: { entry: SessionEntry }) {
   return (
     <div
       ref={area}
-      className="relative size-full border-transparent data-[file-hover=true]:border-primary"
+      className="shown-tab"
       data-file-hover={dropSession === entry.key}
       data-tab-terminal-session={entry.key}
       style={{ borderWidth: PANE_BORDER_PX }}
@@ -73,7 +75,7 @@ export function ShownTab() {
   const tab = useShownTab()
   const entry = placesStore.use((state) => (tab ? state.sessions.get(tab.session) : undefined))
   if (!tab) return null
-  if (!entry) return <div className="flex size-full items-center justify-center text-muted-foreground">Waiting for session</div>
+  if (!entry) return <div className="shown-tab-waiting">Waiting for session</div>
   if (tab.kind === "browser") {
     const id = tabId(tab)
     return (

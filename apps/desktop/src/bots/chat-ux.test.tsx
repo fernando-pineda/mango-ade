@@ -1,18 +1,12 @@
+import { readFileSync } from "node:fs"
+import type { ComponentProps } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import {
-  PromptInput,
-  PromptInputAttachButton,
-  PromptInputAttachments,
-  PromptInputQueueButton,
-  PromptInputSubmit,
-  PromptInputTextarea,
-} from "@/components/ai-elements/prompt-input"
-import { shouldSubmitOnPromptKeyDown } from "@/components/ai-elements/prompt-attachments"
+import { shouldSubmitOnPromptKeyDown } from "@/bots/prompt-attachments"
 import { MobileBotView } from "@/mobile/mobile-bot-view"
 
-import { BOT_MESSAGE_SELECTION_CLASS, BotChat } from "./chat"
+import { BOT_MESSAGE_SELECTION_CLASS, BotChat, BotComposer } from "./chat"
 import { historyToUi, type BotUIMessage } from "./chunks"
 import { clearBotDraft } from "./drafts"
 import type { Bot, Effort } from "./ipc"
@@ -101,6 +95,8 @@ const SAMPLE_HISTORY: BotUIMessage[] = [
   },
 ]
 
+const botsCss = readFileSync(new URL("./bots.css", import.meta.url), "utf8")
+
 describe("BotChat text selection and composer UX", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createMemoryStorage())
@@ -115,7 +111,7 @@ describe("BotChat text selection and composer UX", () => {
     vi.unstubAllGlobals()
   })
 
-  it("enables select-text on message content containers while preserving select-none on UI chrome", () => {
+  it("enables selectable text on message content containers and keeps UI chrome out of the selection", () => {
     const html = renderToStaticMarkup(
       <BotChat
         actions={<button type="button">Header action</button>}
@@ -130,20 +126,18 @@ describe("BotChat text selection and composer UX", () => {
       />,
     )
 
-    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("select-text")
-    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_button]:select-none")
-    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_[data-slot=chat-event]]:select-none")
-    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_.ds-code-block__header]:select-none")
-    expect(BOT_MESSAGE_SELECTION_CLASS).toContain("[&_.ds-badge]:select-none")
-
-    expect(html).toMatch(/class="ds-chat-thread [^"]*select-text/)
+    expect(BOT_MESSAGE_SELECTION_CLASS).toBe("selectable")
+    expect(html).toMatch(/class="ds-chat-thread bots-thread selectable/)
+    for (const chrome of ["button", ".ds-badge", '[data-slot="chat-event"]', ".ds-code-block__header"]) {
+      expect(botsCss).toMatch(new RegExp(`\\.bots-thread ${chrome.replace(/[.[\]]/g, "\\$&")}[,\\s][^}]*user-select: none`))
+    }
     expect(html).toContain('class="ds-chat-message ds-chat-message--user ds-chat-message--bubble"')
     expect(html).toContain('class="ds-chat-message ds-chat-message--assistant ds-chat-message--plain"')
-    expect(html).not.toMatch(/class="ds-chat-header[^"]*select-text/)
-    expect(html).not.toMatch(/class="ds-composer[^"]*select-text/)
+    expect(html).not.toMatch(/class="ds-chat-header[^"]*selectable/)
+    expect(html).not.toMatch(/class="ds-composer[^"]*selectable/)
   })
 
-  it("enables select-text on mobile bot message containers and preserves select-none on chrome", () => {
+  it("enables selectable text on mobile bot message containers", () => {
     botsStore.set(
       new Map([
         [
@@ -162,13 +156,11 @@ describe("BotChat text selection and composer UX", () => {
 
     const html = renderToStaticMarkup(<MobileBotView onOpenDrawer={() => {}} />)
     expect(html).toContain('data-screen="mobile-bot"')
-    expect(html).toMatch(/class="ds-chat-thread [^"]*select-text/)
+    expect(html).toMatch(/class="ds-chat-thread bots-thread selectable/)
     expect(html).toContain('class="ds-chat-message ds-chat-message--user ds-chat-message--bubble"')
     expect(html).toContain('class="ds-chat-message ds-chat-message--assistant ds-chat-message--plain"')
-    expect(html).not.toMatch(/class="ds-chat-header[^"]*select-text/)
-    expect(html).not.toMatch(/class="ds-composer[^"]*select-text/)
-    expect(html).toContain("[&amp;_.ds-code-block__header]:select-none")
-    expect(html).toContain("[&amp;_[data-slot=chat-event]]:select-none")
+    expect(html).not.toMatch(/class="ds-chat-header[^"]*selectable/)
+    expect(html).not.toMatch(/class="ds-composer[^"]*selectable/)
   })
 
   it("renders selectable text on error alerts and active replying message", () => {
@@ -191,7 +183,7 @@ describe("BotChat text selection and composer UX", () => {
       />,
     )
 
-    expect(html).toMatch(/class="ds-chat-thread [^"]*select-text[^>]*>(?:(?!ds-composer).)*Streaming reply/)
+    expect(html).toMatch(/class="ds-chat-thread [^"]*selectable[^>]*>(?:(?!ds-composer).)*Streaming reply/)
   })
 
   it("submits on plain Enter, keeps newline on Shift+Enter and Alt+Enter, and ignores IME composing", () => {
@@ -210,56 +202,40 @@ describe("BotChat text selection and composer UX", () => {
     expect(shouldSubmitOnPromptKeyDown({ key: "Process", shiftKey: false, altKey: false })).toBe(false)
   })
 
-  it("handles PromptInput submit button disabled/enabled/loading states cleanly", () => {
-    const emptyHtml = renderToStaticMarkup(
-      <PromptInput commands={[]} value="" onSubmit={() => {}} onValueChange={() => {}}>
-        <PromptInputTextarea />
-        <PromptInputSubmit />
-      </PromptInput>,
-    )
-    expect(emptyHtml).toMatch(/<button[^>]*disabled=""[^>]*data-slot="prompt-input-submit"/)
+  it("handles composer send button disabled, enabled, stop and queue states cleanly", () => {
+    const render = (overrides: Partial<ComponentProps<typeof BotComposer>>) =>
+      renderToStaticMarkup(
+        <BotComposer
+          busy={false}
+          draft=""
+          history={[]}
+          label="Ask"
+          placeholder="Ask"
+          textareaRef={{ current: null }}
+          onDraftChange={() => {}}
+          onSelectionChange={() => {}}
+          onStop={() => {}}
+          onSubmit={() => {}}
+          {...overrides}
+        />,
+      )
+    const sendDisabled = /<button[^>]*disabled=""[^>]*aria-label="Send"/
 
-    const whitespaceHtml = renderToStaticMarkup(
-      <PromptInput commands={[]} value={"   \n  "} onSubmit={() => {}} onValueChange={() => {}}>
-        <PromptInputTextarea />
-        <PromptInputSubmit />
-      </PromptInput>,
-    )
-    expect(whitespaceHtml).toMatch(/<button[^>]*disabled=""[^>]*data-slot="prompt-input-submit"/)
+    expect(render({})).toMatch(sendDisabled)
+    expect(render({ draft: "   \n  " })).toMatch(sendDisabled)
 
-    const readyHtml = renderToStaticMarkup(
-      <PromptInput commands={[]} value="Hello" onSubmit={() => {}} onValueChange={() => {}}>
-        <PromptInputTextarea />
-        <PromptInputSubmit />
-      </PromptInput>,
-    )
-    expect(readyHtml).toContain('data-composer-send=""')
-    expect(readyHtml).not.toMatch(/<button[^>]*disabled=""[^>]*data-slot="prompt-input-submit"/)
+    const readyHtml = render({ draft: "Hello" })
+    expect(readyHtml).toContain('aria-label="Send"')
+    expect(readyHtml).not.toMatch(sendDisabled)
 
-    const submittedHtml = renderToStaticMarkup(
-      <PromptInput allowSubmitWhileBusy busy commands={[]} value="" variant="pill" onSubmit={() => {}} onValueChange={() => {}}>
-        <PromptInputAttachButton />
-        <PromptInputAttachments />
-        <PromptInputTextarea />
-        <PromptInputQueueButton />
-        <PromptInputSubmit busy status="submitted" onStop={() => {}} />
-      </PromptInput>,
-    )
-    expect(submittedHtml).toContain('data-composer-stop=""')
-    expect(submittedHtml).toContain('aria-busy="true"')
-    expect(submittedHtml).toContain('data-status="submitted"')
-    expect(submittedHtml).not.toContain('data-composer-queue=""')
-    expect(submittedHtml).not.toMatch(/<button[^>]*disabled=""[^>]*data-slot="prompt-input-submit"/)
+    const streamingHtml = render({ busy: true })
+    expect(streamingHtml).toContain("ds-composer--streaming")
+    expect(streamingHtml).toContain('aria-label="Stop"')
+    expect(streamingHtml).not.toContain("Queue message")
 
-    const queuePillHtml = renderToStaticMarkup(
-      <PromptInput allowSubmitWhileBusy busy commands={[]} value="Queued follow-up" variant="pill" onSubmit={() => {}} onValueChange={() => {}}>
-        <PromptInputTextarea />
-        <PromptInputQueueButton />
-        <PromptInputSubmit busy status="streaming" onStop={() => {}} />
-      </PromptInput>,
-    )
-    expect(queuePillHtml).toContain('data-composer-queue=""')
-    expect(queuePillHtml).toContain("rounded-full")
-    expect(queuePillHtml).toContain('data-composer-stop=""')
+    const queueHtml = render({ busy: true, draft: "Queued follow-up" })
+    expect(queueHtml).toContain('aria-label="Queue message"')
+    expect(queueHtml).toContain('aria-label="Stop"')
+    expect(queueHtml).not.toContain("ds-composer--streaming")
   })
 })

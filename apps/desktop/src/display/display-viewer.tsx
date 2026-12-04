@@ -28,6 +28,7 @@ import { useDocumentVisible } from "@/lib/visibility"
 import { report } from "@/lib/report"
 import { controlStore } from "@/state/display-control"
 
+import "./display.css"
 import { formatOf } from "./h264"
 import { keyActionOf, keysymOf } from "./keysyms"
 
@@ -211,8 +212,8 @@ function Overlay({ phase, onStart }: { phase: Phase; onStart: () => void }) {
     unsupported: "This system cannot decode H.264 video, so the display cannot be shown.",
   }[phase.kind]
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-(--color-bg-page-primary)/80 p-6">
-      <Text align="center" className="max-w-md" tone="neutral">
+    <div className="display-overlay">
+      <Text align="center" className="display-overlay-text" tone="neutral">
         {text}
       </Text>
       {phase.kind === "closed" || phase.kind === "failed" ? (
@@ -234,7 +235,7 @@ export function DisplayViewer({
   const [run, setRun] = useState(0)
   const visible = useDocumentVisible()
   const targetKey = `${target.place}:${String(target.session)}:${String(target.tab ?? "")}`
-  if (!visible) return <div className="size-full bg-(--color-bg-page-primary)" />
+  if (!visible) return <div className="display-blank" />
   return (
     <DisplayStream
       key={`${targetKey}:${String(browser)}:${String(run)}`}
@@ -486,11 +487,11 @@ function DisplayStream({
   }
 
   return (
-    <div className="flex size-full flex-col bg-(--color-bg-page-primary)">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-(--color-bg-container-border) bg-(--color-bg-page-primary) px-2.5">
+    <div className="display-viewer">
+      <div className="display-toolbar">
         {pageOnly && isLive ? (
           <form
-            className="min-w-0 max-w-2xl flex-1"
+            className="display-address"
             onSubmit={(event) => {
               event.preventDefault()
               openAddress()
@@ -514,7 +515,7 @@ function DisplayStream({
             />
           </form>
         ) : null}
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="display-controls">
           {held ? (
             <Text as="span" tier="caption" tone="neutral">
               Another viewer has control
@@ -529,10 +530,10 @@ function DisplayStream({
           />
         </div>
       </div>
-      <div ref={area} className="relative min-h-0 flex-1 overflow-hidden">
+      <div ref={area} className="display-area">
         <canvas
           ref={canvas}
-          className="size-full object-contain object-top outline-none"
+          className="display-canvas"
           tabIndex={0}
           onContextMenu={(event) => {
             if (control) event.preventDefault()

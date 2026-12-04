@@ -1,6 +1,8 @@
 import type { CSSProperties } from "react"
 import { AgentStatusMark, StatusDot } from "rift-ds"
 
+import "./sidebar.css"
+
 export type IndicatorState = "working" | "waiting" | "unseen" | "done" | "idle"
 
 const DOT = {
@@ -14,7 +16,7 @@ const SLOT = { "--icon-size": "var(--icon-size-500)", width: "var(--icon-size)",
 
 export function StateIndicator({ state }: { state: IndicatorState }) {
   return (
-    <span className="flex shrink-0 items-center justify-center" style={SLOT}>
+    <span className="state-indicator" style={SLOT}>
       {state === "working" ? (
         <AgentStatusMark data-state={state} state="working" />
       ) : (

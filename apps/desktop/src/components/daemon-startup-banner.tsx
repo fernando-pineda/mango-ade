@@ -8,6 +8,8 @@ import {
 } from "@/lib/ipc"
 import { report } from "@/lib/report"
 
+import "./components.css"
+
 const DEFAULT_LOG_PATH = "~/.local/state/mango/daemon.log"
 
 export function DaemonStartupNotice({
@@ -26,7 +28,7 @@ export function DaemonStartupNotice({
       : "Local daemon failed to start"
 
   return (
-    <div className="px-4 pt-3">
+    <div className="daemon-banner">
       <Alert
         data-daemon-startup-banner={issue.kind}
         description={
@@ -41,7 +43,7 @@ export function DaemonStartupNotice({
                 issue.message
               )}
             </Text>
-            <Text className="break-all" tier="code" tone="neutral">{`Log: ${logPath}`}</Text>
+            <Text className="daemon-banner-log" tier="code" tone="neutral">{`Log: ${logPath}`}</Text>
           </>
         }
         dismissLabel="Dismiss daemon startup warning"

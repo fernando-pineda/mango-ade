@@ -1,0 +1,36 @@
+.shell-bot-toasts {
+  position: fixed;
+  top: 4rem;
+  right: var(--padding-400);
+  z-index: var(--layer-floating);
+  width: 24rem;
+}
+
+.shell-toast-stack {
+  position: fixed;
+  right: var(--padding-400);
+  bottom: var(--padding-400);
+  z-index: var(--layer-floating);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-200);
+  width: 24rem;
+  pointer-events: none;
+}
+
+.shell-toast {
+  pointer-events: auto;
+}
+
+.shell-zoom {
+  position: fixed;
+  bottom: 1.5rem;
+  left: 50%;
+  z-index: var(--layer-floating);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.shell-zoom-toast {
+  min-width: 0;
+}

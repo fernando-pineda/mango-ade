@@ -1,0 +1,20 @@
+.bot-toasts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-200);
+  pointer-events: none;
+}
+
+.bot-toast {
+  pointer-events: auto;
+}
+
+.bot-toast-card {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+
+.quick-reply-text {
+  overflow-wrap: break-word;
+}

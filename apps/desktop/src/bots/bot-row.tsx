@@ -6,13 +6,16 @@ import type { PlaceId, PlaceSnapshot, Session } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { useDocumentVisible } from "@/lib/visibility"
 import { botRollupIndicator, botRollupSection, type BotEntry } from "@/sidebar/rows"
-import { ROW_START, rowClass, TreeLines } from "@/sidebar/session-row"
+import { ROW_START, TreeLines } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { togglePinBot } from "@/state/workspace"
 
 import { BotStatusAvatar } from "./bot-avatar"
+import "@/sidebar/sidebar.css"
+
+import "./bots.css"
 import type { Bot } from "./ipc"
 import {
   BOTS_INTERVAL_MS,
@@ -177,13 +180,15 @@ export function BotRow({
   const { bot } = listed
   const rollup = botRollupSection(entry, workers)
   return (
-    <ContextMenu aria-label="Bot actions" className="h-full" items={botMenuEntries(botMenuActions(place, bot, pinned))} size="compact">
+    <ContextMenu aria-label="Bot actions" className="bots-menu" items={botMenuEntries(botMenuActions(place, bot, pinned))} size="compact">
       <div
-        className={rowClass(selected, entering)}
+        className="session-row"
         data-bot={entry.key}
         data-bot-avatar-state={avatarState}
         data-bot-state={rollup}
         data-bot-unseen={unseen ? "true" : undefined}
+        data-entering={entering ? "true" : undefined}
+        data-selected={selected ? "true" : undefined}
         style={{ paddingLeft: ROW_START }}
         title={bot.spec.name}
         onClick={() => {
@@ -192,10 +197,10 @@ export function BotRow({
       >
         <TreeLines guides={[]} open={hasWorkers && !collapsed} />
         <BotStatusAvatar avatar={bot.spec.avatar} size={AVATAR} state={avatarState} stillWhenIdle />
-        <Text truncate as="span" className="min-w-0 flex-1">
+        <Text truncate as="span" className="session-row-name">
           {bot.spec.name}
         </Text>
-        <Text as="span" className="shrink-0" tier="caption" tone="neutral">
+        <Text as="span" className="session-row-place" tier="caption" tone="neutral">
           {entry.placeLabel}
         </Text>
         {hasWorkers ? (

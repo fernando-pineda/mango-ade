@@ -10,8 +10,9 @@ import {
   prepareBotMessagePayload,
   type AttachmentCompressor,
   type PromptInputAttachmentFile,
-} from "@/components/ai-elements/prompt-attachments"
-import { PromptInput } from "@/components/ai-elements/prompt-input"
+} from "@/bots/prompt-attachments"
+
+import { BotComposer } from "./chat"
 
 const MIB = 1024 * 1024
 
@@ -316,7 +317,7 @@ describe("prompt-attachments video & compression support", () => {
     expect(docPlusMedia.notices).toHaveLength(1)
   })
 
-  it("surfaces compression notice inside desktop and mobile PromptInput and auto-dismisses after 5 seconds", async () => {
+  it("surfaces compression notice inside desktop and mobile BotComposer and auto-dismisses after 5 seconds", async () => {
     vi.useFakeTimers()
 
     const oversizedImage = makeAttachment("hero.png", new Uint8Array(10 * MIB), "image/png", "i1")
@@ -333,24 +334,33 @@ describe("prompt-attachments video & compression support", () => {
         }),
     })
 
-    const desktopHtml = renderToStaticMarkup(
-      createElement(PromptInput, { commands: [], value: "", variant: "pill", onSubmit: () => {}, onValueChange: () => {} }),
-    )
-    expect(desktopHtml).toContain('data-slot="prompt-input-compression-notice"')
-    expect(desktopHtml).toContain("Compressed hero.png from 10.0 MB to 3.2 MB to attach")
+    const renderComposer = (mobile: boolean) =>
+      renderToStaticMarkup(
+        createElement(BotComposer, {
+          label: "Ask",
+          placeholder: "Ask",
+          draft: "",
+          history: [],
+          textareaRef: { current: null },
+          busy: false,
+          mobile,
+          onDraftChange: () => {},
+          onSelectionChange: () => {},
+          onSubmit: () => {},
+          onStop: () => {},
+        }),
+      )
 
-    const mobileHtml = renderToStaticMarkup(
-      createElement(PromptInput, { commands: [], value: "", variant: "mobile", onSubmit: () => {}, onValueChange: () => {} }),
-    )
-    expect(mobileHtml).toContain('data-slot="prompt-input-compression-notice"')
+    const desktopHtml = renderComposer(false)
+    expect(desktopHtml).toContain("Compressed hero.png from 10.0 MB to 3.2 MB to attach")
+    expect(desktopHtml).toContain('aria-label="Dismiss compression notice"')
+
+    const mobileHtml = renderComposer(true)
     expect(mobileHtml).toContain("Compressed hero.png from 10.0 MB to 3.2 MB to attach")
 
     vi.advanceTimersByTime(5000)
 
-    const dismissedHtml = renderToStaticMarkup(
-      createElement(PromptInput, { commands: [], value: "", variant: "pill", onSubmit: () => {}, onValueChange: () => {} }),
-    )
-    expect(dismissedHtml).not.toContain('data-slot="prompt-input-compression-notice"')
+    expect(renderComposer(false)).not.toContain("Compressed hero.png")
 
     dismissAttachmentCompressionNotice()
   })

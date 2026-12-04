@@ -3,14 +3,12 @@ import reactHooks from "eslint-plugin-react-hooks"
 import globals from "globals"
 import tseslint from "typescript-eslint"
 
-const vendored = ["src/components/ui/**", "src/components/animate-ui/**"]
-
 const bannedImports = {
   "no-restricted-imports": [
     "error",
     {
-      paths: [{ name: "lucide-react", message: "Icons come from Animate UI (src/components/animate-ui/icons)." }],
-      patterns: [{ group: ["@hugeicons/*", "lucide-react/*"], message: "Icons come from Animate UI." }],
+      paths: [{ name: "lucide-react", message: "Icons come from Rift DS (Icon)." }],
+      patterns: [{ group: ["@hugeicons/*", "lucide-react/*"], message: "Icons come from Rift DS (Icon)." }],
     },
   ],
 }
@@ -24,7 +22,6 @@ export default tseslint.config(
   },
   {
     files: ["**/*.{ts,tsx}"],
-    ignores: vendored,
     extends: [js.configs.recommended, tseslint.configs.strictTypeChecked, reactHooks.configs.flat.recommended],
     languageOptions: {
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },

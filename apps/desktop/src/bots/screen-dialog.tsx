@@ -5,6 +5,7 @@ import { Button, Dialog, Spinner, Text } from "rift-ds"
 import type { PlaceId } from "@/lib/ipc"
 
 import { botScreen, type Bot } from "./ipc"
+import "./bot-dialogs.css"
 
 type Shot = { data: string; error: null } | { data: null; error: string }
 
@@ -28,22 +29,22 @@ function ScreenBody({ place, bot }: { place: PlaceId; bot: Bot }) {
   }, [place, bot.id, version])
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex min-h-48 items-center justify-center gap-2 overflow-hidden rounded-[var(--radius-300)] border border-[var(--color-bg-container-border)] bg-[var(--color-bg-container-tertiary)]">
+    <div className="bot-dialogs-stack-md">
+      <div className="bot-dialogs-screen-frame">
         {shot === null ? (
           <>
             <Spinner size="sm" tone="neutral" />
             <Text tone="neutral">Taking a screenshot…</Text>
           </>
         ) : null}
-        {shot?.data == null ? null : <img alt={`${bot.spec.name}'s screen`} className="max-h-[70vh] w-full object-contain" src={`data:image/png;base64,${shot.data}`} />}
+        {shot?.data == null ? null : <img alt={`${bot.spec.name}'s screen`} className="bot-dialogs-screen-image" src={`data:image/png;base64,${shot.data}`} />}
         {shot?.error == null ? null : (
-          <Text align="center" className="p-4 break-words" role="alert" tone="neutral">
+          <Text align="center" className="bot-dialogs-screen-error" role="alert" tone="neutral">
             {shot.error}
           </Text>
         )}
       </div>
-      <div className="flex justify-end">
+      <div className="bot-dialogs-footer">
         <Button
           iconLeft="refresh"
           label="Refresh"

@@ -1,8 +1,8 @@
 import "@/index.css"
 import "rift-ds/tokens/tokens.css"
 import "rift-ds/tokens/presets/getaway.css"
+import "rift-ds/tokens/base.css"
 
-import { MotionConfig } from "motion/react"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
@@ -36,9 +36,7 @@ if (isDictationOverlayWindow()) {
   document.documentElement.classList.add("dictation-overlay-window")
   createRoot(root).render(
     <StrictMode>
-      <MotionConfig reducedMotion="user">
-        <DictationOverlayWindow />
-      </MotionConfig>
+      <DictationOverlayWindow />
     </StrictMode>,
   )
 } else {
@@ -75,9 +73,7 @@ if (isDictationOverlayWindow()) {
 
   createRoot(root).render(
     <StrictMode>
-      <MotionConfig reducedMotion="user">
-        <App />
-      </MotionConfig>
+      <App />
     </StrictMode>,
   )
 }

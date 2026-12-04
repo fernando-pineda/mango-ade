@@ -1,0 +1,41 @@
+.app {
+  display: flex;
+  height: 100%;
+}
+
+.app-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.app-content {
+  flex: 1;
+  min-height: 0;
+}
+
+.app-terminals {
+  display: none;
+}
+
+.app-terminals[data-active="true"] {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.app-terminal-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.app-terminal-slot {
+  width: 100%;
+  height: 100%;
+}
+
+.app-terminal-slot[data-hidden="true"] {
+  display: none;
+}

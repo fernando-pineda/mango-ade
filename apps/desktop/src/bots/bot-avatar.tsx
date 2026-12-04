@@ -3,10 +3,10 @@ import { examples, getExample, type AvatarState } from "open-bot-avatar"
 import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom"
 import { fluffy } from "open-bot-avatar/materials/fluffy"
 
-import { cn } from "@/lib/utils"
 import { useDocumentVisible } from "@/lib/visibility"
 import type { IndicatorState } from "@/sidebar/state-indicator"
 
+import "./bots.css"
 import type { BotSpec } from "./ipc"
 
 export const AVATAR_SHAPES = examples.map((example) => ({ id: example.id, name: example.name }))
@@ -61,7 +61,7 @@ export function BotAvatar({
     }
   }, [avatar.shape, avatar.color, state, effectiveStill])
 
-  return <div ref={host} aria-hidden className={cn("shrink-0", className)} style={{ width: size, height: size }} />
+  return <div ref={host} aria-hidden className={className === undefined ? "bots-avatar-host" : `bots-avatar-host ${className}`} style={{ width: size, height: size }} />
 }
 
 export function isBotActiveAvatarState(state: AvatarState): boolean {
@@ -93,13 +93,13 @@ export function BotStatusAvatar({
 
   return (
     <span
-      className={cn("relative inline-flex shrink-0 items-center justify-center rounded-full", className)}
+      className={className === undefined ? "bots-status-avatar" : `bots-status-avatar ${className}`}
       data-bot-avatar-state={state}
     >
       {active ? (
         <span
           aria-hidden
-          className="pointer-events-none absolute -inset-0.5 animate-pulse rounded-full ring-2 ring-amber-400/60 motion-reduce:animate-none"
+          className="bots-working-ring"
           data-bot-working-ring=""
         />
       ) : null}

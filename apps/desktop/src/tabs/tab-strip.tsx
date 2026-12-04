@@ -1,4 +1,4 @@
-import { DropdownMenu, IconButton, ThreadTabs, type DropdownMenuEntry, type ThreadTabStatus } from "rift-ds"
+import { DropdownMenu, IconButton, Stack, ThreadTabs, type DropdownMenuEntry, type ThreadTabStatus } from "rift-ds"
 
 import { newTerminalTab } from "@/actions"
 import { tabId, tabsOf, TERMINALS, type Tab } from "@/layout/tabs"
@@ -11,6 +11,8 @@ import { requestClose } from "@/state/close-confirmation"
 import { displaysOf, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { closeTab, openBrowserTab, selectTab, workspaceStore } from "@/state/workspace"
 import { browserTitlesStore, clearBrowserTitle } from "@/tabs/browser-titles"
+
+import "./tabs.css"
 
 const ICON = 14
 
@@ -88,11 +90,11 @@ export function AgentTabStrip() {
       : []),
   ]
   return (
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b px-2" data-tab-strip>
+    <Stack className="tab-strip" data-tab-strip direction="row" gap="100">
       <ThreadTabs
         activeId={tabs.active}
         aria-label="Agent"
-        className="shrink-0"
+        className="tab-strip-terminal"
         tabs={[
           {
             id: TERMINALS,
@@ -107,7 +109,7 @@ export function AgentTabStrip() {
         key={active}
         activeId={tabs.active}
         aria-label="Open tabs"
-        className="min-w-0"
+        className="tab-strip-open"
         closeLabel="Close tab"
         tabs={tabs.open.map((tab) => {
           const entry = sessions.get(tab.session)
@@ -126,6 +128,6 @@ export function AgentTabStrip() {
         size="compact"
         trigger={<IconButton icon="add" label="New tab" size="compact" variant="tertiary" />}
       />
-    </div>
+    </Stack>
   )
 }

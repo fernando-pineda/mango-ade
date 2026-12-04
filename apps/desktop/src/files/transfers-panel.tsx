@@ -6,6 +6,7 @@ import type { Transfer } from "@/lib/ipc"
 import { report } from "@/lib/report"
 
 import { formatSize } from "./format"
+import "./files.css"
 import { isFinished } from "./use-transfers"
 
 const ROW_HEIGHT = 44
@@ -31,13 +32,13 @@ function TransferRow({ transfer, onRemove }: { transfer: Transfer; onRemove: () 
   const failed = transfer.state.kind === "failed"
   return (
     <>
-      <Icon className="shrink-0" name={transfer.direction === "upload" ? "upload" : "download"} size="500" tone="neutral" />
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <Text truncate as="span" className="min-w-0 shrink" tier="paragraph-sm">
+      <Icon className="files-transfer-icon" name={transfer.direction === "upload" ? "upload" : "download"} size="500" tone="neutral" />
+      <div className="files-transfer-main">
+        <div className="files-transfer-line">
+          <Text truncate as="span" className="files-transfer-name" tier="paragraph-sm">
             {transfer.name}
           </Text>
-          <Text truncate as="span" className="min-w-0 flex-1" numeric={!failed} tier="caption" tone={failed ? "error" : "neutral"}>
+          <Text truncate as="span" className="files-transfer-state" numeric={!failed} tier="caption" tone={failed ? "error" : "neutral"}>
             {stateText(transfer)}
           </Text>
         </div>
@@ -46,7 +47,7 @@ function TransferRow({ transfer, onRemove }: { transfer: Transfer; onRemove: () 
         )}
       </div>
       <IconButton
-        className="shrink-0"
+        className="files-transfer-remove"
         icon="close"
         label={finished ? `Remove ${transfer.name}` : `Cancel ${transfer.name}`}
         size="compact"
@@ -75,8 +76,8 @@ export function TransfersPanel({
 
   if (transfers.length === 0) return null
   return (
-    <section aria-label="Transfers" className="flex shrink-0 flex-col gap-1 border-t pt-2" data-slot="transfers">
-      <div className="flex h-7 items-center justify-between">
+    <section aria-label="Transfers" className="files-transfers" data-slot="transfers">
+      <div className="files-transfers-head">
         <Text as="span" tier="caption" tone="neutral">
           Transfers
         </Text>
@@ -90,15 +91,15 @@ export function TransfersPanel({
           }}
         />
       </div>
-      <div ref={scroller} className="max-h-44 overflow-y-auto">
-        <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+      <div ref={scroller} className="files-transfers-scroll">
+        <div className="files-transfers-body" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((virtual) => {
             const transfer = transfers[virtual.index]
             if (!transfer) return null
             return (
               <div
                 key={transfer.id}
-                className="absolute inset-x-0 top-0 flex items-center gap-2 px-1"
+                className="files-transfer"
                 data-transfer={transfer.state.kind}
                 style={{ height: virtual.size, transform: `translateY(${String(virtual.start)}px)` }}
               >

@@ -1,7 +1,8 @@
 import { Badge, Button, IconButton, Stack, Text } from "rift-ds"
 
-import { isSupportedImageMime, isSupportedVideoMime } from "@/components/ai-elements/prompt-attachments"
+import { isSupportedImageMime, isSupportedVideoMime } from "@/bots/prompt-attachments"
 
+import "./bots.css"
 import type { BotQueueItem, BotQueueState } from "./queue"
 
 function attachmentCountLabel(files: BotQueueItem["files"]): string {
@@ -51,7 +52,7 @@ export function BotQueuePanel({
   if (queue.items.length === 0) return null
 
   return (
-    <Stack className="shrink-0 border-t border-[var(--color-bg-container-border)] px-4 py-2" data-bot-queue="" data-queue-paused={queue.paused ? "true" : "false"} gap="100">
+    <Stack className="bots-queue" data-bot-queue="" data-queue-paused={queue.paused ? "true" : "false"} gap="100">
       <Stack align="center" direction="row" gap="200" justify="between">
         <Stack align="center" direction="row" gap="200">
           <Text as="span" tier="caption" weight="emphasis">
@@ -79,13 +80,13 @@ export function BotQueuePanel({
           />
         </Stack>
       </Stack>
-      <Stack as="ol" className="max-h-36 overflow-y-auto" gap="050">
+      <Stack as="ol" className="bots-queue-list" gap="050">
         {queue.items.map((item, index) => (
           <Stack key={item.id} align="center" as="li" data-queue-item={item.id} direction="row" gap="200">
             <Text as="span" numeric tier="caption" tone="neutral">
               {index + 1}.
             </Text>
-            <Text as="span" className="min-w-0 flex-1" tier="caption" truncate>
+            <Text as="span" className="bots-queue-summary" tier="caption" truncate>
               {queueItemSummary(item)}
             </Text>
             {item.files.length > 0 ? <Badge label={attachmentCountLabel(item.files)} variant="neutral" /> : null}

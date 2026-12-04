@@ -1,21 +1,10 @@
-import { act } from "react"
-import { createRoot } from "react-dom/client"
+import type { ComponentProps } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import {
-  MessageScroller,
-  MessageScrollerAutoEnd,
-  MessageScrollerButton,
-  MessageScrollerContent,
-  MessageScrollerItem,
-  MessageScrollerProvider,
-  MessageScrollerViewport,
-} from "@/components/ui/message-scroller"
-
 import { BotStatusAvatar, avatarToIndicatorState } from "./bot-avatar"
 import { BotView } from "./bot-view"
-import { BotChat } from "./chat"
+import { BotChat, BotComposer } from "./chat"
 import { historyToUi, type BotUIMessage } from "./chunks"
 import { BOT_DRAFTS_STORAGE_KEY, clearBotDraft, getBotDraft, setBotDraft } from "./drafts"
 import type { DynamicToolUIPart } from "ai"
@@ -81,6 +70,24 @@ function createMemoryStorage(): Storage {
       data.set(key, value)
     },
   }
+}
+
+function renderBotComposer(overrides: Partial<ComponentProps<typeof BotComposer>>): string {
+  return renderToStaticMarkup(
+    <BotComposer
+      busy={false}
+      draft=""
+      history={[]}
+      label="Ask"
+      placeholder="Ask"
+      textareaRef={{ current: null }}
+      onDraftChange={() => {}}
+      onSelectionChange={() => {}}
+      onStop={() => {}}
+      onSubmit={() => {}}
+      {...overrides}
+    />,
+  )
 }
 
 describe("BotChat", () => {
@@ -499,32 +506,28 @@ describe("BotChat", () => {
     expect(html).not.toContain("[Attached file:")
   })
 
-  it("renders a video thumbnail chip in PromptInputAttachment", async () => {
-    const { PromptInput, PromptInputAttachment } = await import("@/components/ai-elements/prompt-input")
+  it("renders a video attachment tile in the Rift composer tray", async () => {
+    const { Composer } = await import("rift-ds")
+    const { toAttachmentItem } = await import("./use-composer")
     const videoFile = new File([new Uint8Array([0, 0, 0, 24])], "screen-capture.mp4", { type: "video/mp4" })
-    const html = renderToStaticMarkup(
-      <PromptInput commands={[]} value="" onSubmit={() => {}} onValueChange={() => {}}>
-        <PromptInputAttachment
-          data={{
-            id: "v-1",
-            name: "screen-capture.mp4",
-            mediaType: "video/mp4",
-            size: 1_536_000,
-            url: "blob:http://localhost/screen-capture",
-            file: videoFile,
-          }}
-        />
-      </PromptInput>,
-    )
-    expect(html).toContain('data-attachment-kind="video"')
-    expect(html).toContain("<video")
-    expect(html).toContain("blob:http://localhost/screen-capture")
+    const item = toAttachmentItem({
+      id: "v-1",
+      name: "screen-capture.mp4",
+      mediaType: "video/mp4",
+      size: 1_536_000,
+      url: "blob:http://localhost/screen-capture",
+      file: videoFile,
+    })
+    expect(item.kind).toBe("video")
+    const html = renderToStaticMarkup(<Composer files={[item]} value="" onValueChange={() => {}} />)
+    expect(html).toContain("ds-attachment-tile")
     expect(html).toContain("screen-capture.mp4")
+    expect(html).toContain("MP4")
     expect(html).toContain("1.5 MB")
   })
 
   it("prepares pasted/attached images as FileUIParts without [Attached file:] text and allows image-only sends", async () => {
-    const { prepareBotMessagePayload } = await import("@/components/ai-elements/prompt-attachments")
+    const { prepareBotMessagePayload } = await import("@/bots/prompt-attachments")
     const pngBytes = new Uint8Array([137, 80, 78, 71])
     const file = new File([pngBytes], "paste.png", { type: "image/png" })
     const result = await prepareBotMessagePayload("", [
@@ -550,42 +553,15 @@ describe("BotChat", () => {
     ])
   })
 
-  it("composes PromptInputSubmit onStop with TooltipTrigger onClick without overwriting stop", async () => {
-    const { composeSubmitClick, PromptInput, PromptInputSubmit } = await import("@/components/ai-elements/prompt-input")
-    const { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } = await import("@/components/ui/tooltip")
-    const onStop = vi.fn()
-    const tooltipOnClick = vi.fn()
-    const preventDefault = vi.fn()
-    const handler = composeSubmitClick(true, onStop, tooltipOnClick)
-    handler({ preventDefault })
-    expect(tooltipOnClick).toHaveBeenCalledTimes(1)
-    expect(onStop).toHaveBeenCalledTimes(1)
-    expect(preventDefault).toHaveBeenCalledTimes(1)
+  it("renders the Stop control in the composer while a reply streams and Send otherwise", () => {
+    const streamingHtml = renderBotComposer({ busy: true })
+    expect(streamingHtml).toContain("ds-composer--streaming")
+    expect(streamingHtml).toContain('aria-label="Stop"')
+    expect(streamingHtml).not.toContain('aria-label="Send"')
 
-    const html = renderToStaticMarkup(
-      <TooltipProvider>
-        <PromptInput busy commands={[]} value="" onSubmit={() => {}} onValueChange={() => {}}>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <PromptInputSubmit
-                  busy
-                  status="streaming"
-                  onClick={tooltipOnClick}
-                  onStop={onStop}
-                />
-              }
-            />
-            <TooltipContent>
-              <p>Stop</p>
-            </TooltipContent>
-          </Tooltip>
-        </PromptInput>
-      </TooltipProvider>,
-    )
-    expect(html).toContain('data-composer-stop=""')
-    expect(html).toContain('type="button"')
-    expect(html).toContain('aria-label="Stop"')
+    const idleHtml = renderBotComposer({})
+    expect(idleHtml).toContain('aria-label="Send"')
+    expect(idleHtml).not.toContain('aria-label="Stop"')
   })
 
   it("renders create_agent trace summary in English", () => {
@@ -674,10 +650,7 @@ describe("BotChat", () => {
     expect(updated?.messages[1]?.role).toBe("system")
   })
 
-  it("renders BotQueuePanel with FIFO items, Pause/Resume, Clear all, and Queue button while busy", async () => {
-    const { PromptInput, PromptInputQueueButton, PromptInputSubmit } = await import(
-      "@/components/ai-elements/prompt-input"
-    )
+  it("renders BotQueuePanel with FIFO items, Pause/Resume, Clear all, and Queue button while busy", () => {
     const activeHtml = renderToStaticMarkup(
       <BotQueuePanel
         queue={{
@@ -717,16 +690,10 @@ describe("BotChat", () => {
     expect(pausedHtml).toContain("Paused")
     expect(pausedHtml).toContain("Resume")
 
-    const busyComposerHtml = renderToStaticMarkup(
-      <PromptInput allowSubmitWhileBusy busy commands={[]} value="Next follow-up" onSubmit={() => {}} onValueChange={() => {}}>
-        <PromptInputQueueButton />
-        <PromptInputSubmit busy status="streaming" onStop={() => {}} />
-      </PromptInput>,
-    )
-    expect(busyComposerHtml).toContain('data-composer-queue=""')
-    expect(busyComposerHtml).toContain("Queue")
-    expect(busyComposerHtml).toContain('data-composer-stop=""')
+    const busyComposerHtml = renderBotComposer({ busy: true, draft: "Next follow-up" })
+    expect(busyComposerHtml).toContain('aria-label="Queue message"')
     expect(busyComposerHtml).toContain('aria-label="Stop"')
+    expect(busyComposerHtml).not.toContain("ds-composer--streaming")
   })
 
   it("shares working avatar state between chat top bar and sidebar indicator", () => {
@@ -749,83 +716,6 @@ describe("BotChat", () => {
     expect(idleHtml).toContain('data-bot-avatar-state="idle"')
     expect(idleHtml).not.toContain('data-bot-working-ring=""')
   })
-})
-
-describe("BotView history cache rendering", () => {
-  beforeEach(() => {
-    resetBotHistoryCache()
-    shownBotStore.set(null)
-    botsStore.set(new Map())
-  })
-
-  it("shows Loading only for cold cache and renders cached messages immediately when switching across Mac and VPS bots", () => {
-    const macBot = { ...TEST_BOT, id: 1, spec: { ...TEST_BOT.spec, name: "MacBot" } }
-    const vpsBot = { ...TEST_BOT, id: 1, spec: { ...TEST_BOT.spec, name: "VpsBot" } }
-    const coldBot = { ...SECOND_BOT, id: 2, spec: { ...TEST_BOT.spec, name: "ColdVpsBot" } }
-
-    botsStore.set(
-      new Map([
-        [
-          "local",
-          {
-            bots: [{ bot: macBot, replying: false, unseenReports: 0 }],
-            providers: [{ id: "demo", label: "Demo", restricted: false, status: { state: "ready" }, efforts: [...TEST_EFFORTS] }],
-            error: null,
-            providersError: null,
-          },
-        ],
-        [
-          "host",
-          {
-            bots: [
-              { bot: vpsBot, replying: false, unseenReports: 0 },
-              { bot: coldBot, replying: false, unseenReports: 0 },
-            ],
-            providers: [{ id: "demo", label: "Demo", restricted: false, status: { state: "ready" }, efforts: [...TEST_EFFORTS] }],
-            error: null,
-            providersError: null,
-          },
-        ],
-      ]),
-    )
-
-    shownBotStore.set({ place: "host", bot: 2 })
-    const coldHtml = renderToStaticMarkup(<BotView />)
-    expect(coldHtml).toContain("Loading…")
-
-    setCachedBotHistory(
-      "local",
-      1,
-      historyToUi({
-        messages: [{ role: "assistant", parts: [{ type: "text", text: "Mac cached message" }], sentAtMs: 1000 }],
-        replying: null,
-      }),
-    )
-    setCachedBotHistory(
-      "host",
-      1,
-      historyToUi({
-        messages: [{ role: "assistant", parts: [{ type: "text", text: "VPS cached message" }], sentAtMs: 2000 }],
-        replying: null,
-      }),
-    )
-
-    shownBotStore.set({ place: "local", bot: 1 })
-    const macHtml = renderToStaticMarkup(<BotView />)
-    expect(macHtml).toContain("Mac cached message")
-    expect(macHtml).not.toContain("Loading…")
-
-    shownBotStore.set({ place: "host", bot: 1 })
-    const vpsHtml = renderToStaticMarkup(<BotView />)
-    expect(vpsHtml).toContain("VPS cached message")
-    expect(vpsHtml).not.toContain("Loading…")
-
-    shownBotStore.set({ place: "local", bot: 1 })
-    const backToMacHtml = renderToStaticMarkup(<BotView />)
-    expect(backToMacHtml).toContain("Mac cached message")
-    expect(backToMacHtml).not.toContain("Loading…")
-  })
-
 
   it("enables Send when draft text is present and keeps it disabled when empty or whitespace-only", () => {
     setBotDraft("local", TEST_BOT.id, { text: "   ", selectionStart: 3, selectionEnd: 3 })
@@ -1032,554 +922,79 @@ describe("BotView history cache rendering", () => {
   })
 })
 
-type ScrollDomHarness = {
-  container: HTMLElement
-  flushAnimationFrames: () => Promise<void>
-  dispatch: (target: unknown, type: string, init?: Record<string, unknown>) => void
-  findBySlot: (slot: string) => MockElement | null
-}
-
-type MockElement = {
-  nodeType: number
-  tagName: string
-  ownerDocument: unknown
-  parentElement: MockElement | null
-  childNodes: MockElement[]
-  children: MockElement[]
-  attributes: Map<string, string>
-  dataset: Record<string, string>
-  style: Record<string, string>
-  hidden: boolean
-  tabIndex: number
-  scrollTop: number
-  clientHeight: number
-  readonly scrollHeight: number
-  isConnected: boolean
-  setAttribute: (name: string, value: string) => void
-  getAttribute: (name: string) => string | null
-  removeAttribute: (name: string) => void
-  toggleAttribute: (name: string, force?: boolean) => boolean
-  hasAttribute: (name: string) => boolean
-  addEventListener: (type: string, listener: (event: Record<string, unknown>) => void, options?: boolean | AddEventListenerOptions) => void
-  removeEventListener: (type: string, listener: (event: Record<string, unknown>) => void, options?: boolean | EventListenerOptions) => void
-  dispatchEvent: (event: Record<string, unknown>) => boolean
-  appendChild: (node: MockElement) => MockElement
-  removeChild: (node: MockElement) => MockElement
-  insertBefore: (node: MockElement, ref: MockElement | null) => MockElement
-  contains: (node: unknown) => boolean
-  querySelector: (selector: string) => MockElement | null
-  getBoundingClientRect: () => { top: number; bottom: number; left: number; right: number; width: number; height: number }
-  scrollTo: (options: ScrollToOptions | number, y?: number) => void
-  blur: () => void
-  focus: () => void
-}
-
-function toCamelCase(attr: string): string {
-  return attr.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase())
-}
-
-function createScrollDomHarness(viewportHeight = 300, itemHeight = 100): ScrollDomHarness {
-  const rafQueue = new Map<number, FrameRequestCallback>()
-  let nextRaf = 1
-  const mutationObservers: Array<{ target: MockElement; callback: MutationCallback; options: MutationObserverInit }> = []
-  const resizeObservers: Array<{ targets: Set<MockElement>; callback: ResizeObserverCallback }> = []
-  const pendingMutations = new Set<{ target: MockElement; callback: MutationCallback; options: MutationObserverInit }>()
-  let queuedMicrotask = false
-
-  const notifyMutationObservers = (mutatedTarget: MockElement) => {
-    for (const observer of mutationObservers) {
-      if (observer.target === mutatedTarget || (observer.options.subtree && observer.target.contains(mutatedTarget))) {
-        pendingMutations.add(observer)
-      }
-    }
-    if (queuedMicrotask || pendingMutations.size === 0) return
-    queuedMicrotask = true
-    queueMicrotask(() => {
-      queuedMicrotask = false
-      const toRun = [...pendingMutations]
-      pendingMutations.clear()
-      for (const observer of toRun) {
-        observer.callback([], observer as unknown as MutationObserver)
-      }
-    })
-  }
-
-  class MockMutationObserver {
-    callback: MutationCallback
-    constructor(callback: MutationCallback) {
-      this.callback = callback
-    }
-    observe(target: MockElement, options: MutationObserverInit = {}) {
-      mutationObservers.push({ target, callback: this.callback, options })
-    }
-    disconnect() {
-      for (let i = mutationObservers.length - 1; i >= 0; i--) {
-        if (mutationObservers[i]?.callback === this.callback) mutationObservers.splice(i, 1)
-      }
-    }
-    takeRecords() {
-      return []
-    }
-  }
-
-  class MockResizeObserver {
-    callback: ResizeObserverCallback
-    targets = new Set<MockElement>()
-    constructor(callback: ResizeObserverCallback) {
-      this.callback = callback
-      resizeObservers.push({ targets: this.targets, callback: this.callback })
-    }
-    observe(target: MockElement) {
-      this.targets.add(target)
-    }
-    unobserve(target: MockElement) {
-      this.targets.delete(target)
-    }
-    disconnect() {
-      this.targets.clear()
-      for (let i = resizeObservers.length - 1; i >= 0; i--) {
-        if (resizeObservers[i]?.callback === this.callback) resizeObservers.splice(i, 1)
-      }
-    }
-  }
-
-  function MockHTMLElement() {}
-
-  const win = {
-    event: undefined,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    HTMLIFrameElement: function FakeIFrame() {},
-    HTMLElement: MockHTMLElement,
-    getComputedStyle: () => ({
-      paddingBlockStart: "0px",
-      paddingTop: "0px",
-      paddingBlockEnd: "0px",
-      paddingBottom: "0px",
-      rowGap: "0px",
-      gap: "0px",
-    }),
-    requestAnimationFrame: (cb: FrameRequestCallback) => {
-      const id = nextRaf++
-      rafQueue.set(id, cb)
-      return id
-    },
-    cancelAnimationFrame: (id: number) => {
-      rafQueue.delete(id)
-    },
-    setTimeout,
-    clearTimeout,
-  }
-
-  const doc: Record<string, unknown> = {
-    defaultView: win,
-    visibilityState: "visible",
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  }
-
-  const computeContentHeight = (content: MockElement): number => {
-    let total = 0
-    for (const child of content.children) {
-      if (child.hasAttribute("data-message-scroller-spacer")) {
-        if (!child.hidden) {
-          const parsed = Number.parseFloat(child.style.height || "0")
-          if (Number.isFinite(parsed)) total += parsed
-        }
-        continue
-      }
-      total += itemHeight
-    }
-    return total
-  }
-
-  const findSlot = (root: MockElement, slot: string): MockElement | null => {
-    if (root.getAttribute("data-slot") === slot) return root
-    for (const child of root.children) {
-      const hit = findSlot(child, slot)
-      if (hit) return hit
-    }
-    return null
-  }
-
-  const createEl = (tag: string): MockElement => {
-    const bubbleListeners = new Map<string, Set<(event: Record<string, unknown>) => void>>()
-    const captureListeners = new Map<string, Set<(event: Record<string, unknown>) => void>>()
-    const dataset: Record<string, string> = {}
-    const el = Object.assign(new (MockHTMLElement as unknown as new () => object)(), {
-      nodeType: 1,
-      tagName: tag.toUpperCase(),
-      ownerDocument: doc,
-      parentElement: null,
-      childNodes: [],
-      children: [],
-      attributes: new Map<string, string>(),
-      dataset,
-      style: {},
-      hidden: false,
-      tabIndex: 0,
-      scrollTop: 0,
-      clientHeight: viewportHeight,
-      scrollHeight: viewportHeight,
-      isConnected: true,
-      setAttribute(name: string, value: string) {
-        el.attributes.set(name, value)
-        if (name.startsWith("data-")) el.dataset[toCamelCase(name)] = value
-      },
-      getAttribute(name: string) {
-        return el.attributes.get(name) ?? null
-      },
-      removeAttribute(name: string) {
-        el.attributes.delete(name)
-        if (name.startsWith("data-")) {
-          const key = toCamelCase(name)
-          el.dataset = Object.fromEntries(Object.entries(el.dataset).filter(([k]) => k !== key))
-        }
-      },
-      toggleAttribute(name: string, force?: boolean) {
-        const has = el.attributes.has(name)
-        const next = force ?? !has
-        if (next) el.setAttribute(name, "")
-        else el.removeAttribute(name)
-        return next
-      },
-      hasAttribute(name: string) {
-        return el.attributes.has(name)
-      },
-      addEventListener(type: string, listener: (event: Record<string, unknown>) => void, options?: boolean | AddEventListenerOptions) {
-        const capture = typeof options === "boolean" ? options : Boolean(options?.capture)
-        const map = capture ? captureListeners : bubbleListeners
-        let set = map.get(type)
-        if (!set) {
-          set = new Set()
-          map.set(type, set)
-        }
-        set.add(listener)
-      },
-      removeEventListener(type: string, listener: (event: Record<string, unknown>) => void, options?: boolean | EventListenerOptions) {
-        const capture = typeof options === "boolean" ? options : Boolean(options?.capture)
-        const map = capture ? captureListeners : bubbleListeners
-        map.get(type)?.delete(listener)
-      },
-      dispatchEvent(event: Record<string, unknown>) {
-        const setEventProp = (key: string, value: unknown) => {
-          Object.defineProperty(event, key, { configurable: true, writable: true, value })
-        }
-        if (event.target == null) setEventProp("target", el)
-        const path: MockElement[] = []
-        let cur: MockElement | null = el
-        while (cur) {
-          path.push(cur)
-          cur = cur.parentElement
-        }
-        const type = String(event.type)
-        for (let i = path.length - 1; i >= 0; i--) {
-          const node = path[i]
-          if (!node) continue
-          setEventProp("currentTarget", node)
-          const set = (node as unknown as { __captureListeners: Map<string, Set<(e: Record<string, unknown>) => void>> }).__captureListeners.get(type)
-          if (set) for (const listener of [...set]) listener(event)
-        }
-        const loopEnd = event.bubbles === false ? 1 : path.length
-        for (let i = 0; i < loopEnd; i++) {
-          const node = path[i]
-          if (!node) continue
-          setEventProp("currentTarget", node)
-          const set = (node as unknown as { __bubbleListeners: Map<string, Set<(e: Record<string, unknown>) => void>> }).__bubbleListeners.get(type)
-          if (set) for (const listener of [...set]) listener(event)
-        }
-        return !event.defaultPrevented
-      },
-      appendChild(node: MockElement) {
-        if (node.parentElement) node.parentElement.removeChild(node)
-        node.parentElement = el
-        el.childNodes.push(node)
-        if (node.nodeType === 1) el.children.push(node)
-        notifyMutationObservers(el)
-        return node
-      },
-      removeChild(node: MockElement) {
-        el.childNodes = el.childNodes.filter((n) => n !== node)
-        el.children = el.children.filter((n) => n !== node)
-        node.parentElement = null
-        notifyMutationObservers(el)
-        return node
-      },
-      insertBefore(node: MockElement, ref: MockElement | null) {
-        if (node.parentElement) node.parentElement.removeChild(node)
-        node.parentElement = el
-        const idx = ref ? el.childNodes.indexOf(ref) : -1
-        if (idx === -1) el.childNodes.push(node)
-        else el.childNodes.splice(idx, 0, node)
-        if (node.nodeType === 1) {
-          const elIdx = ref ? el.children.indexOf(ref) : -1
-          if (elIdx === -1) el.children.push(node)
-          else el.children.splice(elIdx, 0, node)
-        }
-        notifyMutationObservers(el)
-        return node
-      },
-      contains(node: unknown) {
-        if (node === el) return true
-        for (const child of el.children) {
-          if (child.contains(node)) return true
-        }
-        return false
-      },
-      querySelector(selector: string) {
-        if (selector === "[data-message-scroller-spacer]") {
-          for (const child of el.children) {
-            if (child.hasAttribute("data-message-scroller-spacer")) return child
-            const nested = child.querySelector(selector)
-            if (nested) return nested
-          }
-        }
-        return null
-      },
-      getBoundingClientRect() {
-        const slot = el.getAttribute("data-slot")
-        if (slot === "message-scroller-viewport") {
-          return { top: 0, bottom: viewportHeight, left: 0, right: 400, width: 400, height: viewportHeight }
-        }
-        if (slot === "message-scroller-item") {
-          const content = el.parentElement
-          const viewport = content?.parentElement
-          const scrollTop = viewport?.scrollTop ?? 0
-          const items = content ? content.children.filter((c) => !c.hasAttribute("data-message-scroller-spacer")) : []
-          const idx = items.indexOf(el)
-          const top = idx * itemHeight - scrollTop
-          return { top, bottom: top + itemHeight, left: 0, right: 400, width: 400, height: itemHeight }
-        }
-        return { top: 0, bottom: 0, left: 0, right: 400, width: 400, height: 0 }
-      },
-      scrollTo(options: ScrollToOptions | number, y?: number) {
-        const nextTop = typeof options === "number" ? (y ?? 0) : (options.top ?? el.scrollTop)
-        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
-        el.scrollTop = Math.max(0, Math.min(nextTop, maxTop))
-      },
-      blur: () => {},
-      focus: () => {},
-    }) as unknown as MockElement
-    Object.assign(el, { __bubbleListeners: bubbleListeners, __captureListeners: captureListeners })
-    Object.defineProperty(el, "scrollHeight", {
-      configurable: true,
-      get() {
-        if (el.getAttribute("data-slot") === "message-scroller-viewport") {
-          const content = findSlot(el, "message-scroller-content")
-          return content ? Math.max(viewportHeight, computeContentHeight(content)) : viewportHeight
-        }
-        return itemHeight
-      },
-    })
-    return el
-  }
-
-  doc.createElement = createEl
-  doc.createElementNS = (_ns: string, tag: string) => createEl(tag)
-  doc.createTextNode = (value: string) =>
-    ({
-      nodeType: 3,
-      nodeValue: value,
-      parentElement: null,
-      childNodes: [],
-      children: [],
-    }) as unknown as MockElement
-  doc.createComment = (value: string) =>
-    ({
-      nodeType: 8,
-      nodeValue: value,
-      parentElement: null,
-      childNodes: [],
-      children: [],
-    }) as unknown as MockElement
-
-  const container = createEl("div")
-
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
-  vi.stubGlobal("window", win)
-  vi.stubGlobal("document", doc)
-  vi.stubGlobal("HTMLElement", MockHTMLElement)
-  vi.stubGlobal("MutationObserver", MockMutationObserver)
-  vi.stubGlobal("ResizeObserver", MockResizeObserver)
-  vi.stubGlobal("requestAnimationFrame", win.requestAnimationFrame)
-  vi.stubGlobal("cancelAnimationFrame", win.cancelAnimationFrame)
-  vi.stubGlobal("getComputedStyle", win.getComputedStyle)
-
-  return {
-    container: container as unknown as HTMLElement,
-    flushAnimationFrames: async () => {
-      await act(async () => {
-        await Promise.resolve()
-        const entries = [...rafQueue.entries()]
-        rafQueue.clear()
-        for (const [, cb] of entries) cb(performance.now())
-        await Promise.resolve()
-      })
-    },
-    dispatch: (target: unknown, type: string, init: Record<string, unknown> = {}) => {
-      const node = target as MockElement
-      const event: Record<string, unknown> = {
-        type,
-        bubbles: true,
-        cancelable: true,
-        defaultPrevented: false,
-        preventDefault() {
-          event.defaultPrevented = true
-        },
-        ...init,
-      }
-      node.dispatchEvent(event)
-    },
-    findBySlot: (slot: string) => findSlot(container, slot),
-  }
-}
-
-describe("MessageScroller sticky-to-bottom", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals()
+describe("BotView history cache rendering", () => {
+  beforeEach(() => {
+    resetBotHistoryCache()
+    shownBotStore.set(null)
+    botsStore.set(new Map())
   })
 
-  it("starts stuck to the bottom, pins incoming updates, unsticks on upward scroll, re-sticks near bottom, and re-sticks on button click", async () => {
-    const harness = createScrollDomHarness(300, 100)
-    const root = createRoot(harness.container)
+  it("shows Loading only for cold cache and renders cached messages immediately when switching across Mac and VPS bots", () => {
+    const macBot = { ...TEST_BOT, id: 1, spec: { ...TEST_BOT.spec, name: "MacBot" } }
+    const vpsBot = { ...TEST_BOT, id: 1, spec: { ...TEST_BOT.spec, name: "VpsBot" } }
+    const coldBot = { ...SECOND_BOT, id: 2, spec: { ...TEST_BOT.spec, name: "ColdVpsBot" } }
 
-    type ItemSpec = { id: string; text: string; scrollAnchor?: boolean }
-    const renderScroller = async (items: ItemSpec[]) => {
-      await act(async () => {
-        root.render(
-          <MessageScrollerProvider autoScroll>
-            <MessageScroller>
-              <MessageScrollerAutoEnd />
-              <MessageScrollerViewport>
-                <MessageScrollerContent>
-                  {items.map((item) => (
-                    <MessageScrollerItem key={item.id} messageId={item.id} scrollAnchor={item.scrollAnchor}>
-                      {item.text}
-                    </MessageScrollerItem>
-                  ))}
-                </MessageScrollerContent>
-              </MessageScrollerViewport>
-              <MessageScrollerButton />
-            </MessageScroller>
-          </MessageScrollerProvider>,
-        )
-        await Promise.resolve()
-      })
-      await harness.flushAnimationFrames()
-    }
+    botsStore.set(
+      new Map([
+        [
+          "local",
+          {
+            bots: [{ bot: macBot, replying: false, unseenReports: 0 }],
+            providers: [{ id: "demo", label: "Demo", restricted: false, status: { state: "ready" }, efforts: [...TEST_EFFORTS] }],
+            error: null,
+            providersError: null,
+          },
+        ],
+        [
+          "host",
+          {
+            bots: [
+              { bot: vpsBot, replying: false, unseenReports: 0 },
+              { bot: coldBot, replying: false, unseenReports: 0 },
+            ],
+            providers: [{ id: "demo", label: "Demo", restricted: false, status: { state: "ready" }, efforts: [...TEST_EFFORTS] }],
+            error: null,
+            providersError: null,
+          },
+        ],
+      ]),
+    )
 
-    const initial: ItemSpec[] = Array.from({ length: 10 }, (_, index) => ({
-      id: `m-${String(index)}`,
-      text: `Message ${String(index)}`,
-      scrollAnchor: index % 2 === 0,
-    }))
-    await renderScroller(initial)
+    shownBotStore.set({ place: "host", bot: 2 })
+    const coldHtml = renderToStaticMarkup(<BotView />)
+    expect(coldHtml).toContain("Loading…")
 
-    const viewport = harness.findBySlot("message-scroller-viewport")
-    const button = harness.findBySlot("message-scroller-button")
-    if (!viewport || !button) throw new Error("Expected scroller viewport and button")
-    expect(viewport.scrollTop).toBe(700)
-    expect(button.getAttribute("data-active")).toBe("false")
+    setCachedBotHistory(
+      "local",
+      1,
+      historyToUi({
+        messages: [{ role: "assistant", parts: [{ type: "text", text: "Mac cached message" }], sentAtMs: 1000 }],
+        replying: null,
+      }),
+    )
+    setCachedBotHistory(
+      "host",
+      1,
+      historyToUi({
+        messages: [{ role: "assistant", parts: [{ type: "text", text: "VPS cached message" }], sentAtMs: 2000 }],
+        replying: null,
+      }),
+    )
 
-    const withNewUserAndReply: ItemSpec[] = [
-      ...initial,
-      { id: "u-new", text: "User asks", scrollAnchor: true },
-      { id: "a-new", text: "Streaming chunk 1" },
-    ]
-    await renderScroller(withNewUserAndReply)
-    expect(viewport.scrollTop).toBe(900)
-    expect(button.getAttribute("data-active")).toBe("false")
+    shownBotStore.set({ place: "local", bot: 1 })
+    const macHtml = renderToStaticMarkup(<BotView />)
+    expect(macHtml).toContain("Mac cached message")
+    expect(macHtml).not.toContain("Loading…")
 
-    const settled: ItemSpec[] = withNewUserAndReply.map((item, idx) => ({
-      ...item,
-      id: `stored-${String(idx)}`,
-    }))
-    await renderScroller(settled)
-    expect(viewport.scrollTop).toBe(900)
+    shownBotStore.set({ place: "host", bot: 1 })
+    const vpsHtml = renderToStaticMarkup(<BotView />)
+    expect(vpsHtml).toContain("VPS cached message")
+    expect(vpsHtml).not.toContain("Loading…")
 
-    await act(async () => {
-      harness.dispatch(viewport, "wheel", { deltaY: -120 })
-      viewport.scrollTop = 400
-      harness.dispatch(viewport, "scroll")
-      await Promise.resolve()
-    })
-    await harness.flushAnimationFrames()
-    expect(button.getAttribute("data-active")).toBe("true")
-    expect(viewport.scrollTop).toBe(400)
-
-    await renderScroller([
-      ...settled,
-      { id: "u-while-up", text: "Queued prompt while scrolled up", scrollAnchor: true },
-      { id: "a-while-up", text: "Reply while scrolled up" },
-    ])
-    expect(viewport.scrollTop).toBe(400)
-    expect(button.getAttribute("data-active")).toBe("true")
-
-    await act(async () => {
-      harness.dispatch(button, "click")
-      await Promise.resolve()
-    })
-    await harness.flushAnimationFrames()
-    expect(viewport.scrollTop).toBe(1100)
-    expect(button.getAttribute("data-active")).toBe("false")
-
-    await renderScroller([
-      ...settled,
-      { id: "u-while-up", text: "Queued prompt while scrolled up", scrollAnchor: true },
-      { id: "a-while-up", text: "Reply while scrolled up" },
-      { id: "a-final", text: "Final message" },
-    ])
-    expect(viewport.scrollTop).toBe(1200)
-
-    await act(async () => {
-      viewport.scrollTop = 600
-      harness.dispatch(viewport, "scroll")
-      await Promise.resolve()
-    })
-    await harness.flushAnimationFrames()
-    expect(button.getAttribute("data-active")).toBe("true")
-
-    await act(async () => {
-      viewport.scrollTop = 1192
-      harness.dispatch(viewport, "scroll")
-      await Promise.resolve()
-    })
-    await harness.flushAnimationFrames()
-    expect(button.getAttribute("data-active")).toBe("false")
-
-    await renderScroller([
-      ...settled,
-      { id: "u-while-up", text: "Queued prompt while scrolled up", scrollAnchor: true },
-      { id: "a-while-up", text: "Reply while scrolled up" },
-      { id: "a-final", text: "Final message" },
-      { id: "a-after-restick", text: "After manual restick" },
-    ])
-    expect(viewport.scrollTop).toBe(1300)
-
-    await act(async () => {
-      harness.dispatch(viewport, "keydown", { key: "ArrowUp" })
-      viewport.scrollTop = 700
-      harness.dispatch(viewport, "scroll")
-      await Promise.resolve()
-    })
-    await harness.flushAnimationFrames()
-    expect(button.getAttribute("data-active")).toBe("true")
-
-    await renderScroller([
-      ...settled,
-      { id: "u-while-up", text: "Queued prompt while scrolled up", scrollAnchor: true },
-      { id: "a-while-up", text: "Reply while scrolled up" },
-      { id: "a-final", text: "Final message" },
-      { id: "a-after-restick", text: "After manual restick" },
-      { id: "a-after-arrow-up", text: "After arrow up" },
-    ])
-    expect(viewport.scrollTop).toBe(700)
-    expect(harness.findBySlot("message-scroller-item")?.getAttribute("data-scroll-anchor")).toBe("true")
-
-    await act(async () => {
-      root.unmount()
-      await Promise.resolve()
-    })
+    shownBotStore.set({ place: "local", bot: 1 })
+    const backToMacHtml = renderToStaticMarkup(<BotView />)
+    expect(backToMacHtml).toContain("Mac cached message")
+    expect(backToMacHtml).not.toContain("Loading…")
   })
 })
 

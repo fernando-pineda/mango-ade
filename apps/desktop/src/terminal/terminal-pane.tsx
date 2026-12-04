@@ -9,15 +9,16 @@ import { placesStore, sessionKey } from "@/state/places"
 import { MobileHandoffOverlay } from "./mobile-handoff-overlay"
 import { PANE_PADDING_PX, type Box } from "./pane-grid"
 import { pasteStore, type PasteState } from "./paste"
+import "./terminal.css"
 import { conditions, showTerminal, type WarmTerminal } from "./warm-terminals"
 
 function PasteStatus({ state }: { state: PasteState | undefined }) {
   if (state?.kind !== "uploading" && state?.kind !== "failed") return null
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-3">
+    <div className="terminal-paste-status">
       {state.kind === "uploading" ? (
         <Toast
-          className="max-w-full min-w-0"
+          className="terminal-paste-toast"
           action={
             <ProgressBar
               aria-label={`Uploading ${state.progress.name}`}
@@ -31,7 +32,7 @@ function PasteStatus({ state }: { state: PasteState | undefined }) {
           variant="neutral"
         />
       ) : (
-        <Toast className="max-w-full min-w-0 [&_p]:wrap-anywhere" description={state.reason} title="Paste failed" variant="error" />
+        <Toast className="terminal-paste-toast" data-failed="true" description={state.reason} title="Paste failed" variant="error" />
       )}
     </div>
   )
@@ -108,11 +109,11 @@ export function TerminalPane({
   }
 
   return (
-    <div className="relative size-full bg-background" style={{ padding: PANE_PADDING_PX }}>
-      <div ref={slot} className="size-full" />
+    <div className="terminal-pane" style={{ padding: PANE_PADDING_PX }}>
+      <div ref={slot} className="terminal-fill" />
       {(condition === "lost" && placeStatus !== "updating") || condition === "ended" ? (
         <EmptyState
-          className="pointer-events-none absolute inset-0 bg-background/60"
+          className="terminal-pane-overlay"
           icon={condition === "lost" ? "sync" : "terminal"}
           size="compact"
           title={condition === "lost" ? "Reconnecting" : "Session ended"}

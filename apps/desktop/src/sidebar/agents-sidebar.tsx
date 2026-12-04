@@ -10,7 +10,6 @@ import { MangoLogo } from "@/components/brand/mango-logo"
 import { useNow } from "@/lib/clock"
 import { isConnected } from "@/lib/place-status"
 import { IS_MAC } from "@/lib/platform"
-import { cn } from "@/lib/utils"
 import { ModsMachines } from "@/mods/machines"
 import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
@@ -23,6 +22,7 @@ import { SectionHeader } from "./section-header"
 import { ROW_GAP, ROW_HEIGHT } from "./metrics"
 import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows } from "./rows"
 import { SessionRow } from "./session-row"
+import "./sidebar.css"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
@@ -195,21 +195,12 @@ export function AgentsSidebar() {
     providerLists.every((providers) => providers != null && usableProviders(providers).length === 0)
 
   return (
-    <aside className="flex h-full w-72 shrink-0 flex-col border-r bg-sidebar">
-      <div
-        className={cn(
-          "flex shrink-0 items-center gap-2 pr-3",
-          IS_MAC
-            ? "h-[calc(40px/var(--app-zoom,1))] pl-[calc(84px/var(--app-zoom,1))] transition-[padding] duration-200 in-data-fullscreen:pl-3 motion-reduce:transition-none"
-            : "h-10 pl-3",
-        )}
-        data-brand="mango"
-        data-tauri-drag-region
-      >
-        <MangoLogo className="pointer-events-none h-5 w-auto" />
-        <span className="pointer-events-none text-[15px] font-semibold">Mango</span>
+    <aside className="sidebar">
+      <div className="sidebar-brand" data-brand="mango" data-mac={IS_MAC} data-tauri-drag-region>
+        <MangoLogo className="sidebar-brand-logo" />
+        <span className="sidebar-brand-name">Mango</span>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="sidebar-body">
         <SectionHeader
           addLabel="New bot"
           title="Agents"
@@ -219,19 +210,19 @@ export function AgentsSidebar() {
         />
         <div
           ref={scroller}
-          className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-1"
+          className="sidebar-list"
           data-agents-list=""
         >
           {rows.length === 0 ? (
             noReadyProvider ? (
-              <NoReadyProvider className="px-2 py-1.5" />
+              <NoReadyProvider className="sidebar-no-provider" />
             ) : (
-              <Text className="px-2 py-3" tone="neutral">
+              <Text className="sidebar-empty" tone="neutral">
                 No bots yet.
               </Text>
             )
           ) : null}
-          <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+          <div className="sidebar-virtual" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((item) => {
               const row = rows[item.index]
               if (!row) return null
@@ -239,14 +230,11 @@ export function AgentsSidebar() {
               return (
                 <div
                   key={key}
-                  className="absolute inset-x-0 transition-[top] duration-150 ease-out motion-reduce:transition-none"
+                  className="sidebar-virtual-item"
                   style={{ height: item.size, top: item.start }}
                 >
                   {row.kind === "section" ? (
-                    <div
-                      className="flex h-full items-end gap-1.5 px-2 pb-1"
-                      data-section={row.section}
-                    >
+                    <div className="sidebar-section" data-section={row.section}>
                       <Text as="span" tier="caption" tone="neutral">
                         {row.title}
                       </Text>
@@ -273,7 +261,7 @@ export function AgentsSidebar() {
                   ) : (
                     <ContextMenu
                       aria-label="Session actions"
-                      className="h-full"
+                      className="sidebar-fill"
                       items={sessionMenu(row, pinned.has(row.entry.key), () => {
                         setRenaming(row.entry.key)
                       })}
@@ -311,13 +299,13 @@ export function AgentsSidebar() {
             })}
           </div>
           {errors.map((error) => (
-            <Text key={error} className="px-2 py-1 break-words" role="alert" tier="caption" tone="error">
+            <Text key={error} className="sidebar-error" role="alert" tier="caption" tone="error">
               {error}
             </Text>
           ))}
         </div>
       </div>
-      <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5" style={{ gap: ROW_GAP }}>
+      <footer className="sidebar-footer" style={{ gap: ROW_GAP }}>
         <FooterNav />
         <ModsMachines places={places} />
       </footer>

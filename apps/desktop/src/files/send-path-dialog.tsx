@@ -4,6 +4,8 @@ import { Combobox, Dialog, Text } from "rift-ds"
 import { sendPath, type PlaceId } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 
+import "./files.css"
+
 function SessionPicker({
   place,
   path,
@@ -37,7 +39,7 @@ function SessionPicker({
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="files-send-picker">
       <Text tier="caption" title={path} tone="neutral" truncate>
         {path}
       </Text>
@@ -64,7 +66,7 @@ function SessionPicker({
         onValueChange={send}
       />
       {error !== null ? (
-        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+        <Text className="files-send-error" role="alert" tier="paragraph-sm" tone="error">
           {error}
         </Text>
       ) : null}

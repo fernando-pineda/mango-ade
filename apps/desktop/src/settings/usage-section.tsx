@@ -14,6 +14,7 @@ import { vaultRequestStore, viewStore } from "@/state/view"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 type Line = { text: string; tone: "muted" | "error" }
 
@@ -36,7 +37,7 @@ function shownLine(hidden: boolean, place: PlaceId, reading: Reading | undefined
 
 function Status({ line, children }: { line: Line; children?: ReactNode }) {
   return (
-    <span className="flex flex-col gap-0.5">
+    <span className="settings-stack-tight">
       <Text as="span" tier="caption" tone={line.tone === "error" ? "error" : "neutral"}>
         {line.text}
       </Text>
@@ -87,7 +88,7 @@ function KnownRow({ id, kind, toggle }: { id: string; kind: Kind; toggle: (id: s
   const configured = settings.written.find((entry) => entry.id === id) ?? settings.commands[id]
   if (configured !== undefined) {
     return row(shownLine(settings.hidden.includes(id), sources.get(id) ?? configured.place, reading, label),
-      <span className="flex items-center gap-3">
+      <span className="settings-inline-wide">
         {Object.hasOwn(settings.commands, id) && !settings.written.some((entry) => entry.id === id) ? <RemoveCommand id={id} /> : null}
         <ShownSwitch id={id} name={kind.name} settings={settings} toggle={toggle} />
       </span>,
@@ -147,7 +148,7 @@ function CustomRow({ id, name, place, removable, toggle }: { id: string; name: s
   const line = shownLine(settings.hidden.includes(id), source ?? place, reading, label)
   return (
     <SettingsRow data-usage-row={id} detail={<Status line={line} />} icon="speed" title={name}>
-      <span className="flex items-center gap-3">
+      <span className="settings-inline-wide">
         {removable ? <RemoveCommand id={id} /> : null}
         <ShownSwitch id={id} name={name} settings={settings} toggle={toggle} />
       </span>
@@ -183,7 +184,7 @@ function AddCommandRow() {
       }
       footer={
         <form
-          className="flex w-full flex-wrap items-center gap-2"
+          className="settings-inline-form"
           onSubmit={(event) => {
             event.preventDefault()
             if (!ready) return
@@ -199,9 +200,9 @@ function AddCommandRow() {
             )
           }}
         >
-          <Input aria-label="Name" className="w-28 shrink-0" name="usage-name" placeholder="Name" size="compact" value={name} onChange={(event) => { setName(event.target.value) }} />
+          <Input aria-label="Name" className="settings-name-input" name="usage-name" placeholder="Name" size="compact" value={name} onChange={(event) => { setName(event.target.value) }} />
           <PlaceSwitch places={places} value={place} onValueChange={setChosen} />
-          <Input aria-label="Command" className="min-w-48 flex-1" name="usage-command" placeholder="my-usage --json" size="compact" spellCheck={false} value={command} onChange={(event) => { setCommand(event.target.value) }} />
+          <Input aria-label="Command" className="settings-command-input" name="usage-command" placeholder="my-usage --json" size="compact" spellCheck={false} value={command} onChange={(event) => { setCommand(event.target.value) }} />
           <Button disabled={!ready} label="Add" size="compact" type="submit" />
         </form>
       }
@@ -229,13 +230,13 @@ export function UsageSection() {
       .map(([id, command]) => ({ id, name: id, place: command.place, removable: true })),
   ]
   return (
-    <div className="max-w-2xl" data-usage-section="">
+    <div className="settings-section" data-usage-section="">
       <SectionTitle detail="Subscription usage shown in the footer. Providers found on a machine show without setup." title="Usage" />
       {[modError, error].flatMap((problem) =>
         problem === null
           ? []
           : [
-              <Text key={problem} className="mb-4 break-words" tier="paragraph-sm" tone="error">
+              <Text key={problem} className="settings-error-block" tier="paragraph-sm" tone="error">
                 {problem}
               </Text>,
             ],

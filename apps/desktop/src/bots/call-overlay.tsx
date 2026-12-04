@@ -14,9 +14,9 @@ import {
   Text,
 } from "rift-ds"
 
-import { cn } from "@/lib/utils"
 
 import { BotAvatar } from "./bot-avatar"
+import "./bots.css"
 import { blobToBase64, preferredRecordingMimeType, resolveAudioContextConstructor, RingtonePlayer } from "./calls-audio"
 import type { CallSnapshot } from "./calls-ipc"
 import {
@@ -298,10 +298,8 @@ function CallControl({
   )
 }
 
-function overlayClass(mobile: boolean, desktopSize: string): string {
-  return mobile
-    ? "mobile-safe-top mobile-safe-bottom fixed inset-0 z-50"
-    : cn("fixed right-5 bottom-5 z-50 shadow-2xl", desktopSize)
+function overlayClass(mobile: boolean): string {
+  return mobile ? "bots-call-overlay mobile-safe-top mobile-safe-bottom" : "bots-call-overlay"
 }
 
 function phaseDot(phase: CallLivePhase): "warning" | "info" | "positive" {
@@ -324,11 +322,12 @@ export function IncomingCallCard({
   return (
     <Panel
       bordered={!mobile}
-      className={overlayClass(mobile, "w-[340px]")}
+      className={overlayClass(mobile)}
       data-call-id={call.callId}
       data-call-overlay="incoming"
+      data-mobile={mobile ? "true" : "false"}
     >
-      <Stack align="center" className={mobile ? "flex-1 py-10" : undefined} gap="400" justify={mobile ? "between" : undefined}>
+      <Stack align="center" className="bots-call-incoming" data-mobile={mobile ? "true" : "false"} gap="400" justify={mobile ? "between" : undefined}>
         <Stack align="center" gap="300">
           <Badge label="Incoming bot call" variant="positive" />
           <BotAvatar avatar={call.botAvatar} size={mobile ? 96 : 68} state="working" />
@@ -429,13 +428,14 @@ export function ActiveCallPanel({
   return (
     <Panel
       bordered={!mobile}
-      className={cn(overlayClass(mobile, "h-[540px] w-[380px]"), "overflow-hidden")}
+      className={overlayClass(mobile)}
       data-call-id={call.callId}
       data-call-overlay="active"
+      data-mobile={mobile ? "true" : "false"}
       data-call-phase={phase}
       padding="none"
     >
-      <Stack align="center" className="px-5 pt-5" gap="200">
+      <Stack align="center" className="bots-call-header" gap="200">
         <BotAvatar avatar={call.botAvatar} size={mobile ? 76 : 60} state={phaseAvatarState(phase)} />
         <Heading align="center" level={2} tier="heading-3">
           {call.botName}
@@ -449,9 +449,9 @@ export function ActiveCallPanel({
             {timer}
           </Text>
         </Stack>
-        <Stack align="center" className="w-full max-w-[260px]" direction="row" gap="200">
+        <Stack align="center" className="bots-call-level-row" direction="row" gap="200">
           <Meter
-            className="flex-1"
+            className="bots-call-level"
             data-call-level=""
             label="Microphone level"
             size="compact"
@@ -470,9 +470,9 @@ export function ActiveCallPanel({
         </Stack>
       </Stack>
 
-      <div ref={transcriptRef} className="min-h-0 flex-1 overflow-y-auto px-4" data-call-transcript="">
+      <div ref={transcriptRef} className="bots-call-transcript" data-call-transcript="">
         {call.turns.length === 0 ? (
-          <Text align="center" className="py-6" tier="caption" tone="neutral">
+          <Text align="center" className="bots-call-empty" tier="caption" tone="neutral">
             Connected. Speak naturally whenever you are ready.
           </Text>
         ) : (
@@ -494,7 +494,7 @@ export function ActiveCallPanel({
 
       {displayError ? <Alert description={displayError} size="compact" variant="error" /> : null}
 
-      <Stack className="px-4 pb-4" gap="300">
+      <Stack className="bots-call-footer" gap="300">
         <form
           onSubmit={(event) => {
             event.preventDefault()

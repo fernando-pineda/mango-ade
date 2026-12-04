@@ -27,6 +27,8 @@ import { TimelineDialog } from "@/timeline/timeline-dialog"
 import { VaultScreen } from "@/vault/vault-screen"
 import { SettingsScreen } from "@/settings/settings-screen"
 
+import "./app.css"
+
 const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default: module.BotView })))
 
 function DesktopApp() {
@@ -49,15 +51,15 @@ function DesktopApp() {
   }
 
   return (
-    <div className="flex h-full">
+    <div className="app">
       <AgentsSidebar />
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="app-main">
         <DaemonStartupBanner />
-        <div className="min-h-0 flex-1">
-          <div className={view === "terminals" ? "flex h-full flex-col" : "hidden"}>
+        <div className="app-content">
+          <div className="app-terminals" data-active={view === "terminals"}>
             <AgentTabStrip />
-            <div className="relative min-h-0 flex-1">
-              <div className={shownTab ? "hidden" : "size-full"}>
+            <div className="app-terminal-stage">
+              <div className="app-terminal-slot" data-hidden={shownTab !== null}>
                 <TerminalArea />
               </div>
               {view === "terminals" ? <ShownTab /> : null}

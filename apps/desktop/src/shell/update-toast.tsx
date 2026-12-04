@@ -11,6 +11,8 @@ import {
   type AppInstallState,
 } from "@/state/updates"
 
+import "./shell.css"
+
 const PHASE_LABEL = {
   downloading: "Downloading…",
   verifying: "Verifying…",
@@ -65,7 +67,7 @@ export function UpdateToast() {
           }}
         />
       }
-      className="pointer-events-auto"
+      className="shell-toast"
       data-update-popup={tag}
       description={installDescription(appInstall, versionLabel)}
       dismissLabel="Dismiss update notification"

@@ -1,6 +1,5 @@
 /// <reference types="vitest/config" />
 import { fileURLToPath, URL } from "node:url"
-import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { colorModeScript } from "rift-ds/components/ThemeToggle/colorMode"
 import { defineConfig, type Plugin } from "vite"
@@ -27,7 +26,7 @@ function colorMode(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [colorMode(), react(), tailwindcss()],
+  plugins: [colorMode(), react()],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },

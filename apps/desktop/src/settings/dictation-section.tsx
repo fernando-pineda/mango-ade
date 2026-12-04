@@ -31,6 +31,7 @@ import { report } from "@/lib/report"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 const IDLE_UNLOAD_OPTIONS = [
   { value: "60", label: "After 1 minute" },
@@ -216,7 +217,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
 
   if (loadError && !status) {
     return (
-      <div className="max-w-2xl">
+      <div className="settings-section">
         <SectionTitle
           detail="System-wide speech-to-text with push-to-talk, double-tap hands-free lock, and instant auto-paste."
           title="Dictation"
@@ -228,12 +229,12 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
 
   if (!status) {
     return (
-      <div className="max-w-2xl">
+      <div className="settings-section">
         <SectionTitle
           detail="System-wide speech-to-text with push-to-talk, double-tap hands-free lock, and instant auto-paste."
           title="Dictation"
         />
-        <div className="flex items-center gap-2">
+        <div className="settings-inline">
           <Spinner size="sm" tone="neutral" />
           <Text tone="neutral">Loading dictation settings…</Text>
         </div>
@@ -346,7 +347,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
   ]
 
   return (
-    <div className="max-w-2xl" data-dictation-section="">
+    <div className="settings-section" data-dictation-section="">
       <SectionTitle
         detail="System-wide speech-to-text with push-to-talk, double-tap hands-free lock, and instant auto-paste."
         title="Dictation"
@@ -374,8 +375,8 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
         <SettingsRow
           detail="Hold to speak, release to paste. Double-tap to lock hands-free, tap once to finish. Press Esc to cancel."
           footer={
-            <div className="flex w-full flex-col gap-2">
-              <div className="flex flex-wrap items-center gap-1.5" data-hotkey-presets="">
+            <div className="settings-stack">
+              <div className="settings-inline-snug-wrap" data-hotkey-presets="">
                 {MODIFIER_PRESETS.map((preset) => {
                   const selected = hotkeyEquals(config.hotkey, { kind: "modifier", key: preset.key })
                   return (
@@ -409,7 +410,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
                 />
               </div>
               {hotkeyError ? (
-                <Text className="flex items-center gap-1.5" tier="caption" tone="warning">
+                <Text className="settings-inline-snug" tier="caption" tone="warning">
                   <Icon name="warning" size="500" tone="inherit" />
                   {hotkeyError}
                 </Text>
@@ -424,7 +425,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
       </SettingsGroup>
 
       <SettingsGroup title="Transcription engine">
-        <div className="mb-3 flex items-center gap-1.5" data-engine-toggle="" role="radiogroup">
+        <div className="settings-engine-toggle" data-engine-toggle="" role="radiogroup">
           <Button
             aria-checked={config.engine === "local"}
             data-engine="local"
@@ -453,16 +454,16 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
 
         {config.engine === "local" ? (
           <>
-            <Panel bordered className="mb-2" data-local-model-card="" padding="compact">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+            <Panel bordered className="settings-model-card" data-local-model-card="" padding="compact">
+              <div className="settings-model-head">
+                <div className="settings-fill">
+                  <div className="settings-inline">
                     <Text as="span" weight="emphasis">
                       {model.name}
                     </Text>
                     <Badge data-model-status="" {...modelStatusBadge} />
                   </div>
-                  <Text className="mt-1" tier="caption" tone="neutral">
+                  <Text className="settings-note" tier="caption" tone="neutral">
                     Multilingual open-weight ONNX model (25 languages including English and Spanish) with automatic
                     punctuation and capitalization.{" "}
                     {model.downloaded
@@ -471,7 +472,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
                   </Text>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="settings-inline-snug-fixed">
                   {isDownloading ? (
                     <Button
                       iconLeft="close"
@@ -516,13 +517,13 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
               </div>
 
               {isDownloading && progress ? (
-                <div className="flex flex-col gap-1.5" data-download-progress="">
+                <div className="settings-stack-snug" data-download-progress="">
                   <ProgressBar aria-label="Model download" size="compact" value={Math.round(progress.percent)} />
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="settings-split">
                     <Text truncate as="span" tier="caption" tone="neutral">
                       {progress.currentFile ? `Downloading ${progress.currentFile}` : "Preparing download…"}
                     </Text>
-                    <Text numeric as="span" className="shrink-0" tier="caption" tone="neutral">
+                    <Text numeric as="span" className="settings-fixed" tier="caption" tone="neutral">
                       {Math.round(progress.percent)}% · {formatBytes(progress.downloadedBytes)} /{" "}
                       {formatBytes(progress.totalBytes)}
                     </Text>
@@ -544,7 +545,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
             >
               <Dropdown
                 aria-label="Unload from memory"
-                className="w-44"
+                className="settings-width-176"
                 data-idle-unload=""
                 options={IDLE_UNLOAD_OPTIONS}
                 size="compact"
@@ -557,7 +558,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
           </>
         ) : (
           <Panel bordered data-cloud-panel="" padding="compact">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="settings-field-grid">
               <Dropdown
                 data-cloud-provider=""
                 label="Provider"
@@ -591,9 +592,9 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
               />
             ) : null}
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
+            <div className="settings-field-grid">
+              <div className="settings-stack-snug">
+                <div className="settings-split">
                   <Text as="label" htmlFor="cloudApiKey" tier="caption" tone="neutral">
                     API key
                   </Text>
@@ -640,7 +641,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
+            <div className="settings-actions">
               <Button
                 disabled={saving || !cloudDirty}
                 label="Save cloud settings"
@@ -720,7 +721,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
         <SettingsRow detail="Input microphone used for dictation capture." icon={<Icon name="mic" size="500" />} title="Microphone">
           <Dropdown
             aria-label="Microphone"
-            className="w-52"
+            className="settings-width-208"
             data-input-device=""
             options={deviceOptions}
             placeholder="System default"
@@ -765,7 +766,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
             icon={<Icon name="mic" size="500" />}
             title="Microphone"
           >
-            <div className="flex items-center gap-2">
+            <div className="settings-inline">
               <Badge {...permissionBadge(permissions.microphone)} />
               <Button
                 iconLeft="settings"
@@ -784,7 +785,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
             icon={<Icon name="content_copy" size="500" />}
             title="Accessibility"
           >
-            <div className="flex items-center gap-2">
+            <div className="settings-inline">
               <Badge {...permissionBadge(permissions.accessibility)} />
               <Button
                 iconLeft="settings"
@@ -803,7 +804,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
             icon={<Icon name="key" size="500" />}
             title="Input Monitoring"
           >
-            <div className="flex items-center gap-2">
+            <div className="settings-inline">
               <Badge {...permissionBadge(permissions.inputMonitoring)} />
               <Button
                 iconLeft="settings"
@@ -817,7 +818,7 @@ export function DictationSection({ initialStatus }: { initialStatus?: DictationS
             </div>
           </SettingsRow>
 
-          <div className="mt-2">
+          <div className="settings-refresh">
             <Button iconLeft="refresh" label="Refresh permissions" size="compact" variant="tertiary" onClick={reload} />
           </div>
         </SettingsGroup>

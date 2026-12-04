@@ -32,6 +32,7 @@ import {
 } from "./composio-tasks"
 import type { Bot } from "./ipc"
 import { ProviderIcon } from "./provider-icon"
+import "./bot-dialogs.css"
 
 const OAUTH_POLL_INTERVAL_MS = 3000
 const PAGE_SIZE = 12
@@ -48,7 +49,7 @@ type StateVariant = "positive" | "warning" | "error" | "neutral"
 
 export function StateLabel({ variant, busy = false, title, children }: { variant: StateVariant; busy?: boolean; title?: string; children: ReactNode }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5" title={title}>
+    <span className="bot-dialogs-state-label" title={title}>
       {busy ? <Spinner size="sm" tone="inherit" /> : <StatusDot decorative size="xs" variant={variant} />}
       <Text as="span" tier="caption" tone={variant === "positive" ? "default" : variant} truncate>
         {children}
@@ -59,7 +60,7 @@ export function StateLabel({ variant, busy = false, title, children }: { variant
 
 export function LoadingRow({ children }: { children: string }) {
   return (
-    <div className="flex items-center justify-center gap-2 py-12">
+    <div className="bot-dialogs-loading">
       <Spinner size="sm" tone="neutral" />
       <Text tier="caption" tone="neutral">
         {children}
@@ -113,7 +114,7 @@ function LocalMcpStatus({ mcp, toggling }: { mcp: DiscoveredMcp; toggling: boole
 
 function MonoCaption({ children }: { children: string }) {
   return (
-    <Text className="block" tier="code" title={children} truncate as="span">
+    <Text className="bot-dialogs-block" tier="code" title={children} truncate as="span">
       {children}
     </Text>
   )
@@ -137,7 +138,7 @@ function LocalMcpsTable({
   onToggleLocalMcp: (mcp: DiscoveredMcp, enabled: boolean) => void
 }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="bot-dialogs-stack">
       <Text tier="caption" tone="neutral">
         MCP servers found in config files on the machine that runs this bot. They run outside Composio: switch one on to
         let this bot list and call its tools. Mango starts it from its own config.
@@ -147,15 +148,15 @@ function LocalMcpsTable({
       ) : (
         <Table
           bordered
-          className="table-fixed"
+          className="bot-dialogs-table"
           columns={LOCAL_MCP_COLUMNS}
           data-slot="local-mcps-table"
           rows={mcps.map((mcp) => ({
             id: localMcpKey(mcp),
             cells: {
               server: (
-                <div className="flex min-w-0 flex-col gap-0.5" data-local-mcp={mcp.name}>
-                  <div className="flex min-w-0 items-center gap-1.5">
+                <div className="bot-dialogs-cell-tight" data-local-mcp={mcp.name}>
+                  <div className="bot-dialogs-inline">
                     <Text as="span" tier="paragraph-sm" truncate weight="emphasis">
                       {mcp.name}
                     </Text>
@@ -165,7 +166,7 @@ function LocalMcpsTable({
                 </div>
               ),
               source: (
-                <div className="flex min-w-0 flex-col gap-0.5">
+                <div className="bot-dialogs-cell-tight">
                   <Text as="span" tier="paragraph-sm" truncate>
                     {mcp.source}
                   </Text>
@@ -173,7 +174,7 @@ function LocalMcpsTable({
                 </div>
               ),
               status: (
-                <div className="flex min-w-0 items-center justify-end gap-2">
+                <div className="bot-dialogs-inline-end">
                   <LocalMcpStatus mcp={mcp} toggling={togglingLocalMcp === localMcpKey(mcp)} />
                   <ToggleSwitch
                     checked={mcp.enabled}
@@ -253,9 +254,9 @@ function InlineVaultKeyForm({
 
   return (
     <Panel bordered padding="compact">
-      <form className="flex flex-col gap-2" data-slot="composio-vault-setup" onSubmit={handleSubmit}>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div className="min-w-0 flex-1">
+      <form className="bot-dialogs-stack" data-slot="composio-vault-setup" onSubmit={handleSubmit}>
+        <div className="bot-dialogs-key-row">
+          <div className="bot-dialogs-fill">
             <Text tier="paragraph-sm" weight="emphasis">
               {configured ? "Update Composio API key" : "Composio API key"}
             </Text>
@@ -265,11 +266,11 @@ function InlineVaultKeyForm({
             </Text>
           </div>
 
-          <div className="flex min-w-0 items-center gap-1.5 sm:w-72">
+          <div className="bot-dialogs-key-controls">
             <Input
               aria-label="Composio API key"
               autoComplete="off"
-              className="min-w-0 flex-1"
+              className="bot-dialogs-fill"
               disabled={saving}
               placeholder="ak_... or ck_..."
               size="compact"
@@ -407,17 +408,17 @@ export function ComposioDialogBody({
   const configured = overview?.configured ?? false
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-3">
+    <div className="bot-dialogs-stack-md">
+      <div className="bot-dialogs-toolbar">
         <Chip label={botName} size="compact" />
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="bot-dialogs-actions">
           {configured ? <Button label="API key" size="compact" tone="neutral" variant="tertiary" onClick={onToggleKeyForm} /> : null}
           <Button label="Refresh" loading={loading} size="compact" tone="neutral" variant="tertiary" onClick={onRefresh} />
         </div>
       </div>
 
       {overview !== null && (!overview.configured || showKeyForm || pollingToolkit !== null || bannerError !== null) ? (
-        <div className="flex flex-col gap-2.5">
+        <div className="bot-dialogs-stack-md">
           {!overview.configured || showKeyForm ? (
             <InlineVaultKeyForm
               configured={overview.configured}
@@ -450,7 +451,7 @@ export function ComposioDialogBody({
                   <Button label="Update API key" size="compact" variant="secondary" onClick={onShowKeyForm} />
                 ) : undefined
               }
-              className="break-words"
+              className="bot-dialogs-wrap"
               description={bannerError}
               size="compact"
               variant="error"
@@ -458,13 +459,13 @@ export function ComposioDialogBody({
           ) : null}
         </div>
       ) : loadError !== null || actionError !== null ? (
-        <Alert className="break-words" description={actionError ?? loadError} size="compact" variant="error" />
+        <Alert className="bot-dialogs-wrap" description={actionError ?? loadError} size="compact" variant="error" />
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="bot-dialogs-filters">
         <Input
           aria-label="Search MCPs"
-          className="min-w-[180px] flex-1"
+          className="bot-dialogs-search"
           iconLeft="search"
           placeholder="Search MCPs..."
           size="compact"
@@ -516,7 +517,7 @@ export function ComposioDialogBody({
       ) : (
         <Table
           bordered
-          className="table-fixed"
+          className="bot-dialogs-table"
           columns={MCP_COLUMNS}
           data-slot="mcps-table"
           rows={visibleIntegrations.map((integration) => {
@@ -528,9 +529,9 @@ export function ComposioDialogBody({
               selected: integration.state === "connected",
               cells: {
                 provider: (
-                  <div className="flex min-w-0 items-center gap-2.5" data-toolkit={integration.toolkit}>
+                  <div className="bot-dialogs-inline-wide" data-toolkit={integration.toolkit}>
                     <ProviderIcon label={integration.label} logo={integration.logo} size={22} toolkit={integration.toolkit} />
-                    <div className="min-w-0 flex-1">
+                    <div className="bot-dialogs-fill">
                       <Text tier="paragraph-sm" truncate weight="emphasis">
                         {integration.label}
                       </Text>
@@ -542,7 +543,7 @@ export function ComposioDialogBody({
                 ),
                 status: <ConnectionStatus state={integration.state} />,
                 action: (
-                  <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                  <div className="bot-dialogs-row-actions">
                     <Button
                       disabled={!configured || isBusy}
                       label={integration.state === "connected" ? "Reconnect" : integration.state === "pending" ? "Reopen" : "Connect"}
@@ -577,7 +578,7 @@ export function ComposioDialogBody({
       )}
 
       {listLength > 0 ? (
-        <div className="flex items-center justify-between gap-2" data-slot="mcps-pagination">
+        <div className="bot-dialogs-row-between" data-slot="mcps-pagination">
           <Text numeric tier="caption" tone="neutral">
             {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, listLength)} of {listLength}
           </Text>

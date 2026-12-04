@@ -4,11 +4,12 @@ import { confirmCloseStore } from "@/state/close-confirmation"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 export function AgentsSection() {
   const confirmClose = confirmCloseStore.use((value) => value)
   return (
-    <div className="max-w-2xl">
+    <div className="settings-section">
       <SectionTitle detail="How the sidebar acts on agents." title="Agents" />
       <SettingsGroup title="Sidebar">
         <SettingsRow

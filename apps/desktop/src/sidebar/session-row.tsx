@@ -2,11 +2,11 @@ import { Fragment, type ReactNode } from "react"
 import { Icon, IconButton, Text } from "rift-ds"
 
 import { age } from "@/lib/age"
-import { cn } from "@/lib/utils"
 import type { SessionEntry } from "@/state/places"
 import { toggleCollapsed } from "@/state/workspace"
 
 import { ProgramIcon } from "./programs"
+import "./sidebar.css"
 import { StateIndicator, type IndicatorState } from "./state-indicator"
 
 const INDENT = 14
@@ -25,14 +25,6 @@ type RowProps = {
   editor: ReactNode
   now: number
   onPointerDown: (event: React.PointerEvent) => void
-}
-
-export function rowClass(selected: boolean, entering: boolean): string {
-  return cn(
-    "relative flex h-full cursor-default items-center gap-2 rounded-md pr-1.5 transition-colors duration-100 hover:bg-accent/60 active:bg-accent/80",
-    selected && "bg-accent hover:bg-accent",
-    entering && "animate-in fade-in-0 slide-in-from-top-1 duration-150",
-  )
 }
 
 export function indicatorState(entry: SessionEntry, unseen: boolean): IndicatorState {
@@ -56,13 +48,14 @@ export function TreeLines({ guides, open }: { guides: readonly boolean[]; open: 
           <Fragment key={level}>
             {own ? (
               <span
-                className="absolute top-0 h-1/2 rounded-bl-md border-b border-l border-border"
+                className="session-row-corner"
                 style={{ left: lineX(level), width: ROW_START + depth * INDENT - lineX(level) - 2 }}
               />
             ) : null}
             {continues ? (
               <span
-                className={cn("absolute bottom-0 border-l border-border", own ? "top-1/2" : "top-0")}
+                className="session-row-line"
+                data-own={own}
                 style={{ left: lineX(level) }}
               />
             ) : null}
@@ -71,7 +64,7 @@ export function TreeLines({ guides, open }: { guides: readonly boolean[]; open: 
       })}
       {open ? (
         <span
-          className="absolute bottom-0 border-l border-border"
+          className="session-row-line"
           style={{ left: lineX(depth), top: `calc(50% + ${String(ICON / 2 + 1)}px)` }}
         />
       ) : null}
@@ -95,7 +88,9 @@ export function SessionRow({
   const { session } = entry
   const depth = guides.length
   const rowProps = {
-    className: rowClass(selected, entering),
+    className: "session-row",
+    "data-entering": entering ? "true" : undefined,
+    "data-selected": selected ? "true" : undefined,
     "data-session": entry.key,
     style: { paddingLeft: ROW_START + depth * INDENT },
     title: session.statusText ?? session.cwd,
@@ -104,16 +99,16 @@ export function SessionRow({
   const content = (
     <>
       <TreeLines guides={guides} open={hasChildren && !collapsed} />
-      <span className="flex shrink-0 items-center justify-center text-muted-foreground" data-program={session.program ?? ""}>
+      <span className="session-row-icon" data-program={session.program ?? ""}>
         <ProgramIcon program={session.program} size={ICON} />
       </span>
       {editor ?? (
-        <Text truncate as="span" className="min-w-0 flex-1">
+        <Text truncate as="span" className="session-row-name">
           {session.name}
         </Text>
       )}
       {depth === 0 ? (
-        <Text as="span" className="shrink-0" tier="caption" tone="neutral">
+        <Text as="span" className="session-row-place" tier="caption" tone="neutral">
           {entry.placeLabel}
         </Text>
       ) : null}
@@ -136,7 +131,7 @@ export function SessionRow({
       {mobileViewing ? (
         <Icon data-mobile-viewing="true" label="Viewing on mobile" name="smartphone" size="500" title="Viewing on mobile" />
       ) : null}
-      <Text numeric as="span" align="end" className="w-6 shrink-0" tier="caption" tone="neutral">
+      <Text numeric as="span" align="end" className="session-row-age" tier="caption" tone="neutral">
         {age(session.lastActivityMs, now)}
       </Text>
       <StateIndicator state={indicatorState(entry, unseen)} />

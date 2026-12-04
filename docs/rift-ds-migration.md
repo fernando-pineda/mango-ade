@@ -1,6 +1,6 @@
 # Rift DS migration
 
-The desktop and mobile UI move to [Rift DS](https://rift-ds.com/) (`rift-ds` 1.43.3). Every visual element comes from a Rift component, and the look comes only from Rift tokens and themes (`data-brand`, `data-theme`). shadcn, ai-elements, Base UI, animate-ui, Tailwind and the HaloButton/HaloInput leftovers are removed once every screen is migrated.
+The desktop and mobile UI move to [Rift DS](https://rift-ds.com/) (`rift-ds` 1.43.3). Every visual element comes from a Rift component, and the look comes only from Rift tokens and themes (`data-brand`, `data-theme`). shadcn, ai-elements, Base UI, animate-ui, Tailwind and the HaloButton/HaloInput leftovers are removed.
 
 ## Theme
 
@@ -10,7 +10,7 @@ Getaway (`data-brand="getaway"`, the `coral` preset), as the owner asked:
 - Monospace stays on `--font-family-code` for the terminal, code blocks and tool names.
 - Fonts: the preset self-hosts its faces as woff2 files inside the package. Vite bundles them into the app, so nothing loads from a CDN, and the app works offline and inside Tauri (CSP `'self'`).
 - Colour: the primary action is Getaway's coral red. It replaces the previous amber primary; this is the one deviation from the old look.
-- Radius and surfaces: taken from the Getaway tokens unchanged. The shadcn `--radius` follows `--radius-300`, the radius Rift's own Button, Input and Dialog use, so corners grow from 6px to --primitive-radius-300: 12px.
+- Radius and surfaces: taken from the Getaway tokens unchanged.
 - Colour mode: dark is the first-run default (the app was dark-only). Settings > Appearance offers System, Light and Dark through Rift `ThemeToggle`.
 
 ## Colour mode wiring
@@ -24,31 +24,20 @@ The Tauri CSP is `script-src 'self'`, so inline scripts cannot run. Instead, the
 
 ## Base sheet and cascade layers
 
-`rift-ds/tokens/base.css` is loaded in the cleanup PR, when no Tailwind screen is left. Before then its paragraph and heading type (16px on a 24px line) would override screens that are not migrated yet. Until then Tailwind preflight provides the reset, and the body keeps its 13px base, painted from the bridged Rift tokens.
+`main.tsx` imports `index.css` first, then `rift-ds/tokens/tokens.css`, the Getaway preset and `rift-ds/tokens/base.css`. `index.css` opens with `@layer reset, rift.tokens, rift.preset, rift.components;`, so its small element reset (buttons, lists, media, links, tables, `[hidden]`) stays below Rift's reset and components. Importing it after the Rift sheets would rank `reset` above `rift.components` and strip component backgrounds and borders.
 
-`index.css` declares `@layer theme, base, rift.tokens, rift.preset, rift.components, components, utilities`. This keeps Tailwind preflight below Rift's reset and tokens while screens still use Tailwind. The `dark:` variant follows `[data-theme="dark"]`.
-
-## Transitional bridge
-
-Until each screen is migrated, the shadcn variables in `index.css` (`--background`, `--primary`, `--border`, …) point at Rift semantic tokens. Unmigrated UI therefore already follows Getaway in light and dark. The bridge is deleted in the cleanup PR together with Tailwind.
+App layout lives in plain CSS files next to each feature (`bots/bots.css`, `sidebar/sidebar.css`, …) that use only Rift tokens. The spacing scale has no 6px, 10px or 24px step, so those values round to the nearest token.
 
 ## Pull requests
 
 Each PR is stacked on the one before it:
 
-1. Foundation: rift-ds, tokens, the Getaway theme, colour mode, the Appearance setting, the token bridge, and this document.
+1. Foundation: rift-ds, tokens, the Getaway theme, colour mode, the Appearance setting, and this document.
 2. Shell: app layout, sidebar, tab strip, files, vault, command palette, toasts and banners, footer, dictation overlay, and the terminal theme from tokens.
 3. Forms: every dialog and the settings screen.
 4. Bot chat: Rift chat patterns (`ChatThread`, `ChatMessage`, `Composer`, `ToolCall`, `Reasoning`, `ChatMarker`), with the compact tool rows and the pill composer. It lands after the open bot PRs.
 5. Mobile: every mobile screen on Rift, including light mode, and the Appearance tab on mobile.
 6. Cleanup: remove Tailwind, shadcn, Base UI, animate-ui, cva, clsx, tailwind-merge, streamdown, motion and `components.json`. The PR body carries a grep proving that no imports of them remain.
-
-## Known temporary deviations
-
-- Light mode on mobile: mobile screens still use hard-coded black and white utilities, so the mobile Appearance tab arrives in PR 5. Until then mobile has no toggle and stays in the dark default.
-- Terminal: the xterm colours are hard-coded dark. They move to tokens in PR 2.
-- Bot composer: keeps its dark pill until PR 4.
-- `--destructive` follows `--color-text-error`, because 74 of its uses are text. Its four fill uses move to `--color-action-destructive-bg` when their screens migrate.
 
 ## Inventory
 

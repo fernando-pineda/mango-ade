@@ -6,6 +6,8 @@ import {
   type CompatibilityNotice,
 } from "@/state/compatibility"
 
+import "./shell.css"
+
 export function CompatibilityNoticeCard({
   notice,
   surface = "desktop",
@@ -29,7 +31,7 @@ export function CompatibilityNoticeCard({
           }}
         />
       }
-      className="pointer-events-auto"
+      className="shell-toast"
       description={notice.description}
       dismissLabel={`Dismiss compatibility notice for ${notice.label}`}
       title={notice.title}

@@ -1,0 +1,69 @@
+.display-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-300);
+  padding: var(--padding-500);
+  background: color-mix(in srgb, var(--color-bg-page-primary) 80%, transparent);
+}
+
+.display-overlay-text {
+  max-width: 28rem;
+}
+
+.display-blank {
+  width: 100%;
+  height: 100%;
+  background: var(--color-bg-page-primary);
+}
+
+.display-viewer {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--color-bg-page-primary);
+}
+
+.display-toolbar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--gap-200);
+  height: var(--control-height-default);
+  padding-inline: var(--padding-200);
+  border-bottom: var(--border-025) solid var(--color-bg-container-border);
+  background: var(--color-bg-page-primary);
+}
+
+.display-address {
+  flex: 1;
+  min-width: 0;
+  max-width: 42rem;
+}
+
+.display-controls {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--gap-200);
+  margin-left: auto;
+}
+
+.display-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.display-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top;
+  outline: none;
+}

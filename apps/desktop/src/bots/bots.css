@@ -1,0 +1,217 @@
+.bots-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bots-pane-empty {
+  flex: 1;
+  min-height: 0;
+}
+
+.bots-header-text {
+  min-width: 0;
+}
+
+.bots-thread {
+  flex: 1;
+  min-height: 0;
+}
+
+.bots-thread button,
+.bots-thread .ds-badge,
+.bots-thread [data-slot="chat-event"],
+.bots-thread .ds-code-block__header {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.bots-composer-dock {
+  flex-shrink: 0;
+  padding: var(--padding-100) var(--padding-400) var(--padding-400);
+}
+
+.bots-queue {
+  border-top: var(--border-025) solid var(--color-bg-container-border);
+  flex-shrink: 0;
+  padding: var(--padding-200) var(--padding-400);
+}
+
+.bots-queue-list {
+  max-height: 144px;
+  overflow-y: auto;
+}
+
+.bots-queue-summary {
+  flex: 1;
+  min-width: 0;
+}
+
+.bots-tool-run[data-capped="true"] {
+  max-height: 192px;
+  overflow-y: auto;
+}
+
+.bots-user-text {
+  display: block;
+  white-space: pre-wrap;
+}
+
+.bots-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.bots-view-empty {
+  flex: 1;
+}
+
+.bots-view-actions {
+  flex-shrink: 0;
+}
+
+.bots-view-loading {
+  padding: var(--padding-300) var(--padding-400);
+}
+
+.bots-view-error {
+  padding: var(--padding-400);
+}
+
+.bots-menu {
+  height: 100%;
+}
+
+.bots-avatar-host {
+  flex-shrink: 0;
+}
+
+.bots-status-avatar {
+  align-items: center;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  flex-shrink: 0;
+  justify-content: center;
+  position: relative;
+}
+
+.bots-working-ring {
+  animation: bots-working-pulse var(--motion-duration-loop-spin) var(--motion-ease-emphasized) infinite;
+  border-radius: var(--radius-pill);
+  box-shadow: 0 0 0 var(--border-050) color-mix(in srgb, var(--color-status-warning-icon) 60%, transparent);
+  inset: calc(-1 * var(--border-050));
+  pointer-events: none;
+  position: absolute;
+}
+
+@keyframes bots-working-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bots-working-ring {
+    animation: none;
+  }
+}
+
+.bots-provider-glyph {
+  color: var(--color-text-primary);
+}
+
+.bots-provider-icon {
+  align-items: center;
+  background-color: var(--color-bg-container-secondary);
+  border-radius: var(--radius-200);
+  box-shadow: inset 0 0 0 var(--border-025) var(--color-bg-container-border);
+  display: inline-flex;
+  flex-shrink: 0;
+  justify-content: center;
+}
+
+.bots-provider-icon[data-icon-source="curated"] {
+  background-color: color-mix(in srgb, var(--color-bg-container-secondary) 60%, transparent);
+}
+
+.bots-provider-icon[data-icon-source="remote"] {
+  background-color: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+  overflow: hidden;
+}
+
+.bots-provider-icon[data-icon-source="fallback"] {
+  color: var(--color-text-tertiary);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+}
+
+.bots-provider-logo {
+  height: 100%;
+  object-fit: contain;
+  padding: var(--padding-050);
+  width: 100%;
+}
+
+.bots-call-overlay {
+  position: fixed;
+  z-index: var(--layer-floating);
+}
+
+.bots-call-overlay[data-mobile="true"] {
+  inset: 0;
+}
+
+.bots-call-overlay[data-mobile="false"] {
+  bottom: var(--padding-500);
+  box-shadow: var(--shadow-floating);
+  right: var(--padding-500);
+}
+
+.bots-call-overlay[data-mobile="false"][data-call-overlay="incoming"] {
+  width: 340px;
+}
+
+.bots-call-overlay[data-mobile="false"][data-call-overlay="active"] {
+  height: 540px;
+  width: 380px;
+}
+
+.bots-call-overlay[data-call-overlay="active"] {
+  overflow: hidden;
+}
+
+.bots-call-incoming[data-mobile="true"] {
+  flex: 1;
+  padding-block: var(--padding-1000);
+}
+
+.bots-call-header {
+  padding: var(--padding-500) var(--padding-500) 0;
+}
+
+.bots-call-level-row {
+  max-width: 260px;
+  width: 100%;
+}
+
+.bots-call-level {
+  flex: 1;
+}
+
+.bots-call-transcript {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-inline: var(--padding-400);
+}
+
+.bots-call-empty {
+  padding-block: var(--padding-500);
+}
+
+.bots-call-footer {
+  padding: 0 var(--padding-400) var(--padding-400);
+}

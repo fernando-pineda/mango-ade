@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react"
-import { AlertDialog, Text } from "rift-ds"
+import { AlertDialog, Stack, Text } from "rift-ds"
+
+import "./dialogs.css"
 
 export type Confirmation = {
   title: string
@@ -44,14 +46,14 @@ export function ConfirmDialog({
 
   const body =
     children == null && error === null ? null : (
-      <div className="flex flex-col gap-4">
+      <Stack direction="column" gap="400">
         {children}
         {error !== null ? (
-          <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+          <Text className="dialog-error" role="alert" tier="paragraph-sm" tone="error">
             {error}
           </Text>
         ) : null}
-      </div>
+      </Stack>
     )
 
   return (

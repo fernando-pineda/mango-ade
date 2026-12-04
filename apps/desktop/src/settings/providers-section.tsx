@@ -12,6 +12,7 @@ import { vaultRequestStore, viewStore } from "@/state/view"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 type Line = { text: string; tone: "muted" | "error" }
 
@@ -27,8 +28,8 @@ function firstLine(text: string): string {
 
 function CommandLine({ place, name, command }: { place: PlaceId; name: string; command: string }) {
   return (
-    <span className="flex items-center gap-1" data-provider-command="">
-      <Text truncate as="span" className="min-w-0 flex-1" tier="code" title={command}>
+    <span className="settings-inline-tight" data-provider-command="">
+      <Text truncate as="span" className="settings-fill" tier="code" title={command}>
         {command}
       </Text>
       <CopyButton iconOnly copyLabel="Copy the command" copyText="Copy" size="compact" value={command} variant="tertiary" />
@@ -84,7 +85,7 @@ function Extra({ place, provider }: { place: PlaceId; provider: Provider }) {
   if (status.state === "needs-login") {
     if (status.logins.length === 0) return <span>It names no login command.</span>
     return status.logins.map((login) => (
-      <span key={login.name} className="mt-1 flex flex-col gap-0.5">
+      <span key={login.name} className="settings-login-list">
         <span>
           <Text as="span" tier="caption">
             {login.name}
@@ -129,7 +130,7 @@ function ProviderRow({
       data-provider={provider.id}
       data-provider-state={status.state}
       detail={
-        <span className="flex flex-col gap-0.5">
+        <span className="settings-stack-tight">
           <Text as="span" tier="caption" tone={line.tone === "error" ? "error" : "neutral"}>
             {line.text}
           </Text>
@@ -139,7 +140,7 @@ function ProviderRow({
       icon={statusIcon(status)}
       title={provider.label}
     >
-      <span className="flex items-center gap-3">
+      <span className="settings-inline-wide">
         {status.state === "needs-vault-entry" ? (
           <Button
             data-provider-vault={status.entry}
@@ -190,7 +191,7 @@ function PlaceProviders({ snapshot, onConfirm }: { snapshot: PlaceSnapshot; onCo
         <ProviderRow key={provider.id} provider={provider} snapshot={snapshot} onConfirm={onConfirm} onFailure={setFailure} />
       ))}
       {error === null ? null : (
-        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+        <Text className="settings-wrap" role="alert" tier="paragraph-sm" tone="error">
           {error}
         </Text>
       )}
@@ -209,7 +210,7 @@ export function ProvidersSection() {
     for (const place of placeKey === "" ? [] : placeKey.split(",")) void loadProviders(place)
   }, [placeKey])
   return (
-    <div className="max-w-2xl" data-settings="providers">
+    <div className="settings-section" data-settings="providers">
       <SectionTitle detail="The agent programs bots run on. Each machine is checked for the program, its login and its vault entries." title="Providers" />
       <SettingsGroup title="Machines">
         <SettingsRow detail="Looks for each provider again on every connected machine." icon="refresh" title="Check again">

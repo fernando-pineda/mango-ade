@@ -1,0 +1,29 @@
+.dialog-error {
+  overflow-wrap: break-word;
+}
+
+.provider-picker-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-200);
+}
+
+.provider-picker-grid[data-dark-surface="true"] {
+  max-height: 14rem;
+  overflow-y: auto;
+  padding-right: var(--padding-050);
+}
+
+@media (min-width: 600px) {
+  .provider-picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.provider-picker-button {
+  width: 100%;
+}
+
+.provider-picker-button[data-installed="false"] {
+  opacity: 0.55;
+}

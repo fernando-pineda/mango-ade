@@ -5,6 +5,8 @@ import { renameTo } from "@/actions"
 import { report } from "@/lib/report"
 import type { SessionEntry } from "@/state/places"
 
+import "./sidebar.css"
+
 export function RenameField({ entry, ref, onDone }: { entry: SessionEntry; ref: Ref<HTMLInputElement>; onDone: () => void }) {
   const [name, setName] = useState(entry.session.name)
   const [invalid, setInvalid] = useState(false)
@@ -31,7 +33,7 @@ export function RenameField({ entry, ref, onDone }: { entry: SessionEntry; ref: 
     <Input
       ref={ref}
       aria-label="Session name"
-      className="min-w-0 flex-1"
+      className="session-row-name"
       data-rename={entry.key}
       error={invalid}
       size="compact"

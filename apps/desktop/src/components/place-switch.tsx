@@ -3,6 +3,8 @@ import { SegmentedControl } from "rift-ds"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { placeChoices } from "@/lib/place-status"
 
+import "./components.css"
+
 export function PlaceSwitch({
   places,
   value,
@@ -15,7 +17,7 @@ export function PlaceSwitch({
   return (
     <SegmentedControl
       aria-label="Machine"
-      className="shrink-0"
+      className="place-switch"
       segments={placeChoices(places)}
       size="compact"
       value={value ?? ""}

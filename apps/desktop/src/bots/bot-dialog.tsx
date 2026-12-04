@@ -11,6 +11,7 @@ import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
 import { DEFAULT_EFFORT, effortChoices } from "./effort"
 import { botEditorStore, usableProviders } from "./store"
 import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type Provider } from "./ipc"
+import "./bot-dialogs.css"
 
 const DEFAULT_MODEL = "default"
 
@@ -181,17 +182,17 @@ export function BotForm({
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="bot-dialogs-stack-lg"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
       }}
     >
-      <div className="flex items-start gap-4">
-        <BotAvatar avatar={{ shape, color }} className="rounded-[var(--radius-400)] bg-[var(--color-bg-container-secondary)]" size={88} />
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
+      <div className="bot-dialogs-identity">
+        <BotAvatar avatar={{ shape, color }} className="bot-dialogs-avatar" size={88} />
+        <div className="bot-dialogs-identity-fields">
           <Input autoFocus id={fieldId("name")} label="Name" name="name" placeholder="Pip" value={name} onValueChange={setName} />
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Color">
+          <div className="bot-dialogs-swatches" role="group" aria-label="Color">
             {AVATAR_COLORS.map((swatch) => (
               <Swatch
                 key={swatch}
@@ -206,7 +207,7 @@ export function BotForm({
           </div>
         </div>
       </div>
-      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Shape">
+      <div className="bot-dialogs-swatches" role="radiogroup" aria-label="Shape">
         {AVATAR_SHAPES.map((option) => (
           <Button
             key={option.id}
@@ -224,8 +225,8 @@ export function BotForm({
           />
         ))}
       </div>
-      <div className="grid grid-cols-2 gap-3">
-        <div className="flex flex-col gap-1">
+      <div className="bot-dialogs-grid-2">
+        <div className="bot-dialogs-stack-xs">
           <Dropdown
             id={fieldId("provider")}
             label="Provider"
@@ -238,7 +239,7 @@ export function BotForm({
               setEffort(DEFAULT_EFFORT)
             }}
           />
-          <Button className="self-start" label="Manage providers" size="compact" variant="tertiary" onClick={manageProviders} />
+          <Button className="bot-dialogs-self-start" label="Manage providers" size="compact" variant="tertiary" onClick={manageProviders} />
         </div>
         <Dropdown
           disabled={models?.models == null}
@@ -251,19 +252,19 @@ export function BotForm({
         />
       </div>
       {showEffort ? (
-        <div className="flex flex-col gap-1.5">
+        <div className="bot-dialogs-stack">
           <Text as="span" tier="paragraph-sm" tone="neutral">
             Effort
           </Text>
-          <SegmentedControl aria-label="Effort" className="self-start" segments={effortItems} size="compact" value={effort} onValueChange={setEffort} />
+          <SegmentedControl aria-label="Effort" className="bot-dialogs-self-start" segments={effortItems} size="compact" value={effort} onValueChange={setEffort} />
         </div>
       ) : null}
-      <div className="flex flex-col gap-1.5" data-bot-field="workspace">
+      <div className="bot-dialogs-stack" data-bot-field="workspace">
         <Text as="span" tier="paragraph-sm" tone="neutral">
           Project folder
         </Text>
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
+        <div className="bot-dialogs-row">
+          <div className="bot-dialogs-fill">
             <DirectoryField emptyLabel="No project folder" home={home} place={place} value={workspace} onValueChange={setWorkspace} />
           </div>
           {workspace === "" ? null : (
@@ -290,7 +291,7 @@ export function BotForm({
         value={instructions}
         onValueChange={setInstructions}
       />
-      <Panel bordered className="flex flex-col gap-3" padding="compact">
+      <Panel bordered className="bot-dialogs-stack-md" padding="compact">
         <ToggleSwitch
           aria-label="Allow this bot to call me"
           checked={callsEnabled}
@@ -308,7 +309,7 @@ export function BotForm({
           value={callRules}
           onValueChange={setCallRules}
         />
-        <div className="grid grid-cols-2 gap-3">
+        <div className="bot-dialogs-grid-2">
           <Input id={fieldId("voice-id-override-optional")} label="Voice ID override (optional)" name="voice_id" placeholder="Uses Settings > Voice default" value={voiceId} onValueChange={setVoiceId} />
           <Input
             id={fieldId("cooldown-override-seconds")}
@@ -335,8 +336,8 @@ export function BotForm({
           setMemory((previous) => (previous.saved === null ? previous : { ...previous, text }))
         }}
       />
-      {error !== null ? <Alert className="break-words" description={error} size="compact" variant="error" /> : null}
-      <div className="flex justify-end gap-2">
+      {error !== null ? <Alert className="bot-dialogs-wrap" description={error} size="compact" variant="error" /> : null}
+      <div className="bot-dialogs-footer">
         <Button label="Cancel" tone="neutral" variant="tertiary" onClick={onCancel} />
         <Button disabled={!ready} label={busy ? "Saving…" : editing === null ? "Create bot" : "Save"} loading={busy} type="submit" />
       </div>
@@ -366,18 +367,18 @@ export function BotDialog({
   return (
     <Dialog open={open} title={editing === null ? "New bot" : `Edit ${editing.spec.name}`} onOpenChange={onOpenChange}>
       {open ? (
-        <div className="flex flex-col gap-4">
+        <div className="bot-dialogs-stack-lg">
           {placePicker}
           {place === undefined ? (
             <Text tone="neutral">No place is connected.</Text>
           ) : providers === null ? (
             failure === null ? (
-              <div className="flex items-center gap-2">
+              <div className="bot-dialogs-row">
                 <Spinner size="sm" tone="neutral" />
                 <Text tone="neutral">Loading…</Text>
               </div>
             ) : (
-              <Alert className="break-words" description={failure} size="compact" variant="error" />
+              <Alert className="bot-dialogs-wrap" description={failure} size="compact" variant="error" />
             )
           ) : editing === null && usableProviders(providers).length === 0 ? (
             <NoReadyProvider />

@@ -7,6 +7,8 @@ import { UpdateToast } from "@/shell/update-toast"
 import { compatibilityStore, visibleCompatibilityNotices } from "@/state/compatibility"
 import { placesStore } from "@/state/places"
 
+import "./shell.css"
+
 function message(snapshot: PlaceSnapshot): { title: string; description: string } | null {
   const { label, status } = snapshot
   switch (status.kind) {
@@ -40,15 +42,15 @@ export function ConnectionBanner() {
 
   return (
     <>
-      <BotNotificationToasts className="fixed top-16 right-4 z-30 w-96" />
-      <div className="pointer-events-none fixed right-4 bottom-4 z-30 flex w-96 flex-col gap-2">
+      <BotNotificationToasts className="shell-bot-toasts" />
+      <div className="shell-toast-stack">
         {compatibilityNotices.map((notice) => (
           <CompatibilityNoticeCard key={notice.key} notice={notice} />
         ))}
         {shown.map((item) => (
           <Toast
             key={item.place}
-            className="pointer-events-auto"
+            className="shell-toast"
             data-banner={item.place}
             description={item.description}
             icon={item.kind === "lost" || item.kind === "unreachable" ? "sync_problem" : "error"}

@@ -30,6 +30,7 @@ import type { PlaceId } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
+import "./mobile.css"
 import { MobileComposerDock } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces } from "./mobile-places"
@@ -123,7 +124,7 @@ function MobileBotChat({
   }
 
   return (
-    <Stack className="min-h-0 flex-1" data-bot-state={state} data-screen="mobile-bot">
+    <Stack className="mobile-fill" data-bot-state={state} data-screen="mobile-bot">
       <MobileHeader
         leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} stillWhenIdle />}
         subtitle={subtitle}
@@ -175,7 +176,7 @@ function MobileBotChat({
       <MobileOfflineBanner message={offlineMessage} />
 
       {showEmpty ? (
-        <Stack align="center" className="min-h-0 flex-1" justify="center">
+        <Stack align="center" className="mobile-fill" justify="center">
           <EmptyState
             description={`Ask ${bot.spec.name} to check on your agents or prompt one.`}
             icon="smart_toy"
@@ -283,7 +284,7 @@ function LoadedBotPane({
 
   if (history === null) {
     return (
-      <Stack className="min-h-0 flex-1" data-bot-state="thinking" data-screen="mobile-bot">
+      <Stack className="mobile-fill" data-bot-state="thinking" data-screen="mobile-bot">
         <MobileHeader
           leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state="thinking" />}
           subtitle={subtitle}
@@ -291,7 +292,7 @@ function LoadedBotPane({
           onOpenDrawer={onOpenDrawer}
         />
         <MobileOfflineBanner message={offlineMessage} />
-        <Stack className="p-4">
+        <Stack className="mobile-bot-loading">
           <Text tone="neutral">{offline ? "Offline — waiting to load chat history…" : "Loading…"}</Text>
         </Stack>
       </Stack>
@@ -309,7 +310,7 @@ function LoadedBotPane({
           : "Host connected · Could not load chat"
 
     return (
-      <Stack className="min-h-0 flex-1" data-bot-state={shellState} data-screen="mobile-bot">
+      <Stack className="mobile-fill" data-bot-state={shellState} data-screen="mobile-bot">
         <MobileHeader
           leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={shellState} />}
           subtitle={subtitle}
@@ -317,7 +318,7 @@ function LoadedBotPane({
           onOpenDrawer={onOpenDrawer}
         />
         <MobileOfflineBanner message={offlineMessage} />
-        <Stack className="min-h-0 flex-1 px-4 py-6" gap="300" justify="center">
+        <Stack className="mobile-bot-failed" gap="300" justify="center">
           <StatusDot
             data-mobile-connection-status=""
             label={connectionStatusText}
@@ -392,10 +393,10 @@ export function MobileBotView({ onOpenDrawer }: { onOpenDrawer: () => void }) {
 
   if (shown === null || activeBot === null) {
     return (
-      <Stack className="min-h-0 flex-1" data-screen="mobile-bot-empty">
+      <Stack className="mobile-fill" data-screen="mobile-bot-empty">
         <MobileHeader title="Bots" onOpenDrawer={onOpenDrawer} />
         <MobileOfflineBanner message={offlineMessage} />
-        <Stack align="center" className="min-h-0 flex-1 px-6" justify="center">
+        <Stack align="center" className="mobile-empty" justify="center">
           <EmptyState description="Select a bot from the drawer to start chatting." icon="smart_toy" title="No bot selected" />
         </Stack>
       </Stack>

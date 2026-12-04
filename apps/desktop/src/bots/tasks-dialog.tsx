@@ -28,6 +28,7 @@ import type { Bot } from "./ipc"
 import { LoadingRow, StateLabel } from "./composio-dialog"
 import { ProviderIcon } from "./provider-icon"
 import { chatRevisionStore } from "./store"
+import "./bot-dialogs.css"
 
 function TaskStatus({ status }: { status: TaskRunStatus }) {
   switch (status) {
@@ -159,15 +160,15 @@ function CreateTaskForm({
 
   return (
     <Panel bordered padding="compact">
-      <form className="flex flex-col gap-3" data-slot="create-task-form" onSubmit={handleSubmit}>
-        <div className="flex items-center justify-between gap-2">
+      <form className="bot-dialogs-stack-md" data-slot="create-task-form" onSubmit={handleSubmit}>
+        <div className="bot-dialogs-row-between">
           <Text tier="paragraph-sm" weight="emphasis">
             New automated task
           </Text>
           <Button label="Cancel" size="compact" tone="neutral" variant="tertiary" onClick={onCancel} />
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div className="bot-dialogs-grid">
           <Input id={fieldId("name")} label="Name" placeholder="Check open issues" size="compact" value={name} onValueChange={setName} />
 
           <Dropdown
@@ -232,7 +233,7 @@ function CreateTaskForm({
 
         <Textarea id={fieldId("parameters-json")} label="Parameters (JSON)" rows={2} size="compact" value={paramsJson} onValueChange={setParamsJson} />
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="bot-dialogs-form-footer">
           <ToggleSwitch checked={enabled} label="Enabled immediately" size="compact" onCheckedChange={setEnabled} />
           <Button label="Create task" loading={submitting} type="submit" />
         </div>
@@ -294,10 +295,10 @@ export function TasksDialogBody({
   }, [sortedIntegrations])
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-3">
+    <div className="bot-dialogs-stack-md">
+      <div className="bot-dialogs-toolbar">
         <Chip label={botName} size="compact" />
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="bot-dialogs-actions">
           {!creatingTask ? (
             <Button disabled={overview !== null && !overview.configured} label="New task" size="compact" onClick={onStartCreate} />
           ) : null}
@@ -310,7 +311,7 @@ export function TasksDialogBody({
       ) : null}
 
       {loadError !== null || actionError !== null ? (
-        <Alert className="break-words" description={actionError ?? loadError} size="compact" variant="error" />
+        <Alert className="bot-dialogs-wrap" description={actionError ?? loadError} size="compact" variant="error" />
       ) : null}
 
       {creatingTask ? createForm : null}
@@ -327,7 +328,7 @@ export function TasksDialogBody({
       ) : (
         <Table
           bordered
-          className="table-fixed"
+          className="bot-dialogs-table"
           columns={TASK_COLUMNS}
           data-slot="tasks-table"
           rows={tasks.map((task) => {
@@ -338,7 +339,7 @@ export function TasksDialogBody({
               id: String(task.id),
               cells: {
                 task: (
-                  <div className="flex min-w-0 flex-col gap-1" data-task-id={String(task.id)}>
+                  <div className="bot-dialogs-cell-snug" data-task-id={String(task.id)}>
                     <Text tier="paragraph-sm" truncate weight="emphasis">
                       {task.name}
                     </Text>
@@ -350,9 +351,9 @@ export function TasksDialogBody({
                   </div>
                 ),
                 mcp: (
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="bot-dialogs-inline-fill">
                     <ProviderIcon label={providerLabel} logo={matched?.logo} size={18} toolkit={task.toolkit} />
-                    <div className="min-w-0 flex-1">
+                    <div className="bot-dialogs-fill">
                       <Text tier="paragraph-sm" truncate>
                         {providerLabel}
                       </Text>
@@ -363,7 +364,7 @@ export function TasksDialogBody({
                   </div>
                 ),
                 schedule: (
-                  <div className="flex min-w-0 flex-col">
+                  <div className="bot-dialogs-cell">
                     <Text tier="paragraph-sm" truncate>
                       {formatSchedule(task.scheduleSecs)}
                     </Text>
@@ -374,7 +375,7 @@ export function TasksDialogBody({
                 ),
                 status: <TaskStatus status={busy ? "running" : task.lastStatus} />,
                 actions: (
-                  <div className="inline-flex items-center justify-end gap-1">
+                  <div className="bot-dialogs-task-actions">
                     <ToggleSwitch
                       checked={task.enabled}
                       disabled={busy}

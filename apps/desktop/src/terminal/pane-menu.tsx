@@ -7,6 +7,8 @@ import { timelineStore } from "@/notifications/targets"
 import { hasDisplay, type SessionKey } from "@/state/places"
 import { closePane, focusPane, openTab, toggleZoom } from "@/state/workspace"
 
+import "./terminal.css"
+
 export function PaneMenu({
   agentKey,
   session,
@@ -56,7 +58,7 @@ export function PaneMenu({
   return (
     <ContextMenu
       aria-label="Pane actions"
-      className="size-full select-auto"
+      className="terminal-pane-menu"
       items={items}
       size="compact"
       onContextMenu={() => {

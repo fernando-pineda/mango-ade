@@ -3,6 +3,7 @@ import { CodeBlock, DescriptionList, EmptyState, Icon, Text } from "rift-ds"
 
 import { previewFile, readImage, type FileEntry, type FilePreview, type PlaceId } from "@/lib/ipc"
 
+import "./files.css"
 import { formatModified, formatSize } from "./format"
 
 type Shown =
@@ -62,7 +63,7 @@ function Body({ shown }: { shown: Shown | null }) {
     return (
       <img
         alt=""
-        className="max-h-full max-w-full rounded-md object-contain"
+        className="files-preview-image"
         src={image}
         onError={() => {
           setBroken(image)
@@ -72,8 +73,8 @@ function Body({ shown }: { shown: Shown | null }) {
   }
   if (preview.kind === "text") {
     return (
-      <div className="flex min-h-0 flex-col gap-2">
-        <CodeBlock className="min-h-0 flex-1" code={preview.text} codeLabel="File contents" />
+      <div className="files-preview-text">
+        <CodeBlock className="files-preview-code" code={preview.text} codeLabel="File contents" />
         {preview.truncated ? (
           <Text tier="caption" tone="neutral">
             Only the start of the file is shown.
@@ -91,21 +92,21 @@ export function FilePreview({ place, entry, path }: { place: PlaceId; entry: Fil
 
   if (entry === null) {
     return (
-      <aside className="flex w-80 shrink-0 items-center justify-center">
+      <aside className="files-preview files-preview-empty">
         <EmptyState icon="preview" size="compact" title="Select a file to preview it." />
       </aside>
     )
   }
   return (
-    <aside aria-label="Preview" className="flex min-h-0 w-80 shrink-0 flex-col gap-3 border-l pl-4" data-slot="file-preview">
-      <div className="flex min-w-0 items-center gap-2">
-        <Icon className="shrink-0" name={entry.kind === "directory" ? "folder" : "draft"} tone="neutral" />
-        <Text truncate as="span" className="min-w-0" weight="emphasis">
+    <aside aria-label="Preview" className="files-preview files-preview-filled" data-slot="file-preview">
+      <div className="files-preview-title">
+        <Icon className="files-row-icon" name={entry.kind === "directory" ? "folder" : "draft"} tone="neutral" />
+        <Text truncate as="span" className="files-preview-title-name" weight="emphasis">
           {entry.name}
         </Text>
       </div>
       <Details entry={entry} />
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="files-preview-body">
         {previewed === null ? (
           <Text tone="neutral">{entry.readable ? "" : "This file cannot be read."}</Text>
         ) : (

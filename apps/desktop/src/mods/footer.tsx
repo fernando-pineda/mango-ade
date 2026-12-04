@@ -4,6 +4,7 @@ import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { modsStore } from "./store"
 import { Zone } from "./zone"
+import "./mods.css"
 
 export function ModsFooter() {
   const footer = modsStore.use((state) => state.footer)
@@ -14,12 +15,12 @@ export function ModsFooter() {
   const problem = failed > 0 ? (failed === 1 ? "1 mod failed" : `${String(failed)} mods failed`) : configError ? "Mods error" : null
   if (usage.length === 0 && problem === null && !userFilled) return null
   return (
-    <footer className="flex h-7 shrink-0 items-center gap-2 border-t px-2 text-[11px] tabular-nums" data-footer="">
+    <footer className="mods-footer" data-footer="">
       {problem ? (
         <Button
           data-mods-problem=""
           iconLeft={
-            <Text as="span" className="flex" tone="warning">
+            <Text as="span" className="mods-footer-icon" tone="warning">
               <Icon name="warning" size="500" tone="inherit" />
             </Text>
           }
@@ -32,7 +33,7 @@ export function ModsFooter() {
           }}
         />
       ) : null}
-      <div className="h-full min-w-0 flex-1">
+      <div className="mods-footer-zone">
         <Zone fillers={footer} props={{ providers: usage }} />
       </div>
     </footer>

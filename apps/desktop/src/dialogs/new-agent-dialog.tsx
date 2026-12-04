@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState, type RefObject } from "react"
-import { Badge, Button, Dialog, Input, Text, type BadgeProps } from "rift-ds"
+import { Badge, Button, Dialog, Input, Stack, Text, type BadgeProps } from "rift-ds"
 
 import { newAgent, newBotWorker } from "@/actions"
 import { PlaceSwitch } from "@/components/place-switch"
 import { useFieldId } from "@/lib/field-id"
 import { agentProviders, type AgentProvider, type PlaceId, type ProviderAuthStatus } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
 import { ProgramIcon } from "@/sidebar/programs"
 import { placesStore } from "@/state/places"
 
 import { DirectoryField, usePlaceHome } from "./directory-field"
+import "./dialogs.css"
 
 const CUSTOM_PROVIDER = "__custom__"
 
@@ -92,8 +92,8 @@ export function ProviderPicker({
         : null
 
   return (
-    <div className="flex flex-col gap-1.5" data-slot="provider-picker">
-      <div className="flex items-center justify-between">
+    <Stack data-slot="provider-picker" direction="column" gap="200">
+      <Stack direction="row" gap="200" justify="between">
         <Text as="span" tier="paragraph-sm" tone="neutral">
           Provider
         </Text>
@@ -102,8 +102,8 @@ export function ProviderPicker({
             Detecting…
           </Text>
         ) : null}
-      </div>
-      <div className={cn("grid grid-cols-1 gap-1.5 sm:grid-cols-2", darkSurface && "max-h-56 overflow-y-auto pr-0.5")}>
+      </Stack>
+      <div className="provider-picker-grid" data-dark-surface={darkSurface}>
         {providers.map((provider) => {
           const active = selectedId === provider.id
           const badge = authBadge(provider.authStatus)
@@ -112,8 +112,9 @@ export function ProviderPicker({
               key={provider.id}
               aria-label={`${provider.label}, ${badge.label}`}
               aria-pressed={active}
-              className={cn("w-full", !provider.installed && "opacity-55")}
+              className="provider-picker-button"
               data-auth-status={provider.authStatus}
+              data-installed={provider.installed}
               data-provider-id={provider.id}
               iconLeft={<ProgramIcon program={provider.program} size={14} />}
               iconRight={<Badge label={badge.label} variant={badge.variant} />}
@@ -140,7 +141,7 @@ export function ProviderPicker({
         })}
         <Button
           aria-pressed={selectedId === CUSTOM_PROVIDER}
-          className="w-full"
+          className="provider-picker-button"
           data-provider-id="custom"
           iconLeft="terminal"
           label="Custom command"
@@ -157,7 +158,7 @@ export function ProviderPicker({
           {activeHint}
         </Text>
       ) : null}
-    </div>
+    </Stack>
   )
 }
 
@@ -207,15 +208,17 @@ function NewAgentForm({
   }
 
   return (
-    <form
-      className="flex flex-col gap-4"
+    <Stack
+      as="form"
+      direction="column"
+      gap="400"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
       }}
     >
       <Input ref={nameRef} id={fieldId("name")} label="Name" name="name" placeholder="refactor-auth" value={name} onChange={(event) => { setName(event.target.value) }} />
-      <div className="flex flex-col gap-1.5">
+      <Stack direction="column" gap="200">
         <Text as="span" tier="paragraph-sm" tone="neutral">
           Place
         </Text>
@@ -238,8 +241,8 @@ function NewAgentForm({
             }}
           />
         )}
-      </div>
-      <div className="flex flex-col gap-1.5">
+      </Stack>
+      <Stack direction="column" gap="200">
         <Text as="span" tier="paragraph-sm" tone="neutral">
           Directory
         </Text>
@@ -248,7 +251,7 @@ function NewAgentForm({
         ) : (
           <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
         )}
-      </div>
+      </Stack>
       <ProviderPicker
         loading={loading}
         providers={providers}
@@ -276,15 +279,15 @@ function NewAgentForm({
         }}
       />
       {error !== null ? (
-        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+        <Text className="dialog-error" role="alert" tier="paragraph-sm" tone="error">
           {error}
         </Text>
       ) : null}
-      <div className="flex justify-end gap-2">
+      <Stack direction="row" gap="200" justify="end">
         <Button label="Cancel" variant="tertiary" onClick={onCancel} />
         <Button disabled={!ready} label={busy ? "Starting…" : "Start agent"} loading={busy} type="submit" />
-      </div>
-    </form>
+      </Stack>
+    </Stack>
   )
 }
 

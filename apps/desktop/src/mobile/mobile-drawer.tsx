@@ -27,7 +27,6 @@ import { age } from "@/lib/age"
 import { useNow } from "@/lib/clock"
 import type { PlaceSnapshot, Session } from "@/lib/ipc"
 import { isConnected, placeVariant, placeText } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
 import { useDocumentVisible } from "@/lib/visibility"
 import { ProgramIcon } from "@/sidebar/programs"
 import { botRollupIndicator, botRollupSection, botRowKey, sidebarRows, visibleSessionRowKey, type BotEntry } from "@/sidebar/rows"
@@ -37,6 +36,7 @@ import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 
+import "./mobile.css"
 import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
 import { MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
@@ -46,17 +46,9 @@ const IDLE_DRAG = { offset: 0, dragging: false }
 const ROW_START = 10
 const INDENT = 16
 const ICON = 15
-const LINE = "pointer-events-none absolute border-[var(--color-bg-container-border)]"
 
 function lineX(level: number): number {
   return ROW_START + level * INDENT + ICON / 2
-}
-
-function rowClass(selected: boolean): string {
-  return cn(
-    "relative flex h-10 items-center gap-2.5 rounded-[var(--radius-300)] transition-colors hover:bg-[var(--color-action-passive-bg-hover)] active:bg-[var(--color-action-passive-bg-active)]",
-    selected && "bg-[var(--color-action-passive-bg)]",
-  )
 }
 
 function DrawerTreeLines({ guides, open }: { guides: readonly boolean[]; open: boolean }) {
@@ -69,19 +61,23 @@ function DrawerTreeLines({ guides, open }: { guides: readonly boolean[]; open: b
           <Fragment key={level}>
             {own ? (
               <span
-                className={cn(LINE, "top-0 h-1/2 rounded-bl-md border-b border-l")}
+                className="mobile-drawer-line mobile-drawer-line-elbow"
                 style={{ left: lineX(level), width: ROW_START + depth * INDENT - lineX(level) - 3 }}
               />
             ) : null}
             {continues ? (
-              <span className={cn(LINE, "bottom-0 border-l", own ? "top-1/2" : "top-0")} style={{ left: lineX(level) }} />
+              <span
+                className="mobile-drawer-line mobile-drawer-line-vertical"
+                data-own={own}
+                style={{ left: lineX(level) }}
+              />
             ) : null}
           </Fragment>
         )
       })}
       {open ? (
         <span
-          className={cn(LINE, "bottom-0 border-l")}
+          className="mobile-drawer-line mobile-drawer-line-vertical"
           style={{ left: lineX(depth), top: `calc(50% + ${String(ICON / 2 + 2)}px)` }}
         />
       ) : null}
@@ -128,8 +124,9 @@ function DrawerSessionRow({
   const depth = guides.length
   return (
     <div
-      className={cn(rowClass(selected), "pr-2.5")}
+      className="mobile-drawer-row mobile-drawer-session"
       data-mobile-session={entry.key}
+      data-selected={selected}
       role="button"
       style={{ paddingLeft: ROW_START + depth * INDENT }}
       tabIndex={0}
@@ -144,14 +141,14 @@ function DrawerSessionRow({
       }}
     >
       <DrawerTreeLines guides={guides} open={hasChildren && !collapsed} />
-      <span className="flex shrink-0 items-center justify-center text-[var(--color-icon-secondary)]" data-program={entry.session.program ?? ""}>
+      <span className="mobile-drawer-icon" data-program={entry.session.program ?? ""}>
         <ProgramIcon program={entry.session.program} size={ICON} />
       </span>
-      <Text truncate as="span" className="min-w-0 flex-1">
+      <Text truncate as="span" className="mobile-grow">
         {entry.session.name}
       </Text>
       {depth === 0 ? (
-        <Text as="span" className="shrink-0" tier="caption" tone="neutral">
+        <Text as="span" className="mobile-shrink" tier="caption" tone="neutral">
           {entry.placeLabel}
         </Text>
       ) : null}
@@ -163,7 +160,7 @@ function DrawerSessionRow({
           }}
         />
       ) : null}
-      <Text numeric as="span" align="end" className="w-7 shrink-0" tier="caption" tone="neutral">
+      <Text numeric as="span" align="end" className="mobile-drawer-age" tier="caption" tone="neutral">
         {age(entry.session.lastActivityMs, now)}
       </Text>
       <StateIndicator state={indicatorState(entry, unseen)} />
@@ -210,8 +207,9 @@ function DrawerBotRow({
   )
   return (
     <div
-      className={cn(rowClass(selected), "pr-1.5")}
+      className="mobile-drawer-row mobile-drawer-bot"
       data-bot-state={rollup}
+      data-selected={selected}
       data-mobile-bot={entry.key}
       role="button"
       style={{ paddingLeft: ROW_START }}
@@ -226,10 +224,10 @@ function DrawerBotRow({
     >
       <DrawerTreeLines guides={[]} open={hasWorkers && !collapsed} />
       <BotStatusAvatar avatar={bot.spec.avatar} size={20} state={avatarState} stillWhenIdle />
-      <Text truncate as="span" className="min-w-0 flex-1">
+      <Text truncate as="span" className="mobile-grow">
         {bot.spec.name}
       </Text>
-      <Text as="span" className="shrink-0" tier="caption" tone="neutral">
+      <Text as="span" className="mobile-shrink" tier="caption" tone="neutral">
         {entry.placeLabel}
       </Text>
       {hasWorkers ? <CollapseToggle collapsed={collapsed} onToggle={onToggleCollapse} /> : null}
@@ -425,7 +423,7 @@ function MobileDrawerContent({
         <BottomNav
           activeKey={view}
           aria-label="Primary sections"
-          className="w-full"
+          className="mobile-full"
           items={[...FOOTER_ITEMS]}
           onValueChange={(key) => {
             const picked = FOOTER_ITEMS.find((item) => item.key === key)
@@ -437,7 +435,7 @@ function MobileDrawerContent({
       }
       heading={
         <Stack wrap align="center" direction="row" gap="200">
-          <MangoLogo className="size-6 shrink-0 text-[var(--color-text-heading)]" />
+          <MangoLogo className="mobile-drawer-logo" />
           <Heading level={2} tier="heading-3">
             Mango
           </Heading>
@@ -465,9 +463,9 @@ function MobileDrawerContent({
         if (!next) onClose()
       }}
     >
-      <Stack className="mobile-scroll min-h-full touch-pan-y" gap="200">
+      <Stack className="mobile-scroll mobile-drawer-body" gap="200">
         <MobileOfflineBanner message={offlineMessage} />
-        <div className="flex h-10 items-center justify-between">
+        <Stack align="center" className="mobile-drawer-heading" direction="row" justify="between">
           <Heading level={3} tier="title-body">
             Agents
           </Heading>
@@ -498,11 +496,11 @@ function MobileDrawerContent({
               }}
             />
           </Stack>
-        </div>
+        </Stack>
 
-        <div className="flex flex-col gap-0.5" data-section="mobile-agents">
+        <Stack data-section="mobile-agents" gap="050">
           {rows.length === 0 ? (
-            <Text className="px-2.5 py-2" tone="neutral">
+            <Text className="mobile-drawer-empty" tone="neutral">
               {remotes.length === 0
                 ? "Configure a machine to see agents."
                 : anyOnline
@@ -514,7 +512,7 @@ function MobileDrawerContent({
           ) : (
             rows.map((row) =>
               row.kind === "section" ? (
-                <div key={`section:${row.section}`} className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 first:mt-0.5">
+                <div key={`section:${row.section}`} className="mobile-drawer-section">
                   <Text as="span" tier="caption" tone="neutral">
                     {row.title}
                   </Text>
@@ -558,19 +556,19 @@ function MobileDrawerContent({
             )
           )}
           {noReadyProvider && botEntries.length === 0 && rows.length === 0 ? (
-            <NoReadyProvider className="px-2.5 py-1.5" />
+            <NoReadyProvider className="mobile-drawer-notice" />
           ) : null}
           {remotes.flatMap((snapshot) => {
             const error = botsByPlace.get(snapshot.place)?.error
             return error == null
               ? []
               : [
-                  <Text key={snapshot.place} className="px-2.5 py-1 break-words" role="alert" tier="caption" tone="error">
+                  <Text key={snapshot.place} className="mobile-drawer-error" role="alert" tier="caption" tone="error">
                     {snapshot.label}: {error}
                   </Text>,
                 ]
           })}
-        </div>
+        </Stack>
       </Stack>
     </Drawer>
   )

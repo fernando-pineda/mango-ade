@@ -1,9 +1,11 @@
 import { cloneElement } from "react"
 import { FormSection, Icon, Stack, Text } from "rift-ds"
 
+import "./settings.css"
+
 export function SettingsGroup({ title, children, ...props }: Omit<React.ComponentProps<"section">, "title"> & { title: string }) {
   return (
-    <FormSection className="mb-6" headingLevel={3} title={title} {...props}>
+    <FormSection className="settings-group" headingLevel={3} title={title} {...props}>
       {children}
     </FormSection>
   )
@@ -26,25 +28,25 @@ export function SettingsRow({
 }) {
   return cloneElement(
     render,
-    { ...props, className: "flex flex-wrap items-center gap-x-3 gap-y-2" },
+    { ...props, className: "settings-row" },
     <>
-      <span className="flex shrink-0">{typeof icon === "string" ? <Icon name={icon} size="500" tone="neutral" /> : icon}</span>
-      <Stack className="min-w-40 flex-1" gap="050">
+      <span className="settings-row-icon">{typeof icon === "string" ? <Icon name={icon} size="500" tone="neutral" /> : icon}</span>
+      <Stack className="settings-row-body" gap="050">
         <Text as="div" tier="paragraph-sm" truncate>
           {title}
         </Text>
         {detail ? (
-          <Text as="div" className="break-words" tier="caption" tone="neutral">
+          <Text as="div" className="settings-row-detail" tier="caption" tone="neutral">
             {detail}
           </Text>
         ) : null}
       </Stack>
       {children ? (
-        <Stack className="ml-auto shrink-0" direction="row" gap="200">
+        <Stack className="settings-row-actions" direction="row" gap="200">
           {children}
         </Stack>
       ) : null}
-      {footer ? <div className="w-full pl-8">{footer}</div> : null}
+      {footer ? <div className="settings-row-footer">{footer}</div> : null}
     </>,
   )
 }

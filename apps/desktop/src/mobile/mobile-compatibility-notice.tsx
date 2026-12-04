@@ -1,3 +1,4 @@
+import "./mobile.css"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { CompatibilityNoticeCard } from "@/shell/compatibility-notice-card"
 import { compatibilityStore, visibleCompatibilityNotices } from "@/state/compatibility"
@@ -9,7 +10,7 @@ export function MobileCompatibilityNotice({ places }: { places: readonly PlaceSn
 
   return (
     <div
-      className="pointer-events-none fixed inset-x-3 bottom-3 z-30 flex flex-col gap-2 mobile-safe-bottom"
+      className="mobile-compatibility mobile-safe-bottom"
       data-mobile-compatibility-notices=""
     >
       {notices.map((notice) => (

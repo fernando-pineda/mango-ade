@@ -171,8 +171,8 @@ Tiling
 
 UI rules (hard)
 
-- The main UI is built from Cult UI components (https://www.cult-ui.com), themed or modified. Where Cult UI has no component, shadcn/ui base-nova components (Base UI) themed like Cult UI are used. A custom component is allowed only when neither can do the job; each one is listed in the PR with the reason. The terminal view (xterm.js with the WebGL renderer) and the display video canvas are the known cases. The Bots chat uses AI Elements (https://ai-sdk.dev/elements) vendored into `components/ai-elements`, ported to Base UI with Animate UI icons and no Radix dependency, and open-bot-avatar for bot avatars.
-- Icons come only from Animate UI's Lucide icons (https://animate-ui.com/docs/icons/lucide-icons). The one exception is the brand marks of agent tools in the program icon table: small monochrome SVGs from Simple Icons (CC0).
+- The main UI is built from Rift DS components (https://rift-ds.com, `rift-ds`), styled only through Rift tokens and the Getaway theme. A custom component is allowed only when Rift has none; each one is listed in the PR with the reason. The terminal view (xterm.js with the WebGL renderer) and the display video canvas are the known cases. The Bots chat uses Rift's AI chat components (`ChatThread`, `ChatMessage`, `Composer`, `ToolCall`, `Reasoning`), and open-bot-avatar for bot avatars.
+- Icons come only from Rift's `Icon`. The one exception is the brand marks of agent tools in the program icon table: small monochrome SVGs from Simple Icons (CC0).
 - Dense, dark by default, minimal. Short animations (dialogs, menus, sidebar rows, pane moves) are welcome around the terminal; nothing animates or scales the terminal content. Reduced motion is respected.
 - Terminal bytes go from Rust to xterm.js through a binary channel and never through React state. Every terminal the owner opened stays alive in the app (xterm instance and attachment) until the session is closed or the app quits; only visible panes are in the DOM, and switching moves a terminal into view with no reconnect and no snapshot replay. Lists are virtualized.
 

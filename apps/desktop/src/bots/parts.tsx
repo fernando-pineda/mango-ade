@@ -9,6 +9,7 @@ import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 import { BotApiErrorCard } from "./error-card"
 import { splitAssistantErrorSuffix } from "./error-format"
 import { actionSchema, outcomeSchema, type BotAction, type BotOutcome } from "./ipc"
+import "./bots.css"
 
 type Part = UIMessage["parts"][number]
 type ReasoningPart = Extract<Part, { type: "reasoning" }>
@@ -247,7 +248,7 @@ function ToolRun({ parts, streaming }: { parts: DynamicToolUIPart[]; streaming: 
   return (
     <Stack
       ref={viewportRef}
-      className={overflowing ? "max-h-48 overflow-y-auto" : undefined}
+      className="bots-tool-run"
       data-capped={overflowing ? "true" : "false"}
       data-slot="tool-run"
       gap="050"

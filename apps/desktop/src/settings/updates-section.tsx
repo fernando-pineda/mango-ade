@@ -20,6 +20,7 @@ import {
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 const APP_INSTALL_LABEL = {
   downloading: "Downloading…",
@@ -52,7 +53,7 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
   const appBusyLabel = appInstallLabel(appInstall)
 
   return (
-    <div className="max-w-2xl">
+    <div className="settings-section">
       <SectionTitle detail="Versions of this app and of each daemon." title="Updates" />
       <SettingsGroup title="Versions">
         <SettingsRow
@@ -63,7 +64,7 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
               </Text>
             ) : undefined
           }
-          icon={<MangoLogo className="size-4" />}
+          icon={<MangoLogo className="settings-logo" />}
           title="App"
         >
           <Text numeric as="span" data-version="app" tier="paragraph-sm">

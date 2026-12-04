@@ -1,6 +1,6 @@
 import type { ChatTransport, UIMessageChunk } from "ai"
 
-import { isSupportedImageMime, isSupportedVideoMime } from "@/components/ai-elements/prompt-attachments"
+import { isSupportedImageMime, isSupportedVideoMime } from "@/bots/prompt-attachments"
 import type { PlaceId } from "@/lib/ipc"
 
 import { chunkConverter, isLast, parseBotAttachmentUrl, type BotUIMessage } from "./chunks"

@@ -43,6 +43,7 @@ import { EntryDialog } from "@/vault/entry-dialog"
 import { EntryList, type EntryActions } from "@/vault/entry-list"
 import { useVaultEntries } from "@/vault/use-vault-entries"
 
+import "./mobile.css"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces } from "./mobile-places"
 
@@ -146,8 +147,9 @@ export function MobileNewAgentDialog({
     >
       <Stack gap="400">
         {worker ? null : <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />}
-        <form
-          className="flex flex-col gap-4"
+        <Stack
+          as="form"
+          gap="400"
           onSubmit={(event) => {
             event.preventDefault()
             void submit()
@@ -164,7 +166,7 @@ export function MobileNewAgentDialog({
               setName(event.target.value)
             }}
           />
-          <div className="flex flex-col gap-1.5">
+          <Stack gap="200">
             <Text as="span" tier="paragraph-sm" tone="neutral">
               Directory
             </Text>
@@ -175,7 +177,7 @@ export function MobileNewAgentDialog({
             ) : (
               <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
             )}
-          </div>
+          </Stack>
           <ProviderPicker
             darkSurface
             loading={loading}
@@ -204,15 +206,15 @@ export function MobileNewAgentDialog({
             }}
           />
           {error ? (
-            <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+            <Text className="mobile-wrap" role="alert" tier="paragraph-sm" tone="error">
               {error}
             </Text>
           ) : null}
-          <div className="flex justify-end gap-2">
+          <Stack direction="row" gap="200" justify="end">
             <Button label="Cancel" variant="tertiary" onClick={close} />
             <Button disabled={!ready} label={busy ? "Starting…" : "Start agent"} loading={busy} type="submit" />
-          </div>
-        </form>
+          </Stack>
+        </Stack>
       </Stack>
     </Dialog>
   )
@@ -292,10 +294,10 @@ function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-slot="mobile-files-browser">
-      <div className="flex shrink-0 items-center gap-1 px-3 py-2">
+    <div className="mobile-screen" data-slot="mobile-files-browser">
+      <Stack className="mobile-files-toolbar" direction="row" gap="100">
         <IconButton
-          className="shrink-0"
+          className="mobile-shrink"
           disabled={dir === "/"}
           icon="arrow_upward"
           label="Parent folder"
@@ -305,7 +307,7 @@ function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
           onClick={goUp}
         />
         <IconButton
-          className="shrink-0"
+          className="mobile-shrink"
           icon="refresh"
           label="Refresh"
           size="compact"
@@ -316,7 +318,7 @@ function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
           }}
         />
         <Breadcrumb
-          className="mobile-scroll min-w-0 flex-1 overflow-x-auto [&_ol]:flex-nowrap [&_li]:shrink-0"
+          className="mobile-scroll mobile-files-crumbs"
           items={crumbs.map((crumb) => ({ label: crumb.label, href: crumb.path }))}
           linkComponent={CrumbButton}
           onClick={(event: MouseEvent) => {
@@ -325,7 +327,7 @@ function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
           }}
         />
         <IconButton
-          className="shrink-0"
+          className="mobile-shrink"
           icon={showHidden ? "visibility_off" : "visibility"}
           label={showHidden ? "Hide hidden files" : "Show hidden files"}
           size="compact"
@@ -335,22 +337,22 @@ function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
             showHiddenStore.set(!showHidden)
           }}
         />
-      </div>
+      </Stack>
       <Divider />
 
       {status ? (
-        <Text className="shrink-0 px-3 py-1.5 break-words" role="alert" tier="paragraph-sm" tone="error">
+        <Text className="mobile-files-status" role="alert" tier="paragraph-sm" tone="error">
           {status}
         </Text>
       ) : null}
 
-      <div className="min-h-0 flex-1 px-2 py-2">
+      <div className="mobile-files-list">
         {shown?.error ? (
-          <Text className="p-3" tone="error">
+          <Text className="mobile-note" tone="error">
             {shown.error}
           </Text>
         ) : shown === null || entries.length === 0 ? (
-          <Text className="p-3" tone="neutral">
+          <Text className="mobile-note" tone="neutral">
             {shown === null ? "Loading…" : "This folder is empty."}
           </Text>
         ) : (
@@ -373,8 +375,8 @@ function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
       {selected !== null && selectedPath !== null ? (
         <>
           <Divider />
-          <div className="mobile-safe-bottom flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
-            <Text truncate className="min-w-0 flex-1" tier="paragraph-sm" tone="neutral">
+          <Stack className="mobile-safe-bottom mobile-files-footer" direction="row" gap="200" justify="between">
+            <Text truncate className="mobile-grow" tier="paragraph-sm" tone="neutral">
               {selected.name}
             </Text>
             <Button
@@ -405,7 +407,7 @@ function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
                 setSendTarget(selectedPath)
               }}
             />
-          </div>
+          </Stack>
         </>
       ) : null}
 
@@ -444,14 +446,14 @@ export function MobileFilesScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   const home = usePlaceHome(connected && place !== null ? place : undefined)
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col" data-screen="mobile-files">
+    <section className="mobile-screen" data-screen="mobile-files">
       <MobileHeader subtitle={snapshot?.label ?? "Machines"} title="Files" onOpenDrawer={onOpenDrawer} />
       <MobileOfflineBanner message={offlineMessage} />
-      <div className="flex shrink-0 items-center px-4 pt-3">
+      <Stack className="mobile-switch-row" direction="row">
         <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
-      </div>
+      </Stack>
       {!connected || place === null ? (
-        <Text className="p-4" tone="neutral">
+        <Text className="mobile-message" tone="neutral">
           {!online
             ? "Offline — connect to browse files."
             : snapshot
@@ -459,7 +461,7 @@ export function MobileFilesScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
               : "Connect a machine to browse files."}
         </Text>
       ) : home === null ? (
-        <Text className="p-4" tone="neutral">
+        <Text className="mobile-message" tone="neutral">
           Loading…
         </Text>
       ) : (
@@ -568,7 +570,7 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   }
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col" data-screen="mobile-vault">
+    <section className="mobile-screen" data-screen="mobile-vault">
       <MobileHeader
         subtitle={snapshot?.label ?? "Machines"}
         title="Vault"
@@ -590,12 +592,12 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
 
       <MobileOfflineBanner message={offlineMessage} />
 
-      <div className="flex shrink-0 items-center px-4 pt-3">
+      <Stack className="mobile-switch-row" direction="row">
         <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
-      </div>
+      </Stack>
 
       {!connected || place === null ? (
-        <Text className="p-4" tone="neutral">
+        <Text className="mobile-message" tone="neutral">
           {!online
             ? "Offline — connect to view Vault."
             : snapshot
@@ -603,7 +605,7 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
               : "Connect a machine to view Vault."}
         </Text>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-3 p-3.5">
+        <Stack className="mobile-vault-body" gap="300">
           <Input
             aria-label="Search entries"
             iconLeft="search"
@@ -615,19 +617,19 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
           />
 
           {notice ? (
-            <Text className="break-words" role="status" tier="paragraph-sm" tone={notice.tone === "error" ? "error" : "neutral"}>
+            <Text className="mobile-wrap" role="status" tier="paragraph-sm" tone={notice.tone === "error" ? "error" : "neutral"}>
               {notice.text}
             </Text>
           ) : null}
 
-          <div className="min-h-0 flex-1">
+          <div className="mobile-fill">
             {loaded === null ? (
-              <div className="flex items-center gap-2 p-2">
+              <Stack className="mobile-vault-loading" direction="row" gap="200">
                 <Spinner size="sm" tone="neutral" />
                 <Text tone="neutral">Loading…</Text>
-              </div>
+              </Stack>
             ) : loaded.error ? (
-              <Alert className="break-words" description={loaded.error} size="compact" variant="error" />
+              <Alert className="mobile-wrap" description={loaded.error} size="compact" variant="error" />
             ) : entries.length === 0 ? (
               <EmptyState
                 icon={query.trim() === "" ? "key" : "search"}
@@ -638,7 +640,7 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
               <EntryList actions={actions} entries={entries} revealed={revealed} targets={targets} />
             )}
           </div>
-        </div>
+        </Stack>
       )}
 
       {place !== null ? (
@@ -716,15 +718,15 @@ export function MobileSettingsScreen({
     remotes.length === 0 ? "No machines" : `${String(connectedCount)} of ${String(remotes.length)} connected`
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col" data-screen="mobile-settings">
+    <section className="mobile-screen" data-screen="mobile-settings">
       <MobileHeader subtitle={subtitle} title="Settings" onOpenDrawer={onOpenDrawer} />
 
-      <div className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 py-2.5">
+      <Stack className="mobile-scroll mobile-settings-tabs" direction="row" gap="200">
         {SETTINGS_TABS.map(({ id, label, icon }) => (
           <Chip
             key={id}
             aria-pressed={tab === id}
-            className="shrink-0"
+            className="mobile-shrink"
             data-mobile-settings-tab={id}
             icon={icon}
             label={label}
@@ -739,15 +741,15 @@ export function MobileSettingsScreen({
             }}
           />
         ))}
-      </div>
+      </Stack>
       <Divider />
 
       {tab === "machines" ? (
-        <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="mobile-scroll mobile-safe-bottom mobile-settings-body">
           {settings === null ? <Text tone="neutral">Loading…</Text> : <MachinesSection settings={settings} onSaved={onSaved} />}
         </div>
       ) : (
-        <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="mobile-scroll mobile-safe-bottom mobile-settings-body">
           {settings === null ? (
             <Text tone="neutral">Loading…</Text>
           ) : tab === "skill" ? (

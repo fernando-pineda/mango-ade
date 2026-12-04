@@ -25,6 +25,7 @@ import { disposeGone } from "@/terminal/warm-terminals"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 type Notice = { tone: "ok" | "error"; text: string }
 
@@ -182,7 +183,7 @@ function MachineDialog({
       onOpenChange={onOpenChange}
     >
       <form
-        className="flex flex-col gap-3"
+        className="settings-form"
         data-machine-form={adding ? "add" : "edit"}
         id={formId}
         onSubmit={(event) => {
@@ -222,7 +223,7 @@ function MachineDialog({
           }}
         />
         {error !== null ? (
-          <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+          <Text className="settings-wrap" role="alert" tier="paragraph-sm" tone="error">
             {error}
           </Text>
         ) : null}
@@ -356,15 +357,15 @@ export function MachinesSection({ settings, onSaved }: { settings: Settings; onS
     onSaved()
   }
   return (
-    <div className="max-w-2xl">
+    <div className="settings-section">
       <SectionTitle detail="Manage connected machines and remote access." title="Machines" />
       {settings.hostError !== null ? (
-        <Text className="mb-3 break-words" data-host-error role="alert" tier="paragraph-sm" tone="error">
+        <Text className="settings-notice-error" data-host-error role="alert" tier="paragraph-sm" tone="error">
           {settings.hostError}
         </Text>
       ) : null}
       {notice !== null ? (
-        <Text className="mb-3" data-machines-result={notice.tone} role="status" tier="paragraph-sm" tone={NOTICE_TONE[notice.tone]}>
+        <Text className="settings-notice" data-machines-result={notice.tone} role="status" tier="paragraph-sm" tone={NOTICE_TONE[notice.tone]}>
           {notice.text}
         </Text>
       ) : null}
@@ -391,7 +392,7 @@ export function MachinesSection({ settings, onSaved }: { settings: Settings; onS
           />
         ))}
       </SettingsGroup>
-      <div className="mb-6 flex justify-end">
+      <div className="settings-end-spaced">
         <Button
           data-add-machine
           iconLeft="add"

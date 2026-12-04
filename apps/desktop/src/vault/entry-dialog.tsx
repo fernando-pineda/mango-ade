@@ -4,6 +4,8 @@ import { Button, Dialog, IconButton, Input, Text, Textarea } from "rift-ds"
 import { useFieldId } from "@/lib/field-id"
 import { addVaultEntry, updateVaultEntry, type PlaceId, type VaultEntry } from "@/lib/ipc"
 
+import "./vault.css"
+
 function save(place: PlaceId, editing: VaultEntry | null, fields: VaultEntry, password: string): Promise<void> {
   if (editing === null) return addVaultEntry(place, { ...fields, password })
   return updateVaultEntry(place, editing.name, { ...fields, password: password === "" ? null : password })
@@ -47,7 +49,7 @@ export function EntryForm({
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="vault-form"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
@@ -79,11 +81,11 @@ export function EntryForm({
       />
       <Textarea id={fieldId("note")} label="Note" name="note" rows={3} value={note} onChange={(event) => { setNote(event.target.value) }} />
       {error !== null ? (
-        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+        <Text className="vault-form-error" role="alert" tier="paragraph-sm" tone="error">
           {error}
         </Text>
       ) : null}
-      <div className="flex justify-end gap-2">
+      <div className="vault-form-actions">
         <Button label="Cancel" variant="tertiary" onClick={onCancel} />
         <Button disabled={!ready} label={busy ? "Saving…" : "Save"} loading={busy} type="submit" />
       </div>

@@ -15,6 +15,7 @@ import { UpdatesSection } from "./updates-section"
 import { UsageSection } from "./usage-section"
 import { useSettings } from "./use-settings"
 import { VoiceSection } from "./voice-section"
+import "./settings.css"
 
 type Render = (settings: Settings, reload: () => void) => React.ReactNode
 
@@ -41,14 +42,14 @@ export function SettingsScreen() {
   const section = settingsSectionStore.use((current) => current)
   const shown = SECTIONS.find((candidate) => candidate.id === section)
   return (
-    <section className="flex h-full flex-col" data-screen="settings">
-      <header className="flex h-10 shrink-0 items-center border-b px-4" data-tauri-drag-region>
+    <section className="settings-screen" data-screen="settings">
+      <header className="settings-header" data-tauri-drag-region>
         <Heading level={1} tier="heading-3">
           Settings
         </Heading>
       </header>
-      <div className="flex min-h-0 flex-1">
-        <nav aria-label="Settings sections" className="flex w-52 shrink-0 flex-col p-2">
+      <div className="settings-body">
+        <nav aria-label="Settings sections" className="settings-nav">
           <SideNav
             scrollable
             currentHref={`#${section}`}
@@ -62,7 +63,7 @@ export function SettingsScreen() {
             }}
           />
         </nav>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">{settings && shown ? shown.render(settings, reload) : null}</div>
+        <div className="settings-content">{settings && shown ? shown.render(settings, reload) : null}</div>
       </div>
     </section>
   )

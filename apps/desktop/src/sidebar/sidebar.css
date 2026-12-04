@@ -1,0 +1,195 @@
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 288px;
+  height: 100%;
+  border-right: var(--border-025) solid var(--color-bg-container-border);
+  background: var(--color-bg-app-shell);
+}
+
+.sidebar-brand {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--gap-200);
+  height: var(--control-height-default);
+  padding-left: var(--padding-300);
+  padding-right: var(--padding-300);
+}
+
+.sidebar-brand[data-mac="true"] {
+  height: calc(var(--control-height-default) / var(--app-zoom, 1));
+  padding-left: calc(84px / var(--app-zoom, 1));
+  transition: padding var(--motion-duration-base);
+}
+
+:where([data-fullscreen]) .sidebar-brand[data-mac="true"] {
+  padding-left: var(--padding-300);
+}
+
+.sidebar-brand-logo {
+  pointer-events: none;
+  width: auto;
+  height: var(--icon-size-500);
+}
+
+.sidebar-brand-name {
+  pointer-events: none;
+  font-size: var(--font-size-400);
+  font-weight: 600;
+}
+
+.sidebar-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sidebar-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-inline: var(--padding-150);
+  padding-bottom: var(--padding-100);
+}
+
+.sidebar-empty {
+  padding: var(--padding-300) var(--padding-200);
+}
+
+.sidebar-no-provider {
+  padding: var(--padding-150) var(--padding-200);
+}
+
+.sidebar-error {
+  padding: var(--padding-100) var(--padding-200);
+  overflow-wrap: break-word;
+}
+
+.sidebar-virtual {
+  position: relative;
+  width: 100%;
+}
+
+.sidebar-virtual-item {
+  position: absolute;
+  left: 0;
+  right: 0;
+  transition: top var(--motion-duration-fast) var(--motion-ease-standard);
+}
+
+.sidebar-section {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--gap-200);
+  height: 100%;
+  padding: 0 var(--padding-200) var(--padding-100);
+}
+
+.sidebar-fill {
+  height: 100%;
+}
+
+.sidebar-footer {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  border-top: var(--border-025) solid var(--color-bg-container-border);
+  padding: var(--padding-150);
+}
+
+.sidebar-section-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--control-height-default);
+  padding-inline: var(--padding-300);
+}
+
+.session-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-200);
+  height: 100%;
+  padding-right: var(--padding-150);
+  border-radius: var(--radius-300);
+  cursor: default;
+  transition: background-color var(--motion-duration-fast);
+}
+
+.session-row:hover {
+  background: color-mix(in srgb, var(--color-bg-container-tertiary) 60%, transparent);
+}
+
+.session-row:active {
+  background: color-mix(in srgb, var(--color-bg-container-tertiary) 80%, transparent);
+}
+
+.session-row[data-selected="true"],
+.session-row[data-selected="true"]:hover {
+  background: var(--color-bg-container-tertiary);
+}
+
+.session-row[data-entering="true"] {
+  animation: session-row-enter var(--motion-duration-fast) var(--motion-ease-standard);
+}
+
+@keyframes session-row-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.session-row-corner {
+  position: absolute;
+  top: 0;
+  height: 50%;
+  border-bottom: var(--border-025) solid var(--color-bg-container-border);
+  border-left: var(--border-025) solid var(--color-bg-container-border);
+  border-bottom-left-radius: var(--radius-300);
+}
+
+.session-row-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: var(--border-025) solid var(--color-bg-container-border);
+}
+
+.session-row-line[data-own="true"] {
+  top: 50%;
+}
+
+.session-row-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text-secondary);
+}
+
+.session-row-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.session-row-place {
+  flex-shrink: 0;
+}
+
+.session-row-age {
+  flex-shrink: 0;
+  width: var(--icon-size-600);
+}
+
+.state-indicator {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}

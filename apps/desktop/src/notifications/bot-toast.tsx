@@ -1,8 +1,6 @@
-import { Badge, Button, Toast } from "rift-ds"
+import { Badge, Button, Stack, Toast } from "rift-ds"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
-import { cn } from "@/lib/utils"
-
 import {
   botToastsStore,
   dismissBotToast,
@@ -11,6 +9,7 @@ import {
   resumeBotToastTimer,
   type BotNotificationKind,
 } from "./bot-notifications"
+import "./notifications.css"
 
 const KIND_BADGE: Record<BotNotificationKind, { label: string; variant: "neutral" | "info" | "error" }> = {
   finished: { label: "Finished", variant: "neutral" },
@@ -22,7 +21,7 @@ export function BotNotificationToasts({ className }: { className?: string }) {
   const toasts = botToastsStore.use((current) => current)
 
   return (
-    <div className={cn("pointer-events-none flex flex-col gap-2", className)} data-bot-toasts="">
+    <div className={className === undefined ? "bot-toasts" : `bot-toasts ${className}`} data-bot-toasts="">
       {toasts.map((item) => {
         const badge = KIND_BADGE[item.kind]
         const isAlert = item.kind === "failed"
@@ -30,7 +29,7 @@ export function BotNotificationToasts({ className }: { className?: string }) {
           <div
             key={item.id}
             aria-live={isAlert ? "assertive" : undefined}
-            className="pointer-events-auto"
+            className="bot-toast"
             data-bot-toast={`${item.place}:${String(item.bot)}`}
             data-bot-toast-kind={item.kind}
             role={isAlert ? "alert" : undefined}
@@ -43,7 +42,7 @@ export function BotNotificationToasts({ className }: { className?: string }) {
           >
             <Toast
               action={
-                <div className="flex items-center gap-2">
+                <Stack direction="row" gap="200">
                   <Badge label={badge.label} variant={badge.variant} />
                   <Button
                     aria-label={`Open ${item.botName} (${item.headline})`}
@@ -54,9 +53,9 @@ export function BotNotificationToasts({ className }: { className?: string }) {
                       openBotFromNotification(item.place, item.bot)
                     }}
                   />
-                </div>
+                </Stack>
               }
-              className="w-full max-w-none min-w-0"
+              className="bot-toast-card"
               description={item.detail ? `${item.headline} — ${item.detail}` : item.headline}
               dismissLabel="Dismiss notification"
               icon={

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react"
+import "./mobile.css"
 import { Banner, ChatHeader, IconButton, Stack, Text } from "rift-ds"
 
 export function MobileHeader({
@@ -17,10 +18,10 @@ export function MobileHeader({
   return (
     <ChatHeader
       actions={trailing}
-      className="mobile-safe-top shrink-0"
+      className="mobile-safe-top mobile-header"
       data-slot="mobile-header"
       title={
-        <Stack align="center" className="min-w-0 flex-1" direction="row" gap="200">
+        <Stack align="center" className="mobile-grow" direction="row" gap="200">
           <IconButton
             data-mobile-drawer-toggle=""
             icon="menu"
@@ -30,7 +31,7 @@ export function MobileHeader({
             onClick={onOpenDrawer}
           />
           {leadingExtra}
-          <Stack className="min-w-0 flex-1" gap="050">
+          <Stack className="mobile-grow" gap="050">
             <Text as="span" truncate weight="emphasis">
               {title}
             </Text>

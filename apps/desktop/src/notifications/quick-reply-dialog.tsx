@@ -1,9 +1,10 @@
 import { useState } from "react"
-import { Button, Dialog, Input, Text } from "rift-ds"
+import { Button, Dialog, Input, Stack, Text } from "rift-ds"
 
 import { sendInput } from "@/lib/ipc"
 import { placesStore, type SessionEntry } from "@/state/places"
 
+import "./notifications.css"
 import { quickReplyStore } from "./targets"
 
 const encoder = new TextEncoder()
@@ -30,15 +31,17 @@ function ReplyForm({ entry, onDone }: { entry: SessionEntry; onDone: () => void 
   }
 
   return (
-    <form
-      className="flex flex-col gap-4"
+    <Stack
+      as="form"
+      direction="column"
+      gap="400"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
       }}
     >
       {entry.session.statusText !== null ? (
-        <Text className="break-words" data-reply-status tone="neutral">
+        <Text className="quick-reply-text" data-reply-status tone="neutral">
           {entry.session.statusText}
         </Text>
       ) : null}
@@ -54,15 +57,15 @@ function ReplyForm({ entry, onDone }: { entry: SessionEntry; onDone: () => void 
         }}
       />
       {error !== null ? (
-        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+        <Text className="quick-reply-text" role="alert" tier="paragraph-sm" tone="error">
           {error}
         </Text>
       ) : null}
-      <div className="flex justify-end gap-2">
+      <Stack direction="row" gap="200" justify="end">
         <Button label="Cancel" variant="tertiary" onClick={onDone} />
         <Button disabled={!ready} label={busy ? "Sending…" : "Send"} loading={busy} type="submit" />
-      </div>
-    </form>
+      </Stack>
+    </Stack>
   )
 }
 

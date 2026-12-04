@@ -1,0 +1,321 @@
+.mobile-app {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.mobile-screen {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.mobile-fill {
+  min-height: 0;
+  flex: 1;
+}
+
+.mobile-grow {
+  min-width: 0;
+  flex: 1;
+}
+
+.mobile-shrink {
+  flex-shrink: 0;
+}
+
+.mobile-full {
+  width: 100%;
+}
+
+.mobile-wrap {
+  overflow-wrap: break-word;
+}
+
+.mobile-toasts {
+  position: fixed;
+  top: var(--gap-200);
+  right: var(--padding-300);
+  left: var(--padding-300);
+  z-index: var(--layer-toast);
+}
+
+.mobile-compatibility {
+  pointer-events: none;
+  position: fixed;
+  right: var(--padding-300);
+  bottom: var(--padding-300);
+  left: var(--padding-300);
+  z-index: var(--layer-floating);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-200);
+}
+
+.mobile-header {
+  flex-shrink: 0;
+}
+
+.mobile-composer-dock,
+.mobile-files-footer {
+  flex-shrink: 0;
+  padding-top: var(--padding-200);
+  padding-right: var(--padding-300);
+  padding-left: var(--padding-300);
+}
+
+.mobile-terminal {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+  padding: var(--padding-150) var(--padding-200);
+}
+
+.mobile-terminal-slot {
+  width: 100%;
+  height: 100%;
+}
+
+.mobile-terminal-overlay {
+  position: absolute;
+  inset: 0;
+}
+
+.mobile-terminal-status {
+  pointer-events: none;
+}
+
+.mobile-terminal-taken-over {
+  z-index: var(--layer-sticky);
+  padding: var(--padding-500);
+}
+
+.mobile-empty {
+  min-height: 0;
+  flex: 1;
+  padding-right: var(--padding-500);
+  padding-left: var(--padding-500);
+}
+
+.mobile-family-strip {
+  flex-shrink: 0;
+  overflow-x: auto;
+  padding: var(--padding-200) var(--padding-300);
+}
+
+.mobile-bot-loading {
+  padding: var(--padding-400);
+}
+
+.mobile-bot-failed {
+  min-height: 0;
+  flex: 1;
+  padding: var(--padding-500) var(--padding-400);
+}
+
+.mobile-host-setup {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  overflow-y: auto;
+  padding: var(--padding-1000) var(--padding-500);
+}
+
+.mobile-host-setup-panel {
+  width: 100%;
+  max-width: 24rem;
+  margin-block: auto;
+}
+
+.mobile-host-setup-logo {
+  width: var(--icon-size-800);
+  height: var(--icon-size-800);
+  flex-shrink: 0;
+}
+
+.mobile-switch-row {
+  flex-shrink: 0;
+  padding-top: var(--padding-300);
+  padding-right: var(--padding-400);
+  padding-left: var(--padding-400);
+}
+
+.mobile-note {
+  padding: var(--padding-300);
+}
+
+.mobile-message {
+  padding: var(--padding-400);
+}
+
+.mobile-files-toolbar {
+  flex-shrink: 0;
+  padding: var(--padding-200) var(--padding-300);
+}
+
+.mobile-files-crumbs {
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+}
+
+.mobile-files-crumbs ol {
+  flex-wrap: nowrap;
+}
+
+.mobile-files-crumbs li {
+  flex-shrink: 0;
+}
+
+.mobile-files-status {
+  flex-shrink: 0;
+  padding: var(--padding-150) var(--padding-300);
+  overflow-wrap: break-word;
+}
+
+.mobile-files-list {
+  min-height: 0;
+  flex: 1;
+  padding: var(--padding-200);
+}
+
+.mobile-vault-body {
+  min-height: 0;
+  flex: 1;
+  padding: var(--padding-300);
+}
+
+.mobile-vault-loading {
+  padding: var(--padding-200);
+}
+
+.mobile-settings-tabs {
+  flex-shrink: 0;
+  overflow-x: auto;
+  padding: var(--padding-300);
+}
+
+.mobile-settings-body {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding-top: var(--padding-400);
+  padding-right: var(--padding-400);
+  padding-left: var(--padding-400);
+}
+
+.mobile-drawer-body {
+  min-height: 100%;
+  touch-action: pan-y;
+}
+
+.mobile-drawer-heading {
+  height: var(--control-height-default);
+}
+
+.mobile-drawer-logo {
+  width: var(--icon-size-600);
+  height: var(--icon-size-600);
+  flex-shrink: 0;
+  color: var(--color-text-heading);
+}
+
+.mobile-drawer-row {
+  position: relative;
+  display: flex;
+  height: var(--control-height-default);
+  align-items: center;
+  gap: var(--gap-200);
+  border-radius: var(--radius-300);
+  transition: background-color var(--motion-duration-fast) var(--motion-ease-standard);
+}
+
+.mobile-drawer-row[data-selected="true"] {
+  background-color: var(--color-action-passive-bg);
+}
+
+.mobile-drawer-row:hover {
+  background-color: var(--color-action-passive-bg-hover);
+}
+
+.mobile-drawer-row:active {
+  background-color: var(--color-action-passive-bg-active);
+}
+
+.mobile-drawer-session {
+  padding-right: var(--padding-300);
+}
+
+.mobile-drawer-bot {
+  padding-right: var(--padding-150);
+}
+
+.mobile-drawer-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-icon-secondary);
+}
+
+.mobile-drawer-age {
+  width: 28px;
+  flex-shrink: 0;
+}
+
+.mobile-drawer-line {
+  pointer-events: none;
+  position: absolute;
+  border: 0 solid var(--color-bg-container-border);
+}
+
+.mobile-drawer-line-elbow {
+  top: 0;
+  height: 50%;
+  border-bottom-width: var(--border-025);
+  border-left-width: var(--border-025);
+  border-bottom-left-radius: var(--radius-100);
+}
+
+.mobile-drawer-line-vertical {
+  top: 0;
+  bottom: 0;
+  border-left-width: var(--border-025);
+}
+
+.mobile-drawer-line-vertical[data-own="true"] {
+  top: 50%;
+}
+
+.mobile-drawer-empty {
+  padding: var(--padding-200) var(--padding-300);
+}
+
+.mobile-drawer-section {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-200);
+  margin: var(--gap-300) 0 var(--gap-100);
+  padding-right: var(--padding-300);
+  padding-left: var(--padding-300);
+}
+
+.mobile-drawer-section:first-child {
+  margin-top: var(--gap-050);
+}
+
+.mobile-drawer-notice {
+  padding: var(--padding-150) var(--padding-300);
+}
+
+.mobile-drawer-error {
+  padding: var(--padding-100) var(--padding-300);
+  overflow-wrap: break-word;
+}

@@ -3,6 +3,7 @@ import type { IBufferRange } from "@xterm/xterm"
 import { IS_MAC } from "@/lib/platform"
 
 import type { MediaPreview } from "./media-preview-cache"
+import "./terminal.css"
 
 export type MediaPreviewSource = {
   getCached: () => MediaPreview | null
@@ -31,15 +32,11 @@ const CLICK = IS_MAC ? "⌘-click" : "Ctrl+click"
 const GAP = 2
 const MAX_MEDIA_WIDTH_PX = 360
 const MAX_MEDIA_HEIGHT_PX = 260
-const COMPACT_CLASS =
-  "xterm-hover pointer-events-none absolute z-10 flex max-w-[min(32rem,90%)] items-center gap-2 rounded-md bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10"
-const EXPANDED_CLASS =
-  "xterm-hover pointer-events-none absolute z-10 flex max-w-[min(32rem,90%)] flex-col gap-1.5 rounded-md bg-popover p-2 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10"
-const LOADING_CLASS =
-  "flex min-w-[min(160px,100%)] items-center justify-center rounded border border-border/60 bg-background/50 px-3 py-2 text-[11px] text-muted-foreground"
-const MEDIA_BOX_CLASS =
-  "flex min-w-[min(220px,100%)] items-center justify-center overflow-hidden rounded border border-border/60 bg-background/50"
-const MEDIA_EL_CLASS = "block max-h-[260px] max-w-[min(360px,100%)] rounded object-contain"
+const COMPACT_CLASS = "xterm-hover link-hint-compact"
+const EXPANDED_CLASS = "xterm-hover link-hint-expanded"
+const LOADING_CLASS = "link-hint-loading"
+const MEDIA_BOX_CLASS = "link-hint-media"
+const MEDIA_EL_CLASS = "link-hint-media-element"
 
 export function linkHint(term: LinkHintTerminal): LinkHint {
   const screen = term.element?.querySelector(".xterm-screen")
@@ -50,11 +47,11 @@ export function linkHint(term: LinkHintTerminal): LinkHint {
   hint.hidden = true
 
   const header = document.createElement("div")
-  header.className = "flex min-w-0 items-center justify-between gap-2"
+  header.className = "link-hint-header"
   const action = document.createElement("span")
-  action.className = "min-w-0 wrap-anywhere"
+  action.className = "link-hint-action"
   const click = document.createElement("span")
-  click.className = "shrink-0 whitespace-nowrap text-muted-foreground"
+  click.className = "link-hint-click"
   click.textContent = CLICK
   header.append(action, click)
 

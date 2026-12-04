@@ -5,6 +5,7 @@ import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
 
 import type { UsageItem, UsageProvider } from "../../api"
+import "../../mods.css"
 
 const EVERY_MS = 5 * 60_000
 const TICK_MS = 15_000
@@ -67,11 +68,11 @@ function usageTone(percent: number | undefined): "default" | "warning" | "error"
 
 function Value({ item }: { item: UsageItem }) {
   return (
-    <span className="flex items-center gap-1 whitespace-nowrap">
+    <span className="mods-value">
       <Text as="span" tier="caption" tone="neutral">
         {item.label}
       </Text>
-      <Text as="span" className="transition-colors duration-300" numeric tier="caption" tone={usageTone(item.percent)}>
+      <Text as="span" className="mods-value-text" numeric tier="caption" tone={usageTone(item.percent)}>
         {item.text}
       </Text>
     </span>
@@ -80,7 +81,7 @@ function Value({ item }: { item: UsageItem }) {
 
 export function ProviderCard({ provider, reading }: { provider: UsageProvider; reading: Reading | undefined }) {
   return (
-    <div className="flex flex-col gap-2" data-usage-card={provider.id}>
+    <div className="mods-card" data-usage-card={provider.id}>
       <Text as="span" tier="paragraph-sm" weight="emphasis">
         {provider.name}
       </Text>
@@ -96,7 +97,7 @@ export function ProviderCard({ provider, reading }: { provider: UsageProvider; r
             ...(reading.items ?? []).map((item) => ({
               term: <Text as="span" tier="paragraph-sm">{item.detail ?? item.label}</Text>,
               details: (
-                <Text as="span" className="whitespace-nowrap" numeric tier="paragraph-sm" tone={usageTone(item.percent)}>
+                <Text as="span" className="mods-nowrap" numeric tier="paragraph-sm" tone={usageTone(item.percent)}>
                   {item.text}
                 </Text>
               ),
@@ -104,7 +105,7 @@ export function ProviderCard({ provider, reading }: { provider: UsageProvider; r
             {
               term: "Updated",
               details: (
-                <Text as="span" className="whitespace-nowrap" numeric tier="paragraph-sm" tone="neutral">
+                <Text as="span" className="mods-nowrap" numeric tier="paragraph-sm" tone="neutral">
                   {new Date(reading.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                 </Text>
               ),
@@ -126,15 +127,15 @@ export function ProviderCard({ provider, reading }: { provider: UsageProvider; r
 function ProviderUsage({ provider, reading }: { provider: UsageProvider; reading: Reading | undefined }) {
   const Icon = provider.icon
   return (
-    <HoverCard className="h-full" content={<ProviderCard provider={provider} reading={reading} />} position="top">
+    <HoverCard className="mods-fill-height" content={<ProviderCard provider={provider} reading={reading} />} position="top">
       <button
         aria-label={provider.name}
-        className="flex h-full cursor-default items-center gap-2 rounded-md px-1.5 transition-colors duration-100 hover:bg-(--color-bg-container-secondary)"
+        className="mods-provider"
         data-provider={provider.id}
         data-state={reading === undefined ? "reading" : reading.error === null ? "ok" : "error"}
         type="button"
       >
-        <Text as="span" className="flex shrink-0" tone={reading?.error ? "neutral" : "default"}>
+        <Text as="span" className="mods-provider-icon" tone={reading?.error ? "neutral" : "default"}>
           <Icon size={13} />
         </Text>
         {reading === undefined ? (
@@ -155,9 +156,9 @@ function ProviderUsage({ provider, reading }: { provider: UsageProvider; reading
 
 export function UsageBar({ providers, readings }: { providers: readonly UsageProvider[]; readings: ReadonlyMap<string, Reading> }) {
   return (
-    <div className="flex h-full min-w-0 items-center justify-end gap-1 overflow-hidden" data-usage-bar="">
+    <div className="mods-usage-bar" data-usage-bar="">
       {providers.map((provider, index) => (
-        <div key={provider.id} className="flex h-full items-center gap-1">
+        <div key={provider.id} className="mods-usage-item">
           {index > 0 ? (
             <Text as="span" tier="caption" tone="neutral">
               ·

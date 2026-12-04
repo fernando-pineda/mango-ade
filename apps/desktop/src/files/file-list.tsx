@@ -4,8 +4,8 @@ import { Icon, Text } from "rift-ds"
 
 import { childOf } from "@/dialogs/directory-path"
 import type { FileEntry } from "@/lib/ipc"
-import { cn } from "@/lib/utils"
 
+import "./files.css"
 import { formatModified, formatSize } from "./format"
 
 const ROW_HEIGHT = 28
@@ -38,8 +38,8 @@ function FileRow({ entry, dropping }: { entry: FileEntry; dropping: boolean }) {
   const folder = entry.kind === "directory"
   return (
     <>
-      <Icon className="shrink-0" name={folder ? "folder" : "draft"} size="500" tone="neutral" />
-      <Text truncate as="span" className="min-w-0 flex-1" tier="paragraph-sm" tone={entry.readable ? "default" : "neutral"}>
+      <Icon className="files-row-icon" name={folder ? "folder" : "draft"} size="500" tone="neutral" />
+      <Text truncate as="span" className="files-row-name" tier="paragraph-sm" tone={entry.readable ? "default" : "neutral"}>
         {entry.name}
         {entry.kind === "symlink" ? (
           <Text as="span" tier="paragraph-sm" tone="neutral">
@@ -47,14 +47,14 @@ function FileRow({ entry, dropping }: { entry: FileEntry; dropping: boolean }) {
           </Text>
         ) : null}
       </Text>
-      <Text numeric align="end" as="span" className="w-20 shrink-0" tier="paragraph-sm" tone="neutral">
+      <Text numeric align="end" as="span" className="files-row-size" tier="paragraph-sm" tone="neutral">
         {entry.kind === "file" ? formatSize(entry.size) : ""}
       </Text>
-      <Text truncate numeric align="end" as="span" className="w-40 shrink-0" tier="paragraph-sm" tone="neutral">
+      <Text truncate numeric align="end" as="span" className="files-row-modified" tier="paragraph-sm" tone="neutral">
         {formatModified(entry.modifiedMs)}
       </Text>
       {dropping ? (
-        <span className="pointer-events-none absolute inset-0 rounded-md ring-1 ring-(--color-action-primary-bg)" />
+        <span className="files-row-drop" />
       ) : null}
     </>
   )
@@ -116,16 +116,14 @@ export function FileList({
       ref={scroller}
       aria-activedescendant={activeId}
       aria-label="Files"
-      className={cn(
-        "relative min-h-0 flex-1 overflow-y-auto rounded-md outline-none transition-shadow duration-150 focus-visible:ring-1 focus-visible:ring-(--color-action-primary-bg)/50 motion-reduce:transition-none",
-        dropDir === dir && "ring-1 ring-(--color-action-primary-bg)",
-      )}
+      className="files-list"
       data-drop-dir={dir}
+      data-dropping={dropDir === dir}
       role="listbox"
       tabIndex={0}
       onKeyDown={onKeyDown}
     >
-      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+      <div className="files-list-body" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((virtual) => {
           const entry = entries[virtual.index]
           if (!entry) return null
@@ -135,10 +133,7 @@ export function FileList({
             <div
               key={entry.name}
               aria-selected={isSelected}
-              className={cn(
-                "absolute inset-x-0 top-0 flex items-center gap-2 rounded-md px-2 transition-colors duration-100 motion-reduce:transition-none",
-                isSelected ? "bg-(--color-action-passive-bg-active)" : "hover:bg-(--color-action-passive-bg-hover)",
-              )}
+              className="files-row"
               data-drop-dir={entry.kind === "directory" ? path : undefined}
               id={`file-row-${String(virtual.index)}`}
               role="option"

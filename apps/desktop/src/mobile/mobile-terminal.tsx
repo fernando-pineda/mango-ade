@@ -6,6 +6,7 @@ import { report } from "@/lib/report"
 import { placesStore, sessionKey } from "@/state/places"
 import { conditions, disposeTerminal, showTerminal, type WarmTerminal } from "@/terminal/warm-terminals"
 
+import "./mobile.css"
 import { useMobileForeground } from "./mobile-lifecycle"
 import { createMobileFitScheduler, type MobileFitScheduler } from "./mobile-terminal-fit"
 import { attachMobileTerminalTouch, type MouseEncoding } from "./mobile-terminal-touch"
@@ -149,19 +150,19 @@ export function MobileTerminal({
   return (
     <div
       ref={containerRef}
-      className="mobile-terminal-surface relative min-h-0 flex-1 overflow-hidden px-2 py-1.5"
+      className="mobile-terminal-surface mobile-terminal"
       data-mobile-terminal={key}
     >
-      <div ref={slotRef} className="size-full" />
+      <div ref={slotRef} className="mobile-terminal-slot" />
       {(condition === "lost" && placeStatus !== "updating") || condition === "ended" ? (
-        <Stack align="center" className="pointer-events-none absolute inset-0" justify="center" style={SCRIM_STYLE}>
+        <Stack align="center" className="mobile-terminal-overlay mobile-terminal-status" justify="center" style={SCRIM_STYLE}>
           <Text tone="neutral">{condition === "lost" ? "Reconnecting…" : "Session ended"}</Text>
         </Stack>
       ) : null}
       {condition === "taken-over" ? (
         <Stack
           align="center"
-          className="absolute inset-0 z-20 p-5"
+          className="mobile-terminal-overlay mobile-terminal-taken-over"
           data-mobile-taken-over="true"
           justify="center"
           style={SCRIM_STYLE}

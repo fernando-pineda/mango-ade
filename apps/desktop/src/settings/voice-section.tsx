@@ -20,6 +20,7 @@ import { placesStore } from "@/state/places"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 const TTS_LABELS: Record<VoiceProvider, string> = {
   "fish-audio": "Fish Audio",
@@ -201,7 +202,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
   if (loadError !== null) {
     return (
       <SettingsGroup data-voice-settings={snapshot.place} title={snapshot.label}>
-        <Text className="py-2 break-words" role="alert" tone="error">
+        <Text className="settings-voice-error" role="alert" tone="error">
           {loadError}
         </Text>
       </SettingsGroup>
@@ -211,7 +212,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
   if (loaded === null) {
     return (
       <SettingsGroup data-voice-settings={snapshot.place} title={snapshot.label}>
-        <Text className="py-2.5" tone="neutral">
+        <Text className="settings-voice-loading" tone="neutral">
           Loading voice settings…
         </Text>
       </SettingsGroup>
@@ -274,7 +275,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
   const voiceIdPlaceholder = ttsProvider === "mistral" ? "en_paul_neutral" : "Optional voice ID"
 
   return (
-    <div className="space-y-4" data-voice-settings={snapshot.place}>
+    <div className="settings-voice-machine" data-voice-settings={snapshot.place}>
       {compatibilityWarning !== null ? (
         <Alert
           action={
@@ -314,7 +315,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         <SettingsRow detail="Synthesizes bot speech during calls." icon={<Icon name="volume_up" size="500" />} title="Text-to-speech provider">
           <Dropdown
             aria-label="Text-to-speech provider"
-            className="w-[180px]"
+            className="settings-width-180"
             options={[
               { value: "fish-audio", label: TTS_LABELS["fish-audio"] },
               { value: "eleven-labs", label: TTS_LABELS["eleven-labs"] },
@@ -338,7 +339,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         <SettingsRow detail="Transcribes your voice during live calls." icon={<Icon name="mic" size="500" />} title="Speech-to-text provider">
           <Dropdown
             aria-label="Speech-to-text provider"
-            className="w-[220px]"
+            className="settings-width-220"
             options={STT_OPTIONS}
             size="compact"
             value={sttProvider}
@@ -358,7 +359,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         >
           <Input
             aria-label="Fish Audio API key"
-            className="w-[240px]"
+            className="settings-width-240"
             placeholder={loaded.hasFishApiKey ? "•••••••• (enter to replace)" : "Paste Fish Audio key"}
             type="password"
             value={fishApiKey}
@@ -375,7 +376,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         >
           <Input
             aria-label="ElevenLabs API key"
-            className="w-[240px]"
+            className="settings-width-240"
             placeholder={loaded.hasElevenlabsApiKey ? "•••••••• (enter to replace)" : "Paste ElevenLabs key"}
             type="password"
             value={elevenlabsApiKey}
@@ -393,7 +394,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
           >
             <Input
               aria-label="OpenAI API key"
-              className="w-[240px]"
+              className="settings-width-240"
               placeholder={loaded.hasOpenaiApiKey ? "•••••••• (enter to replace)" : "Paste OpenAI key"}
               type="password"
               value={openaiApiKey}
@@ -417,7 +418,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         >
           <Input
             aria-label="Mistral API key"
-            className="w-[240px]"
+            className="settings-width-240"
             placeholder={loaded.hasMistralApiKey ? "•••••••• (enter to replace)" : "Paste Mistral key"}
             type="password"
             value={mistralApiKey}
@@ -434,11 +435,11 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
           icon={<Icon name="auto_awesome" size="500" />}
           title="Voice"
         >
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="settings-voice-actions">
             {voices.length > 0 ? (
               <Dropdown
                 aria-label="Voice preset"
-                className="w-[180px]"
+                className="settings-width-180"
                 options={[
                   { value: "__default__", label: "Provider default" },
                   ...voices.map((voice) => ({ value: voice.id, label: voice.name })),
@@ -453,7 +454,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
             ) : null}
             <Input
               aria-label="Voice ID"
-              className="w-[180px]"
+              className="settings-width-180"
               placeholder={voiceIdPlaceholder}
               value={activeVoiceId}
               onChange={(event) => {
@@ -480,7 +481,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         >
           <Input
             aria-label="TTS model"
-            className="w-[220px]"
+            className="settings-width-220"
             placeholder={modelPlaceholder}
             value={activeModel}
             onChange={(event) => {
@@ -527,7 +528,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
 
         {quietHoursEnabled ? (
           <SettingsRow detail="Local time range (HH:MM) when unsolicited calls are blocked." icon={<Icon name="notifications" size="500" />} title="Quiet window">
-            <div className="flex items-center gap-2">
+            <div className="settings-inline">
               <TimePicker
                 aria-label="Quiet hours start"
                 hourFormat="24"
@@ -556,7 +557,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         <SettingsRow detail="Minimum seconds between unsolicited bot-initiated calls." icon={<Icon name="speed" size="500" />} title="Default cooldown (seconds)">
           <Input
             aria-label="Default cooldown seconds"
-            className="w-[110px]"
+            className="settings-width-110"
             min={0}
             type="number"
             value={defaultCooldownSecs}
@@ -569,7 +570,7 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
         <SettingsRow detail="Maximum call length before Mango ends the call automatically." icon={<Icon name="speed" size="500" />} title="Max call duration (seconds)">
           <Input
             aria-label="Max call duration seconds"
-            className="w-[110px]"
+            className="settings-width-110"
             min={30}
             type="number"
             value={maxCallDurationSecs}
@@ -581,18 +582,18 @@ function PlaceVoiceSettings({ snapshot }: { snapshot: PlaceSnapshot }) {
       </SettingsGroup>
 
       {error !== null ? (
-        <Text className="break-words" role="alert" tier="paragraph-sm" tone="error">
+        <Text className="settings-wrap" role="alert" tier="paragraph-sm" tone="error">
           {error}
         </Text>
       ) : null}
       {statusMessage !== null ? (
-        <Text className="flex items-center gap-1.5" tier="paragraph-sm" tone="positive">
+        <Text className="settings-inline-snug" tier="paragraph-sm" tone="positive">
           <Icon name="check" size="500" tone="inherit" />
           {statusMessage}
         </Text>
       ) : null}
 
-      <div className="flex justify-end">
+      <div className="settings-end">
         <Button
           data-voice-save=""
           label={saving ? "Saving…" : "Save voice settings"}
@@ -610,13 +611,13 @@ export function VoiceSection() {
   const places = placesStore.use((state) => state.places)
   const connected = places.filter(isConnected)
   return (
-    <div className="max-w-2xl" data-settings="voice">
+    <div className="settings-section" data-settings="voice">
       <SectionTitle
         detail="Configure two-way bot voice calls, TTS/STT providers, API keys in Mango Vault, and quiet hours."
         title="Voice"
       />
       {connected.length === 0 ? <Text tone="neutral">No machine is connected.</Text> : null}
-      <div className="space-y-6">
+      <div className="settings-voice-machines">
         {connected.map((snapshot) => (
           <PlaceVoiceSettings key={snapshot.place} snapshot={snapshot} />
         ))}

@@ -16,6 +16,7 @@ import { viewStore } from "@/state/view"
 import { openSession, workspaceStore } from "@/state/workspace"
 import { TimelineDialog } from "@/timeline/timeline-dialog"
 
+import "./mobile.css"
 import { MobileAgentView } from "./mobile-agent-view"
 import { MobileCompatibilityNotice } from "./mobile-compatibility-notice"
 import { MobileDrawer } from "./mobile-drawer"
@@ -98,7 +99,7 @@ export function MobileApp() {
   const onboarding = needsHostSetup(places, settings) && view === "terminals"
 
   return (
-    <div className="mobile-surface relative flex h-full w-full flex-col overflow-hidden" data-mobile-app>
+    <div className="mobile-surface mobile-app" data-mobile-app>
       {onboarding ? (
         <MobileHostSetup host={host} settings={settings} onSaved={reloadSettings} />
       ) : view === "terminals" ? (
@@ -117,7 +118,7 @@ export function MobileApp() {
           onSelectSession={selectSession}
         />
       ) : view === "bots" ? (
-        <Suspense fallback={<div className="flex-1" />}>
+        <Suspense fallback={<div className="mobile-fill" />}>
           <MobileBotView onOpenDrawer={openDrawer} />
         </Suspense>
       ) : view === "files" ? (
@@ -154,7 +155,7 @@ export function MobileApp() {
       <BotDialogs />
       <CallOverlay mobile />
       <MobileCompatibilityNotice places={remotes} />
-      <BotNotificationToasts className="mobile-safe-top fixed inset-x-3 top-2 z-40" />
+      <BotNotificationToasts className="mobile-safe-top mobile-toasts" />
       <QuickReplyDialog />
       <TimelineDialog />
     </div>

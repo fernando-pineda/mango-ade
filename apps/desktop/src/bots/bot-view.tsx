@@ -17,6 +17,7 @@ import { ComposioDialog } from "./composio-dialog"
 import { saveBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
 import { TasksDialog } from "./tasks-dialog"
+import "./bots.css"
 import {
   botActivityStore,
   botDeletionStore,
@@ -51,7 +52,7 @@ export function BotHeaderActions({
   onDeleteBot: () => void
 }) {
   return (
-    <Stack align="center" className="shrink-0" direction="row" gap="050">
+    <Stack align="center" className="bots-view-actions" direction="row" gap="050">
       {onStartCall ? (
         <IconButton
           data-bot-action="call-bot"
@@ -103,14 +104,14 @@ function ChatPane({
 
   if (history === null) {
     return (
-      <Text className="px-4 py-3" tone="neutral">
+      <Text className="bots-view-loading" tone="neutral">
         Loading…
       </Text>
     )
   }
   if (history.loaded === null) {
     return history.error === null ? null : (
-      <div className="p-4">
+      <div className="bots-view-error">
         <BotApiErrorCard
           error={history.error}
           retrying={history.retrying}
@@ -206,9 +207,9 @@ export function BotView() {
   }, [shown, bot, lastActivityMs])
 
   return (
-    <section className="flex h-full flex-col" data-screen="bots">
+    <section className="bots-view" data-screen="bots">
       {shown === null || bot === undefined ? (
-        <Stack align="center" className="flex-1" justify="center">
+        <Stack align="center" className="bots-view-empty" justify="center">
           <EmptyState description="Choose a bot in the sidebar, or add one with +." icon="smart_toy" title="No bot selected" />
         </Stack>
       ) : (

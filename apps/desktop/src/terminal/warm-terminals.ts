@@ -30,6 +30,7 @@ import { linkHint, type LinkHint, type MediaPreviewSource } from "./link-hint"
 import { createMediaPreviewCache, extractMediaTargets, mediaInfoForPath } from "./media-preview-cache"
 import { gridFor, type Box, type Grid } from "./pane-grid"
 import { runPaste } from "./paste"
+import "./terminal.css"
 
 export type Condition = "attaching" | "live" | "lost" | "ended" | "taken-over"
 
@@ -242,7 +243,7 @@ function open(
   options?: ShowTerminalOptions,
 ): WarmTerminal {
   const host = document.createElement("div")
-  host.className = "size-full"
+  host.className = "terminal-host"
   host.dataset.testid = "terminal"
   slot.append(host)
   followColorMode()

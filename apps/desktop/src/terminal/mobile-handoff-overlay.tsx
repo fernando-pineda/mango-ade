@@ -1,5 +1,7 @@
 import { Button, EmptyState } from "rift-ds"
 
+import "./terminal.css"
+
 export function MobileHandoffOverlay({
   open,
   sessionName,
@@ -15,7 +17,7 @@ export function MobileHandoffOverlay({
   return (
     <div
       aria-label="Viewing on mobile"
-      className="absolute inset-0 z-20 flex items-center justify-center bg-background/80 p-4"
+      className="terminal-handoff"
       data-mobile-handoff="true"
       role="dialog"
     >

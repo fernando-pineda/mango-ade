@@ -14,6 +14,7 @@ import { fileActions, hasTransfers, placeNotice, shownPlace, type FileAction } f
 import { filesPlaceStore, openFolderStore, selectedFileStore, showHiddenStore } from "./files-state"
 import { baseName, pathCrumbs } from "./paths"
 import { SendPathDialog } from "./send-path-dialog"
+import "./files.css"
 import { TransfersPanel } from "./transfers-panel"
 import { useFileDrop } from "./use-file-drop"
 import { useTransfers } from "./use-transfers"
@@ -48,7 +49,7 @@ function PathBar({ dir, home, onOpen }: { dir: string; home: string; onOpen: (pa
   }
   return (
     <Breadcrumb
-      className="min-w-0 flex-1 overflow-hidden [&_li]:min-w-0 [&_li>*]:truncate [&_ol]:flex-nowrap"
+      className="files-path-bar"
       items={crumbs.map((crumb) => ({ label: crumb.label, href: crumb.path }))}
       linkComponent={CrumbButton}
       onClick={onClick}
@@ -169,10 +170,10 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
   ]
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 p-4" data-slot="files-browser">
-      <div className="flex h-8 shrink-0 items-center gap-1">
+    <div className="files-browser" data-slot="files-browser">
+      <div className="files-toolbar">
         <IconButton
-          className="shrink-0"
+          className="files-toolbar-button"
           disabled={dir === "/"}
           icon="arrow_upward"
           label="Parent folder"
@@ -180,10 +181,10 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
           variant="tertiary"
           onClick={goUp}
         />
-        <IconButton className="shrink-0" icon="refresh" label="Refresh" size="compact" variant="tertiary" onClick={refresh} />
+        <IconButton className="files-toolbar-button" icon="refresh" label="Refresh" size="compact" variant="tertiary" onClick={refresh} />
         <PathBar dir={dir} home={home} onOpen={openPath} />
         <IconButton
-          className="shrink-0"
+          className="files-toolbar-button"
           icon={showHidden ? "visibility_off" : "visibility"}
           label={showHidden ? "Hide hidden files" : "Show hidden files"}
           size="compact"
@@ -195,7 +196,7 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
         {actions.map(({ action, enabled }) => (
           <IconButton
             key={action}
-            className="shrink-0"
+            className="files-toolbar-button"
             disabled={!enabled}
             icon={ACTION_ICONS[action]}
             label={ACTION_LABELS[action]}
@@ -208,18 +209,18 @@ function Browser({ place, home }: { place: PlaceId; home: string }) {
         ))}
       </div>
       {status !== null ? (
-        <Text truncate className="shrink-0" role="alert" tier="paragraph-sm" tone="error">
+        <Text truncate className="files-status" role="alert" tier="paragraph-sm" tone="error">
           {status}
         </Text>
       ) : null}
-      <div className="flex min-h-0 flex-1 gap-4">
-        <ContextMenu aria-label="File actions" className="flex min-h-0 min-w-0 flex-1 flex-col" items={menuItems} size="compact">
+      <div className="files-split">
+        <ContextMenu aria-label="File actions" className="files-list-pane" items={menuItems} size="compact">
           {shown?.error ? (
-            <Text className="p-2" tone="error">
+            <Text className="files-pane-message" tone="error">
               {shown.error}
             </Text>
           ) : shown === null || entries.length === 0 ? (
-            <Text className="p-2" tone="neutral">
+            <Text className="files-pane-message" tone="neutral">
               {shown === null ? "Loading…" : "This folder is empty."}
             </Text>
           ) : null}
@@ -253,7 +254,7 @@ function PlaceFiles({ place }: { place: PlaceId }) {
   const home = usePlaceHome(place)
   if (home === null)
     return (
-      <Text className="p-4" tone="neutral">
+      <Text className="files-notice" tone="neutral">
         Loading…
       </Text>
     )
@@ -272,7 +273,7 @@ function FilesBody() {
   const notice = placesStore.use((state) => placeNotice(shownPlace(state.places, remembered)))
   if (place === undefined || notice !== null)
     return (
-      <Text className="p-4" tone="neutral">
+      <Text className="files-notice" tone="neutral">
         {notice}
       </Text>
     )
@@ -281,13 +282,13 @@ function FilesBody() {
 
 export function FilesScreen() {
   return (
-    <section className="flex h-full flex-col" data-screen="files">
-      <header className="flex h-10 shrink-0 items-center border-b px-4" data-tauri-drag-region>
+    <section className="files-screen" data-screen="files">
+      <header className="files-header" data-tauri-drag-region>
         <Heading level={1} tier="heading-3">
           Files
         </Heading>
       </header>
-      <div className="flex shrink-0 items-center px-4 pt-3">
+      <div className="files-place-bar">
         <FilesPlaceSwitch />
       </div>
       <FilesBody />

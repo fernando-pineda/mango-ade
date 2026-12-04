@@ -9,13 +9,13 @@ import {
   revokeAttachmentUrl,
   shouldSubmitOnPromptKeyDown,
   type PromptInputAttachmentFile,
-} from "@/components/ai-elements/prompt-attachments"
+} from "@/bots/prompt-attachments"
 
 import type { BotSlashCommand } from "./commands"
 
 const MAX_HISTORY_ITEMS = 50
 
-function toAttachmentItem(file: PromptInputAttachmentFile): AttachmentItem {
+export function toAttachmentItem(file: PromptInputAttachmentFile): AttachmentItem {
   const kind = getFileKind({ name: file.name, type: file.mediaType })
   const src = file.url === "" ? undefined : file.url
   return { id: file.id, name: file.name, kind, mimeType: file.mediaType, size: file.size, status: "ready", previewSrc: kind === "image" ? src : undefined }

@@ -9,6 +9,7 @@ import { placesStore } from "@/state/places"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 const STATE_TEXT: Record<SkillCopy["state"], string> = {
   missing: "Not installed",
@@ -157,7 +158,7 @@ function FolderList({ folders, onSaved }: { folders: readonly string[]; onSaved:
         title="Add a folder"
       >
         <form
-          className="flex items-center gap-2"
+          className="settings-inline"
           onSubmit={(event) => {
             event.preventDefault()
             save([...folders, draft])
@@ -165,7 +166,7 @@ function FolderList({ folders, onSaved }: { folders: readonly string[]; onSaved:
         >
           <Input
             aria-label="Folder"
-            className="w-56"
+            className="settings-width-224"
             name="folder"
             size="compact"
             placeholder="~/.agents/skills/mango"
@@ -184,7 +185,7 @@ function FolderList({ folders, onSaved }: { folders: readonly string[]; onSaved:
 export function SkillSection({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
   const places = placesStore.use((state) => state.places)
   return (
-    <div className="max-w-2xl">
+    <div className="settings-section">
       <SectionTitle detail="The mango skill bundled in each daemon, written to the folders agent tools read." title="Skill" />
       {places.map((snapshot) => (
         <MachineSkill key={snapshot.place} folders={settings.skillFolders} snapshot={snapshot} />

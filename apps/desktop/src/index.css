@@ -1,77 +1,56 @@
-@layer theme, base, rift.tokens, rift.preset, rift.components, components, utilities;
+@layer reset, rift.tokens, rift.preset, rift.components;
 
-@import "tailwindcss";
-@import "tw-animate-css";
-@import "shadcn/tailwind.css";
 @import "@xterm/xterm/css/xterm.css";
 
-@source "../node_modules/streamdown/dist/*.js";
-
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
-
-:root {
-  --radius: var(--radius-300);
-  --background: var(--color-bg-page-primary);
-  --foreground: var(--color-text-primary);
-  --card: var(--color-bg-container-primary);
-  --card-foreground: var(--color-text-primary);
-  --popover: var(--color-bg-container-primary);
-  --popover-foreground: var(--color-text-primary);
-  --primary: var(--color-action-primary-bg);
-  --primary-foreground: var(--color-action-primary-text);
-  --secondary: var(--color-bg-container-secondary);
-  --secondary-foreground: var(--color-text-primary);
-  --muted: var(--color-bg-container-secondary);
-  --muted-foreground: var(--color-text-secondary);
-  --accent: var(--color-bg-container-tertiary);
-  --accent-foreground: var(--color-text-primary);
-  --destructive: var(--color-text-error);
-  --border: var(--color-bg-container-border);
-  --input: var(--color-input-border-primary);
-  --ring: var(--color-action-primary-bg);
-  --sidebar: var(--color-bg-app-shell);
+@layer reset {
+  :where([hidden]:not([hidden="until-found"])) {
+    display: none !important;
+  }
+  :where(button, input, select, textarea) {
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+    background: transparent;
+    border: 0 solid;
+  }
+  :where(button, [role="button"]) {
+    cursor: pointer;
+  }
+  :where(ol, ul, menu) {
+    list-style: none;
+  }
+  :where(img, svg, video, canvas) {
+    display: block;
+    max-width: 100%;
+  }
+  :where(img, video) {
+    height: auto;
+  }
+  :where(a) {
+    color: inherit;
+    text-decoration: inherit;
+  }
+  :where(table) {
+    border-collapse: collapse;
+  }
 }
 
-@theme inline {
-  --font-sans: var(--font-family-primary);
-  --font-mono: var(--font-family-code);
-  --radius-sm: calc(var(--radius) - 2px);
-  --radius-md: var(--radius);
-  --radius-lg: calc(var(--radius) + 2px);
-  --radius-xl: calc(var(--radius) + 4px);
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-sidebar: var(--sidebar);
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
 }
 
-@layer base {
-  * {
-    @apply border-border outline-ring/50;
-  }
-  html,
-  body,
-  #root {
-    @apply h-full overflow-hidden;
-  }
-  body {
-    @apply bg-background text-foreground text-[13px] antialiased select-none;
-  }
+body {
+  font-size: var(--font-size-300);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .dictation-overlay-window,
@@ -119,25 +98,6 @@ html[data-mobile-shell="true"] [data-mobile-app] {
   top: var(--mobile-vv-top, 0px);
   height: var(--mobile-vv-height, 100dvh);
   overscroll-behavior: none;
-}
-
-html[data-mobile-shell="true"] [data-slot="dialog-overlay"] {
-  position: fixed;
-  left: 0;
-  right: 0;
-  top: var(--mobile-vv-top, 0px);
-  height: var(--mobile-vv-height, 100dvh);
-}
-
-html[data-mobile-shell="true"] [data-slot="dialog-content"] {
-  top: calc(
-    var(--mobile-vv-top, 0px) + env(safe-area-inset-top, 0px) +
-      (var(--mobile-vv-height, 100dvh) - env(safe-area-inset-top, 0px)) / 2
-  );
-  max-height: calc(var(--mobile-vv-height, 100dvh) - env(safe-area-inset-top, 0px) - 24px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
 }
 
 .mobile-terminal-surface,

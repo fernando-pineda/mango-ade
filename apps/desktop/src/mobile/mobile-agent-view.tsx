@@ -7,7 +7,7 @@ import type { BotSlashCommand } from "@/bots/commands"
 import {
   formatTerminalFallbackAttachments,
   splitNativeAttachmentPaths,
-} from "@/components/ai-elements/prompt-attachments"
+} from "@/bots/prompt-attachments"
 import { pasteFiles, sendInput, type PlaceSnapshot } from "@/lib/ipc"
 import { isConnected, placeText } from "@/lib/place-status"
 import { report } from "@/lib/report"
@@ -18,6 +18,7 @@ import { requestClose } from "@/state/close-confirmation"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import { workspaceStore } from "@/state/workspace"
 
+import "./mobile.css"
 import { MobileComposer, type ComposerAction } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { agentFamily, encodeTerminalPrompt, encodeTouchKey, offlineBannerMessage } from "./mobile-places"
@@ -64,7 +65,7 @@ export function MobileAgentView({
 
   if (active === null) {
     return (
-      <Stack className="min-h-0 flex-1" data-screen="mobile-agent-empty">
+      <Stack className="mobile-fill" data-screen="mobile-agent-empty">
         <MobileHeader
           subtitle={
             anyConnected
@@ -82,7 +83,7 @@ export function MobileAgentView({
 
         <MobileOfflineBanner message={offlineMessage} />
 
-        <Stack align="center" className="min-h-0 flex-1 px-6" justify="center">
+        <Stack align="center" className="mobile-empty" justify="center">
           <EmptyState
             action={
               anyOnline ? (
@@ -135,7 +136,7 @@ export function MobileAgentView({
   ]
 
   return (
-    <Stack className="min-h-0 flex-1" data-screen="mobile-agent">
+    <Stack className="mobile-fill" data-screen="mobile-agent">
       <MobileHeader
         leadingExtra={<StateIndicator state={indicatorState(active, active.session.lastActivityMs > (seen[active.key] ?? 0))} />}
         subtitle={active.session.statusText ?? `${active.placeLabel} · ${active.session.cwd}`}
@@ -149,7 +150,7 @@ export function MobileAgentView({
       <MobileOfflineBanner message={offlineMessage} />
 
       {family.length > 1 ? (
-        <Stack className="mobile-scroll shrink-0 overflow-x-auto px-3 py-2" data-slot="mobile-family-strip" direction="row" gap="100">
+        <Stack className="mobile-scroll mobile-family-strip" data-slot="mobile-family-strip" direction="row" gap="100">
           {family.map((member) => (
             <Chip
               key={member.key}

@@ -4,6 +4,7 @@ import { Composer, DropdownMenu, IconButton, Stack } from "rift-ds"
 import type { BotSlashCommand } from "@/bots/commands"
 import { composerProps, useBotComposer } from "@/bots/use-composer"
 
+import "./mobile.css"
 import { TOUCH_KEYS, type TouchKey } from "./mobile-places"
 import { useKeyboardInset } from "./mobile-viewport"
 
@@ -38,7 +39,7 @@ export function MobileComposerDock({ children }: { children: ReactNode }) {
       : "max(env(safe-area-inset-bottom, 0px), 12px)"
 
   return (
-    <div className="shrink-0 px-3 pt-2" data-slot="mobile-composer" style={{ paddingBottom }}>
+    <div className="mobile-composer-dock" data-slot="mobile-composer" style={{ paddingBottom }}>
       {children}
     </div>
   )

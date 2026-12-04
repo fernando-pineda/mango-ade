@@ -18,6 +18,7 @@ import { vaultRequestStore } from "@/state/view"
 import { EntryDialog } from "./entry-dialog"
 import { EntryList, type CopyTarget, type EntryActions } from "./entry-list"
 import { useVaultEntries, type LoadedEntries } from "./use-vault-entries"
+import "./vault.css"
 
 type Notice = { tone: "info" | "error"; text: string }
 type Revealed = { place: PlaceId | undefined; values: ReadonlyMap<string, string> }
@@ -83,7 +84,7 @@ export function VaultScreen() {
   if (place === undefined || current === undefined) {
     return (
       <VaultFrame>
-        <Text className="px-4 py-3" tone="neutral">
+        <Text className="vault-message" tone="neutral">
           No place configured.
         </Text>
       </VaultFrame>
@@ -148,7 +149,7 @@ export function VaultScreen() {
 
   return (
     <VaultFrame>
-      <div className="flex shrink-0 items-center gap-3 px-4 py-3">
+      <div className="vault-toolbar">
         <PlaceSwitch
           places={places}
           value={place}
@@ -160,7 +161,7 @@ export function VaultScreen() {
         />
         <Input
           aria-label="Search by name"
-          className="min-w-0 flex-1"
+          className="vault-search"
           iconLeft="search"
           placeholder="Search by name"
           value={query}
@@ -169,7 +170,7 @@ export function VaultScreen() {
           }}
         />
         <Button
-          className="shrink-0"
+          className="vault-new"
           disabled={!connected}
           iconLeft="add"
           label="New entry"
@@ -178,7 +179,7 @@ export function VaultScreen() {
           }}
         />
       </div>
-      <div aria-live="polite" className="h-6 shrink-0 px-4">
+      <div aria-live="polite" className="vault-notice">
         {notice === null ? null : (
           <Text tier="caption" title={notice.text} tone={notice.tone === "error" ? "error" : "neutral"} truncate>
             {notice.text}
@@ -222,8 +223,8 @@ export function VaultScreen() {
 
 function VaultFrame({ children }: { children: React.ReactNode }) {
   return (
-    <section className="flex h-full flex-col" data-screen="vault">
-      <header className="flex h-10 shrink-0 items-center border-b px-4" data-tauri-drag-region>
+    <section className="vault-screen" data-screen="vault">
+      <header className="vault-header" data-tauri-drag-region>
         <Heading level={1} tier="title-body">
           Vault
         </Heading>
@@ -252,21 +253,21 @@ function VaultBody({
 }) {
   if (!connected) {
     return (
-      <Text className="px-4 py-3" tone="neutral">
+      <Text className="vault-message" tone="neutral">
         {label} is not connected.
       </Text>
     )
   }
   if (loaded === null) {
     return (
-      <div className="flex items-center gap-2 px-4 py-3">
+      <div className="vault-loading">
         <Spinner size="sm" tone="neutral" />
         <Text tone="neutral">Loading…</Text>
       </div>
     )
   }
   if (loaded.entries === null) {
-    return <Alert className="mx-4 my-3 break-words" description={loaded.error} size="compact" variant="error" />
+    return <Alert className="vault-error" description={loaded.error} size="compact" variant="error" />
   }
   if (loaded.entries.length === 0) return <EmptyState icon="key" size="compact" title={`No entries in ${label} yet.`} />
   const entries = matching(loaded.entries, query)

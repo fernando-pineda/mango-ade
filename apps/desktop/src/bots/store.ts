@@ -1,7 +1,7 @@
 import type { AvatarState } from "open-bot-avatar"
 import * as v from "valibot"
 
-import { isSupportedImageMime, isSupportedVideoMime } from "@/components/ai-elements/prompt-attachments"
+import { isSupportedImageMime, isSupportedVideoMime } from "@/bots/prompt-attachments"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { placesStore } from "@/state/places"

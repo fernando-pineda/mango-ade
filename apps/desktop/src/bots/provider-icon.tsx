@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react"
 
-import { cn } from "@/lib/utils"
+import "./bots.css"
 
 type BrandMark = (size: number) => ReactNode
 
@@ -16,7 +16,7 @@ function svgProps(size: number) {
 
 const BRAND_MARKS: Record<string, BrandMark> = {
   github: (size) => (
-    <svg {...svgProps(size)} fill="currentColor" className="text-foreground">
+    <svg {...svgProps(size)} fill="currentColor" className="bots-provider-glyph">
       <path
         clipRule="evenodd"
         d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
@@ -38,7 +38,7 @@ const BRAND_MARKS: Record<string, BrandMark> = {
     </svg>
   ),
   notion: (size) => (
-    <svg {...svgProps(size)} fill="currentColor" className="text-foreground">
+    <svg {...svgProps(size)} fill="currentColor" className="bots-provider-glyph">
       <path d="M4.5 4.2 15.8 3.3c1-.08 1.25.25 1.85.68l2.55 1.8c.42.3.55.38.55.72v12.8c0 .8-.28 1.28-1.28 1.35L6.5 21.4c-.75.05-1.1-.08-1.5-.58L3.3 18.6c-.42-.55-.58-.95-.58-1.45V5.4c0-.65.28-1.12 1.78-1.2Zm2.3 3.1v11.1l11.5-.68V6.6l-11.5.7Zm2.2 2h2.2l4 6.1V9.3h1.8v8.4h-2l-4.2-6.3v6.3H9V9.3Z" />
     </svg>
   ),
@@ -119,7 +119,7 @@ const BRAND_MARKS: Record<string, BrandMark> = {
     </svg>
   ),
   vercel: (size) => (
-    <svg {...svgProps(size)} fill="currentColor" className="text-foreground">
+    <svg {...svgProps(size)} fill="currentColor" className="bots-provider-glyph">
       <path d="M12 4 21 20H3L12 4Z" />
     </svg>
   ),
@@ -176,7 +176,7 @@ const BRAND_MARKS: Record<string, BrandMark> = {
     </svg>
   ),
   twitter: (size) => (
-    <svg {...svgProps(size)} fill="currentColor" className="text-foreground">
+    <svg {...svgProps(size)} fill="currentColor" className="bots-provider-glyph">
       <path d="M17.8 4h2.8l-6.1 7 7.2 9h-5.6l-4.4-5.7L6.7 20H3.9l6.5-7.4L3.5 4h5.8l4 5.2L17.8 4Zm-1 14.4h1.5L8.4 5.5H6.8l10 12.9Z" />
     </svg>
   ),
@@ -201,7 +201,7 @@ const BRAND_MARKS: Record<string, BrandMark> = {
     </svg>
   ),
   zendesk: (size) => (
-    <svg {...svgProps(size)} fill="currentColor" className="text-foreground">
+    <svg {...svgProps(size)} fill="currentColor" className="bots-provider-glyph">
       <path d="M3 6h8.2L3 15.8V6Zm0 12a4.2 4.2 0 0 1 8.2 0H3Zm18 0h-8.2L21 8.2V18Zm0-12a4.2 4.2 0 0 1-8.2 0H21Z" />
     </svg>
   ),
@@ -361,7 +361,7 @@ const BRAND_MARKS: Record<string, BrandMark> = {
       <path d="M4 17h3V11H4v6Z" fill="#1D4AFF" />
       <path d="M9 17h3V8H9v9Z" fill="#F54E00" />
       <path d="M14 17h3V5h-3v12Z" fill="#F9BD2B" />
-      <path d="M19 17h1.5v-4H19v4Z" fill="currentColor" className="text-foreground" />
+      <path d="M19 17h1.5v-4H19v4Z" fill="currentColor" className="bots-provider-glyph" />
     </svg>
   ),
   snowflake: (size) => (
@@ -413,6 +413,10 @@ function initialsFor(label: string, toolkit: string): string {
   return source.slice(0, 2).toUpperCase() || "M"
 }
 
+function iconClass(className: string | undefined): string {
+  return className === undefined ? "bots-provider-icon" : `bots-provider-icon ${className}`
+}
+
 export function ProviderIcon({
   toolkit,
   label,
@@ -437,10 +441,7 @@ export function ProviderIcon({
   if (curated !== undefined) {
     return (
       <span
-        className={cn(
-          "inline-flex shrink-0 items-center justify-center rounded-md bg-muted/60 ring-1 ring-inset ring-border",
-          className,
-        )}
+        className={iconClass(className)}
         data-icon-source="curated"
         data-provider-icon={key}
         style={frameStyle}
@@ -453,17 +454,14 @@ export function ProviderIcon({
   if (usableLogo !== null) {
     return (
       <span
-        className={cn(
-          "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md bg-white/[0.06] ring-1 ring-inset ring-border",
-          className,
-        )}
+        className={iconClass(className)}
         data-icon-source="remote"
         data-provider-icon={key}
         style={frameStyle}
       >
         <img
           alt={label}
-          className="size-full object-contain p-0.5"
+          className="bots-provider-logo"
           decoding="async"
           height={size}
           loading="lazy"
@@ -480,10 +478,7 @@ export function ProviderIcon({
   return (
     <span
       aria-hidden="true"
-      className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-md bg-muted text-[9px] font-medium tracking-tight text-muted-foreground ring-1 ring-inset ring-border",
-        className,
-      )}
+      className={iconClass(className)}
       data-icon-source="fallback"
       data-provider-icon={key}
       style={frameStyle}

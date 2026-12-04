@@ -13,6 +13,7 @@ import { refreshNotificationPermission, requestNotificationPermission } from "@/
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boolean, mac: boolean) {
   if (permission === "denied") {
@@ -61,7 +62,7 @@ export function NotificationsSection() {
   }
 
   return (
-    <div className="max-w-2xl">
+    <div className="settings-section">
       <SectionTitle detail="A system notification when an agent you are not looking at waits for you or finishes." title="Notifications" />
       <SettingsGroup title="System notifications">
         <SettingsRow

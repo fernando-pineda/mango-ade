@@ -1,0 +1,137 @@
+.vault-screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.vault-header {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: var(--control-height-default);
+  padding-inline: var(--padding-400);
+  border-bottom: var(--border-025) solid var(--color-divider);
+}
+
+.vault-message {
+  padding: var(--padding-300) var(--padding-400);
+}
+
+.vault-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-200);
+  padding: var(--padding-300) var(--padding-400);
+}
+
+.vault-error {
+  margin: var(--padding-300) var(--padding-400);
+  overflow-wrap: break-word;
+}
+
+.vault-toolbar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--gap-300);
+  padding: var(--padding-300) var(--padding-400);
+}
+
+.vault-search {
+  flex: 1;
+  min-width: 0;
+}
+
+.vault-new {
+  flex-shrink: 0;
+}
+
+.vault-notice {
+  flex-shrink: 0;
+  height: 24px;
+  padding-inline: var(--padding-400);
+}
+
+.vault-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-inline: var(--padding-200);
+  padding-bottom: var(--padding-200);
+}
+
+.vault-list-body {
+  position: relative;
+  width: 100%;
+}
+
+.vault-list-item {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+
+.vault-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-300);
+  height: 100%;
+  padding-inline: var(--padding-300);
+  border-radius: var(--radius-200);
+}
+
+.vault-row:hover {
+  background: var(--color-action-passive-bg-hover);
+}
+
+.vault-row-identity {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 224px;
+  min-width: 0;
+}
+
+.vault-row-secret {
+  flex-shrink: 0;
+  width: 176px;
+  min-width: 0;
+}
+
+.vault-password {
+  display: block;
+}
+
+.vault-password[data-password="shown"] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.vault-row-note {
+  flex: 1;
+  min-width: 0;
+}
+
+.vault-row-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--gap-050);
+}
+
+.vault-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-400);
+}
+
+.vault-form-error {
+  overflow-wrap: break-word;
+}
+
+.vault-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--gap-200);
+}

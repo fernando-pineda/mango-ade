@@ -5,6 +5,7 @@ import { modsStore } from "@/mods/store"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+import "./settings.css"
 
 const ORIGIN_TITLE: Record<LoadedMod["origin"], string> = {
   bundled: "Built-in",
@@ -20,7 +21,7 @@ function ModRow({ mod }: { mod: LoadedMod }) {
         <>
           {mod.location}
           {mod.error === null ? null : (
-            <Text as="span" className="block" tier="caption" tone="error">
+            <Text as="span" className="settings-block" tier="caption" tone="error">
               {mod.error}
             </Text>
           )}
@@ -70,7 +71,7 @@ export function ModsSection() {
   const configError = modsStore.use((state) => state.configError)
   const folder = modsStore.use((state) => state.folder)
   return (
-    <div className="max-w-2xl">
+    <div className="settings-section">
       <SectionTitle detail={`Built-in mods and the mods in ${folder || "the mods folder"}, reloaded when a file is saved.`} title="Mods" />
       <ModsList configError={configError} mods={mods} />
     </div>

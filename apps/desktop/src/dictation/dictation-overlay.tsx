@@ -3,6 +3,8 @@ import { Icon, Kbd, Spinner, StatusDot, Text, Waveform } from "rift-ds"
 
 import { onDictationState, type DictationEvent, type DictationPhase } from "@/dictation/ipc"
 
+import "./dictation.css"
+
 const BAR_WEIGHTS = [0.35, 0.58, 0.82, 0.96, 1.0, 0.92, 0.78, 0.54, 0.32] as const
 
 const LOCKED_WAVE = { "--ds-waveform-color": "var(--color-status-warning-icon)" } as CSSProperties
@@ -37,7 +39,7 @@ export function DictationOverlayPill({ state }: { state: DictationEvent }) {
 
   return (
     <div
-      className="inline-flex h-10 max-w-[236px] items-center gap-2.5 rounded-full border border-(--color-bg-container-border) bg-(--color-bg-page-primary) px-3.5 shadow-(--shadow-floating) select-none"
+      className="dictation-pill"
       data-dictation-overlay=""
       data-phase={state.phase}
       role="status"
@@ -51,7 +53,7 @@ export function DictationOverlayPill({ state }: { state: DictationEvent }) {
 
       {state.phase === "locked" ? (
         <>
-          <Text as="span" className="flex shrink-0" tone="warning">
+          <Text as="span" className="dictation-pill-icon" tone="warning">
             <Icon name="lock" size="500" tone="inherit" />
           </Text>
           <WaveformBars level={state.level} locked />
@@ -61,7 +63,7 @@ export function DictationOverlayPill({ state }: { state: DictationEvent }) {
 
       {state.phase === "transcribing" ? (
         <>
-          <Text as="span" className="flex shrink-0" tone="warning">
+          <Text as="span" className="dictation-pill-icon" tone="warning">
             <Spinner size="sm" tone="inherit" />
           </Text>
           <Text as="span" tier="paragraph-sm" truncate weight="emphasis">
@@ -72,7 +74,7 @@ export function DictationOverlayPill({ state }: { state: DictationEvent }) {
 
       {state.phase === "pasted" ? (
         <>
-          <Text as="span" className="flex shrink-0" tone="positive">
+          <Text as="span" className="dictation-pill-icon" tone="positive">
             <Icon name="check" size="500" tone="inherit" />
           </Text>
           <Text as="span" tier="paragraph-sm" truncate weight="emphasis">
@@ -83,7 +85,7 @@ export function DictationOverlayPill({ state }: { state: DictationEvent }) {
 
       {state.phase === "error" ? (
         <>
-          <Text as="span" className="flex shrink-0" tone="error">
+          <Text as="span" className="dictation-pill-icon" tone="error">
             <Icon name="warning" size="500" tone="inherit" />
           </Text>
           <Text as="span" tier="paragraph-sm" tone="error" truncate weight="emphasis">
@@ -146,7 +148,7 @@ export function DictationOverlayWindow() {
   }, [preview])
 
   return (
-    <div className="flex h-full w-full items-center justify-center bg-transparent">
+    <div className="dictation-window">
       <DictationOverlayPill state={state} />
     </div>
   )
