@@ -79,7 +79,6 @@ export function ProviderCard({ provider, reading }: { provider: UsageProvider; r
   return (
     <div className="flex flex-col gap-2 text-[12px]" data-usage-card={provider.id}>
       <span className="font-medium text-foreground">{provider.name}</span>
-      {reading?.error ? <p className="text-destructive">{reading.error}</p> : null}
       {reading ? (
         <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-1">
           {reading.items?.map((item, index) => (
@@ -109,13 +108,12 @@ function ProviderUsage({ provider, reading }: { provider: UsageProvider; reading
         aria-label={provider.name}
         className="flex h-full cursor-default items-center gap-2 rounded-md px-1.5 transition-colors duration-100 hover:bg-accent/60"
         data-provider={provider.id}
-        data-state={reading === undefined ? "reading" : reading.error === null ? "ok" : "error"}
+        data-state={reading === undefined ? "reading" : "ok"}
       >
-        <span className={cn("flex shrink-0", reading?.error ? "text-muted-foreground/60" : "text-foreground")}>
+        <span className="flex shrink-0 text-foreground">
           <Icon size={13} />
         </span>
         {reading === undefined ? <span className="text-muted-foreground">…</span> : null}
-        {reading?.error ? <span className="text-destructive">!</span> : null}
         {reading?.items?.map((item, index) => <Value key={index} item={item} />)}
       </HoverCardTrigger>
       <HoverCardContent className="w-auto min-w-64 max-w-sm" side="top">
@@ -126,9 +124,10 @@ function ProviderUsage({ provider, reading }: { provider: UsageProvider; reading
 }
 
 export function UsageBar({ providers, readings }: { providers: readonly UsageProvider[]; readings: ReadonlyMap<string, Reading> }) {
+  const shown = providers.filter((provider) => readings.get(provider.id)?.error == null)
   return (
     <div className="flex h-full min-w-0 items-center justify-end gap-1 overflow-hidden" data-usage-bar="">
-      {providers.map((provider, index) => (
+      {shown.map((provider, index) => (
         <div key={provider.id} className="flex h-full items-center gap-1">
           {index > 0 ? <span className="text-muted-foreground/50">·</span> : null}
           <ProviderUsage provider={provider} reading={readings.get(provider.id)} />

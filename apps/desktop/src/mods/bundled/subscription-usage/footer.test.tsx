@@ -71,6 +71,22 @@ describe("usage footer", () => {
     expect(html).toContain('<dt class="text-muted-foreground">Updated</dt>')
   })
 
+  it("hides a provider whose latest read ended in an error, keeps reading and ok ones", () => {
+    const ok = stubProvider("fal", "fal")
+    const broken = stubProvider("claude", "Claude")
+    const pending = stubProvider("daytona", "Daytona")
+    const readings = new Map<string, Reading>([
+      [ok.id, { items: [{ label: "bal", text: "$12.81" }], error: null, at: 0 }],
+      [broken.id, { items: null, error: "claude is not installed", at: 0 }],
+    ])
+    const html = renderToStaticMarkup(<UsageBar providers={[broken, pending, ok]} readings={readings} />)
+    expect(html).toContain('aria-label="fal"')
+    expect(html).toContain("$12.81")
+    expect(html).toContain('aria-label="Daytona"')
+    expect(html).not.toContain('aria-label="Claude"')
+    expect(html).not.toContain("text-destructive")
+  })
+
   it("renders Reading state when no reading exists yet", () => {
     const provider = stubProvider("claude", "Claude")
     const html = renderToStaticMarkup(<ProviderCard provider={provider} reading={undefined} />)
