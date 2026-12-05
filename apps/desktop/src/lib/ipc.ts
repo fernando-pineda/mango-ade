@@ -23,7 +23,7 @@ export type RemoteHost = v.InferOutput<typeof remoteHostSchema>
 
 const stateSchema = v.picklist(["working", "waiting", "done"])
 
-const sessionSchema = v.object({
+export const sessionSchema = v.object({
   id: v.number(),
   parent: v.nullable(v.number()),
   name: v.string(),

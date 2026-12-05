@@ -4,8 +4,6 @@ import { createRoot } from "react-dom/client"
 
 import { browserOpened, splitBeside } from "@/actions"
 import { App } from "@/app"
-import { startBotHistoryPreload } from "@/bots/history-cache"
-import { startBotReports } from "@/bots/store"
 import { DictationOverlayWindow, isDictationOverlayWindow } from "@/dictation/dictation-overlay"
 import "@/index.css"
 import { onBrowserOpened, onSplit } from "@/lib/ipc"
@@ -53,12 +51,6 @@ if (isDictationOverlayWindow()) {
   })
 
   onBrowserOpened(browserOpened).catch((error: unknown) => {
-    console.error(error)
-  })
-
-  if (!IS_MOBILE) startBotHistoryPreload()
-
-  startBotReports().catch((error: unknown) => {
     console.error(error)
   })
 

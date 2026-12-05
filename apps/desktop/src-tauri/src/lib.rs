@@ -9,7 +9,6 @@ mod file_browser;
 mod files;
 mod host;
 mod input;
-mod keep_alive;
 mod links;
 #[cfg(not(target_os = "ios"))]
 mod local_daemon;
@@ -35,10 +34,8 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 use crate::attach::Attachments;
-use crate::bots::{BotReportDto, PublishBotReport};
 use crate::display::Viewers;
 use crate::file_browser::{PublishTransfer, TransferDto, Transfers};
-use crate::keep_alive::KeepAlive;
 use crate::place::{PlaceSnapshot, Places, Publish, PublishRemoved};
 use crate::watch::{BrowserOpened, PublishBrowserOpened, PublishSplit, Split};
 use crate::zoom::Zoom;
@@ -103,12 +100,6 @@ pub fn run() -> Result<(), tauri::Error> {
                     }
                 });
             let handle = app.handle().clone();
-            let publish_bot_report: PublishBotReport = Arc::new(move |report: &BotReportDto| {
-                if let Err(error) = handle.emit("bot-report", report) {
-                    eprintln!("bot report not delivered: {error}");
-                }
-            });
-            let handle = app.handle().clone();
             let publish_removed: PublishRemoved = Arc::new(move |place: &config::PlaceId| {
                 if let Err(error) = handle.emit("place-removed", place) {
                     eprintln!("place removal not delivered: {error}");
@@ -120,7 +111,6 @@ pub fn run() -> Result<(), tauri::Error> {
                     publish,
                     publish_split,
                     publish_browser_opened,
-                    publish_bot_report,
                     publish_removed,
                 )
             });
@@ -131,7 +121,6 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             });
             app.manage(places);
-            app.manage(KeepAlive::default());
             app.manage(Attachments::default());
             app.manage(Viewers::default());
             app.manage(Transfers::new(publish_transfer));
@@ -231,14 +220,10 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::bot_providers,
             commands::check_bot_providers,
             commands::set_bot_provider_enabled,
-            commands::bot_models,
             commands::save_bot,
             commands::delete_bot,
             commands::bot_history,
-            commands::bot_attachment,
-            commands::send_to_bot,
-            commands::subscribe_bot,
-            commands::stop_bot,
+            commands::bot_terminal,
             commands::refresh_bot,
             commands::bot_memory,
             commands::set_bot_memory,

@@ -1,14 +1,5 @@
-import type { BotUIMessage, UiHistory } from "@/bots/chunks"
-import { scheduleBotPreload } from "@/bots/history-cache"
 import type { Bot } from "@/bots/ipc"
-import {
-  botKey,
-  botsStore,
-  showBot,
-  shownBotStore,
-  subscribeBotFailures,
-  type PlaceBots,
-} from "@/bots/store"
+import { botsStore, botTerminals, showBot, shownBotStore, type PlaceBots } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { placesStore } from "@/state/places"
@@ -16,7 +7,7 @@ import { viewStore } from "@/state/view"
 
 import { notificationsEnabledStore } from "./notification-setting"
 
-export type BotNotificationKind = "finished" | "failed"
+export type BotNotificationKind = "waiting" | "done"
 
 export type BotToastItem = {
   id: string
@@ -48,9 +39,10 @@ export type BotNotificationStartOptions = {
 
 const MAX_TOASTS = 3
 const DEFAULT_TOAST_TTL_MS = 7000
-const RECENT_FAILURE_WINDOW_MS = 5000
 const DEFAULT_AVATAR: Bot["spec"]["avatar"] = { shape: "circle", color: "#ff6a1a" }
 const NOTIFICATION_TITLE = "Mango needs you"
+
+const HEADLINES: Record<BotNotificationKind, string> = { waiting: "Waiting for you", done: "Finished" }
 
 export const botToastsStore = createStore<readonly BotToastItem[]>([])
 
@@ -122,64 +114,6 @@ function pushBotToast(item: Omit<BotToastItem, "id" | "createdAtMs">): void {
   scheduleToastTimer(created.id)
 }
 
-function truncateText(raw: string, maxLength: number): string {
-  const collapsed = raw.replace(/\s+/g, " ").trim()
-  if (collapsed.length <= maxLength) return collapsed
-  return `${collapsed.slice(0, maxLength - 1).trimEnd()}…`
-}
-
-function uiMessageSnippet(message: BotUIMessage): string | null {
-  const joined = message.parts
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join(" ")
-  const trimmed = joined.replace(/\s+/g, " ").trim()
-  return trimmed === "" ? null : truncateText(trimmed, 140)
-}
-
-export function classifyBotTurnOutcome(history: UiHistory | null): {
-  kind: "finished" | "failed"
-  detail: string | null
-} {
-  const last = history?.messages.at(-1)
-  if (last === undefined || last.role !== "assistant") {
-    return { kind: "finished", detail: null }
-  }
-  const lastPart = last.parts.at(-1)
-  if (lastPart?.type === "text") {
-    const trimmed = lastPart.text.trimEnd()
-    const match = /(?:^|\n\n)\[([^\]\n][^\]]*)\]$/.exec(trimmed)
-    if (match?.[1]) {
-      const errorText = match[1].trim()
-      if (errorText !== "" && errorText.toLowerCase() !== "stopped by the owner") {
-        return { kind: "failed", detail: truncateText(errorText, 160) }
-      }
-    }
-  }
-  if (lastPart?.type === "dynamic-tool" && lastPart.state === "output-error") {
-    const errorText = lastPart.errorText.trim()
-    if (errorText !== "" && errorText.toLowerCase() !== "stopped by the owner") {
-      return { kind: "failed", detail: truncateText(errorText, 160) }
-    }
-  }
-  return { kind: "finished", detail: uiMessageSnippet(last) }
-}
-
-export function latestOwnerMessageAt(history: UiHistory | null): number | undefined {
-  return history?.messages.findLast((message) => message.role === "user")?.metadata?.sentAtMs
-}
-
-export function answersOwner(history: UiHistory | null, sinceMs?: number): boolean {
-  const messages = history?.messages ?? []
-  if (sinceMs !== undefined) {
-    const latest = latestOwnerMessageAt(history)
-    return latest !== undefined && latest > sinceMs && messages.at(-1)?.role === "assistant"
-  }
-  let index = messages.length - 1
-  while (index >= 0 && messages[index]?.role === "assistant") index -= 1
-  return messages[index]?.role === "user"
-}
-
 export function isBotFocused(place: PlaceId, bot: number, windowFocused: boolean): boolean {
   if (!windowFocused || viewStore.get() !== "bots") return false
   const shown = shownBotStore.get()
@@ -210,7 +144,7 @@ function resolveBotInfo(place: PlaceId, botId: number): {
 }
 
 function formatOsBody(kind: BotNotificationKind, botName: string, placeLabel: string, detail: string | null): string {
-  const summary = `${botName} ${kind} · ${placeLabel}`
+  const summary = `${botName} is ${kind} · ${placeLabel}`
   return detail === null ? summary : `${summary}\n${detail}`
 }
 
@@ -239,29 +173,9 @@ export function startBotNotifications({
 }: BotNotificationStartOptions): () => void {
   activeTtlMs = toastTtlMs
   let active = true
-  let previousReplying = new Map<string, boolean>()
-  const recentFailureAt = new Map<string, number>()
-  const ownerMessageAt = new Map<string, number>()
+  let previous = placesStore.get().sessions
 
-  const snapshotReplying = (byPlace: ReadonlyMap<PlaceId, PlaceBots>) => {
-    const next = new Map<string, boolean>()
-    for (const [place, state] of byPlace) {
-      for (const entry of state.bots) {
-        next.set(botKey(place, entry.bot.id), entry.replying)
-      }
-    }
-    return next
-  }
-
-  previousReplying = snapshotReplying(botsStore.get())
-
-  const emitNotification = (
-    place: PlaceId,
-    bot: number,
-    kind: BotNotificationKind,
-    headline: string,
-    detail: string | null,
-  ) => {
+  const emitNotification = (place: PlaceId, bot: number, kind: BotNotificationKind, detail: string | null) => {
     if (!active || !notificationsEnabledStore.get() || isBotFocused(place, bot, isWindowFocused())) return
     const info = resolveBotInfo(place, bot)
     pushBotToast({
@@ -271,7 +185,7 @@ export function startBotNotifications({
       botName: info.botName,
       avatar: info.avatar,
       kind,
-      headline,
+      headline: HEADLINES[kind],
       detail,
     })
     if (canSendOsNotification()) {
@@ -290,47 +204,22 @@ export function startBotNotifications({
     if (shown !== null) dismissBotToastsForBot(shown.place, shown.bot)
   }
 
-  const unsubBots = botsStore.subscribe(() => {
-    const byPlace = botsStore.get()
-    pruneDeletedBotToasts(byPlace)
-    const nextReplying = snapshotReplying(byPlace)
-    for (const [place, state] of byPlace) {
-      for (const entry of state.bots) {
-        const key = botKey(place, entry.bot.id)
-        const wasReplying = previousReplying.get(key)
-        if (entry.replying) {
-          recentFailureAt.delete(key)
-          continue
-        }
-        if (wasReplying === true) {
-          void scheduleBotPreload(place, entry.bot.id, { force: true, priority: true }).then((history) => {
-            const since = ownerMessageAt.get(key)
-            const latest = latestOwnerMessageAt(history)
-            if (latest !== undefined) ownerMessageAt.set(key, latest)
-            if (!active || isBotFocused(place, entry.bot.id, isWindowFocused()) || !notificationsEnabledStore.get()) return
-            const failedAt = recentFailureAt.get(key)
-            if (failedAt !== undefined && Date.now() - failedAt < RECENT_FAILURE_WINDOW_MS) return
-            if (!answersOwner(history, since)) return
-            const outcome = classifyBotTurnOutcome(history)
-            if (outcome.kind === "failed") {
-              recentFailureAt.set(key, Date.now())
-              emitNotification(place, entry.bot.id, "failed", "Turn failed", outcome.detail)
-              return
-            }
-            emitNotification(place, entry.bot.id, "finished", "Finished replying", outcome.detail)
-          })
-        }
-      }
+  const unsubSessions = placesStore.subscribe(() => {
+    const next = placesStore.get().sessions
+    for (const [key, target] of botTerminals(botsStore.get())) {
+      const entry = next.get(key)
+      const state = entry?.session.state
+      if (entry === undefined || (state !== "waiting" && state !== "done")) continue
+      const before = previous.get(key)
+      if (before === undefined || before.session.state === state) continue
+      emitNotification(target.place, target.bot, state, entry.session.statusText)
     }
-    previousReplying = nextReplying
+    previous = next
   })
 
-  const unsubFailures = subscribeBotFailures((failure) => {
-    const key = botKey(failure.place, failure.bot)
-    recentFailureAt.set(key, Date.now())
-    emitNotification(failure.place, failure.bot, "failed", "Turn failed", truncateText(failure.message, 160))
+  const unsubBots = botsStore.subscribe(() => {
+    pruneDeletedBotToasts(botsStore.get())
   })
-
   const unsubShown = shownBotStore.subscribe(dismissIfFocused)
   const unsubView = viewStore.subscribe(dismissIfFocused)
   const unsubFocus = onFocusChangeSubscribe?.((focused) => {
@@ -339,8 +228,8 @@ export function startBotNotifications({
 
   return () => {
     active = false
+    unsubSessions()
     unsubBots()
-    unsubFailures()
     unsubShown()
     unsubView()
     unsubFocus?.()

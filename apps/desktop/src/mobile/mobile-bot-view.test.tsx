@@ -475,16 +475,13 @@ const harness = vi.hoisted(() => {
 
 vi.mock("@/bots/ipc", () => ({
   botHistory: vi.fn(),
-  stopBot: vi.fn(),
+  botTerminal: vi.fn(),
+  refreshBot: vi.fn(),
   listBots: vi.fn(),
-  sendToBot: vi.fn(),
-  subscribeToBot: vi.fn(),
   botProviders: vi.fn(),
   checkBotProviders: vi.fn(),
   deleteBot: vi.fn(),
-  onBotReport: vi.fn(),
   setBotProviderEnabled: vi.fn(),
-  readBotAttachment: vi.fn(),
 }))
 
 vi.mock("@/bots/composio-dialog", () => ({
@@ -493,6 +490,10 @@ vi.mock("@/bots/composio-dialog", () => ({
 
 vi.mock("@/bots/tasks-dialog", () => ({
   TasksDialog: ({ open }: { open: boolean }) => (open ? <div data-mock-tasks-open="" /> : null),
+}))
+
+vi.mock("@/bots/history-dialog", () => ({
+  HistoryDialog: ({ open }: { open: boolean }) => (open ? <div data-mock-history-open="" /> : null),
 }))
 
 vi.mock("@/bots/screen-dialog", () => ({
@@ -506,15 +507,8 @@ vi.mock("open-bot-avatar/dom", () => ({
   }),
 }))
 
-import { botHistory, botProviders, subscribeToBot, type Bot, type StoredHistory } from "@/bots/ipc"
-import {
-  botDeletionStore,
-  botEditorStore,
-  botsStore,
-  resetBotHistoryCache,
-  setCachedBotHistory,
-  shownBotStore,
-} from "@/bots/store"
+import { botProviders, type Bot } from "@/bots/ipc"
+import { botDeletionStore, botEditorStore, botsStore, shownBotStore } from "@/bots/store"
 import { placesStore } from "@/state/places"
 
 import { MobileBotView } from "./mobile-bot-view"
@@ -525,7 +519,6 @@ const TEST_BOT: Bot = {
     name: "Ops Assistant",
     avatar: { shape: "circle", color: "#f59e0b" },
     provider: "anthropic",
-    model: "claude-sonnet-4-5",
     effort: null,
     soul: "",
     instructions: "",
@@ -539,7 +532,6 @@ async function flush() {
 describe("MobileBotView header actions menu", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    resetBotHistoryCache()
     botEditorStore.set(null)
     botDeletionStore.set(null)
     placesStore.set({
@@ -559,9 +551,9 @@ describe("MobileBotView header actions menu", () => {
         [
           "host",
           {
-            bots: [{ bot: TEST_BOT, replying: false }],
+            bots: [{ bot: TEST_BOT, terminal: null }],
             providers: [
-              { id: "anthropic", label: "Claude", restricted: false, status: { state: "ready" }, efforts: [] },
+              { id: "anthropic", label: "Claude", status: { state: "ready" }, efforts: [] },
             ],
             error: null,
             providersError: null,
@@ -570,12 +562,9 @@ describe("MobileBotView header actions menu", () => {
       ]),
     )
     shownBotStore.set({ place: "host", bot: TEST_BOT.id })
-    setCachedBotHistory("host", TEST_BOT.id, { messages: [], replying: null })
     vi.mocked(botProviders).mockResolvedValue([
-      { id: "anthropic", label: "Claude", restricted: false, status: { state: "ready" }, efforts: [] },
+      { id: "anthropic", label: "Claude", status: { state: "ready" }, efforts: [] },
     ])
-    vi.mocked(botHistory).mockResolvedValue({ messages: [], replying: null } satisfies StoredHistory)
-    vi.mocked(subscribeToBot).mockResolvedValue(false)
   })
 
   afterAll(async () => {
@@ -583,7 +572,7 @@ describe("MobileBotView header actions menu", () => {
     vi.unstubAllGlobals()
   })
 
-  it("removes composer + button and wires Connect MCPs, Scheduled tasks, View screen, Edit bot, and Delete bot from header menu", async () => {
+  it("shows the start terminal state and wires Connect MCPs, Scheduled tasks, View screen, History, Edit bot, and Delete bot from header menu", async () => {
     const root = createRoot(harness.container as unknown as HTMLElement)
     try {
       await act(async () => {
@@ -591,6 +580,7 @@ describe("MobileBotView header actions menu", () => {
         await flush()
       })
 
+      expect(harness.container.querySelector('[data-bot-terminal="none"]')).not.toBeNull()
       expect(harness.container.querySelector("[data-composer-toggle]")).toBeNull()
       expect(harness.container.querySelector("[data-connect-mcps]")).toBeNull()
 
@@ -606,6 +596,7 @@ describe("MobileBotView header actions menu", () => {
       expect(harness.doc.querySelector('[data-bot-action="connect-mcps"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="scheduled-tasks"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="view-screen"]')).not.toBeNull()
+      expect(harness.doc.querySelector('[data-bot-action="history"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="edit-bot"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="delete-bot"]')).not.toBeNull()
 
@@ -625,6 +616,12 @@ describe("MobileBotView header actions menu", () => {
         harness.doc.querySelector('[data-bot-action="view-screen"]')?.click()
       })
       expect(harness.container.querySelector("[data-mock-screen-open]")).not.toBeNull()
+
+      openMenu()
+      act(() => {
+        harness.doc.querySelector('[data-bot-action="history"]')?.click()
+      })
+      expect(harness.container.querySelector("[data-mock-history-open]")).not.toBeNull()
 
       openMenu()
       act(() => {

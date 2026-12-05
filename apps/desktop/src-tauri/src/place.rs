@@ -20,7 +20,6 @@ use tokio::sync::{mpsc, oneshot, watch as sync_watch};
 use tokio::task::JoinHandle;
 
 use crate::attach::Attachments;
-use crate::bots::{self, PublishBotReport};
 use crate::config::{self, ConfigError, PlaceConfig, PlaceId, Target, UsageCommand};
 use crate::input::{self, InputChunk};
 use crate::watch::{self, PublishBrowserOpened, PublishSplit};
@@ -138,9 +137,7 @@ pub struct ProtocolWarningDto {
     pub message: String,
 }
 
-pub type ReportProtocolWarning = Arc<dyn Fn(&str, Option<ProtocolWarningDto>) + Send + Sync>;
-
-pub(crate) fn protocol_warning(
+fn protocol_warning(
     family: &str,
     mismatch: mango_protocol::FamilyVersionMismatch,
 ) -> ProtocolWarningDto {
@@ -421,7 +418,7 @@ struct Place {
 
 struct Running {
     place: Arc<Place>,
-    tasks: [JoinHandle<()>; 4],
+    tasks: [JoinHandle<()>; 3],
 }
 
 pub struct Places {
@@ -429,7 +426,6 @@ pub struct Places {
     board: Board,
     publish_split: PublishSplit,
     publish_browser_opened: PublishBrowserOpened,
-    publish_bot_report: PublishBotReport,
     publish_removed: PublishRemoved,
     config_writes: tokio::sync::Mutex<()>,
     foreground: sync_watch::Sender<bool>,
@@ -441,7 +437,6 @@ impl Places {
         publish: Publish,
         publish_split: PublishSplit,
         publish_browser_opened: PublishBrowserOpened,
-        publish_bot_report: PublishBotReport,
         publish_removed: PublishRemoved,
     ) -> Self {
         let (foreground, _) = sync_watch::channel(true);
@@ -455,7 +450,6 @@ impl Places {
             },
             publish_split,
             publish_browser_opened,
-            publish_bot_report,
             publish_removed,
             config_writes: tokio::sync::Mutex::new(()),
             foreground,
@@ -639,17 +633,6 @@ impl Places {
             self.publish_browser_opened.clone(),
             publish_mobile_viewing,
         );
-        let warning_board = self.board.clone();
-        let warning_place = id.clone();
-        let report_protocol_warning: ReportProtocolWarning = Arc::new(move |family, warning| {
-            warning_board.set_protocol_warning(warning_place.clone(), family, warning);
-        });
-        let watching_reports = bots::watch_reports(
-            id.clone(),
-            connector.clone(),
-            self.publish_bot_report.clone(),
-            report_protocol_warning,
-        );
         let place = Arc::new(Place {
             connector,
             commands,
@@ -660,7 +643,7 @@ impl Places {
             id,
             Running {
                 place,
-                tasks: [supervising, delivering, watching, watching_reports],
+                tasks: [supervising, delivering, watching],
             },
         );
     }
@@ -678,6 +661,25 @@ impl Places {
             .iter()
             .filter_map(|place| snapshots.get(place).cloned())
             .collect()
+    }
+
+    pub fn track_protocol<T>(
+        &self,
+        place: &PlaceId,
+        family: &str,
+        result: &Result<T, CommandError>,
+    ) {
+        match result {
+            Ok(_) => self.board.set_protocol_warning(place.clone(), family, None),
+            Err(CommandError::Client(ClientError::Failure(
+                mango_protocol::RequestError::FamilyVersionMismatch(mismatch),
+            ))) => self.board.set_protocol_warning(
+                place.clone(),
+                family,
+                Some(protocol_warning(family, *mismatch)),
+            ),
+            Err(_) => {}
+        }
     }
 
     pub fn connector(&self, place: PlaceId) -> Result<Connector, CommandError> {

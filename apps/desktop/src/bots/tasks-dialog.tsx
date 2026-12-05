@@ -30,7 +30,6 @@ import {
   type ScheduledTask,
   type TaskRunStatus,
 } from "./scheduled-tasks"
-import { chatRevisionStore } from "./store"
 
 const PENDING_POLL_MS = 2000
 const IDLE_POLL_MS = 15000
@@ -572,10 +571,7 @@ export function TasksDialog({
             void refresh()
           }}
           onRunTask={(task) => {
-            withBusy(task, "run", botRunTask(place, bot.id, task.id), (updated) => {
-              replaceTask(updated)
-              chatRevisionStore.set(chatRevisionStore.get() + 1)
-            })
+            withBusy(task, "run", botRunTask(place, bot.id, task.id), replaceTask)
           }}
           onStartCreate={() => {
             setEditing({ kind: "new" })

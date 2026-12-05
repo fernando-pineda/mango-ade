@@ -4,10 +4,10 @@ use std::sync::Arc;
 use mango_client::ClientError;
 use mango_display::family::OwnerInput;
 use mango_protocol::RequestError;
-use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot, Model};
+use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot};
 use mango_protocol::session::{
-    AgentProviderInfo, ProviderAuthStatus, ProviderTransport, Session, SessionId, SessionRequest,
-    SessionResponse,
+    AgentProviderInfo, ProviderAuthStatus, ProviderTransport, Session, SessionId, SessionInfo,
+    SessionRequest, SessionResponse,
 };
 use mango_vault::{Entry, EntryChange, EntrySummary};
 use serde::Serialize;
@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
-use crate::bots::{self, ChunkDto, HistoryDto, ProviderDto};
+use crate::bots::{self, MessageDto, ProviderDto};
 use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings, UsageCommand};
@@ -29,7 +29,6 @@ use crate::display::{
 use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
 use crate::files;
 use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
-use crate::keep_alive::KeepAlive;
 use crate::links;
 use crate::media;
 use crate::mods::{self, ModEntry};
@@ -85,9 +84,13 @@ pub async fn create_bot_worker(
             }
             error => error,
         })?;
+    Ok(bot_session(info, bot))
+}
+
+fn bot_session(info: SessionInfo, bot: u64) -> SessionDto {
     let mut session = SessionDto::from(info);
     session.owner_bot = Some(bot);
-    Ok(session)
+    session
 }
 
 #[tauri::command]
@@ -824,18 +827,16 @@ pub fn mods() -> Result<ModsDto, CommandError> {
 #[tauri::command]
 pub async fn bots(
     places: State<'_, Places>,
-    keep_alive: State<'_, KeepAlive>,
     place: PlaceId,
 ) -> Result<Vec<ListedBot>, CommandError> {
-    let listed = bots::list(&places.connector(place.clone())?).await?;
-    keep_alive.set_place_replying(place, listed.iter().any(|bot| bot.replying));
-    Ok(listed)
+    let listed = bots::list(&places.connector(place.clone())?).await;
+    places.track_protocol(&place, "bots", &listed);
+    listed
 }
 
 #[tauri::command]
 pub async fn all_bots(
     places: State<'_, Places>,
-    keep_alive: State<'_, KeepAlive>,
 ) -> Result<Vec<bots::AggregatedBotDto>, CommandError> {
     let connected = places.connected_places();
     let mut tasks = tokio::task::JoinSet::new();
@@ -854,13 +855,12 @@ pub async fn all_bots(
     listed_places.sort_by_key(|(index, ..)| *index);
     let mut aggregated = Vec::new();
     for (_, place, place_label, listed) in listed_places {
-        keep_alive.set_place_replying(place.clone(), listed.iter().any(|bot| bot.replying));
         for item in listed {
             aggregated.push(bots::AggregatedBotDto {
                 place: place.clone(),
                 place_label: place_label.clone(),
                 bot: item.bot,
-                replying: item.replying,
+                terminal: item.terminal,
             });
         }
     }
@@ -915,15 +915,6 @@ pub async fn set_bot_provider_enabled(
 }
 
 #[tauri::command]
-pub async fn bot_models(
-    places: State<'_, Places>,
-    place: PlaceId,
-    provider: String,
-) -> Result<Vec<Model>, CommandError> {
-    bots::models(&places.connector(place)?, provider).await
-}
-
-#[tauri::command]
 pub async fn save_bot(
     places: State<'_, Places>,
     place: PlaceId,
@@ -945,78 +936,20 @@ pub async fn delete_bot(
 #[tauri::command]
 pub async fn bot_history(
     places: State<'_, Places>,
-    keep_alive: State<'_, KeepAlive>,
     place: PlaceId,
     bot: u64,
-) -> Result<HistoryDto, CommandError> {
-    let history = bots::history(&places.connector(place.clone())?, bot).await?;
-    if history.is_replying() {
-        keep_alive.set_place_replying(place, true);
-    }
-    Ok(history)
+) -> Result<Vec<MessageDto>, CommandError> {
+    bots::history(&places.connector(place)?, bot).await
 }
 
 #[tauri::command]
-pub async fn bot_attachment(
+pub async fn bot_terminal(
     places: State<'_, Places>,
     place: PlaceId,
     bot: u64,
-    id: String,
-) -> Result<Response, CommandError> {
-    let bytes = bots::attachment(&places.connector(place)?, bot, id).await?;
-    Ok(Response::new(bytes))
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn send_to_bot(
-    places: State<'_, Places>,
-    keep_alive: State<'_, KeepAlive>,
-    place: PlaceId,
-    bot: u64,
-    text: String,
-    images: Option<Vec<bots::MediaAttachmentInput>>,
-    videos: Option<Vec<bots::MediaAttachmentInput>>,
-    files: Option<Vec<bots::MediaAttachmentInput>>,
-    chunks: Channel<ChunkDto>,
-) -> Result<(), CommandError> {
-    let _guard = keep_alive.acquire();
-    bots::send(
-        &places.connector(place)?,
-        bot,
-        text,
-        images.unwrap_or_default(),
-        videos.unwrap_or_default(),
-        files.unwrap_or_default(),
-        chunks,
-    )
-    .await
-}
-
-#[tauri::command]
-pub async fn subscribe_bot(
-    places: State<'_, Places>,
-    keep_alive: State<'_, KeepAlive>,
-    place: PlaceId,
-    bot: u64,
-    chunks: Channel<ChunkDto>,
-) -> Result<bool, CommandError> {
-    bots::subscribe(
-        &places.connector(place)?,
-        bot,
-        chunks,
-        keep_alive.inner().clone(),
-    )
-    .await
-}
-
-#[tauri::command]
-pub async fn stop_bot(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-) -> Result<(), CommandError> {
-    bots::accepted(&places.connector(place)?, BotsRequest::Stop(BotId(bot))).await
+) -> Result<SessionDto, CommandError> {
+    let info = bots::terminal(&places.connector(place)?, BotsRequest::Terminal(BotId(bot))).await?;
+    Ok(bot_session(info, bot))
 }
 
 #[tauri::command]
@@ -1024,8 +957,9 @@ pub async fn refresh_bot(
     places: State<'_, Places>,
     place: PlaceId,
     bot: u64,
-) -> Result<(), CommandError> {
-    bots::accepted(&places.connector(place)?, BotsRequest::Refresh(BotId(bot))).await
+) -> Result<SessionDto, CommandError> {
+    let info = bots::terminal(&places.connector(place)?, BotsRequest::Refresh(BotId(bot))).await?;
+    Ok(bot_session(info, bot))
 }
 
 #[tauri::command]

@@ -25,7 +25,6 @@ fn host_places(host: &Host) -> Places {
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
-        Arc::new(|_: &_| {}),
         Arc::new(|_: &PlaceId| {}),
     )
 }
@@ -239,7 +238,6 @@ async fn each_place_lists_through_its_own_daemon_and_local_outlives_the_host() {
             place(PlaceId::host(), "host", &host),
             place(PlaceId::local(), "mac", &local),
         ],
-        Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),

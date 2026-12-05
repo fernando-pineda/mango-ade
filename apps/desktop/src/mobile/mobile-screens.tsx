@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 
 import { newAgent, newBotWorker } from "@/actions"
-import { useNetworkOnline } from "@/bots/background-sync"
 import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
 import { BellIcon } from "@/components/animate-ui/icons/bell"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
@@ -45,6 +44,7 @@ import {
   type Settings,
   type VaultEntry,
 } from "@/lib/ipc"
+import { useNetworkOnline } from "@/lib/network"
 import { isConnected, placeText } from "@/lib/place-status"
 import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"

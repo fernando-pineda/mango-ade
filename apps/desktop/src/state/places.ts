@@ -104,10 +104,11 @@ export function ownedSessionCount(
   sessions: ReadonlyMap<SessionKey, SessionEntry>,
   place: PlaceId,
   bot: number,
+  terminal: number | null,
 ): number {
   let count = 0
   for (const entry of sessions.values()) {
-    if (entry.place === place && entry.session.ownerBot === bot) count += 1
+    if (entry.place === place && entry.session.ownerBot === bot && entry.session.id !== terminal) count += 1
   }
   return count
 }
