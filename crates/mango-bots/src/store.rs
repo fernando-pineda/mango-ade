@@ -20,14 +20,14 @@ CREATE TABLE IF NOT EXISTS bots (
     shape TEXT NOT NULL,
     color TEXT NOT NULL,
     provider TEXT NOT NULL,
-    model TEXT,
     effort TEXT,
     soul TEXT NOT NULL,
     instructions TEXT NOT NULL,
     turn_reminder TEXT NOT NULL DEFAULT '',
     workspace TEXT,
     answer_prompts TEXT,
-    trust_worker_dirs INTEGER NOT NULL DEFAULT 0
+    trust_worker_dirs INTEGER NOT NULL DEFAULT 0,
+    terminal INTEGER
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -83,12 +83,12 @@ CREATE TABLE IF NOT EXISTS local_mcps (
 );
 ";
 
-pub const LEGACY_DEFAULT_INSTRUCTIONS: &[&str] = &[
+pub(crate) const LEGACY_DEFAULT_INSTRUCTIONS: &[&str] = &[
     "You are a Mango bot assisting the owner across their workspace.\n\nCapabilities:\n- Per-bot Composio MCP connectors (`composio_list`, `composio_execute`): each bot has its own scoped connections.\n- Automated tasks: scheduled or manually triggered Composio tasks configured for this bot.\n- Orchestration of your own workers: launch terminal workers in a project directory (`create_agent`, you pick the coding agent program), list them (`agents`), send non-blocking tasks (`prompt_agent`), inspect or wait when asked (`read_agent`, `wait_agent`), and close finished or unneeded workers (`close_agent`). You see and act only on your own workers. Workers cannot start sessions of their own; they may use their own in-process subagents.\n- Critical-only reporting: your workers report back via `mango report` only on failures, opened PRs, or blockers.\n- Built-in tools: `web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, and cross-machine bot discovery and messaging (`bots`, `message_bot`).\n\nWorkflow preference:\n- Prefer delegating coding and implementation work to your workers (`create_agent`, `prompt_agent`) rather than doing it directly, unless the owner explicitly instructs you to do it directly.",
     "You are a Mango bot assisting the owner across their workspace.\n\nCapabilities:\n- Per-bot Composio MCP connectors (`composio_list`, `composio_execute`): each bot has its own scoped connections.\n- Automated tasks: scheduled or manually triggered Composio tasks configured for this bot.\n- Agent delegation: list agents (`agents`), spawn new sessions in a project directory (`create_agent`), send non-blocking tasks (`prompt_agent`), inspect or wait when asked (`read_agent`, `wait_agent`), and close finished or unneeded sessions (`close_agent`).\n- Critical-only reporting: delegated agents report back via `mango report` only on failures, opened PRs, or blockers.\n- Built-in tools: `web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, and cross-machine bot discovery and messaging (`bots`, `message_bot`).\n\nWorkflow preference:\n- Prefer delegating coding and implementation work to agents (`create_agent`, `prompt_agent`) rather than doing it directly, unless the owner explicitly instructs you to do it directly.",
     "You are a Mango bot assisting the owner across their workspace.\n\nCapabilities:\n- Per-bot Composio MCP connectors (`composio_list`, `composio_execute`): each bot has its own scoped connections.\n- Automated tasks: scheduled or manually triggered Composio tasks configured for this bot.\n- Agent delegation: list agents (`agents`), spawn new sessions (`create_agent`), send non-blocking tasks (`prompt_agent`), and inspect or wait when asked (`read_agent`, `wait_agent`).\n- Critical-only reporting: delegated agents report back via `mango report` only on failures, opened PRs, or blockers.\n- Built-in tools: `web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, and cross-machine bot discovery and messaging (`bots`, `message_bot`).\n\nWorkflow preference:\n- Prefer delegating coding and implementation work to agents (`create_agent`, `prompt_agent`) rather than doing it directly, unless the owner explicitly instructs you to do it directly.",
 ];
-pub const LEGACY_DEFAULT_TURN_REMINDERS: &[&str] = &[
+const LEGACY_DEFAULT_TURN_REMINDERS: &[&str] = &[
     "Mango bot reminder: Prefer delegating coding/implementation work to your own workers (`create_agent`, `prompt_agent`, `close_agent`) rather than doing it directly. You also have per-bot Composio MCP connectors (`composio_list`, `composio_execute`), automated tasks, web/browser/computer tools (`web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`), and cross-machine bot messaging (`bots`, `message_bot`). If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.",
     "Mango bot reminder: Prefer delegating coding/implementation work to agents (`create_agent`, `prompt_agent`, `close_agent`) rather than doing it directly. You also have per-bot Composio MCP connectors (`composio_list`, `composio_execute`), automated tasks, web/browser/computer tools (`web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`), and cross-machine bot messaging (`bots`, `message_bot`). If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.",
     "Mango bot reminder: Prefer delegating coding/implementation work to agents (`create_agent`, `prompt_agent`) rather than doing it directly. You also have per-bot Composio MCP connectors (`composio_list`, `composio_execute`), automated tasks, web/browser/computer tools (`web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`), and cross-machine bot messaging (`bots`, `message_bot`). If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.",
@@ -98,29 +98,9 @@ pub(crate) fn normalize_legacy_defaults(spec: &mut BotSpec) {
     if LEGACY_DEFAULT_INSTRUCTIONS.contains(&spec.instructions.as_str()) {
         spec.instructions.clear();
     }
-    fold_legacy_turn_reminder(spec);
 }
 
-fn fold_legacy_turn_reminder(spec: &mut BotSpec) {
-    let reminder = spec.turn_reminder.trim();
-    if reminder.is_empty() || LEGACY_DEFAULT_TURN_REMINDERS.contains(&spec.turn_reminder.as_str()) {
-        spec.turn_reminder.clear();
-        return;
-    }
-    let block = format!("Per-turn reminder from the old bot settings:\n{reminder}");
-    if spec.instructions.contains(&block) {
-        spec.turn_reminder.clear();
-        return;
-    }
-    if spec.instructions.trim().is_empty() {
-        spec.instructions = block;
-    } else {
-        spec.instructions = format!("{}\n\n{block}", spec.instructions.trim_end());
-    }
-    spec.turn_reminder.clear();
-}
-
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, model, effort, soul, instructions, workspace, answer_prompts, trust_worker_dirs";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, answer_prompts, trust_worker_dirs";
 const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,14 +156,13 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, model, effort, soul, instructions, workspace, answer_prompts, trust_worker_dirs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, answer_prompts, trust_worker_dirs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     spec.name,
                     spec.avatar.shape,
                     spec.avatar.color,
                     spec.provider,
-                    spec.model,
                     spec.effort,
                     spec.soul,
                     spec.instructions,
@@ -201,16 +180,15 @@ impl Store {
         let changed = self
             .connection()
             .execute(
-                "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5, model = ?6,
-                 effort = ?7, soul = ?8, instructions = ?9,
-                 workspace = ?10, answer_prompts = ?11, trust_worker_dirs = ?12 WHERE id = ?1",
+                "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5,
+                 effort = ?6, soul = ?7, instructions = ?8,
+                 workspace = ?9, answer_prompts = ?10, trust_worker_dirs = ?11 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
                     spec.avatar.shape,
                     spec.avatar.color,
                     spec.provider,
-                    spec.model,
                     spec.effort,
                     spec.soul,
                     spec.instructions,
@@ -237,6 +215,46 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn terminal(&self, id: BotId) -> Result<Option<SessionId>, BotsError> {
+        self.connection()
+            .query_row("SELECT terminal FROM bots WHERE id = ?1", [id.0], |row| {
+                row.get::<_, Option<u64>>(0)
+            })
+            .optional()
+            .map_err(storage)?
+            .ok_or(BotsError::NotFound(id))
+            .map(|terminal| terminal.map(SessionId))
+    }
+
+    pub(crate) fn set_terminal(
+        &self,
+        id: BotId,
+        terminal: Option<SessionId>,
+    ) -> Result<(), BotsError> {
+        self.connection()
+            .execute(
+                "UPDATE bots SET terminal = ?2 WHERE id = ?1",
+                params![id.0, terminal.map(|session| session.0)],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn bot_with_terminal(
+        &self,
+        terminal: SessionId,
+    ) -> Result<Option<BotId>, BotsError> {
+        self.connection()
+            .query_row(
+                "SELECT id FROM bots WHERE terminal = ?1",
+                [terminal.0],
+                |row| row.get::<_, u64>(0),
+            )
+            .optional()
+            .map_err(storage)
+            .map(|bot| bot.map(BotId))
+    }
+
     pub(crate) fn history(&self, id: BotId, last: u32) -> Result<Vec<ChatMessage>, BotsError> {
         let connection = self.connection();
         let mut statement = connection
@@ -256,53 +274,7 @@ impl Store {
         Ok(messages)
     }
 
-    pub(crate) fn uncompacted(
-        &self,
-        id: BotId,
-    ) -> Result<(Option<ChatMessage>, Vec<ChatMessage>), BotsError> {
-        let connection = self.connection();
-        let latest_compaction = connection
-            .query_row(
-                "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place
-                 FROM messages WHERE bot = ?1 AND role = 3 ORDER BY id DESC LIMIT 1",
-                [id.0],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        (
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, u64>(3)?,
-                            row.get::<_, Option<u64>>(4)?,
-                            row.get::<_, Option<String>>(5)?,
-                            row.get::<_, Option<String>>(6)?,
-                            row.get::<_, Option<String>>(7)?,
-                        ),
-                    ))
-                },
-            )
-            .optional()
-            .map_err(storage)?;
-        let (after_id, previous) = match latest_compaction {
-            Some((row_id, row)) => (row_id, Some(decode_message(row)?)),
-            None => (0, None),
-        };
-        let mut statement = connection
-            .prepare(
-                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place FROM messages
-                 WHERE bot = ?1 AND id > ?2 ORDER BY id ASC",
-            )
-            .map_err(storage)?;
-        let rows = statement
-            .query_map(params![id.0, after_id], message_row)
-            .map_err(storage)?;
-        let mut messages = Vec::new();
-        for row in rows {
-            messages.push(decode_message(row.map_err(storage)?)?);
-        }
-        Ok((previous, messages))
-    }
-
+    #[cfg(test)]
     pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<(), BotsError> {
         let (role, agent_session, agent_name, agent_program, peer_place) = match &message.role {
             Role::User => (0, None, None, None, None),
@@ -344,13 +316,6 @@ impl Store {
                     peer_place
                 ],
             )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    pub(crate) fn clear(&self, id: BotId) -> Result<(), BotsError> {
-        self.connection()
-            .execute("DELETE FROM messages WHERE bot = ?1", [id.0])
             .map_err(storage)?;
         Ok(())
     }
@@ -513,6 +478,21 @@ impl Store {
                 params![id, slot_ms],
             )
             .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn fail_unfinished_tasks(&self) -> rusqlite::Result<()> {
+        self.connection()
+            .execute(
+                "UPDATE scheduled_tasks
+                 SET last_status = ?1, last_output = 'the daemon restarted before the task reached the bot terminal'
+                 WHERE last_status IN (?2, ?3)",
+                params![
+                    status_as_str(TaskRunStatus::Failed),
+                    status_as_str(TaskRunStatus::Queued),
+                    status_as_str(TaskRunStatus::Running)
+                ],
+            )?;
         Ok(())
     }
 
@@ -886,13 +866,25 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "trust_worker_dirs",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+    add_column_if_missing(connection, "bots", "terminal", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
     add_column_if_missing(connection, "messages", "peer_place", "TEXT")?;
     migrate_automated_tasks(connection)?;
     clear_legacy_defaults(connection)?;
-    rewrite_call_user_parts(connection)?;
+    rewrite_tool_parts(
+        connection,
+        "bots_call_user_parts_rewritten",
+        "CallUser",
+        "call_user",
+    )?;
+    rewrite_tool_parts(
+        connection,
+        "bots_show_parts_rewritten",
+        "Show",
+        "show_artifact",
+    )?;
     answer_prompts_by_default(connection)?;
     Ok(())
 }
@@ -983,10 +975,14 @@ fn legacy_task_prompt(toolkit: &str, action: &str, params_json: &str) -> String 
     )
 }
 
-fn rewrite_call_user_parts(connection: &Connection) -> rusqlite::Result<()> {
-    const KEY: &str = "bots_call_user_parts_rewritten";
+fn rewrite_tool_parts(
+    connection: &Connection,
+    key: &str,
+    variant: &str,
+    tool: &str,
+) -> rusqlite::Result<()> {
     let done: Option<String> = connection
-        .query_row("SELECT value FROM meta WHERE key = ?1", [KEY], |row| {
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
             row.get(0)
         })
         .optional()?;
@@ -994,8 +990,8 @@ fn rewrite_call_user_parts(connection: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
     let rows = connection
-        .prepare("SELECT id, parts FROM messages WHERE parts LIKE '%CallUser%'")?
-        .query_map([], |row| {
+        .prepare("SELECT id, parts FROM messages WHERE instr(parts, ?1) > 0")?
+        .query_map([variant], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1008,11 +1004,11 @@ fn rewrite_call_user_parts(connection: &Connection) -> rusqlite::Result<()> {
             let Some(action) = part.pointer_mut("/Tool/action") else {
                 continue;
             };
-            let Some(call) = action.get("CallUser") else {
+            let Some(call) = action.get(variant) else {
                 continue;
             };
             *action = serde_json::json!({
-                "ToolCall": { "name": "call_user", "input": call.to_string() }
+                "ToolCall": { "name": tool, "input": call.to_string() }
             });
             changed = true;
         }
@@ -1023,7 +1019,7 @@ fn rewrite_call_user_parts(connection: &Connection) -> rusqlite::Result<()> {
             )?;
         }
     }
-    connection.execute("INSERT INTO meta (key, value) VALUES (?1, '1')", [KEY])?;
+    connection.execute("INSERT INTO meta (key, value) VALUES (?1, '1')", [key])?;
     Ok(())
 }
 
@@ -1184,18 +1180,16 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
                 color: row.get(3)?,
             },
             provider: row.get(4)?,
-            model: row.get(5)?,
-            effort: row.get(6)?,
-            soul: row.get(7)?,
-            instructions: row.get(8)?,
-            turn_reminder: String::new(),
-            workspace: row.get(9)?,
+            effort: row.get(5)?,
+            soul: row.get(6)?,
+            instructions: row.get(7)?,
+            workspace: row.get(8)?,
             answer_prompts: row
-                .get::<_, Option<String>>(10)?
+                .get::<_, Option<String>>(9)?
                 .map_or_else(PromptKind::all, |kinds| {
                     serde_json::from_str(&kinds).unwrap_or_default()
                 }),
-            trust_worker_dirs: row.get::<_, Option<i64>>(11)?.unwrap_or(0) != 0,
+            trust_worker_dirs: row.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
         },
     })
 }
@@ -1304,15 +1298,58 @@ mod tests {
                 color: "#ff6a1a".to_owned(),
             },
             provider: "p".to_owned(),
-            model: None,
             effort: None,
             soul: String::new(),
             instructions: String::new(),
-            turn_reminder: String::new(),
             workspace: None,
             answer_prompts: Vec::new(),
             trust_worker_dirs: false,
         }
+    }
+
+    #[test]
+    fn tasks_left_queued_or_running_fail_and_others_keep_their_status() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("pip")).unwrap().id;
+        let statuses = [
+            TaskRunStatus::Queued,
+            TaskRunStatus::Running,
+            TaskRunStatus::Succeeded,
+        ];
+        let ids: Vec<u64> = statuses
+            .iter()
+            .map(|status| {
+                let task = store
+                    .create_task(
+                        bot,
+                        &ScheduledTaskSpec {
+                            name: "t".to_owned(),
+                            prompt: "p".to_owned(),
+                            schedule: Schedule::Manual,
+                            enabled: true,
+                        },
+                        0,
+                    )
+                    .unwrap();
+                store
+                    .record_task(bot, task.id, *status, None, None)
+                    .unwrap();
+                task.id
+            })
+            .collect();
+        store.fail_unfinished_tasks().unwrap();
+        let after: Vec<TaskRunStatus> = ids
+            .iter()
+            .map(|id| store.task(bot, *id).unwrap().last_status)
+            .collect();
+        assert_eq!(
+            after,
+            [
+                TaskRunStatus::Failed,
+                TaskRunStatus::Failed,
+                TaskRunStatus::Succeeded
+            ]
+        );
     }
 
     #[test]
@@ -1517,11 +1554,10 @@ mod tests {
         assert_eq!(bots.len(), 1);
         assert_eq!(bots[0].spec.name, "legacy");
         assert_eq!(bots[0].spec.effort, None);
-        assert_eq!(bots[0].spec.turn_reminder, "");
+        assert_eq!(store.terminal(bots[0].id).unwrap(), None);
         let mut updated = bots[0].spec.clone();
         updated.effort = Some("high".to_owned());
         updated.instructions = "Custom initial instructions".to_owned();
-        updated.turn_reminder = "Custom per-turn reminder".to_owned();
         store.update(bots[0].id, updated).unwrap();
         drop(store);
 
@@ -1529,7 +1565,6 @@ mod tests {
         let persisted = reopened.bot(bots[0].id).unwrap();
         assert_eq!(persisted.spec.effort.as_deref(), Some("high"));
         assert_eq!(persisted.spec.instructions, "Custom initial instructions");
-        assert_eq!(persisted.spec.turn_reminder, "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1598,11 +1633,6 @@ mod tests {
                 LEGACY_DEFAULT_INSTRUCTIONS[0]
             )
         );
-        assert_eq!(
-            by_name("edited").spec.turn_reminder,
-            "",
-            "the returned field is always empty"
-        );
         assert_eq!(column("edited", "turn_reminder"), "");
         assert_eq!(
             by_name("folded").spec.instructions,
@@ -1633,36 +1663,41 @@ mod tests {
     }
 
     #[test]
-    fn normalize_legacy_defaults_clears_exact_matches_and_folds_custom_reminders() {
+    fn normalize_legacy_defaults_clears_only_exact_matches() {
         let mut legacy = spec("legacy");
         legacy.instructions = LEGACY_DEFAULT_INSTRUCTIONS[1].to_owned();
-        legacy.turn_reminder = LEGACY_DEFAULT_TURN_REMINDERS[2].to_owned();
         normalize_legacy_defaults(&mut legacy);
         assert_eq!(legacy.instructions, "");
-        assert_eq!(legacy.turn_reminder, "");
 
         let mut edited = spec("edited");
         edited.instructions = format!("{} Please.", LEGACY_DEFAULT_INSTRUCTIONS[0]);
-        edited.turn_reminder = "Always haiku.".to_owned();
+        let expected = edited.instructions.clone();
         normalize_legacy_defaults(&mut edited);
-        assert_eq!(
-            edited.instructions,
-            format!(
-                "{} Please.\n\nPer-turn reminder from the old bot settings:\nAlways haiku.",
-                LEGACY_DEFAULT_INSTRUCTIONS[0]
-            )
-        );
-        assert_eq!(edited.turn_reminder, "");
-
-        let mut again = edited.clone();
-        again.turn_reminder = "Always haiku.".to_owned();
-        normalize_legacy_defaults(&mut again);
-        assert_eq!(again.instructions, edited.instructions);
-        assert_eq!(again.turn_reminder, "");
+        assert_eq!(edited.instructions, expected);
     }
 
     #[test]
-    fn stored_call_user_parts_load_as_generic_tool_calls() {
+    fn the_terminal_session_of_a_bot_is_stored_and_cleared() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("pip")).unwrap();
+        assert_eq!(store.terminal(bot.id).unwrap(), None);
+        store.set_terminal(bot.id, Some(SessionId(41))).unwrap();
+        assert_eq!(store.terminal(bot.id).unwrap(), Some(SessionId(41)));
+        assert_eq!(
+            store.bot_with_terminal(SessionId(41)).unwrap(),
+            Some(bot.id)
+        );
+        assert_eq!(store.bot_with_terminal(SessionId(42)).unwrap(), None);
+        store.set_terminal(bot.id, None).unwrap();
+        assert_eq!(store.terminal(bot.id).unwrap(), None);
+        assert!(matches!(
+            store.terminal(BotId(99)),
+            Err(BotsError::NotFound(BotId(99)))
+        ));
+    }
+
+    #[test]
+    fn stored_call_user_and_show_parts_load_as_generic_tool_calls() {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let bot = store.create(spec("caller")).unwrap();
         let placeholder = |sent_at_ms| ChatMessage {
@@ -1672,7 +1707,7 @@ mod tests {
         };
         store.add_message(bot.id, &placeholder(1)).unwrap();
         store.add_message(bot.id, &placeholder(2)).unwrap();
-        let legacy = r#"[{"Text":"Calling"},{"Tool":{"call":3,"action":{"CallUser":{"reason":"prod down","opening_line":"Hi"}},"outcome":{"Text":"CallUser ringing"}}}]"#;
+        let legacy = r##"[{"Text":"Calling"},{"Tool":{"call":3,"action":{"CallUser":{"reason":"prod down","opening_line":"Hi"}},"outcome":{"Text":"CallUser ringing"}}},{"Tool":{"call":4,"action":{"Show":{"title":"Plan","content":"# Plan"}},"outcome":null}}]"##;
         let text_only = r#"[{"Text":"what is CallUser?"}]"#;
         {
             let connection = store.connection();
@@ -1690,11 +1725,11 @@ mod tests {
                 .unwrap();
             connection
                 .execute(
-                    "DELETE FROM meta WHERE key = 'bots_call_user_parts_rewritten'",
+                    "DELETE FROM meta WHERE key IN ('bots_call_user_parts_rewritten', 'bots_show_parts_rewritten')",
                     [],
                 )
                 .unwrap();
-            rewrite_call_user_parts(&connection).unwrap();
+            migrate(&connection).unwrap();
         }
         let history = store.history(bot.id, 10).unwrap();
         assert_eq!(
@@ -1708,6 +1743,14 @@ mod tests {
                         input: r#"{"opening_line":"Hi","reason":"prod down"}"#.to_owned(),
                     },
                     outcome: Some(Outcome::Text("CallUser ringing".to_owned())),
+                },
+                Part::Tool {
+                    call: 4,
+                    action: Action::ToolCall {
+                        name: "show_artifact".to_owned(),
+                        input: r##"{"content":"# Plan","title":"Plan"}"##.to_owned(),
+                    },
+                    outcome: None,
                 },
             ]
         );

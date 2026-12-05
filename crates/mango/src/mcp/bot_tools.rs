@@ -1,10 +1,8 @@
-use std::env;
-
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
-    Action, Artifact, ArtifactKind, Bots, BotsError, BotsRequest, BotsResponse, Computer, Key,
-    MAX_SENT_KEYS, Outcome, ScrollDirection,
+    Action, Bots, BotsError, BotsRequest, BotsResponse, Computer, Key, MAX_SENT_KEYS, Outcome,
+    ScrollDirection,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -13,7 +11,6 @@ use serde_json::{Map, Value, json};
 use super::tools::{Annotations, CallFuture, Content, READS, Tool, WRITES, object, respond, text};
 use crate::command::{CommandError, connect};
 
-const KEY_VARIABLE: &str = "MANGO_BOT_KEY";
 const DEFAULT_WAIT_SECONDS: u32 = 120;
 const DEFAULT_READ_LINES: u32 = 60;
 
@@ -211,32 +208,6 @@ pub fn tools() -> Vec<Tool> {
                         agent: send.agent,
                         keys,
                     })
-                })
-            },
-        },
-        Tool {
-            name: "show_artifact",
-            description: "Show the owner an artifact in the chat: a markdown document, a self-contained HTML page (shown sandboxed, without network) or code.",
-            input_schema: || {
-                object(
-                    json!({
-                        "title": { "type": "string" },
-                        "kind": { "type": "string", "enum": ["markdown", "html", "code"] },
-                        "language": { "type": "string", "description": "Language of code artifacts." },
-                        "content": { "type": "string" },
-                    }),
-                    &["title", "kind", "content"],
-                )
-            },
-            annotations: WRITES,
-            call: |arguments| {
-                act_with(arguments, |artifact: ShowArtifact| {
-                    Ok(Action::Show(Artifact {
-                        title: artifact.title,
-                        kind: artifact.kind.into(),
-                        language: artifact.language,
-                        content: artifact.content,
-                    }))
                 })
             },
         },
@@ -649,13 +620,8 @@ where
 }
 
 async fn act(action: Action) -> Result<Vec<Content>, CommandError> {
-    let key = env::var(KEY_VARIABLE)
-        .map_err(|_| CommandError::Refused(format!("{KEY_VARIABLE} is not set")))?;
     let mut client = connect().await?;
-    match client
-        .request::<Bots>(BotsRequest::Act { key, action })
-        .await?
-    {
+    match client.request::<Bots>(BotsRequest::Act(action)).await? {
         BotsResponse::Acted(Outcome::Text(said)) => Ok(text(said)),
         BotsResponse::Acted(Outcome::Image { png }) => Ok(vec![Content::Image {
             data: STANDARD.encode(png),
@@ -719,33 +685,6 @@ struct SendKeys {
 struct RenameAgent {
     agent: SessionId,
     name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Markdown,
-    Html,
-    Code,
-}
-
-impl From<Kind> for ArtifactKind {
-    fn from(kind: Kind) -> Self {
-        match kind {
-            Kind::Markdown => Self::Markdown,
-            Kind::Html => Self::Html,
-            Kind::Code => Self::Code,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShowArtifact {
-    title: String,
-    kind: Kind,
-    language: Option<String>,
-    content: String,
 }
 
 #[derive(Deserialize)]

@@ -1,16 +1,16 @@
 use serde::{Deserialize, Serialize};
 
 use super::session::{SessionId, SessionInfo};
-use super::{Family, FamilyId, bytes_or_base64};
+use super::{Family, FamilyId, NoEvent, bytes_or_base64};
 
 pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 11;
+    const VERSION: u16 = 12;
     type Request = BotsRequest;
     type Response = BotsResponse;
-    type Event = BotEvent;
+    type Event = NoEvent;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,12 +27,9 @@ pub struct BotSpec {
     pub name: String,
     pub avatar: Avatar,
     pub provider: String,
-    pub model: Option<String>,
     pub effort: Option<String>,
     pub soul: String,
     pub instructions: String,
-    #[serde(default)]
-    pub turn_reminder: String,
     #[serde(default)]
     pub workspace: Option<String>,
     #[serde(default = "PromptKind::all")]
@@ -50,7 +47,7 @@ pub struct Bot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedBot {
     pub bot: Bot,
-    pub replying: bool,
+    pub terminal: Option<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +56,6 @@ pub struct PeerBot {
     pub bot: BotId,
     pub name: String,
     pub provider: String,
-    pub replying: bool,
     pub local: bool,
 }
 
@@ -67,7 +63,6 @@ pub struct PeerBot {
 pub struct Provider {
     pub id: String,
     pub label: String,
-    pub restricted: bool,
     pub status: ProviderStatus,
     pub efforts: Vec<Effort>,
 }
@@ -84,21 +79,6 @@ pub enum ProviderStatus {
         entry: String,
     },
     VaultUnreadable(String),
-    NeedsLogin(Vec<Login>),
-    CannotStart(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Login {
-    pub name: String,
-    pub description: String,
-    pub command: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Model {
-    pub id: String,
-    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,33 +117,6 @@ pub struct ChatMessage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BotImage {
-    pub mime_type: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(with = "bytes_or_base64")]
-    pub data: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BotVideo {
-    pub mime_type: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(with = "bytes_or_base64")]
-    pub data: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BotFile {
-    pub mime_type: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(with = "bytes_or_base64")]
-    pub data: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Part {
     Text(String),
     Reasoning(String),
@@ -193,21 +146,6 @@ pub enum Part {
         size: u64,
         attachment_id: String,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ArtifactKind {
-    Markdown,
-    Html,
-    Code,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Artifact {
-    pub title: String,
-    pub kind: ArtifactKind,
-    pub language: Option<String>,
-    pub content: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,7 +329,6 @@ pub enum Action {
         agent: SessionId,
         seconds: u32,
     },
-    Show(Artifact),
     Remember(String),
     Forget(u32),
     Browse(String),
@@ -557,9 +494,6 @@ pub enum Outcome {
 pub enum BotsRequest {
     List,
     Providers,
-    Models {
-        provider: String,
-    },
     Create(BotSpec),
     Update {
         bot: BotId,
@@ -567,25 +501,13 @@ pub enum BotsRequest {
     },
     Delete(BotId),
     History(BotId),
-    Send {
-        bot: BotId,
-        text: String,
-        #[serde(default)]
-        images: Vec<BotImage>,
-    },
-    Subscribe(BotId),
-    Stop(BotId),
-    Clear(BotId),
     Memory(BotId),
     SetMemory {
         bot: BotId,
         memory: Vec<String>,
     },
     Screen(BotId),
-    Act {
-        key: String,
-        action: Action,
-    },
+    Act(Action),
     SetProviderEnabled {
         provider: String,
         enabled: bool,
@@ -623,7 +545,6 @@ pub enum BotsRequest {
         session: SessionId,
         message: String,
     },
-    Watch,
     ComposioDisconnect {
         bot: BotId,
         toolkit: String,
@@ -643,33 +564,11 @@ pub enum BotsRequest {
         from_name: String,
         message: String,
     },
-    SendWithAttachments {
-        bot: BotId,
-        text: String,
-        #[serde(default)]
-        images: Vec<BotImage>,
-        #[serde(default)]
-        videos: Vec<BotVideo>,
-    },
-    Attachment {
-        bot: BotId,
-        id: String,
-    },
     CreateWorker {
         bot: BotId,
         name: String,
         cwd: Option<String>,
         command: Vec<String>,
-    },
-    SendWithFiles {
-        bot: BotId,
-        text: String,
-        #[serde(default)]
-        images: Vec<BotImage>,
-        #[serde(default)]
-        videos: Vec<BotVideo>,
-        #[serde(default)]
-        files: Vec<BotFile>,
     },
     LocalMcpSet {
         bot: BotId,
@@ -678,20 +577,16 @@ pub enum BotsRequest {
         enabled: bool,
     },
     Refresh(BotId),
+    Terminal(BotId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BotsResponse {
     Bots(Vec<ListedBot>),
     Providers(Vec<Provider>),
-    Models(Vec<Model>),
     Bot(Bot),
     Accepted,
-    Idle,
-    History {
-        messages: Vec<ChatMessage>,
-        replying: Option<Vec<Part>>,
-    },
+    History(Vec<ChatMessage>),
     Memory(Vec<String>),
     Acted(Outcome),
     ComposioStatus(ComposioOverview),
@@ -706,25 +601,8 @@ pub enum BotsResponse {
         bot: BotId,
         name: String,
     },
-    Attachment {
-        mime_type: String,
-        #[serde(default)]
-        name: Option<String>,
-        #[serde(with = "bytes_or_base64")]
-        data: Vec<u8>,
-    },
     Worker(SessionInfo),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BotEvent {
-    Text(String),
-    Reasoning(String),
-    ToolStarted { call: u64, action: Action },
-    ToolEnded { call: u64, outcome: Outcome },
-    Finished,
-    Failed(String),
-    Report { bot: BotId, message: ChatMessage },
+    Terminal(SessionInfo),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -732,7 +610,6 @@ pub enum BotsError {
     NotFound(BotId),
     UnknownProvider(String),
     Unusable { provider: String, reason: String },
-    Busy(BotId),
     Agent(String),
     Refused(String),
     Storage(String),
@@ -766,20 +643,19 @@ mod tests {
     }
 
     #[test]
-    fn postcard_discriminants_remain_backwards_compatible() {
+    fn postcard_discriminants_stay_stable() {
         assert_eq!(postcard::to_stdvec(&BotsRequest::List).unwrap(), vec![0]);
-        assert_eq!(postcard::to_stdvec(&BotsRequest::Watch).unwrap(), vec![26]);
         assert_eq!(
             postcard::to_stdvec(&BotsRequest::ComposioDisconnect {
                 bot: BotId(1),
                 toolkit: "github".to_owned(),
             })
             .unwrap()[0],
-            27
+            21
         );
         assert_eq!(
             postcard::to_stdvec(&BotsRequest::ListPeers).unwrap(),
-            vec![28]
+            vec![22]
         );
         assert_eq!(postcard::to_stdvec(&Role::User).unwrap(), vec![0]);
         assert_eq!(postcard::to_stdvec(&Role::Compaction).unwrap(), vec![3]);
@@ -808,7 +684,7 @@ mod tests {
         let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, create_task);
         assert_eq!(postcard::to_stdvec(&Action::Agents).unwrap(), vec![0]);
-        assert_eq!(postcard::to_stdvec(&Action::Bots).unwrap(), vec![16]);
+        assert_eq!(postcard::to_stdvec(&Action::Bots).unwrap(), vec![15]);
         let agent = SessionId(1);
         assert_eq!(
             postcard::to_stdvec(&Action::RenameAgent {
@@ -816,11 +692,11 @@ mod tests {
                 name: String::new(),
             })
             .unwrap()[0],
-            19
+            18
         );
         assert_eq!(
             postcard::to_stdvec(&Action::AgentPrompt { agent }).unwrap()[0],
-            20
+            19
         );
         assert_eq!(
             postcard::to_stdvec(&Action::SendKeys {
@@ -828,7 +704,7 @@ mod tests {
                 keys: vec![Key::Enter, Key::CtrlC],
             })
             .unwrap(),
-            vec![21, 1, 2, 0, 12]
+            vec![20, 1, 2, 0, 12]
         );
 
         let incoming = BotsRequest::ReceivePeerMessage {
@@ -851,47 +727,6 @@ mod tests {
         let decoded: BotsResponse = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, delivered);
 
-        let legacy_send = BotsRequest::Send {
-            bot: BotId(1),
-            text: "hi".to_owned(),
-            images: Vec::new(),
-        };
-        assert_eq!(postcard::to_stdvec(&legacy_send).unwrap()[0], 7);
-
-        let video_send = BotsRequest::SendWithAttachments {
-            bot: BotId(1),
-            text: "check clip".to_owned(),
-            images: Vec::new(),
-            videos: vec![BotVideo {
-                mime_type: "video/mp4".to_owned(),
-                name: Some("clip.mp4".to_owned()),
-                data: vec![0, 0, 0, 24, b'f', b't', b'y', b'p'],
-            }],
-        };
-        let encoded = postcard::to_stdvec(&video_send).unwrap();
-        assert_eq!(encoded[0], 31);
-        let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
-        assert_eq!(decoded, video_send);
-
-        let fetch = BotsRequest::Attachment {
-            bot: BotId(1),
-            id: "100-0-clip.mp4".to_owned(),
-        };
-        let encoded = postcard::to_stdvec(&fetch).unwrap();
-        assert_eq!(encoded[0], 32);
-        let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
-        assert_eq!(decoded, fetch);
-
-        let attachment = BotsResponse::Attachment {
-            mime_type: "video/mp4".to_owned(),
-            name: Some("100-0-clip.mp4".to_owned()),
-            data: vec![1, 2, 3, 4],
-        };
-        let encoded = postcard::to_stdvec(&attachment).unwrap();
-        assert_eq!(encoded[0], 17);
-        let decoded: BotsResponse = postcard::from_bytes(&encoded).unwrap();
-        assert_eq!(decoded, attachment);
-
         let create_worker = BotsRequest::CreateWorker {
             bot: BotId(1),
             name: "builder".to_owned(),
@@ -899,25 +734,18 @@ mod tests {
             command: vec!["cat".to_owned()],
         };
         let encoded = postcard::to_stdvec(&create_worker).unwrap();
-        assert_eq!(encoded[0], 33);
+        assert_eq!(encoded[0], 25);
         let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, create_worker);
 
-        let with_files = BotsRequest::SendWithFiles {
-            bot: BotId(1),
-            text: "read this".to_owned(),
-            images: Vec::new(),
-            videos: Vec::new(),
-            files: vec![BotFile {
-                mime_type: "application/pdf".to_owned(),
-                name: Some("doc.pdf".to_owned()),
-                data: vec![37, 80, 68, 70],
-            }],
-        };
-        let encoded = postcard::to_stdvec(&with_files).unwrap();
-        assert_eq!(encoded[0], 34);
-        let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
-        assert_eq!(decoded, with_files);
+        for request in [
+            BotsRequest::Terminal(BotId(1)),
+            BotsRequest::Act(Action::Agents),
+        ] {
+            let encoded = postcard::to_stdvec(&request).unwrap();
+            let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
+            assert_eq!(decoded, request);
+        }
 
         let image_part = Part::Image {
             mime_type: "image/png".to_owned(),
@@ -955,18 +783,16 @@ mod tests {
                 color: "#ff6a1a".to_owned(),
             },
             provider: "demo".to_owned(),
-            model: Some("m1".to_owned()),
             effort: Some("high".to_owned()),
             soul: "concise".to_owned(),
             instructions: "custom instructions".to_owned(),
-            turn_reminder: "custom reminder".to_owned(),
             workspace: Some("/home/alice/repo".to_owned()),
             answer_prompts: Vec::new(),
             trust_worker_dirs: false,
         };
         let create = BotsRequest::Create(spec.clone());
         let encoded = postcard::to_stdvec(&create).unwrap();
-        assert_eq!(encoded[0], 3);
+        assert_eq!(encoded[0], 2);
         let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, create);
 
@@ -975,7 +801,7 @@ mod tests {
             tree: true,
         };
         let encoded = postcard::to_stdvec(&close_agent).unwrap();
-        assert_eq!(encoded[0], 18);
+        assert_eq!(encoded[0], 17);
         let decoded: Action = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, close_agent);
     }

@@ -210,11 +210,10 @@ pub(crate) fn format_peer_bots(bots: &[PeerBot]) -> String {
     }
     bots.iter()
         .map(|bot| {
-            let state = if bot.replying { "replying" } else { "idle" };
             let locality = if bot.local { "local" } else { "remote" };
             format!(
-                "{}:{}  {}  provider={}  state={}  ({})",
-                bot.place, bot.bot.0, bot.name, bot.provider, state, locality
+                "{}:{}  {}  provider={}  ({})",
+                bot.place, bot.bot.0, bot.name, bot.provider, locality
             )
         })
         .collect::<Vec<_>>()
@@ -234,7 +233,6 @@ mod tests {
                 bot: BotId(1),
                 name: "Alpha".to_owned(),
                 provider: "provider-a".to_owned(),
-                replying: false,
                 local: true,
             },
             PeerBot {
@@ -242,7 +240,6 @@ mod tests {
                 bot: BotId(1),
                 name: "Beta".to_owned(),
                 provider: "provider-b".to_owned(),
-                replying: true,
                 local: false,
             },
             PeerBot {
@@ -250,7 +247,6 @@ mod tests {
                 bot: BotId(2),
                 name: "Alpha".to_owned(),
                 provider: "provider-c".to_owned(),
-                replying: false,
                 local: false,
             },
         ]
