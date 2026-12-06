@@ -264,7 +264,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v1.9.0** (bots browse in a stealth Chrome with a persistent per-bot profile and owner takeover, the usage bar hides providers that error and adds Z.ai, the bot model picker lists a provider's own models, and bots get full owner-level access to the vault through `mango secret`). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v1.10.0** (each bot runs as a coding-agent terminal with claude, codex or vibe, with old chat history kept read-only in a History dialog; daemon, desktop and iOS must be updated together). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
