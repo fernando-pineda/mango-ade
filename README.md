@@ -264,7 +264,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v1.10.0** (each bot runs as a coding-agent terminal with claude, codex or vibe, with old chat history kept read-only in a History dialog; daemon, desktop and iOS must be updated together). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v1.10.1** (agents start with permissions bypassed, an agent menu with only Scheduled tasks, View screen, Edit agent and Delete agent, a New agent or New terminal choice behind every + button, additional launch parameters per agent, no Composio and no per-agent MCP layer, no stop hooks in `@mango-ade/tools`, and a split refused by the daemon no longer drops the connection; daemon, desktop and iOS must be updated together). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

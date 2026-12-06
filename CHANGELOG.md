@@ -2,6 +2,32 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.10.1 (2026-12-05)
+
+Desktop, iOS and daemon must be updated together: the bots protocol is now version 13.
+
+### Features
+
+- **bots**: every agent CLI (claude, codex, vibe) always starts with permissions bypassed, and claude skips its bypass warning so an agent never blocks on it (#180)
+- **bots**: the agent menu keeps Scheduled tasks, View screen, Edit agent and Delete agent; History, Refresh session and Connect MCPs are removed (#184)
+- **bots**: the create and edit dialog drops the effort selector, instructions, memory and prompt switches and adds an Additional parameters field appended to the CLI launch; owner `--settings` for claude are merged into a private settings file (#184)
+- **bots**: an agent always answers its workers' trust, permission and login prompts and pre-accepts workspace trust, and `create_agent` takes `trust: false` to opt out (#184)
+- **desktop**: the + buttons (sidebar, tab strip, command palette and mobile) offer New agent or New terminal, and the sidebar menu adds New persistent agent (#184)
+
+### Removals
+
+- **bots**: Composio and the per-agent local MCP layer are removed; the agent CLI loads MCP servers from its own config beside the `mango` server (#184)
+- **tools**: stop hooks are removed from `@mango-ade/tools`; session rules and per-turn reminders stay (#181)
+
+### Fixes
+
+- **desktop**: a daemon refusal to split a pane keeps the connection instead of showing "connection lost, reconnecting"; an agent's own terminal can never be split and the owner can split a worker (#183)
+
+### Documentation & Tooling
+
+- **ci**: Rust tests run on cargo-nextest, vitest gets isolated per-worker storage, and the timeline test flake is fixed (#185, #186)
+- **ci**: a job blocks AI attribution in PR commits, title and body (#182)
+
 ## v1.10.0 (2026-12-05)
 
 Desktop, iOS and daemon must be updated together: the bots protocol is now version 12.
