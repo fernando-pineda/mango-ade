@@ -2,6 +2,23 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.10.0 (2026-12-05)
+
+Desktop, iOS and daemon must be updated together: the bots protocol is now version 12.
+
+### Features
+
+- **bots**: each bot is a terminal session running a coding-agent CLI (claude, codex or vibe) in place of the chat; settings and instructions load when its terminal spawns, Mango tools reach the CLI through an injected `mango` MCP server, and scheduled tasks, worker reports and messages from other bots are pasted into the terminal (#178)
+- **bots**: old chat history stays read-only in a History dialog in the bot header menu (#178)
+
+### Removals
+
+- **bots**: the ACP engine, the chat UI, per-bot model selection (the model is picked inside the CLI), `show_artifact`, the desktop keep-alive and the bot reply push notification are removed (#178)
+
+### Fixes
+
+- **bots**: GLM accepts effort and lists its real efforts (#177); the terminal runtime in #178 supersedes this path for the Z.ai provider
+
 ## v1.9.0 (2026-12-04)
 
 ### Features
