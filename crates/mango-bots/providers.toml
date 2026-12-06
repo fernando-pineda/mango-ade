@@ -2,6 +2,7 @@
 id = "claude"
 label = "Claude Code"
 command = "claude"
+aliases = ["claude-code"]
 profile = "claude"
 install = "npm install -g @anthropic-ai/claude-code"
 
