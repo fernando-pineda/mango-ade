@@ -22,7 +22,7 @@ import { SettingsGroup, SettingsRow } from "./settings-row"
 
 type Line = { text: string; tone: "muted" | "error" }
 
-const MISTRAL_HINT = 'Mistral has no usage API. Add a command below named mistral. It prints {"spend": {"today", "week", "month"}} in USD.'
+const MISTRAL_HINT = 'The Mistral API exposes no spend totals. Add a command below named mistral. It prints {"spend": {"today", "week", "month"}} in USD.'
 
 function firstLine(text: string): string {
   return text.split("\n")[0] ?? ""
