@@ -18,7 +18,6 @@ const EVENTS: Record<string, Event["type"]> = {
   BeforeAgent: "invocation",
   BeforeTool: "before",
   AfterTool: "after",
-  AfterAgent: "stop",
 };
 
 function call(input: any): Call | undefined {
@@ -50,13 +49,9 @@ if (import.meta.main) {
     model: String(input.model ?? "gemini"),
     turnStart: type === "invocation",
     call: call(input),
-    canContinue: !input.stop_hook_active,
-    response: () => String(input.prompt_response ?? ""),
   });
   if (type === "before") {
     console.log(JSON.stringify(typeof result.verdict === "object" ? { decision: "deny", reason: result.verdict.deny } : { decision: result.verdict }));
-  } else if (type === "stop" && result.continue) {
-    console.log(JSON.stringify({ decision: "deny", reason: result.continue }));
   } else if (result.message) {
     console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: result.message } }));
   }

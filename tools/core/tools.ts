@@ -9,12 +9,9 @@ export type Context = {
   cwd: string;
   model: string;
   role: string | undefined;
-  turnStarted: number;
   mainThread?: boolean;
   call?: Call;
-  response: () => string;
   mine: Record<string, any>;
-  turn: Record<string, any>;
 };
 export type Check = { state: "ok" | "warn" | "fail"; label: string; detail?: string };
 export type AuthStatus = "signed_in" | "signed_out" | "unknown" | "not_installed";
@@ -40,7 +37,6 @@ export type Tool = {
   gates?: Call["kind"][];
   gate?: (ctx: Context) => Verdict;
   after?: (ctx: Context) => string | null | void;
-  stop?: (ctx: Context) => string | null;
 };
 
 export const NAMES = ["mango-mem", "mango-wiki", "mango-ade", "de-slop-communication", "coding-best-practices", "mango-orchestration"];
@@ -68,7 +64,3 @@ export async function load(names: string[], root = join(import.meta.dir, "..")):
 
 export const active = () => load(NAMES.filter((name) => selection()[name] === "on"));
 export const available = (tool: Tool) => !tool.skill || existsSync(tool.skill.file);
-
-export function changesFiles(call: Call) {
-  return (call.kind === "edit" || call.kind === "write") && !call.path.startsWith(configDir());
-}

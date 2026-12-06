@@ -20,7 +20,6 @@ const EVENTS: Record<string, Event["type"]> = {
   UserPromptSubmit: "invocation",
   PreToolUse: "before",
   PostToolUse: "after",
-  Stop: "stop",
 };
 
 function call(input: any): Call | undefined {
@@ -53,8 +52,6 @@ if (import.meta.main) {
     turnStart: type === "invocation",
     mainThread: input.agent_id && input.agent_id !== "main" ? false : undefined,
     call: call(input),
-    canContinue: !input.stop_hook_active,
-    response: () => String(input.last_assistant_message ?? ""),
   });
   if (type === "before") {
     if (typeof result.verdict === "object") {
@@ -62,8 +59,6 @@ if (import.meta.main) {
     } else if (result.verdict === "allow") {
       console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } }));
     }
-  } else if (type === "stop" && result.continue) {
-    console.log(JSON.stringify({ decision: "block", reason: result.continue }));
   } else if (result.message) {
     console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: result.message } }));
   }

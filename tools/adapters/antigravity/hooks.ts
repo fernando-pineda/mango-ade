@@ -15,7 +15,7 @@ export const TOOL_KINDS: Record<string, Call["kind"]> = {
   list_directory: "search",
   code_search: "search",
 };
-const EVENTS: Record<string, Event["type"]> = { SessionStart: "session", PreInvocation: "invocation", PreToolUse: "before", PostToolUse: "after", Stop: "stop" };
+const EVENTS: Record<string, Event["type"]> = { SessionStart: "session", PreInvocation: "invocation", PreToolUse: "before", PostToolUse: "after" };
 
 function call(input: any): Call | undefined {
   if (!input.toolCall) return undefined;
@@ -31,12 +31,12 @@ function steps(transcript: string) {
   return readFileSync(transcript, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
-const lastReply = (transcript: string) => steps(transcript).findLast((step) => step.source === "MODEL" && step.type === "PLANNER_RESPONSE")?.content ?? "";
 const userSpoke = (transcript: string) => (steps(transcript).findLast((step) => step.source !== "SYSTEM_SDK")?.type ?? "USER_INPUT") === "USER_INPUT";
 
 if (import.meta.main) {
   const input = JSON.parse(await Bun.stdin.text());
   const type = EVENTS[input.hookEventName];
+  if (!type) process.exit(0);
   const result = await handle({
     type,
     harness: "antigravity",
@@ -45,11 +45,8 @@ if (import.meta.main) {
     model: input.modelName,
     turnStart: input.invocationNum === 0 && userSpoke(input.transcriptPath),
     call: call(input),
-    canContinue: !input.continuationActive && input.terminationReason === "NO_TOOL_CALL",
-    response: () => lastReply(input.transcriptPath),
   });
   const message = result.message ? { injectSteps: [{ systemMessage: { systemMessage: result.message } }] } : {};
   if (type === "before") console.log(JSON.stringify(typeof result.verdict === "object" ? { decision: "deny", reason: result.verdict.deny } : { decision: result.verdict }));
-  else if (type === "stop") console.log(JSON.stringify(result.continue ? { decision: "continue", reason: result.continue } : { decision: "stop" }));
   else console.log(JSON.stringify(message));
 }

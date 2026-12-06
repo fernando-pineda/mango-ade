@@ -45,7 +45,6 @@ export function install(tools: Tool[], installed: boolean) {
       PreInvocation: [hook],
       ...(matcher ? { PreToolUse: [{ matcher, hooks: [hook] }] } : {}),
       PostToolUse: [{ matcher: "*", hooks: [hook] }],
-      Stop: [hook],
     };
   }
   if (Object.keys(hooks).length === 0) rmSync(file, { force: true });

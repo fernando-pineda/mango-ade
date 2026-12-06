@@ -449,7 +449,7 @@ describe("hooks: session brief and inbox", () => {
     // pretend this conversation already had a first turn so reminders fire
     const convDir = join(tempDir, ".local", "state", "mango-tools", "conversations");
     mkdirSync(convDir, { recursive: true });
-    writeFileSync(join(convDir, "v9.json"), JSON.stringify({ id: "v9", cwd: repo, started: Date.now(), turns: 2, invocations: 2, tools: {}, denied: 0, asked: 0, state: {}, turn: { _started: Date.now() } }));
+    writeFileSync(join(convDir, "v9.json"), JSON.stringify({ id: "v9", cwd: repo, started: Date.now(), turns: 2, invocations: 2, tools: {}, denied: 0, state: {} }));
     const res = hook("adapters/vibe/hooks.ts", { hook_event_name: "pre_agent", session_id: "v9", cwd: repo, input_kind: "user", prompt: "continue" }, env);
     const out = JSON.parse(res.stdout.toString());
     expect(out.hook_specific_output.additional_context).toContain("Reminders for this turn");
@@ -579,7 +579,7 @@ describe("vibe adapter install", () => {
     writeFileSync(
       script,
       `import { handle } from ${JSON.stringify(join(TOOLS_ROOT, "core", "dispatch.ts"))};\n` +
-        `const res = await handle({ type: "session", harness: "claude", conversation: "cap-test", cwd: ${JSON.stringify(repo)}, model: "claude", response: () => "" });\n` +
+        `const res = await handle({ type: "session", harness: "claude", conversation: "cap-test", cwd: ${JSON.stringify(repo)}, model: "claude" });\n` +
         `console.log(JSON.stringify({ len: res.message?.length ?? 0, triage: res.message?.includes("Triage") ?? false, brief: res.message?.includes("page-39") ?? false }));\n`,
     );
     const res = Bun.spawnSync([BUN_BIN, script], { env, stdout: "pipe", stderr: "pipe" });

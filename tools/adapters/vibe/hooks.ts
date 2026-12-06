@@ -59,8 +59,6 @@ if (import.meta.main) {
     turnStart: type === "invocation" && input.input_kind === "user",
     mainThread: input.parent_session_id ? false : undefined,
     call: call(input),
-    canContinue: true,
-    response: () => String(input.prompt ?? ""),
   });
   if (result.message) {
     console.log(JSON.stringify({ hook_specific_output: { additional_context: result.message } }));

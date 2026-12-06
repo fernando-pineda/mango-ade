@@ -31,7 +31,6 @@ export function install(tools: Tool[], installed: boolean) {
     "UserPromptSubmit",
     ...(matcher ? ["PreToolUse"] : []),
     "PostToolUse",
-    "Stop",
   ];
   mergeCommandHooks(settingsFile(), `bun ${hookScript()}`, events, matcher, installed);
   syncSkills(skillsRoot(), id, tools, installed);

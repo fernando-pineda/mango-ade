@@ -17,7 +17,6 @@ export async function stats() {
         "model calls per turn": (sum(list, (c) => c.invocations) / turns).toFixed(1),
         "tool calls per turn": (sum(list, (c) => sum(Object.values(c.tools), (n) => n)) / turns).toFixed(1),
         rejected: sum(list, (c) => c.denied),
-        "asked to continue": sum(list, (c) => c.asked),
       };
     }),
   );
