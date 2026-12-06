@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.10.2 (2026-12-06)
+
+### Fixes
+
+- **bots**: `create_agent` resolves the requested program through provider ids and aliases, so `claude-code` launches the `claude` binary, and an unknown program is refused before the session is created with a clear "not on the login shell PATH" error instead of a failed holder launch (#189)
+
 ## v1.10.1 (2026-12-05)
 
 Desktop, iOS and daemon must be updated together: the bots protocol is now version 13.
