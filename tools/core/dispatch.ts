@@ -13,7 +13,7 @@ const clipAfter = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max)}\n... truncated; run \`mango inbox --last 20\` for the full history ...` : text;
 
 export type Event = {
-  type: "session" | "invocation" | "before" | "after" | "stop";
+  type: "session" | "invocation" | "before" | "after";
   harness: string;
   conversation: string;
   cwd: string;
@@ -21,39 +21,30 @@ export type Event = {
   turnStart?: boolean;
   mainThread?: boolean;
   call?: Call;
-  canContinue?: boolean;
-  response: () => string;
 };
-export type Result = { message?: string; verdict?: { deny: string } | "allow" | "ask"; continue?: string };
+export type Result = { message?: string; verdict?: { deny: string } | "allow" | "ask" };
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n... cut at ${max} characters ...` : text);
 
 export async function handle(event: Event): Promise<Result> {
   const tools = await active();
   const file = join(STATE, "conversations", `${event.conversation}.json`);
-  const conv = readJson(file, { id: event.conversation, cwd: event.cwd, started: Date.now(), turns: 0, invocations: 0, tools: {}, denied: 0, asked: 0, state: {}, turn: {} });
+  const conv = readJson(file, { id: event.conversation, cwd: event.cwd, started: Date.now(), turns: 0, invocations: 0, tools: {}, denied: 0, state: {} });
   conv.model = event.model;
   conv.active = tools.map((tool) => tool.name);
   conv.updated = Date.now();
   if (event.type === "invocation") {
     conv.invocations += 1;
-    if (event.turnStart) {
-      conv.turns += 1;
-      conv.turn = { _started: Date.now() };
-    }
+    if (event.turnStart) conv.turns += 1;
   }
-  const turnStarted = typeof conv.turn._started === "number" ? conv.turn._started : conv.started;
   const context = (name: string): Context => ({
     harness: event.harness,
     cwd: event.cwd,
     model: event.model,
     role: process.env.MANGO_ROLE,
-    turnStarted,
     mainThread: event.mainThread,
     call: event.call,
-    response: event.response,
     mine: (conv.state[name] ??= {}),
-    turn: (conv.turn[name] ??= {}),
   });
   const each = <T>(pick: (tool: (typeof tools)[number], ctx: Context) => T) => tools.map((tool) => pick(tool, context(tool.name))).filter((value) => value !== undefined && value !== null && value !== "") as NonNullable<T>[];
   const result: Result = {};
@@ -88,14 +79,6 @@ export async function handle(event: Event): Promise<Result> {
       return typeof out === "string" && out ? clipAfter(out, AFTER_CHARS) : undefined;
     });
     if (notes.length) result.message = notes.join("\n\n");
-  }
-  if (event.type === "stop" && event.canContinue && !conv.turn.asked) {
-    const requests = each((tool, ctx) => tool.stop?.(ctx));
-    if (requests.length) {
-      conv.turn.asked = true;
-      conv.asked += 1;
-      result.continue = requests.join("\n");
-    }
   }
 
   writeJson(file, conv);

@@ -1,9 +1,6 @@
-import { join, resolve } from "node:path";
-import { bucketOfFile, dirAnchor, markMemorySaved, slug, wasMemorySavedSince, WIKI_ROOT } from "../core/paths.ts";
+import { join } from "node:path";
 import { type Context, type Tool } from "../core/tools.ts";
-import { GLOBAL_BUCKET, bucketInfo, formatForOutput, memoriesFor } from "./lib.ts";
-
-const WORK_CALLS = 3;
+import { bucketInfo, formatForOutput, memoriesFor } from "./lib.ts";
 
 function session({ cwd }: Context) {
   const info = bucketInfo({ cwd });
@@ -26,25 +23,6 @@ function reminder() {
   return "mango-mem: check `mango-mem for <path>` before editing an area; save decisions, corrections and non-code facts in this turn via `mango-mem set` without asking; fix or remove outdated memories.";
 }
 
-function after({ call, cwd, turn, turnStarted }: Context) {
-  turn.calls = (turn.calls ?? 0) + 1;
-  if (call && (call.kind === "edit" || call.kind === "write") && call.path) {
-    const bucket = bucketOfFile(resolve(cwd, call.path));
-    if (bucket) {
-      markMemorySaved(bucket);
-      turn.saved = true;
-    }
-  }
-  const info = bucketInfo({ cwd });
-  const wikiBucket = join(WIKI_ROOT, slug(info.mainRoot || dirAnchor(cwd)));
-  if (wasMemorySavedSince([info.dir, GLOBAL_BUCKET, wikiBucket], turnStarted)) turn.saved = true;
-}
-
-const stop = ({ turn }: Context) =>
-  (turn.calls ?? 0) >= WORK_CALLS && !turn.saved
-    ? `mango-mem: this turn took ${turn.calls} tool calls and saved no memory or wiki page. Save now via \`mango-mem set\` (or \`mango-wiki set\` when that tool is installed) what a new session would have to find out again: a decision or correction from the user, how to reach a machine or service, where something lives outside the repository, or a procedure that worked. Update the entry that already covers it. If the turn produced nothing of that kind, finish.`
-    : null;
-
 export default {
   name: "mango-mem",
   description: "Markdown memories with path scoping and CLI.",
@@ -53,6 +31,4 @@ export default {
   session,
   brief,
   reminder,
-  after,
-  stop,
 } satisfies Tool;

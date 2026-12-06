@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { MEMORY_ROOT, markMemorySaved } from "../core/paths.ts";
+import { MEMORY_ROOT } from "../core/paths.ts";
 import {
   createStore,
   normalizePaths,
@@ -40,7 +40,6 @@ const store = createStore({
   defaultType: "project",
   requireDescription: true,
   globalBucket: GLOBAL_BUCKET,
-  onSaved: markMemorySaved,
 });
 
 export function parseMemoryType(value: string): MemoryType {

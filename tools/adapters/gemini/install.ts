@@ -31,7 +31,6 @@ export function install(tools: Tool[], installed: boolean) {
     "BeforeAgent",
     ...(matcher ? ["BeforeTool"] : []),
     "AfterTool",
-    "AfterAgent",
   ];
   mergeCommandHooks(settingsFile(), `bun ${hookScript()}`, events, matcher, installed);
   syncSkills(skillsRoot(), id, tools, installed);

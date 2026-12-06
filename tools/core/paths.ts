@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 const currentHome = () => process.env.HOME || homedir();
 export const configDir = () => join(process.env.XDG_CONFIG_HOME || join(currentHome(), ".config"), "mango-tools");
@@ -12,7 +12,6 @@ export const STATE = stateDir();
 export const MEMORY_ROOT = join(CONFIG, "memory");
 export const WIKI_ROOT = join(CONFIG, "wiki");
 
-const SAVED_MARK = ".saved";
 const MAX_SYMLINK_DEPTH = 40;
 
 export const tilde = (path: string) => path.replace(currentHome(), "~");
@@ -89,32 +88,4 @@ export function mainRoot(cwd = process.cwd()) {
 
 export function repoRoots(cwd = process.cwd()): { root: string; main: string } {
   return { root: projectRoot(cwd), main: mainRoot(cwd) };
-}
-
-export function bucketOfFile(fullPath: string): string | null {
-  const root = realPath(MEMORY_ROOT);
-  const full = realPath(fullPath);
-  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
-  if (!full.startsWith(prefix)) return null;
-  const rel = full.slice(prefix.length);
-  const bucket = rel.split(sep)[0];
-  if (!bucket || bucket === "." || bucket === "..") return null;
-  return join(MEMORY_ROOT, bucket);
-}
-
-export function markMemorySaved(bucketDir: string): void {
-  const file = join(STATE, "memory", `${slug(bucketDir)}${SAVED_MARK}`);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${Date.now()}\n`);
-}
-
-export function wasMemorySavedSince(bucketDirs: string[], since: number): boolean {
-  for (const dir of bucketDirs) {
-    const file = join(STATE, "memory", `${slug(dir)}${SAVED_MARK}`);
-    if (!existsSync(file)) continue;
-    const raw = readFileSync(file, "utf8").trim();
-    const ts = Number(raw);
-    if (Number.isFinite(ts) && ts >= since) return true;
-  }
-  return false;
 }

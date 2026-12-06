@@ -1,9 +1,8 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG, mainRoot, slug } from "../core/paths.ts";
-import { changesFiles, type Context, type Tool } from "../core/tools.ts";
+import type { Context, Tool } from "../core/tools.ts";
 
-const CHECK = /\b(test|tests|spec|lint|eslint|biome|clippy|check|tsc|typecheck|mypy|pyright|ruff|vet|build|compile|pytest|jest|vitest|rspec|phpunit|validate)\b/i;
 const AGENT = { antigravity: "antigravity-cli" } as Record<string, string>;
 const packOf = (cwd: string) => join(CONFIG, "packs", slug(mainRoot(cwd)), "review-pack.md");
 
@@ -26,13 +25,6 @@ function session({ cwd, harness }: Context) {
 
 const reminder = () => "coding-best-practices: local pattern, DRY, no speculative abstraction, no explanatory comments, APIs checked against installed source or official docs, best-practice skill for the stack, project checks run before finishing.";
 
-function after({ call, turn }: Context) {
-  if (changesFiles(call!)) turn.changed = true;
-  if (call!.kind === "shell" && CHECK.test(call!.command)) turn.checked = true;
-}
-
-const stop = ({ turn }: Context) => (turn.changed && !turn.checked ? "coding-best-practices: this turn changed files and ran no check. Run the project's tests, lint, types or build for what you changed and fix what fails. If the project has no check for it, say so and finish." : null);
-
 export default {
   name: "coding-best-practices",
   description: "Code rules, best-practice skills per stack, checks.",
@@ -40,6 +32,4 @@ export default {
   skill: { name: "coding-best-practices", file: join(import.meta.dir, "SKILL.md") },
   session,
   reminder,
-  after,
-  stop,
 } satisfies Tool;

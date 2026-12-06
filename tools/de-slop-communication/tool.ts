@@ -1,12 +1,5 @@
 import { join } from "node:path";
-import type { Context, Tool } from "../core/tools.ts";
-
-const OPENER = /^\W*(great|perfect|excellent|absolutely|certainly|sure|of course|good question|great question|claro|perfecto|excelente|por supuesto|buena pregunta)\b[^\n]{0,40}[!.,:]/i;
-const CHECKS: [string, (text: string) => boolean][] = [
-  ["emojis", (text) => /\p{Extended_Pictographic}/u.test(text)],
-  ["em dashes", (text) => text.includes("\u2014")],
-  ["a filler opener", (text) => OPENER.test(text)],
-];
+import type { Tool } from "../core/tools.ts";
 
 const session = () =>
   [
@@ -24,17 +17,10 @@ const session = () =>
 
 const reminder = () => "de-slop-communication: user's language, brief, each point once, no emojis, no em dashes, no filler openers, only what you verified, one recommendation.";
 
-function stop({ response }: Context) {
-  const prose = response().replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
-  const found = CHECKS.filter(([, test]) => test(prose)).map(([label]) => label);
-  return found.length ? `de-slop-communication: your reply has ${found.join(" and ")}. Send the reply again without them, same content.` : null;
-}
-
 export default {
   name: "de-slop-communication",
   description: "Writing rules: brief, plain, verified, no filler.",
   skill: { name: "de-slop-communication", file: join(import.meta.dir, "SKILL.md") },
   session,
   reminder,
-  stop,
 } satisfies Tool;
