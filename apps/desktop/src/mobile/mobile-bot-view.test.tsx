@@ -484,16 +484,8 @@ vi.mock("@/bots/ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-vi.mock("@/bots/composio-dialog", () => ({
-  ComposioDialog: ({ open }: { open: boolean }) => (open ? <div data-mock-composio-open="" /> : null),
-}))
-
 vi.mock("@/bots/tasks-dialog", () => ({
   TasksDialog: ({ open }: { open: boolean }) => (open ? <div data-mock-tasks-open="" /> : null),
-}))
-
-vi.mock("@/bots/history-dialog", () => ({
-  HistoryDialog: ({ open }: { open: boolean }) => (open ? <div data-mock-history-open="" /> : null),
 }))
 
 vi.mock("@/bots/screen-dialog", () => ({
@@ -522,6 +514,7 @@ const TEST_BOT: Bot = {
     effort: null,
     soul: "",
     instructions: "",
+    extra_args: "",
   },
 }
 
@@ -572,7 +565,7 @@ describe("MobileBotView header actions menu", () => {
     vi.unstubAllGlobals()
   })
 
-  it("shows the start terminal state and wires Connect MCPs, Scheduled tasks, View screen, History, Edit bot, and Delete bot from header menu", async () => {
+  it("shows the start terminal state and wires Scheduled tasks, View screen, Edit agent, and Delete agent from header menu and offers nothing else", async () => {
     const root = createRoot(harness.container as unknown as HTMLElement)
     try {
       await act(async () => {
@@ -582,7 +575,6 @@ describe("MobileBotView header actions menu", () => {
 
       expect(harness.container.querySelector('[data-bot-terminal="none"]')).not.toBeNull()
       expect(harness.container.querySelector("[data-composer-toggle]")).toBeNull()
-      expect(harness.container.querySelector("[data-connect-mcps]")).toBeNull()
 
       const openMenu = () => {
         const trigger = harness.container.querySelector("[data-bot-actions-trigger]")
@@ -593,19 +585,17 @@ describe("MobileBotView header actions menu", () => {
       }
 
       openMenu()
-      expect(harness.doc.querySelector('[data-bot-action="connect-mcps"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="scheduled-tasks"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="view-screen"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="history"]')).not.toBeNull()
+      expect([...harness.doc.querySelectorAll("[data-bot-action]")].map((item) => item.getAttribute("data-bot-action"))).toEqual([
+        "scheduled-tasks",
+        "view-screen",
+        "edit-bot",
+        "delete-bot",
+      ])
       expect(harness.doc.querySelector('[data-bot-action="edit-bot"]')).not.toBeNull()
       expect(harness.doc.querySelector('[data-bot-action="delete-bot"]')).not.toBeNull()
 
-      act(() => {
-        harness.doc.querySelector('[data-bot-action="connect-mcps"]')?.click()
-      })
-      expect(harness.container.querySelector("[data-mock-composio-open]")).not.toBeNull()
-
-      openMenu()
       act(() => {
         harness.doc.querySelector('[data-bot-action="scheduled-tasks"]')?.click()
       })
@@ -616,12 +606,6 @@ describe("MobileBotView header actions menu", () => {
         harness.doc.querySelector('[data-bot-action="view-screen"]')?.click()
       })
       expect(harness.container.querySelector("[data-mock-screen-open]")).not.toBeNull()
-
-      openMenu()
-      act(() => {
-        harness.doc.querySelector('[data-bot-action="history"]')?.click()
-      })
-      expect(harness.container.querySelector("[data-mock-history-open]")).not.toBeNull()
 
       openMenu()
       act(() => {

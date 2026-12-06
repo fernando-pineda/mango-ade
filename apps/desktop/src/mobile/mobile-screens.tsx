@@ -21,7 +21,7 @@ import { XIcon } from "@/components/animate-ui/icons/x"
 import { PlaceSwitch } from "@/components/place-switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
-import { ProviderPicker, useAgentProviders } from "@/dialogs/new-agent-dialog"
+import { ProviderPicker, sessionRequest, sessionTitle, TERMINAL_NAME, useAgentProviders } from "@/dialogs/new-agent-dialog"
 import { childOf, parentOf } from "@/dialogs/directory-path"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
@@ -56,6 +56,7 @@ import { ProvidersSection } from "@/settings/providers-section"
 import { SkillSection } from "@/settings/skill-section"
 import { UpdatesSection } from "@/settings/updates-section"
 import { UsageSection } from "@/settings/usage-section"
+import type { SessionKind } from "@/state/new-session"
 import { placesStore } from "@/state/places"
 import { checkForUpdates, updatesStore } from "@/state/updates"
 import { settingsSectionStore, viewStore, type SettingsSection } from "@/state/view"
@@ -98,10 +99,12 @@ function RemotePlaceSwitch({
 
 export function MobileNewAgentDialog({
   open,
+  kind = "agent",
   onOpenChange,
   worker = null,
 }: {
   open: boolean
+  kind?: SessionKind
   onOpenChange: (open: boolean) => void
   worker?: { place: PlaceId; bot: number } | null
 }) {
@@ -115,8 +118,9 @@ export function MobileNewAgentDialog({
   const { place: chosenPlace, setPlace } = useChosenRemote(remotes)
   const place = worker?.place ?? chosenPlace
   const home = usePlaceHome(place ?? undefined)
-  const { providers, loading } = useAgentProviders(open ? (place ?? undefined) : undefined)
-  const ready = name.trim() !== "" && place !== null && !busy
+  const { providers, loading } = useAgentProviders(open && kind === "agent" ? (place ?? undefined) : undefined)
+  const request = sessionRequest(kind, name, line)
+  const ready = request !== null && place !== null && !busy
 
   const reset = () => {
     setName("")
@@ -133,9 +137,9 @@ export function MobileNewAgentDialog({
     setError(null)
     try {
       if (worker) {
-        await newBotWorker(worker.place, worker.bot, name.trim(), cwd === "" ? null : cwd, line)
+        await newBotWorker(worker.place, worker.bot, request.name, cwd === "" ? null : cwd, request.line)
       } else {
-        await newAgent(place, name.trim(), cwd === "" ? null : cwd, line)
+        await newAgent(place, request.name, cwd === "" ? null : cwd, request.line)
       }
       reset()
       onOpenChange(false)
@@ -156,7 +160,7 @@ export function MobileNewAgentDialog({
     >
       <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-3xl border-white/[0.11] bg-[#111114] p-5 text-white">
         <DialogTitle className="mb-4 text-[16px] font-semibold">
-          {worker ? "New worker" : "New agent"}
+          {sessionTitle(kind, worker !== null)}
           {place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}
         </DialogTitle>
         {worker ? null : <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />}
@@ -172,7 +176,7 @@ export function MobileNewAgentDialog({
             <Input
               autoFocus
               name="name"
-              placeholder="refactor-auth"
+              placeholder={kind === "terminal" ? TERMINAL_NAME : "refactor-auth"}
               value={name}
               onChange={(event) => {
                 setName(event.target.value)
@@ -187,34 +191,38 @@ export function MobileNewAgentDialog({
               <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
             )}
           </div>
-          <ProviderPicker
-            darkSurface
-            loading={loading}
-            providers={providers}
-            selectedId={selectedProvider}
-            onSelectCustom={() => {
-              setSelectedProvider("__custom__")
-              setLine("")
-            }}
-            onSelectProvider={(provider) => {
-              setSelectedProvider(provider.id)
-              setLine(provider.defaultCommand.join(" "))
-            }}
-          />
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-white/60">Command</span>
-            <Input
-              name="command"
-              placeholder="Login shell"
-              value={line}
-              onChange={(event) => {
-                const next = event.target.value
-                setLine(next)
-                const matched = providers.find((item) => item.installed && item.defaultCommand.join(" ") === next.trim())
-                setSelectedProvider(matched ? matched.id : "__custom__")
+          {kind === "terminal" ? null : (
+            <>
+            <ProviderPicker
+              darkSurface
+              loading={loading}
+              providers={providers}
+              selectedId={selectedProvider}
+              onSelectCustom={() => {
+                setSelectedProvider("__custom__")
+                setLine("")
+              }}
+              onSelectProvider={(provider) => {
+                setSelectedProvider(provider.id)
+                setLine(provider.defaultCommand.join(" "))
               }}
             />
-          </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[12px] text-white/60">Command</span>
+              <Input
+                name="command"
+                placeholder="Login shell"
+                value={line}
+                onChange={(event) => {
+                  const next = event.target.value
+                  setLine(next)
+                  const matched = providers.find((item) => item.installed && item.defaultCommand.join(" ") === next.trim())
+                  setSelectedProvider(matched ? matched.id : "__custom__")
+                }}
+              />
+            </label>
+            </>
+          )}
           {error ? (
             <p className="text-[12px] text-red-400" role="alert">
               {error}
@@ -228,7 +236,7 @@ export function MobileNewAgentDialog({
             </DialogClose>
             <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
               {busy ? <LoaderIcon animate loop size={13} /> : null}
-              {busy ? "Starting…" : "Start agent"}
+              {busy ? "Starting…" : kind === "terminal" ? "Start terminal" : "Start agent"}
             </Button>
           </div>
         </form>

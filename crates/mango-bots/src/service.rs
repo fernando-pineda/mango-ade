@@ -8,12 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
-use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Service, random_hex};
+use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Service};
 use mango_protocol::bots::{
     Action, BlockingPrompt, Bot, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse,
-    ComposioConnectionState, Computer, DiscoveredMcp, Key, KeysSent, ListedBot, MAX_SENT_KEYS,
-    Outcome, PeerBot, PromptKind, Provider, ProviderStatus, Schedule, ScheduledTask,
-    ScheduledTaskSpec, TaskRunStatus,
+    Computer, Key, KeysSent, ListedBot, MAX_SENT_KEYS, Outcome, PeerBot, PromptKind, Provider,
+    ProviderStatus, Schedule, ScheduledTask, ScheduledTaskSpec, TaskRunStatus,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -21,20 +20,17 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::address::public_web_address;
-use crate::composio::{self, COMPOSIO_VAULT_ENTRY, ComposioClient};
 use crate::context;
 use crate::knowledge;
-use crate::local_mcp::{self, LocalServer};
 use crate::peers::{format_peer_bots, resolve_target};
-use crate::profiles::Spawn;
+use crate::profiles::{self, Spawn};
 use crate::providers::{self, ProviderSpec};
 use crate::schedule::{self, Due};
-use crate::store::{BotComposioBinding, Store};
+use crate::store::Store;
 use crate::web_search;
 
 const DATABASE: &str = "bots.sqlite3";
 pub const DEFAULT_MAX_WORKERS: usize = 8;
-const LOCAL_MCP_PROBE_TTL: Duration = Duration::from_secs(60);
 const HISTORY: u32 = 100;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_READ_LINES: u32 = 500;
@@ -182,8 +178,6 @@ pub struct BotsConfig {
     pub providers_file: PathBuf,
     pub mango_program: PathBuf,
     pub daemon_socket: PathBuf,
-    pub composio_base_url: Option<String>,
-    pub mcp_home: Option<PathBuf>,
     pub task_poll_interval: Option<Duration>,
     pub max_workers: usize,
     pub tool_names: Vec<String>,
@@ -232,15 +226,10 @@ struct Shared<H> {
     config: BotsConfig,
     host: H,
     store: Store,
-    composio: ComposioClient,
     live: Mutex<Live>,
     spawning: Mutex<HashMap<BotId, Arc<tokio::sync::Mutex<()>>>>,
-    local_probes: Mutex<HashMap<LocalMcpKey, LocalMcpProbe>>,
     task_poll: Duration,
 }
-
-type LocalMcpKey = (BotId, String, String);
-type LocalMcpProbe = (Instant, Result<u32, String>);
 
 #[derive(Default)]
 struct Live {
@@ -268,16 +257,13 @@ impl<H: Host> BotsService<H> {
         })?;
         let store = Store::open(&config.state_dir.join(DATABASE))?;
         store.fail_unfinished_tasks()?;
-        let composio = ComposioClient::new(config.composio_base_url.clone());
         let poll_interval = config.task_poll_interval.unwrap_or(DEFAULT_TASK_POLL);
         let shared = Arc::new(Shared {
             config,
             host,
             store,
-            composio,
             live: Mutex::new(Live::default()),
             spawning: Mutex::new(HashMap::new()),
-            local_probes: Mutex::new(HashMap::new()),
             task_poll: poll_interval,
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -370,20 +356,12 @@ impl<H: Host> Service for BotsService<H> {
             }
             BotsRequest::History(bot) => shared.history(bot),
             BotsRequest::Memory(bot) => shared.memory(bot),
-            BotsRequest::SetMemory { bot, memory } => shared.set_memory(bot, &memory),
             BotsRequest::Screen(bot) => shared.screen(bot).await,
             BotsRequest::Act(action) => shared.clone().act(caller, action).await,
             BotsRequest::SetProviderEnabled { provider, enabled } => {
                 shared.set_provider_enabled(&provider, enabled).await
             }
             BotsRequest::CheckProviders => Ok(shared.check_providers().await),
-            BotsRequest::ComposioStatus(bot) => shared.composio_status(bot).await,
-            BotsRequest::ComposioConnect { bot, toolkit } => {
-                shared.composio_connect(bot, &toolkit).await
-            }
-            BotsRequest::ComposioActions { bot, toolkit } => {
-                shared.composio_actions(bot, &toolkit).await
-            }
             BotsRequest::ListTasks(bot) => shared.list_tasks(bot),
             BotsRequest::CreateTask { bot, spec } => {
                 shared.create_task(bot, spec).map(BotsResponse::Task)
@@ -400,15 +378,6 @@ impl<H: Host> Service for BotsService<H> {
                 session,
                 message,
             } => shared.clone().report(bot, session, &message).await,
-            BotsRequest::ComposioDisconnect { bot, toolkit } => {
-                shared.composio_disconnect(bot, &toolkit).await
-            }
-            BotsRequest::LocalMcpSet {
-                bot,
-                name,
-                path,
-                enabled,
-            } => shared.local_mcp_set(bot, &name, &path, enabled).await,
             BotsRequest::ListPeers => shared.list_peers().await,
             BotsRequest::ReceivePeerMessage {
                 bot,
@@ -588,17 +557,31 @@ impl<H: Host> Shared<H> {
         let dir = self.spawn_dir(bot.id);
         remove_dir(&dir).map_err(storage)?;
         private_dir(&dir).map_err(storage)?;
+        let cwd = match &bot.spec.workspace {
+            Some(dir) => dir.clone(),
+            None => {
+                let workspace = self.workspace(bot.id);
+                private_dir(&workspace).map_err(storage)?;
+                workspace.display().to_string()
+            }
+        };
         let instructions = context::system_prompt(bot, &self.store.memory(bot.id)?);
-        let launch = spec.profile.launch(&Spawn {
-            bot: bot.id,
-            name: &bot.spec.name,
-            dir: &dir,
-            mango: &self.config.mango_program,
-            socket: &self.config.daemon_socket,
-            effort: bot.spec.effort.as_deref(),
-            instructions: &instructions,
-            tools: &self.config.tool_names,
-        });
+        let launch = spec
+            .profile
+            .launch(&Spawn {
+                bot: bot.id,
+                name: &bot.spec.name,
+                dir: &dir,
+                mango: &self.config.mango_program,
+                socket: &self.config.daemon_socket,
+                effort: bot.spec.effort.as_deref(),
+                instructions: &instructions,
+                tools: &self.config.tool_names,
+                cwd: Path::new(&cwd),
+                extra_args: &profiles::split_args(&bot.spec.extra_args)
+                    .map_err(BotsError::Refused)?,
+            })
+            .map_err(BotsError::Refused)?;
         for (path, content) in &launch.files {
             write_private(path, content).map_err(storage)?;
         }
@@ -618,14 +601,6 @@ impl<H: Host> Shared<H> {
                 vault.push((variable, entry));
             }
         }
-        let cwd = match &bot.spec.workspace {
-            Some(dir) => dir.clone(),
-            None => {
-                let workspace = self.workspace(bot.id);
-                private_dir(&workspace).map_err(storage)?;
-                workspace.display().to_string()
-            }
-        };
         let created = self
             .host
             .create_agent(
@@ -739,12 +714,6 @@ impl<H: Host> Shared<H> {
     fn memory(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
         Ok(BotsResponse::Memory(self.store.memory(bot)?))
-    }
-
-    fn set_memory(&self, bot: BotId, memory: &[String]) -> Result<BotsResponse, BotsError> {
-        self.store.bot(bot)?;
-        self.store.set_memory(bot, memory)?;
-        Ok(BotsResponse::Accepted)
     }
 
     async fn screen(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
@@ -908,7 +877,7 @@ impl<H: Host> Shared<H> {
                     Some("delivered to the bot terminal"),
                 ),
                 (Some(task), Err(error)) => {
-                    let output = composio::truncate_output(&error, MAX_TASK_OUTPUT_BYTES);
+                    let output = truncate_output(&error, MAX_TASK_OUTPUT_BYTES);
                     self.record_task(task, TaskRunStatus::Failed, None, Some(&output));
                 }
                 (None, Ok(())) => {}
@@ -1235,10 +1204,6 @@ impl<H: Host> Shared<H> {
                 if knowledge::KNOWLEDGE_TOOLS.contains(&name.as_str()) {
                     let input = knowledge::with_default_path(&input, self.project(bot).as_deref())?;
                     self.knowledge(&name, &input).await.map(Outcome::Text)
-                } else if local_mcp::LOCAL_MCP_TOOLS.contains(&name.as_str()) {
-                    self.local_mcp_tool(bot, &name, &input)
-                        .await
-                        .map(Outcome::Text)
                 } else if schedule::SCHEDULE_TOOLS.contains(&name.as_str()) {
                     self.clone()
                         .schedule_tool(bot, &name, &input)
@@ -1247,20 +1212,6 @@ impl<H: Host> Shared<H> {
                 } else {
                     Err("external tool calls cannot be invoked through mango".to_owned())
                 }
-            }
-            Action::ComposioList => {
-                let summary = self.composio_tool_list(bot).await?;
-                Ok(Outcome::Text(summary))
-            }
-            Action::ComposioExecute {
-                toolkit,
-                action,
-                params_json,
-            } => {
-                let output = self
-                    .execute_composio_action(bot, &toolkit, &action, &params_json)
-                    .await?;
-                Ok(Outcome::Text(output))
             }
             Action::CreateAgent {
                 name,
@@ -1344,11 +1295,7 @@ impl<H: Host> Shared<H> {
                 if keys.is_empty() || keys.len() > MAX_SENT_KEYS {
                     return Err(format!("send between 1 and {MAX_SENT_KEYS} keys at a time"));
                 }
-                let record = self.store.bot(bot).map_err(|error| describe(&error))?;
-                let sent = self
-                    .host
-                    .send_keys(agent, &keys, &record.spec.answer_prompts)
-                    .await?;
+                let sent = self.host.send_keys(agent, &keys, &PromptKind::ALL).await?;
                 if let Some(kind) = sent.answered {
                     eprintln!(
                         "bot {} answered the {} prompt of session {} with {} of {keys:?}",
@@ -1399,429 +1346,6 @@ impl<H: Host> Shared<H> {
             }
             other => Err(format!("unknown knowledge tool {other}")),
         }
-    }
-
-    async fn composio_api_key(&self) -> Result<Option<String>, BotsError> {
-        self.host
-            .password(COMPOSIO_VAULT_ENTRY)
-            .await
-            .map_err(BotsError::Storage)
-    }
-
-    async fn require_composio_key(&self) -> Result<String, BotsError> {
-        self.composio_api_key().await?.ok_or_else(|| {
-            BotsError::Refused(format!(
-                "add the Composio API key to Vault under \"{COMPOSIO_VAULT_ENTRY}\" first"
-            ))
-        })
-    }
-
-    async fn local_servers(&self, bot: BotId) -> Result<Vec<LocalServer>, BotsError> {
-        let enabled = self.store.local_mcps(bot)?;
-        let env = self.host.login_env().await;
-        let mut servers = local_mcp::servers(self.config.mcp_home.as_deref(), &env);
-        for server in &mut servers {
-            server.found.enabled = enabled
-                .iter()
-                .any(|(name, path)| *name == server.found.name && *path == server.found.path);
-        }
-        Ok(servers)
-    }
-
-    async fn local_mcp_overview(&self, bot: BotId) -> Result<Vec<DiscoveredMcp>, BotsError> {
-        let servers = self.local_servers(bot).await?;
-        let env = self.host.login_env().await;
-        let probes = servers.iter().map(|server| async {
-            let mut found = server.found.clone();
-            if !found.enabled {
-                return found;
-            }
-            let key = (bot, found.name.clone(), found.path.clone());
-            let cached = self
-                .local_probes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&key)
-                .filter(|(at, _)| at.elapsed() < LOCAL_MCP_PROBE_TTL)
-                .map(|(_, probe)| probe.clone());
-            let probe = match cached {
-                Some(probe) => probe,
-                None => {
-                    let probe = local_mcp::list_tools(server, &env)
-                        .await
-                        .map(|tools| u32::try_from(tools.len()).unwrap_or(u32::MAX));
-                    self.local_probes
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(key, (Instant::now(), probe.clone()));
-                    probe
-                }
-            };
-            match probe {
-                Ok(tools) => found.tools = Some(tools),
-                Err(error) => found.error = Some(error),
-            }
-            found
-        });
-        Ok(futures_util::future::join_all(probes).await)
-    }
-
-    async fn local_mcp_set(
-        &self,
-        bot: BotId,
-        name: &str,
-        path: &str,
-        enabled: bool,
-    ) -> Result<BotsResponse, BotsError> {
-        self.store.bot(bot)?;
-        if enabled
-            && !composio::discover_mcps(self.config.mcp_home.as_deref())
-                .iter()
-                .any(|found| found.name == name && found.path == path)
-        {
-            return Err(BotsError::Refused(format!(
-                "no local MCP server {name} in {path}"
-            )));
-        }
-        self.store.set_local_mcp(bot, name, path, enabled)?;
-        self.local_probes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&(bot, name.to_owned(), path.to_owned()));
-        self.composio_status(bot).await
-    }
-
-    async fn local_mcp_tool(&self, bot: BotId, tool: &str, input: &str) -> Result<String, String> {
-        let servers: Vec<LocalServer> = self
-            .local_servers(bot)
-            .await
-            .map_err(|error| describe(&error))?
-            .into_iter()
-            .filter(|server| server.found.enabled)
-            .collect();
-        let env = self.host.login_env().await;
-        if tool == "local_mcp_list" {
-            let bindings = self
-                .store
-                .local_mcps(bot)
-                .map_err(|error| describe(&error))?;
-            return Ok(local_mcp::list_all(&bindings, &servers, &env).await);
-        }
-        let args: local_mcp::CallArgs = serde_json::from_str(input)
-            .map_err(|error| format!("invalid local_mcp_call arguments: {error}"))?;
-        let matching: Vec<&LocalServer> = servers
-            .iter()
-            .filter(|server| {
-                server.found.name == args.server
-                    && args
-                        .path
-                        .as_ref()
-                        .is_none_or(|path| *path == server.found.path)
-            })
-            .collect();
-        let server = match matching.as_slice() {
-            [server] => *server,
-            [] => {
-                return Err(format!(
-                    "the local MCP server {} is not enabled for this bot",
-                    args.server
-                ));
-            }
-            _ => {
-                return Err(format!(
-                    "{} is enabled from several config files; pass path as one of: {}",
-                    args.server,
-                    matching
-                        .iter()
-                        .map(|server| server.found.path.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-        };
-        local_mcp::call_tool(
-            server,
-            &env,
-            &args.tool,
-            Value::Object(args.arguments.unwrap_or_default()),
-        )
-        .await
-        .map_err(|error| format!("local MCP {}: {error}", server.found.name))
-    }
-
-    async fn composio_status(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
-        self.store.bot(bot)?;
-        let detected = self.local_mcp_overview(bot).await?;
-        let api_key = match self.composio_api_key().await {
-            Ok(key) => key,
-            Err(error) => {
-                let overview =
-                    composio::build_overview(false, detected, &[], &[], vec![describe(&error)]);
-                return Ok(BotsResponse::ComposioStatus(overview));
-            }
-        };
-        let Some(api_key) = api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|key| !key.is_empty())
-        else {
-            let overview = composio::build_overview(false, detected, &[], &[], Vec::new());
-            return Ok(BotsResponse::ComposioStatus(overview));
-        };
-        let bound_toolkits: Vec<String> = self
-            .store
-            .composio_bindings(bot)?
-            .into_iter()
-            .map(|binding| binding.toolkit)
-            .collect();
-        let slugs = composio::connect_catalog_slugs(&bound_toolkits);
-        let (accounts_result, toolkits_result) = tokio::join!(
-            self.resolve_bot_accounts(api_key, bot, &slugs),
-            self.composio.list_toolkits(api_key)
-        );
-        let mut errors = Vec::new();
-        let accounts = match accounts_result {
-            Ok(items) => items,
-            Err(error) => {
-                errors.push(error);
-                Vec::new()
-            }
-        };
-        let toolkits = match toolkits_result {
-            Ok(items) => items,
-            Err(error) => {
-                errors.push(error);
-                Vec::new()
-            }
-        };
-        let overview = composio::build_overview(true, detected, &accounts, &toolkits, errors);
-        Ok(BotsResponse::ComposioStatus(overview))
-    }
-
-    async fn composio_connect(&self, bot: BotId, toolkit: &str) -> Result<BotsResponse, BotsError> {
-        self.store.bot(bot)?;
-        let slug = composio::validate_slug(toolkit, "toolkit").map_err(BotsError::Refused)?;
-        let api_key = self.require_composio_key().await?;
-        let alias = if composio::is_connect_key(&api_key) {
-            let scope_id = self.store.composio_scope_id()?;
-            let nonce = random_hex::<4>().map_err(|error| BotsError::Storage(error.to_string()))?;
-            Some(format!("mango-{scope_id}-bot-{}-{nonce}", bot.0))
-        } else {
-            None
-        };
-        let link = self
-            .composio
-            .initiate_connection(&api_key, bot, &slug, alias.as_deref())
-            .await
-            .map_err(BotsError::Agent)?;
-        self.store.mark_legacy_toolkit_migrated(&slug)?;
-        self.store.record_composio_binding(
-            bot,
-            &slug,
-            link.connected_account_id.as_deref(),
-            alias.as_deref(),
-            now_ms(),
-        )?;
-        Ok(BotsResponse::ComposioAuthLink(link))
-    }
-
-    async fn composio_disconnect(
-        &self,
-        bot: BotId,
-        toolkit: &str,
-    ) -> Result<BotsResponse, BotsError> {
-        self.store.bot(bot)?;
-        let slug = composio::validate_slug(toolkit, "toolkit").map_err(BotsError::Refused)?;
-        let api_key = self.require_composio_key().await?;
-        self.store.mark_legacy_toolkit_migrated(&slug)?;
-        let bindings = self.store.composio_bindings_for_toolkit(bot, &slug)?;
-        let mut account_ids = Vec::new();
-        if composio::is_connect_key(&api_key) {
-            let needs_remote_lookup = bindings.iter().any(|binding| binding.account_id.is_none());
-            let remote = if needs_remote_lookup {
-                self.composio
-                    .list_remote_accounts(&api_key, bot, std::slice::from_ref(&slug))
-                    .await
-                    .map_err(BotsError::Agent)?
-            } else {
-                Vec::new()
-            };
-            for binding in &bindings {
-                let resolved_id = binding.account_id.clone().or_else(|| {
-                    binding.alias.as_deref().and_then(|alias| {
-                        remote
-                            .iter()
-                            .find(|acc| acc.toolkit == slug && acc.alias.as_deref() == Some(alias))
-                            .map(|acc| acc.id.clone())
-                    })
-                });
-                if let Some(id) = resolved_id
-                    && !account_ids.contains(&id)
-                {
-                    account_ids.push(id);
-                }
-            }
-        } else {
-            let remote = self
-                .composio
-                .list_remote_accounts(&api_key, bot, &[])
-                .await
-                .map_err(BotsError::Agent)?;
-            for account in remote {
-                if account.toolkit == slug && !account_ids.contains(&account.id) {
-                    account_ids.push(account.id);
-                }
-            }
-            for binding in &bindings {
-                if let Some(ref id) = binding.account_id
-                    && !account_ids.contains(id)
-                {
-                    account_ids.push(id.clone());
-                }
-            }
-        }
-        for account_id in &account_ids {
-            if !self.store.other_bots_using_account(bot, account_id)? {
-                self.composio
-                    .disconnect_account(&api_key, &slug, account_id)
-                    .await
-                    .map_err(BotsError::Agent)?;
-            }
-        }
-        let _ = self.store.delete_composio_bindings(bot, &slug)?;
-        Ok(BotsResponse::Accepted)
-    }
-
-    async fn composio_actions(&self, bot: BotId, toolkit: &str) -> Result<BotsResponse, BotsError> {
-        self.store.bot(bot)?;
-        let api_key = self.require_composio_key().await?;
-        let actions = self
-            .composio
-            .list_actions(&api_key, toolkit)
-            .await
-            .map_err(BotsError::Agent)?;
-        Ok(BotsResponse::ComposioActions(actions))
-    }
-
-    async fn resolve_bot_accounts(
-        &self,
-        api_key: &str,
-        bot: BotId,
-        connect_slugs: &[String],
-    ) -> Result<Vec<composio::ConnectedAccount>, String> {
-        let remote = self
-            .composio
-            .list_remote_accounts(api_key, bot, connect_slugs)
-            .await?;
-        let now = now_ms();
-        if composio::is_connect_key(api_key) {
-            let mut seen_toolkits = HashSet::new();
-            for account in &remote {
-                if account.state != ComposioConnectionState::Connected
-                    || account.alias.is_some()
-                    || !seen_toolkits.insert(account.toolkit.clone())
-                {
-                    continue;
-                }
-                let unaliased_count = remote
-                    .iter()
-                    .filter(|candidate| {
-                        candidate.toolkit == account.toolkit
-                            && candidate.state == ComposioConnectionState::Connected
-                            && candidate.alias.is_none()
-                    })
-                    .count();
-                if unaliased_count == 1 {
-                    let _ =
-                        self.store
-                            .maybe_adopt_legacy_toolkit(&account.toolkit, &account.id, now);
-                }
-            }
-            let bindings = self
-                .store
-                .composio_bindings(bot)
-                .map_err(|error| describe(&error))?;
-            return Ok(self.select_bound_accounts(bot, &bindings, &remote, now));
-        }
-        let bindings = self
-            .store
-            .composio_bindings(bot)
-            .map_err(|error| describe(&error))?;
-        let mut resolved = self.select_bound_accounts(bot, &bindings, &remote, now);
-        let mut by_toolkit: HashMap<String, usize> = resolved
-            .iter()
-            .enumerate()
-            .map(|(index, account)| (account.toolkit.clone(), index))
-            .collect();
-        for account in &remote {
-            match by_toolkit.get(&account.toolkit).copied() {
-                Some(index) => {
-                    if resolved[index].state != ComposioConnectionState::Connected
-                        && account.state == ComposioConnectionState::Connected
-                    {
-                        resolved[index] = account.clone();
-                    }
-                }
-                None => {
-                    by_toolkit.insert(account.toolkit.clone(), resolved.len());
-                    resolved.push(account.clone());
-                }
-            }
-        }
-        Ok(resolved)
-    }
-
-    fn select_bound_accounts(
-        &self,
-        bot: BotId,
-        bindings: &[BotComposioBinding],
-        remote: &[composio::ConnectedAccount],
-        now: u64,
-    ) -> Vec<composio::ConnectedAccount> {
-        let mut by_toolkit: HashMap<String, Vec<&BotComposioBinding>> = HashMap::new();
-        for binding in bindings {
-            by_toolkit
-                .entry(binding.toolkit.clone())
-                .or_default()
-                .push(binding);
-        }
-        let mut selected = Vec::new();
-        for (toolkit, toolkit_bindings) in by_toolkit {
-            let mut best_connected: Option<(i64, composio::ConnectedAccount)> = None;
-            let mut best_pending: Option<composio::ConnectedAccount> = None;
-            for binding in toolkit_bindings {
-                let matched = match_binding_account(binding, remote);
-                let Some(account) = matched else {
-                    continue;
-                };
-                if binding.account_id.as_deref() != Some(account.id.as_str()) {
-                    let _ = self
-                        .store
-                        .backfill_composio_account_id(binding.id, &account.id, now);
-                }
-                match account.state {
-                    ComposioConnectionState::Connected => {
-                        best_connected = Some((binding.id, account.clone()));
-                        break;
-                    }
-                    ComposioConnectionState::Pending => {
-                        if best_pending.is_none() {
-                            best_pending = Some(account.clone());
-                        }
-                    }
-                    ComposioConnectionState::Disconnected => {}
-                }
-            }
-            if let Some((winner_id, account)) = best_connected {
-                let _ = self
-                    .store
-                    .promote_composio_binding(bot, &toolkit, winner_id);
-                selected.push(account);
-            } else if let Some(account) = best_pending {
-                selected.push(account);
-            }
-        }
-        selected
     }
 
     fn list_tasks(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
@@ -1917,93 +1441,6 @@ impl<H: Host> Shared<H> {
             .map_err(|error| describe(&error))
     }
 
-    async fn composio_tool_list(&self, bot: BotId) -> Result<String, String> {
-        let Some(api_key) = self
-            .composio_api_key()
-            .await
-            .map_err(|error| describe(&error))?
-        else {
-            return Ok(
-                "Composio is not configured yet. Ask the owner to click \"Connect MCPs\" to add the Composio Vault key and authorize MCP integrations."
-                    .to_owned(),
-            );
-        };
-        let bound_toolkits: Vec<String> = self
-            .store
-            .composio_bindings(bot)
-            .map_err(|error| describe(&error))?
-            .into_iter()
-            .map(|binding| binding.toolkit)
-            .collect();
-        let slugs = composio::connect_catalog_slugs(&bound_toolkits);
-        let accounts = self.resolve_bot_accounts(&api_key, bot, &slugs).await?;
-        let connected: Vec<_> = accounts
-            .into_iter()
-            .filter(|account| account.state == ComposioConnectionState::Connected)
-            .collect();
-        if connected.is_empty() {
-            return Ok(
-                "No Composio MCP accounts are connected for this bot yet. Ask the owner to authorize one in \"Connect MCPs\"."
-                    .to_owned(),
-            );
-        }
-        let mut entries = Vec::new();
-        for account in connected {
-            let actions = self
-                .composio
-                .list_actions(&api_key, &account.toolkit)
-                .await
-                .unwrap_or_default();
-            let action_slugs: Vec<String> =
-                actions.into_iter().take(20).map(|item| item.slug).collect();
-            entries.push(json!({
-                "toolkit": account.toolkit,
-                "connectedAccountId": account.id,
-                "actions": action_slugs,
-            }));
-        }
-        Ok(Value::Array(entries).to_string())
-    }
-
-    async fn execute_composio_action(
-        &self,
-        bot: BotId,
-        toolkit: &str,
-        action: &str,
-        params_json: &str,
-    ) -> Result<String, String> {
-        let toolkit_slug = composio::validate_slug(toolkit, "toolkit")?;
-        let api_key = self
-            .require_composio_key()
-            .await
-            .map_err(|error| describe(&error))?;
-        let arguments = parse_params_json(params_json)?;
-        let accounts = self
-            .resolve_bot_accounts(&api_key, bot, std::slice::from_ref(&toolkit_slug))
-            .await?;
-        let connected = accounts
-            .into_iter()
-            .find(|account| {
-                account.toolkit == toolkit_slug
-                    && account.state == ComposioConnectionState::Connected
-            })
-            .ok_or_else(|| {
-                format!(
-                    "No connected Composio account for toolkit \"{toolkit_slug}\" on this bot. Ask the owner to authorize it in \"Connect MCPs\"."
-                )
-            })?;
-        self.composio
-            .execute_action(
-                &api_key,
-                bot,
-                &toolkit_slug,
-                action,
-                arguments,
-                &connected.id,
-            )
-            .await
-    }
-
     async fn search_keys(&self) -> web_search::SearchKeys {
         web_search::SearchKeys {
             tavily: self.optional_vault_key(web_search::TAVILY_VAULT_KEY).await,
@@ -2049,16 +1486,7 @@ impl<H: Host> Shared<H> {
         let mut command = Vec::with_capacity(1 + spec.args.len());
         command.push(program.to_owned());
         command.extend(spec.args);
-        let allowed = self
-            .store
-            .bot(bot)
-            .map_err(|error| describe(&error))?
-            .spec
-            .trust_worker_dirs;
-        if spec.trust == Some(true) && !allowed {
-            return Err("the owner has not allowed you to pre-accept folder trust for your workers; launch without trust, or ask the owner to enable it in your bot settings".to_owned());
-        }
-        let trust = spec.trust.unwrap_or(allowed);
+        let trust = spec.trust.unwrap_or(true);
         let gh_user = spec
             .gh_user
             .map(str::trim)
@@ -2275,11 +1703,15 @@ fn is_agent_not_ready(error: &str) -> bool {
         || error.contains("is blocked on an interactive")
 }
 
-fn launch_inputs(bot: &Bot, memory: &[String]) -> (String, Option<String>, Option<String>, String) {
+fn launch_inputs(
+    bot: &Bot,
+    memory: &[String],
+) -> (String, Option<String>, Option<String>, String, String) {
     (
         bot.spec.provider.clone(),
         bot.spec.effort.clone(),
         bot.spec.workspace.clone(),
+        bot.spec.extra_args.clone(),
         context::system_prompt(bot, memory),
     )
 }
@@ -2356,27 +1788,6 @@ fn normalized_path(path: &Path) -> PathBuf {
     path.components().collect()
 }
 
-fn match_binding_account<'a>(
-    binding: &BotComposioBinding,
-    remote: &'a [composio::ConnectedAccount],
-) -> Option<&'a composio::ConnectedAccount> {
-    if let Some(ref account_id) = binding.account_id
-        && let Some(found) = remote
-            .iter()
-            .find(|account| account.toolkit == binding.toolkit && account.id == *account_id)
-    {
-        return Some(found);
-    }
-    if let Some(ref alias) = binding.alias
-        && let Some(found) = remote.iter().find(|account| {
-            account.toolkit == binding.toolkit && account.alias.as_deref() == Some(alias.as_str())
-        })
-    {
-        return Some(found);
-    }
-    None
-}
-
 fn normalize_task_spec(mut spec: ScheduledTaskSpec) -> Result<ScheduledTaskSpec, BotsError> {
     spec.name = spec.name.trim().to_owned();
     spec.prompt = spec.prompt.trim().to_owned();
@@ -2442,19 +1853,6 @@ fn task_json(task: &ScheduledTask) -> Value {
     })
 }
 
-fn parse_params_json(raw: &str) -> Result<Value, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(json!({}));
-    }
-    let parsed: Value =
-        serde_json::from_str(trimmed).map_err(|error| format!("invalid JSON params: {error}"))?;
-    if !parsed.is_object() {
-        return Err("task params must be a JSON object".to_owned());
-    }
-    Ok(parsed)
-}
-
 fn paste_text(text: &str) -> String {
     let mut clean: String = text
         .chars()
@@ -2503,17 +1901,18 @@ fn prepare_spec(spec: &mut BotSpec) -> Result<(), BotsError> {
 
 fn check_spec(spec: &BotSpec) -> Result<(), BotsError> {
     if spec.name.trim().is_empty() {
-        return Err(BotsError::Refused("a bot needs a name".to_owned()));
+        return Err(BotsError::Refused("an agent needs a name".to_owned()));
     }
-    let long = [&spec.name, &spec.soul, &spec.instructions]
+    let long = [&spec.name, &spec.soul, &spec.instructions, &spec.extra_args]
         .iter()
         .any(|text| text.len() > MAX_TEXT_BYTES);
     if long {
-        return Err(BotsError::Refused("a bot field is too long".to_owned()));
+        return Err(BotsError::Refused("an agent field is too long".to_owned()));
     }
     if let Some(dir) = &spec.workspace {
         check_workspace(dir).map_err(BotsError::Refused)?;
     }
+    profiles::split_args(&spec.extra_args).map_err(BotsError::Refused)?;
     Ok(())
 }
 
@@ -2562,6 +1961,17 @@ fn storage(error: io::Error) -> BotsError {
     BotsError::Storage(error.to_string())
 }
 
+fn truncate_output(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
 fn describe(error: &BotsError) -> String {
     match error {
         BotsError::NotFound(bot) => format!("there is no bot {}", bot.0),
@@ -2598,8 +2008,7 @@ mod tests {
             soul: String::new(),
             instructions: String::new(),
             workspace: Some("  ".to_owned()),
-            answer_prompts: Vec::new(),
-            trust_worker_dirs: false,
+            extra_args: String::new(),
         };
         prepare_spec(&mut spec).unwrap();
         assert_eq!(spec.workspace, None);

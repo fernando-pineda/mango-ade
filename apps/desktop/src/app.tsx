@@ -8,6 +8,7 @@ import { botWorkerStore } from "@/bots/store"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { FilesScreen } from "@/files/files-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
+import { newSessionStore, useNewSession } from "@/state/new-session"
 import { ModsFooter } from "@/mods/footer"
 import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
 import { CommandPalette } from "@/palette/command-palette"
@@ -28,7 +29,7 @@ const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default
 
 function DesktopApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const [newAgentOpen, setNewAgentOpen] = useState(false)
+  const newSession = useNewSession()
   const workerRequest = botWorkerStore.use((current) => current)
   const view = viewStore.use((current) => current)
   const shownTab = useShownTab()
@@ -40,10 +41,6 @@ function DesktopApp() {
       }),
     [],
   )
-
-  const openNewAgent = () => {
-    setNewAgentOpen(true)
-  }
 
   return (
     <div className="flex h-full">
@@ -73,13 +70,14 @@ function DesktopApp() {
       </main>
       <ConnectionBanner />
       <ZoomToast />
-      <CommandPalette open={paletteOpen} onNewAgent={openNewAgent} onOpenChange={setPaletteOpen} />
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       <NewAgentDialog
-        open={newAgentOpen || workerRequest !== null}
+        kind={newSession.kind}
+        open={newSession.requested || workerRequest !== null}
         worker={workerRequest === null ? null : { place: workerRequest.place, bot: workerRequest.bot.id }}
         onOpenChange={(open) => {
           if (open) return
-          setNewAgentOpen(false)
+          newSessionStore.set(null)
           botWorkerStore.set(null)
         }}
       />

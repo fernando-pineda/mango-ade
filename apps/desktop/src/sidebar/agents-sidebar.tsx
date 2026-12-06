@@ -5,11 +5,13 @@ import * as v from "valibot"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import { BotRow, useBotEntries, useBotsRefresh } from "@/bots/bot-row"
 import { botEditorStore, botKey, botsStore, loadProviders, shownBotStore, usableProviders } from "@/bots/store"
+import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { FolderIcon } from "@/components/animate-ui/icons/folder"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import { useNow } from "@/lib/clock"
 import { isConnected } from "@/lib/place-status"
 import { IS_MAC } from "@/lib/platform"
@@ -157,11 +159,19 @@ export function AgentsSidebar() {
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
         <SectionHeader
-          addLabel="New bot"
+          addLabel="New session"
+          extra={
+            <DropdownMenuItem
+              data-new-bot=""
+              onClick={() => {
+                botEditorStore.set({ place: null, bot: null })
+              }}
+            >
+              <BotIcon className="text-muted-foreground" size={14} />
+              New persistent agent
+            </DropdownMenuItem>
+          }
           title="Agents"
-          onAdd={() => {
-            botEditorStore.set({ place: null, bot: null })
-          }}
         />
         <div
           ref={scroller}
@@ -172,7 +182,7 @@ export function AgentsSidebar() {
             noReadyProvider ? (
               <NoReadyProvider className="px-2 py-1.5" />
             ) : (
-              <p className="px-2 py-3 text-muted-foreground">No bots yet.</p>
+              <p className="px-2 py-3 text-muted-foreground">No agents yet.</p>
             )
           ) : null}
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>

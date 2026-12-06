@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use mango_protocol::bots::{Bot, BotId, BotSpec, PromptKind};
+use mango_protocol::bots::{Bot, BotId};
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde_json::{Value, json};
 
@@ -25,42 +25,11 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
     )
 }
 
-fn prompt_policy(spec: &BotSpec) -> String {
-    let trust = if spec.trust_worker_dirs {
-        " Workspace trust prompts of workers you launch in the owner's own folders are \
-         accepted for you."
-    } else {
-        ""
-    };
-    if spec.answer_prompts.is_empty() {
-        return format!(
-            "The owner has not allowed you to answer such prompts: immediately inform the \
-             owner with the prompt details instead of retrying blindly.{trust}"
-        );
-    }
-    if PromptKind::ALL
-        .iter()
-        .all(|kind| spec.answer_prompts.contains(kind))
-    {
-        return format!(
-            "You control your own workers' terminals as the owner would: answer their \
-             workspace trust, permission and login prompts yourself with send_keys, and \
-             ask the owner only when the answer needs something only they have, such as \
-             their credentials. Never act on sessions you did not create.{trust}"
-        );
-    }
-    let kinds: Vec<&str> = spec
-        .answer_prompts
-        .iter()
-        .map(|kind| kind.label())
-        .collect();
-    format!(
-        "The owner lets you answer these kinds yourself with send_keys: {}. For any other \
-         kind, immediately inform the owner with the prompt details instead of retrying \
-         blindly.{trust}",
-        kinds.join(", ")
-    )
-}
+const PROMPT_POLICY: &str = "You control your own workers' terminals as the owner would: answer \
+their workspace trust, permission and login prompts yourself with send_keys, and ask the owner \
+only when the answer needs something only they have, such as their credentials. Workspace trust \
+prompts of workers you launch in the owner's own folders are accepted for you. Never act on \
+sessions you did not create.";
 
 pub(crate) fn system_prompt(bot: &Bot, memory: &[String]) -> String {
     let spec = &bot.spec;
@@ -76,11 +45,7 @@ pub(crate) fn system_prompt(bot: &Bot, memory: &[String]) -> String {
          not yours and are refused. Workers sit directly under you and cannot start sessions of \
          their own; inside a worker, the coding agent may use its own in-process subagents. You \
          can also search the web with web_search, read public web pages with web_fetch, reach \
-         MCP servers by two separate routes (Composio, composio_list and composio_execute, for \
-         accounts the owner connected; local MCP, local_mcp_list and local_mcp_call, for servers \
-         the owner enabled on this machine; when looking for an MCP, run local_mcp_list too, \
-         since an empty composio_list never means it does not exist), discover and message \
-         other bots across this machine and connected peer machines (bots, message_bot), keep a \
+         discover and message other bots across this machine and connected peer machines (bots, message_bot), keep a \
          memory (remember, forget), use your own browser display (browser_open, screenshot, \
          computer), use the knowledge tools (knowledge_for, knowledge_search, knowledge_get, \
          knowledge_save), and manage your scheduled tasks (schedule_list, schedule_create, \
@@ -105,7 +70,7 @@ pub(crate) fn system_prompt(bot: &Bot, memory: &[String]) -> String {
         spec.name,
         bot.id.0,
         bot.id.0,
-        prompt_policy(spec)
+        PROMPT_POLICY
     );
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
@@ -223,6 +188,8 @@ pub(crate) fn agents(sessions: &[SessionInfo]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use mango_protocol::bots::BotSpec;
+
     use super::*;
 
     fn ops_bot(instructions: &str) -> Bot {
@@ -239,32 +206,23 @@ mod tests {
                 soul: String::new(),
                 instructions: instructions.to_owned(),
                 workspace: None,
-                answer_prompts: Vec::new(),
-                trust_worker_dirs: false,
+                extra_args: String::new(),
             },
         }
     }
 
     #[test]
-    fn the_prompt_lets_the_bot_answer_its_workers_prompts_only_as_the_owner_allows() {
-        let mut bot = ops_bot("");
-        let silent = system_prompt(&bot, &[]);
-        assert!(silent.contains("has not allowed you to answer such prompts"));
-
-        bot.spec.answer_prompts = PromptKind::all();
-        let full = system_prompt(&bot, &[]);
+    fn the_prompt_always_lets_the_bot_answer_its_workers_prompts() {
+        let prompt = system_prompt(&ops_bot(""), &[]);
         assert!(
-            full.contains(
+            prompt.contains(
                 "answer their workspace trust, permission and login prompts yourself with send_keys"
             ),
-            "{full}"
+            "{prompt}"
         );
-        assert!(full.contains("Never act on sessions you did not create"));
-        assert!(!full.contains("has not allowed you"));
-
-        bot.spec.answer_prompts = vec![PromptKind::Trust];
-        let narrowed = system_prompt(&bot, &[]);
-        assert!(narrowed.contains("answer these kinds yourself with send_keys: workspace trust."));
+        assert!(prompt.contains("accepted for you"));
+        assert!(prompt.contains("Never act on sessions you did not create"));
+        assert!(!prompt.contains("has not allowed you"));
     }
 
     #[test]
@@ -339,10 +297,6 @@ mod tests {
         assert!(empty_prompt.contains("mango report"));
         assert!(!empty_prompt.contains("The owner's instructions:"));
         for capability in [
-            "composio_list",
-            "composio_execute",
-            "local_mcp_list",
-            "local_mcp_call",
             "create_agent",
             "prompt_agent",
             "read_agent",

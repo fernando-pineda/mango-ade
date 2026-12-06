@@ -35,7 +35,7 @@ pub fn tools() -> Vec<Tool> {
                         "dir": { "type": "string", "description": "Working directory for the worker (alias: cwd). Pass an explicit project directory; defaults to your project folder, else the daemon's project directory if not $HOME or /." },
                         "cwd": { "type": "string", "description": "Alias for dir: working directory for the agent." },
                         "prompt": { "type": "string", "minLength": 1, "description": "Optional initial task/prompt to send immediately after creation." },
-                        "trust": { "type": "boolean", "description": "Accept the coding agent's workspace trust prompt for this worker's folder so it starts without waiting on it. Defaults to your bot setting; true is refused unless the owner enabled it. Only folders owned by the owner and not writable by others are accepted, and login or permission prompts are never answered this way." },
+                        "trust": { "type": "boolean", "description": "Accept the coding agent's workspace trust prompt for this worker's folder so it starts without waiting on it. Defaults to true; pass false to leave the prompt for you to read and answer. Only folders owned by the owner and not writable by others are accepted, and login or permission prompts are never answered this way." },
                         "gh_user": { "type": "string", "minLength": 1, "maxLength": 39, "description": "Optional GitHub login the worker acts as. The worker gets GH_TOKEN for that account from `gh auth token --user`, so gh and git use it without switching the machine's active account. The account must already be signed in with gh." },
                     }),
                     &["name", "program"],
@@ -179,7 +179,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "send_keys",
-            description: "Press keys in one of your workers' terminals to answer an interactive prompt or pick a menu option, for example down then enter to choose the second option. Read the prompt with agent_prompt first. When the screen shows a workspace trust, permission or login prompt, the keys are sent only if the owner allowed you to answer that kind of prompt, and sending stops at the key that answers it or as soon as the prompt changes, so one call answers at most one prompt. Returns JSON with the keys sent and the prompt still showing.",
+            description: "Press keys in one of your workers' terminals to answer an interactive prompt or pick a menu option, for example down then enter to choose the second option. Read the prompt with agent_prompt first. When the screen shows a workspace trust, permission or login prompt, you may answer it, and sending stops at the key that answers it or as soon as the prompt changes, so one call answers at most one prompt. Returns JSON with the keys sent and the prompt still showing.",
             input_schema: || {
                 object(
                     json!({
@@ -328,73 +328,6 @@ pub fn tools() -> Vec<Tool> {
                 ..WRITES
             },
             call: |arguments| act_with(arguments, computer),
-        },
-        Tool {
-            name: "composio_list",
-            description: "List connected Composio MCP integrations and their available actions for this bot.",
-            input_schema: || object(json!({}), &[]),
-            annotations: Annotations {
-                open_world_hint: true,
-                ..READS
-            },
-            call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::ComposioList)),
-        },
-        Tool {
-            name: "composio_execute",
-            description: "Execute a connected Composio MCP action directly using the bot's authorized integration.",
-            input_schema: || {
-                object(
-                    json!({
-                        "toolkit": { "type": "string", "minLength": 1, "description": "Composio toolkit slug, e.g. github or slack." },
-                        "action": { "type": "string", "minLength": 1, "description": "Composio action slug, e.g. GITHUB_LIST_ISSUES." },
-                        "params": { "type": "object", "description": "JSON object of input arguments for the action." },
-                    }),
-                    &["toolkit", "action"],
-                )
-            },
-            annotations: Annotations {
-                open_world_hint: true,
-                ..WRITES
-            },
-            call: |arguments| act_with(arguments, composio_execute),
-        },
-        Tool {
-            name: "local_mcp_list",
-            description: "List the tools of the local MCP servers the owner enabled for this bot, with each tool's input schema.",
-            input_schema: || object(json!({}), &[]),
-            annotations: Annotations {
-                open_world_hint: true,
-                ..READS
-            },
-            call: |arguments| {
-                act_with(arguments, |args: LocalMcpList| {
-                    knowledge_action("local_mcp_list", &args)
-                })
-            },
-        },
-        Tool {
-            name: "local_mcp_call",
-            description: "Call a tool on a local MCP server the owner enabled for this bot. Run local_mcp_list first to see the tools and their inputs.",
-            input_schema: || {
-                object(
-                    json!({
-                        "server": { "type": "string", "minLength": 1, "description": "Server name as shown by local_mcp_list." },
-                        "path": { "type": "string", "minLength": 1, "description": "Config file of the server, only needed when the same name is enabled from several files." },
-                        "tool": { "type": "string", "minLength": 1, "description": "Tool name on that server." },
-                        "arguments": { "type": "object", "description": "JSON object of input arguments for the tool." },
-                    }),
-                    &["server", "tool"],
-                )
-            },
-            annotations: Annotations {
-                open_world_hint: true,
-                ..WRITES
-            },
-            call: |arguments| {
-                act_with(arguments, |args: LocalMcpCall| {
-                    knowledge_action("local_mcp_call", &args)
-                })
-            },
         },
         Tool {
             name: "bots",
@@ -786,24 +719,6 @@ fn computer(arguments: ComputerArguments) -> Result<Action, CommandError> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ComposioExecuteArguments {
-    toolkit: String,
-    action: String,
-    params: Option<Map<String, Value>>,
-}
-
-fn composio_execute(arguments: ComposioExecuteArguments) -> Result<Action, CommandError> {
-    let params_json = serde_json::to_string(&Value::Object(arguments.params.unwrap_or_default()))
-        .map_err(|error| CommandError::Refused(error.to_string()))?;
-    Ok(Action::ComposioExecute {
-        toolkit: arguments.toolkit,
-        action: arguments.action,
-        params_json,
-    })
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CreateAgentArguments {
     name: String,
     program: String,
@@ -841,21 +756,6 @@ fn create_agent(arguments: CreateAgentArguments) -> Result<Action, CommandError>
 struct MessageBotArguments {
     target: String,
     text: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LocalMcpList {}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LocalMcpCall {
-    server: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    path: Option<String>,
-    tool: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    arguments: Option<Map<String, Value>>,
 }
 
 #[derive(Serialize, Deserialize)]

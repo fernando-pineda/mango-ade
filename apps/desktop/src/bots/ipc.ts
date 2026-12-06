@@ -5,10 +5,6 @@ import { placeIdSchema, sessionSchema, type PlaceId, type Session } from "@/lib/
 
 const avatarSchema = v.object({ shape: v.string(), color: v.string() })
 
-const promptKindSchema = v.picklist(["trust", "permission", "login"])
-
-export type PromptKind = v.InferOutput<typeof promptKindSchema>
-
 const specSchema = v.object({
   name: v.string(),
   avatar: avatarSchema,
@@ -17,8 +13,7 @@ const specSchema = v.object({
   soul: v.string(),
   instructions: v.string(),
   workspace: v.optional(v.nullable(v.string())),
-  answer_prompts: v.optional(v.array(promptKindSchema)),
-  trust_worker_dirs: v.optional(v.boolean()),
+  extra_args: v.string(),
 })
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })
@@ -49,13 +44,6 @@ const providerSchema = v.object({
   efforts: v.array(effortSchema),
 })
 
-const messageSchema = v.object({
-  role: v.picklist(["user", "assistant", "system"]),
-  from: v.nullable(v.string()),
-  text: v.string(),
-  sentAtMs: v.number(),
-})
-
 export type BotSpec = v.InferOutput<typeof specSchema>
 export type Bot = v.InferOutput<typeof botSchema>
 export type ListedBot = v.InferOutput<typeof listedSchema>
@@ -63,7 +51,6 @@ export type AggregatedBot = v.InferOutput<typeof aggregatedBotSchema>
 export type Provider = v.InferOutput<typeof providerSchema>
 export type ProviderStatus = v.InferOutput<typeof providerStatusSchema>
 export type Effort = v.InferOutput<typeof effortSchema>
-export type StoredMessage = v.InferOutput<typeof messageSchema>
 
 export async function listBots(place: PlaceId): Promise<ListedBot[]> {
   return v.parse(v.array(listedSchema), await invoke("bots", { place }))
@@ -111,22 +98,6 @@ export async function deleteBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("delete_bot", { place, bot })
 }
 
-export async function botHistory(place: PlaceId, bot: number): Promise<StoredMessage[]> {
-  return v.parse(v.array(messageSchema), await invoke("bot_history", { place, bot }))
-}
-
 export async function botTerminal(place: PlaceId, bot: number): Promise<Session> {
   return v.parse(sessionSchema, await invoke("bot_terminal", { place, bot }))
-}
-
-export async function refreshBot(place: PlaceId, bot: number): Promise<Session> {
-  return v.parse(sessionSchema, await invoke("refresh_bot", { place, bot }))
-}
-
-export async function botMemory(place: PlaceId, bot: number): Promise<string[]> {
-  return v.parse(v.array(v.string()), await invoke("bot_memory", { place, bot }))
-}
-
-export async function setBotMemory(place: PlaceId, bot: number, memory: string[]): Promise<void> {
-  await invoke("set_bot_memory", { place, bot, memory })
 }

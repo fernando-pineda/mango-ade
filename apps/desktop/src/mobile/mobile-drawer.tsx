@@ -29,6 +29,7 @@ import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { XIcon } from "@/components/animate-ui/icons/x"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { NewSessionMenu } from "@/dialogs/new-session-menu"
 import { age } from "@/lib/age"
 import { useNow } from "@/lib/clock"
 import type { PlaceSnapshot, Session } from "@/lib/ipc"
@@ -305,7 +306,6 @@ function MobileDrawerContent({
   sessions: sessionsProp,
   onClose,
   onSelectSession,
-  onNewAgent,
 }: {
   activeSessionKey: SessionKey | null
   hostConfigured?: boolean
@@ -313,7 +313,6 @@ function MobileDrawerContent({
   sessions?: ReadonlyMap<SessionKey, SessionEntry>
   onClose: () => void
   onSelectSession: (entry: SessionEntry) => void
-  onNewAgent: () => void
 }) {
   const storePlaces = placesStore.use((state) => state.places)
   const storeSessions = placesStore.use((state) => state.sessions)
@@ -466,21 +465,21 @@ function MobileDrawerContent({
               <div className="flex h-10 items-center justify-between px-2">
                 <span className="text-[14px] font-medium text-white">Agents</span>
                 <div className="flex items-center gap-0.5">
-                  <button
-                    aria-label="New agent"
-                    className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
-                    data-mobile-new-agent
+                  <NewSessionMenu
                     disabled={!anyOnline}
-                    type="button"
-                    onClick={() => {
-                      onClose()
-                      onNewAgent()
-                    }}
-                  >
-                    <TerminalIcon size={15} />
-                  </button>
+                    trigger={
+                      <button
+                        aria-label="New session"
+                        className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
+                        data-mobile-new-agent
+                        type="button"
+                      />
+                    }
+                    triggerContent={<TerminalIcon size={15} />}
+                    onSelect={onClose}
+                  />
                   <button
-                    aria-label="New bot"
+                    aria-label="New persistent agent"
                     className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
                     data-mobile-new-bot
                     disabled={!anyOnline}
@@ -609,7 +608,6 @@ export function MobileDrawer({
   sessions,
   onClose,
   onSelectSession,
-  onNewAgent,
 }: {
   open: boolean
   activeSessionKey: SessionKey | null
@@ -618,7 +616,6 @@ export function MobileDrawer({
   sessions?: ReadonlyMap<SessionKey, SessionEntry>
   onClose: () => void
   onSelectSession: (entry: SessionEntry) => void
-  onNewAgent: () => void
 }) {
   const storePlaces = placesStore.use((state) => state.places)
   const remotes = useMemo(() => places ?? remotePlaces(storePlaces), [places, storePlaces])
@@ -642,7 +639,6 @@ export function MobileDrawer({
           places={remotes}
           sessions={sessions}
           onClose={onClose}
-          onNewAgent={onNewAgent}
           onSelectSession={onSelectSession}
         />
       ) : null}

@@ -34,13 +34,13 @@ function LoadedBotPane({
 }) {
   const { bot } = listed
   const terminal = useBotTerminal(place, listed.terminal)
-  const { handlers, dialogs, failure } = useBotPanels(place, bot)
+  const { handlers, dialogs } = useBotPanels(place, bot)
   const state = terminal?.session.state ?? "idle"
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">
       <MobileHeader
         leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} stillWhenIdle />}
-        subtitle={failure ?? botSubtitle(bot, providers)}
+        subtitle={botSubtitle(bot, providers)}
         title={bot.spec.name}
         trailing={<BotHeaderMenu disabled={offline} tone="mobile" {...handlers} />}
         onOpenDrawer={onOpenDrawer}
@@ -85,11 +85,11 @@ export function MobileBotView({ resizePaused = false, onOpenDrawer }: { resizePa
   if (shown === null || activeListedBot === null) {
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-bot-empty">
-        <MobileHeader title="Bots" onOpenDrawer={onOpenDrawer} />
+        <MobileHeader title="Agents" onOpenDrawer={onOpenDrawer} />
         <MobileOfflineBanner message={offlineMessage} />
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-white/50">
           <BotIcon size={28} />
-          <p className="text-[14px]">Select a bot from the drawer to open its terminal.</p>
+          <p className="text-[14px]">Select an agent from the drawer to open its terminal.</p>
         </div>
       </div>
     )

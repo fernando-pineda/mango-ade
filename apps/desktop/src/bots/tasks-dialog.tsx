@@ -108,7 +108,7 @@ export function TaskForm({
       return
     }
     if (spec.prompt === "") {
-      setError("Enter what the bot should do.")
+      setError("Enter what the agent should do.")
       return
     }
     if (spec.schedule.kind === "cron" && spec.schedule.expression === "") {
@@ -328,7 +328,7 @@ export function TasksDialogBody({
                 {tasks.length === 0 ? (
                   <TableRow className="hover:bg-transparent">
                     <TableCell className="py-10 text-center text-xs whitespace-normal text-muted-foreground" colSpan={4}>
-                      No scheduled tasks yet. Create one to have the bot run a prompt on a schedule or on demand.
+                      No scheduled tasks yet. Create one to have the agent run a prompt on a schedule or on demand.
                     </TableCell>
                   </TableRow>
                 ) : (

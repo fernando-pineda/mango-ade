@@ -68,6 +68,7 @@ function botEntry(
           effort: null,
           soul: "",
           instructions: "",
+          extra_args: "",
         },
       },
       terminal: options.terminal ?? null,

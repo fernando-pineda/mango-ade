@@ -1,14 +1,12 @@
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use mango_daemon::random_hex;
 use mango_protocol::bots::{
-    Action, Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage, Part, PromptKind, Role, Schedule,
-    ScheduledTask, ScheduledTaskSpec, TaskRunStatus,
+    Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage, Role, Schedule, ScheduledTask,
+    ScheduledTaskSpec, TaskRunStatus,
 };
 
-use crate::{composio, schedule};
+use crate::schedule;
 use mango_protocol::session::SessionId;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -25,8 +23,7 @@ CREATE TABLE IF NOT EXISTS bots (
     instructions TEXT NOT NULL,
     turn_reminder TEXT NOT NULL DEFAULT '',
     workspace TEXT,
-    answer_prompts TEXT,
-    trust_worker_dirs INTEGER NOT NULL DEFAULT 0,
+    extra_args TEXT NOT NULL DEFAULT '',
     terminal INTEGER
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -56,30 +53,16 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     anchor_ms INTEGER NOT NULL,
     last_run_ms INTEGER,
     last_status TEXT NOT NULL DEFAULT 'idle',
-    last_output TEXT,
-    legacy_toolkit TEXT
+    last_output TEXT
 );
 CREATE INDEX IF NOT EXISTS scheduled_tasks_by_bot ON scheduled_tasks (bot, id);
 DROP TABLE IF EXISTS delegations;
+DROP TABLE IF EXISTS automated_tasks;
+DROP TABLE IF EXISTS composio_connections;
+DROP TABLE IF EXISTS local_mcps;
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS composio_connections (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
-    toolkit TEXT NOT NULL,
-    account_id TEXT,
-    alias TEXT,
-    updated_at_ms INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS composio_connections_by_bot_toolkit
-    ON composio_connections (bot, toolkit, updated_at_ms DESC, id DESC);
-CREATE TABLE IF NOT EXISTS local_mcps (
-    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    path TEXT NOT NULL,
-    PRIMARY KEY (bot, name, path)
 );
 ";
 
@@ -100,18 +83,8 @@ pub(crate) fn normalize_legacy_defaults(spec: &mut BotSpec) {
     }
 }
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, answer_prompts, trust_worker_dirs";
-const COMPOSIO_SCOPE_META_KEY: &str = "composio_scope_id";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BotComposioBinding {
-    pub id: i64,
-    pub bot: BotId,
-    pub toolkit: String,
-    pub account_id: Option<String>,
-    pub alias: Option<String>,
-    pub updated_at_ms: u64,
-}
+const BOT_COLUMNS: &str =
+    "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args";
 const TASK_COLUMNS: &str =
     "id, bot, name, prompt, schedule, enabled, anchor_ms, last_run_ms, last_status, last_output";
 
@@ -156,8 +129,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, answer_prompts, trust_worker_dirs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, extra_args)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -167,8 +140,7 @@ impl Store {
                     spec.soul,
                     spec.instructions,
                     spec.workspace,
-                    prompt_kinds(&spec.answer_prompts),
-                    i64::from(spec.trust_worker_dirs)
+                    spec.extra_args
                 ],
             )
             .map_err(storage)?;
@@ -182,7 +154,7 @@ impl Store {
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5,
                  effort = ?6, soul = ?7, instructions = ?8,
-                 workspace = ?9, answer_prompts = ?10, trust_worker_dirs = ?11 WHERE id = ?1",
+                 workspace = ?9, extra_args = ?10 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -193,8 +165,7 @@ impl Store {
                     spec.soul,
                     spec.instructions,
                     spec.workspace,
-                    prompt_kinds(&spec.answer_prompts),
-                    i64::from(spec.trust_worker_dirs)
+                    spec.extra_args
                 ],
             )
             .map_err(storage)?;
@@ -516,362 +487,24 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn composio_scope_id(&self) -> Result<String, BotsError> {
-        let connection = self.connection();
-        if let Some(existing) = connection
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [COMPOSIO_SCOPE_META_KEY],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(storage)?
-        {
-            return Ok(existing);
-        }
-        let generated = random_hex::<4>().map_err(storage)?;
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
-                params![COMPOSIO_SCOPE_META_KEY, generated],
-            )
-            .map_err(storage)?;
-        connection
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [COMPOSIO_SCOPE_META_KEY],
-                |row| row.get::<_, String>(0),
-            )
-            .map_err(storage)
-    }
-
-    pub(crate) fn composio_bindings(
-        &self,
-        bot: BotId,
-    ) -> Result<Vec<BotComposioBinding>, BotsError> {
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare(
-                "SELECT id, bot, toolkit, account_id, alias, updated_at_ms
-                 FROM composio_connections
-                 WHERE bot = ?1
-                 ORDER BY updated_at_ms DESC, id DESC",
-            )
-            .map_err(storage)?;
-        let rows = statement
-            .query_map([bot.0], composio_binding)
-            .map_err(storage)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(storage)
-    }
-
-    pub(crate) fn local_mcps(&self, bot: BotId) -> Result<Vec<(String, String)>, BotsError> {
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare("SELECT name, path FROM local_mcps WHERE bot = ?1 ORDER BY name, path")
-            .map_err(storage)?;
-        let rows = statement
-            .query_map([bot.0], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(storage)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(storage)
-    }
-
-    pub(crate) fn set_local_mcp(
-        &self,
-        bot: BotId,
-        name: &str,
-        path: &str,
-        enabled: bool,
-    ) -> Result<(), BotsError> {
-        let sql = if enabled {
-            "INSERT OR IGNORE INTO local_mcps (bot, name, path) VALUES (?1, ?2, ?3)"
-        } else {
-            "DELETE FROM local_mcps WHERE bot = ?1 AND name = ?2 AND path = ?3"
-        };
-        self.connection()
-            .execute(sql, params![bot.0, name, path])
-            .map(drop)
-            .map_err(storage)
-    }
-
-    pub(crate) fn composio_bindings_for_toolkit(
-        &self,
-        bot: BotId,
-        toolkit: &str,
-    ) -> Result<Vec<BotComposioBinding>, BotsError> {
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare(
-                "SELECT id, bot, toolkit, account_id, alias, updated_at_ms
-                 FROM composio_connections
-                 WHERE bot = ?1 AND toolkit = ?2
-                 ORDER BY updated_at_ms DESC, id DESC",
-            )
-            .map_err(storage)?;
-        let rows = statement
-            .query_map(params![bot.0, toolkit], composio_binding)
-            .map_err(storage)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(storage)
-    }
-
-    pub(crate) fn record_composio_binding(
-        &self,
-        bot: BotId,
-        toolkit: &str,
-        account_id: Option<&str>,
-        alias: Option<&str>,
-        updated_at_ms: u64,
-    ) -> Result<(), BotsError> {
-        let connection = self.connection();
-        if let Some(account_id) = account_id {
-            let updated = connection
-                .execute(
-                    "UPDATE composio_connections
-                     SET alias = COALESCE(?4, alias), updated_at_ms = ?5
-                     WHERE bot = ?1 AND toolkit = ?2 AND account_id = ?3",
-                    params![bot.0, toolkit, account_id, alias, updated_at_ms],
-                )
-                .map_err(storage)?;
-            if updated > 0 {
-                return Ok(());
-            }
-        }
-        if let Some(alias) = alias {
-            let updated = connection
-                .execute(
-                    "UPDATE composio_connections
-                     SET account_id = COALESCE(?4, account_id), updated_at_ms = ?5
-                     WHERE bot = ?1 AND toolkit = ?2 AND alias = ?3",
-                    params![bot.0, toolkit, alias, account_id, updated_at_ms],
-                )
-                .map_err(storage)?;
-            if updated > 0 {
-                return Ok(());
-            }
-        }
-        connection
-            .execute(
-                "INSERT INTO composio_connections (bot, toolkit, account_id, alias, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![bot.0, toolkit, account_id, alias, updated_at_ms],
-            )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    pub(crate) fn backfill_composio_account_id(
-        &self,
-        binding_id: i64,
-        account_id: &str,
-        updated_at_ms: u64,
-    ) -> Result<(), BotsError> {
-        self.connection()
-            .execute(
-                "UPDATE composio_connections
-                 SET account_id = ?2, updated_at_ms = ?3
-                 WHERE id = ?1",
-                params![binding_id, account_id, updated_at_ms],
-            )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    pub(crate) fn promote_composio_binding(
-        &self,
-        bot: BotId,
-        toolkit: &str,
-        keep_binding_id: i64,
-    ) -> Result<(), BotsError> {
-        self.connection()
-            .execute(
-                "DELETE FROM composio_connections
-                 WHERE bot = ?1 AND toolkit = ?2 AND id < ?3",
-                params![bot.0, toolkit, keep_binding_id],
-            )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    pub(crate) fn delete_composio_bindings(
-        &self,
-        bot: BotId,
-        toolkit: &str,
-    ) -> Result<Vec<BotComposioBinding>, BotsError> {
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare(
-                "SELECT id, bot, toolkit, account_id, alias, updated_at_ms
-                 FROM composio_connections
-                 WHERE bot = ?1 AND toolkit = ?2
-                 ORDER BY updated_at_ms DESC, id DESC",
-            )
-            .map_err(storage)?;
-        let deleted: Vec<BotComposioBinding> = statement
-            .query_map(params![bot.0, toolkit], composio_binding)
-            .map_err(storage)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(storage)?;
-        drop(statement);
-        connection
-            .execute(
-                "DELETE FROM composio_connections WHERE bot = ?1 AND toolkit = ?2",
-                params![bot.0, toolkit],
-            )
-            .map_err(storage)?;
-        Ok(deleted)
-    }
-
-    pub(crate) fn other_bots_using_account(
-        &self,
-        exclude_bot: BotId,
-        account_id: &str,
-    ) -> Result<bool, BotsError> {
-        let count: i64 = self
-            .connection()
-            .query_row(
-                "SELECT COUNT(*) FROM composio_connections
-                 WHERE bot != ?1 AND account_id = ?2",
-                params![exclude_bot.0, account_id],
-                |row| row.get(0),
-            )
-            .map_err(storage)?;
-        Ok(count > 0)
-    }
-
-    pub(crate) fn mark_legacy_toolkit_migrated(&self, toolkit: &str) -> Result<(), BotsError> {
-        let key = format!("composio_legacy_migrated:{toolkit}");
-        self.connection()
-            .execute(
-                "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
-                [key],
-            )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    pub(crate) fn maybe_adopt_legacy_toolkit(
-        &self,
-        toolkit: &str,
-        account_id: &str,
-        updated_at_ms: u64,
-    ) -> Result<Option<BotId>, BotsError> {
-        let key = format!("composio_legacy_migrated:{toolkit}");
-        let connection = self.connection();
-        let migrated: Option<String> = connection
-            .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(storage)?;
-        if migrated.is_some() {
-            return Ok(None);
-        }
-        let existing_bindings: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM composio_connections WHERE toolkit = ?1",
-                [toolkit],
-                |row| row.get(0),
-            )
-            .map_err(storage)?;
-        if existing_bindings > 0 {
-            connection
-                .execute(
-                    "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
-                    [&key],
-                )
-                .map_err(storage)?;
-            return Ok(None);
-        }
-        let mut owners = BTreeSet::new();
-        {
-            let mut task_stmt = connection
-                .prepare("SELECT DISTINCT bot FROM scheduled_tasks WHERE legacy_toolkit = ?1")
-                .map_err(storage)?;
-            let task_bots = task_stmt
-                .query_map([toolkit], |row| row.get::<_, u64>(0))
-                .map_err(storage)?;
-            for row in task_bots {
-                owners.insert(row.map_err(storage)?);
-            }
-        }
-        {
-            let mut msg_stmt = connection
-                .prepare("SELECT bot, parts FROM messages WHERE parts LIKE '%ComposioExecute%'")
-                .map_err(storage)?;
-            let rows = msg_stmt
-                .query_map([], |row| {
-                    Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(storage)?;
-            for row in rows {
-                let (bot_id, parts_json) = row.map_err(storage)?;
-                if let Ok(parts) = serde_json::from_str::<Vec<Part>>(&parts_json)
-                    && parts.iter().any(|part| {
-                        matches!(
-                            part,
-                            Part::Tool {
-                                action: Action::ComposioExecute { toolkit: used, .. },
-                                ..
-                            } if composio::normalize_toolkit(used) == toolkit
-                        )
-                    })
-                {
-                    owners.insert(bot_id);
-                }
-            }
-        }
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
-                [&key],
-            )
-            .map_err(storage)?;
-        if owners.len() != 1 {
-            return Ok(None);
-        }
-        let owner = BotId(*owners.iter().next().unwrap());
-        connection
-            .execute(
-                "INSERT INTO composio_connections (bot, toolkit, account_id, alias, updated_at_ms)
-                 VALUES (?1, ?2, ?3, NULL, ?4)",
-                params![owner.0, toolkit, account_id, updated_at_ms],
-            )
-            .map_err(storage)?;
-        Ok(Some(owner))
-    }
-
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-fn composio_binding(row: &Row<'_>) -> rusqlite::Result<BotComposioBinding> {
-    Ok(BotComposioBinding {
-        id: row.get(0)?,
-        bot: BotId(row.get(1)?),
-        toolkit: row.get(2)?,
-        account_id: row.get(3)?,
-        alias: row.get(4)?,
-        updated_at_ms: row.get(5)?,
-    })
 }
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "effort", "TEXT")?;
     add_column_if_missing(connection, "bots", "turn_reminder", "TEXT")?;
     add_column_if_missing(connection, "bots", "workspace", "TEXT")?;
-    add_column_if_missing(connection, "bots", "answer_prompts", "TEXT")?;
-    add_column_if_missing(
-        connection,
-        "bots",
-        "trust_worker_dirs",
-        "INTEGER NOT NULL DEFAULT 0",
-    )?;
+    add_column_if_missing(connection, "bots", "extra_args", "TEXT NOT NULL DEFAULT ''")?;
     add_column_if_missing(connection, "bots", "terminal", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
     add_column_if_missing(connection, "messages", "peer_place", "TEXT")?;
-    migrate_automated_tasks(connection)?;
+    drop_column_if_present(connection, "bots", "answer_prompts")?;
+    drop_column_if_present(connection, "bots", "trust_worker_dirs")?;
+    drop_column_if_present(connection, "scheduled_tasks", "legacy_toolkit")?;
     clear_legacy_defaults(connection)?;
     rewrite_tool_parts(
         connection,
@@ -885,94 +518,19 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "Show",
         "show_artifact",
     )?;
-    answer_prompts_by_default(connection)?;
+    rewrite_tool_parts(
+        connection,
+        "bots_composio_list_parts_rewritten",
+        "ComposioList",
+        "composio_list",
+    )?;
+    rewrite_tool_parts(
+        connection,
+        "bots_composio_execute_parts_rewritten",
+        "ComposioExecute",
+        "composio_execute",
+    )?;
     Ok(())
-}
-
-fn migrate_automated_tasks(connection: &Connection) -> rusqlite::Result<()> {
-    let exists: Option<String> = connection
-        .query_row(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'automated_tasks'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if exists.is_none() {
-        return Ok(());
-    }
-    let transaction = connection.unchecked_transaction()?;
-    let rows = transaction
-        .prepare(
-            "SELECT id, bot, name, toolkit, action, params_json, schedule_secs, enabled, last_run_ms, last_status, last_output
-             FROM automated_tasks ORDER BY id",
-        )?
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, u64>(0)?,
-                row.get::<_, u64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, u64>(6)?,
-                row.get::<_, i64>(7)?,
-                row.get::<_, Option<u64>>(8)?,
-                row.get::<_, String>(9)?,
-                row.get::<_, Option<String>>(10)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let migrated_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        });
-    for (id, bot, name, toolkit, action, params_json, secs, enabled, last_run, status, output) in
-        rows
-    {
-        let schedule = if secs == 0 {
-            Schedule::Manual
-        } else {
-            Schedule::Every {
-                secs: secs.clamp(schedule::MIN_INTERVAL_SECS, schedule::MAX_INTERVAL_SECS),
-            }
-        };
-        let status = match parse_status(&status) {
-            TaskRunStatus::Succeeded => TaskRunStatus::Succeeded,
-            TaskRunStatus::Failed => TaskRunStatus::Failed,
-            _ => TaskRunStatus::Idle,
-        };
-        transaction.execute(
-            "INSERT INTO scheduled_tasks (id, bot, name, prompt, schedule, enabled, anchor_ms, last_run_ms, last_status, last_output, legacy_toolkit)
-             VALUES ((SELECT CASE WHEN EXISTS (SELECT 1 FROM scheduled_tasks WHERE id = ?1) THEN NULL ELSE ?1 END), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                id,
-                bot,
-                name,
-                legacy_task_prompt(&toolkit, &action, &params_json),
-                serde_json::to_string(&schedule).map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?,
-                enabled,
-                last_run.unwrap_or(migrated_at),
-                last_run,
-                status_as_str(status),
-                output,
-                toolkit,
-            ],
-        )?;
-    }
-    transaction.execute_batch("DROP TABLE automated_tasks;")?;
-    transaction.commit()
-}
-
-fn legacy_task_prompt(toolkit: &str, action: &str, params_json: &str) -> String {
-    let params = if params_json.trim().is_empty() {
-        "{}"
-    } else {
-        params_json.trim()
-    };
-    format!(
-        "Run the Composio action `{action}` of toolkit `{toolkit}` with composio_execute, using exactly these params: {params}\nThen reply with a short summary of the result."
-    )
 }
 
 fn rewrite_tool_parts(
@@ -1004,11 +562,15 @@ fn rewrite_tool_parts(
             let Some(action) = part.pointer_mut("/Tool/action") else {
                 continue;
             };
-            let Some(call) = action.get(variant) else {
+            let input = if action.as_str() == Some(variant) {
+                "{}".to_owned()
+            } else if let Some(call) = action.get(variant) {
+                call.to_string()
+            } else {
                 continue;
             };
             *action = serde_json::json!({
-                "ToolCall": { "name": tool, "input": call.to_string() }
+                "ToolCall": { "name": tool, "input": input }
             });
             changed = true;
         }
@@ -1020,27 +582,6 @@ fn rewrite_tool_parts(
         }
     }
     connection.execute("INSERT INTO meta (key, value) VALUES (?1, '1')", [key])?;
-    Ok(())
-}
-
-fn answer_prompts_by_default(connection: &Connection) -> rusqlite::Result<()> {
-    const KEY: &str = "bots_answer_prompts_on";
-    let done: Option<String> = connection
-        .query_row("SELECT value FROM meta WHERE key = ?1", [KEY], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    if done.is_some() {
-        return Ok(());
-    }
-    connection.execute(
-        "UPDATE bots SET answer_prompts = ?1 WHERE answer_prompts IS NULL OR answer_prompts = '[]'",
-        [prompt_kinds(&PromptKind::ALL)],
-    )?;
-    connection.execute(
-        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, '1')",
-        [KEY],
-    )?;
     Ok(())
 }
 
@@ -1151,17 +692,37 @@ fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
     })
 }
 
+fn table_columns(connection: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+    connection
+        .prepare(&format!("PRAGMA table_info({table})"))?
+        .query_map([], |row| row.get(1))?
+        .collect()
+}
+
+fn drop_column_if_present(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+) -> rusqlite::Result<()> {
+    if table_columns(connection, table)?
+        .iter()
+        .any(|existing| existing == column)
+    {
+        connection.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), [])?;
+    }
+    Ok(())
+}
+
 fn add_column_if_missing(
     connection: &Connection,
     table: &str,
     column: &str,
     definition: &str,
 ) -> rusqlite::Result<()> {
-    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
-    let columns: Vec<String> = statement
-        .query_map([], |row| row.get(1))?
-        .collect::<rusqlite::Result<_>>()?;
-    if !columns.iter().any(|existing| existing == column) {
+    if !table_columns(connection, table)?
+        .iter()
+        .any(|existing| existing == column)
+    {
         connection.execute(
             &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
             [],
@@ -1184,12 +745,7 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             soul: row.get(6)?,
             instructions: row.get(7)?,
             workspace: row.get(8)?,
-            answer_prompts: row
-                .get::<_, Option<String>>(9)?
-                .map_or_else(PromptKind::all, |kinds| {
-                    serde_json::from_str(&kinds).unwrap_or_default()
-                }),
-            trust_worker_dirs: row.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
+            extra_args: row.get(9)?,
         },
     })
 }
@@ -1247,10 +803,6 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<(ScheduledTask, u64)> {
     ))
 }
 
-fn prompt_kinds(kinds: &[PromptKind]) -> String {
-    serde_json::json!(kinds).to_string()
-}
-
 fn storage(error: impl std::fmt::Display) -> BotsError {
     eprintln!("bots storage failed: {error}");
     BotsError::Storage(error.to_string())
@@ -1258,7 +810,7 @@ fn storage(error: impl std::fmt::Display) -> BotsError {
 
 #[cfg(test)]
 mod tests {
-    use mango_protocol::bots::{Outcome, Part};
+    use mango_protocol::bots::{Action, Outcome, Part};
 
     use super::*;
 
@@ -1302,9 +854,63 @@ mod tests {
             soul: String::new(),
             instructions: String::new(),
             workspace: None,
-            answer_prompts: Vec::new(),
-            trust_worker_dirs: false,
+            extra_args: String::new(),
         }
+    }
+
+    #[test]
+    fn existing_bots_get_empty_additional_parameters_and_the_field_round_trips() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-store-args-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE bots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL,
+                        shape TEXT NOT NULL,
+                        color TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        effort TEXT,
+                        soul TEXT NOT NULL,
+                        instructions TEXT NOT NULL,
+                        workspace TEXT
+                    );
+                    INSERT INTO bots (name, shape, color, provider, soul, instructions)
+                    VALUES ('old', 'mug', '#ff6a1a', 'p', '', 'keep me');",
+                )
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let old = store.bots().unwrap().remove(0);
+        assert_eq!(old.spec.extra_args, "");
+        assert_eq!(old.spec.instructions, "keep me");
+
+        let mut updated = old.spec.clone();
+        updated.extra_args = "--model glm-5".to_owned();
+        store.update(old.id, updated).unwrap();
+        let created = store
+            .create(BotSpec {
+                extra_args: "--settings './a b.json'".to_owned(),
+                ..spec("new")
+            })
+            .unwrap();
+        drop(store);
+
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(
+            reopened.bot(old.id).unwrap().spec.extra_args,
+            "--model glm-5"
+        );
+        assert_eq!(
+            reopened.bot(created.id).unwrap().spec.extra_args,
+            "--settings './a b.json'"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1376,32 +982,59 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_answers_every_prompt_kind_unless_the_owner_narrows_it() {
-        let mut fields = serde_json::to_value(spec("Mango")).unwrap();
-        fields.as_object_mut().unwrap().remove("answer_prompts");
-        let defaulted: BotSpec = serde_json::from_value(fields).unwrap();
-        assert_eq!(defaulted.answer_prompts, PromptKind::ALL);
-
-        let store = Store::open(Path::new(":memory:")).unwrap();
-        let created = store.create(defaulted).unwrap();
+    fn opening_a_database_with_the_removed_settings_and_tables_drops_them_and_keeps_the_bots() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-store-removed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        let bot = {
+            let store = Store::open(&path).unwrap();
+            let mut kept = spec("Keeper");
+            kept.instructions = "answer in French".to_owned();
+            let bot = store.create(kept).unwrap().id;
+            store.set_memory(bot, &["likes tea".to_owned()]).unwrap();
+            let connection = store.connection();
+            connection
+                .execute_batch(
+                    "ALTER TABLE bots ADD COLUMN answer_prompts TEXT;
+                     ALTER TABLE bots ADD COLUMN trust_worker_dirs INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE scheduled_tasks ADD COLUMN legacy_toolkit TEXT;
+                     UPDATE bots SET answer_prompts = '[]', trust_worker_dirs = 1;
+                     CREATE TABLE composio_connections (id INTEGER PRIMARY KEY, bot INTEGER, toolkit TEXT);
+                     CREATE TABLE local_mcps (bot INTEGER, name TEXT, path TEXT);
+                     CREATE TABLE automated_tasks (id INTEGER PRIMARY KEY);",
+                )
+                .unwrap();
+            bot
+        };
+        let store = Store::open(&path).unwrap();
+        {
+            let connection = store.connection();
+            assert!(
+                !table_columns(&connection, "bots")
+                    .unwrap()
+                    .iter()
+                    .any(|column| column == "answer_prompts" || column == "trust_worker_dirs")
+            );
+            assert!(
+                !table_columns(&connection, "scheduled_tasks")
+                    .unwrap()
+                    .contains(&"legacy_toolkit".to_owned())
+            );
+            for table in ["composio_connections", "local_mcps", "automated_tasks"] {
+                assert!(
+                    table_columns(&connection, table).unwrap().is_empty(),
+                    "{table}"
+                );
+            }
+        }
         assert_eq!(
-            store.bot(created.id).unwrap().spec.answer_prompts,
-            PromptKind::ALL
+            store.bot(bot).unwrap().spec.instructions,
+            "answer in French"
         );
-        assert!(!store.bot(created.id).unwrap().spec.trust_worker_dirs);
-
-        let silent = store.create(spec("Silent")).unwrap();
-        assert_eq!(store.bot(silent.id).unwrap().spec.answer_prompts, []);
-
-        let mut allowed = spec("Mango");
-        allowed.answer_prompts = vec![PromptKind::Trust, PromptKind::Auth];
-        allowed.trust_worker_dirs = true;
-        store.update(created.id, allowed).unwrap();
-        assert!(store.bot(created.id).unwrap().spec.trust_worker_dirs);
-        assert_eq!(
-            store.bot(created.id).unwrap().spec.answer_prompts,
-            [PromptKind::Trust, PromptKind::Auth]
-        );
+        assert_eq!(store.memory(bot).unwrap(), ["likes tea"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1477,50 +1110,6 @@ mod tests {
             .map(|message| message.sent_at_ms)
             .collect();
         assert_eq!(times, vec![2, 3]);
-    }
-
-    #[test]
-    fn opening_a_store_once_turns_prompt_answers_on_for_existing_bots() {
-        let dir =
-            std::env::temp_dir().join(format!("mango-bots-store-prompts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("bots.sqlite3");
-        let (never_set, emptied, narrowed) = {
-            let store = Store::open(&path).unwrap();
-            let never_set = store.create(spec("never-set")).unwrap().id;
-            let emptied = store.create(spec("emptied")).unwrap().id;
-            let mut trust_only = spec("narrowed");
-            trust_only.answer_prompts = vec![PromptKind::Trust];
-            let narrowed = store.create(trust_only).unwrap().id;
-            let connection = store.connection();
-            connection
-                .execute(
-                    "UPDATE bots SET answer_prompts = NULL WHERE id = ?1",
-                    [never_set.0],
-                )
-                .unwrap();
-            connection
-                .execute("DELETE FROM meta WHERE key = 'bots_answer_prompts_on'", [])
-                .unwrap();
-            (never_set, emptied, narrowed)
-        };
-        let store = Store::open(&path).unwrap();
-        for bot in [never_set, emptied] {
-            assert_eq!(store.bot(bot).unwrap().spec.answer_prompts, PromptKind::ALL);
-        }
-        assert_eq!(
-            store.bot(narrowed).unwrap().spec.answer_prompts,
-            [PromptKind::Trust]
-        );
-
-        let mut silenced = store.bot(emptied).unwrap().spec;
-        silenced.answer_prompts = Vec::new();
-        store.update(emptied, silenced).unwrap();
-        drop(store);
-        let reopened = Store::open(&path).unwrap();
-        assert_eq!(reopened.bot(emptied).unwrap().spec.answer_prompts, []);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1707,7 +1296,7 @@ mod tests {
         };
         store.add_message(bot.id, &placeholder(1)).unwrap();
         store.add_message(bot.id, &placeholder(2)).unwrap();
-        let legacy = r##"[{"Text":"Calling"},{"Tool":{"call":3,"action":{"CallUser":{"reason":"prod down","opening_line":"Hi"}},"outcome":{"Text":"CallUser ringing"}}},{"Tool":{"call":4,"action":{"Show":{"title":"Plan","content":"# Plan"}},"outcome":null}}]"##;
+        let legacy = r##"[{"Text":"Calling"},{"Tool":{"call":3,"action":{"CallUser":{"reason":"prod down","opening_line":"Hi"}},"outcome":{"Text":"CallUser ringing"}}},{"Tool":{"call":4,"action":{"Show":{"title":"Plan","content":"# Plan"}},"outcome":null}},{"Tool":{"call":5,"action":"ComposioList","outcome":null}},{"Tool":{"call":6,"action":{"ComposioExecute":{"toolkit":"github","action":"LIST","params_json":"{}"}},"outcome":{"Text":"ok"}}}]"##;
         let text_only = r#"[{"Text":"what is CallUser?"}]"#;
         {
             let connection = store.connection();
@@ -1725,7 +1314,7 @@ mod tests {
                 .unwrap();
             connection
                 .execute(
-                    "DELETE FROM meta WHERE key IN ('bots_call_user_parts_rewritten', 'bots_show_parts_rewritten')",
+                    "DELETE FROM meta WHERE key IN ('bots_call_user_parts_rewritten', 'bots_show_parts_rewritten', 'bots_composio_list_parts_rewritten', 'bots_composio_execute_parts_rewritten')",
                     [],
                 )
                 .unwrap();
@@ -1751,6 +1340,23 @@ mod tests {
                         input: r##"{"content":"# Plan","title":"Plan"}"##.to_owned(),
                     },
                     outcome: None,
+                },
+                Part::Tool {
+                    call: 5,
+                    action: Action::ToolCall {
+                        name: "composio_list".to_owned(),
+                        input: "{}".to_owned(),
+                    },
+                    outcome: None,
+                },
+                Part::Tool {
+                    call: 6,
+                    action: Action::ToolCall {
+                        name: "composio_execute".to_owned(),
+                        input: r#"{"action":"LIST","params_json":"{}","toolkit":"github"}"#
+                            .to_owned(),
+                    },
+                    outcome: Some(Outcome::Text("ok".to_owned())),
                 },
             ]
         );

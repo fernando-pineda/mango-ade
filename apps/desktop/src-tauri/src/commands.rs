@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
-use crate::bots::{self, MessageDto, ProviderDto};
+use crate::bots::{self, ProviderDto};
 use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings, UsageCommand};
@@ -934,15 +934,6 @@ pub async fn delete_bot(
 }
 
 #[tauri::command]
-pub async fn bot_history(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-) -> Result<Vec<MessageDto>, CommandError> {
-    bots::history(&places.connector(place)?, bot).await
-}
-
-#[tauri::command]
 pub async fn bot_terminal(
     places: State<'_, Places>,
     place: PlaceId,
@@ -950,80 +941,6 @@ pub async fn bot_terminal(
 ) -> Result<SessionDto, CommandError> {
     let info = bots::terminal(&places.connector(place)?, BotsRequest::Terminal(BotId(bot))).await?;
     Ok(bot_session(info, bot))
-}
-
-#[tauri::command]
-pub async fn refresh_bot(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-) -> Result<SessionDto, CommandError> {
-    let info = bots::terminal(&places.connector(place)?, BotsRequest::Refresh(BotId(bot))).await?;
-    Ok(bot_session(info, bot))
-}
-
-#[tauri::command]
-pub async fn bot_memory(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-) -> Result<Vec<String>, CommandError> {
-    bots::memory(&places.connector(place)?, bot).await
-}
-
-#[tauri::command]
-pub async fn set_bot_memory(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-    memory: Vec<String>,
-) -> Result<(), CommandError> {
-    let request = BotsRequest::SetMemory {
-        bot: BotId(bot),
-        memory,
-    };
-    bots::accepted(&places.connector(place)?, request).await
-}
-
-#[tauri::command]
-pub async fn bot_composio_status(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-) -> Result<bots::ComposioOverviewDto, CommandError> {
-    bots::composio_status(&places.connector(place)?, bot).await
-}
-
-#[tauri::command]
-pub async fn bot_composio_connect(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-    toolkit: String,
-) -> Result<bots::ComposioAuthLinkDto, CommandError> {
-    bots::composio_connect(&places.connector(place)?, bot, toolkit).await
-}
-
-#[tauri::command]
-pub async fn bot_local_mcp_set(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-    name: String,
-    path: String,
-    enabled: bool,
-) -> Result<bots::ComposioOverviewDto, CommandError> {
-    bots::local_mcp_set(&places.connector(place)?, bot, name, path, enabled).await
-}
-
-#[tauri::command]
-pub async fn bot_composio_disconnect(
-    places: State<'_, Places>,
-    place: PlaceId,
-    bot: u64,
-    toolkit: String,
-) -> Result<(), CommandError> {
-    bots::composio_disconnect(&places.connector(place)?, bot, toolkit).await
 }
 
 #[tauri::command]

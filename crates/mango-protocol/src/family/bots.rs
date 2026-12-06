@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 12;
+    const VERSION: u16 = 13;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = NoEvent;
@@ -32,10 +32,8 @@ pub struct BotSpec {
     pub instructions: String,
     #[serde(default)]
     pub workspace: Option<String>,
-    #[serde(default = "PromptKind::all")]
-    pub answer_prompts: Vec<PromptKind>,
     #[serde(default)]
-    pub trust_worker_dirs: bool,
+    pub extra_args: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,12 +343,6 @@ pub enum Action {
         name: String,
         input: String,
     },
-    ComposioList,
-    ComposioExecute {
-        toolkit: String,
-        action: String,
-        params_json: String,
-    },
     CreateAgent {
         name: String,
         program: String,
@@ -383,65 +375,6 @@ pub enum Action {
         agent: SessionId,
         keys: Vec<Key>,
     },
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiscoveredMcp {
-    pub name: String,
-    pub source: String,
-    #[serde(default)]
-    pub path: String,
-    pub transport: String,
-    pub target: String,
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub tools: Option<u32>,
-    #[serde(default)]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ComposioConnectionState {
-    Connected,
-    Pending,
-    Disconnected,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComposioIntegration {
-    pub toolkit: String,
-    pub label: String,
-    pub logo: Option<String>,
-    pub description: Option<String>,
-    pub category: Option<String>,
-    pub state: ComposioConnectionState,
-    pub connected_account_id: Option<String>,
-    pub auth_config_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComposioActionInfo {
-    pub slug: String,
-    pub name: String,
-    pub description: String,
-    pub toolkit: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComposioOverview {
-    pub configured: bool,
-    pub vault_entry: String,
-    pub detected_mcps: Vec<DiscoveredMcp>,
-    pub integrations: Vec<ComposioIntegration>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComposioAuthLink {
-    pub toolkit: String,
-    pub redirect_url: String,
-    pub connected_account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,10 +435,6 @@ pub enum BotsRequest {
     Delete(BotId),
     History(BotId),
     Memory(BotId),
-    SetMemory {
-        bot: BotId,
-        memory: Vec<String>,
-    },
     Screen(BotId),
     Act(Action),
     SetProviderEnabled {
@@ -513,15 +442,6 @@ pub enum BotsRequest {
         enabled: bool,
     },
     CheckProviders,
-    ComposioStatus(BotId),
-    ComposioConnect {
-        bot: BotId,
-        toolkit: String,
-    },
-    ComposioActions {
-        bot: BotId,
-        toolkit: String,
-    },
     ListTasks(BotId),
     CreateTask {
         bot: BotId,
@@ -545,10 +465,6 @@ pub enum BotsRequest {
         session: SessionId,
         message: String,
     },
-    ComposioDisconnect {
-        bot: BotId,
-        toolkit: String,
-    },
     ListPeers,
     ReceivePeerMessage {
         bot: BotId,
@@ -570,12 +486,6 @@ pub enum BotsRequest {
         cwd: Option<String>,
         command: Vec<String>,
     },
-    LocalMcpSet {
-        bot: BotId,
-        name: String,
-        path: String,
-        enabled: bool,
-    },
     Refresh(BotId),
     Terminal(BotId),
 }
@@ -589,9 +499,6 @@ pub enum BotsResponse {
     History(Vec<ChatMessage>),
     Memory(Vec<String>),
     Acted(Outcome),
-    ComposioStatus(ComposioOverview),
-    ComposioAuthLink(ComposioAuthLink),
-    ComposioActions(Vec<ComposioActionInfo>),
     Tasks(Vec<ScheduledTask>),
     Task(ScheduledTask),
     Error(BotsError),
@@ -646,16 +553,8 @@ mod tests {
     fn postcard_discriminants_stay_stable() {
         assert_eq!(postcard::to_stdvec(&BotsRequest::List).unwrap(), vec![0]);
         assert_eq!(
-            postcard::to_stdvec(&BotsRequest::ComposioDisconnect {
-                bot: BotId(1),
-                toolkit: "github".to_owned(),
-            })
-            .unwrap()[0],
-            21
-        );
-        assert_eq!(
             postcard::to_stdvec(&BotsRequest::ListPeers).unwrap(),
-            vec![22]
+            vec![17]
         );
         assert_eq!(postcard::to_stdvec(&Role::User).unwrap(), vec![0]);
         assert_eq!(postcard::to_stdvec(&Role::Compaction).unwrap(), vec![3]);
@@ -684,7 +583,7 @@ mod tests {
         let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, create_task);
         assert_eq!(postcard::to_stdvec(&Action::Agents).unwrap(), vec![0]);
-        assert_eq!(postcard::to_stdvec(&Action::Bots).unwrap(), vec![15]);
+        assert_eq!(postcard::to_stdvec(&Action::Bots).unwrap(), vec![13]);
         let agent = SessionId(1);
         assert_eq!(
             postcard::to_stdvec(&Action::RenameAgent {
@@ -692,11 +591,11 @@ mod tests {
                 name: String::new(),
             })
             .unwrap()[0],
-            18
+            16
         );
         assert_eq!(
             postcard::to_stdvec(&Action::AgentPrompt { agent }).unwrap()[0],
-            19
+            17
         );
         assert_eq!(
             postcard::to_stdvec(&Action::SendKeys {
@@ -704,7 +603,7 @@ mod tests {
                 keys: vec![Key::Enter, Key::CtrlC],
             })
             .unwrap(),
-            vec![20, 1, 2, 0, 12]
+            vec![18, 1, 2, 0, 12]
         );
 
         let incoming = BotsRequest::ReceivePeerMessage {
@@ -734,7 +633,7 @@ mod tests {
             command: vec!["cat".to_owned()],
         };
         let encoded = postcard::to_stdvec(&create_worker).unwrap();
-        assert_eq!(encoded[0], 25);
+        assert_eq!(encoded[0], 20);
         let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, create_worker);
 
@@ -787,8 +686,7 @@ mod tests {
             soul: "concise".to_owned(),
             instructions: "custom instructions".to_owned(),
             workspace: Some("/home/alice/repo".to_owned()),
-            answer_prompts: Vec::new(),
-            trust_worker_dirs: false,
+            extra_args: "--model glm-5 --settings '{\"a\":1}'".to_owned(),
         };
         let create = BotsRequest::Create(spec.clone());
         let encoded = postcard::to_stdvec(&create).unwrap();
@@ -801,7 +699,7 @@ mod tests {
             tree: true,
         };
         let encoded = postcard::to_stdvec(&close_agent).unwrap();
-        assert_eq!(encoded[0], 17);
+        assert_eq!(encoded[0], 15);
         let decoded: Action = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, close_agent);
     }

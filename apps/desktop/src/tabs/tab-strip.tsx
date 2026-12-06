@@ -5,6 +5,7 @@ import { XIcon } from "@/components/animate-ui/icons/x"
 import { newTerminalTab } from "@/actions"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { NewSessionMenuItem } from "@/dialogs/new-session-menu"
 import { HaloTabs, HaloTabsIndicator, HaloTabsList, HaloTabsTrigger } from "@/components/ui/halo-tabs"
 import { tabId, tabsOf, TERMINALS, type Tab } from "@/layout/tabs"
 import { closeDisplayTab } from "@/lib/ipc"
@@ -124,6 +125,7 @@ export function AgentTabStrip() {
             <PlusIcon size={13} />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" sideOffset={6}>
+            <NewSessionMenuItem kind="agent" />
             <DropdownMenuItem
               onClick={() => {
                 newTerminalTab(active).catch(report)

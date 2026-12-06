@@ -30,6 +30,7 @@ function listedBot(id: number, name: string, terminal: number | null = null): Li
         effort: null,
         soul: "",
         instructions: "",
+        extra_args: "",
       },
     },
     terminal,

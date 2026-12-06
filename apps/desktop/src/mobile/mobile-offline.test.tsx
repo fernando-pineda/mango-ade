@@ -41,6 +41,7 @@ const HOST_BOT: Bot = {
     effort: null,
     soul: "",
     instructions: "",
+    extra_args: "",
   },
 }
 
@@ -459,7 +460,6 @@ describe("mobile offline resilience", () => {
               hostConfigured
               open
               onClose={() => {}}
-              onNewAgent={() => {}}
               onSelectSession={() => {}}
             />
           </div>,
@@ -508,13 +508,32 @@ describe("mobile offline resilience", () => {
       await setHost({ kind: "connected", daemonVersion: "1.3.1", display: false })
 
       expect(harness.find((el) => el.getAttribute("data-screen") === "mobile-bot-empty")).not.toBeNull()
-      expect(harness.text()).toContain("Select a bot from the drawer to open its terminal.")
+      expect(harness.text()).toContain("Select an agent from the drawer to open its terminal.")
     } finally {
       await act(async () => {
         root.unmount()
         await flush()
       })
     }
+  })
+
+  it("offers a New session menu and both start buttons on the empty mobile agent view when connected", () => {
+    createDomHarness()
+    const html = renderToStaticMarkup(
+      <MobileAgentView
+        active={null}
+        places={[hostSnapshot({ kind: "connected", daemonVersion: "1.3.1", display: false })]}
+        sessions={new Map()}
+        onOpenDrawer={() => {}}
+        onOpenSettings={() => {}}
+        onSelectSession={() => {}}
+      />,
+    )
+
+    expect(html).toContain('aria-label="New session"')
+    expect(html).not.toContain('aria-label="New agent"')
+    expect(html).toContain("Start agent")
+    expect(html).toContain("Start terminal")
   })
 
   it("disables network actions and shows offline banner in MobileAgentView while offline", () => {
@@ -544,7 +563,6 @@ describe("mobile offline resilience", () => {
         places={[hostSnapshot({ kind: "lost", reason: "dropped" })]}
         resizePaused={false}
         sessions={new Map()}
-        onNewAgent={() => {}}
         onOpenDrawer={() => {}}
         onOpenSettings={() => {}}
         onSelectSession={() => {}}

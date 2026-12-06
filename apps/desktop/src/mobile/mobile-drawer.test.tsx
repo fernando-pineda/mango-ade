@@ -24,6 +24,7 @@ function bot(id: number, name: string): Bot {
       effort: null,
       soul: "",
       instructions: "",
+      extra_args: "",
     },
   }
 }
@@ -112,11 +113,13 @@ describe("mobile drawer multi-host", () => {
         places={[HOST, MAC, LOCAL]}
         sessions={sessions}
         onClose={() => {}}
-        onNewAgent={() => {}}
         onSelectSession={() => {}}
       />,
     )
 
+    expect(html).toContain('aria-label="New session"')
+    expect(html).toContain("data-mobile-new-agent")
+    expect(html).toContain('aria-label="New persistent agent"')
     expect(html).toContain('data-mobile-place="host"')
     expect(html).toContain('data-mobile-place="mac"')
     expect(html).toContain('data-mobile-session="host:1"')

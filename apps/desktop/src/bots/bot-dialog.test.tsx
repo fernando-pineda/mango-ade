@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 
 import { Dialog } from "@/components/ui/dialog"
 
-import { BotForm } from "./bot-dialog"
+import { BotForm, botSpecFromForm, type BotFormFields } from "./bot-dialog"
 import type { Bot, Provider } from "./ipc"
 
 const READY_PROVIDERS: readonly Provider[] = [
@@ -20,141 +20,127 @@ const READY_PROVIDERS: readonly Provider[] = [
 
 const noop = () => {}
 
-describe("BotForm", () => {
-  it("starts with empty instructions and no turn reminder field when creating a bot", () => {
-    const html = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={null} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
-    )
+function render(editing: Bot | null) {
+  return renderToStaticMarkup(
+    <Dialog open>
+      <BotForm editing={editing} place="host" providers={READY_PROVIDERS} onSaved={noop} />
+    </Dialog>,
+  )
+}
 
-    expect(html).toContain("Create bot")
-    expect(html).toContain("Instructions")
-    expect(html).toContain('name="instructions"')
-    expect(html).not.toContain("Turn reminder")
-    expect(html).not.toContain('name="turn_reminder"')
-    expect(html).not.toContain("Reset to default")
-    expect(html).toContain("The bot always gets its built-in base prompt.")
-    const textarea = html.match(/<textarea[^>]*name="instructions"[^>]*>([^<]*)<\/textarea>/)
-    expect(textarea?.[1] ?? "").toBe("")
+function bot(spec: Partial<Bot["spec"]> = {}): Bot {
+  return {
+    id: 4,
+    spec: {
+      name: "ReleaseBot",
+      avatar: { shape: "mug", color: "#ff6a1a" },
+      provider: "demo",
+      effort: "high",
+      soul: "Direct and calm.",
+      instructions: "Manage release checklists and delegate builds to agents.",
+      extra_args: "",
+      ...spec,
+    },
+  }
+}
+
+const FIELDS: BotFormFields = {
+  name: "  Pip  ",
+  shape: "mug",
+  color: "#ff6a1a",
+  provider: "demo",
+  soul: "Cheerful.",
+  workspace: "",
+  extraArgs: "",
+}
+
+function textarea(html: string, name: string) {
+  return html.match(new RegExp(`<textarea[^>]*name="${name}"[^>]*>([^<]*)</textarea>`))
+}
+
+function input(html: string, name: string) {
+  return html.split("<").find((part) => part.startsWith("input") && part.includes(`name="${name}"`))
+}
+
+describe("BotForm", () => {
+  it("offers only the name, look, provider, project folder, soul and additional parameters", () => {
+    const html = render(null)
+
+    expect(html).toContain("Create agent")
+    for (const label of ["Name", "Provider", "Project folder", "Soul", "Additional parameters"]) {
+      expect(html).toContain(label)
+    }
+    for (const removed of ["Effort", "Instructions", "Memory", "Trust worker folders", "Prompts this bot may answer", "Turn reminder"]) {
+      expect(html).not.toContain(removed)
+    }
+    for (const field of ["effort", "instructions", "memory", "turn_reminder"]) {
+      expect(html).not.toContain(`name="${field}"`)
+    }
+    expect(html).not.toContain("data-bot-field=\"trust_worker_dirs\"")
+    expect(html).not.toContain("data-bot-field=\"answer_prompts")
+    expect(html).not.toContain('role="switch"')
   })
 
-  it("preserves custom instructions when editing a bot", () => {
-    const existing: Bot = {
-      id: 4,
-      spec: {
-        name: "ReleaseBot",
-        avatar: { shape: "mug", color: "#ff6a1a" },
-        provider: "demo",
-        effort: "high",
-        soul: "Direct and calm.",
-        instructions: "Manage release checklists and delegate builds to agents.",
-      },
-    }
-
-    const html = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={existing} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
+  it("shows the stored additional parameters when editing and an empty field otherwise", () => {
+    expect(input(render(null), "extra_args")).toContain('value=""')
+    const edited = render(bot({ extra_args: "--model glm-5 --settings './glm config.json'" }))
+    expect(input(edited, "extra_args")).toContain(
+      'value="--model glm-5 --settings &#x27;./glm config.json&#x27;"',
     )
+    expect(input(render(bot({ extra_args: "" })), "extra_args")).toContain('value=""')
+  })
+
+  it("keeps the instructions of an existing bot out of the form", () => {
+    const html = render(bot())
 
     expect(html).toContain("ReleaseBot")
-    expect(html).toContain("Manage release checklists and delegate builds to agents.")
-    expect(html).not.toContain('name="turn_reminder"')
-  })
-
-  it("shows an empty instructions field when editing a bot with blank instructions", () => {
-    const legacy: Bot = {
-      id: 5,
-      spec: {
-        name: "LegacyBot",
-        avatar: { shape: "circle", color: "#38bdf8" },
-        provider: "demo",
-        effort: null,
-        soul: "",
-        instructions: "",
-      },
-    }
-
-    const html = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={legacy} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
-    )
-
-    expect(html).toContain("LegacyBot")
-    expect(html).toContain("Instructions")
-    expect(html).not.toContain("Turn reminder")
-    expect(html).not.toContain("Reset to default")
+    expect(html).not.toContain("Manage release checklists and delegate builds to agents.")
+    expect(textarea(html, "instructions")).toBeNull()
   })
 
   it("offers a project folder that starts empty and can be cleared once set", () => {
-    const created = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={null} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
-    )
+    const created = render(null)
     expect(created).toContain("Project folder")
     expect(created).toContain("No project folder")
     expect(created).not.toContain("Clear")
 
-    const pinned: Bot = {
-      id: 6,
-      spec: {
-        name: "RepoBot",
-        avatar: { shape: "mug", color: "#ff6a1a" },
-        provider: "demo",
-        effort: null,
-        soul: "",
-        instructions: "",
-        workspace: "/srv/repos/mango",
-      },
-    }
-    const edited = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={pinned} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
-    )
+    const edited = render(bot({ workspace: "/srv/repos/mango" }))
     expect(edited).toContain('data-directory="/srv/repos/mango"')
     expect(edited).toContain("Clear")
   })
+})
 
-  it("lets a new bot answer every worker prompt kind until the owner narrows it", () => {
-    const field = (html: string, name: string) => {
-      const tag = html.split("<").find((part) => part.includes(`data-bot-field="${name}"`))
-      return tag?.includes('aria-checked="true"')
-    }
-    const created = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={null} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
-    )
-    expect(field(created, "trust_worker_dirs")).toBe(false)
-    for (const name of ["answer_prompts.trust", "answer_prompts.permission", "answer_prompts.login"]) {
-      expect(field(created, name)).toBe(true)
-    }
+describe("botSpecFromForm", () => {
+  it("sends the trimmed additional parameters with the rest of the spec", () => {
+    const spec = botSpecFromForm(null, { ...FIELDS, extraArgs: '  --model glm-5 --append "two words"  ' })
 
-    const allowed: Bot = {
-      id: 7,
-      spec: {
-        name: "Mango",
-        avatar: { shape: "mug", color: "#ff6a1a" },
-        provider: "demo",
-        effort: null,
-        soul: "",
-        instructions: "",
-        answer_prompts: ["trust"],
-        trust_worker_dirs: true,
-      },
-    }
-    const edited = renderToStaticMarkup(
-      <Dialog open>
-        <BotForm editing={allowed} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-      </Dialog>,
-    )
-    expect(field(edited, "trust_worker_dirs")).toBe(true)
-    expect(field(edited, "answer_prompts.trust")).toBe(true)
-    expect(field(edited, "answer_prompts.permission")).toBe(false)
-    expect(field(edited, "answer_prompts.login")).toBe(false)
+    expect(spec).toEqual({
+      name: "Pip",
+      avatar: { shape: "mug", color: "#ff6a1a" },
+      provider: "demo",
+      effort: null,
+      soul: "Cheerful.",
+      instructions: "",
+      workspace: null,
+      extra_args: '--model glm-5 --append "two words"',
+    })
+  })
+
+  it("sends empty additional parameters when the field is blank", () => {
+    expect(botSpecFromForm(null, { ...FIELDS, extraArgs: "   " }).extra_args).toBe("")
+  })
+
+  it("keeps the stored instructions and effort of an edited bot and updates the parameters", () => {
+    const existing = bot({ extra_args: "--model old" })
+    const spec = botSpecFromForm(existing, { ...FIELDS, extraArgs: "--model glm-5", workspace: "/srv/repos/mango" })
+
+    expect(spec.instructions).toBe("Manage release checklists and delegate builds to agents.")
+    expect(spec.effort).toBe("high")
+    expect(spec.extra_args).toBe("--model glm-5")
+    expect(spec.workspace).toBe("/srv/repos/mango")
+  })
+
+  it("drops the stored effort when the provider changes", () => {
+    expect(botSpecFromForm(bot(), { ...FIELDS, provider: "other" }).effort).toBeNull()
   })
 })

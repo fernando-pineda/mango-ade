@@ -152,17 +152,15 @@ describe("BotHeaderActions", () => {
       <BotHeaderActions
         onDeleteBot={noop}
         onEditBot={noop}
-        onOpenConnectMcps={noop}
-        onOpenHistory={noop}
         onOpenScreen={noop}
         onOpenTasks={noop}
       />,
     )
     expect(html).toContain("data-bot-actions-trigger")
-    expect(html).toContain('aria-label="Bot actions"')
+    expect(html).toContain('aria-label="Agent actions"')
     expect(html).toContain('aria-label="View screen"')
     expect(html).not.toContain("data-connect-mcps")
-    expect(html).not.toContain('aria-label="Edit bot"')
-    expect(html).not.toContain('aria-label="Delete bot"')
+    expect(html).not.toContain('aria-label="Edit agent"')
+    expect(html).not.toContain('aria-label="Delete agent"')
   })
 })
