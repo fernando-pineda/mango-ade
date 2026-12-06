@@ -6,7 +6,7 @@ import { placeRank, placesStore } from "@/state/places"
 import { forgetReading } from "./footer"
 import { KINDS, type Kind } from "./providers"
 
-const PROGRAMS = [...new Set(Object.values(KINDS).flatMap((kind) => kind.standard?.programs ?? []))]
+const PROGRAMS = [...new Set(Object.values(KINDS).flatMap((kind) => kind.standard.programs))]
 
 const DETECT_SCRIPT = 'for program in "$@"; do command -v "$program" >/dev/null 2>&1 && echo "$program"; done; exit 0'
 

@@ -22,8 +22,6 @@ import { SettingsGroup, SettingsRow } from "./settings-row"
 
 type Line = { text: string; tone: "muted" | "error" }
 
-const MISTRAL_HINT = 'The Mistral API exposes no spend totals. Add a command below named mistral. It prints {"spend": {"today", "week", "month"}} in USD.'
-
 function firstLine(text: string): string {
   return text.split("\n")[0] ?? ""
 }
@@ -95,9 +93,6 @@ function KnownRow({ id, kind, toggle }: { id: string; kind: Kind; toggle: (id: s
       </span>,
     )
   }
-  if (kind.standard === undefined) {
-    return row({ text: "Needs a command", tone: "muted" }, <ShownSwitch disabled id={id} name={kind.name} settings={settings} toggle={toggle} />, <span className="text-text-secondary">{MISTRAL_HINT}</span>)
-  }
   const status = statusOf(kind.standard, scans)
   const off = <ShownSwitch disabled id={id} name={kind.name} settings={settings} toggle={toggle} />
   switch (status.kind) {
@@ -161,7 +156,7 @@ function CustomRow({ id, name, place, removable, toggle }: { id: string; name: s
 function nameProblem(name: string, settings: UsageSettings): string | null {
   const trimmed = name.trim()
   if (trimmed === "") return null
-  if (Object.hasOwn(KINDS, trimmed) && KINDS[trimmed]?.standard !== undefined) return `${trimmed} already has a built-in command`
+  if (Object.hasOwn(KINDS, trimmed)) return `${trimmed} already has a built-in command`
   if (Object.hasOwn(settings.commands, trimmed) || settings.written.some((entry) => entry.id === trimmed)) return `${trimmed} already exists`
   return null
 }
