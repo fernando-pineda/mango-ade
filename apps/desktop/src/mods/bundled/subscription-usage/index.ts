@@ -70,7 +70,7 @@ function provider(id: string, name: string | undefined, places: readonly PlaceId
 
 function written(mango: ModApi, entry: Entry): UsageProvider {
   const kind = kindOf(entry.id)
-  const command = entry.command ?? kind?.standard?.command ?? []
+  const command = entry.command ?? kind?.standard.command ?? []
   return provider(entry.id, entry.name, [entry.place], reader(mango, entry.id, command, kind?.parse ?? GENERIC.parse))
 }
 
@@ -82,7 +82,7 @@ function custom(mango: ModApi, name: string, { place, command }: Config["command
 function detected(mango: ModApi, taken: ReadonlySet<string>): UsageProvider[] {
   const { scans } = setupStore.get()
   return Object.entries(KINDS).flatMap(([id, kind]) => {
-    if (taken.has(id) || kind.standard === undefined) return []
+    if (taken.has(id)) return []
     const status = statusOf(kind.standard, scans)
     if (status.kind !== "ready") return []
     return [provider(id, undefined, status.places, reader(mango, id, kind.standard.command, kind.parse))]

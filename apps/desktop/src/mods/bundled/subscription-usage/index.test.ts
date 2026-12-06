@@ -84,20 +84,20 @@ describe("detected providers", () => {
     expect(mod({ hidden: ["claude", "antigravity", "fal"] }, ok).usage).toEqual([])
   })
 
-  it("runs a command line with sh on its place, and the mistral command with the spend parser", async () => {
+  it("runs each custom command line with sh on its own place", async () => {
     detect([])
     calls.length = 0
-    const [tool, mistral] =
+    const [tool, other] =
       modWith(
-        { commands: { "My tool": { place: "local", command: "my-usage --json" }, mistral: { place: "host", command: "spend" } } },
+        { commands: { "My tool": { place: "local", command: "my-usage --json" }, "Other tool": { place: "host", command: "other-usage" } } },
         (_place, _program, args) =>
-          args[1] === "spend" ? { code: 0, stdout: '{"spend":{"today":1,"week":2,"month":3}}', stderr: "" } : ok,
+          args[1] === "other-usage" ? { code: 0, stdout: '{"items":[{"label":"day","text":"$1.00"}]}', stderr: "" } : ok,
       ).usage ?? []
     expect(await tool?.read()).toEqual([{ label: "5h", text: "42%", percent: 42 }])
-    expect((await mistral?.read())?.map((item) => item.text)).toEqual(["$1.00", "$2.00", "$3.00"])
+    expect((await other?.read())?.map((item) => item.text)).toEqual(["$1.00"])
     expect(calls).toEqual([
       ["local", "sh", "-c", "my-usage --json"],
-      ["host", "sh", "-c", "spend"],
+      ["host", "sh", "-c", "other-usage"],
     ])
   })
 
