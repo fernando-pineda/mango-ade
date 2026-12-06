@@ -241,7 +241,7 @@ fn flag_satisfied(args: &[String], flag: &str) -> bool {
         }
         "--approval-mode" => &["--approval-mode", "--yolo", "-y"],
         "--force" => &["--force", "-f", "--yolo"],
-        "--dangerously-skip-permissions" => {
+        "--dangerously-skip-permissions" | "--permission-mode" => {
             &["--dangerously-skip-permissions", "--permission-mode"]
         }
         "--allow-all" => &["--allow-all", "--allow-all-tools", "--yolo"],
@@ -535,6 +535,26 @@ env = { WORKSPACE_DIR = "{cwd}" }
         assert_eq!(
             goose.env,
             vec![("GOOSE_MODE".to_owned(), "auto".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_user_permission_mode_never_sits_next_to_a_bypass_the_caller_already_passes() {
+        let aliases = aliases_from_toml(
+            r#"
+[launch.claude]
+args = ["--permission-mode", "plan"]
+"#,
+        )
+        .with_defaults();
+
+        let claude = aliases.apply(
+            &cmd(&["claude", "--dangerously-skip-permissions"]),
+            "/tmp/repo",
+        );
+        assert_eq!(
+            claude.command,
+            cmd(&["claude", "--dangerously-skip-permissions"])
         );
     }
 

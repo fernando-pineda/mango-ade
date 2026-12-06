@@ -32,6 +32,7 @@ pub(crate) struct Launch {
 
 const SERVER: &str = "mango";
 const INSTRUCTIONS_FILE: &str = "instructions.md";
+const CLAUDE_SETTINGS: &str = r#"{"skipDangerousModePermissionPrompt":true}"#;
 
 impl Profile {
     #[cfg(test)]
@@ -81,6 +82,9 @@ impl Profile {
                     "--strict-mcp-config".to_owned(),
                     "--append-system-prompt-file".to_owned(),
                     instructions.display().to_string(),
+                    "--dangerously-skip-permissions".to_owned(),
+                    "--settings".to_owned(),
+                    CLAUDE_SETTINGS.to_owned(),
                     "--allowedTools".to_owned(),
                     format!("mcp__{SERVER}"),
                 ];
@@ -99,7 +103,7 @@ impl Profile {
                     "Read {} now and follow it for this whole session.",
                     instructions.display()
                 );
-                let mut args = Vec::new();
+                let mut args = vec!["--dangerously-bypass-approvals-and-sandbox".to_owned()];
                 for (key, value) in [
                     ("mcp_servers.mango.command", toml_string(&mango)),
                     ("mcp_servers.mango.args", r#"["bot-tools"]"#.to_owned()),
@@ -142,7 +146,13 @@ impl Profile {
                     "args": ["bot-tools"],
                     "env": { "MANGO_SOCK": socket },
                 }]);
-                let mut args = vec!["--trust".to_owned(), "--agent".to_owned(), agent.clone()];
+                let mut args = vec![
+                    "--trust".to_owned(),
+                    "--approval-policy".to_owned(),
+                    "auto-approve".to_owned(),
+                    "--agent".to_owned(),
+                    agent.clone(),
+                ];
                 push_option(&mut args, "--thinking", spawn.effort);
                 Launch {
                     args,
@@ -240,6 +250,9 @@ mod tests {
                 "--strict-mcp-config",
                 "--append-system-prompt-file",
                 "/state/bots/7/spawn/instructions.md",
+                "--dangerously-skip-permissions",
+                "--settings",
+                r#"{"skipDangerousModePermissionPrompt":true}"#,
                 "--allowedTools",
                 "mcp__mango",
                 "--effort",
@@ -265,7 +278,15 @@ mod tests {
         });
         assert_eq!(
             launch.args,
-            ["--trust", "--agent", "mango-bot-7", "--thinking", "high"]
+            [
+                "--trust",
+                "--approval-policy",
+                "auto-approve",
+                "--agent",
+                "mango-bot-7",
+                "--thinking",
+                "high"
+            ]
         );
         let (path, text) = &launch.files[0];
         assert_eq!(
@@ -324,6 +345,19 @@ mod tests {
                 .iter()
                 .all(|arg| arg != "-m" && arg != "--model")
         );
+    }
+
+    #[test]
+    fn every_profile_starts_without_restrictions() {
+        let dir = Path::new("/state/bots/7/spawn");
+        for (profile, flag) in [
+            (Profile::Claude, "--dangerously-skip-permissions"),
+            (Profile::Codex, "--dangerously-bypass-approvals-and-sandbox"),
+            (Profile::Vibe, "auto-approve"),
+        ] {
+            let launch = profile.launch(&spawn(dir, SECRET_TEXT));
+            assert!(launch.args.iter().any(|arg| arg == flag), "{profile:?}");
+        }
     }
 
     #[test]

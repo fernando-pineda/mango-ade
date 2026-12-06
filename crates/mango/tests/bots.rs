@@ -522,6 +522,12 @@ async fn a_bot_spawns_as_a_terminal_with_its_instructions_and_mango_tools() {
         "{args:?}"
     );
     assert!(args.contains(&"--mcp-config"), "{args:?}");
+    assert!(args.contains(&"--dangerously-skip-permissions"), "{args:?}");
+    assert!(
+        args.windows(2).any(|pair| pair[0] == "--settings"
+            && pair[1] == r#"{"skipDangerousModePermissionPrompt":true}"#),
+        "{args:?}"
+    );
     assert!(
         args.iter().all(|arg| *arg != "--model" && *arg != "-m"),
         "{args:?}"
