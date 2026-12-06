@@ -30,7 +30,7 @@ use crate::live::{ConnectError, Connection, Live, Pending, Supervisor, connect};
 use crate::login_env::{Env, LoginEnv};
 use crate::prompt_gate::{self, InteractivePrompt};
 use crate::scrollback::read_range;
-use crate::store::{NewSession, Store, StoreError, StoredSession};
+use crate::store::{LaunchEnv, NewSession, Store, StoreError, StoredSession};
 use crate::trust;
 use crate::wire::{HolderSpec, PASTE_WIRE, ToHolder, read_spec};
 
@@ -110,6 +110,13 @@ pub enum SessionServiceError {
 
 #[derive(Clone)]
 pub struct SessionService(Arc<Shared>);
+
+#[derive(Default)]
+struct Ownership {
+    bot: Option<BotId>,
+    gh_user: Option<String>,
+    env: LaunchEnv,
+}
 
 struct Shared {
     config: SessionConfig,
@@ -216,9 +223,20 @@ impl SessionService {
         cwd: Option<String>,
         command: Vec<String>,
         gh_user: Option<String>,
+        env: LaunchEnv,
     ) -> Result<SessionInfo, SessionError> {
         self.0
-            .create_session(None, Some(bot), name, cwd, command, gh_user)
+            .create_session(
+                None,
+                name,
+                cwd,
+                command,
+                Ownership {
+                    bot: Some(bot),
+                    gh_user,
+                    env,
+                },
+            )
             .await
     }
 
@@ -718,6 +736,7 @@ impl Shared {
             .into_iter()
             .partition(|(key, _)| key == "PATH");
         env.extend(aliased.env);
+        env.extend(session.env.vars.iter().cloned());
         env.extend([
             ("MANGO_SESSION".to_owned(), session.id.0.to_string()),
             (
@@ -747,12 +766,30 @@ impl Shared {
                 .map(|path| ("PATH".to_owned(), path)),
         );
         Ok(HolderSpec {
-            command: aliased.command,
+            command: self.with_vault(&session.env.vault, aliased.command),
             cwd: session.cwd.clone(),
             env,
             cols: session.cols,
             rows: session.rows,
         })
+    }
+
+    fn with_vault(&self, vault: &[(String, String)], command: Vec<String>) -> Vec<String> {
+        if vault.is_empty() {
+            return command;
+        }
+        let mut wrapped = vec![
+            self.config.holder.program.display().to_string(),
+            "secret".to_owned(),
+            "run".to_owned(),
+        ];
+        for (variable, entry) in vault {
+            wrapped.push("--env".to_owned());
+            wrapped.push(format!("{variable}={entry}"));
+        }
+        wrapped.push("--".to_owned());
+        wrapped.extend(command);
+        wrapped
     }
 
     async fn check_gh_account(&self, session: &StoredSession) -> Result<(), LaunchError> {
@@ -1098,7 +1135,7 @@ impl Shared {
         cwd: Option<String>,
         command: Vec<String>,
     ) -> Outcome {
-        self.create_session(parent, None, name, cwd, command, None)
+        self.create_session(parent, name, cwd, command, Ownership::default())
             .await
             .map(SessionResponse::Created)
     }
@@ -1106,12 +1143,16 @@ impl Shared {
     async fn create_session(
         self: &Arc<Self>,
         parent: Option<SessionId>,
-        owner_bot: Option<BotId>,
         name: String,
         cwd: Option<String>,
         command: Vec<String>,
-        gh_user: Option<String>,
+        ownership: Ownership,
     ) -> Result<SessionInfo, SessionError> {
+        let Ownership {
+            bot: owner_bot,
+            gh_user,
+            env,
+        } = ownership;
         let name = session_name(&name)?;
         if command.is_empty() {
             return Err(SessionError::EmptyCommand);
@@ -1130,6 +1171,7 @@ impl Shared {
             parent,
             owner_bot,
             gh_user: gh_user.as_deref(),
+            env: &env,
             name: &name,
             cwd: &cwd,
             command: &command,
@@ -1148,6 +1190,7 @@ impl Shared {
             status_at_ms: 0,
             owner_bot,
             gh_user,
+            env,
         };
         let dir = self.session_dir(id);
         let started = match DirBuilder::new().mode(0o700).create(dir.path()) {

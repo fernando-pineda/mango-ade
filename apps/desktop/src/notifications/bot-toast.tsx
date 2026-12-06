@@ -1,7 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
 import { XIcon } from "@/components/animate-ui/icons/x"
 import { Button } from "@/components/ui/button"
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item"
@@ -16,10 +15,7 @@ import {
   type BotNotificationKind,
 } from "./bot-notifications"
 
-const KIND_BADGE: Record<BotNotificationKind, { label: string; className: string }> = {
-  finished: { label: "Finished", className: "text-muted-foreground" },
-  failed: { label: "Failed", className: "text-destructive" },
-}
+const KIND_BADGE: Record<BotNotificationKind, string> = { waiting: "Waiting", done: "Done" }
 
 export function BotNotificationToasts({ className }: { className?: string }) {
   const toasts = botToastsStore.use((current) => current)
@@ -29,19 +25,17 @@ export function BotNotificationToasts({ className }: { className?: string }) {
     <div className={cn("pointer-events-none flex flex-col gap-2", className)} data-bot-toasts="">
       <AnimatePresence initial={false}>
         {toasts.map((item) => {
-          const badge = KIND_BADGE[item.kind]
-          const isAlert = item.kind === "failed"
           return (
             <motion.div
               key={item.id}
               animate={{ opacity: 1, y: 0 }}
-              aria-live={isAlert ? "assertive" : "polite"}
+              aria-live="polite"
               className="pointer-events-auto"
               data-bot-toast={`${item.place}:${String(item.bot)}`}
               data-bot-toast-kind={item.kind}
               exit={{ opacity: 0, y: 10 }}
               initial={{ opacity: 0, y: 10 }}
-              role={isAlert ? "alert" : "status"}
+              role="status"
               transition={{ duration: reduceMotion ? 0.12 : 0.18, ease: "easeOut" }}
               onMouseEnter={() => {
                 pauseBotToastTimer(item.id)
@@ -51,10 +45,7 @@ export function BotNotificationToasts({ className }: { className?: string }) {
               }}
             >
               <Item
-                className={cn(
-                  "flex-nowrap items-start gap-3 rounded-2xl border-border/90 bg-card/90 p-3 shadow-[0_1px_0_rgba(255,255,255,0.1)_inset,0_1px_2px_rgba(0,0,0,0.04),0_4px_14px_rgba(0,0,0,0.05)] backdrop-blur-xl backdrop-saturate-150 transition-colors hover:border-foreground/25 hover:bg-card/95 dark:border-border dark:shadow-[0_1px_0_rgba(255,255,255,0.06)_inset,0_1px_2px_rgba(0,0,0,0.35),0_4px_20px_rgba(0,0,0,0.35)]",
-                  isAlert && "border-destructive/45 hover:border-destructive/70",
-                )}
+                className="flex-nowrap items-start gap-3 rounded-2xl border-border/90 bg-card/90 p-3 shadow-[0_1px_0_rgba(255,255,255,0.1)_inset,0_1px_2px_rgba(0,0,0,0.04),0_4px_14px_rgba(0,0,0,0.05)] backdrop-blur-xl backdrop-saturate-150 transition-colors hover:border-foreground/25 hover:bg-card/95 dark:border-border dark:shadow-[0_1px_0_rgba(255,255,255,0.06)_inset,0_1px_2px_rgba(0,0,0,0.35),0_4px_20px_rgba(0,0,0,0.35)]"
                 variant="outline"
               >
                 <button
@@ -69,17 +60,14 @@ export function BotNotificationToasts({ className }: { className?: string }) {
                     avatar={item.avatar}
                     className="mt-0.5"
                     size={28}
-                    state={isAlert ? "blocked" : "idle"}
+                    state={item.kind}
                     stillWhenIdle
                   />
                   <ItemContent className="min-w-0 gap-0.5">
                     <ItemTitle className="w-full min-w-0 gap-1.5 text-[13px] leading-snug font-medium">
                       <span className="truncate text-foreground">{item.botName}</span>
                       <span className="shrink-0 text-[11px] font-normal text-muted-foreground">{item.placeLabel}</span>
-                      <span className={cn("ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] font-medium", badge.className)}>
-                        {isAlert ? <TriangleAlertIcon size={12} /> : null}
-                        {badge.label}
-                      </span>
+                      <span className="ml-auto shrink-0 text-[11px] font-medium text-muted-foreground">{KIND_BADGE[item.kind]}</span>
                     </ItemTitle>
                     <ItemDescription className="line-clamp-2 text-[12px] leading-snug text-muted-foreground">
                       {item.detail ? `${item.headline} — ${item.detail}` : item.headline}

@@ -5,7 +5,7 @@ import type { ListedBot } from "@/bots/ipc"
 import { botKey } from "@/bots/store"
 import { findPane } from "@/layout/tree"
 import type { PlaceId, Session } from "@/lib/ipc"
-import type { SessionEntry, SessionKey } from "@/state/places"
+import { sessionKey, type SessionEntry, type SessionKey } from "@/state/places"
 import type { AgentLayout } from "@/state/workspace"
 
 import type { IndicatorState } from "./state-indicator"
@@ -78,7 +78,7 @@ export function botRollupSection(
     if (worker.state === "working") return "working"
     if (worker.state === "waiting") waiting = true
   }
-  if (entry.listed.replying || isBotActiveAvatarState(entry.avatarState)) return "working"
+  if (isBotActiveAvatarState(entry.avatarState)) return "working"
   if (waiting) return "waiting"
   return botSectionOf(entry.avatarState)
 }
@@ -126,7 +126,10 @@ function groupSessions(
   sessions: Iterable<SessionEntry>,
   bots: readonly BotEntry[],
 ): SessionGroups {
-  const all = [...sessions]
+  const terminals = new Set(
+    bots.flatMap((entry) => (entry.listed.terminal === null ? [] : [sessionKey(entry.place, entry.listed.terminal)])),
+  )
+  const all = [...sessions].filter((entry) => !terminals.has(entry.key))
   const knownBots = new Set(bots.map((entry) => entry.key))
   const unowned: SessionEntry[] = []
   const workers = new Map<string, SessionEntry[]>()

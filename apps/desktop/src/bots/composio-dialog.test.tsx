@@ -19,9 +19,6 @@ import {
   type ComposioOverview,
   type DiscoveredMcp,
 } from "./composio"
-import { historyToUi } from "./chunks"
-import type { StoredHistory } from "./ipc"
-import { AssistantParts } from "./parts"
 import { ProviderIcon } from "./provider-icon"
 
 function makeIntegration(overrides: Partial<ComposioIntegration> & { toolkit: string; label: string }): ComposioIntegration {
@@ -411,50 +408,5 @@ describe("provider icon rendering", () => {
     const fallback = renderToStaticMarkup(<ProviderIcon label="Acme Cloud" toolkit="acme_cloud" />)
     expect(fallback).toContain('data-icon-source="fallback"')
     expect(fallback).toContain(">AC<")
-  })
-})
-
-describe("composio tool parts rendering", () => {
-  it("renders composio_execute and composio_list tool summaries in chat", () => {
-    const history: StoredHistory = {
-      messages: [
-        {
-          role: "assistant",
-          sentAtMs: 1700000000000,
-          parts: [
-            {
-              type: "tool",
-              call: 1,
-              action: { name: "composio_list" },
-              outcome: { type: "text", text: '[{"toolkit":"github"}]' },
-            },
-            {
-              type: "tool",
-              call: 2,
-              action: {
-                name: "composio_execute",
-                toolkit: "github",
-                action: "GITHUB_LIST_ITEMS",
-                params_json: '{"repo":"mango-ade"}',
-              },
-              outcome: { type: "text", text: '{"count":3}' },
-            },
-            {
-              type: "text",
-              text: "Automated task Sync issues completed.",
-            },
-          ],
-        },
-      ],
-      replying: null,
-    }
-    const ui = historyToUi(history)
-    const first = ui.messages[0]
-    expect(first).toBeDefined()
-    if (first === undefined) return
-    const html = renderToStaticMarkup(<AssistantParts parts={first.parts} streaming={false} />)
-    expect(html).toContain("List connected MCPs")
-    expect(html).toContain("github · GITHUB_LIST_ITEMS")
-    expect(html).toContain("Automated task Sync issues completed.")
   })
 })

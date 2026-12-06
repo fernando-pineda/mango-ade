@@ -54,8 +54,11 @@ function DeletionDialog() {
   const deletion = botDeletionStore.use((current) => current)
   const sessions = placesStore.use((state) => state.sessions)
   const [shown, setShown] = useState(deletion)
+  const terminal = botsStore.use((current) =>
+    shown === null ? null : (current.get(shown.place)?.bots.find((listed) => listed.bot.id === shown.bot.id)?.terminal ?? null),
+  )
   if (deletion !== null && deletion !== shown) setShown(deletion)
-  const workers = shown === null ? 0 : ownedSessionCount(sessions, shown.place, shown.bot.id)
+  const workers = shown === null ? 0 : ownedSessionCount(sessions, shown.place, shown.bot.id, terminal)
   const workerNote =
     workers === 0
       ? ""

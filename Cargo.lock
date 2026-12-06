@@ -2975,7 +2975,6 @@ name = "mango-desktop"
 version = "1.9.0"
 dependencies = [
  "arboard",
- "base64 0.22.1",
  "block2",
  "mango-bus",
  "mango-client",

@@ -117,7 +117,7 @@ export function MobileApp() {
         />
       ) : view === "bots" ? (
         <Suspense fallback={<div className="flex-1 bg-black" />}>
-          <MobileBotView onOpenDrawer={openDrawer} />
+          <MobileBotView resizePaused={terminalCovered} onOpenDrawer={openDrawer} />
         </Suspense>
       ) : view === "files" ? (
         <MobileFilesScreen onOpenDrawer={openDrawer} />

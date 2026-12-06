@@ -1,45 +1,21 @@
-import type { AvatarState } from "open-bot-avatar"
 import * as v from "valibot"
 
-import { isSupportedImageMime, isSupportedVideoMime } from "@/components/ai-elements/prompt-attachments"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
-import { placesStore } from "@/state/places"
+import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { prunePinnedBots } from "@/state/workspace"
 
-import { appendReport, historyToUi, storedMessageToUi, type UiHistory } from "./chunks"
-import { clearBotDraft } from "./drafts"
 import {
-  botHistory,
   botProviders,
   checkBotProviders,
   deleteBot,
   listBots,
-  onBotReport,
-  sendToBot,
   setBotProviderEnabled,
   type Bot,
-  type BotChunk,
-  type BotReportEvent,
   type ListedBot,
   type Provider,
-  type StoredMessage,
 } from "./ipc"
-import {
-  claimBotDispatch,
-  clearBotQueue,
-  dequeueBotMessage,
-  getBotQueue,
-  isBotChatMounted,
-  pauseBotQueue,
-  releaseBotDispatch,
-  requeueFrontBotMessage,
-  toBotFileInputs,
-  toBotImageInputs,
-  toBotVideoInputs,
-  type BotQueueItem,
-} from "./queue"
 
 export const BOTS_INTERVAL_MS = 1500
 export const MOBILE_BOTS_ACTIVE_INTERVAL_MS = 5_000
@@ -70,6 +46,16 @@ export type BotWorkerRequest = { place: PlaceId; bot: Bot }
 
 export const botsStore = createStore<ReadonlyMap<PlaceId, PlaceBots>>(new Map())
 
+export function botTerminals(byPlace: ReadonlyMap<PlaceId, PlaceBots>): Map<SessionKey, ShownBot> {
+  const terminals = new Map<SessionKey, ShownBot>()
+  for (const [place, state] of byPlace) {
+    for (const listed of state.bots) {
+      if (listed.terminal !== null) terminals.set(sessionKey(place, listed.terminal), { place, bot: listed.bot.id })
+    }
+  }
+  return terminals
+}
+
 export const shownBotStore = createStore<ShownBot | null>(null)
 
 export const botEditorStore = createStore<BotEditor | null>(null)
@@ -77,12 +63,6 @@ export const botEditorStore = createStore<BotEditor | null>(null)
 export const botDeletionStore = createStore<BotDeletion | null>(null)
 
 export const botWorkerStore = createStore<BotWorkerRequest | null>(null)
-
-export const chatRevisionStore = createStore<number>(0)
-
-export const botAvatarStateStore = createStore<ReadonlyMap<string, AvatarState>>(new Map())
-
-export const botHistoryStore = createStore<ReadonlyMap<string, UiHistory>>(new Map())
 
 const timestampMapSchema = v.record(v.string(), v.number())
 
@@ -144,20 +124,6 @@ export const botActivityStore = createStore<Readonly<Record<string, number>>>(
   },
 )
 
-const historySeqs = new Map<string, number>()
-
-export function isNavigatorOnline(): boolean {
-  if (typeof navigator === "undefined") return true
-  const onLine: unknown = navigator.onLine
-  return onLine !== false
-}
-
-export function isPlaceOnline(place: PlaceId): boolean {
-  if (!isNavigatorOnline()) return false
-  const snapshot = placesStore.get().places.find((known) => known.place === place)
-  return snapshot === undefined || snapshot.status.kind === "connected"
-}
-
 export function botKey(place: PlaceId, bot: number): string {
   return `${place}:${String(bot)}`
 }
@@ -172,10 +138,6 @@ export function recordBotActivity(place: PlaceId, bot: number, activityMs: numbe
   const current = botActivityStore.get()
   if ((current[key] ?? 0) >= activityMs) return
   botActivityStore.set({ ...current, [key]: activityMs })
-}
-
-function bumpBotActivity(place: PlaceId, bot: number, now = Date.now()): void {
-  recordBotActivity(place, bot, Math.max(now, getBotLastActivityMs(place, bot) + 1))
 }
 
 export function markBotSeen(place: PlaceId, bot: number, lastActivityMs: number = getBotLastActivityMs(place, bot)): void {
@@ -237,105 +199,6 @@ function prunePlaceBotTimestamps(place: PlaceId, liveIds: ReadonlySet<number>): 
   if (prunedSeen !== null) botSeenStore.set(prunedSeen)
 }
 
-function historyActivityMs(history: UiHistory): number {
-  let latest = 0
-  for (const message of history.messages) {
-    const sentAtMs = message.metadata?.sentAtMs
-    if (typeof sentAtMs === "number" && Number.isFinite(sentAtMs) && sentAtMs > latest) {
-      latest = sentAtMs
-    }
-  }
-  return latest
-}
-
-export function setLiveBotAvatarState(place: PlaceId, bot: number, state: AvatarState | null): void {
-  const key = botKey(place, bot)
-  const current = botAvatarStateStore.get()
-  if (state === null) {
-    if (!current.has(key)) return
-    const next = new Map(current)
-    next.delete(key)
-    botAvatarStateStore.set(next)
-    return
-  }
-  const previous = current.get(key)
-  if (previous === state) return
-  botAvatarStateStore.set(new Map(current).set(key, state))
-  if (state !== "idle" || previous === "working" || previous === "thinking") {
-    bumpBotActivity(place, bot)
-  }
-}
-
-export function resolveBotAvatarState(
-  place: PlaceId,
-  bot: number,
-  listedReplying: boolean,
-  liveMap: ReadonlyMap<string, AvatarState> = botAvatarStateStore.get(),
-): AvatarState {
-  return liveMap.get(botKey(place, bot)) ?? (listedReplying ? "working" : "idle")
-}
-
-export function getCachedBotHistory(place: PlaceId, bot: number): UiHistory | null {
-  return botHistoryStore.get().get(botKey(place, bot)) ?? null
-}
-
-export function currentBotHistorySeq(place: PlaceId, bot: number): number {
-  return historySeqs.get(botKey(place, bot)) ?? 0
-}
-
-export function nextBotHistorySeq(place: PlaceId, bot: number): number {
-  const key = botKey(place, bot)
-  const next = (historySeqs.get(key) ?? 0) + 1
-  historySeqs.set(key, next)
-  return next
-}
-
-export function setCachedBotHistory(place: PlaceId, bot: number, next: UiHistory, expectedSeq?: number): boolean {
-  const key = botKey(place, bot)
-  if (expectedSeq !== undefined) {
-    if (expectedSeq !== (historySeqs.get(key) ?? 0)) return false
-  } else {
-    nextBotHistorySeq(place, bot)
-  }
-  const latest = historyActivityMs(next)
-  if (latest > 0) recordBotActivity(place, bot, latest)
-  const current = botHistoryStore.get()
-  const previous = current.get(key)
-  if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(next)) {
-    return true
-  }
-  const updated = new Map(current)
-  updated.set(key, next)
-  botHistoryStore.set(updated)
-  return true
-}
-
-export function deleteBotHistory(place: PlaceId, bot: number): void {
-  const key = botKey(place, bot)
-  nextBotHistorySeq(place, bot)
-  const current = botHistoryStore.get()
-  if (!current.has(key)) return
-  const updated = new Map(current)
-  updated.delete(key)
-  botHistoryStore.set(updated)
-}
-
-export function clearCachedBotHistory(place: PlaceId, bot: number): void {
-  deleteBotHistory(place, bot)
-}
-
-export function resetBotHistoryCache(): void {
-  historySeqs.clear()
-  botHistoryStore.set(new Map())
-}
-
-function appendCachedBotReport(place: PlaceId, bot: number, report: StoredMessage): void {
-  const current = getCachedBotHistory(place, bot)
-  if (current === null) return
-  const messages = appendReport(current.messages, report)
-  if (messages.length === current.messages.length) return
-  setCachedBotHistory(place, bot, { ...current, messages })
-}
 const EMPTY: PlaceBots = { bots: [], providers: null, error: null, providersError: null }
 
 function update(place: PlaceId, change: (previous: PlaceBots) => PlaceBots) {
@@ -343,126 +206,6 @@ function update(place: PlaceId, change: (previous: PlaceBots) => PlaceBots) {
   const changed = change(previous)
   if (JSON.stringify(changed) === JSON.stringify(previous)) return
   botsStore.set(new Map(botsStore.get()).set(place, changed))
-}
-
-function base64ByteLength(encoded: string): number {
-  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0
-  return Math.max(0, Math.floor((encoded.length * 3) / 4) - padding)
-}
-
-function queuedItemToStoredMessage(item: BotQueueItem): StoredMessage {
-  const parts: StoredMessage["parts"] = item.files.map((file) => {
-    const marker = ";base64,"
-    const index = file.url.indexOf(marker)
-    const data = index >= 0 ? file.url.slice(index + marker.length) : file.url
-    if (isSupportedVideoMime(file.mediaType)) {
-      return {
-        type: "video",
-        mimeType: file.mediaType,
-        ...(file.filename !== undefined ? { name: file.filename } : {}),
-        size: base64ByteLength(data),
-        data,
-      }
-    }
-    if (isSupportedImageMime(file.mediaType)) {
-      return {
-        type: "image",
-        mimeType: file.mediaType,
-        ...(file.filename !== undefined ? { name: file.filename } : {}),
-        data,
-      }
-    }
-    return {
-      type: "file",
-      mimeType: file.mediaType,
-      ...(file.filename !== undefined ? { name: file.filename } : {}),
-      size: base64ByteLength(data),
-      data,
-    }
-  })
-  if (item.text.length > 0) parts.push({ type: "text", text: item.text })
-  return {
-    role: "user",
-    parts,
-    sentAtMs: item.queuedAtMs,
-  }
-}
-
-async function dispatchQueuedInBackground(place: PlaceId, bot: number): Promise<void> {
-  if (!isPlaceOnline(place) || !claimBotDispatch(place, bot)) return
-  try {
-    const latest = await botHistory(place, bot)
-    setCachedBotHistory(place, bot, historyToUi(latest))
-    if (!isPlaceOnline(place) || latest.replying !== null || isBotChatMounted(place, bot)) return
-    const queue = getBotQueue(place, bot)
-    if (queue.paused || queue.items.length === 0) return
-    const next = dequeueBotMessage(place, bot)
-    if (next === null) return
-
-    setLiveBotAvatarState(place, bot, "working")
-    const existing = getCachedBotHistory(place, bot)
-    if (existing !== null) {
-      setCachedBotHistory(place, bot, {
-        messages: [...existing.messages, storedMessageToUi(queuedItemToStoredMessage(next), next.id)],
-        replying: null,
-      })
-    }
-
-    const streamState = { sawChunk: false, chunkFailed: false }
-    try {
-      let failureMessage = "The bot turn failed."
-      const images = toBotImageInputs(next.files)
-      const videos = toBotVideoInputs(next.files)
-      const files = toBotFileInputs(next.files)
-      const onChunk = (chunk: BotChunk) => {
-        streamState.sawChunk = true
-        if (chunk.type === "failed") {
-          streamState.chunkFailed = true
-          failureMessage = chunk.message
-        }
-      }
-      if (videos.length > 0 || files.length > 0) {
-        await sendToBot(place, bot, next.text, images, onChunk, videos, files)
-      } else {
-        await sendToBot(place, bot, next.text, images, onChunk)
-      }
-      if (streamState.chunkFailed) {
-        pauseBotQueue(place, bot)
-        emitBotFailure(place, bot, failureMessage)
-      }
-    } catch (failure: unknown) {
-      if (!streamState.sawChunk) requeueFrontBotMessage(place, bot, next)
-      if (isPlaceOnline(place)) {
-        pauseBotQueue(place, bot)
-        emitBotFailure(place, bot, failure instanceof Error ? failure.message : String(failure))
-      }
-    } finally {
-      if (!isBotChatMounted(place, bot)) setLiveBotAvatarState(place, bot, null)
-      try {
-        const settled = await botHistory(place, bot)
-        setCachedBotHistory(place, bot, historyToUi(settled))
-      } catch {
-        void 0
-      }
-    }
-  } catch {
-    return
-  } finally {
-    releaseBotDispatch(place, bot)
-    if (isPlaceOnline(place)) void refreshBots(place)
-  }
-}
-
-export function processBackgroundBotQueues(place: PlaceId): void {
-  if (!isPlaceOnline(place)) return
-  const bots = botsStore.get().get(place)?.bots ?? []
-  for (const listed of bots) {
-    if (listed.replying) continue
-    if (isBotChatMounted(place, listed.bot.id)) continue
-    const queue = getBotQueue(place, listed.bot.id)
-    if (queue.paused || queue.items.length === 0) continue
-    void dispatchQueuedInBackground(place, listed.bot.id)
-  }
 }
 
 function sameListedBots(previous: readonly ListedBot[], next: readonly ListedBot[]): boolean {
@@ -474,13 +217,12 @@ export async function refreshBots(place: PlaceId) {
   try {
     const previousState = botsStore.get().get(place)
     const previous = previousState?.bots ?? []
-    const previousReplying = new Map(previous.map((entry) => [entry.bot.id, entry.replying]))
     const bots = await listBots(place)
+    const sessions = placesStore.get().sessions
     for (const listed of bots) {
-      const wasReplying = previousReplying.get(listed.bot.id)
-      if ((listed.replying && wasReplying !== true) || (!listed.replying && wasReplying === true)) {
-        bumpBotActivity(place, listed.bot.id)
-      }
+      if (listed.terminal === null) continue
+      const terminal = sessions.get(sessionKey(place, listed.terminal))
+      if (terminal !== undefined) recordBotActivity(place, listed.bot.id, terminal.session.lastActivityMs)
     }
     const liveIds = new Set(bots.map((listed) => listed.bot.id))
     prunePlaceBotTimestamps(place, liveIds)
@@ -488,7 +230,6 @@ export async function refreshBots(place: PlaceId) {
     if (previousState === undefined || previousState.error !== null || !sameListedBots(previous, bots)) {
       update(place, (state) => ({ ...state, bots, error: null }))
     }
-    processBackgroundBotQueues(place)
   } catch (failure) {
     const message = String(failure)
     if (botsStore.get().get(place)?.error !== message) {
@@ -528,16 +269,6 @@ export function keepPlaces(places: readonly PlaceId[]) {
   const current = botsStore.get()
   if (![...current.keys()].every((place) => places.includes(place))) {
     botsStore.set(new Map([...current].filter(([place]) => places.includes(place))))
-  }
-  const history = botHistoryStore.get()
-  const staleKeys = [...history.keys()].filter((key) => !places.some((place) => key.startsWith(`${place}:`)))
-  if (staleKeys.length > 0) {
-    const updated = new Map(history)
-    for (const key of staleKeys) {
-      updated.delete(key)
-      historySeqs.set(key, (historySeqs.get(key) ?? 0) + 1)
-    }
-    botHistoryStore.set(updated)
   }
 }
 
@@ -619,69 +350,8 @@ export function openBotTarget(
 export async function removeBot(place: PlaceId, bot: number) {
   await deleteBot(place, bot)
   const key = botKey(place, bot)
-  clearBotDraft(place, bot)
-  clearBotQueue(place, bot)
-  deleteBotHistory(place, bot)
-  setLiveBotAvatarState(place, bot, null)
   deleteTimestampKey(botActivityStore, key)
   deleteTimestampKey(botSeenStore, key)
   if (isShown(place, bot)) viewStore.set("terminals")
   await refreshBots(place)
-}
-
-type ReportSubscriber = (message: StoredMessage) => void
-type AllReportSubscriber = (report: BotReportEvent) => void
-export type BotFailureEvent = { place: PlaceId; bot: number; message: string }
-type FailureSubscriber = (failure: BotFailureEvent) => void
-
-const reportSubscribers = new Map<string, Set<ReportSubscriber>>()
-const allReportSubscribers = new Set<AllReportSubscriber>()
-const failureSubscribers = new Set<FailureSubscriber>()
-
-export function emitBotFailure(place: PlaceId, bot: number, message: string): void {
-  const failure: BotFailureEvent = { place, bot, message }
-  for (const listener of failureSubscribers) listener(failure)
-}
-
-export function subscribeBotFailures(listener: FailureSubscriber): () => void {
-  failureSubscribers.add(listener)
-  return () => {
-    failureSubscribers.delete(listener)
-  }
-}
-
-export function subscribeAllBotReports(listener: AllReportSubscriber): () => void {
-  allReportSubscribers.add(listener)
-  return () => {
-    allReportSubscribers.delete(listener)
-  }
-}
-
-export function dispatchBotReport(report: BotReportEvent) {
-  recordBotActivity(report.place, report.bot, report.message.sentAtMs)
-  appendCachedBotReport(report.place, report.bot, report.message)
-  for (const listener of allReportSubscribers) listener(report)
-  const listeners = reportSubscribers.get(botKey(report.place, report.bot))
-  if (!listeners) return
-  for (const listener of listeners) listener(report.message)
-}
-
-export function subscribeBotReport(place: PlaceId, bot: number, listener: ReportSubscriber): () => void {
-  const key = botKey(place, bot)
-  let set = reportSubscribers.get(key)
-  if (!set) {
-    set = new Set()
-    reportSubscribers.set(key, set)
-  }
-  set.add(listener)
-  return () => {
-    const current = reportSubscribers.get(key)
-    if (!current) return
-    current.delete(listener)
-    if (current.size === 0) reportSubscribers.delete(key)
-  }
-}
-
-export async function startBotReports(): Promise<void> {
-  await onBotReport(dispatchBotReport)
 }

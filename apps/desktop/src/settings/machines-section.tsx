@@ -18,7 +18,6 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { clearPlaceBotQueues } from "@/bots/queue"
 import { keepPlaces, shownBotStore } from "@/bots/store"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import {
@@ -53,7 +52,6 @@ function prunePlace(place: PlaceId): void {
   const gone = isPlaceKey(place)
   pruneGone(gone)
   disposeGone(gone)
-  clearPlaceBotQueues(place)
   if (shownBotStore.get()?.place === place) shownBotStore.set(null)
 }
 

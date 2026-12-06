@@ -1,20 +1,13 @@
 import { useMemo } from "react"
 
-import { useNetworkOnline } from "@/bots/background-sync"
-
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import { Button } from "@/components/ui/button"
-import {
-  formatTerminalFallbackAttachments,
-  splitNativeAttachmentPaths,
-} from "@/components/ai-elements/prompt-attachments"
-import type { PromptInputCommand, PromptInputMessage } from "@/components/ai-elements/prompt-input"
-import { pasteFiles, sendInput, type PlaceSnapshot } from "@/lib/ipc"
+import type { PlaceSnapshot } from "@/lib/ipc"
+import { useNetworkOnline } from "@/lib/network"
 import { isConnected, placeText } from "@/lib/place-status"
-import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import { timelineStore } from "@/notifications/targets"
 import { indicatorState } from "@/sidebar/session-row"
@@ -23,19 +16,11 @@ import { requestClose } from "@/state/close-confirmation"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import { workspaceStore } from "@/state/workspace"
 
-import { MobileComposer, type ComposerAction } from "./mobile-composer"
+import type { ComposerAction } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
-import { agentFamily, encodeTerminalPrompt, encodeTouchKey, offlineBannerMessage } from "./mobile-places"
+import { agentFamily, offlineBannerMessage } from "./mobile-places"
+import { MobileSessionInput } from "./mobile-session-input"
 import { MobileTerminal } from "./mobile-terminal"
-
-const SESSION_COMMANDS: readonly PromptInputCommand[] = [
-  { id: "clear", name: "clear", description: "Clear terminal output", insert: "/clear" },
-  { id: "help", name: "help", description: "Show available commands", insert: "/help" },
-  { id: "compact", name: "compact", description: "Compact conversation context", insert: "/compact" },
-  { id: "status", name: "status", description: "Check current session status", insert: "/status" },
-  { id: "plan", name: "plan", description: "Draft a step-by-step plan", insert: "/plan " },
-  { id: "review", name: "review", description: "Review pending code changes", insert: "/review " },
-]
 
 export function MobileAgentView({
   places,
@@ -208,43 +193,7 @@ export function MobileAgentView({
 
       <MobileTerminal paused={resizePaused} place={active.place} session={active.session.id} />
 
-      <MobileComposer
-        actions={actions}
-        commands={SESSION_COMMANDS}
-        disabled={!active.session.running || offline}
-        placeholder={
-          offline
-            ? "Offline — waiting to reconnect"
-            : active.session.running
-              ? `Message ${active.session.name}`
-              : "Session ended"
-        }
-        showTouchKeys
-        onSubmit={async ({ text, files }: PromptInputMessage) => {
-          const parts: string[] = []
-          if (files.length > 0) {
-            const { nativePaths, fallbackFiles } = splitNativeAttachmentPaths(files)
-            if (nativePaths.length > 0) {
-              const pasted = await pasteFiles(active.place, active.session.id, nativePaths, () => {}).catch((failure: unknown) => {
-                report(failure)
-                return ""
-              })
-              if (pasted.trim().length > 0) parts.push(pasted.trim())
-            }
-            if (fallbackFiles.length > 0) {
-              const fallback = formatTerminalFallbackAttachments(fallbackFiles)
-              if (fallback.length > 0) parts.push(fallback)
-            }
-          }
-          if (text.length > 0) parts.push(text)
-          const combined = parts.join(" ").trim()
-          if (combined.length === 0) return
-          sendInput(active.place, active.session.id, encodeTerminalPrompt(combined)).catch(report)
-        }}
-        onTouchKey={(key) => {
-          sendInput(active.place, active.session.id, encodeTouchKey(key.sequence)).catch(report)
-        }}
-      />
+      <MobileSessionInput actions={actions} entry={active} name={active.session.name} offline={offline} />
     </div>
   )
 }

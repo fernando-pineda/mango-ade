@@ -2,109 +2,22 @@ mod support;
 
 use std::collections::HashMap;
 use std::fs::DirBuilder;
-use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mango_bots::{
-    BotsConfig, BotsService, COMPOSIO_VAULT_ENTRY, DEFAULT_COMPACT_AFTER,
-    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, DEFAULT_REFRESH, Host, NewWorker,
-};
+use mango_bots::{BotsConfig, BotsService, COMPOSIO_VAULT_ENTRY, DEFAULT_MAX_WORKERS};
 use mango_client::Client;
-use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
-    Action, Avatar, Bot, BotEvent, BotId, BotSpec, Bots, BotsRequest, BotsResponse,
-    ComposioConnectionState, Computer, Outcome,
+    Action, Bot, BotId, Bots, BotsRequest, BotsResponse, ComposioConnectionState, Outcome,
 };
-use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
-use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use support::FakeAgent;
+use support::{Daemon, FakeHost, bot_spec, install_provider};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
-
-struct NoNetwork;
-
-impl IdentitySource for NoNetwork {
-    async fn local(&self) -> Result<LocalNode, IdentityError> {
-        Err(IdentityError::NotRunning("Stopped".to_owned()))
-    }
-
-    async fn whois(&self, _peer: SocketAddr) -> Result<Option<UserId>, IdentityError> {
-        Ok(None)
-    }
-}
-
-#[derive(Clone, Default)]
-struct FakeHost {
-    secrets: Arc<Mutex<HashMap<String, String>>>,
-}
-
-impl FakeHost {
-    fn set_secret(&self, key: &str, value: &str) {
-        self.secrets
-            .lock()
-            .unwrap()
-            .insert(key.to_owned(), value.to_owned());
-    }
-}
-
-impl Host for FakeHost {
-    async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
-        Ok(Vec::new())
-    }
-
-    async fn create_agent(&self, _bot: BotId, _worker: NewWorker) -> Result<SessionInfo, String> {
-        Err("not implemented".to_owned())
-    }
-
-    async fn prompt(&self, _agent: SessionId, _text: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn read(&self, _agent: SessionId, _lines: u32) -> Result<String, String> {
-        Ok(String::new())
-    }
-
-    async fn close_agent(&self, agent: SessionId, _tree: bool) -> Result<Vec<SessionId>, String> {
-        Ok(vec![agent])
-    }
-
-    async fn browse(&self, _bot: BotId, _url: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn screenshot(&self, _bot: BotId) -> Result<Vec<u8>, String> {
-        Ok(Vec::new())
-    }
-
-    async fn open_screen(&self, _bot: BotId) -> Result<Option<Vec<u8>>, String> {
-        Ok(None)
-    }
-
-    async fn computer(&self, _bot: BotId, _action: Computer) -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn close_display(&self, _bot: BotId) {}
-
-    async fn password(&self, entry: &str) -> Result<Option<String>, String> {
-        Ok(self.secrets.lock().unwrap().get(entry).cloned())
-    }
-
-    async fn login_env(&self) -> Vec<(String, String)> {
-        Vec::new()
-    }
-
-    async fn read_login_env_again(&self) -> Vec<(String, String)> {
-        Vec::new()
-    }
-}
 
 #[derive(Default)]
 struct MockComposioState {
@@ -584,25 +497,6 @@ impl Drop for TempDir {
     }
 }
 
-fn test_bot_spec(name: &str) -> BotSpec {
-    BotSpec {
-        name: name.to_owned(),
-        avatar: Avatar {
-            shape: "mug".to_owned(),
-            color: "#ff6a1a".to_owned(),
-        },
-        provider: "fake".to_owned(),
-        model: None,
-        effort: None,
-        soul: String::new(),
-        instructions: String::new(),
-        turn_reminder: String::new(),
-        workspace: None,
-        answer_prompts: Vec::new(),
-        trust_worker_dirs: false,
-    }
-}
-
 async fn send(client: &mut Client, request: BotsRequest) -> BotsResponse {
     client.request::<Bots>(request).await.unwrap()
 }
@@ -615,51 +509,42 @@ fn list_items(params_json: &str) -> Action {
     }
 }
 
-async fn execute_as(socket: &Path, agent: &FakeAgent, bot: BotId, action: Action) -> Outcome {
-    let before = agent.commands().len();
-    let held = tokio::spawn({
-        let socket = socket.to_owned();
-        async move {
-            let mut client = Client::connect_unix(&socket).await.unwrap();
-            let (response, mut events) = client
-                .request_stream::<Bots>(BotsRequest::Send {
-                    bot,
-                    text: "hold".to_owned(),
-                    images: Vec::new(),
-                })
-                .await
-                .unwrap();
-            assert_eq!(response, BotsResponse::Accepted);
-            while let Some(event) = events.next().await {
-                if matches!(event.unwrap(), BotEvent::Finished | BotEvent::Failed(_)) {
-                    break;
-                }
-            }
-        }
-    });
-    agent.wait_commands(before + 1).await;
-    let key = agent.key(bot).await;
-    let mut client = Client::connect_unix(socket).await.unwrap();
-    let outcome = match send(&mut client, BotsRequest::Act { key, action }).await {
-        BotsResponse::Acted(outcome) => outcome,
-        other => panic!("expected Acted, got {other:?}"),
-    };
-    agent.release();
-    held.await.unwrap();
-    outcome
-}
-
 async fn create_bot(client: &mut Client, name: &str) -> Bot {
-    match send(client, BotsRequest::Create(test_bot_spec(name))).await {
+    match send(client, BotsRequest::Create(bot_spec(name))).await {
         BotsResponse::Bot(bot) => bot,
         other => panic!("expected Bot response, got {other:?}"),
     }
 }
 
+async fn start_daemon(
+    dir: &Path,
+    host: &FakeHost,
+    base_url: &str,
+    mcp_home: PathBuf,
+    task_poll_interval: Option<Duration>,
+) -> Daemon {
+    let socket = dir.join("mango.sock");
+    let service = BotsService::open(
+        BotsConfig {
+            state_dir: dir.join("state"),
+            providers_file: install_provider(dir),
+            mango_program: PathBuf::from("/bin/true"),
+            daemon_socket: socket.clone(),
+            composio_base_url: Some(base_url.to_owned()),
+            mcp_home: Some(mcp_home),
+            task_poll_interval,
+            max_workers: DEFAULT_MAX_WORKERS,
+            tool_names: Vec::new(),
+        },
+        host.clone(),
+    )
+    .unwrap();
+    Daemon::start(socket, None, service).await
+}
+
 #[tokio::test]
 async fn composio_oauth_and_direct_action_use_the_bot_account() {
     let temp = TempDir::new("mbt");
-    let agent = FakeAgent::install(&temp.0);
     let home = temp.0.join("home");
     std::fs::create_dir_all(home.join(".config/mango")).unwrap();
     std::fs::write(
@@ -675,49 +560,17 @@ async fn composio_oauth_and_direct_action_use_the_bot_account() {
     .unwrap();
 
     let server = MockComposioServer::start("test-composio-secret").await;
-    let host = FakeHost::default();
-    let socket = temp.0.join("mango.sock");
-    let service = BotsService::open(
-        BotsConfig {
-            state_dir: temp.0.join("state"),
-            providers_file: agent.providers_file(),
-            mango_program: agent.mango_program(),
-            daemon_socket: socket.clone(),
-            composio_base_url: Some(server.base_url.clone()),
-            mcp_home: Some(home),
-            task_poll_interval: Some(Duration::from_millis(80)),
-            compact_after: DEFAULT_COMPACT_AFTER,
-            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
-            max_workers: DEFAULT_MAX_WORKERS,
-            refresh: DEFAULT_REFRESH,
-        },
-        host.clone(),
+    let host = FakeHost::new("local");
+    let daemon = start_daemon(
+        &temp.0,
+        &host,
+        &server.base_url,
+        home,
+        Some(Duration::from_millis(80)),
     )
-    .unwrap();
-    let services = Services::new().with(service).unwrap();
-    let (shutdown, stopped) = oneshot::channel();
-    let daemon_task = tokio::spawn(serve_until(
-        DaemonConfig {
-            socket: socket.clone(),
-            quic_port: None,
-        },
-        NoNetwork,
-        services,
-        async {
-            let _ = stopped.await;
-        },
-    ));
-    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while !socket.exists() {
-        if daemon_task.is_finished() {
-            let outcome = daemon_task.await.unwrap();
-            panic!("daemon exited before creating socket: {outcome:?}");
-        }
-        assert!(tokio::time::Instant::now() < wait_deadline);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    .await;
 
-    let mut client = Client::connect_unix(&socket).await.unwrap();
+    let mut client = Client::connect_unix(&daemon.socket).await.unwrap();
     let bot = create_bot(&mut client, "OpsBot").await;
 
     let initial = match send(&mut client, BotsRequest::ComposioStatus(bot.id)).await {
@@ -848,13 +701,9 @@ async fn composio_oauth_and_direct_action_use_the_bot_account() {
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].slug, "GITHUB_LIST_ITEMS");
 
-    let executed = execute_as(
-        &socket,
-        &agent,
-        bot.id,
-        list_items(r#"{"repo":"mango-ade"}"#),
-    )
-    .await;
+    let executed = daemon
+        .act(bot.id, list_items(r#"{"repo":"mango-ade"}"#))
+        .await;
     assert!(
         matches!(&executed, Outcome::Text(text) if text.contains("GITHUB_LIST_ITEMS")),
         "{executed:?}"
@@ -866,54 +715,24 @@ async fn composio_oauth_and_direct_action_use_the_bot_account() {
         Value::String(account_id)
     );
 
-    let _ = shutdown.send(());
-    let _ = daemon_task.await;
+    daemon.stop().await;
 }
 
 #[tokio::test]
 async fn composio_connect_consumer_key_flow_and_deduped_401() {
     let temp = TempDir::new("mbt-ck");
-    let agent = FakeAgent::install(&temp.0);
     let server = MockComposioServer::start("ck_test_consumer_key").await;
-    let host = FakeHost::default();
-    let socket = temp.0.join("mango.sock");
-    let service = BotsService::open(
-        BotsConfig {
-            state_dir: temp.0.join("state"),
-            providers_file: agent.providers_file(),
-            mango_program: agent.mango_program(),
-            daemon_socket: socket.clone(),
-            composio_base_url: Some(server.base_url.clone()),
-            mcp_home: Some(temp.0.join("empty-home")),
-            task_poll_interval: None,
-            compact_after: DEFAULT_COMPACT_AFTER,
-            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
-            max_workers: DEFAULT_MAX_WORKERS,
-            refresh: DEFAULT_REFRESH,
-        },
-        host.clone(),
+    let host = FakeHost::new("local");
+    let daemon = start_daemon(
+        &temp.0,
+        &host,
+        &server.base_url,
+        temp.0.join("empty-home"),
+        None,
     )
-    .unwrap();
-    let services = Services::new().with(service).unwrap();
-    let (shutdown, stopped) = oneshot::channel();
-    let daemon_task = tokio::spawn(serve_until(
-        DaemonConfig {
-            socket: socket.clone(),
-            quic_port: None,
-        },
-        NoNetwork,
-        services,
-        async {
-            let _ = stopped.await;
-        },
-    ));
-    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while !socket.exists() {
-        assert!(tokio::time::Instant::now() < wait_deadline);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    .await;
 
-    let mut client = Client::connect_unix(&socket).await.unwrap();
+    let mut client = Client::connect_unix(&daemon.socket).await.unwrap();
     let bot = create_bot(&mut client, "ConnectBot").await;
 
     host.set_secret(COMPOSIO_VAULT_ENTRY, "ck_wrong_key");
@@ -980,22 +799,18 @@ async fn composio_connect_consumer_key_flow_and_deduped_401() {
     };
     assert_eq!(actions[0].slug, "GITHUB_LIST_ITEMS");
 
-    let ran = execute_as(&socket, &agent, bot.id, list_items("{}")).await;
+    let ran = daemon.act(bot.id, list_items("{}")).await;
     assert!(matches!(ran, Outcome::Text(_)), "{ran:?}");
     let executed_calls = server.state.lock().unwrap().executed.clone();
     assert_eq!(executed_calls.len(), 1);
     assert_eq!(executed_calls[0].1["account"], Value::String(account_id));
 
-    let _ = shutdown.send(());
-    let _ = daemon_task.await;
+    daemon.stop().await;
 }
 
 struct TestDaemon {
     dir: TempDir,
-    socket: PathBuf,
-    agent: FakeAgent,
-    shutdown: oneshot::Sender<()>,
-    daemon_task: tokio::task::JoinHandle<Result<(), mango_daemon::DaemonError>>,
+    daemon: Daemon,
 }
 
 impl TestDaemon {
@@ -1006,56 +821,18 @@ impl TestDaemon {
     }
 
     async fn open(dir: TempDir, server: &MockComposioServer, api_key: &str) -> (Self, Client) {
-        let socket = dir.0.join("mango.sock");
-        let agent = FakeAgent::install(&dir.0);
-        let host = FakeHost::default();
+        let host = FakeHost::new("local");
         host.set_secret(COMPOSIO_VAULT_ENTRY, api_key);
-        let service = BotsService::open(
-            BotsConfig {
-                state_dir: dir.0.join("state"),
-                providers_file: agent.providers_file(),
-                mango_program: agent.mango_program(),
-                daemon_socket: socket.clone(),
-                composio_base_url: Some(server.base_url.clone()),
-                mcp_home: Some(dir.0.join("empty-home")),
-                task_poll_interval: None,
-                compact_after: DEFAULT_COMPACT_AFTER,
-                compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
-                max_workers: DEFAULT_MAX_WORKERS,
-                refresh: DEFAULT_REFRESH,
-            },
-            host,
+        let daemon = start_daemon(
+            &dir.0,
+            &host,
+            &server.base_url,
+            dir.0.join("empty-home"),
+            None,
         )
-        .unwrap();
-        let services = Services::new().with(service).unwrap();
-        let (shutdown, stopped) = oneshot::channel();
-        let daemon_task = tokio::spawn(serve_until(
-            DaemonConfig {
-                socket: socket.clone(),
-                quic_port: None,
-            },
-            NoNetwork,
-            services,
-            async {
-                let _ = stopped.await;
-            },
-        ));
-        let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while !socket.exists() {
-            assert!(tokio::time::Instant::now() < wait_deadline);
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let client = Client::connect_unix(&socket).await.unwrap();
-        (
-            Self {
-                dir,
-                socket,
-                agent,
-                shutdown,
-                daemon_task,
-            },
-            client,
-        )
+        .await;
+        let client = Client::connect_unix(&daemon.socket).await.unwrap();
+        (Self { dir, daemon }, client)
     }
 
     async fn reopen(
@@ -1064,27 +841,18 @@ impl TestDaemon {
         api_key: &str,
         change: impl FnOnce(&Connection),
     ) -> (Self, Client) {
-        let Self {
-            dir,
-            socket,
-            shutdown,
-            daemon_task,
-            ..
-        } = self;
-        let _ = shutdown.send(());
-        let _ = daemon_task.await;
-        let _ = std::fs::remove_file(socket);
+        let Self { dir, daemon } = self;
+        daemon.stop().await;
         change(&Connection::open(dir.0.join("state/bots.sqlite3")).unwrap());
         Self::open(dir, server, api_key).await
     }
 
     async fn execute(&self, bot: BotId) -> Outcome {
-        execute_as(&self.socket, &self.agent, bot, list_items("{}")).await
+        self.daemon.act(bot, list_items("{}")).await
     }
 
     async fn stop(self) {
-        let _ = self.shutdown.send(());
-        let _ = self.daemon_task.await;
+        self.daemon.stop().await;
     }
 }
 

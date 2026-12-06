@@ -2,6 +2,7 @@ import type { ComponentType } from "react"
 
 import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
 import { ChevronDownIcon } from "@/components/animate-ui/icons/chevron-down"
+import { FileTextIcon } from "@/components/animate-ui/icons/file-text"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
@@ -24,12 +25,14 @@ export type BotHeaderMenuHandlers = {
   onOpenConnectMcps: () => void
   onOpenTasks: () => void
   onOpenScreen?: () => void
+  onOpenHistory: () => void
   onEditBot: () => void
   onRefreshSession?: () => void
+  refreshing?: boolean
   onDeleteBot: () => void
 }
 
-type PrimaryActionKey = "onOpenConnectMcps" | "onOpenTasks" | "onOpenScreen" | "onEditBot" | "onRefreshSession"
+type PrimaryActionKey = "onOpenConnectMcps" | "onOpenTasks" | "onOpenScreen" | "onOpenHistory" | "onEditBot" | "onRefreshSession"
 
 type PrimaryAction = {
   id: string
@@ -62,16 +65,23 @@ const PRIMARY_ACTIONS: readonly PrimaryAction[] = [
     handlerKey: "onOpenScreen",
   },
   {
+    id: "history",
+    label: "History",
+    description: "Earlier messages",
+    icon: FileTextIcon,
+    handlerKey: "onOpenHistory",
+  },
+  {
     id: "edit-bot",
     label: "Edit bot",
-    description: "Name, model & instructions",
+    description: "Name, effort & instructions",
     icon: PencilIcon,
     handlerKey: "onEditBot",
   },
   {
     id: "refresh-session",
     label: "Refresh session",
-    description: "Reload rules & tools next turn",
+    description: "Restart the terminal with fresh rules & tools",
     icon: RefreshCwIcon,
     handlerKey: "onRefreshSession",
   },
@@ -83,8 +93,10 @@ export function BotHeaderMenuItems({
   onOpenConnectMcps,
   onOpenTasks,
   onOpenScreen,
+  onOpenHistory,
   onEditBot,
   onRefreshSession,
+  refreshing = false,
   onDeleteBot,
 }: BotHeaderMenuHandlers & {
   disabled?: boolean
@@ -94,6 +106,7 @@ export function BotHeaderMenuItems({
     onOpenConnectMcps,
     onOpenTasks,
     onOpenScreen,
+    onOpenHistory,
     onEditBot,
     onRefreshSession,
   }
@@ -118,7 +131,7 @@ export function BotHeaderMenuItems({
                 mobile ? "min-h-11 py-2.5" : "py-2",
               )}
               data-bot-action={action.id}
-              disabled={disabled}
+              disabled={disabled || (refreshing && action.handlerKey === "onRefreshSession")}
               onClick={handler}
             >
               <Icon className="text-muted-foreground" size={15} />
@@ -157,8 +170,10 @@ export function BotHeaderMenu({
   onOpenConnectMcps,
   onOpenTasks,
   onOpenScreen,
+  onOpenHistory,
   onEditBot,
   onRefreshSession,
+  refreshing,
   onDeleteBot,
 }: BotHeaderMenuHandlers & {
   defaultOpen?: boolean
@@ -215,9 +230,11 @@ export function BotHeaderMenu({
           onDeleteBot={onDeleteBot}
           onEditBot={onEditBot}
           onOpenConnectMcps={onOpenConnectMcps}
+          onOpenHistory={onOpenHistory}
           onOpenScreen={onOpenScreen}
           onOpenTasks={onOpenTasks}
           onRefreshSession={onRefreshSession}
+          refreshing={refreshing}
         />
       </DropdownMenuContent>
     </DropdownMenu>
