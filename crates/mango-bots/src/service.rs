@@ -1468,6 +1468,13 @@ impl<H: Host> Shared<H> {
         if spec.args.iter().any(|arg| arg.contains('\0')) {
             return Err("program arguments cannot contain null bytes".to_owned());
         }
+        let env = self.inherited_env().await;
+        let program = providers::resolve_program(
+            &providers::load(&self.config.providers_file),
+            program,
+            path_of(&env),
+        )?;
+        let program = program.as_str();
         let default_cwd = match self.project(bot) {
             Some(dir) => Some(PathBuf::from(dir)),
             None => self.host.default_agent_cwd().await,

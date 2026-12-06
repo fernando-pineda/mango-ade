@@ -16,6 +16,8 @@ pub(crate) struct ProviderSpec {
     pub id: String,
     pub label: String,
     pub command: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub profile: Profile,
     #[serde(default)]
     pub install: Option<String>,
@@ -36,6 +38,10 @@ fn enabled_by_default() -> bool {
 impl ProviderSpec {
     pub(crate) fn program(&self, path: Option<&str>) -> Option<PathBuf> {
         find_program(&self.command, path)
+    }
+
+    fn answers_to(&self, name: &str) -> bool {
+        self.id == name || self.command == name || self.aliases.iter().any(|alias| alias == name)
     }
 }
 
@@ -132,6 +138,24 @@ pub(crate) fn set_enabled(owner_file: &Path, id: &str, enabled: bool) -> Result<
     write().map_err(|error: std::io::Error| format!("cannot write {shown}: {error}"))
 }
 
+pub(crate) fn resolve_program(
+    providers: &[ProviderSpec],
+    requested: &str,
+    path: Option<&str>,
+) -> Result<String, String> {
+    let provider = providers
+        .iter()
+        .find(|spec| spec.vault_env.is_empty() && spec.answers_to(requested));
+    let command = provider.map_or(requested, |spec| spec.command.as_str());
+    let relative = Path::new(command);
+    if provider.is_none() && relative.is_relative() && relative.components().count() > 1 {
+        return Ok(command.to_owned());
+    }
+    find_program(command, path)
+        .map(|_| command.to_owned())
+        .ok_or_else(|| format!("{command} is not on the login shell PATH"))
+}
+
 pub(crate) fn find_program(command: &str, path: Option<&str>) -> Option<PathBuf> {
     let program = Path::new(command);
     if program.components().count() > 1 {
@@ -187,6 +211,119 @@ mod tests {
         assert_eq!(merged[1].id, "b");
         assert_eq!(merged[1].profile, Profile::Vibe);
         assert!(merged[1].enabled);
+    }
+
+    fn spec(id: &str, command: &str, aliases: &[&str]) -> ProviderSpec {
+        ProviderSpec {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            command: command.to_owned(),
+            aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
+            profile: Profile::Claude,
+            install: None,
+            env: BTreeMap::new(),
+            vault_env: BTreeMap::new(),
+            optional_vault_env: BTreeMap::new(),
+            enabled: true,
+        }
+    }
+
+    struct BinDir(PathBuf);
+
+    impl BinDir {
+        fn new(tag: &str, binaries: &[&str]) -> Self {
+            let dir = env::temp_dir().join(format!("mango-bin-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for binary in binaries {
+                std::fs::write(dir.join(binary), "").unwrap();
+            }
+            Self(dir)
+        }
+
+        fn path(&self) -> Option<&str> {
+            self.0.to_str()
+        }
+    }
+
+    impl Drop for BinDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_provider_id_of_claude_code_resolves_to_the_claude_binary() {
+        let bin = BinDir::new("alias", &["claude"]);
+        let path = bin.path();
+        let bundled = load(Path::new("/nonexistent/providers.toml"));
+        assert_eq!(
+            resolve_program(&bundled, "claude-code", path).as_deref(),
+            Ok("claude")
+        );
+        assert_eq!(
+            resolve_program(&bundled, "claude", path).as_deref(),
+            Ok("claude")
+        );
+    }
+
+    #[test]
+    fn a_provider_id_alias_or_command_resolves_to_its_command() {
+        let bin = BinDir::new("command", &["real-cli"]);
+        let path = bin.path();
+        let specs = [spec("friendly", "real-cli", &["nick"])];
+        for requested in ["friendly", "nick", "real-cli"] {
+            assert_eq!(
+                resolve_program(&specs, requested, path).as_deref(),
+                Ok("real-cli"),
+                "{requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_raw_program_found_on_the_path_passes_through_unchanged() {
+        let bin = BinDir::new("raw", &["my-tool"]);
+        assert_eq!(
+            resolve_program(&[], "my-tool", bin.path()).as_deref(),
+            Ok("my-tool")
+        );
+    }
+
+    #[test]
+    fn a_relative_program_path_is_left_for_the_worker_folder_to_resolve() {
+        assert_eq!(
+            resolve_program(&[], "./scripts/agent.sh", None).as_deref(),
+            Ok("./scripts/agent.sh")
+        );
+    }
+
+    #[test]
+    fn a_provider_that_needs_vault_credentials_is_never_launched_as_its_bare_command() {
+        let bin = BinDir::new("vault", &["claude"]);
+        let bundled = load(Path::new("/nonexistent/providers.toml"));
+        assert_eq!(
+            resolve_program(&bundled, "zai", bin.path()),
+            Err("zai is not on the login shell PATH".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_unknown_program_missing_from_the_path_is_a_clear_error() {
+        let bin = BinDir::new("missing", &["claude"]);
+        let path = bin.path();
+        let bundled = load(Path::new("/nonexistent/providers.toml"));
+        assert_eq!(
+            resolve_program(&bundled, "no-such-cli", path),
+            Err("no-such-cli is not on the login shell PATH".to_owned())
+        );
+        assert_eq!(
+            resolve_program(&bundled, "codex", path),
+            Err("codex is not on the login shell PATH".to_owned())
+        );
+        assert_eq!(
+            resolve_program(&[], "claude", None),
+            Err("claude is not on the login shell PATH".to_owned())
+        );
     }
 
     #[test]
