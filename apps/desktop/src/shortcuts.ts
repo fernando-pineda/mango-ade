@@ -47,12 +47,12 @@ export function actionFor(keys: Keys, mac: boolean): Action | null {
   return null
 }
 
-export type Surface = "terminals" | "display" | "control"
+export type Surface = "terminals" | "display" | "bot" | "control"
 
 export function actionOn(surface: Surface, keys: Keys, mac: boolean): Action | null {
   if (surface === "control") return null
   const action = actionFor(keys, mac)
-  if (surface === "display" && action && action.kind !== "palette" && action.kind !== "appZoom") return null
+  if (surface !== "terminals" && action && action.kind !== "palette" && action.kind !== "appZoom") return null
   return action
 }
 

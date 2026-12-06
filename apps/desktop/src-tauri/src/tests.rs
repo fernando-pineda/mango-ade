@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use mango_bus::{BusService, SessionDirectory};
 use mango_client::Client;
-use mango_daemon::{DaemonConfig, DaemonError, Services, serve_until};
+use mango_daemon::{Caller, DaemonConfig, DaemonError, EventSink, Service, Services, serve_until};
 use mango_files::family::MAX_PAGE;
 use mango_protocol::session::{
     Session, SessionId, SessionInfo, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
@@ -127,6 +127,34 @@ impl SessionDirectory for KnownSession {
     }
 }
 
+const REFUSAL: &str = "session 7 is a worker of bot 1; bot workers cannot start sessions";
+
+struct RefusesChildren;
+
+impl Service for RefusesChildren {
+    type Family = Session;
+
+    async fn handle(
+        &self,
+        request: SessionRequest,
+        _events: EventSink<Session>,
+    ) -> SessionResponse {
+        match request {
+            SessionRequest::ListOwned => SessionResponse::OwnedSessions(Vec::new()),
+            _ => SessionResponse::Sessions(Vec::new()),
+        }
+    }
+
+    fn authorize(&self, _caller: Caller, request: &SessionRequest) -> Result<(), String> {
+        match request {
+            SessionRequest::Create {
+                parent: Some(_), ..
+            } => Err(REFUSAL.to_owned()),
+            _ => Ok(()),
+        }
+    }
+}
+
 fn bus_services(state: &Path) -> Result<Services, String> {
     let bus =
         BusService::open(&state.join("bus"), KnownSession).map_err(|error| error.to_string())?;
@@ -145,6 +173,7 @@ enum Served {
     Nothing,
     Sessions,
     Bus,
+    RefusingChildren,
     #[cfg(target_os = "linux")]
     Display,
     #[cfg(target_os = "linux")]
@@ -184,6 +213,7 @@ impl Daemon {
                     .await
                     .unwrap(),
                     Served::Bus => bus_services(&state).unwrap(),
+                    Served::RefusingChildren => Services::new().with(RefusesChildren).unwrap(),
                     #[cfg(target_os = "linux")]
                     Served::Display => Services::new()
                         .with(display::service(&state, browser_opened_for_display).await)
@@ -617,6 +647,31 @@ async fn renamed_session_is_listed_before_the_next_poll() {
         matches!(refused, Err(CommandError::Refused(_))),
         "{refused:?}"
     );
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_create_keeps_the_place_connected() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::RefusingChildren).await;
+    let mut watch = Watch::local(&host.socket());
+    watch.until(is_connected).await;
+    let child = || NewSession {
+        parent: Some(KNOWN_SESSION),
+        name: "shell".to_owned(),
+        cwd: None,
+        command: command("exec cat"),
+    };
+    for _ in 0..2 {
+        let refused = watch.places.create(PlaceId::local(), child()).await;
+        assert!(
+            matches!(&refused, Err(CommandError::Refused(reason)) if reason == REFUSAL),
+            "{refused:?}"
+        );
+    }
+    while let Ok(snapshot) = watch.updates.try_recv() {
+        assert!(is_connected(&snapshot), "{:?}", snapshot.status);
+    }
     daemon.stop().await;
 }
 

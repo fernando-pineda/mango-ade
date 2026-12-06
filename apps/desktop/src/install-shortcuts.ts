@@ -31,7 +31,9 @@ function perform(action: Action, openPalette: () => void) {
 
 function surface(): Surface {
   if (controlStore.get()) return "control"
-  if (viewStore.get() !== "terminals") return "terminals"
+  const view = viewStore.get()
+  if (view === "bots") return "bot"
+  if (view !== "terminals") return "terminals"
   const { active, tabs } = workspaceStore.get()
   if (active === null) return "terminals"
   const shown = tabsOf(tabs[active], hasDisplay)

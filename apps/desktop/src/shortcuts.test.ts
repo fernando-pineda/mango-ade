@@ -39,6 +39,13 @@ describe("shortcuts on a display", () => {
     expect(actionOn("display", palette, false)).toEqual({ kind: "palette" })
   })
 
+  it("keeps the palette and drops split and zoom while a bot is shown", () => {
+    expect(actionOn("bot", split, false)).toBeNull()
+    expect(actionOn("bot", zoom, false)).toBeNull()
+    expect(actionOn("bot", palette, false)).toEqual({ kind: "palette" })
+    expect(actionOn("bot", { ...NONE, key: "=", ctrlKey: true }, false)).toEqual({ kind: "appZoom", change: "in" })
+  })
+
   it("leaves every key to the display while the owner has control", () => {
     expect(actionOn("control", palette, false)).toBeNull()
     expect(actionOn("control", { ...NONE, key: "=", ctrlKey: true }, false)).toBeNull()
