@@ -250,9 +250,9 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 pnpm --dir apps/desktop install --frozen-lockfile
 pnpm --dir apps/desktop check
 
-# Format check and Rust workspace tests
+# Format check and Rust workspace tests (needs cargo-nextest: https://nexte.st/docs/installation/)
 cargo fmt --all --check
-cargo test --workspace --locked
+cargo nextest run --workspace --locked
 
 # Run @mango-ade/tools unit tests
 bun test tools/tests
