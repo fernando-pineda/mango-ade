@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { parseAntigravity, parseClaude, parseDaytona, parseFal, parseGeneric, parseMistral, parseVibe, parseZai } from "./providers"
+import { parseAntigravity, parseClaude, parseDaytona, parseFal, parseGeneric, parseVibe, parseZai } from "./providers"
 
 const shown = (items: { label: string; text: string }[]) => items.map((item) => `${item.label} ${item.text}`)
 
@@ -11,6 +11,10 @@ const claudeReply = (rateLimits: object) =>
   })}\n`
 
 describe("subscription usage parsers", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it("reads the claude CLI limits list and its legacy windows", () => {
     const limits = claudeReply({
       five_hour: null,
@@ -56,9 +60,7 @@ describe("subscription usage parsers", () => {
     expect(() => parseAntigravity("")).toThrow("agy")
   })
 
-  it("reads Mistral spend, fal balance and errors", () => {
-    expect(shown(parseMistral('{"spend":{"today":0.5,"week":3.25,"month":10}}'))).toEqual(["day $0.50", "7d $3.25", "mo $10.00"])
-    expect(() => parseMistral("Traceback (most recent call last)")).toThrow("Mistral")
+  it("reads fal balance and errors", () => {
     expect(shown(parseFal('{"username":"someone","credits":{"current_balance":12.81,"currency":"USD"}}'))).toEqual(["bal $12.81"])
     expect(shown(parseFal('{"credits":{"current_balance":3,"currency":"EUR"}}'))).toEqual(["bal 3.00 EUR"])
     expect(() => parseFal('{"error":{"message":"Invalid key"}}')).toThrow("Invalid key")
@@ -78,6 +80,16 @@ describe("subscription usage parsers", () => {
     expect(() => parseVibe(reply({ ...budget, initial_budget: 0 }))).toThrow("Mistral billing API")
     expect(() => parseVibe('{"detail":"Invalid API Key"}')).toThrow("Invalid API Key")
     expect(() => parseVibe("")).toThrow("Mistral billing API")
+  })
+
+  it("shows the year of a reset more than a week away and only weekday and time for a near one", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-12-06T12:00:00Z"))
+    const reply = (resetAt: string) =>
+      JSON.stringify({ vibe_budget: { usage_percentage: 15, initial_budget: 300, reset_at: resetAt } })
+    const far = parseVibe(reply("2027-01-01T00:00:00Z"))[0]?.detail
+    expect(far).toContain(String(new Date("2027-01-01T00:00:00Z").getFullYear()))
+    expect(parseVibe(reply("2026-12-08T00:00:00Z"))[0]?.detail).not.toMatch(/\d{4}/)
   })
 
   it("reads Daytona workers and wallet, keeping one half when the other is missing", () => {

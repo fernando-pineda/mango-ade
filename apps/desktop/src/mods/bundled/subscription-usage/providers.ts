@@ -16,7 +16,7 @@ type Standard = {
 export type Kind = {
   name: string
   icon: Icon
-  standard?: Standard
+  standard: Standard
   parse: (stdout: string) => UsageItem[]
 }
 
@@ -47,6 +47,8 @@ const ZAI_SCRIPT = `printf 'header = "Authorization: %s"\\n' "$ZAI_KEY" | curl -
 
 const VIBE_SCRIPT = `printf 'header = "Authorization: Bearer %s"\\n' "$MISTRAL_KEY" | curl -sS -m 15 -K - "https://api.mistral.ai/v1/billing/budget"`
 
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+
 const resetSchema = v.nullish(v.union([v.number(), v.string()]))
 
 function reading<T>(schema: v.GenericSchema<string, T>, text: string, what: string): T {
@@ -60,7 +62,9 @@ const jsonOf = <S extends v.GenericSchema>(schema: S) => v.pipe(v.string(), v.pa
 function resets(at: v.InferOutput<typeof resetSchema>): string | undefined {
   const ms = typeof at === "number" ? at * 1000 : typeof at === "string" ? Date.parse(at) : Number.NaN
   if (!Number.isFinite(ms) || ms <= 0) return undefined
-  return `resets ${new Date(ms).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
+  const when = new Date(ms)
+  if (ms - Date.now() > WEEK_MS) return `resets ${when.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })}`
+  return `resets ${when.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
 }
 
 function percentItem(label: string, long: string, percent: number, resetsAt?: v.InferOutput<typeof resetSchema>): UsageItem {
@@ -187,17 +191,6 @@ export function parseAntigravity(stdout: string): UsageItem[] {
       return [percentItem(`${prefix.short}${short}`, `${prefix.long}, ${long}`, (1 - bucket.remaining_fraction) * 100, bucket.reset_time)]
     })
   })
-}
-
-const mistralReplySchema = jsonOf(v.object({ spend: v.object({ today: v.number(), week: v.number(), month: v.number() }) }))
-
-export function parseMistral(stdout: string): UsageItem[] {
-  const { spend } = reading(mistralReplySchema, stdout, "the Mistral spend command")
-  return [
-    { label: "day", text: money(spend.today), detail: "Today" },
-    { label: "7d", text: money(spend.week), detail: "Last 7 days" },
-    { label: "mo", text: money(spend.month), detail: "This month" },
-  ]
 }
 
 const vibeReplySchema = jsonOf(
@@ -340,7 +333,6 @@ export const KINDS: Readonly<Record<string, Kind>> = {
     standard: { command: sh(ANTIGRAVITY_SCRIPT), programs: ["agy"] },
     parse: parseAntigravity,
   },
-  mistral: { name: "Mistral", icon: MistralMark, parse: parseMistral },
   vibe: {
     name: "Vibe",
     icon: MistralMark,
@@ -379,4 +371,4 @@ export const KINDS: Readonly<Record<string, Kind>> = {
   },
 }
 
-export const GENERIC: Omit<Kind, "name"> = { icon: GaugeIcon, parse: parseGeneric }
+export const GENERIC: Omit<Kind, "name" | "standard"> = { icon: GaugeIcon, parse: parseGeneric }
