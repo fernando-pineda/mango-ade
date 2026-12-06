@@ -37,14 +37,14 @@ function TerminalBody({ place, session, focused }: { place: PlaceId; session: nu
 function BotPane({ place, listed, providers }: { place: PlaceId; listed: ListedBot; providers: readonly Provider[] | null }) {
   const { bot } = listed
   const terminal = useBotTerminal(place, listed.terminal)
-  const { handlers, dialogs, failure, covered } = useBotPanels(place, bot)
+  const { handlers, dialogs, covered } = useBotPanels(place, bot)
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-bot-state={terminal?.session.state ?? "idle"}>
       <div className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
         <BotStatusAvatar avatar={bot.spec.avatar} size={40} state={terminal?.session.state ?? "idle"} />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{bot.spec.name}</p>
-          <p className="truncate text-[12px] text-muted-foreground">{failure ?? botSubtitle(bot, providers)}</p>
+          <p className="truncate text-[12px] text-muted-foreground">{botSubtitle(bot, providers)}</p>
         </div>
         <BotHeaderActions {...handlers} />
       </div>
@@ -83,7 +83,7 @@ export function BotView() {
       {shown === null || listedBot === undefined ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-muted-foreground">
           <BotIcon animate loop size={32} />
-          <p>Choose a bot in the sidebar, or add one with +.</p>
+          <p>Choose an agent in the sidebar, or add one with +.</p>
         </div>
       ) : (
         <BotPane

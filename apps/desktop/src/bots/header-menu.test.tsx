@@ -471,71 +471,66 @@ describe("BotHeaderMenu", () => {
       <BotHeaderActions
         onDeleteBot={noop}
         onEditBot={noop}
-        onOpenConnectMcps={noop}
         onOpenScreen={noop}
-        onOpenHistory={noop}
         onOpenTasks={noop}
       />,
     )
 
     expect(actionsHtml).toContain('data-bot-actions-trigger=""')
-    expect(actionsHtml).toContain('aria-label="Bot actions"')
+    expect(actionsHtml).toContain('aria-label="Agent actions"')
     expect(actionsHtml).toContain('aria-expanded="false"')
     expect(actionsHtml).toContain('aria-haspopup="menu"')
     expect(actionsHtml).toContain('aria-label="View screen"')
     expect(actionsHtml).not.toContain("data-connect-mcps")
     expect(actionsHtml).not.toContain("data-automated-tasks")
     expect(actionsHtml).not.toContain("Connect MCPs")
+    expect(actionsHtml).not.toContain("Local MCPs")
     expect(actionsHtml).not.toContain("Scheduled tasks")
     expect(actionsHtml).not.toContain("Automated tasks")
-    expect(actionsHtml).not.toContain('aria-label="Edit bot"')
-    expect(actionsHtml).not.toContain('aria-label="Delete bot"')
+    expect(actionsHtml).not.toContain('aria-label="Edit agent"')
+    expect(actionsHtml).not.toContain('aria-label="Delete agent"')
   })
 
-  it("exposes Connect MCPs, Scheduled tasks, History, Edit bot, and destructive Delete bot when open", () => {
+  it("exposes Scheduled tasks, Edit agent, and destructive Delete agent when open", () => {
     const html = renderToStaticMarkup(
       <DropdownMenu open>
         <BotHeaderMenuItems
           onDeleteBot={noop}
           onEditBot={noop}
-          onOpenConnectMcps={noop}
-          onOpenHistory={noop}
           onOpenTasks={noop}
         />
       </DropdownMenu>,
     )
 
-    expect(html).toContain("Bot actions")
-    expect(html).toContain('data-bot-action="connect-mcps"')
-    expect(html).toContain("Connect MCPs")
+    expect(html).toContain("Agent actions")
     expect(html).toContain('data-bot-action="scheduled-tasks"')
     expect(html).toContain("Scheduled tasks")
     expect(html).not.toContain('data-bot-action="view-screen"')
-    expect(html).not.toContain('data-bot-action="refresh-session"')
-    expect(html).toContain('data-bot-action="history"')
-    expect(html).toContain("History")
+    for (const removed of ["connect-mcps", "local-mcps", "refresh-session", "history"]) {
+      expect(html).not.toContain(`data-bot-action="${removed}"`)
+    }
+    expect(html).not.toContain("Refresh session")
+    expect(html).not.toContain("History")
+    expect(html).not.toContain("MCPs")
     expect(html).toContain('data-bot-action="edit-bot"')
-    expect(html).toContain("Edit bot")
+    expect(html).toContain("Edit agent")
+    expect(html).toContain("Name, provider, folder &amp; parameters")
+    expect(html).not.toContain("effort")
+    expect(html).not.toContain("instructions")
     expect(html).toContain('data-bot-action="delete-bot"')
-    expect(html).toContain("Delete bot")
+    expect(html).toContain("Delete agent")
     expect(html).toContain('data-variant="destructive"')
     expect(html).toContain("data-[variant=destructive]:text-destructive")
   })
 
   it("opens on trigger click, closes cleanly on item select, and invokes each action handler", () => {
-    const onOpenConnectMcps = vi.fn()
     const onOpenTasks = vi.fn()
-    const onOpenHistory = vi.fn()
     const onEditBot = vi.fn()
-    const onRefreshSession = vi.fn()
     const onDeleteBot = vi.fn()
 
     const cases: Array<{ action: string; spy: ReturnType<typeof vi.fn> }> = [
-      { action: "connect-mcps", spy: onOpenConnectMcps },
       { action: "scheduled-tasks", spy: onOpenTasks },
-      { action: "history", spy: onOpenHistory },
       { action: "edit-bot", spy: onEditBot },
-      { action: "refresh-session", spy: onRefreshSession },
       { action: "delete-bot", spy: onDeleteBot },
     ]
 
@@ -545,10 +540,7 @@ describe("BotHeaderMenu", () => {
         <BotHeaderMenu
           onDeleteBot={onDeleteBot}
           onEditBot={onEditBot}
-          onOpenConnectMcps={onOpenConnectMcps}
-          onOpenHistory={onOpenHistory}
           onOpenTasks={onOpenTasks}
-          onRefreshSession={onRefreshSession}
         />,
       )
     })
@@ -590,15 +582,12 @@ describe("BotHeaderMenu", () => {
           tone="mobile"
           onDeleteBot={noop}
           onEditBot={noop}
-          onOpenConnectMcps={noop}
           onOpenScreen={noop}
-          onOpenHistory={noop}
           onOpenTasks={noop}
         />
       </DropdownMenu>,
     )
 
-    expect(html).toContain('data-bot-action="connect-mcps"')
     expect(html).toContain('data-bot-action="scheduled-tasks"')
     expect(html).toContain('data-bot-action="view-screen"')
     expect(html).toContain("View screen")
@@ -613,9 +602,7 @@ describe("BotHeaderMenu", () => {
           tone="mobile"
           onDeleteBot={noop}
           onEditBot={noop}
-          onOpenConnectMcps={noop}
           onOpenScreen={onOpenScreen}
-          onOpenHistory={noop}
           onOpenTasks={noop}
         />,
       )
@@ -641,9 +628,7 @@ describe("BotHeaderMenu", () => {
           tone="mobile"
           onDeleteBot={noop}
           onEditBot={noop}
-          onOpenConnectMcps={noop}
           onOpenScreen={onOpenScreen}
-          onOpenHistory={noop}
           onOpenTasks={noop}
         />,
       )

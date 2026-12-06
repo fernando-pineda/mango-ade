@@ -6,16 +6,14 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import type { PlaceId } from "@/lib/ipc"
 import { placesStore, sessionKey, type SessionEntry } from "@/state/places"
 
-import { ComposioDialog } from "./composio-dialog"
 import { effortLabel } from "./effort"
 import type { BotHeaderMenuHandlers } from "./header-menu"
-import { HistoryDialog } from "./history-dialog"
-import { botTerminal, refreshBot, type Bot, type Provider } from "./ipc"
+import { botTerminal, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
 import { botDeletionStore, botEditorStore, refreshBots } from "./store"
 import { TasksDialog } from "./tasks-dialog"
 
-type Panel = "screen" | "composio" | "tasks" | "history"
+type Panel = "screen" | "tasks"
 
 export function botSubtitle(bot: Bot, providers: readonly Provider[] | null): string {
   const provider = providers?.find((candidate) => candidate.id === bot.spec.provider)
@@ -29,14 +27,12 @@ export function useBotTerminal(place: PlaceId, terminal: number | null): Session
   return entry?.session.running === false ? undefined : entry
 }
 
-function openTerminal(place: PlaceId, bot: number, open: typeof botTerminal): Promise<void> {
-  return open(place, bot).then(() => refreshBots(place))
+function openTerminal(place: PlaceId, bot: number): Promise<void> {
+  return botTerminal(place, bot).then(() => refreshBots(place))
 }
 
 export function useBotPanels(place: PlaceId, bot: Bot) {
   const [panel, setPanel] = useState<Panel | null>(null)
-  const [failure, setFailure] = useState<string | null>(null)
-  const [refreshing, setRefreshing] = useState(false)
   const editing = botEditorStore.use((current) => current !== null)
   const deleting = botDeletionStore.use((current) => current !== null)
   const opener = (next: Panel) => () => {
@@ -46,30 +42,11 @@ export function useBotPanels(place: PlaceId, bot: Bot) {
     if (!open) setPanel(null)
   }
   const handlers: BotHeaderMenuHandlers = {
-    onOpenConnectMcps: opener("composio"),
     onOpenTasks: opener("tasks"),
     onOpenScreen: opener("screen"),
-    onOpenHistory: opener("history"),
     onEditBot: () => {
       botEditorStore.set({ place, bot })
     },
-    onRefreshSession: () => {
-      setRefreshing(true)
-      setFailure(null)
-      openTerminal(place, bot.id, refreshBot)
-        .then(
-          () => {
-            setFailure(null)
-          },
-          (error: unknown) => {
-            setFailure(`Could not refresh: ${String(error)}`)
-          },
-        )
-        .finally(() => {
-          setRefreshing(false)
-        })
-    },
-    refreshing,
     onDeleteBot: () => {
       botDeletionStore.set({ place, bot })
     },
@@ -77,12 +54,10 @@ export function useBotPanels(place: PlaceId, bot: Bot) {
   const dialogs = (
     <>
       <ScreenDialog bot={bot} open={panel === "screen"} place={place} onOpenChange={onOpenChange} />
-      <ComposioDialog bot={bot} open={panel === "composio"} place={place} onOpenChange={onOpenChange} />
       <TasksDialog bot={bot} open={panel === "tasks"} place={place} onOpenChange={onOpenChange} />
-      <HistoryDialog bot={bot} open={panel === "history"} place={place} onOpenChange={onOpenChange} />
     </>
   )
-  return { handlers, dialogs, failure, covered: panel !== null || editing || deleting }
+  return { handlers, dialogs, covered: panel !== null || editing || deleting }
 }
 
 export function BotTerminalStart({ place, bot, disabled = false }: { place: PlaceId; bot: Bot; disabled?: boolean }) {
@@ -104,7 +79,7 @@ export function BotTerminalStart({ place, bot, disabled = false }: { place: Plac
         onClick={() => {
           setStarting(true)
           setFailure(null)
-          openTerminal(place, bot.id, botTerminal)
+          openTerminal(place, bot.id)
             .catch((error: unknown) => {
               setFailure(`Could not start: ${String(error)}`)
             })

@@ -11,6 +11,7 @@ import { agentProviders, type AgentProvider, type PlaceId, type ProviderAuthStat
 import { isConnected } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import { ProgramIcon } from "@/sidebar/programs"
+import type { SessionKind } from "@/state/new-session"
 import { placesStore } from "@/state/places"
 
 import { DirectoryField, usePlaceHome } from "./directory-field"
@@ -221,7 +222,20 @@ function FieldLabel({ label, children }: { label: string; children: React.ReactN
 
 export type WorkerTarget = { place: PlaceId; bot: number }
 
-function NewAgentForm({ onDone, worker }: { onDone: () => void; worker?: WorkerTarget | null }) {
+export const TERMINAL_NAME = "terminal"
+
+export function sessionTitle(kind: SessionKind, worker: boolean): string {
+  if (worker) return "New worker"
+  return kind === "terminal" ? "New terminal" : "New agent"
+}
+
+export function sessionRequest(kind: SessionKind, name: string, line: string): { name: string; line: string } | null {
+  const trimmed = name.trim()
+  if (kind === "terminal") return { name: trimmed === "" ? TERMINAL_NAME : trimmed, line: "" }
+  return trimmed === "" ? null : { name: trimmed, line }
+}
+
+function NewAgentForm({ kind, onDone, worker }: { kind: SessionKind; onDone: () => void; worker?: WorkerTarget | null }) {
   const places = placesStore.use((state) => state.places)
   const [place, setPlace] = useState<PlaceId | undefined>(
     worker?.place ?? places.find(isConnected)?.place,
@@ -233,18 +247,19 @@ function NewAgentForm({ onDone, worker }: { onDone: () => void; worker?: WorkerT
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const home = usePlaceHome(place)
-  const { providers, loading } = useAgentProviders(place)
-  const ready = place !== undefined && name.trim() !== "" && !busy
+  const { providers, loading } = useAgentProviders(kind === "agent" ? place : undefined)
+  const request = sessionRequest(kind, name, line)
+  const ready = place !== undefined && request !== null && !busy
 
   const submit = async () => {
-    if (place === undefined || !ready) return
+    if (place === undefined || request === null || !ready) return
     setBusy(true)
     setError(null)
     try {
       if (worker) {
-        await newBotWorker(worker.place, worker.bot, name.trim(), cwd === "" ? null : cwd, line)
+        await newBotWorker(worker.place, worker.bot, request.name, cwd === "" ? null : cwd, request.line)
       } else {
-        await newAgent(place, name.trim(), cwd === "" ? null : cwd, line)
+        await newAgent(place, request.name, cwd === "" ? null : cwd, request.line)
       }
       onDone()
     } catch (failure) {
@@ -262,7 +277,7 @@ function NewAgentForm({ onDone, worker }: { onDone: () => void; worker?: WorkerT
       }}
     >
       <FieldLabel label="Name">
-        <Input autoFocus name="name" placeholder="refactor-auth" value={name} onChange={(event) => { setName(event.target.value) }} />
+        <Input autoFocus name="name" placeholder={kind === "terminal" ? TERMINAL_NAME : "refactor-auth"} value={name} onChange={(event) => { setName(event.target.value) }} />
       </FieldLabel>
       <div className="flex flex-col gap-1.5">
         <span className="text-[12px] text-muted-foreground">Place</span>
@@ -292,38 +307,42 @@ function NewAgentForm({ onDone, worker }: { onDone: () => void; worker?: WorkerT
           <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
         )}
       </div>
-      <ProviderPicker
-        loading={loading}
-        providers={providers}
-        selectedId={selectedProvider}
-        onSelectCustom={() => {
-          setSelectedProvider(CUSTOM_PROVIDER)
-          setLine("")
-        }}
-        onSelectProvider={(provider) => {
-          setSelectedProvider(provider.id)
-          setLine(provider.defaultCommand.join(" "))
-        }}
-      />
-      <FieldLabel label="Command">
-        <Input
-          name="command"
-          placeholder="Login shell"
-          value={line}
-          onChange={(event) => {
-            const next = event.target.value
-            setLine(next)
-            const matched = providers.find((item) => item.installed && item.defaultCommand.join(" ") === next.trim())
-            setSelectedProvider(matched ? matched.id : CUSTOM_PROVIDER)
-          }}
-        />
-      </FieldLabel>
+      {kind === "terminal" ? null : (
+        <>
+          <ProviderPicker
+            loading={loading}
+            providers={providers}
+            selectedId={selectedProvider}
+            onSelectCustom={() => {
+              setSelectedProvider(CUSTOM_PROVIDER)
+              setLine("")
+            }}
+            onSelectProvider={(provider) => {
+              setSelectedProvider(provider.id)
+              setLine(provider.defaultCommand.join(" "))
+            }}
+          />
+          <FieldLabel label="Command">
+            <Input
+              name="command"
+              placeholder="Login shell"
+              value={line}
+              onChange={(event) => {
+                const next = event.target.value
+                setLine(next)
+                const matched = providers.find((item) => item.installed && item.defaultCommand.join(" ") === next.trim())
+                setSelectedProvider(matched ? matched.id : CUSTOM_PROVIDER)
+              }}
+            />
+          </FieldLabel>
+        </>
+      )}
       {error !== null ? <p className="text-destructive" role="alert">{error}</p> : null}
       <div className="flex justify-end gap-2">
         <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
         <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
           {busy ? <LoaderIcon animate loop size={13} /> : null}
-          {busy ? "Starting…" : "Start agent"}
+          {busy ? "Starting…" : kind === "terminal" ? "Start terminal" : "Start agent"}
         </Button>
       </div>
     </form>
@@ -332,10 +351,12 @@ function NewAgentForm({ onDone, worker }: { onDone: () => void; worker?: WorkerT
 
 export function NewAgentDialog({
   open,
+  kind = "agent",
   onOpenChange,
   worker = null,
 }: {
   open: boolean
+  kind?: SessionKind
   onOpenChange: (open: boolean) => void
   worker?: WorkerTarget | null
 }) {
@@ -343,10 +364,11 @@ export function NewAgentDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[460px] p-5">
         <DialogTitle className="mb-4 text-[15px] font-medium">
-          {worker ? "New worker" : "New agent"}
+          {sessionTitle(kind, worker !== null)}
         </DialogTitle>
         <NewAgentForm
-          key={worker ? `${worker.place}:${String(worker.bot)}` : "new-agent"}
+          key={worker ? `${worker.place}:${String(worker.bot)}` : `new-${kind}`}
+          kind={worker ? "agent" : kind}
           worker={worker}
           onDone={() => {
             onOpenChange(false)

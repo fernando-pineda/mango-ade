@@ -302,8 +302,7 @@ pub fn bot_spec(name: &str) -> BotSpec {
         soul: String::new(),
         instructions: String::new(),
         workspace: None,
-        answer_prompts: Vec::new(),
-        trust_worker_dirs: false,
+        extra_args: String::new(),
     }
 }
 

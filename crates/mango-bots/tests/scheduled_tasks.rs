@@ -50,8 +50,6 @@ impl TestNode {
                 providers_file: install_provider(&dir),
                 mango_program: PathBuf::from("/bin/true"),
                 daemon_socket: socket.clone(),
-                composio_base_url: None,
-                mcp_home: None,
                 task_poll_interval: Some(Duration::from_millis(50)),
                 max_workers: DEFAULT_MAX_WORKERS,
                 tool_names: Vec::new(),
@@ -523,78 +521,47 @@ async fn due_slots_run_once_and_missed_slots_are_skipped() {
 }
 
 #[tokio::test]
-async fn legacy_automated_tasks_become_prompts_and_the_old_table_is_dropped() {
+async fn the_removed_automated_tasks_and_composio_tables_are_dropped_and_scheduled_tasks_stay() {
     let node = TestNode::start("legacy").await;
     let bot = node.create_bot("Legacy").await;
+    let kept = node
+        .create_task(bot, spec("Kept", "echo kept", Schedule::Manual, true))
+        .await;
     let node = node
         .reopen(|db| {
             db.execute_batch(
-                "CREATE TABLE automated_tasks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
-                    name TEXT NOT NULL,
-                    toolkit TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    params_json TEXT NOT NULL,
-                    schedule_secs INTEGER NOT NULL,
-                    enabled INTEGER NOT NULL,
-                    last_run_ms INTEGER,
-                    last_status TEXT NOT NULL DEFAULT 'idle',
-                    last_output TEXT
-                );",
-            )
-            .unwrap();
-            db.execute(
-                "INSERT INTO automated_tasks VALUES (7, ?1, 'Sync issues', 'github', 'GITHUB_LIST_ITEMS', '{\"repo\":\"mango-ade\"}', 0, 1, NULL, 'idle', NULL)",
-                [bot.0],
-            )
-            .unwrap();
-            db.execute(
-                "INSERT INTO automated_tasks VALUES (9, ?1, 'Post update', 'slack', 'SLACK_SEND_MESSAGE', '{}', 30, 0, 1700000000000, 'succeeded', 'sent')",
-                [bot.0],
+                "CREATE TABLE automated_tasks (id INTEGER PRIMARY KEY);
+                 CREATE TABLE composio_connections (id INTEGER PRIMARY KEY, bot INTEGER, toolkit TEXT);
+                 CREATE TABLE local_mcps (bot INTEGER, name TEXT, path TEXT);
+                 ALTER TABLE scheduled_tasks ADD COLUMN legacy_toolkit TEXT;",
             )
             .unwrap();
         })
         .await;
 
-    let tasks = node.tasks(bot).await;
-    assert_eq!(tasks.len(), 2);
-    assert_eq!(tasks[0].id, 7);
-    assert_eq!(tasks[0].spec.name, "Sync issues");
-    assert_eq!(tasks[0].spec.schedule, Schedule::Manual);
-    assert!(tasks[0].spec.enabled);
-    for expected in [
-        "`GITHUB_LIST_ITEMS`",
-        "`github`",
-        "composio_execute",
-        "{\"repo\":\"mango-ade\"}",
-    ] {
-        assert!(
-            tasks[0].spec.prompt.contains(expected),
-            "{}",
-            tasks[0].spec.prompt
-        );
-    }
-    assert_eq!(tasks[1].id, 9);
-    assert_eq!(tasks[1].spec.schedule, Schedule::Every { secs: 60 });
-    assert!(!tasks[1].spec.enabled);
-    assert_eq!(tasks[1].last_status, TaskRunStatus::Succeeded);
-    assert_eq!(tasks[1].last_run_ms, Some(1_700_000_000_000));
-    assert_eq!(tasks[1].last_output.as_deref(), Some("sent"));
-    assert!(tasks[1].spec.prompt.contains("`SLACK_SEND_MESSAGE`"));
-
     let node = node
         .reopen(|db| {
-            let legacy: i64 = db
+            let removed: i64 = db
                 .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'automated_tasks'",
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('automated_tasks', 'composio_connections', 'local_mcps')",
                     [],
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(legacy, 0);
+            assert_eq!(removed, 0);
+            let legacy_column: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('scheduled_tasks') WHERE name = 'legacy_toolkit'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(legacy_column, 0);
         })
         .await;
-    assert_eq!(node.tasks(bot).await.len(), 2);
+    let tasks = node.tasks(bot).await;
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].id, kept.id);
+    assert_eq!(tasks[0].spec.prompt, "echo kept");
     node.stop().await;
 }

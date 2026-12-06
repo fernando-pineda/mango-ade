@@ -75,6 +75,7 @@ function makeBot(id: number, name: string): Bot {
       effort: null,
       soul: "",
       instructions: "",
+      extra_args: "",
     },
   }
 }

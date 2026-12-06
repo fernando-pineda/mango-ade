@@ -144,8 +144,6 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             providers_file,
             mango_program,
             daemon_socket: socket.clone(),
-            composio_base_url: None,
-            mcp_home: None,
             task_poll_interval: None,
             max_workers: read_max_workers(&config_file),
             tool_names: crate::mcp::bot_tool_names(),

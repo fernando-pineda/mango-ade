@@ -1,28 +1,42 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { HaloSegmented } from "@/components/ui/halo-segmented"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
 import type { PlaceId } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
-import { DEFAULT_EFFORT, effortChoices } from "./effort"
 import { botEditorStore, usableProviders } from "./store"
-import { botMemory, saveBot, setBotMemory, type Bot, type PromptKind, type Provider } from "./ipc"
+import { saveBot, type Bot, type BotSpec, type Provider } from "./ipc"
 
-const PROMPT_KINDS: readonly { id: PromptKind; label: string; detail: string }[] = [
-  { id: "trust", label: "Folder trust", detail: "Whether a coding agent may work in a folder." },
-  { id: "permission", label: "Permission", detail: "Whether a coding agent may run a command or edit a file." },
-  { id: "login", label: "Login", detail: "Sign-in and account choices of a coding agent." },
-]
+export type BotFormFields = {
+  name: string
+  shape: string
+  color: string
+  provider: string
+  soul: string
+  workspace: string
+  extraArgs: string
+}
+
+export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): BotSpec {
+  return {
+    name: fields.name.trim(),
+    avatar: { shape: fields.shape, color: fields.color },
+    provider: fields.provider,
+    effort: editing !== null && editing.spec.provider === fields.provider ? editing.spec.effort : null,
+    soul: fields.soul,
+    instructions: editing?.spec.instructions ?? "",
+    workspace: fields.workspace === "" ? null : fields.workspace,
+    extra_args: fields.extraArgs.trim(),
+  }
+}
 
 function FieldLabel({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -69,29 +83,6 @@ function disabledReason(status: Provider["status"]): string | null {
   }
 }
 
-type LoadedMemory = { saved: string; text: string; error: null } | { saved: null; text: null; error: string | null }
-
-function useMemory(place: PlaceId, bot: number | null) {
-  const [memory, setMemory] = useState<LoadedMemory>(bot === null ? { saved: "", text: "", error: null } : { saved: null, text: null, error: null })
-  useEffect(() => {
-    if (bot === null) return
-    let current = true
-    botMemory(place, bot).then(
-      (lines) => {
-        const text = lines.join("\n")
-        if (current) setMemory({ saved: text, text, error: null })
-      },
-      (failure: unknown) => {
-        if (current) setMemory({ saved: null, text: null, error: `Could not load the memory: ${String(failure)}` })
-      },
-    )
-    return () => {
-      current = false
-    }
-  }, [place, bot])
-  return [memory, setMemory] as const
-}
-
 export function BotForm({
   place,
   editing,
@@ -107,20 +98,13 @@ export function BotForm({
   const [shape, setShape] = useState(editing?.spec.avatar.shape ?? AVATAR_SHAPES[0]?.id ?? "")
   const [color, setColor] = useState(editing?.spec.avatar.color ?? AVATAR_COLORS[0] ?? "")
   const [provider, setProvider] = useState(editing?.spec.provider ?? firstUsable(providers))
-  const [effort, setEffort] = useState(editing?.spec.effort ?? DEFAULT_EFFORT)
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
-  const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
-  const [trustWorkerDirs, setTrustWorkerDirs] = useState(editing?.spec.trust_worker_dirs ?? false)
-  const [answerPrompts, setAnswerPrompts] = useState<readonly PromptKind[]>(editing?.spec.answer_prompts ?? PROMPT_KINDS.map((kind) => kind.id))
-  const [memory, setMemory] = useMemory(place, editing?.id ?? null)
+  const [extraArgs, setExtraArgs] = useState(editing?.spec.extra_args ?? "")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const home = usePlaceHome(place)
   const chosen = providers.find((candidate) => candidate.id === provider)
-  const efforts = chosen?.efforts ?? []
-  const effortItems = effortChoices(efforts, effort === DEFAULT_EFFORT ? null : effort)
-  const showEffort = efforts.length > 0 || effort !== DEFAULT_EFFORT
   const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
   const ready = name.trim() !== "" && chosen?.status.state === "ready" && !busy
 
@@ -129,23 +113,7 @@ export function BotForm({
     setBusy(true)
     setError(null)
     try {
-      const spec = {
-        name: name.trim(),
-        avatar: { shape, color },
-        provider,
-        effort: effort === DEFAULT_EFFORT ? null : effort,
-        soul,
-        instructions,
-        workspace: workspace === "" ? null : workspace,
-        answer_prompts: PROMPT_KINDS.map((kind) => kind.id).filter((kind) => answerPrompts.includes(kind)),
-        trust_worker_dirs: trustWorkerDirs,
-      }
-      const bot = await saveBot(place, editing?.id ?? null, spec)
-      if (memory.text !== null && memory.text !== memory.saved) {
-        const facts = memory.text.split("\n").map((line) => line.trim()).filter((line) => line !== "")
-        await setBotMemory(place, bot.id, facts)
-      }
-      onSaved(bot)
+      onSaved(await saveBot(place, editing?.id ?? null, botSpecFromForm(editing, { name, shape, color, provider, soul, workspace, extraArgs })))
     } catch (failure) {
       setError(String(failure))
       setBusy(false)
@@ -212,7 +180,6 @@ export function BotForm({
             onValueChange={(next) => {
               if (typeof next !== "string") return
               setProvider(next)
-              setEffort(DEFAULT_EFFORT)
             }}
           >
             <SelectTrigger aria-label="Provider">
@@ -240,17 +207,6 @@ export function BotForm({
             </SelectContent>
           </Select>
         </FieldLabel>
-        {showEffort ? (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-muted-foreground">Effort</span>
-            <HaloSegmented
-              className="self-start"
-              items={effortItems}
-              value={effort}
-              onValueChange={setEffort}
-            />
-          </div>
-        ) : null}
         <div className="flex flex-col gap-1.5" data-bot-field="workspace">
           <span className="text-[12px] text-muted-foreground">Project folder</span>
           <div className="flex items-center gap-2">
@@ -264,78 +220,36 @@ export function BotForm({
             )}
           </div>
           <span className="text-[11.5px] text-muted-foreground">
-            The bot works here, and its memory, wiki and new workers default to this folder.
+            The agent works here, and its memory, wiki and new workers default to this folder.
           </span>
         </div>
         <FieldLabel label="Soul">
           <Textarea name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={(event) => { setSoul(event.target.value) }} />
         </FieldLabel>
-        <FieldLabel label="Instructions">
-          <Textarea
-            className="max-h-44"
-            name="instructions"
-            placeholder="Optional extra instructions. The bot always gets its built-in base prompt."
-            rows={5}
-            value={instructions}
-            onChange={(event) => {
-              setInstructions(event.target.value)
-            }}
-          />
-        </FieldLabel>
-        <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/20 p-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[13px] font-medium">Trust worker folders</span>
-              <span className="text-[11.5px] text-muted-foreground">
-                Accept the folder trust prompt of workers this bot starts in folders only you can write to.
-              </span>
-            </div>
-            <Switch
-              aria-label="Accept folder trust for this bot's workers"
-              checked={trustWorkerDirs}
-              data-bot-field="trust_worker_dirs"
-              onCheckedChange={setTrustWorkerDirs}
+        <div className="flex flex-col gap-1.5">
+          <FieldLabel label="Additional parameters">
+            <Input
+              autoCapitalize="off"
+              autoCorrect="off"
+              name="extra_args"
+              placeholder="--model glm-5 --settings ./glm.json"
+              spellCheck={false}
+              value={extraArgs}
+              onChange={(event) => {
+                setExtraArgs(event.target.value)
+              }}
             />
-          </div>
-          <span className="text-[13px] font-medium">Prompts this bot may answer in its workers</span>
-          {PROMPT_KINDS.map((kind) => (
-            <div key={kind.id} className="flex items-center justify-between gap-3">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-[12.5px]">{kind.label}</span>
-                <span className="text-[11.5px] text-muted-foreground">{kind.detail}</span>
-              </div>
-              <Switch
-                aria-label={`Let this bot answer ${kind.label.toLowerCase()} prompts`}
-                checked={answerPrompts.includes(kind.id)}
-                data-bot-field={`answer_prompts.${kind.id}`}
-                onCheckedChange={(checked) => {
-                  setAnswerPrompts((kinds) => (checked ? [...kinds, kind.id] : kinds.filter((other) => other !== kind.id)))
-                }}
-              />
-            </div>
-          ))}
+          </FieldLabel>
+          <span className="text-[11.5px] text-muted-foreground">
+            Extra arguments for the provider CLI, split like a shell line with quotes respected. They are added after the agent's own arguments.          </span>
         </div>
-        <FieldLabel label="Memory, one fact per line">
-          <Textarea
-            disabled={memory.text === null}
-            name="memory"
-            placeholder={memory.text === null && memory.error === null ? "Loading…" : "Prefers short answers."}
-            rows={3}
-            value={memory.text ?? ""}
-            onChange={(event) => {
-              const text = event.target.value
-              setMemory((previous) => (previous.saved === null ? previous : { ...previous, text }))
-            }}
-          />
-        </FieldLabel>
-        {memory.error === null ? null : <p className="text-[12px] break-words text-destructive">{memory.error}</p>}
       </div>
       {error !== null ? <p className="break-words pt-3 text-destructive" role="alert">{error}</p> : null}
       <div className="flex justify-end gap-2 border-t pt-4">
         <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
         <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
           {busy ? <LoaderIcon animate loop size={13} /> : null}
-          {busy ? "Saving…" : editing === null ? "Create bot" : "Save"}
+          {busy ? "Saving…" : editing === null ? "Create agent" : "Save"}
         </Button>
       </div>
     </form>
@@ -365,7 +279,7 @@ export function BotDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[calc(100%-2rem)] w-[520px] flex-col p-5">
         <div className="mb-4 flex items-center justify-between gap-3">
-          <DialogTitle className="text-[15px] font-medium">{editing === null ? "New bot" : `Edit ${editing.spec.name}`}</DialogTitle>
+          <DialogTitle className="text-[15px] font-medium">{editing === null ? "New persistent agent" : `Edit ${editing.spec.name}`}</DialogTitle>
           {placePicker}
         </div>
         {place === undefined ? (

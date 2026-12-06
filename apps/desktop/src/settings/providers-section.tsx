@@ -152,7 +152,7 @@ function ProviderRow({
             if (checked) {
               onConfirm({
                 title: `Turn on ${provider.label}?`,
-                detail: "It keeps its own shell and file tools, so a bot that uses it can run any command and read any file as you.",
+                detail: "It keeps its own shell and file tools, so an agent that uses it can run any command and read any file as you.",
                 action: "Turn on",
                 run: () => turnOn(true),
               })
@@ -198,7 +198,7 @@ export function ProvidersSection() {
   }, [placeKey])
   return (
     <div className="max-w-2xl" data-settings="providers">
-      <SectionTitle detail="The agent programs bots run on. Each machine is checked for the program, its login and its vault entries." title="Providers" />
+      <SectionTitle detail="The agent programs persistent agents run on. Each machine is checked for the program, its login and its vault entries." title="Providers" />
       <SettingsGroup title="Machines">
         <SettingsRow detail="Looks for each provider again on every connected machine." icon={<RefreshCwIcon size={16} />} title="Check again">
           <Button

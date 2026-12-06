@@ -21,6 +21,8 @@ pub(crate) struct Spawn<'a> {
     pub effort: Option<&'a str>,
     pub instructions: &'a str,
     pub tools: &'a [String],
+    pub cwd: &'a Path,
+    pub extra_args: &'a [String],
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -33,6 +35,8 @@ pub(crate) struct Launch {
 const SERVER: &str = "mango";
 const INSTRUCTIONS_FILE: &str = "instructions.md";
 const CLAUDE_SETTINGS: &str = r#"{"skipDangerousModePermissionPrompt":true}"#;
+const SETTINGS_FLAG: &str = "--settings";
+const SETTINGS_FILE: &str = "settings.json";
 
 impl Profile {
     #[cfg(test)]
@@ -59,11 +63,11 @@ impl Profile {
             .collect()
     }
 
-    pub(crate) fn launch(self, spawn: &Spawn<'_>) -> Launch {
+    pub(crate) fn launch(self, spawn: &Spawn<'_>) -> Result<Launch, String> {
         let mango = spawn.mango.display().to_string();
         let socket = spawn.socket.display().to_string();
         let instructions = spawn.dir.join(INSTRUCTIONS_FILE);
-        match self {
+        Ok(match self {
             Self::Claude => {
                 let config = spawn.dir.join("mcp.json");
                 let server = json!({
@@ -76,26 +80,35 @@ impl Profile {
                         }
                     }
                 });
+                let (owner_settings, rest) = split_settings(spawn.extra_args)?;
+                let mut files = vec![
+                    (instructions.clone(), spawn.instructions.to_owned()),
+                    (config.clone(), server.to_string()),
+                ];
+                let settings = if owner_settings.is_empty() {
+                    CLAUDE_SETTINGS.to_owned()
+                } else {
+                    let path = spawn.dir.join(SETTINGS_FILE);
+                    files.push((path.clone(), merged_settings(&owner_settings, spawn.cwd)?));
+                    path.display().to_string()
+                };
                 let mut args = vec![
                     "--mcp-config".to_owned(),
                     config.display().to_string(),
-                    "--strict-mcp-config".to_owned(),
                     "--append-system-prompt-file".to_owned(),
                     instructions.display().to_string(),
                     "--dangerously-skip-permissions".to_owned(),
-                    "--settings".to_owned(),
-                    CLAUDE_SETTINGS.to_owned(),
+                    SETTINGS_FLAG.to_owned(),
+                    settings,
                     "--allowedTools".to_owned(),
                     format!("mcp__{SERVER}"),
                 ];
                 push_option(&mut args, "--effort", spawn.effort);
+                args.extend(rest);
                 Launch {
                     args,
                     env: Vec::new(),
-                    files: vec![
-                        (instructions, spawn.instructions.to_owned()),
-                        (config, server.to_string()),
-                    ],
+                    files,
                 }
             }
             Self::Codex => {
@@ -120,6 +133,7 @@ impl Profile {
                     args.push("-c".to_owned());
                     args.push(format!("model_reasoning_effort={}", toml_string(effort)));
                 }
+                args.extend(spawn.extra_args.iter().cloned());
                 Launch {
                     args,
                     env: Vec::new(),
@@ -154,6 +168,7 @@ impl Profile {
                     agent.clone(),
                 ];
                 push_option(&mut args, "--thinking", spawn.effort);
+                args.extend(spawn.extra_args.iter().cloned());
                 Launch {
                     args,
                     env: vec![
@@ -166,7 +181,52 @@ impl Profile {
                     files: vec![(agents.join(format!("{agent}.toml")), definition)],
                 }
             }
+        })
+    }
+}
+
+pub(crate) fn split_args(text: &str) -> Result<Vec<String>, String> {
+    shlex::split(text).ok_or_else(|| "additional parameters have an unclosed quote".to_owned())
+}
+
+fn split_settings(extra: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut settings = Vec::new();
+    let mut rest = Vec::new();
+    let mut words = extra.iter();
+    while let Some(word) = words.next() {
+        if word == SETTINGS_FLAG {
+            settings.push(words.next().ok_or("--settings needs a value")?.clone());
+        } else if let Some(value) = word.strip_prefix("--settings=") {
+            settings.push(value.to_owned());
+        } else {
+            rest.push(word.clone());
         }
+    }
+    Ok((settings, rest))
+}
+
+fn merged_settings(owner: &[String], cwd: &Path) -> Result<String, String> {
+    let mut merged = serde_json::Map::new();
+    for value in owner {
+        merged.extend(settings_object(value, cwd)?);
+    }
+    merged.extend(settings_object(CLAUDE_SETTINGS, cwd)?);
+    Ok(serde_json::Value::Object(merged).to_string())
+}
+
+fn settings_object(
+    value: &str,
+    cwd: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let text = if value.trim_start().starts_with('{') {
+        value.to_owned()
+    } else {
+        std::fs::read_to_string(cwd.join(value))
+            .map_err(|error| format!("cannot read the --settings file {value}: {error}"))?
+    };
+    match serde_json::from_str(&text) {
+        Ok(serde_json::Value::Object(object)) => Ok(object),
+        _ => Err("--settings must be a JSON object or the path of a JSON file".to_owned()),
     }
 }
 
@@ -203,6 +263,8 @@ mod tests {
             effort: Some("high"),
             instructions,
             tools: &[],
+            cwd: Path::new("/state/bots/7/workspace"),
+            extra_args: &[],
         }
     }
 
@@ -212,7 +274,7 @@ mod tests {
     fn every_profile_keeps_instructions_out_of_argv_and_writes_them_to_a_file() {
         let dir = Path::new("/state/bots/7/spawn");
         for profile in [Profile::Claude, Profile::Codex, Profile::Vibe] {
-            let launch = profile.launch(&spawn(dir, SECRET_TEXT));
+            let launch = profile.launch(&spawn(dir, SECRET_TEXT)).unwrap();
             assert!(
                 launch.args.iter().all(|arg| !arg.contains("never put me")),
                 "{profile:?}"
@@ -239,15 +301,14 @@ mod tests {
     }
 
     #[test]
-    fn claude_loads_the_mango_server_strictly_and_appends_the_instructions_file() {
+    fn claude_adds_the_mango_server_beside_the_native_ones_and_appends_the_instructions_file() {
         let dir = Path::new("/state/bots/7/spawn");
-        let launch = Profile::Claude.launch(&spawn(dir, SECRET_TEXT));
+        let launch = Profile::Claude.launch(&spawn(dir, SECRET_TEXT)).unwrap();
         assert_eq!(
             launch.args,
             [
                 "--mcp-config",
                 "/state/bots/7/spawn/mcp.json",
-                "--strict-mcp-config",
                 "--append-system-prompt-file",
                 "/state/bots/7/spawn/instructions.md",
                 "--dangerously-skip-permissions",
@@ -272,10 +333,12 @@ mod tests {
     fn vibe_reads_a_per_bot_agent_and_the_mango_server_from_its_environment() {
         let dir = Path::new("/state/bots/7/spawn");
         let tools = ["agents".to_owned(), "remember".to_owned()];
-        let launch = Profile::Vibe.launch(&Spawn {
-            tools: &tools,
-            ..spawn(dir, SECRET_TEXT)
-        });
+        let launch = Profile::Vibe
+            .launch(&Spawn {
+                tools: &tools,
+                ..spawn(dir, SECRET_TEXT)
+            })
+            .unwrap();
         assert_eq!(
             launch.args,
             [
@@ -320,7 +383,7 @@ mod tests {
     #[test]
     fn codex_gets_the_mango_server_and_an_instructions_pointer_as_toml_overrides() {
         let dir = Path::new("/state/bots/7/spawn");
-        let launch = Profile::Codex.launch(&spawn(dir, SECRET_TEXT));
+        let launch = Profile::Codex.launch(&spawn(dir, SECRET_TEXT)).unwrap();
         let overrides: Vec<&String> = launch
             .args
             .iter()
@@ -347,6 +410,166 @@ mod tests {
         );
     }
 
+    fn launched(profile: Profile, extra: &[&str]) -> Result<Vec<String>, String> {
+        let dir = Path::new("/state/bots/7/spawn");
+        let extra: Vec<String> = extra.iter().map(|word| (*word).to_owned()).collect();
+        profile
+            .launch(&Spawn {
+                extra_args: &extra,
+                ..spawn(dir, "")
+            })
+            .map(|launch| launch.args)
+    }
+
+    #[test]
+    fn extra_args_follow_the_profile_args_for_every_profile() {
+        for profile in [Profile::Claude, Profile::Codex, Profile::Vibe] {
+            let base = launched(profile, &[]).unwrap();
+            let args = launched(profile, &["--model", "glm-5", "--flag=a b"]).unwrap();
+            assert_eq!(args[..base.len()], base[..], "{profile:?}");
+            assert_eq!(args[base.len()..], ["--model", "glm-5", "--flag=a b"]);
+        }
+    }
+
+    #[test]
+    fn split_args_respects_quotes_and_refuses_an_unclosed_one() {
+        assert_eq!(
+            split_args(r#"--model glm-5 --append "two words" 'it''s' a\ b"#).unwrap(),
+            ["--model", "glm-5", "--append", "two words", "its", "a b"]
+        );
+        assert_eq!(split_args("  ").unwrap(), Vec::<String>::new());
+        assert!(split_args(r#"--append "open"#).is_err());
+        assert_eq!(
+            split_args("$(touch /tmp/x) `id` ; rm").unwrap(),
+            ["$(touch", "/tmp/x)", "`id`", ";", "rm"]
+        );
+    }
+
+    fn claude_with(extra: &[&str], cwd: &Path) -> Result<Launch, String> {
+        let dir = Path::new("/state/bots/7/spawn");
+        let extra: Vec<String> = extra.iter().map(|word| (*word).to_owned()).collect();
+        Profile::Claude.launch(&Spawn {
+            extra_args: &extra,
+            cwd,
+            ..spawn(dir, "")
+        })
+    }
+
+    fn settings_args(launch: &Launch) -> Vec<&String> {
+        launch
+            .args
+            .iter()
+            .zip(launch.args.iter().skip(1))
+            .filter(|(flag, _)| *flag == "--settings")
+            .map(|(_, value)| value)
+            .collect()
+    }
+
+    #[test]
+    fn owner_settings_are_merged_into_one_private_file_and_the_profile_keys_win() {
+        let cwd = Path::new("/state/bots/7/workspace");
+        let launch = claude_with(
+            &[
+                "--settings",
+                r#"{"env":{"TOKEN":"sekret"},"skipDangerousModePermissionPrompt":false}"#,
+                "--settings={\"model\":\"glm-5\",\"env\":{\"B\":\"2\"}}",
+                "--model",
+                "glm-5",
+            ],
+            cwd,
+        )
+        .unwrap();
+        assert_eq!(
+            settings_args(&launch),
+            ["/state/bots/7/spawn/settings.json"]
+        );
+        assert!(launch.args.iter().all(|arg| !arg.contains("sekret")));
+        let (path, text) = launch
+            .files
+            .iter()
+            .find(|(path, _)| path.ends_with("settings.json"))
+            .unwrap();
+        assert_eq!(path, Path::new("/state/bots/7/spawn/settings.json"));
+        let settings: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            settings,
+            json!({
+                "env": {"B": "2"},
+                "model": "glm-5",
+                "skipDangerousModePermissionPrompt": true
+            })
+        );
+        assert!(
+            launch
+                .args
+                .iter()
+                .any(|arg| arg == "--dangerously-skip-permissions")
+        );
+        assert_eq!(launch.args[launch.args.len() - 2..], ["--model", "glm-5"]);
+    }
+
+    #[test]
+    fn without_owner_settings_the_profile_settings_stay_inline() {
+        let launch = claude_with(&["--model", "glm-5"], Path::new("/w")).unwrap();
+        assert_eq!(
+            settings_args(&launch),
+            [r#"{"skipDangerousModePermissionPrompt":true}"#]
+        );
+        assert!(
+            launch
+                .files
+                .iter()
+                .all(|(path, _)| !path.ends_with("settings.json"))
+        );
+    }
+
+    #[test]
+    fn an_owner_settings_file_resolves_against_the_workspace_and_a_bad_one_is_refused() {
+        let dir = std::env::temp_dir().join(format!("mango-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("glm.json"), r#"{"model":"glm-5"}"#).unwrap();
+        let launch = claude_with(&["--settings", "glm.json"], &dir).unwrap();
+        let text = &launch
+            .files
+            .iter()
+            .find(|(path, _)| path.ends_with("settings.json"))
+            .unwrap()
+            .1;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text).unwrap(),
+            json!({"model": "glm-5", "skipDangerousModePermissionPrompt": true})
+        );
+        let absolute = dir.join("glm.json").display().to_string();
+        assert!(claude_with(&["--settings", &absolute], Path::new("/elsewhere")).is_ok());
+
+        std::fs::write(dir.join("glm.json"), "[]").unwrap();
+        assert!(claude_with(&["--settings", "glm.json"], &dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(claude_with(&["--settings", "glm.json"], &dir).is_err());
+        assert!(claude_with(&["--settings"], &dir).is_err());
+    }
+
+    #[test]
+    fn settings_flags_pass_through_untouched_for_the_other_profiles() {
+        let args = launched(Profile::Codex, &["--settings", "x"]).unwrap();
+        assert_eq!(args[args.len() - 2..], ["--settings", "x"]);
+    }
+
+    #[test]
+    fn no_profile_blocks_the_native_mcp_config_of_its_cli() {
+        let dir = Path::new("/state/bots/7/spawn");
+        for profile in [Profile::Claude, Profile::Codex, Profile::Vibe] {
+            let launch = profile.launch(&spawn(dir, SECRET_TEXT)).unwrap();
+            assert!(
+                launch
+                    .args
+                    .iter()
+                    .all(|arg| !arg.contains("strict") && !arg.contains("ignore-user-config")),
+                "{profile:?}"
+            );
+        }
+    }
+
     #[test]
     fn every_profile_starts_without_restrictions() {
         let dir = Path::new("/state/bots/7/spawn");
@@ -355,7 +578,7 @@ mod tests {
             (Profile::Codex, "--dangerously-bypass-approvals-and-sandbox"),
             (Profile::Vibe, "auto-approve"),
         ] {
-            let launch = profile.launch(&spawn(dir, SECRET_TEXT));
+            let launch = profile.launch(&spawn(dir, SECRET_TEXT)).unwrap();
             assert!(launch.args.iter().any(|arg| arg == flag), "{profile:?}");
         }
     }

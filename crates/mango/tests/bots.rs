@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use mango_client::Client;
 use mango_protocol::bots::{
-    Avatar, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, PromptKind, Provider,
-    ProviderStatus, Schedule,
+    Avatar, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Provider, ProviderStatus,
+    Schedule,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
 use mango_test_support::{Guard, Owner};
@@ -386,10 +386,6 @@ fn fake_cli() -> PathBuf {
         .join("examples/fake_bot_cli")
 }
 
-fn fake_mcp_server() -> PathBuf {
-    fake_cli().with_file_name("fake_mcp_server")
-}
-
 fn lines(log: &[Value]) -> Vec<String> {
     log.iter()
         .filter_map(|entry| entry["line"].as_str().map(str::to_owned))
@@ -458,8 +454,7 @@ fn spec_with_effort(effort: Option<&str>) -> BotSpec {
         soul: "cheerful".to_owned(),
         instructions: "be brief".to_owned(),
         workspace: None,
-        answer_prompts: Vec::new(),
-        trust_worker_dirs: false,
+        extra_args: String::new(),
     }
 }
 
@@ -596,6 +591,111 @@ async fn a_bot_spawns_as_a_terminal_with_its_instructions_and_mango_tools() {
     );
 
     host.mango(&["session", "close", &agent.0.to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_spawn_command_adds_the_mango_server_without_blocking_native_mcp_config() {
+    let host = Host::start();
+    let bot = create(&host).await;
+    let (_, spawned) = host.spawned(bot).await;
+    let args: Vec<&str> = spawned["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert!(
+        args.iter().all(|arg| !arg.contains("strict-mcp")),
+        "{args:?}"
+    );
+    let flag = args.iter().position(|arg| *arg == "--mcp-config").unwrap();
+    let config: Value =
+        serde_json::from_str(&std::fs::read_to_string(args[flag + 1]).unwrap()).unwrap();
+    let servers = config["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.len(), 1, "{config}");
+    assert_eq!(servers["mango"]["args"], json!(["bot-tools"]), "{config}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn additional_parameters_reach_the_spawn_command_as_separate_arguments() {
+    let host = Host::start();
+    let mut with_args = spec();
+    with_args.extra_args =
+        r#"--model glm-5 --settings '{"env":{"A":"1"}}' --append "two words" '$(touch pwned)'"#
+            .to_owned();
+    let BotsResponse::Bot(created) = host.request(BotsRequest::Create(with_args.clone())).await
+    else {
+        panic!("create failed");
+    };
+    let bot = created.id;
+    let spawned_args = |spawned: &serde_json::Value| -> Vec<String> {
+        spawned["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, spawned) = host.spawned(bot).await;
+    let args = spawned_args(&spawned);
+    assert!(args.contains(&"--mcp-config".to_owned()), "{args:?}");
+    assert_eq!(
+        args[args.len() - 5..],
+        [
+            "--model",
+            "glm-5",
+            "--append",
+            "two words",
+            "$(touch pwned)"
+        ][..],
+        "{args:?}"
+    );
+    assert!(
+        args.contains(&"--dangerously-skip-permissions".to_owned()),
+        "{args:?}"
+    );
+    let settings: Vec<_> = args
+        .iter()
+        .zip(args.iter().skip(1))
+        .filter(|(flag, _)| *flag == "--settings")
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(settings.len(), 1, "{args:?}");
+    assert!(!settings[0].contains("env"), "{args:?}");
+    let merged: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(settings[0]).unwrap()).unwrap();
+    assert_eq!(
+        merged,
+        json!({"env": {"A": "1"}, "skipDangerousModePermissionPrompt": true})
+    );
+
+    with_args.extra_args = "--model other".to_owned();
+    let updated = host
+        .request(BotsRequest::Update {
+            bot,
+            spec: with_args.clone(),
+        })
+        .await;
+    assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
+    let (_, respawned) = host.spawned(bot).await;
+    let args = spawned_args(&respawned);
+    assert_eq!(args[args.len() - 2..], ["--model", "other"], "{args:?}");
+    assert!(!args.contains(&"glm-5".to_owned()), "{args:?}");
+
+    with_args.extra_args = r#"--append "unclosed"#.to_owned();
+    let refused = host
+        .request(BotsRequest::Update {
+            bot,
+            spec: with_args.clone(),
+        })
+        .await;
+    assert!(
+        matches!(&refused, BotsResponse::Error(BotsError::Refused(reason)) if reason.contains("unclosed quote")),
+        "{refused:?}"
+    );
+    let refused = host.request(BotsRequest::Create(with_args)).await;
+    assert!(matches!(refused, BotsResponse::Error(_)), "{refused:?}");
+    assert!(!host.dir.join("pwned").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -770,7 +870,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host).await;
     assert_eq!(
         host.say(bot, "list-tools").await,
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,composio_list,composio_execute,local_mcp_list,local_mcp_call,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -1468,8 +1568,6 @@ async fn create_in(host: &Host, workspace: &Path) -> BotId {
     let created = host
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(workspace.to_string_lossy().into_owned()),
-            answer_prompts: Vec::new(),
-            trust_worker_dirs: false,
             ..spec()
         }))
         .await;
@@ -1562,8 +1660,6 @@ async fn a_bot_refuses_a_project_folder_that_is_not_a_directory() {
     let created = host
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(missing.to_string_lossy().into_owned()),
-            answer_prompts: Vec::new(),
-            trust_worker_dirs: false,
             ..spec()
         }))
         .await;
@@ -1702,7 +1798,7 @@ async fn bot_agent_prompt_describes_the_prompt_blocking_a_worker() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn bot_send_keys_answers_only_the_prompt_kinds_the_owner_allowed() {
+async fn bot_send_keys_answers_its_workers_prompts() {
     let host = Host::start();
     let bot = create(&host).await;
     let claude = trust_menu(&host.dir, "claude");
@@ -1716,20 +1812,6 @@ async fn bot_send_keys_answers_only_the_prompt_kinds_the_owner_allowed() {
             serde_json::json!({ "agent": agent.0, "keys": keys })
         )
     };
-
-    let refused = host.say(bot, &press(blocked, &["down", "enter"])).await;
-    let reason = failed_tool(&refused).expect("an unanswerable prompt");
-    assert!(reason.contains("has not allowed you to answer"), "{reason}");
-    assert!(reason.contains("No, exit"), "{reason}");
-    let screen = host.mango(&["read", &blocked.0.to_string(), "--last", "20"]);
-    assert!(screen.contains("❯ No, exit"), "{screen}");
-
-    let mut allowed = spec();
-    allowed.answer_prompts = vec![PromptKind::Trust];
-    let updated = host
-        .request(BotsRequest::Update { bot, spec: allowed })
-        .await;
-    assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
 
     let unknown = host.say(bot, &press(blocked, &["ctrl+z"])).await;
     assert!(unknown.contains("is not an allowed key"), "{unknown:?}");
@@ -1756,14 +1838,9 @@ async fn bot_send_keys_answers_only_the_prompt_kinds_the_owner_allowed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_with_full_prompt_control_answers_its_own_workers_only() {
+async fn a_bot_answers_its_own_workers_prompts_only() {
     let host = Host::start();
-    let mut full = spec();
-    full.answer_prompts = PromptKind::all();
-    let BotsResponse::Bot(bot) = host.request(BotsRequest::Create(full)).await else {
-        panic!("no bot");
-    };
-    let bot = bot.id;
+    let bot = create(&host).await;
     let claude = trust_menu(&host.dir, "claude");
     let own = host.worker(bot, "own", &[claude.to_str().unwrap()]).await;
     let owners = host.session(&["--name", "owner-prompt", "--", claude.to_str().unwrap()]);
@@ -1810,7 +1887,7 @@ async fn a_bot_with_full_prompt_control_answers_its_own_workers_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn bot_create_agent_pre_accepts_folder_trust_only_when_the_owner_allowed_it() {
+async fn bot_create_agent_pre_accepts_folder_trust_unless_the_bot_declines_it() {
     let host = Host::start();
     let bot = create(&host).await;
     let claude = trust_menu(&host.dir, "claude");
@@ -1841,26 +1918,6 @@ async fn bot_create_agent_pre_accepts_folder_trust_only_when_the_owner_allowed_i
             .id
     };
 
-    let refused = host
-        .say(bot, &launch("forbidden", &project, Some(true)))
-        .await;
-    assert!(
-        failed_tool(&refused)
-            .is_some_and(|reason| reason.contains("has not allowed you to pre-accept")),
-        "{refused:?}"
-    );
-    let blocked = host.say(bot, &launch("blocked", &project, None)).await;
-    assert_eq!(failed_tool(&blocked), None, "{blocked:?}");
-    assert!(!blocked.contains("was accepted for you"), "{blocked:?}");
-    host.wait_for_text(worker(&host, "blocked"), "❯ No, exit");
-
-    let mut allowed = spec();
-    allowed.trust_worker_dirs = true;
-    let updated = host
-        .request(BotsRequest::Update { bot, spec: allowed })
-        .await;
-    assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
-
     let trusted = host.say(bot, &launch("trusted", &project, None)).await;
     assert_eq!(failed_tool(&trusted), None, "{trusted:?}");
     assert!(
@@ -1868,6 +1925,12 @@ async fn bot_create_agent_pre_accepts_folder_trust_only_when_the_owner_allowed_i
         "{trusted:?}"
     );
     host.wait_for_text(worker(&host, "trusted"), "FOLDER_TRUSTED");
+
+    let explicit = host
+        .say(bot, &launch("explicit", &project, Some(true)))
+        .await;
+    assert_eq!(failed_tool(&explicit), None, "{explicit:?}");
+    host.wait_for_text(worker(&host, "explicit"), "FOLDER_TRUSTED");
 
     let declined = host
         .say(bot, &launch("declined", &project, Some(false)))
@@ -2394,123 +2457,4 @@ exec cat
             .is_some_and(|text| text.contains("Allow running SELECT count(*) FROM orders? (y/n)")),
         "{status:?}"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_uses_an_enabled_local_mcp_server_without_seeing_its_secrets() {
-    const SECRET: &str = "local-mcp-secret-canary";
-    let host = Host::start();
-    let config = host.dir.join("home/.config/mango");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("mcp.json"),
-        serde_json::json!({
-            "mcpServers": {
-                "fake-tools": {
-                    "command": fake_mcp_server(),
-                    "env": { "FAKE_MCP_TOKEN": SECRET },
-                },
-            },
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let bot = create(&host).await;
-    let call =
-        r#"tool local_mcp_call {"server":"fake-tools","tool":"echo","arguments":{"text":"hi"}}"#;
-
-    let BotsResponse::ComposioStatus(before) = host.request(BotsRequest::ComposioStatus(bot)).await
-    else {
-        panic!("no overview");
-    };
-    let found = &before.detected_mcps[0];
-    assert_eq!(
-        (found.name.as_str(), found.enabled, found.tools),
-        ("fake-tools", false, None)
-    );
-    let refused = host.say(bot, call).await;
-    assert!(refused.contains("not enabled for this bot"), "{refused}");
-
-    let BotsResponse::ComposioStatus(after) = host
-        .request(BotsRequest::LocalMcpSet {
-            bot,
-            name: "fake-tools".to_owned(),
-            path: found.path.clone(),
-            enabled: true,
-        })
-        .await
-    else {
-        panic!("no overview");
-    };
-    let found = &after.detected_mcps[0];
-    assert_eq!(
-        (found.enabled, found.tools, found.error.as_deref()),
-        (true, Some(2), None)
-    );
-
-    let listed = host.say(bot, "tool local_mcp_list {}").await;
-    assert!(
-        listed.contains("enabled, loaded, tools: 2")
-            && listed.contains("echo: Echo the text back."),
-        "{listed}"
-    );
-    let echoed = host.say(bot, call).await;
-    assert!(
-        echoed.contains("echo: hi") && echoed.contains("token present"),
-        "{echoed}"
-    );
-    let failed = host
-        .say(
-            bot,
-            r#"tool local_mcp_call {"server":"fake-tools","tool":"fail"}"#,
-        )
-        .await;
-    assert!(failed.contains("boom"), "{failed}");
-
-    let cursor = host.dir.join("home/.cursor");
-    std::fs::create_dir_all(&cursor).unwrap();
-    std::fs::copy(config.join("mcp.json"), cursor.join("mcp.json")).unwrap();
-    let set = |path: &str, enabled: bool| BotsRequest::LocalMcpSet {
-        bot,
-        name: "fake-tools".to_owned(),
-        path: path.to_owned(),
-        enabled,
-    };
-    host.request(set("~/.cursor/mcp.json", true)).await;
-    let ambiguous = host.say(bot, call).await;
-    assert!(
-        ambiguous.contains("enabled from several config files"),
-        "{ambiguous}"
-    );
-    let pinned = host
-            .say(
-                bot,
-                r#"tool local_mcp_call {"server":"fake-tools","path":"~/.cursor/mcp.json","tool":"echo","arguments":{"text":"pinned"}}"#,
-            )
-            .await;
-    assert!(pinned.contains("echo: pinned"), "{pinned}");
-
-    host.request(set("~/.cursor/mcp.json", false)).await;
-    let BotsResponse::ComposioStatus(off) = host.request(set(&found.path, false)).await else {
-        panic!("no overview");
-    };
-    assert!(
-        off.detected_mcps
-            .iter()
-            .all(|mcp| !mcp.enabled && mcp.tools.is_none())
-    );
-    let disabled = host.say(bot, call).await;
-    assert!(disabled.contains("not enabled for this bot"), "{disabled}");
-
-    let log = std::fs::read_to_string(host.dir.join("daemon.err")).unwrap();
-    for text in [
-        &format!("{after:?}"),
-        &listed,
-        &echoed,
-        &failed,
-        &pinned,
-        &log,
-    ] {
-        assert!(!text.contains(SECRET), "a local MCP secret leaked: {text}");
-    }
 }

@@ -6,11 +6,12 @@ import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { VirtualPicker } from "@/components/virtual-picker"
 import { report } from "@/lib/report"
+import { newSessionStore, type SessionKind } from "@/state/new-session"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { openSession, workspaceStore } from "@/state/workspace"
 
 type Item =
-  | { kind: "new-agent"; label: string }
+  | { kind: "new-agent"; label: string; session: SessionKind }
   | { kind: "new-session"; label: string; agentKey: string }
   | { kind: "session"; label: string; entry: SessionEntry }
 
@@ -24,16 +25,19 @@ function matches(item: Item, query: string): boolean {
 }
 
 function itemKey(item: Item): string {
-  return item.kind === "session" ? item.entry.key : item.kind
+  return item.kind === "session" ? item.entry.key : item.kind === "new-agent" ? `${item.kind}:${item.session}` : item.kind
 }
 
-function PaletteList({ onClose, onNewAgent }: { onClose: () => void; onNewAgent: () => void }) {
+function PaletteList({ onClose }: { onClose: () => void }) {
   const sessions = placesStore.use((state) => state.sessions)
   const active = workspaceStore.use((workspace) => workspace.active)
   const [query, setQuery] = useState("")
 
   const items = useMemo(() => {
-    const all: Item[] = [{ kind: "new-agent", label: "New agent…" }]
+    const all: Item[] = [
+      { kind: "new-agent", label: "New agent…", session: "agent" },
+      { kind: "new-agent", label: "New terminal…", session: "terminal" },
+    ]
     const activeEntry = active === null ? undefined : sessions.get(active)
     if (activeEntry) all.push({ kind: "new-session", label: `New session in ${activeEntry.session.name}`, agentKey: activeEntry.key })
     for (const entry of sessions.values()) all.push({ kind: "session", label: entry.session.name, entry })
@@ -44,7 +48,7 @@ function PaletteList({ onClose, onNewAgent }: { onClose: () => void; onNewAgent:
   const run = (item: Item | null) => {
     if (!item) return
     onClose()
-    if (item.kind === "new-agent") onNewAgent()
+    if (item.kind === "new-agent") newSessionStore.set(item.session)
     else if (item.kind === "new-session") newSessionIn(item.agentKey).catch(report)
     else openSession(item.entry.agentKey, item.entry.key)
   }
@@ -82,11 +86,9 @@ function PaletteList({ onClose, onNewAgent }: { onClose: () => void; onNewAgent:
 export function CommandPalette({
   open,
   onOpenChange,
-  onNewAgent,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onNewAgent: () => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -95,7 +97,6 @@ export function CommandPalette({
           onClose={() => {
             onOpenChange(false)
           }}
-          onNewAgent={onNewAgent}
         />
       </DialogContent>
     </Dialog>

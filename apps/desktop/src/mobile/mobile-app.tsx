@@ -10,6 +10,7 @@ import { setAppForeground } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { useSettings } from "@/settings/use-settings"
 import { closeRequestStore } from "@/state/close-confirmation"
+import { newSessionStore, useNewSession } from "@/state/new-session"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { openSession, workspaceStore } from "@/state/workspace"
@@ -34,7 +35,7 @@ const MobileBotView = lazy(() => import("./mobile-bot-view").then((module) => ({
 
 export function MobileApp() {
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [newAgentOpen, setNewAgentOpen] = useState(false)
+  const newSession = useNewSession()
   const workerRequest = botWorkerStore.use((current) => current)
   const [selection, setSelection] = useState<{ key: SessionKey; workspaceKey: SessionKey | null } | null>(null)
   const [settings, reloadSettings] = useSettings()
@@ -51,7 +52,7 @@ export function MobileApp() {
   const sessions = useMemo(() => remoteSessions(allSessions), [allSessions])
   const requestedKey = selection !== null && selection.workspaceKey === workspaceKey ? selection.key : workspaceKey
   const activeSession = useMemo(() => resolveActiveMobileSession(sessions, requestedKey), [sessions, requestedKey])
-  const terminalCovered = drawerOpen || newAgentOpen || workerRequest !== null || closeOpen || timelineOpen || quickReplyOpen
+  const terminalCovered = drawerOpen || newSession.requested || workerRequest !== null || closeOpen || timelineOpen || quickReplyOpen
 
   const openDrawer = useCallback(() => {
     setDrawerOpen(true)
@@ -106,9 +107,6 @@ export function MobileApp() {
           places={remotes}
           resizePaused={terminalCovered}
           sessions={sessions}
-          onNewAgent={() => {
-            setNewAgentOpen(true)
-          }}
           onOpenDrawer={openDrawer}
           onOpenSettings={() => {
             viewStore.set("settings")
@@ -134,18 +132,16 @@ export function MobileApp() {
         places={remotes}
         sessions={sessions}
         onClose={closeDrawer}
-        onNewAgent={() => {
-          setNewAgentOpen(true)
-        }}
         onSelectSession={selectSession}
       />
 
       <MobileNewAgentDialog
-        open={newAgentOpen || workerRequest !== null}
+        kind={newSession.kind}
+        open={newSession.requested || workerRequest !== null}
         worker={workerRequest === null ? null : { place: workerRequest.place, bot: workerRequest.bot.id }}
         onOpenChange={(open) => {
           if (open) return
-          setNewAgentOpen(false)
+          newSessionStore.set(null)
           botWorkerStore.set(null)
         }}
       />

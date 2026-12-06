@@ -62,8 +62,6 @@ impl MachineNode {
                 providers_file: install_provider(dir.path()),
                 mango_program: PathBuf::from("/bin/true"),
                 daemon_socket: socket.clone(),
-                composio_base_url: None,
-                mcp_home: None,
                 task_poll_interval: Some(Duration::from_secs(3600)),
                 max_workers: DEFAULT_MAX_WORKERS,
                 tool_names: Vec::new(),

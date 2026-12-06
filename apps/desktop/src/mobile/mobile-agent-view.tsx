@@ -5,6 +5,7 @@ import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import { Button } from "@/components/ui/button"
+import { NewSessionMenu } from "@/dialogs/new-session-menu"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { isConnected, placeText } from "@/lib/place-status"
@@ -13,6 +14,7 @@ import { timelineStore } from "@/notifications/targets"
 import { indicatorState } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { requestClose } from "@/state/close-confirmation"
+import { newSessionStore } from "@/state/new-session"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import { workspaceStore } from "@/state/workspace"
 
@@ -29,7 +31,6 @@ export function MobileAgentView({
   resizePaused = false,
   onOpenDrawer,
   onSelectSession,
-  onNewAgent,
   onOpenSettings,
 }: {
   places: readonly PlaceSnapshot[]
@@ -38,7 +39,6 @@ export function MobileAgentView({
   resizePaused?: boolean
   onOpenDrawer: () => void
   onSelectSession: (entry: SessionEntry) => void
-  onNewAgent: () => void
   onOpenSettings: () => void
 }) {
   const online = useNetworkOnline()
@@ -66,14 +66,16 @@ export function MobileAgentView({
           title="Mango"
           trailing={
             anyOnline ? (
-              <button
-                aria-label="New agent"
-                className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
-                type="button"
-                onClick={onNewAgent}
-              >
-                <PlusIcon size={18} />
-              </button>
+              <NewSessionMenu
+                trigger={
+                  <button
+                    aria-label="New session"
+                    className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
+                    type="button"
+                  />
+                }
+                triggerContent={<PlusIcon size={18} />}
+              />
             ) : null
           }
           onOpenDrawer={onOpenDrawer}
@@ -98,9 +100,25 @@ export function MobileAgentView({
             </p>
           </div>
           {anyOnline ? (
-            <Button type="button" onClick={onNewAgent}>
-              Start agent
-            </Button>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                onClick={() => {
+                  newSessionStore.set("agent")
+                }}
+              >
+                Start agent
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  newSessionStore.set("terminal")
+                }}
+              >
+                Start terminal
+              </Button>
+            </div>
           ) : (
             <Button type="button" onClick={onOpenSettings}>
               Machine settings
@@ -123,9 +141,20 @@ export function MobileAgentView({
     {
       id: "new-agent",
       label: "New agent",
-      icon: <PlusIcon size={14} />,
+      icon: <SparklesIcon size={14} />,
       disabled: offline,
-      onSelect: onNewAgent,
+      onSelect: () => {
+        newSessionStore.set("agent")
+      },
+    },
+    {
+      id: "new-terminal",
+      label: "New terminal",
+      icon: <TerminalIcon size={14} />,
+      disabled: offline,
+      onSelect: () => {
+        newSessionStore.set("terminal")
+      },
     },
     {
       id: "close-session",
@@ -146,15 +175,17 @@ export function MobileAgentView({
         subtitle={active.session.statusText ?? `${active.placeLabel} · ${active.session.cwd}`}
         title={active.session.name}
         trailing={
-          <button
-            aria-label="New agent"
-            className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1] disabled:pointer-events-none disabled:opacity-40"
+          <NewSessionMenu
             disabled={offline}
-            type="button"
-            onClick={onNewAgent}
-          >
-            <PlusIcon size={18} />
-          </button>
+            trigger={
+              <button
+                aria-label="New session"
+                className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1] disabled:pointer-events-none disabled:opacity-40"
+                type="button"
+              />
+            }
+            triggerContent={<PlusIcon size={18} />}
+          />
         }
         onOpenDrawer={onOpenDrawer}
       />
