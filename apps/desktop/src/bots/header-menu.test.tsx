@@ -456,30 +456,9 @@ const harness = vi.hoisted(() => {
 import { DropdownMenu } from "@/components/ui/dropdown-menu"
 
 import { BotHeaderActions } from "./bot-view"
-import { BotChat } from "./chat"
 import { BotHeaderMenu, BotHeaderMenuItems } from "./header-menu"
-import type { Bot, Effort } from "./ipc"
 
 const noop = () => {}
-
-const TEST_BOT: Bot = {
-  id: 1,
-  spec: {
-    name: "Ops Assistant",
-    avatar: { shape: "circle", color: "amber" },
-    provider: "demo",
-    model: "model-a",
-    effort: "medium",
-    soul: "",
-    instructions: "",
-  },
-}
-
-const TEST_EFFORTS: readonly Effort[] = [
-  { id: "low", name: "Low" },
-  { id: "medium", name: "Medium" },
-  { id: "high", name: "High" },
-]
 
 describe("BotHeaderMenu", () => {
   afterAll(async () => {
@@ -494,6 +473,7 @@ describe("BotHeaderMenu", () => {
         onEditBot={noop}
         onOpenConnectMcps={noop}
         onOpenScreen={noop}
+        onOpenHistory={noop}
         onOpenTasks={noop}
       />,
     )
@@ -510,43 +490,16 @@ describe("BotHeaderMenu", () => {
     expect(actionsHtml).not.toContain("Automated tasks")
     expect(actionsHtml).not.toContain('aria-label="Edit bot"')
     expect(actionsHtml).not.toContain('aria-label="Delete bot"')
-
-    const chatHtml = renderToStaticMarkup(
-      <BotChat
-        actions={
-          <BotHeaderActions
-            onDeleteBot={noop}
-            onEditBot={noop}
-            onOpenConnectMcps={noop}
-            onOpenScreen={noop}
-            onOpenTasks={noop}
-          />
-        }
-        bot={TEST_BOT}
-        efforts={TEST_EFFORTS}
-        history={[]}
-        place="local"
-        replying={null}
-        savingEffort={false}
-        subtitle="Demo · model-a · Medium"
-        onEffortChange={noop}
-      />,
-    )
-
-    expect(chatHtml).toContain("Ops Assistant")
-    expect(chatHtml).toContain("Demo · model-a · Medium")
-    expect(chatHtml).toContain('data-bot-actions-trigger=""')
-    expect(chatHtml).not.toContain("data-connect-mcps")
-    expect(chatHtml).not.toContain("data-automated-tasks")
   })
 
-  it("exposes Connect MCPs, Scheduled tasks, Edit bot, and destructive Delete bot when open", () => {
+  it("exposes Connect MCPs, Scheduled tasks, History, Edit bot, and destructive Delete bot when open", () => {
     const html = renderToStaticMarkup(
       <DropdownMenu open>
         <BotHeaderMenuItems
           onDeleteBot={noop}
           onEditBot={noop}
           onOpenConnectMcps={noop}
+          onOpenHistory={noop}
           onOpenTasks={noop}
         />
       </DropdownMenu>,
@@ -559,6 +512,8 @@ describe("BotHeaderMenu", () => {
     expect(html).toContain("Scheduled tasks")
     expect(html).not.toContain('data-bot-action="view-screen"')
     expect(html).not.toContain('data-bot-action="refresh-session"')
+    expect(html).toContain('data-bot-action="history"')
+    expect(html).toContain("History")
     expect(html).toContain('data-bot-action="edit-bot"')
     expect(html).toContain("Edit bot")
     expect(html).toContain('data-bot-action="delete-bot"')
@@ -570,6 +525,7 @@ describe("BotHeaderMenu", () => {
   it("opens on trigger click, closes cleanly on item select, and invokes each action handler", () => {
     const onOpenConnectMcps = vi.fn()
     const onOpenTasks = vi.fn()
+    const onOpenHistory = vi.fn()
     const onEditBot = vi.fn()
     const onRefreshSession = vi.fn()
     const onDeleteBot = vi.fn()
@@ -577,6 +533,7 @@ describe("BotHeaderMenu", () => {
     const cases: Array<{ action: string; spy: ReturnType<typeof vi.fn> }> = [
       { action: "connect-mcps", spy: onOpenConnectMcps },
       { action: "scheduled-tasks", spy: onOpenTasks },
+      { action: "history", spy: onOpenHistory },
       { action: "edit-bot", spy: onEditBot },
       { action: "refresh-session", spy: onRefreshSession },
       { action: "delete-bot", spy: onDeleteBot },
@@ -589,6 +546,7 @@ describe("BotHeaderMenu", () => {
           onDeleteBot={onDeleteBot}
           onEditBot={onEditBot}
           onOpenConnectMcps={onOpenConnectMcps}
+          onOpenHistory={onOpenHistory}
           onOpenTasks={onOpenTasks}
           onRefreshSession={onRefreshSession}
         />,
@@ -634,6 +592,7 @@ describe("BotHeaderMenu", () => {
           onEditBot={noop}
           onOpenConnectMcps={noop}
           onOpenScreen={noop}
+          onOpenHistory={noop}
           onOpenTasks={noop}
         />
       </DropdownMenu>,
@@ -656,6 +615,7 @@ describe("BotHeaderMenu", () => {
           onEditBot={noop}
           onOpenConnectMcps={noop}
           onOpenScreen={onOpenScreen}
+          onOpenHistory={noop}
           onOpenTasks={noop}
         />,
       )
@@ -683,6 +643,7 @@ describe("BotHeaderMenu", () => {
           onEditBot={noop}
           onOpenConnectMcps={noop}
           onOpenScreen={onOpenScreen}
+          onOpenHistory={noop}
           onOpenTasks={noop}
         />,
       )

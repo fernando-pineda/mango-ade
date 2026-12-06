@@ -241,14 +241,6 @@ function normalizedImageMime(item: Pick<PromptInputAttachmentFile, "mediaType" |
   return candidate !== null && SUPPORTED_BOT_IMAGE_MIMES.has(candidate) ? candidate : null
 }
 
-export function isSupportedImageMime(mediaType: string): boolean {
-  return SUPPORTED_BOT_IMAGE_MIMES.has(mediaType.trim().toLowerCase())
-}
-
-export function isSupportedVideoMime(mediaType: string): boolean {
-  return SUPPORTED_BOT_VIDEO_MIMES.has(mediaType.trim().toLowerCase())
-}
-
 function rawVideoMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
   const raw = item.mediaType.trim().toLowerCase()
   if (raw === "video/x-m4v") return "video/mp4"

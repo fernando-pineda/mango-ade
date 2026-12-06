@@ -17,20 +17,9 @@ import type { PlaceSnapshot } from "@/lib/ipc"
 import { viewStore } from "@/state/view"
 
 import { listAllBots, messageBot, type ListedBot } from "./ipc"
-import {
-  aggregateBots,
-  botsStore,
-  dispatchBotReport,
-  getCachedBotHistory,
-  openBotTarget,
-  resetBotHistoryCache,
-  resolveBotTarget,
-  setCachedBotHistory,
-  shownBotStore,
-  subscribeBotReport,
-} from "./store"
+import { aggregateBots, botsStore, openBotTarget, resolveBotTarget, shownBotStore } from "./store"
 
-function listedBot(id: number, name: string, replying = false): ListedBot {
+function listedBot(id: number, name: string, terminal: number | null = null): ListedBot {
   return {
     bot: {
       id,
@@ -38,13 +27,12 @@ function listedBot(id: number, name: string, replying = false): ListedBot {
         name,
         avatar: { shape: "circle", color: "#22c55e" },
         provider: "provider-a",
-        model: null,
         effort: null,
         soul: "",
         instructions: "",
       },
     },
-    replying,
+    terminal,
   }
 }
 
@@ -69,14 +57,13 @@ describe("cross-machine bot aggregation and routing", () => {
     botsStore.set(new Map())
     shownBotStore.set(null)
     viewStore.set("terminals")
-    resetBotHistoryCache()
   })
 
   it("aggregates remote and local bots with their place labels and resolves targets", () => {
     botsStore.set(
       new Map([
-        ["host", { bots: [listedBot(1, "Beta", true), listedBot(2, "Shared")], providers: null, error: null, providersError: null }],
-        ["local", { bots: [listedBot(1, "Alpha", false), listedBot(2, "Shared")], providers: null, error: null, providersError: null }],
+        ["host", { bots: [listedBot(1, "Beta", 9), listedBot(2, "Shared")], providers: null, error: null, providersError: null }],
+        ["local", { bots: [listedBot(1, "Alpha"), listedBot(2, "Shared")], providers: null, error: null, providersError: null }],
       ]),
     )
 
@@ -112,48 +99,13 @@ describe("cross-machine bot aggregation and routing", () => {
     expect(viewStore.get()).toBe("bots")
   })
 
-  it("isolates incoming peer-bot reports by place even when bot ids match", () => {
-    setCachedBotHistory("host", 1, { messages: [], replying: null })
-    setCachedBotHistory("local", 1, { messages: [], replying: null })
-    const hostSeen: string[] = []
-    const localSeen: string[] = []
-    const unsubHost = subscribeBotReport("host", 1, (msg) => {
-      const part = msg.parts[0]
-      if (part?.type === "text") hostSeen.push(part.text)
-    })
-    const unsubLocal = subscribeBotReport("local", 1, (msg) => {
-      const part = msg.parts[0]
-      if (part?.type === "text") localSeen.push(part.text)
-    })
-
-    dispatchBotReport({
-      place: "host",
-      bot: 1,
-      message: {
-        role: "system",
-        kind: "agent-report",
-        agent: { session: 1, name: "Alpha (mac)", program: null },
-        parts: [{ type: "text", text: "deploy check from mac" }],
-        sentAtMs: 5000,
-      },
-    })
-
-    unsubHost()
-    unsubLocal()
-
-    expect(hostSeen).toEqual(["deploy check from mac"])
-    expect(localSeen).toEqual([])
-    expect(getCachedBotHistory("host", 1)?.messages).toHaveLength(1)
-    expect(getCachedBotHistory("local", 1)?.messages).toHaveLength(0)
-  })
-
   it("validates listAllBots and routes messageBot through Tauri invoke", async () => {
     mockInvoke.mockResolvedValueOnce([
       {
         place: "host",
         placeLabel: "vps",
         bot: listedBot(3, "RemoteBot").bot,
-        replying: false,
+        terminal: null,
       },
     ])
     const listed = await listAllBots()

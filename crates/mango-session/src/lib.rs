@@ -35,4 +35,5 @@ pub use service::{
     KeysError, Lifecycle, PasteError, SessionConfig, SessionService, SessionServiceError,
     SessionStatusChange, TrustError,
 };
+pub use store::LaunchEnv;
 pub use wire::SpecError;

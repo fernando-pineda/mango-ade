@@ -161,16 +161,6 @@ export function usePromptInputAttachments() {
   }
 }
 
-export function usePromptInputState() {
-  const { text, files, canSubmit, busy, disabled } = usePromptInputContext()
-  return {
-    hasContent: text.trim().length > 0 || files.length > 0,
-    canSubmit,
-    busy,
-    disabled,
-  }
-}
-
 export type PromptInputProps = Omit<ComponentProps<"form">, "onSubmit"> & {
   onSubmit: (message: PromptInputMessage) => void | Promise<void>
   value?: string
@@ -787,12 +777,12 @@ export function PromptInputAttachments({
   )
 }
 
-export type PromptInputAttachmentProps = {
+type PromptInputAttachmentProps = {
   data: PromptInputAttachmentFile
   className?: string
 }
 
-export function PromptInputAttachment({ data, className }: PromptInputAttachmentProps) {
+function PromptInputAttachment({ data, className }: PromptInputAttachmentProps) {
   const { removeFile, variant } = usePromptInputContext()
   const isImage = data.mediaType.startsWith("image/") && data.url.length > 0
   const isVideo = isVideoAttachment(data)
@@ -1188,7 +1178,7 @@ export type PromptInputSubmitProps = Omit<ComponentProps<typeof Button>, "type">
   sendLabel?: string
 }
 
-export function shouldSubmitOnPromptKeyDown(event: {
+function shouldSubmitOnPromptKeyDown(event: {
   key: string
   shiftKey: boolean
   altKey: boolean
@@ -1201,7 +1191,7 @@ export function shouldSubmitOnPromptKeyDown(event: {
   return event.key === "Enter" && !event.shiftKey && !event.altKey
 }
 
-export function composeSubmitClick<E extends { preventDefault: () => void }>(
+function composeSubmitClick<E extends { preventDefault: () => void }>(
   showStop: boolean,
   onStop: (() => void) | undefined,
   onClick: ((event: E) => void) | undefined,

@@ -153,6 +153,7 @@ describe("BotHeaderActions", () => {
         onDeleteBot={noop}
         onEditBot={noop}
         onOpenConnectMcps={noop}
+        onOpenHistory={noop}
         onOpenScreen={noop}
         onOpenTasks={noop}
       />,

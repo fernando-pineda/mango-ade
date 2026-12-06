@@ -11,7 +11,7 @@ use mango_protocol::push::{Push, PushRequest, PushResponse};
 
 use crate::apns::{ApnsClient, SendOutcome};
 use crate::config::{ApnsConfig, load_apns_config};
-use crate::payload::{AgentNotification, ApnsPayload, BotPushNotification};
+use crate::payload::{AgentNotification, ApnsPayload};
 use crate::store::{Store, normalize_token};
 
 const DATABASE: &str = "push.sqlite3";
@@ -94,25 +94,10 @@ impl PushService {
         });
     }
 
-    pub fn notify_bot(&self, notification: BotPushNotification) {
-        if !self.is_configured() {
-            return;
-        }
-        let shared = self.0.clone();
-        let payload = notification.to_apns_payload();
-        tokio::spawn(async move {
-            shared.dispatch(&payload).await;
-        });
-    }
-
     pub async fn dispatch_agent(&self, notification: AgentNotification) -> DispatchReport {
         if !notification.should_notify() {
             return DispatchReport::default();
         }
-        self.0.dispatch(&notification.to_apns_payload()).await
-    }
-
-    pub async fn dispatch_bot(&self, notification: BotPushNotification) -> DispatchReport {
         self.0.dispatch(&notification.to_apns_payload()).await
     }
 }

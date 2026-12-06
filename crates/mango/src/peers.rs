@@ -202,7 +202,6 @@ async fn fetch_peer_bots<I: IdentitySource>(
                 bot: item.bot.id,
                 name: item.bot.spec.name,
                 provider: item.bot.spec.provider,
-                replying: item.replying,
                 local: false,
             })
             .collect()),

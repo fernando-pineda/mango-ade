@@ -16,9 +16,8 @@ import { settingsSectionStore, viewStore } from "@/state/view"
 import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
 import { DEFAULT_EFFORT, effortChoices } from "./effort"
 import { botEditorStore, usableProviders } from "./store"
-import { botMemory, botModels, saveBot, setBotMemory, type Bot, type Model, type PromptKind, type Provider } from "./ipc"
+import { botMemory, saveBot, setBotMemory, type Bot, type PromptKind, type Provider } from "./ipc"
 
-const DEFAULT_MODEL = "default"
 const PROMPT_KINDS: readonly { id: PromptKind; label: string; detail: string }[] = [
   { id: "trust", label: "Folder trust", detail: "Whether a coding agent may work in a folder." },
   { id: "permission", label: "Permission", detail: "Whether a coding agent may run a command or edit a file." },
@@ -63,36 +62,11 @@ function disabledReason(status: Provider["status"]): string | null {
       return "Turned off — enable in Settings"
     case "not-found":
       return "Not installed"
-    case "needs-login":
-      return "Needs login"
     case "needs-vault-entry":
       return "Needs vault entry"
     case "vault-unreadable":
-    case "cannot-start":
       return "Unavailable"
   }
-}
-
-type LoadedModels = { provider: string; models: readonly Model[] | null; error: string | null }
-
-function useModels(place: PlaceId, provider: string): LoadedModels | null {
-  const [loaded, setLoaded] = useState<LoadedModels | null>(null)
-  useEffect(() => {
-    if (provider === "") return
-    let current = true
-    botModels(place, provider).then(
-      (models) => {
-        if (current) setLoaded({ provider, models, error: null })
-      },
-      (failure: unknown) => {
-        if (current) setLoaded({ provider, models: null, error: String(failure) })
-      },
-    )
-    return () => {
-      current = false
-    }
-  }, [place, provider])
-  return loaded?.provider === provider ? loaded : null
 }
 
 type LoadedMemory = { saved: string; text: string; error: null } | { saved: null; text: null; error: string | null }
@@ -133,7 +107,6 @@ export function BotForm({
   const [shape, setShape] = useState(editing?.spec.avatar.shape ?? AVATAR_SHAPES[0]?.id ?? "")
   const [color, setColor] = useState(editing?.spec.avatar.color ?? AVATAR_COLORS[0] ?? "")
   const [provider, setProvider] = useState(editing?.spec.provider ?? firstUsable(providers))
-  const [model, setModel] = useState(editing?.spec.model ?? DEFAULT_MODEL)
   const [effort, setEffort] = useState(editing?.spec.effort ?? DEFAULT_EFFORT)
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
   const [instructions, setInstructions] = useState(editing?.spec.instructions ?? "")
@@ -143,7 +116,6 @@ export function BotForm({
   const [memory, setMemory] = useMemory(place, editing?.id ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const models = useModels(place, provider)
   const home = usePlaceHome(place)
   const chosen = providers.find((candidate) => candidate.id === provider)
   const efforts = chosen?.efforts ?? []
@@ -161,7 +133,6 @@ export function BotForm({
         name: name.trim(),
         avatar: { shape, color },
         provider,
-        model: model === DEFAULT_MODEL ? null : model,
         effort: effort === DEFAULT_EFFORT ? null : effort,
         soul,
         instructions,
@@ -235,68 +206,40 @@ export function BotForm({
             </button>
           ))}
         </div>
-        <div className="grid grid-cols-2 gap-3">
-          <FieldLabel label="Provider">
-            <Select
-              value={provider}
-              onValueChange={(next) => {
-                if (typeof next !== "string") return
-                setProvider(next)
-                setModel(DEFAULT_MODEL)
-                setEffort(DEFAULT_EFFORT)
-              }}
-            >
-              <SelectTrigger aria-label="Provider">
-                <SelectValue>{chosen?.label ?? "Choose a provider"}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {listed.map((option) => {
-                  const reason = disabledReason(option.status)
-                  return (
-                    <SelectItem key={option.id} disabled={reason !== null} value={option.id}>
-                      <span className="flex min-w-0 flex-col">
-                        <span>{option.label}</span>
-                        {reason === null ? null : <span className="text-[11px] text-muted-foreground">{reason}</span>}
-                        {option.restricted ? null : <span className="text-[11px] text-muted-foreground">Keeps its own shell and file tools</span>}
-                      </span>
-                    </SelectItem>
-                  )
-                })}
-                <button
-                  className="mt-1 w-full rounded-sm border-t border-border px-2 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                  type="button"
-                  onClick={manageProviders}
-                >
-                  Manage providers
-                </button>
-              </SelectContent>
-            </Select>
-          </FieldLabel>
-          <FieldLabel label="Model">
-            <Select
-              disabled={models?.models == null}
-              value={model}
-              onValueChange={(next) => {
-                if (typeof next === "string") setModel(next)
-              }}
-            >
-              <SelectTrigger aria-label="Model">
-                <SelectValue>
-                  {model === DEFAULT_MODEL ? (provider === "" ? "Choose a provider first" : models === null ? "Loading…" : "Provider default") : (models?.models?.find((option) => option.id === model)?.name ?? model)}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={DEFAULT_MODEL}>Provider default</SelectItem>
-                {(models?.models ?? []).map((option) => (
-                  <SelectItem key={option.id} value={option.id}>
-                    {option.name}
+        <FieldLabel label="Provider">
+          <Select
+            value={provider}
+            onValueChange={(next) => {
+              if (typeof next !== "string") return
+              setProvider(next)
+              setEffort(DEFAULT_EFFORT)
+            }}
+          >
+            <SelectTrigger aria-label="Provider">
+              <SelectValue>{chosen?.label ?? "Choose a provider"}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {listed.map((option) => {
+                const reason = disabledReason(option.status)
+                return (
+                  <SelectItem key={option.id} disabled={reason !== null} value={option.id}>
+                    <span className="flex min-w-0 flex-col">
+                      <span>{option.label}</span>
+                      {reason === null ? null : <span className="text-[11px] text-muted-foreground">{reason}</span>}
+                    </span>
                   </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </FieldLabel>
-        </div>
-        {models?.error == null ? null : <p className="text-[12px] break-words text-destructive">{models.error}</p>}
+                )
+              })}
+              <button
+                className="mt-1 w-full rounded-sm border-t border-border px-2 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                type="button"
+                onClick={manageProviders}
+              >
+                Manage providers
+              </button>
+            </SelectContent>
+          </Select>
+        </FieldLabel>
         {showEffort ? (
           <div className="flex flex-col gap-1.5">
             <span className="text-[12px] text-muted-foreground">Effort</span>

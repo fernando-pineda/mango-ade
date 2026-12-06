@@ -24,12 +24,6 @@ import { SettingsGroup, SettingsRow } from "./settings-row"
 
 type Line = { text: string; tone: "muted" | "error" }
 
-const PLAIN_ARG = /^[\w@%+=:,./-]+$/
-
-function commandText(command: readonly string[]): string {
-  return command.map((arg) => (PLAIN_ARG.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`)).join(" ")
-}
-
 function firstLine(text: string): string {
   return text.split("\n")[0] ?? ""
 }
@@ -66,10 +60,6 @@ function CommandLine({ place, name, command }: { place: PlaceId; name: string; c
   )
 }
 
-function toolsNote(provider: Provider): string {
-  return provider.restricted ? "Acts only through Mango's bot tools." : "Keeps its own shell and file tools."
-}
-
 function statusLine(provider: Provider, placeLabel: string): Line {
   const { status } = provider
   switch (status.state) {
@@ -81,10 +71,7 @@ function statusLine(provider: Provider, placeLabel: string): Line {
       return { text: `${status.command} is not installed on ${placeLabel}`, tone: "muted" }
     case "needs-vault-entry":
       return { text: `add the vault entry ${status.entry} on ${placeLabel}`, tone: "muted" }
-    case "needs-login":
-      return { text: `log in on ${placeLabel}, then check again`, tone: "muted" }
     case "vault-unreadable":
-    case "cannot-start":
       return { text: `Failed: ${firstLine(status.error)}`, tone: "error" }
   }
 }
@@ -101,19 +88,7 @@ function Extra({ place, provider }: { place: PlaceId; provider: Provider }) {
       </>
     )
   }
-  if (status.state === "needs-login") {
-    if (status.logins.length === 0) return <span>It names no login command.</span>
-    return status.logins.map((login) => (
-      <span key={login.name} className="mt-1 flex flex-col gap-0.5">
-        <span>
-          <span className="text-foreground">{login.name}</span>
-          {login.description === "" ? null : ` · ${login.description}`}
-        </span>
-        <CommandLine command={commandText(login.command)} name={`${provider.label} login`} place={place} />
-      </span>
-    ))
-  }
-  return <span>{toolsNote(provider)}</span>
+  return <span>Keeps its own shell and file tools.</span>
 }
 
 function statusIcon(status: Provider["status"]) {
@@ -174,7 +149,7 @@ function ProviderRow({
           aria-label={`Turn on ${provider.label}`}
           checked={status.state !== "turned-off"}
           onCheckedChange={(checked) => {
-            if (checked && !provider.restricted) {
+            if (checked) {
               onConfirm({
                 title: `Turn on ${provider.label}?`,
                 detail: "It keeps its own shell and file tools, so a bot that uses it can run any command and read any file as you.",

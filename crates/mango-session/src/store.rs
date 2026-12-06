@@ -9,6 +9,7 @@ use mango_protocol::session::{
     AgentState, ReportedStatus, SessionId, TimelineEntry, TimelineEvent,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = "
     PRAGMA journal_mode = WAL;
@@ -35,7 +36,7 @@ const SCHEMA: &str = "
     );
     CREATE INDEX IF NOT EXISTS timeline_by_session ON timeline (session, id);
 ";
-const COLUMNS: &str = "id, parent, name, cwd, command, cols, rows, status_state, status_text, status_at_ms, owner_bot, gh_user";
+const COLUMNS: &str = "id, parent, name, cwd, command, cols, rows, status_state, status_text, status_at_ms, owner_bot, gh_user, env";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StoreError {
@@ -64,12 +65,20 @@ pub(crate) struct StoredSession {
     pub status_at_ms: u64,
     pub owner_bot: Option<BotId>,
     pub gh_user: Option<String>,
+    pub env: LaunchEnv,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchEnv {
+    pub vars: Vec<(String, String)>,
+    pub vault: Vec<(String, String)>,
 }
 
 pub(crate) struct NewSession<'a> {
     pub parent: Option<SessionId>,
     pub owner_bot: Option<BotId>,
     pub gh_user: Option<&'a str>,
+    pub env: &'a LaunchEnv,
     pub name: &'a str,
     pub cwd: &'a Path,
     pub command: &'a [String],
@@ -92,6 +101,7 @@ impl Store {
         connection.execute_batch(SCHEMA)?;
         add_column(&connection, "owner_bot", "INTEGER")?;
         add_column(&connection, "gh_user", "TEXT")?;
+        add_column(&connection, "env", "TEXT")?;
         Ok(Self(Mutex::new(connection)))
     }
 
@@ -102,7 +112,7 @@ impl Store {
     pub(crate) fn insert(&self, session: &NewSession<'_>) -> Result<SessionId, StoreError> {
         let connection = self.connection();
         connection.execute(
-            "INSERT INTO sessions (parent, name, cwd, command, cols, rows, owner_bot, gh_user) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO sessions (parent, name, cwd, command, cols, rows, owner_bot, gh_user, env) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 session.parent.map(|parent| parent.0),
                 session.name,
@@ -112,6 +122,9 @@ impl Store {
                 session.rows,
                 session.owner_bot.map(|bot| bot.0),
                 session.gh_user,
+                (*session.env != LaunchEnv::default())
+                    .then(|| serde_json::to_string(session.env))
+                    .transpose()?,
             ],
         )?;
         Ok(SessionId(connection.last_insert_rowid() as u64))
@@ -292,6 +305,7 @@ type Columns = (
     u64,
     Option<u64>,
     Option<String>,
+    Option<String>,
 );
 
 fn read_columns(row: &Row<'_>) -> rusqlite::Result<Columns> {
@@ -308,12 +322,26 @@ fn read_columns(row: &Row<'_>) -> rusqlite::Result<Columns> {
         row.get(9)?,
         row.get(10)?,
         row.get(11)?,
+        row.get(12)?,
     ))
 }
 
 fn stored_session(columns: Columns) -> Result<StoredSession, StoreError> {
-    let (id, parent, name, cwd, command, cols, rows, state, text, status_at_ms, owner_bot, gh_user) =
-        columns;
+    let (
+        id,
+        parent,
+        name,
+        cwd,
+        command,
+        cols,
+        rows,
+        state,
+        text,
+        status_at_ms,
+        owner_bot,
+        gh_user,
+        env,
+    ) = columns;
     let status = state
         .map(|state| {
             Ok::<_, StoreError>(ReportedStatus {
@@ -334,6 +362,10 @@ fn stored_session(columns: Columns) -> Result<StoredSession, StoreError> {
         status_at_ms,
         owner_bot: owner_bot.map(BotId),
         gh_user,
+        env: env
+            .map(|env| serde_json::from_str(&env))
+            .transpose()?
+            .unwrap_or_default(),
     })
 }
 
@@ -388,6 +420,7 @@ mod tests {
                 parent: None,
                 owner_bot: Some(BotId(3)),
                 gh_user: Some("octo"),
+                env: &LaunchEnv::default(),
                 name: "worker",
                 cwd: Path::new("/tmp"),
                 command: &["sh".to_owned()],

@@ -40,7 +40,7 @@ function useMarkSeen(agent: AgentLayout | undefined) {
   }, [agent, sessions])
 }
 
-function useBox(ref: RefObject<HTMLElement | null>): Box | null {
+export function useBox(ref: RefObject<HTMLElement | null>): Box | null {
   const [box, setBox] = useState<Box | null>(null)
   useLayoutEffect(() => {
     const element = ref.current

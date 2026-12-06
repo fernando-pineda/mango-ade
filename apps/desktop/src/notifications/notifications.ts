@@ -9,6 +9,7 @@ import {
 } from "@tauri-apps/plugin-notification"
 import * as v from "valibot"
 
+import { botsStore, botTerminals } from "@/bots/store"
 import { notificationPermissionStatus, placeIdSchema, requestNativeNotificationPermission, type PlaceId } from "@/lib/ipc"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
@@ -261,7 +262,9 @@ export async function startNotifications(mobile = IS_MOBILE, mac = IS_MAC): Prom
     const next = placesStore.get().sessions
     const focused = focusedSession(workspaceStore.get(), viewStore.get(), tracker.isFocused(), mobile)
     const canNotify = canSendOsNotification()
+    const terminals = botTerminals(botsStore.get())
     for (const entry of agentsToNotify(previous, next, focused, canNotify)) {
+      if (terminals.has(entry.key)) continue
       const id = allocateNotificationId({ kind: "session", key: entry.key })
       deliverOsNotification({ ...notificationOptions(entry), id })
     }

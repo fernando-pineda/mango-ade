@@ -1,19 +1,17 @@
 import { AnimatePresence, motion } from "motion/react"
 import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 
-import { useNetworkOnline } from "@/bots/background-sync"
 import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import { botMenuActions, collectBotEntries } from "@/bots/bot-row"
-import { clearPlaceBotQueues } from "@/bots/queue"
 import {
   MOBILE_BOTS_ACTIVE_INTERVAL_MS,
   MOBILE_BOTS_IDLE_INTERVAL_MS,
   botActivityStore,
-  botAvatarStateStore,
   botEditorStore,
   botKey,
   botSeenStore,
+  botTerminals,
   botsStore,
   keepPlaces,
   loadProviders,
@@ -34,6 +32,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { age } from "@/lib/age"
 import { useNow } from "@/lib/clock"
 import type { PlaceSnapshot, Session } from "@/lib/ipc"
+import { useNetworkOnline } from "@/lib/network"
 import { isConnected, placeDot, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import type { Icon } from "@/mods/api"
@@ -277,7 +276,6 @@ function useRemoteBotsRefresh(remotes: readonly PlaceSnapshot[], hostConfigured:
     const connected = connectedKey === "" ? [] : connectedKey.split(",")
     if (!hostConfigured) {
       keepPlaces([])
-      for (const place of ids) clearPlaceBotQueues(place)
       const shown = shownBotStore.get()
       if (shown !== null && ids.includes(shown.place)) shownBotStore.set(null)
       return
@@ -330,7 +328,6 @@ function MobileDrawerContent({
   const view = viewStore.use((current) => current)
   const shownBot = shownBotStore.use((current) => current)
   const botsByPlace = botsStore.use((current) => current)
-  const liveMap = botAvatarStateStore.use((current) => current)
   const activityMap = botActivityStore.use((current) => current)
   const seenBots = botSeenStore.use((current) => current)
   const now = useNow()
@@ -349,14 +346,14 @@ function MobileDrawerContent({
       collectBotEntries(
         remotes,
         botsByPlace,
-        liveMap,
+        storeSessions,
         activityMap,
         seenBots,
         shownBot,
         view === "bots",
         true,
       ),
-    [remotes, botsByPlace, liveMap, activityMap, seenBots, shownBot, view],
+    [remotes, botsByPlace, storeSessions, activityMap, seenBots, shownBot, view],
   )
   const rows = useMemo(
     () => sidebarRows(filteredSessions.values(), pinned, collapsed, botEntries, pinnedBots),
@@ -626,11 +623,14 @@ export function MobileDrawer({
   const storePlaces = placesStore.use((state) => state.places)
   const remotes = useMemo(() => places ?? remotePlaces(storePlaces), [places, storePlaces])
   const view = viewStore.use((current) => current)
-  const anyReplying = botsStore.use((current) =>
-    remotes.some((snapshot) => current.get(snapshot.place)?.bots.some((entry) => entry.replying) ?? false),
+  const byPlace = botsStore.use((current) => current)
+  const storeSessions = placesStore.use((state) => state.sessions)
+  const anyWorking = [...botTerminals(byPlace)].some(
+    ([key, target]) =>
+      remotes.some((snapshot) => snapshot.place === target.place) && storeSessions.get(key)?.session.state === "working",
   )
 
-  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || anyReplying)
+  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || anyWorking)
 
   return (
     <AnimatePresence initial={false}>
