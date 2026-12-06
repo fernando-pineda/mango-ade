@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { parseAntigravity, parseClaude, parseDaytona, parseFal, parseGeneric, parseMistral, parseZai } from "./providers"
+import { parseAntigravity, parseClaude, parseDaytona, parseFal, parseGeneric, parseMistral, parseVibe, parseZai } from "./providers"
 
 const shown = (items: { label: string; text: string }[]) => items.map((item) => `${item.label} ${item.text}`)
 
@@ -62,6 +62,22 @@ describe("subscription usage parsers", () => {
     expect(shown(parseFal('{"username":"someone","credits":{"current_balance":12.81,"currency":"USD"}}'))).toEqual(["bal $12.81"])
     expect(shown(parseFal('{"credits":{"current_balance":3,"currency":"EUR"}}'))).toEqual(["bal 3.00 EUR"])
     expect(() => parseFal('{"error":{"message":"Invalid key"}}')).toThrow("Invalid key")
+  })
+
+  it("reads the Vibe plan budget and turns missing plans into errors", () => {
+    const reply = (vibeBudget: object | null) =>
+      JSON.stringify({
+        vibe_budget: vibeBudget,
+        api_budget: { usage_percentage: 1.9, initial_budget: 30, currency: "USD", reset_at: "2027-01-01T00:00:00Z", payg_enabled: false },
+        usage_percentage: 1.9,
+      })
+    const budget = { usage_percentage: 15.805211574, initial_budget: 300, currency: "USD", reset_at: "2027-01-01T00:00:00Z", payg_enabled: false }
+    expect(shown(parseVibe(reply(budget)))).toEqual(["vibe 16%"])
+    expect(parseVibe(reply(budget))[0]?.detail).toMatch(/^Vibe plan, resets /)
+    expect(() => parseVibe(reply(null))).toThrow("Mistral billing API")
+    expect(() => parseVibe(reply({ ...budget, initial_budget: 0 }))).toThrow("Mistral billing API")
+    expect(() => parseVibe('{"detail":"Invalid API Key"}')).toThrow("Invalid API Key")
+    expect(() => parseVibe("")).toThrow("Mistral billing API")
   })
 
   it("reads Daytona workers and wallet, keeping one half when the other is missing", () => {

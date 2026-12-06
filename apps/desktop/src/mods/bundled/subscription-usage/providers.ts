@@ -45,6 +45,8 @@ const DAYTONA_SCRIPT = `printf 'sandboxes '; printf 'header = "Authorization: Be
 
 const ZAI_SCRIPT = `printf 'header = "Authorization: %s"\\n' "$ZAI_KEY" | curl -sS -m 15 -K - "https://api.z.ai/api/monitor/usage/quota/limit"`
 
+const VIBE_SCRIPT = `printf 'header = "Authorization: Bearer %s"\\n' "$MISTRAL_KEY" | curl -sS -m 15 -K - "https://api.mistral.ai/v1/billing/budget"`
+
 const resetSchema = v.nullish(v.union([v.number(), v.string()]))
 
 function reading<T>(schema: v.GenericSchema<string, T>, text: string, what: string): T {
@@ -198,6 +200,28 @@ export function parseMistral(stdout: string): UsageItem[] {
   ]
 }
 
+const vibeReplySchema = jsonOf(
+  v.object({
+    detail: v.nullish(v.string()),
+    vibe_budget: v.nullish(
+      v.object({
+        usage_percentage: v.number(),
+        initial_budget: v.nullish(v.number()),
+        currency: v.nullish(v.string()),
+        reset_at: resetSchema,
+        payg_enabled: v.nullish(v.boolean()),
+      }),
+    ),
+  }),
+)
+
+export function parseVibe(stdout: string): UsageItem[] {
+  const { detail, vibe_budget: budget } = reading(vibeReplySchema, stdout, "the Mistral billing API")
+  if (detail != null) throw new Error(detail)
+  if (budget == null || (budget.initial_budget ?? 0) <= 0) throw new Error("no Vibe plan in the Mistral billing API reply")
+  return [percentItem("vibe", "Vibe plan", budget.usage_percentage, budget.reset_at)]
+}
+
 const falReplySchema = jsonOf(
   v.union([
     v.object({ error: v.union([v.string(), v.object({ message: v.string() })]) }),
@@ -317,6 +341,16 @@ export const KINDS: Readonly<Record<string, Kind>> = {
     parse: parseAntigravity,
   },
   mistral: { name: "Mistral", icon: MistralMark, parse: parseMistral },
+  vibe: {
+    name: "Vibe",
+    icon: MistralMark,
+    standard: {
+      command: ["mango", "secret", "run", "--env", "MISTRAL_KEY=mistral-api-key", "--", ...sh(VIBE_SCRIPT)],
+      programs: ["vibe"],
+      vault: "mistral-api-key",
+    },
+    parse: parseVibe,
+  },
   fal: {
     name: "fal",
     icon: FalMark,
