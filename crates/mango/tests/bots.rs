@@ -12,7 +12,9 @@ use mango_protocol::bots::{
     Avatar, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, PromptKind, Provider,
     ProviderStatus, Schedule,
 };
-use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
+use mango_protocol::session::{
+    Session, SessionId, SessionKey, SessionRequest, SessionResponse, SplitDirection,
+};
 use mango_test_support::{Guard, Owner};
 use serde_json::{Value, json};
 
@@ -743,6 +745,92 @@ async fn refresh_and_update_restart_the_terminal_and_delete_closes_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_owner_splits_a_worker_but_not_the_bot_terminal() {
+    let host = Host::start();
+    let bot = create(&host).await;
+    let terminal = host.terminal(bot).await;
+    let worker = host.worker(bot, "worker", &["cat"]).await;
+    let plain = host.session(&["--name", "plain", "--", "cat"]);
+
+    let create_under = |parent: SessionId| {
+        mango(&host.dir)
+            .args([
+                "session",
+                "new",
+                "--parent",
+                &parent.0.to_string(),
+                "--name",
+                "child",
+                "--",
+                "cat",
+            ])
+            .output()
+            .unwrap()
+    };
+    let host = &host;
+    let layout = |origin: SessionId, session: SessionId| async move {
+        host.client()
+            .await
+            .request::<Session>(SessionRequest::Layout {
+                origin,
+                session,
+                direction: SplitDirection::Right,
+            })
+            .await
+    };
+
+    for parent in [worker, plain] {
+        let created = create_under(parent);
+        assert!(created.status.success(), "{created:?}");
+        assert_eq!(
+            layout(parent, plain).await.unwrap(),
+            SessionResponse::Accepted
+        );
+    }
+    let refused = create_under(terminal);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("terminal of bot"),
+        "{refused:?}"
+    );
+    let refused = layout(terminal, plain).await.unwrap_err();
+    assert!(refused.to_string().contains("terminal of bot"), "{refused}");
+    let owners = host.owners().await;
+    assert_eq!(owners.len(), 5, "{owners:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_cannot_start_sessions_under_itself() {
+    let host = Host::start();
+    let bot = create(&host).await;
+    let split = host.dir.join("split");
+    let script = format!(
+        "{MANGO} session new --parent \"$MANGO_SESSION\" --name child -- cat 2>&1; echo nested=$?; until [ -s {split} ]; do :; done; {MANGO} session new --parent $(cat {split}) --name grandchild -- cat 2>&1; echo split=$?; exec cat",
+        split = split.display()
+    );
+    let worker = host.worker(bot, "worker", &["sh", "-c", &script]).await;
+    assert_eq!(host.line_starting(worker, "nested="), "1");
+    let owned = host.mango(&[
+        "session",
+        "new",
+        "--parent",
+        &worker.0.to_string(),
+        "--name",
+        "split",
+        "--",
+        "cat",
+    ]);
+    std::fs::write(&split, owned.trim()).unwrap();
+    assert_eq!(host.line_starting(worker, "split="), "1");
+    let text = host.mango(&["read", &worker.0.to_string(), "--last", "20"]);
+    assert_eq!(
+        text.matches("bot workers cannot start sessions").count(),
+        2,
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_workers_get_their_bot_in_the_environment() {
     let host = Host::start();
     let bot = create(&host).await;
@@ -774,24 +862,6 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     );
 
     let agent = host.reporting_worker(bot).await;
-    let nested = mango(&host.dir)
-        .args([
-            "session",
-            "new",
-            "--parent",
-            &agent.0.to_string(),
-            "--name",
-            "child",
-            "--",
-            "cat",
-        ])
-        .output()
-        .unwrap();
-    assert!(!nested.status.success());
-    assert!(
-        String::from_utf8_lossy(&nested.stderr).contains("bot workers cannot start sessions"),
-        "{nested:?}"
-    );
     let plain = host.worker(bot, "plain", &["cat"]).await;
     let claims = host
         .worker(

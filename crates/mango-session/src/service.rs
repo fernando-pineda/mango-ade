@@ -4,7 +4,7 @@ use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -125,7 +125,10 @@ struct Shared {
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
     ended_roots: Mutex<HashMap<u32, SessionId>>,
     watch: broadcast::Sender<SessionEvent>,
+    terminal_of: OnceLock<TerminalLookup>,
 }
+
+type TerminalLookup = Box<dyn Fn(SessionId) -> Option<BotId> + Send + Sync>;
 
 impl SessionService {
     pub async fn start(config: SessionConfig) -> Result<Self, SessionServiceError> {
@@ -151,11 +154,22 @@ impl SessionService {
             live: Mutex::new(HashMap::new()),
             ended_roots: Mutex::new(HashMap::new()),
             watch: broadcast::channel(SPLIT_QUEUE).0,
+            terminal_of: OnceLock::new(),
         });
         for session in stored {
             shared.restore(&session).await;
         }
         Ok(Self(shared))
+    }
+
+    pub fn set_terminal_lookup(
+        &self,
+        lookup: impl Fn(SessionId) -> Option<BotId> + Send + Sync + 'static,
+    ) {
+        assert!(
+            self.0.terminal_of.set(Box::new(lookup)).is_ok(),
+            "the bot terminal lookup is set once"
+        );
     }
 
     pub async fn session_path(&self) -> Option<String> {
@@ -501,12 +515,13 @@ impl Service for SessionService {
     }
 
     fn authorize(&self, caller: Caller, request: &SessionRequest) -> Result<(), String> {
-        if let SessionRequest::Create {
-            parent: Some(parent),
-            ..
-        } = request
-        {
-            self.0.refuse_worker_parent(*parent)?;
+        match request {
+            SessionRequest::Create {
+                parent: Some(parent),
+                ..
+            } => self.0.refuse_parent(caller, *parent)?,
+            SessionRequest::Layout { origin, .. } => self.0.refuse_origin(*origin)?,
+            _ => {}
         }
         match caller {
             Caller::Owner => Ok(()),
@@ -671,18 +686,30 @@ impl Shared {
         })
     }
 
-    fn refuse_worker_parent(&self, parent: SessionId) -> Result<(), String> {
+    fn terminal_bot(&self, session: SessionId) -> Option<BotId> {
+        self.terminal_of.get().and_then(|lookup| lookup(session))
+    }
+
+    fn worker_of(&self, session: SessionId) -> Result<Option<(SessionId, BotId)>, String> {
         let stored = self
             .store
-            .get(parent)
-            .map_err(|error| format!("cannot read session {}: {error}", parent.0))?;
-        match stored.and_then(|stored| stored.owner_bot) {
-            Some(bot) => Err(format!(
-                "session {} is a worker of bot {}; bot workers cannot start sessions, use your own in-process subagents instead",
-                parent.0, bot.0
-            )),
-            None => Ok(()),
+            .get(session)
+            .map_err(|error| format!("cannot read session {}: {error}", session.0))?;
+        Ok(stored
+            .and_then(|stored| stored.owner_bot)
+            .map(|bot| (session, bot)))
+    }
+
+    fn refuse_parent(&self, caller: Caller, parent: SessionId) -> Result<(), String> {
+        let mut worker = self.worker_of(parent)?;
+        if let (None, Caller::Session(asking)) = (worker, caller) {
+            worker = self.worker_of(asking)?;
         }
+        leaf_refusal(caller, parent, worker, self.terminal_bot(parent))
+    }
+
+    fn refuse_origin(&self, origin: SessionId) -> Result<(), String> {
+        terminal_refusal(origin, self.terminal_bot(origin))
     }
 
     fn require_tree(&self, caller: SessionId, target: SessionId) -> Result<(), String> {
@@ -1482,6 +1509,32 @@ impl Shared {
     }
 }
 
+fn terminal_refusal(session: SessionId, terminal_of: Option<BotId>) -> Result<(), String> {
+    match terminal_of {
+        Some(bot) => Err(format!(
+            "session {} is the terminal of bot {}; it cannot be split",
+            session.0, bot.0
+        )),
+        None => Ok(()),
+    }
+}
+
+fn leaf_refusal(
+    caller: Caller,
+    parent: SessionId,
+    worker: Option<(SessionId, BotId)>,
+    terminal_of: Option<BotId>,
+) -> Result<(), String> {
+    terminal_refusal(parent, terminal_of)?;
+    match (caller, worker) {
+        (Caller::Owner, _) | (_, None) => Ok(()),
+        (_, Some((session, bot))) => Err(format!(
+            "session {} is a worker of bot {}; bot workers cannot start sessions, use your own in-process subagents instead",
+            session.0, bot.0
+        )),
+    }
+}
+
 fn check_size(cols: u16, rows: u16) -> Result<(), SessionError> {
     if (1..=MAX_SIZE).contains(&cols) && (1..=MAX_SIZE).contains(&rows) {
         Ok(())
@@ -1649,7 +1702,13 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{apply_launch_aliases_from_config, is_agent_program};
+    use mango_daemon::Caller;
+    use mango_protocol::bots::BotId;
+    use mango_protocol::session::SessionId;
+
+    use super::{
+        apply_launch_aliases_from_config, is_agent_program, leaf_refusal, terminal_refusal,
+    };
 
     fn temp_config_path() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1693,6 +1752,52 @@ mod tests {
         assert!(unknown.env.is_empty());
 
         let _ = std::fs::remove_dir_all(config_file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_bot_terminal_cannot_be_split_by_anyone() {
+        let terminal = SessionId(3);
+        let bot = BotId(1);
+        for caller in [Caller::Owner, Caller::Session(terminal), Caller::Bot(bot)] {
+            let refused = leaf_refusal(caller, terminal, None, Some(bot)).unwrap_err();
+            assert!(refused.contains("terminal of bot 1"), "{refused}");
+        }
+        assert!(terminal_refusal(terminal, Some(bot)).is_err());
+        assert!(terminal_refusal(terminal, None).is_ok());
+    }
+
+    #[test]
+    fn the_owner_may_split_a_worker_but_the_worker_may_not_start_sessions() {
+        let worker = SessionId(4);
+        let bot = BotId(1);
+        let found = Some((worker, bot));
+        assert!(leaf_refusal(Caller::Owner, worker, found, None).is_ok());
+        for caller in [Caller::Session(worker), Caller::Bot(bot)] {
+            let refused = leaf_refusal(caller, worker, found, None).unwrap_err();
+            assert!(
+                refused
+                    .contains("session 4 is a worker of bot 1; bot workers cannot start sessions"),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_worker_may_not_start_sessions_under_a_session_the_owner_split_from_it() {
+        let worker = SessionId(4);
+        let split = SessionId(6);
+        let found = Some((worker, BotId(1)));
+        let refused = leaf_refusal(Caller::Session(worker), split, found, None).unwrap_err();
+        assert!(refused.contains("session 4 is a worker"), "{refused}");
+        assert!(leaf_refusal(Caller::Owner, split, found, None).is_ok());
+    }
+
+    #[test]
+    fn plain_sessions_may_always_be_split() {
+        let plain = SessionId(5);
+        for caller in [Caller::Owner, Caller::Session(plain)] {
+            assert!(leaf_refusal(caller, plain, None, None).is_ok());
+        }
     }
 
     #[test]

@@ -1510,6 +1510,10 @@ async fn request_then_refresh<T>(
             let _ = reply.send(answer);
             refreshed
         }
+        Err(ClientError::Failure(RequestError::Refused(reason))) => {
+            let _ = reply.send(Err(CommandError::Refused(reason)));
+            Ok(())
+        }
         Err(error) => {
             let _ = reply.send(Err(CommandError::NotConnected(place)));
             Err(error)

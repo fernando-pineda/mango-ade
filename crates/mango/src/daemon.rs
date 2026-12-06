@@ -161,6 +161,8 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             )),
         },
     )?;
+    let terminals = bots.clone();
+    sessions.set_terminal_lookup(move |session| terminals.bot_with_terminal(session));
     let identities = Identities {
         displays: displays.clone(),
         sessions,

@@ -449,7 +449,8 @@ const ipcMock = vi.hoisted(() => {
   }
 })
 
-vi.mock("@/lib/ipc", () => ({
+vi.mock("@/lib/ipc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/ipc")>()),
   DISPLAY_KEY: 0,
   DISPLAY_DELTA: 1,
   DISPLAY_LIVE: 2,
