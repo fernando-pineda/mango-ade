@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
-import { dirAnchor, gitTopLevel, markMemorySaved, realPath, slug, WIKI_ROOT } from "../core/paths.ts";
+import { dirAnchor, gitTopLevel, realPath, slug, WIKI_ROOT } from "../core/paths.ts";
 import {
   createStore,
   StoreError,
@@ -48,7 +48,6 @@ const store = createStore({
   requireDescription: false,
   briefFirst: (id, scope) => scope === "project" && id.toUpperCase() === "INDEX",
   extraReadBuckets: (_opts, primary) => ancestorBuckets(primary.mainRoot, WIKI_ROOT),
-  onSaved: markMemorySaved,
 });
 
 export const bucketInfo = store.bucketInfo;

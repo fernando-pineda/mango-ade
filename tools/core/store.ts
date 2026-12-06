@@ -74,7 +74,6 @@ export type StoreOptions = {
   globalBucket?: string;
   extraReadBuckets?: (opts: ScopeInput, primary: BucketInfo) => ReadBucket[];
   briefFirst?: (id: string, scope: string) => boolean;
-  onSaved?: (bucketDir: string) => void;
 };
 
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -122,7 +121,7 @@ export function normalizePaths(input: readonly string[] | undefined): string[] {
 }
 
 export function createStore(options: StoreOptions) {
-  const { root, label, indexFile, types, defaultType = "project", requireDescription = true, globalBucket, extraReadBuckets, briefFirst, onSaved } = options;
+  const { root, label, indexFile, types, defaultType = "project", requireDescription = true, globalBucket, extraReadBuckets, briefFirst } = options;
   const plural = options.plural ?? `${label}s`;
   const reserved = indexFile ? indexFile.replace(/\.md$/i, "").toUpperCase() : null;
 
@@ -565,7 +564,6 @@ export function createStore(options: StoreOptions) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, after);
     writeIndex(info.dir, info.scope, input.onWrite);
-    onSaved?.(info.dir);
     return parseFile(file, id, info.scope).record;
   }
 
@@ -589,14 +587,12 @@ export function createStore(options: StoreOptions) {
     rmSync(file);
     pruneEmptyDirs(dirname(file), info.dir);
     writeIndex(info.dir, info.scope, opts.onWrite);
-    onSaved?.(info.dir);
     return { id, file };
   }
 
   function reindex(opts: ScopeInput & { onWrite?: WriteHook } = {}): StoreSummary[] {
     const info = bucketInfo(opts);
     const list = writeIndex(info.dir, info.scope, opts.onWrite);
-    onSaved?.(info.dir);
     return list;
   }
 

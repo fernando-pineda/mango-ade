@@ -15,7 +15,7 @@
 
 # @mango-ade/tools
 
-`mango-tools` installs skills, rules, turn reminders, and lifecycle hooks for coding agent CLIs in one command. It works independently of the Mango daemon and CLI. Each provider adapter lives in its own folder under `adapters/` and is discovered dynamically.
+`mango-tools` installs skills, rules, session prompts, and per-turn reminders for coding agent CLIs in one command. It works independently of the Mango daemon and CLI. Each provider adapter lives in its own folder under `adapters/` and is discovered dynamically.
 
 ## Supported Providers
 
@@ -80,11 +80,11 @@ The installer copies the selected tools to `~/.config/mango-tools/`, registers h
 
 | Tool | What it installs |
 | --- | --- |
-| `mango-mem` | Per-project and global markdown memories outside the repository, with `paths:` glob scoping, nested IDs, and the `mango-mem` CLI. Installs skill, session rule, turn reminder, and stop check. At session start, hookable providers inject the brief of memories relevant to the working directory. |
+| `mango-mem` | Per-project and global markdown memories outside the repository, with `paths:` glob scoping, nested IDs, and the `mango-mem` CLI. Installs skill, session rule, and turn reminder. At session start, hookable providers inject the brief of memories relevant to the working directory. |
 | `mango-wiki` | Per-project wiki pages outside the repository (`~/.config/mango-tools/wiki/<project>/`), with optional `paths:` scoping, an `INDEX.md` page listed first in `--brief`, non-git ancestor buckets (up to `$HOME`), the `mango-wiki` CLI, and `migrate --from <dir>` to import a legacy wiki directory. Installs skill and session brief. |
 | `mango-ade` | The `mango` skill (`skill/mango/SKILL.md`) for driving Mango sessions, messages, displays, and secrets. Installs skill only. |
-| `de-slop-communication` | Direct, verified writing rules for replies and user-facing messages. Installs skill, session rule, turn reminder, and final-reply stop check. |
-| `coding-best-practices` | Coding rules, stack best-practice skill discovery via `npx skills`, and a per-project review pack. Installs skill, session rule, turn reminder, and stop check. |
+| `de-slop-communication` | Direct, verified writing rules for replies and user-facing messages. Installs skill, session rule, and turn reminder. |
+| `coding-best-practices` | Coding rules, stack best-practice skill discovery via `npx skills`, and a per-project review pack. Installs skill, session rule, and turn reminder. |
 | `mango-orchestration` | Task triage with a single-session worktree worker model per complexity level and workspace hygiene rules. Installs session rule and turn reminder; worker sessions (`MANGO_ROLE`, `MANGO_PARENT` or a bot's `MANGO_BOT`) are told to look up `mango-mem` and `mango-wiki` before a task and to save decisions, corrections, lessons and E2E outcomes before reporting; on `claude` and `vibe` workers it also drains `mango inbox` after each tool call (PostToolUse/post_tool `additionalContext`), so `mango send <session> "..."` reaches a busy worker. Model table lives in `mango-orchestration/providers/<harness>.json`. |
 
 ## CLI Reference
@@ -196,7 +196,7 @@ All installed code, memories, wiki pages, review packs, and metrics stay outside
 
 ## Architecture
 
-Provider adapters live under `adapters/` and are discovered dynamically via `adapters/registry.ts`. Hook-capable providers run per-event hook entrypoints (`adapters/antigravity/hooks.ts`, `adapters/claude/hooks.ts`, `adapters/gemini/hooks.ts`, `adapters/vibe/hooks.ts`) that dispatch into `core/dispatch.ts`; the vibe adapter writes `$VIBE_HOME/hooks.toml` (`session_start`, `pre_agent`, `post_tool`), syncs skills to `$VIBE_HOME/skills`, and appends a marked rules block to `$VIBE_HOME/AGENTS.md`. Each tool is a self-contained folder with a `tool.ts` exporting its `session` rule, `reminder` line, optional `gates` / `gate` / `after` / `stop` hooks, binary `needs`, doctor `checks`, and optional `SKILL.md`. `mango-mem` and `mango-wiki` share the generic markdown store in `core/store.ts` (frontmatter, path-glob matching, worktree-aware project buckets via `git rev-parse --git-common-dir` in `core/paths.ts`, and the CLI flag parser in `core/cli.ts`); `core/inbox.ts` provides the non-blocking `mango inbox --json` drain used by the worker inbox hook.
+Provider adapters live under `adapters/` and are discovered dynamically via `adapters/registry.ts`. Hook-capable providers run per-event hook entrypoints (`adapters/antigravity/hooks.ts`, `adapters/claude/hooks.ts`, `adapters/gemini/hooks.ts`, `adapters/vibe/hooks.ts`) that dispatch into `core/dispatch.ts`; the vibe adapter writes `$VIBE_HOME/hooks.toml` (`session_start`, `pre_agent`, `post_tool`), syncs skills to `$VIBE_HOME/skills`, and appends a marked rules block to `$VIBE_HOME/AGENTS.md`. Each tool is a self-contained folder with a `tool.ts` exporting its `session` rule, `reminder` line, optional `gates` / `gate` / `after` hooks, binary `needs`, doctor `checks`, and optional `SKILL.md`. `mango-mem` and `mango-wiki` share the generic markdown store in `core/store.ts` (frontmatter, path-glob matching, worktree-aware project buckets via `git rev-parse --git-common-dir` in `core/paths.ts`, and the CLI flag parser in `core/cli.ts`); `core/inbox.ts` provides the non-blocking `mango inbox --json` drain used by the worker inbox hook. The installer registers no stop hooks: rules reach the agent through the session prompt and the per-turn reminders.
 
 ## Development and Releases
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { NAMES, REMOVED, changesFiles, selection } from "../core/tools.ts";
+import { NAMES, REMOVED, selection } from "../core/tools.ts";
 
 const TOOLS_ROOT = join(import.meta.dir, "..");
 const SETUP_ENTRY = join(TOOLS_ROOT, "core", "setup.ts");
@@ -81,21 +81,6 @@ describe("tool registry and legacy bun-tools cleanup", () => {
       JSON.stringify({ "bun-tools": "on", "mango-mem": "on", "memory-md": "off", "mango-ade": "off" }),
     );
     expect(selection()).toEqual({ "mango-mem": "on", "mango-ade": "off" });
-  });
-
-  test("changesFiles only matches direct edit and write calls outside config", () => {
-    const configPath = join(tempDir, ".config", "mango-tools", "memory", "proj", "note.md");
-    expect(changesFiles({ kind: "edit", name: "Edit", command: "", path: "/tmp/src/a.ts", harnessPath: false })).toBe(true);
-    expect(changesFiles({ kind: "write", name: "Write", command: "", path: configPath, harnessPath: false })).toBe(false);
-    expect(
-      changesFiles({
-        kind: "shell",
-        name: "Bash",
-        command: 'edit("a.ts", "x", "y")',
-        path: "",
-        harnessPath: false,
-      }),
-    ).toBe(false);
   });
 
   test("mango-tools run exits non-zero with usage", () => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { canonicalAdapter, detectedAdapters, discoverAdapterIds, loadAdapters } from "../adapters/registry.ts";
 import { spawnSync } from "node:child_process";
 import { checkPrerequisites, formatPrerequisitesError } from "../bin.js";
@@ -130,7 +130,8 @@ describe("provider adapters install, hooks, skills, and auth", () => {
 
     const settings = JSON.parse(readFileSync(join(claudeDir, "settings.json"), "utf8"));
     expect(settings.theme).toBe("dark");
-    expect(settings.hooks.Stop.length).toBe(2);
+    expect(settings.hooks.Stop.length).toBe(1);
+    expect(settings.hooks.UserPromptSubmit.length).toBe(1);
     expect(existsSync(join(claudeDir, "skills", "sample-skill", "SKILL.md"))).toBe(true);
 
     claude.install([], false);
@@ -183,6 +184,75 @@ describe("provider adapters install, hooks, skills, and auth", () => {
   });
 });
 
+describe("installed hooks are session and turn reminders, never stop hooks", () => {
+  const tools = (): Tool[] => [{ name: "sample-tool", description: "Sample tool", gates: ["shell"] }];
+  const harnesses = [
+    { id: "claude", events: ["PostToolUse", "PreToolUse", "SessionStart", "UserPromptSubmit"], stop: "Stop", read: () => JSON.parse(readFileSync(join(tempDir, ".claude", "settings.json"), "utf8")).hooks },
+    { id: "gemini", events: ["AfterTool", "BeforeAgent", "BeforeTool", "SessionStart"], stop: "AfterAgent", read: () => JSON.parse(readFileSync(join(tempDir, ".gemini", "settings.json"), "utf8")).hooks },
+    { id: "antigravity", events: ["PostToolUse", "PreInvocation", "PreToolUse", "SessionStart"], stop: "Stop", read: () => JSON.parse(readFileSync(join(tempDir, ".gemini", "config", "hooks.json"), "utf8"))["mango-tools"] },
+  ];
+
+  for (const harness of harnesses) {
+    test(`${harness.id} registers the session and per-turn reminder hooks and no ${harness.stop} hook`, async () => {
+      const [adapter] = await loadAdapters(TOOLS_ROOT, [harness.id]);
+      adapter.install(tools(), true);
+      const hooks = harness.read();
+      expect(Object.keys(hooks).sort()).toEqual(harness.events);
+      expect(hooks).not.toHaveProperty(harness.stop);
+    });
+
+    test(`${harness.id} install removes a registered ${harness.stop} hook of mango-tools and keeps the user's`, async () => {
+      const [adapter] = await loadAdapters(TOOLS_ROOT, [harness.id]);
+      const stale = { type: "command", command: `bun ${join(tempDir, ".config", "mango-tools", "adapters", harness.id, "hooks.ts")}`, timeout: 10 };
+      const user = { type: "command", command: "echo user" };
+      const file =
+        harness.id === "antigravity"
+          ? join(tempDir, ".gemini", "config", "hooks.json")
+          : join(harness.id === "claude" ? join(tempDir, ".claude") : join(tempDir, ".gemini"), "settings.json");
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(
+        file,
+        JSON.stringify(
+          harness.id === "antigravity"
+            ? { "mango-tools": { [harness.stop]: [stale] }, mine: { [harness.stop]: [user] } }
+            : { hooks: { [harness.stop]: [{ hooks: [stale] }, { hooks: [user] }] } },
+        ),
+      );
+      adapter.install(tools(), true);
+      adapter.install(tools(), true);
+      const written = JSON.parse(readFileSync(file, "utf8"));
+      if (harness.id === "antigravity") {
+        expect(written.mine[harness.stop]).toEqual([user]);
+        expect(written["mango-tools"]).not.toHaveProperty(harness.stop);
+      } else {
+        expect(written.hooks[harness.stop]).toEqual([{ hooks: [user] }]);
+      }
+    });
+  }
+
+  test("vibe registers session_start, pre_agent and post_tool and no stop-like hook", async () => {
+    const [vibe] = await loadAdapters(TOOLS_ROOT, ["vibe"]);
+    process.env.VIBE_HOME = join(tempDir, "vibe-home");
+    vibe.install(tools(), true);
+    const parsed = Bun.TOML.parse(readFileSync(join(tempDir, "vibe-home", "hooks.toml"), "utf8")) as any;
+    expect(parsed.hooks.map((hook: any) => hook.type).sort()).toEqual(["post_tool", "pre_agent", "session_start"]);
+  });
+
+  test("a Stop event delivered to an already registered hook script does nothing", () => {
+    const run = (entry: string, payload: object) =>
+      spawnSync(Bun.which("bun")!, [join(TOOLS_ROOT, entry)], { input: JSON.stringify(payload), env: { ...process.env }, encoding: "utf8" });
+    for (const [entry, payload] of [
+      ["adapters/claude/hooks.ts", { hook_event_name: "Stop", session_id: "s", cwd: tempDir }],
+      ["adapters/gemini/hooks.ts", { hook_event_name: "AfterAgent", session_id: "s", cwd: tempDir }],
+      ["adapters/antigravity/hooks.ts", { hookEventName: "Stop", conversationId: "s", cwd: tempDir }],
+    ] as const) {
+      const res = run(entry, payload);
+      expect(res.status).toBe(0);
+      expect(res.stdout).toBe("");
+    }
+  });
+});
+
 describe("orchestration provider profiles and doctor", () => {
   test("loads all seven orchestration provider profiles and resolves aliases", () => {
     expect(listProviders()).toEqual(["antigravity", "claude", "codex", "cursor", "gemini", "opencode", "vibe"]);
@@ -204,17 +274,14 @@ describe("orchestration provider profiles and doctor", () => {
       cwd: tempDir,
       model: "gpt-5.4",
       role: undefined,
-      turnStarted: Date.now(),
-      response: () => "",
       mine: {},
-      turn: {},
     });
     expect(text).toContain("--provider codex");
     expect(text).toContain("gpt-5.4");
   });
 
   test("worker sessions are told to read and save memory and wiki, and bot workers report to their bot", () => {
-    const ctx = { harness: "claude", cwd: tempDir, model: "m", role: undefined, turnStarted: Date.now(), response: () => "", mine: {}, turn: {} };
+    const ctx = { harness: "claude", cwd: tempDir, model: "m", role: undefined, mine: {} };
     process.env.MANGO_PARENT = "155";
     const child = orchestration.session!(ctx);
     for (const expected of ["mango-mem for <path>", "mango-wiki for <path>", "mango-mem set", "mango-wiki set", 'mango send "$MANGO_PARENT"']) expect(child).toContain(expected);
