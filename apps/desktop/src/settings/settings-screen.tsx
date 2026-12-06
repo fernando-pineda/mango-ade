@@ -1,18 +1,14 @@
 import { BellIcon } from "@/components/animate-ui/icons/bell"
 import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
 import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
 import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
-import { MicIcon } from "@/components/animate-ui/icons/mic"
 import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { Icon } from "@/mods/api"
 import { settingsSectionStore, type SettingsSection } from "@/state/view"
 
-import { AgentsSection } from "./agents-section"
-import { DictationSection } from "./dictation-section"
 import { MachinesSection } from "./machines-section"
 import { ModsSection } from "./mods-section"
 import { NotificationsSection } from "./notifications-section"
@@ -25,9 +21,7 @@ import { useSettings } from "./use-settings"
 const SECTIONS = [
   { id: "skill", title: "Skill", icon: SparklesIcon },
   { id: "machines", title: "Machines", icon: CircuitBoardIcon },
-  { id: "agents", title: "Agents", icon: BotIcon },
   { id: "providers", title: "Providers", icon: LayersIcon },
-  { id: "dictation", title: "Dictation", icon: MicIcon },
   { id: "notifications", title: "Notifications", icon: BellIcon },
   { id: "updates", title: "Updates", icon: CloudDownloadIcon },
   { id: "usage", title: "Usage", icon: GaugeIcon },
@@ -66,14 +60,8 @@ export function SettingsScreen() {
             <TabsContent value="machines">
               <MachinesSection settings={settings} onSaved={reload} />
             </TabsContent>
-            <TabsContent value="agents">
-              <AgentsSection />
-            </TabsContent>
             <TabsContent value="providers">
               <ProvidersSection />
-            </TabsContent>
-            <TabsContent value="dictation">
-              <DictationSection />
             </TabsContent>
             <TabsContent value="notifications">
               <NotificationsSection />

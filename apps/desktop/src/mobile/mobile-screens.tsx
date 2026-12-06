@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState } from "react"
 import { newAgent, newBotWorker } from "@/actions"
 import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
 import { BellIcon } from "@/components/animate-ui/icons/bell"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
 import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
 import { EyeIcon } from "@/components/animate-ui/icons/eye"
@@ -49,7 +48,6 @@ import { isConnected, placeText } from "@/lib/place-status"
 import { report } from "@/lib/report"
 import { cn } from "@/lib/utils"
 import type { Icon } from "@/mods/api"
-import { AgentsSection } from "@/settings/agents-section"
 import { MachinesSection } from "@/settings/machines-section"
 import { NotificationsSection } from "@/settings/notifications-section"
 import { ProvidersSection } from "@/settings/providers-section"
@@ -688,12 +686,11 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   )
 }
 
-type MobileSettingsTab = "machines" | "skill" | "agents" | "providers" | "notifications" | "updates" | "usage"
+type MobileSettingsTab = "machines" | "skill" | "providers" | "notifications" | "updates" | "usage"
 
 const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon }[] = [
   { id: "machines", label: "Machines", icon: CircuitBoardIcon },
   { id: "skill", label: "Skill", icon: SparklesIcon },
-  { id: "agents", label: "Agents", icon: BotIcon },
   { id: "providers", label: "Providers", icon: LayersIcon },
   { id: "notifications", label: "Alerts", icon: BellIcon },
   { id: "updates", label: "Updates", icon: CloudDownloadIcon },
@@ -702,7 +699,6 @@ const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon
 
 function mobileTabForSection(section: SettingsSection): MobileSettingsTab {
   switch (section) {
-    case "agents":
     case "providers":
     case "notifications":
     case "updates":
@@ -775,8 +771,6 @@ export function MobileSettingsScreen({
             <p className="text-white/50">Loading…</p>
           ) : tab === "skill" ? (
             <SkillSection settings={settings} onSaved={onSaved} />
-          ) : tab === "agents" ? (
-            <AgentsSection />
           ) : tab === "providers" ? (
             <ProvidersSection />
           ) : tab === "notifications" ? (

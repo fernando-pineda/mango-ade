@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-async function startApp() {
+async function startApp(closeSession = vi.fn<(place: string, id: number) => Promise<void>>(() => Promise.resolve())) {
   vi.resetModules()
+  vi.doMock("@/lib/ipc", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/ipc")>()), closeSession }))
   const places = await import("@/state/places")
   places.placesStore.set({
     places: [],
@@ -36,10 +37,10 @@ async function startApp() {
 
 describe("close confirmation", () => {
   beforeEach(() => {
-    localStorage.removeItem("mango.confirm-close.v1")
+    localStorage.clear()
   })
 
-  it("asks before closing by default and names how many sessions close", async () => {
+  it("asks before closing and names how many sessions close", async () => {
     const app = await startApp()
     app.requestClose("host:4")
     expect(app.closeRequestStore.get()).toEqual({ key: "host:4", name: "agent", sessions: 2 })
@@ -48,31 +49,32 @@ describe("close confirmation", () => {
     expect(app.closeRequestStore.get()).toEqual({ key: "host:5", name: "worker", sessions: 1 })
   })
 
-  it("keeps asking when the confirmed close fails, even with Don't show again", async () => {
+  it("opens no dialog for a session that is gone", async () => {
     const app = await startApp()
-    await expect(app.confirmClose("host:4", true)).rejects.toThrow()
-    expect(app.confirmCloseStore.get()).toBe(true)
-
-    const restarted = await startApp()
-    expect(restarted.confirmCloseStore.get()).toBe(true)
-  })
-
-  it("opens no dialog when the confirmation is off", async () => {
-    const app = await startApp()
-    app.confirmCloseStore.set(false)
-    app.requestClose("host:4")
+    app.requestClose("host:99")
     expect(app.closeRequestStore.get()).toBeNull()
   })
 
-  it("keeps the Settings switch across restarts", async () => {
-    const first = await startApp()
-    first.confirmCloseStore.set(false)
-    const second = await startApp()
-    expect(second.confirmCloseStore.get()).toBe(false)
+  it("closes the session once confirmed", async () => {
+    const closeSession = vi.fn<(place: string, id: number) => Promise<void>>(() => Promise.resolve())
+    const app = await startApp(closeSession)
+    await app.confirmClose("host:5")
+    expect(closeSession).toHaveBeenCalledExactlyOnceWith("host", 5)
+  })
 
-    second.confirmCloseStore.set(true)
-    const third = await startApp()
-    third.requestClose("host:4")
-    expect(third.closeRequestStore.get()).toMatchObject({ key: "host:4" })
+  it("keeps asking when the confirmed close fails", async () => {
+    const closeSession = vi.fn<(place: string, id: number) => Promise<void>>(() => Promise.reject(new Error("refused")))
+    const app = await startApp(closeSession)
+    await expect(app.confirmClose("host:4")).rejects.toThrow("refused")
+    app.closeRequestStore.set(null)
+    app.requestClose("host:4")
+    expect(app.closeRequestStore.get()).toMatchObject({ key: "host:4" })
+  })
+
+  it("ignores a stored preference that turned the confirmation off", async () => {
+    localStorage.setItem("mango.confirm-close.v1", "false")
+    const app = await startApp()
+    app.requestClose("host:4")
+    expect(app.closeRequestStore.get()).toMatchObject({ key: "host:4" })
   })
 })
