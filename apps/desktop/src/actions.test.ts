@@ -25,6 +25,7 @@ const BOT: Bot = {
     effort: null,
     soul: "",
     instructions: "",
+    extra_args: "",
   },
 }
 
