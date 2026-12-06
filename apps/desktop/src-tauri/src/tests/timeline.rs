@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mango_client::Client;
 use mango_protocol::bus::{Bus, BusRequest, BusResponse};
@@ -28,6 +28,20 @@ fn places(host: &Host, place: PlaceId) -> Places {
         Arc::new(|_: &_| {}),
         Arc::new(|_: &PlaceId| {}),
     )
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+}
+
+async fn next_ms() {
+    let stamped = now_ms();
+    while now_ms() <= stamped {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 async fn report(client: &mut Client, session: SessionId, state: AgentState, text: Option<&str>) {
@@ -104,24 +118,24 @@ async fn lists_every_kind_in_order(place: PlaceId) {
     assert_eq!(added, VaultResponse::Stored);
 
     report(&mut client, agent, AgentState::Working, Some("tests")).await;
-    tokio::time::sleep(STEP).await;
+    next_ms().await;
     send(&mut client, None, agent, "please review").await;
-    tokio::time::sleep(STEP).await;
+    next_ms().await;
     reveal(&mut client, Some(agent)).await;
     reveal(&mut client, None).await;
     let unlisted = SessionId(other.0 + 1);
     reveal(&mut client, Some(unlisted)).await;
     stored(&mut client, agent, 2).await;
-    tokio::time::sleep(STEP).await;
+    next_ms().await;
     daemon.record(unlisted, TimelineEvent::Computer("click".to_owned()));
     daemon.record(
         agent,
         TimelineEvent::Computer("open https://example.com/docs".to_owned()),
     );
     stored(&mut client, agent, 3).await;
-    tokio::time::sleep(STEP).await;
+    next_ms().await;
     send(&mut client, Some(agent), other, "done reviewing").await;
-    tokio::time::sleep(STEP).await;
+    next_ms().await;
     report(&mut client, agent, AgentState::Waiting, None).await;
     report(&mut client, other, AgentState::Working, None).await;
 
@@ -204,8 +218,9 @@ async fn timeline_of_an_exited_done_agent_keeps_its_messages() {
     let agent = host.create("read line").await;
     let mut client = Client::connect_unix(&host.socket()).await.unwrap();
     report(&mut client, agent, AgentState::Working, None).await;
-    tokio::time::sleep(STEP).await;
+    next_ms().await;
     send(&mut client, None, agent, "finish up").await;
+    next_ms().await;
     let input = client
         .request::<Session>(SessionRequest::Input {
             session: agent,
