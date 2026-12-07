@@ -81,8 +81,8 @@ export function MobileTerminal({
     scheduler.setPaused(pausedRef.current)
     schedulerRef.current = scheduler
 
-    const rect = containerRef.current?.getBoundingClientRect()
-    if (rect && rect.width > 0 && rect.height > 0) {
+    const rect = slot.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) {
       scheduler.fitImmediate({ width: rect.width, height: rect.height })
     }
     return () => {

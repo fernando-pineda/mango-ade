@@ -6,9 +6,10 @@ import type { PromptInputCommand, PromptInputMessage } from "@/components/ai-ele
 import { pasteFiles, sendInput } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import type { SessionEntry } from "@/state/places"
+import { bracketedPasteEnabled } from "@/terminal/warm-terminals"
 
 import { MobileComposer, type ComposerAction } from "./mobile-composer"
-import { encodeTerminalPrompt, encodeTouchKey } from "./mobile-places"
+import { enqueueTerminalSend, encodeTouchKey, submitTerminalPrompt } from "./mobile-places"
 
 const SESSION_COMMANDS: readonly PromptInputCommand[] = [
   { id: "clear", name: "clear", description: "Clear terminal output", insert: "/clear" },
@@ -58,10 +59,13 @@ export function MobileSessionInput({
         if (text.length > 0) parts.push(text)
         const combined = parts.join(" ").trim()
         if (combined.length === 0) return
-        sendInput(place, id, encodeTerminalPrompt(combined)).catch(report)
+        const bracketed = bracketedPasteEnabled(entry.key)
+        enqueueTerminalSend(entry.key, () =>
+          submitTerminalPrompt((bytes) => sendInput(place, id, bytes), combined, bracketed),
+        ).catch(report)
       }}
       onTouchKey={(key) => {
-        sendInput(place, id, encodeTouchKey(key.sequence)).catch(report)
+        enqueueTerminalSend(entry.key, () => sendInput(place, id, encodeTouchKey(key.sequence))).catch(report)
       }}
     />
   )

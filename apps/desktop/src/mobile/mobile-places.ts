@@ -89,8 +89,35 @@ export function agentFamily(
   return family
 }
 
-export function encodeTerminalPrompt(text: string): Uint8Array {
-  return encoder.encode(text.replace(/\r?\n/g, "\r") + "\r")
+export const PROMPT_SETTLE_MS = 300
+
+export function encodeTerminalPaste(text: string, bracketed: boolean): Uint8Array {
+  const body = text.replace(/\r?\n/g, "\r")
+  return encoder.encode(bracketed ? `\x1b[200~${body}\x1b[201~` : body)
+}
+
+export async function submitTerminalPrompt(
+  send: (bytes: Uint8Array) => Promise<unknown>,
+  text: string,
+  bracketed: boolean,
+): Promise<void> {
+  await send(encodeTerminalPaste(text, bracketed))
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, PROMPT_SETTLE_MS)
+  })
+  await send(encodeTouchKey("\r"))
+}
+
+const sendQueues = new Map<SessionKey, Promise<void>>()
+
+export function enqueueTerminalSend(key: SessionKey, task: () => Promise<void>): Promise<void> {
+  const next = (sendQueues.get(key) ?? Promise.resolve()).catch(() => undefined).then(task)
+  sendQueues.set(key, next)
+  const release = () => {
+    if (sendQueues.get(key) === next) sendQueues.delete(key)
+  }
+  next.then(release, release)
+  return next
 }
 
 export function encodeTouchKey(sequence: string): Uint8Array {
