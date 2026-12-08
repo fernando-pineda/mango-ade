@@ -1,21 +1,21 @@
-import { RiFullscreenLine, RiRobot2Line } from "@remixicon/react"
+import { RiRobot2Line } from "@remixicon/react"
 import { useEffect, useRef } from "react"
 
-import { Button } from "@/components/base/buttons/button"
 import type { PlaceId } from "@/lib/ipc"
+import { placesStore } from "@/state/places"
 import { useBox } from "@/terminal/terminal-area"
 import { TerminalPane } from "@/terminal/terminal-pane"
 
+import { BotBrowserPip } from "./bot-browser-pip"
 import { BotStatusAvatar } from "./bot-avatar"
 import { botSubtitle, BotTerminalStart, useBotPanels, useBotTerminal, useBotViewed } from "./bot-terminal"
 import { BotHeaderMenu, type BotHeaderMenuHandlers } from "./header-menu"
 import type { ListedBot, Provider } from "./ipc"
 import { botsStore, loadProviders, shownBotStore } from "./store"
-export function BotHeaderActions(handlers: BotHeaderMenuHandlers) {
+export function BotHeaderActions({ onOpenTasks, onEditBot, onDeleteBot }: Omit<BotHeaderMenuHandlers, "onOpenScreen">) {
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      <Button aria-label="View screen" title="View screen" variant="quiet" size="small" iconOnly leadingIcon={RiFullscreenLine} onClick={handlers.onOpenScreen} />
-      <BotHeaderMenu {...handlers} />
+      <BotHeaderMenu onDeleteBot={onDeleteBot} onEditBot={onEditBot} onOpenTasks={onOpenTasks} />
     </div>
   )
 }
@@ -33,8 +33,9 @@ function TerminalBody({ place, session, focused }: { place: PlaceId; session: nu
 function BotPane({ place, listed, providers }: { place: PlaceId; listed: ListedBot; providers: readonly Provider[] | null }) {
   const { bot } = listed
   const terminal = useBotTerminal(place, listed.terminal)
-  const { handlers, dialogs, covered } = useBotPanels(place, bot)
+  const { handlers, dialogs, openScreen, screenOpen, covered } = useBotPanels(place, bot)
   useBotViewed(place, bot.id, listed.terminal)
+  const canBrowse = placesStore.use((state) => state.displays.has(place))
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-bot-state={terminal?.session.state ?? "idle"}>
       <div className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
@@ -45,13 +46,16 @@ function BotPane({ place, listed, providers }: { place: PlaceId; listed: ListedB
         </div>
         <BotHeaderActions {...handlers} />
       </div>
-      {terminal === undefined ? (
-        <div className="min-h-0 flex-1">
-          <BotTerminalStart bot={bot} place={place} />
-        </div>
-      ) : (
-        <TerminalBody focused={!covered} place={place} session={terminal.session.id} />
-      )}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {terminal === undefined ? (
+          <div className="min-h-0 flex-1">
+            <BotTerminalStart bot={bot} place={place} />
+          </div>
+        ) : (
+          <TerminalBody focused={!covered} place={place} session={terminal.session.id} />
+        )}
+        {!screenOpen && <BotBrowserPip bot={bot.id} paused={!canBrowse} place={place} onOpen={openScreen} />}
+      </div>
       {dialogs}
     </div>
   )
