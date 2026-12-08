@@ -286,6 +286,9 @@ describe("orchestration provider profiles and doctor", () => {
     const child = orchestration.session!(ctx);
     for (const expected of ["mango-mem for <path>", "mango-wiki for <path>", "mango-mem set", "mango-wiki set", 'mango send "$MANGO_PARENT"']) expect(child).toContain(expected);
     expect(orchestration.reminder!(ctx)).toContain("save decisions to mango-mem and this task's E2E outcome and lessons to mango-wiki");
+    expect(child).toContain("optional helpers");
+    expect(child).toContain("Review: review the full diff once");
+    expect(child).not.toMatch(/\b(NEVER|ONLY|HYGIENE)\b/);
     delete process.env.MANGO_PARENT;
     process.env.MANGO_BOT = "7";
     const botWorker = orchestration.session!(ctx);
@@ -293,7 +296,9 @@ describe("orchestration provider profiles and doctor", () => {
     expect(botWorker).toContain("mango-wiki set");
     expect(botWorker).not.toContain("Triage:");
     delete process.env.MANGO_BOT;
-    expect(orchestration.session!(ctx)).toContain("Triage:");
+    const coordinator = orchestration.session!(ctx);
+    expect(coordinator).toContain("Triage:");
+    expect(coordinator).not.toMatch(/\b(NEVER|ONLY|HYGIENE)\b/);
   });
 
   test("doctor requirements fail only if zero provider CLIs are installed", async () => {
