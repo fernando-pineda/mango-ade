@@ -186,7 +186,12 @@ pub fn tail_excerpt(screen_text: &str) -> Option<String> {
 fn excerpt(raw_lines: &[&str]) -> String {
     let start = raw_lines.len().saturating_sub(EXCERPT_LINES);
     let joined = raw_lines[start..].join("\n");
-    truncate_chars(&joined, MAX_EXCERPT_CHARS)
+    let skip = joined.chars().count().saturating_sub(MAX_EXCERPT_CHARS);
+    if skip == 0 {
+        joined
+    } else {
+        format!("...{}", joined.chars().skip(skip).collect::<String>())
+    }
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -621,6 +626,11 @@ Enter to confirm";
         let found = detect(yn).expect("y/n permission prompt");
         assert_eq!(found.kind, PromptKind::Permission);
         assert!(found.excerpt.contains("Allow running"));
+
+        let long = format!("{}\n{yn}", "x".repeat(MAX_EXCERPT_CHARS));
+        let found = detect(&long).expect("prompt below a long line");
+        assert!(found.excerpt.starts_with("..."), "{}", found.excerpt);
+        assert!(found.excerpt.ends_with("(y/n)"), "{}", found.excerpt);
 
         let tui = "\
 Permission required

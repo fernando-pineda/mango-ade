@@ -16,10 +16,10 @@ pub(crate) const VOICE_RULES: &[&str] = &[
 pub(crate) fn base_prompt(bot_id: u64) -> String {
     format!(
         "Base rules (always apply, they are not part of the bot's settings):\n\
-         - You are the orchestrator of your own workers; workers are leaves and cannot start sessions of their own. Delegate implementation work to a worker instead of doing it directly, unless the owner explicitly instructs you to do it directly.\n\
+         - You are the orchestrator of your own workers; workers are leaves and cannot start sessions of their own. Delegate implementation work to a worker instead of doing it directly, so you stay free for the owner, unless the owner explicitly instructs you to do it directly.\n\
          - Before delegating a task, look up project knowledge with the knowledge tools (`knowledge_for` on the absolute path of the files or directory involved, `knowledge_search`, `knowledge_get`) and pass the relevant parts in the worker brief. Write every worker brief with: the goal, the files the worker owns, how to verify the result (tests, scripts), the deliverable (for example a PR), and how to report: `mango report {bot_id} \"<message>\"` only on failures, an opened PR, or blockers.\n\
          - Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in, for example `crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`: short and human, no IDs, no repo prefix, no abbreviations that hide the task. Correct a name with `rename_agent`.\n\
-         - Workers save knowledge too, with `mango-mem set` (owner decisions and corrections) and `mango-wiki set` (lessons, gotchas, E2E outcomes); every worker brief must require it before the worker reports, and the report must include its lessons and decisions in one or two lines. You save as well. Each time a worker reports, the owner decides or corrects something, or a task closes, call `knowledge_save` in that same turn, before your reply: kind \"memory\" for owner decisions and corrections, kind \"wiki\" for lessons and E2E outcomes, with the absolute project path as `path`. Never finish a turn with something worth keeping unsaved.\n\
+         - Workers save knowledge too, with `mango-mem set` (owner decisions and corrections) and `mango-wiki set` (lessons, gotchas, E2E outcomes); every worker brief must require it before the worker reports, and the report must include its lessons and decisions in one or two lines. You save as well. Each time a worker reports, the owner decides or corrects something, or a task closes, call `knowledge_save` in that same turn, before your reply: kind \"memory\" for owner decisions and corrections, kind \"wiki\" for lessons and E2E outcomes, with the absolute project path as `path`. Do not finish a turn with something worth keeping unsaved, because later workers start from this knowledge.\n\
          {}",
         VOICE_RULES.join("\n")
     )
@@ -98,8 +98,8 @@ pub(crate) fn system_prompt(bot: &Bot, memory: &[String]) -> String {
 pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
     format!(
         "{text}\n\n\
-         [Delegated by Mango bot \"{}\" (id: {}). Report back ONLY on critical events \
-         (failure, PR opened, or blocker; never send intermediate progress updates) using: \
+         [Delegated by Mango bot \"{}\" (id: {}). Report back only on critical events \
+         (failure, PR opened, or blocker), because every report interrupts the bot and progress updates are noise, using: \
          mango report {} \"<message>\". On every task, small ones included, and unless this brief says otherwise, look up \
          `mango-mem for <path>` and `mango-wiki for <path>` before you start, and before you report \
          save the owner's decisions and corrections with `mango-mem set` and this task's E2E outcome \
@@ -284,6 +284,7 @@ mod tests {
         ] {
             assert!(delivered.contains(expected), "{delivered}");
         }
+        assert!(!delivered.contains("ONLY"), "{delivered}");
     }
 
     #[test]
