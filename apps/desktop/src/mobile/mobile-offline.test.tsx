@@ -14,6 +14,11 @@ vi.mock("@/bots/ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
+vi.mock("@/lib/ipc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/ipc")>()),
+  reconnectPlace: vi.fn(() => Promise.resolve()),
+}))
+
 vi.mock("open-bot-avatar/dom", () => ({
   mountAvatar: () => ({
     update: () => {},
@@ -23,7 +28,7 @@ vi.mock("open-bot-avatar/dom", () => ({
 
 import { botProviders, listBots, type Bot } from "@/bots/ipc"
 import { botsStore, shownBotStore } from "@/bots/store"
-import type { PlaceSnapshot } from "@/lib/ipc"
+import { reconnectPlace, type PlaceSnapshot } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 
@@ -31,6 +36,7 @@ import { MobileAgentView } from "./mobile-agent-view"
 import { MobileBotView } from "./mobile-bot-view"
 import { MobileDrawer } from "./mobile-drawer"
 import { offlineBannerMessage } from "./mobile-places"
+import { RECONNECT_STALL_MS } from "./mobile-reconnect"
 
 const HOST_BOT: Bot = {
   id: 1,
@@ -517,6 +523,70 @@ describe("mobile offline resilience", () => {
     }
   })
 
+  it("shows a Reconnect action in the agent view and drawer when the Host drops or stalls, and asks the backend to reconnect", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const harness = createDomHarness()
+    shownBotStore.set({ place: "host", bot: HOST_BOT.id })
+    const root = createRoot(harness.container)
+    const reconnectButtons = () => harness.findAll((el) => el.getAttribute("data-mobile-reconnect") !== null)
+    const setHost = async (status: PlaceSnapshot["status"]) => {
+      await act(async () => {
+        placesStore.set({ places: [hostSnapshot(status)], sessions: new Map(), displays: new Set() })
+        await flush()
+      })
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <div>
+            <MobileBotView onOpenDrawer={() => {}} />
+            <MobileDrawer activeSessionKey={null} hostConfigured open onClose={() => {}} onSelectSession={() => {}} />
+          </div>,
+        )
+        await flush()
+      })
+      expect(reconnectButtons()).toHaveLength(0)
+
+      await setHost({ kind: "lost", reason: "socket suspended in background" })
+      expect(reconnectButtons()).toHaveLength(2)
+      expect(reconnectButtons()[0]?.textContent).toBe("Reconnect")
+
+      await act(async () => {
+        reconnectButtons()[0]?.click()
+        await flush()
+      })
+      expect(vi.mocked(reconnectPlace).mock.calls).toEqual([["host"]])
+
+      await setHost({ kind: "connecting" })
+      expect(harness.text()).toContain("Connecting to Host…")
+      expect(reconnectButtons()).toHaveLength(0)
+      await act(async () => {
+        vi.advanceTimersByTime(RECONNECT_STALL_MS - 1)
+        await flush()
+      })
+      expect(reconnectButtons()).toHaveLength(0)
+      await act(async () => {
+        vi.advanceTimersByTime(1)
+        await flush()
+      })
+      expect(reconnectButtons()).toHaveLength(2)
+
+      await setHost({ kind: "connected", daemonVersion: "1.3.1", display: false })
+      expect(reconnectButtons()).toHaveLength(0)
+      expect(harness.find((el) => el.getAttribute("data-screen") === "mobile-bot")).not.toBeNull()
+
+      await setHost({ kind: "connecting" })
+      expect(reconnectButtons()).toHaveLength(0)
+    } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+      vi.useRealTimers()
+    }
+  })
+
   it("offers a New session menu and both start buttons on the empty mobile agent view when connected", () => {
     createDomHarness()
     const html = renderToStaticMarkup(
@@ -571,6 +641,7 @@ describe("mobile offline resilience", () => {
 
     expect(html).toContain('data-mobile-offline-banner=""')
     expect(html).toContain("Connection lost — reconnecting…")
+    expect(html).toContain('data-mobile-reconnect=""')
     expect(html).toContain("Offline — waiting to reconnect")
   })
 })

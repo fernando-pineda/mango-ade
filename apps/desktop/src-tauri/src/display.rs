@@ -409,6 +409,7 @@ async fn stream(
     let mut lost = false;
     let mut backoff = Backoff::default();
     let mut foreground = connector.foreground();
+    let mut reconnect = connector.reconnects();
     loop {
         let stop = follow(
             &connector,
@@ -440,7 +441,7 @@ async fn stream(
                     }
                     lost = true;
                 }
-                if !wait_retry(&mut backoff, &mut foreground).await {
+                if !wait_retry(&mut backoff, &mut foreground, &mut reconnect).await {
                     return;
                 }
             }

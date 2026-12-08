@@ -715,6 +715,10 @@ export async function setAppForeground(active: boolean): Promise<void> {
   await invoke("set_app_foreground", { active })
 }
 
+export async function reconnectPlace(place: PlaceId): Promise<void> {
+  await invoke("reconnect_place", { place })
+}
+
 export async function latestRelease(): Promise<string | null> {
   const response = await fetch(RELEASES_URL, { headers: { Accept: "application/vnd.github+json" } })
   if (response.status === 404) return null

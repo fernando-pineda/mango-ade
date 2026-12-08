@@ -1043,6 +1043,11 @@ pub fn set_app_foreground(places: State<'_, Places>, active: bool) {
 }
 
 #[tauri::command]
+pub fn reconnect_place(places: State<'_, Places>, place: PlaceId) -> Result<(), CommandError> {
+    places.reconnect(place)
+}
+
+#[tauri::command]
 pub async fn install_app_update(app: AppHandle, tag: String) -> Result<(), CommandError> {
     crate::app_update::install_app_update(app, tag)
         .await

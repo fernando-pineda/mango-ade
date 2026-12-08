@@ -44,6 +44,7 @@ pub fn start(
         let mut last_reason = String::new();
         let mut backoff = Backoff::default();
         let mut foreground = connector.foreground();
+        let mut reconnect = connector.reconnects();
         loop {
             if !*foreground.borrow() {
                 if foreground.wait_for(|active| *active).await.is_err() {
@@ -65,7 +66,7 @@ pub fn start(
                 eprintln!("layout events from {place:?} stopped: {reason}");
                 last_reason = reason;
             }
-            if !wait_retry(&mut backoff, &mut foreground).await {
+            if !wait_retry(&mut backoff, &mut foreground, &mut reconnect).await {
                 break;
             }
         }

@@ -97,7 +97,7 @@ export function encodeTouchKey(sequence: string): Uint8Array {
   return encoder.encode(sequence)
 }
 
-function isPlaceList(
+export function isPlaceList(
   target: PlaceSnapshot | undefined | readonly PlaceSnapshot[],
 ): target is readonly PlaceSnapshot[] {
   return Array.isArray(target)

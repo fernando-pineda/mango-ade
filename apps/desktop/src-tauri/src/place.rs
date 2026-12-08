@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::net::SocketAddr;
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,7 +14,7 @@ use mango_protocol::session::{
 };
 use mango_protocol::update::{Update as UpdateFamily, UpdateRequest, UpdateResponse};
 use mango_protocol::{FamilyId, HandshakeError, RequestError, Side};
-use mango_transport::QuicConnection;
+use mango_transport::{HostCredentialPaths, QuicConnection};
 use serde::Serialize;
 #[cfg(not(target_os = "ios"))]
 use tokio::sync::Semaphore;
@@ -36,6 +38,9 @@ const IOS_ACTIVE_LIST_INTERVAL: Duration = Duration::from_secs(3);
 #[cfg(target_os = "ios")]
 const IOS_IDLE_LIST_INTERVAL: Duration = Duration::from_secs(10);
 const COMMAND_QUEUE: usize = 64;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Backoff {
@@ -63,6 +68,7 @@ impl Backoff {
 pub async fn wait_retry(
     backoff: &mut Backoff,
     foreground: &mut sync_watch::Receiver<bool>,
+    reconnect: &mut sync_watch::Receiver<()>,
 ) -> bool {
     if !*foreground.borrow() {
         if foreground.wait_for(|active| *active).await.is_err() {
@@ -74,6 +80,10 @@ pub async fn wait_retry(
     let delay = backoff.next_delay();
     tokio::select! {
         () = tokio::time::sleep(delay) => true,
+        changed = reconnect.changed() => {
+            backoff.reset();
+            changed.is_ok()
+        }
         changed = foreground.changed() => {
             if changed.is_err() {
                 return false;
@@ -292,12 +302,19 @@ pub struct Connector {
     gate: Arc<Semaphore>,
     quic: Arc<tokio::sync::Mutex<Option<QuicConnection>>>,
     foreground: sync_watch::Receiver<bool>,
+    reconnect: sync_watch::Receiver<()>,
     updating: sync_watch::Receiver<Option<String>>,
 }
 
 impl Connector {
     pub fn foreground(&self) -> sync_watch::Receiver<bool> {
         self.foreground.clone()
+    }
+
+    pub fn reconnects(&self) -> sync_watch::Receiver<()> {
+        let mut reconnect = self.reconnect.clone();
+        reconnect.mark_unchanged();
+        reconnect
     }
 
     pub fn is_updating(&self) -> bool {
@@ -328,48 +345,56 @@ impl Connector {
             Target::Quic {
                 address,
                 credential,
-            } => {
-                let existing = {
-                    let guard = self.quic.lock().await;
-                    guard.as_ref().filter(|conn| !conn.is_closed()).cloned()
-                };
-                if let Some(conn) = existing {
-                    match Client::from_quic(conn.clone()).await {
-                        Ok(client) => return Ok(client),
-                        Err(_) => {
-                            let mut guard = self.quic.lock().await;
-                            if guard
-                                .as_ref()
-                                .is_some_and(|cached| cached.stable_id() == conn.stable_id())
-                            {
-                                *guard = None;
-                            }
-                        }
-                    }
-                }
-                let conn = {
+            } => tokio::time::timeout(CONNECT_TIMEOUT, self.connect_quic(*address, credential))
+                .await
+                .unwrap_or_else(|_| Err(timed_out("connecting to the daemon"))),
+        }
+    }
+
+    async fn connect_quic(
+        &self,
+        address: SocketAddr,
+        credential: &HostCredentialPaths,
+    ) -> Result<Client, ClientError> {
+        let existing = {
+            let guard = self.quic.lock().await;
+            guard.as_ref().filter(|conn| !conn.is_closed()).cloned()
+        };
+        if let Some(conn) = existing {
+            match Client::from_quic(conn.clone()).await {
+                Ok(client) => return Ok(client),
+                Err(_) => {
                     let mut guard = self.quic.lock().await;
-                    if let Some(cached) = guard.as_ref().filter(|conn| !conn.is_closed()) {
-                        cached.clone()
-                    } else {
-                        let fresh = config::open_quic(*address, credential).await?;
-                        *guard = Some(fresh.clone());
-                        fresh
-                    }
-                };
-                match Client::from_quic(conn.clone()).await {
-                    Ok(client) => Ok(client),
-                    Err(error) => {
-                        let mut guard = self.quic.lock().await;
-                        if guard
-                            .as_ref()
-                            .is_some_and(|cached| cached.stable_id() == conn.stable_id())
-                        {
-                            *guard = None;
-                        }
-                        Err(error)
+                    if guard
+                        .as_ref()
+                        .is_some_and(|cached| cached.stable_id() == conn.stable_id())
+                    {
+                        *guard = None;
                     }
                 }
+            }
+        }
+        let conn = {
+            let mut guard = self.quic.lock().await;
+            if let Some(cached) = guard.as_ref().filter(|conn| !conn.is_closed()) {
+                cached.clone()
+            } else {
+                let fresh = config::open_quic(address, credential).await?;
+                *guard = Some(fresh.clone());
+                fresh
+            }
+        };
+        match Client::from_quic(conn.clone()).await {
+            Ok(client) => Ok(client),
+            Err(error) => {
+                let mut guard = self.quic.lock().await;
+                if guard
+                    .as_ref()
+                    .is_some_and(|cached| cached.stable_id() == conn.stable_id())
+                {
+                    *guard = None;
+                }
+                Err(error)
             }
         }
     }
@@ -411,6 +436,7 @@ enum Command {
 
 struct Place {
     connector: Connector,
+    reconnect: sync_watch::Sender<()>,
     commands: mpsc::Sender<Command>,
     input: mpsc::Sender<InputChunk>,
     updating: sync_watch::Sender<Option<String>>,
@@ -526,6 +552,11 @@ impl Places {
         Ok(config::save_local_remote_access(enabled)?)
     }
 
+    pub fn reconnect(&self, place: PlaceId) -> Result<(), CommandError> {
+        self.place(place)?.reconnect.send_replace(());
+        Ok(())
+    }
+
     pub fn set_foreground(&self, active: bool) {
         let _ = self.foreground.send_if_modified(|current| {
             if *current == active {
@@ -603,12 +634,14 @@ impl Places {
         self.board
             .insert(id.clone(), label, PlaceStatus::Connecting);
         let (updating_tx, updating_rx) = sync_watch::channel(None);
+        let (reconnect, reconnects) = sync_watch::channel(());
         let connector = Connector {
             target,
             #[cfg(not(target_os = "ios"))]
             gate: Arc::new(Semaphore::new(1)),
             quic: Arc::default(),
             foreground: self.foreground.subscribe(),
+            reconnect: reconnects,
             updating: updating_rx,
         };
         let (commands, queued) = mpsc::channel(COMMAND_QUEUE);
@@ -635,6 +668,7 @@ impl Places {
         );
         let place = Arc::new(Place {
             connector,
+            reconnect,
             commands,
             input,
             updating: updating_tx,
@@ -1094,6 +1128,7 @@ impl Board {
 
 enum Exit {
     Closed,
+    Reconnect,
     Failed(ClientError),
 }
 
@@ -1182,6 +1217,7 @@ async fn supervise(
     let mut was_connected = false;
     let mut backoff = Backoff::default();
     let mut foreground = connector.foreground();
+    let mut reconnect = connector.reconnects();
     let mut updating_deadline: Option<Instant> = None;
     loop {
         if !*foreground.borrow() {
@@ -1192,10 +1228,20 @@ async fn supervise(
             }
             backoff.reset();
         }
-        let error = match connector.connect().await {
+        let opened = tokio::select! {
+            opened = connector.connect() => opened,
+            changed = reconnect.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                restart(place.clone(), &connector, &board, &mut backoff).await;
+                continue;
+            }
+        };
+        let error = match opened {
             Ok(mut client) => {
                 let mut list_owned = true;
-                match list(&mut client, &mut list_owned).await {
+                match probe(&mut client, &mut list_owned).await {
                     Ok(sessions) => {
                         was_connected = true;
                         backoff.reset();
@@ -1243,11 +1289,16 @@ async fn supervise(
                             &mut commands,
                             &board,
                             &mut foreground,
+                            &mut reconnect,
                             &mut list_owned,
                         )
                         .await
                         {
                             Exit::Closed => return,
+                            Exit::Reconnect => {
+                                restart(place.clone(), &connector, &board, &mut backoff).await;
+                                continue;
+                            }
                             Exit::Failed(error) => error,
                         }
                     }
@@ -1256,6 +1307,9 @@ async fn supervise(
             }
             Err(error) => error,
         };
+        if is_timeout(&error) {
+            connector.close_quic().await;
+        }
         if let Some(target) = connector.updating_target() {
             let deadline =
                 *updating_deadline.get_or_insert_with(|| Instant::now() + UPDATING_TIMEOUT);
@@ -1282,10 +1336,37 @@ async fn supervise(
             updating.send_replace(None);
         }
         board.set_status(place.clone(), status_after(&error, was_connected));
-        if !refuse_commands_for(place.clone(), &mut commands, &mut backoff, &mut foreground).await {
-            return;
+        match refuse_commands_for(
+            place.clone(),
+            &mut commands,
+            &mut backoff,
+            &mut foreground,
+            &mut reconnect,
+        )
+        .await
+        {
+            Wait::Closed => return,
+            Wait::Retry => {}
+            Wait::Reconnect => restart(place.clone(), &connector, &board, &mut backoff).await,
         }
     }
+}
+
+async fn restart(place: PlaceId, connector: &Connector, board: &Board, backoff: &mut Backoff) {
+    connector.close_quic().await;
+    backoff.reset();
+    board.set_status(place, PlaceStatus::Connecting);
+}
+
+fn timed_out(action: &str) -> ClientError {
+    ClientError::Io(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("{action} timed out"),
+    ))
+}
+
+fn is_timeout(error: &ClientError) -> bool {
+    matches!(error, ClientError::Io(error) if error.kind() == io::ErrorKind::TimedOut)
 }
 
 async fn has_display(client: &mut Client) -> bool {
@@ -1301,15 +1382,20 @@ async fn serve(
     commands: &mut mpsc::Receiver<Command>,
     board: &Board,
     foreground: &mut sync_watch::Receiver<bool>,
+    reconnect: &mut sync_watch::Receiver<()>,
     list_owned: &mut bool,
 ) -> Exit {
     loop {
         let result = if !*foreground.borrow() {
             tokio::select! {
                 command = commands.recv() => match command {
-                    Some(command) => run(place.clone(), command, &mut client, board, list_owned).await,
+                    Some(command) => match execute(place.clone(), command, &mut client, board, list_owned, reconnect).await {
+                        Ok(result) => result,
+                        Err(exit) => return exit,
+                    },
                     None => return Exit::Closed,
                 },
+                changed = reconnect.changed() => return reconnect_exit(changed),
                 changed = foreground.changed() => {
                     if changed.is_ok() && *foreground.borrow() {
                         refresh(place.clone(), &mut client, board, list_owned).await
@@ -1323,9 +1409,13 @@ async fn serve(
             tokio::select! {
                 () = tokio::time::sleep(interval) => refresh(place.clone(), &mut client, board, list_owned).await,
                 command = commands.recv() => match command {
-                    Some(command) => run(place.clone(), command, &mut client, board, list_owned).await,
+                    Some(command) => match execute(place.clone(), command, &mut client, board, list_owned, reconnect).await {
+                        Ok(result) => result,
+                        Err(exit) => return exit,
+                    },
                     None => return Exit::Closed,
                 },
+                changed = reconnect.changed() => return reconnect_exit(changed),
                 changed = foreground.changed() => {
                     if changed.is_ok() && *foreground.borrow() {
                         refresh(place.clone(), &mut client, board, list_owned).await
@@ -1339,6 +1429,36 @@ async fn serve(
             return Exit::Failed(error);
         }
     }
+}
+
+async fn execute(
+    place: PlaceId,
+    command: Command,
+    client: &mut Client,
+    board: &Board,
+    list_owned: &mut bool,
+    reconnect: &mut sync_watch::Receiver<()>,
+) -> Result<Result<(), ClientError>, Exit> {
+    tokio::select! {
+        result = tokio::time::timeout(COMMAND_TIMEOUT, run(place, command, client, board, list_owned)) => {
+            Ok(result.unwrap_or_else(|_| Err(timed_out("the daemon request"))))
+        }
+        changed = reconnect.changed() => Err(reconnect_exit(changed)),
+    }
+}
+
+fn reconnect_exit(changed: Result<(), sync_watch::error::RecvError>) -> Exit {
+    if changed.is_ok() {
+        Exit::Reconnect
+    } else {
+        Exit::Closed
+    }
+}
+
+async fn probe(client: &mut Client, list_owned: &mut bool) -> Result<Vec<SessionDto>, ClientError> {
+    tokio::time::timeout(PROBE_TIMEOUT, list(client, list_owned))
+        .await
+        .unwrap_or_else(|_| Err(timed_out("listing sessions")))
 }
 
 async fn list(client: &mut Client, list_owned: &mut bool) -> Result<Vec<SessionDto>, ClientError> {
@@ -1373,7 +1493,7 @@ async fn refresh(
     board: &Board,
     list_owned: &mut bool,
 ) -> Result<(), ClientError> {
-    let sessions = list(client, list_owned).await?;
+    let sessions = probe(client, list_owned).await?;
     board.set_sessions(place, sessions);
     Ok(())
 }
@@ -1587,38 +1707,54 @@ async fn refuse_commands_for_duration(
     }
 }
 
+enum Wait {
+    Closed,
+    Retry,
+    Reconnect,
+}
+
+impl From<bool> for Wait {
+    fn from(active: bool) -> Self {
+        if active { Self::Retry } else { Self::Closed }
+    }
+}
+
 async fn refuse_commands_for(
     place: PlaceId,
     commands: &mut mpsc::Receiver<Command>,
     backoff: &mut Backoff,
     foreground: &mut sync_watch::Receiver<bool>,
-) -> bool {
+    reconnect: &mut sync_watch::Receiver<()>,
+) -> Wait {
     if !*foreground.borrow() {
         let active = refuse_commands_until_foreground(place, commands, foreground).await;
         backoff.reset();
-        return active;
+        return Wait::from(active);
     }
     let deadline = tokio::time::sleep(backoff.next_delay());
     tokio::pin!(deadline);
     loop {
         tokio::select! {
-            () = &mut deadline => return true,
+            () = &mut deadline => return Wait::Retry,
+            changed = reconnect.changed() => {
+                return if changed.is_ok() { Wait::Reconnect } else { Wait::Closed };
+            }
             changed = foreground.changed() => {
                 if changed.is_err() {
-                    return false;
+                    return Wait::Closed;
                 }
                 if *foreground.borrow() {
                     backoff.reset();
-                    return true;
+                    return Wait::Retry;
                 }
                 let active =
                     refuse_commands_until_foreground(place.clone(), commands, foreground).await;
                 backoff.reset();
-                return active;
+                return Wait::from(active);
             }
             command = commands.recv() => match command {
                 Some(command) => refuse_command(place.clone(), command),
-                None => return false,
+                None => return Wait::Closed,
             },
         }
     }
@@ -1686,7 +1822,10 @@ mod tests {
     use mango_client::ClientError;
     use mango_protocol::{FamilyId, FamilyVersionMismatch, RequestError};
 
-    use super::{Backoff, MAX_RETRY, PlaceStatus, RETRY, Update, status_after, wait_retry};
+    use super::{
+        Backoff, MAX_RETRY, PlaceStatus, RETRY, Update, is_timeout, status_after, timed_out,
+        wait_retry,
+    };
 
     #[test]
     fn backoff_doubles_up_to_cap_and_resets() {
@@ -1705,12 +1844,13 @@ mod tests {
     #[tokio::test]
     async fn wait_retry_pauses_in_background_and_wakes_immediately_on_foreground() {
         let (tx, mut rx) = sync_watch::channel(false);
+        let (_kick, mut reconnect) = sync_watch::channel(());
         let mut backoff = Backoff::default();
         let _ = backoff.next_delay();
         let _ = backoff.next_delay();
 
         let waiter = tokio::spawn(async move {
-            let resumed = wait_retry(&mut backoff, &mut rx).await;
+            let resumed = wait_retry(&mut backoff, &mut rx, &mut reconnect).await;
             (resumed, backoff.next_delay())
         });
 
@@ -1724,6 +1864,53 @@ mod tests {
             .expect("waiter task succeeded");
         assert!(resumed);
         assert_eq!(next, RETRY);
+    }
+
+    #[tokio::test]
+    async fn wait_retry_cuts_a_long_backoff_short_on_reconnect_and_resets_it() {
+        let (_foreground, mut active) = sync_watch::channel(true);
+        let (kick, mut reconnect) = sync_watch::channel(());
+        let mut backoff = Backoff::default();
+        while backoff.next_delay() < MAX_RETRY {}
+
+        let waiter = tokio::spawn(async move {
+            let resumed = wait_retry(&mut backoff, &mut active, &mut reconnect).await;
+            (resumed, backoff.next_delay())
+        });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished());
+
+        kick.send_replace(());
+        let (resumed, next) = tokio::time::timeout(Duration::from_millis(200), waiter)
+            .await
+            .expect("wait_retry should wake immediately on reconnect")
+            .expect("waiter task succeeded");
+        assert!(resumed);
+        assert_eq!(next, RETRY);
+    }
+
+    #[tokio::test]
+    async fn wait_retry_stops_when_the_place_is_gone() {
+        let (_foreground, mut active) = sync_watch::channel(true);
+        let (kick, mut reconnect) = sync_watch::channel(());
+        let mut backoff = Backoff::default();
+        while backoff.next_delay() < MAX_RETRY {}
+        drop(kick);
+
+        let resumed = tokio::time::timeout(
+            Duration::from_millis(200),
+            wait_retry(&mut backoff, &mut active, &mut reconnect),
+        )
+        .await
+        .expect("wait_retry should return once the place is removed");
+        assert!(!resumed);
+    }
+
+    #[test]
+    fn timeouts_are_recognized_so_the_stale_connection_is_closed() {
+        assert!(is_timeout(&timed_out("listing sessions")));
+        assert!(!is_timeout(&ClientError::Closed));
     }
 
     #[test]

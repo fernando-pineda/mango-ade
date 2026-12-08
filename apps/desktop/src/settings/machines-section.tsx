@@ -6,6 +6,7 @@ import { GlobeIcon } from "@/components/animate-ui/icons/globe"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
+import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import { PlaceIcon } from "@/components/place-icon"
 import { Badge } from "@/components/ui/badge"
@@ -24,6 +25,7 @@ import {
   addRemoteHost,
   isLocalPlace,
   localTailscaleAddress,
+  reconnectPlace,
   removeRemoteHost,
   setLocalRemoteAccess,
   updateRemoteHost,
@@ -32,7 +34,7 @@ import {
   type PlaceSnapshot,
   type Settings,
 } from "@/lib/ipc"
-import { placeAddress, placeDot, placeText } from "@/lib/place-status"
+import { canReconnect, placeAddress, placeDot, placeText } from "@/lib/place-status"
 import { cn } from "@/lib/utils"
 import { placesStore, removePlace, type SessionKey } from "@/state/places"
 import { pruneGone } from "@/state/workspace"
@@ -120,6 +122,23 @@ function MachineRow({
         <span className={cn("size-1.5 rounded-full", placeDot(snapshot))} />
         {placeText(snapshot)}
       </Badge>
+      {remote && canReconnect(snapshot) ? (
+        <Button
+          aria-label={`Reconnect ${snapshot.label}`}
+          data-machine-reconnect={snapshot.place}
+          size="icon-xs"
+          title="Reconnect"
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            reconnectPlace(snapshot.place).catch((failure: unknown) => {
+              onNotice({ tone: "error", text: String(failure) })
+            })
+          }}
+        >
+          <RefreshCwIcon size={13} />
+        </Button>
+      ) : null}
       {remote && editable ? (
         <>
           <Button

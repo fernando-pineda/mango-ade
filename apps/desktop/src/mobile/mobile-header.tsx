@@ -1,6 +1,9 @@
 import type { ReactNode } from "react"
 
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
+import type { PlaceId } from "@/lib/ipc"
+
+import { reconnectPlaces } from "./mobile-reconnect"
 
 export function MobileHeader({
   title,
@@ -45,7 +48,13 @@ export function MobileHeader({
   )
 }
 
-export function MobileOfflineBanner({ message }: { message: string | null }) {
+export function MobileOfflineBanner({
+  message,
+  reconnect = [],
+}: {
+  message: string | null
+  reconnect?: readonly PlaceId[]
+}) {
   if (message === null) return null
   return (
     <div
@@ -55,6 +64,18 @@ export function MobileOfflineBanner({ message }: { message: string | null }) {
     >
       <span className="size-1.5 shrink-0 rounded-full bg-amber-400" />
       <span className="min-w-0 flex-1 truncate">{message}</span>
+      {reconnect.length > 0 ? (
+        <button
+          className="-my-1 shrink-0 rounded-lg border border-amber-400/30 px-2.5 py-1 text-[12px] font-medium text-amber-100 transition-colors active:bg-amber-400/15"
+          data-mobile-reconnect=""
+          type="button"
+          onClick={() => {
+            reconnectPlaces(reconnect)
+          }}
+        >
+          Reconnect
+        </button>
+      ) : null}
     </div>
   )
 }

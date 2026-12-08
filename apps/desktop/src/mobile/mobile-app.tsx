@@ -28,7 +28,9 @@ import {
   resolveActiveMobileSession,
   workspaceSelectedKey,
 } from "./mobile-places"
+import { subscribeNetworkRecovery } from "./mobile-reconnect"
 import { MobileFilesScreen, MobileNewAgentDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
+import { useStartupBotRestore } from "./mobile-startup"
 import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
 
 const MobileBotView = lazy(() => import("./mobile-bot-view").then((module) => ({ default: module.MobileBotView })))
@@ -45,6 +47,7 @@ export function MobileApp() {
   const closeOpen = closeRequestStore.use((request) => request !== null)
   const timelineOpen = timelineStore.use((target) => target !== null)
   const quickReplyOpen = quickReplyStore.use((target) => target !== null)
+  const restoring = useStartupBotRestore(places, settings)
   const view = viewStore.use((current) => current)
 
   const remotes = useMemo(() => remotePlaces(places), [places])
@@ -67,6 +70,8 @@ export function MobileApp() {
     setSelection({ key: entry.key, workspaceKey: workspaceSelectedKey(workspaceStore.get()) })
     viewStore.set("terminals")
   }, [])
+
+  useEffect(() => subscribeNetworkRecovery(() => placesStore.get().places), [])
 
   useMobileViewportLock()
   useLeftEdgeSwipe(!drawerOpen, openDrawer)
@@ -115,7 +120,7 @@ export function MobileApp() {
         />
       ) : view === "bots" ? (
         <Suspense fallback={<div className="flex-1 bg-black" />}>
-          <MobileBotView resizePaused={terminalCovered} onOpenDrawer={openDrawer} />
+          <MobileBotView resizePaused={terminalCovered} restoring={restoring} onOpenDrawer={openDrawer} />
         </Suspense>
       ) : view === "files" ? (
         <MobileFilesScreen onOpenDrawer={openDrawer} />

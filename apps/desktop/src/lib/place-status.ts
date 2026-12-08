@@ -12,6 +12,10 @@ export function isConnected(snapshot: PlaceSnapshot | undefined): boolean {
   return snapshot?.status.kind === "connected"
 }
 
+export function canReconnect(snapshot: PlaceSnapshot): boolean {
+  return snapshot.status.kind === "lost" || snapshot.status.kind === "unreachable"
+}
+
 export function placeDot(snapshot: PlaceSnapshot): string {
   switch (snapshot.status.kind) {
     case "connected":
