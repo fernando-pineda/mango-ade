@@ -1,7 +1,7 @@
 import { useEffect } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
-import { botSubtitle, BotTerminalStart, useBotPanels, useBotTerminal } from "@/bots/bot-terminal"
+import { botSubtitle, BotTerminalStart, useBotPanels, useBotTerminal, useBotViewed } from "@/bots/bot-terminal"
 import { BotHeaderMenu } from "@/bots/header-menu"
 import type { ListedBot, Provider } from "@/bots/ipc"
 import { botsStore, loadProviders, shownBotStore } from "@/bots/store"
@@ -35,6 +35,7 @@ function LoadedBotPane({
   const { bot } = listed
   const terminal = useBotTerminal(place, listed.terminal)
   const { handlers, dialogs } = useBotPanels(place, bot)
+  useBotViewed(place, bot.id, listed.terminal)
   const state = terminal?.session.state ?? "idle"
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">

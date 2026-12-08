@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::bytes::Bytes;
 
+use crate::activity::is_client_echo;
 use crate::clock::now_ms;
 use crate::detection::Detected;
 use crate::dir::SessionDir;
@@ -161,6 +162,7 @@ pub(crate) struct Live {
     link: Mutex<HolderLink>,
     pid: AtomicU32,
     last_output_ms: AtomicU64,
+    last_client_ms: AtomicU64,
     wire: AtomicU32,
     next_request: AtomicU64,
     closing: AtomicBool,
@@ -189,6 +191,7 @@ impl Live {
             link: Mutex::new(connection.link.clone()),
             pid: AtomicU32::new(connection.pid),
             last_output_ms: AtomicU64::new(connection.last_output_ms),
+            last_client_ms: AtomicU64::new(0),
             wire: AtomicU32::new(connection.wire),
             next_request: AtomicU64::new(0),
             closing: AtomicBool::new(false),
@@ -456,7 +459,14 @@ impl Live {
         self.ended.send_replace(true);
     }
 
+    fn note_client(&self, request: &ToHolder) {
+        if request.drives_client_output() {
+            self.last_client_ms.store(now_ms(), Ordering::SeqCst);
+        }
+    }
+
     pub(crate) async fn send(&self, request: ToHolder) -> Result<(), LinkLost> {
+        self.note_client(&request);
         let outbox = self.link().outbox.clone();
         outbox.send(request).await.map_err(|_| LinkLost)
     }
@@ -467,6 +477,8 @@ impl Live {
         pending: Pending,
     ) -> Result<(), LinkLost> {
         let id = self.next_request.fetch_add(1, Ordering::SeqCst);
+        let request = request(id);
+        self.note_client(&request);
         let (outbox, pending_replies) = {
             let link = self.link();
             lock(&link.pending)
@@ -475,7 +487,7 @@ impl Live {
                 .insert(id, pending);
             (link.outbox.clone(), link.pending.clone())
         };
-        if outbox.send(request(id)).await.is_err() {
+        if outbox.send(request).await.is_err() {
             if let Some(map) = lock(&pending_replies).as_mut() {
                 map.remove(&id);
             }
@@ -611,7 +623,10 @@ impl Supervisor {
         let session = self.live.id;
         match message {
             FromHolder::Output(bytes) => {
-                self.live.last_output_ms.store(now_ms(), Ordering::SeqCst);
+                let at_ms = now_ms();
+                if !is_client_echo(self.live.last_client_ms.load(Ordering::SeqCst), at_ms) {
+                    self.live.last_output_ms.store(at_ms, Ordering::SeqCst);
+                }
                 if !bytes.is_empty() {
                     self.live.record_output();
                 }

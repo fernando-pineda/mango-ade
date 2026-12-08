@@ -117,7 +117,17 @@ async fn list_shows_the_tree_with_names_commands_and_pids() {
 #[tokio::test]
 async fn reported_status_is_stored_and_activity_follows_output() {
     let mut host = Host::start().await;
-    let info = host.create(None, "agent", "exec cat").await;
+    let gate = host.dir().join("go");
+    let info = host
+        .create(
+            None,
+            "agent",
+            &format!(
+                "while [ ! -e {} ]; do sleep 0.02; done; echo late; exec cat",
+                gate.display()
+            ),
+        )
+        .await;
     let mut client = host.client().await;
     let response = client
         .request::<Session>(SessionRequest::Status {
@@ -140,12 +150,56 @@ async fn reported_status_is_stored_and_activity_follows_output() {
     assert!(reported_at >= info.last_activity_ms);
 
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    std::fs::write(&gate, "").unwrap();
+    loop {
+        let after_output = host.list().await.remove(0).last_activity_ms;
+        if after_output > reported_at {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn typing_echo_is_not_activity() {
+    let mut host = Host::start().await;
+    let info = host.create(None, "agent", "exec cat").await;
     let mut watcher = host.client().await;
     let (_, mut events) = attach(&mut watcher, info.id, 80, 24).await;
+    let before = host.list().await.remove(0).last_activity_ms;
+
     host.input(info.id, b"ping\n").await;
     output_until(&mut events, b"ping").await;
-    let after_output = host.list().await.remove(0).last_activity_ms;
-    assert!(after_output > reported_at);
+    assert_eq!(host.list().await.remove(0).last_activity_ms, before);
+}
+
+#[tokio::test]
+async fn a_redraw_after_a_resize_is_not_activity() {
+    let mut host = Host::start().await;
+    let info = host
+        .create(
+            None,
+            "agent",
+            "trap 'echo redraw' WINCH; echo ready; while :; do sleep 0.05; done",
+        )
+        .await;
+    snapshot_containing(&host, info.id, 80, 24, b"ready").await;
+    let mut watcher = host.client().await;
+    let (_, mut events) = attach(&mut watcher, info.id, 80, 24).await;
+    let before = host.list().await.remove(0).last_activity_ms;
+
+    let mut other = host.client().await;
+    let response = other
+        .request::<Session>(SessionRequest::Resize {
+            session: info.id,
+            cols: 90,
+            rows: 20,
+        })
+        .await
+        .unwrap();
+    assert_eq!(response, SessionResponse::Accepted);
+    output_until(&mut events, b"redraw").await;
+    assert_eq!(host.list().await.remove(0).last_activity_ms, before);
 }
 
 #[tokio::test]

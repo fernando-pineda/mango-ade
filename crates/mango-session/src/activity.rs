@@ -8,6 +8,11 @@ const WORKING_WINDOW: Duration = Duration::from_secs(2);
 const WORKING_CHUNKS: usize = 5;
 const QUIET_AFTER: Duration = Duration::from_secs(5);
 const ECHO_WINDOW: Duration = Duration::from_millis(200);
+const CLIENT_ECHO_MS: u64 = 1_000;
+
+pub(crate) fn is_client_echo(client_ms: u64, now_ms: u64) -> bool {
+    client_ms != 0 && now_ms.saturating_sub(client_ms) < CLIENT_ECHO_MS
+}
 
 #[derive(Default)]
 pub(crate) struct Activity {
@@ -71,7 +76,7 @@ mod tests {
 
     use tokio::time::Instant;
 
-    use super::{Activity, QUIET_AFTER};
+    use super::{Activity, CLIENT_ECHO_MS, QUIET_AFTER, is_client_echo};
 
     const CAPTURED_STARTUP_MS: &[u64] = &[
         1474, 2922, 2933, 3282, 4206, 4206, 6687, 6872, 7240, 7651, 8439, 8556, 10028, 10221,
@@ -168,6 +173,14 @@ mod tests {
             feed.output(step * 100 + 50);
         }
         assert!(!feed.activity.is_working());
+    }
+
+    #[test]
+    fn output_right_after_a_client_request_is_an_echo_and_later_output_is_not() {
+        assert!(is_client_echo(10_000, 10_000));
+        assert!(is_client_echo(10_000, 10_000 + CLIENT_ECHO_MS - 1));
+        assert!(!is_client_echo(10_000, 10_000 + CLIENT_ECHO_MS));
+        assert!(!is_client_echo(0, 1));
     }
 
     #[test]

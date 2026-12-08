@@ -32,10 +32,12 @@ import {
   getBotLastActivityMs,
   isBotUnseen,
   markBotSeen,
+  markBotViewed,
   recordBotActivity,
   refreshBots,
   removeBot,
   resetBotActivityAndSeen,
+  showBot,
 } from "./store"
 
 function makeBot(id: number, name = `Bot ${String(id)}`): Bot {
@@ -124,21 +126,64 @@ describe("bot activity, seen tracking, and merged bot rows", () => {
     vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), terminal: 5 }])
     await refreshBots("local")
     expect(getBotLastActivityMs("local", 1)).toBe(1000)
-    expect(isBotUnseen("local", 1, false)).toBe(true)
-    expect(isBotUnseen("local", 1, true)).toBe(false)
-
-    markBotSeen("local", 1)
     expect(isBotUnseen("local", 1, false)).toBe(false)
 
     showTerminal(terminalSession(5, "done", 2500))
     await refreshBots("local")
     expect(getBotLastActivityMs("local", 1)).toBe(2500)
     expect(isBotUnseen("local", 1, false)).toBe(true)
+    expect(isBotUnseen("local", 1, true)).toBe(false)
+
+    markBotSeen("local", 1)
+    expect(isBotUnseen("local", 1, false)).toBe(false)
+  })
+
+  it("does not flag a bot as unseen the first time this device sees its activity", async () => {
+    showTerminal(terminalSession(5, "done", 9000))
+    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), terminal: 5 }])
+    await refreshBots("local")
+    expect(isBotUnseen("local", 1, false)).toBe(false)
+    expect(botSeenStore.get()).toEqual({ "local:1": 9000 })
+
+    await refreshBots("local")
+    expect(isBotUnseen("local", 1, false)).toBe(false)
+  })
+
+  it("marks the live terminal activity as seen when a bot is opened, ahead of the poll", async () => {
+    showTerminal(terminalSession(5, "working", 1000))
+    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), terminal: 5 }])
+    await refreshBots("local")
+
+    showTerminal(terminalSession(5, "done", 2000))
+    showBot("local", 1)
+    expect(getBotLastActivityMs("local", 1)).toBe(2000)
+    expect(botSeenStore.get()["local:1"]).toBe(2000)
+
+    viewStore.set("terminals")
+    await refreshBots("local")
+    expect(isBotUnseen("local", 1, false)).toBe(false)
+  })
+
+  it("keeps a bot seen when output arrived after the last poll and the owner then leaves it", async () => {
+    showTerminal(terminalSession(5, "working", 1000))
+    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), terminal: 5 }])
+    await refreshBots("local")
+    showBot("local", 1)
+
+    showTerminal(terminalSession(5, "done", 2600))
+    markBotViewed("local", 1)
+    viewStore.set("terminals")
+    await refreshBots("local")
+    expect(isBotUnseen("local", 1, false)).toBe(false)
+
+    showTerminal(terminalSession(5, "done", 3100))
+    await refreshBots("local")
+    expect(isBotUnseen("local", 1, false)).toBe(true)
   })
 
   it("persists botSeen and botActivity in localStorage and prunes deleted bots", async () => {
+    recordBotActivity("local", 1, 3000)
     recordBotActivity("local", 1, 4000)
-    markBotSeen("local", 1, 3000)
     recordBotActivity("local", 2, 5000)
 
     expect(JSON.parse(localStorage.getItem(BOT_ACTIVITY_STORAGE_KEY) ?? "{}")).toEqual({
@@ -147,6 +192,7 @@ describe("bot activity, seen tracking, and merged bot rows", () => {
     })
     expect(JSON.parse(localStorage.getItem(BOT_SEEN_STORAGE_KEY) ?? "{}")).toEqual({
       "local:1": 3000,
+      "local:2": 5000,
     })
 
     vi.mocked(listBots).mockResolvedValueOnce([{ bot: makeBot(1), terminal: null }])

@@ -4,15 +4,14 @@ import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
 import { Button } from "@/components/ui/button"
 import type { PlaceId } from "@/lib/ipc"
-import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
 import { useBox } from "@/terminal/terminal-area"
 import { TerminalPane } from "@/terminal/terminal-pane"
 
 import { BotStatusAvatar } from "./bot-avatar"
-import { botSubtitle, BotTerminalStart, useBotPanels, useBotTerminal } from "./bot-terminal"
+import { botSubtitle, BotTerminalStart, useBotPanels, useBotTerminal, useBotViewed } from "./bot-terminal"
 import { BotHeaderMenu, type BotHeaderMenuHandlers } from "./header-menu"
 import type { ListedBot, Provider } from "./ipc"
-import { botActivityStore, botKey, botsStore, loadProviders, markBotSeen, shownBotStore } from "./store"
+import { botsStore, loadProviders, shownBotStore } from "./store"
 export function BotHeaderActions(handlers: BotHeaderMenuHandlers) {
   return (
     <div className="flex shrink-0 items-center gap-1.5">
@@ -38,6 +37,7 @@ function BotPane({ place, listed, providers }: { place: PlaceId; listed: ListedB
   const { bot } = listed
   const terminal = useBotTerminal(place, listed.terminal)
   const { handlers, dialogs, covered } = useBotPanels(place, bot)
+  useBotViewed(place, bot.id, listed.terminal)
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-bot-state={terminal?.session.state ?? "idle"}>
       <div className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
@@ -65,18 +65,9 @@ export function BotView() {
   const placeBots = botsStore.use((current) => (shown === null ? undefined : current.get(shown.place)))
   const listedBot = placeBots?.bots.find((listed) => listed.bot.id === shown?.bot)
   const needsProviders = shown !== null && placeBots !== undefined && placeBots.providers === null
-  const lastActivityMs = botActivityStore.use((current) =>
-    shown === null ? 0 : (current[botKey(shown.place, shown.bot)] ?? 0),
-  )
   useEffect(() => {
     if (needsProviders) void loadProviders(shown.place)
   }, [needsProviders, shown])
-  useEffect(() => {
-    if (shown === null || listedBot === undefined) return
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return
-    markBotSeen(shown.place, shown.bot, lastActivityMs)
-    dismissBotToastsForBot(shown.place, shown.bot)
-  }, [shown, listedBot, lastActivityMs])
 
   return (
     <section className="flex h-full flex-col" data-screen="bots">

@@ -2,7 +2,7 @@ import * as v from "valibot"
 
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
-import { placesStore, sessionKey, type SessionKey } from "@/state/places"
+import { placesStore, sessionKey, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { prunePinnedBots } from "@/state/workspace"
 
@@ -137,6 +137,7 @@ export function recordBotActivity(place: PlaceId, bot: number, activityMs: numbe
   const key = botKey(place, bot)
   const current = botActivityStore.get()
   if ((current[key] ?? 0) >= activityMs) return
+  if (!(key in current) && !(key in botSeenStore.get())) markBotSeen(place, bot, activityMs)
   botActivityStore.set({ ...current, [key]: activityMs })
 }
 
@@ -146,6 +147,26 @@ export function markBotSeen(place: PlaceId, bot: number, lastActivityMs: number 
   const current = botSeenStore.get()
   if ((current[key] ?? 0) >= lastActivityMs) return
   botSeenStore.set({ ...current, [key]: lastActivityMs })
+}
+
+export function terminalActivityMs(
+  sessions: ReadonlyMap<SessionKey, SessionEntry>,
+  place: PlaceId,
+  terminal: number | null,
+): number {
+  if (terminal === null) return 0
+  return sessions.get(sessionKey(place, terminal))?.session.lastActivityMs ?? 0
+}
+
+function liveBotActivityMs(place: PlaceId, bot: number): number {
+  const terminal = botsStore.get().get(place)?.bots.find((listed) => listed.bot.id === bot)?.terminal ?? null
+  return terminalActivityMs(placesStore.get().sessions, place, terminal)
+}
+
+export function markBotViewed(place: PlaceId, bot: number): void {
+  const activityMs = liveBotActivityMs(place, bot)
+  recordBotActivity(place, bot, activityMs)
+  markBotSeen(place, bot, activityMs)
 }
 
 export function isBotUnseen(
@@ -333,7 +354,7 @@ export async function refreshAllBots(places: readonly PlaceId[]): Promise<void> 
 export function showBot(place: PlaceId, bot: number) {
   shownBotStore.set({ place, bot })
   viewStore.set("bots")
-  markBotSeen(place, bot)
+  markBotViewed(place, bot)
 }
 
 export function openBotTarget(
