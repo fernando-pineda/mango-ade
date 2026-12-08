@@ -3,7 +3,7 @@ import { flushSync } from "react-dom"
 
 import { DisplayViewer } from "@/display/display-viewer"
 import { setBrowserTitle } from "@/tabs/browser-titles"
-import { useFileDrop } from "@/files/use-file-drop"
+import { useFileDrop } from "@/terminal/use-file-drop"
 import { tabId, tabsOf } from "@/layout/tabs"
 import { displaysOf, placesStore, type SessionEntry } from "@/state/places"
 import { markSeen, workspaceStore } from "@/state/workspace"

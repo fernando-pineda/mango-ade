@@ -9,6 +9,7 @@ declare module "@xterm/xterm" {
         readonly dimensions: { readonly device: { readonly cell: Size }; readonly css: { readonly canvas: Size } }
         _renderRows(start: number, end: number): void
       }
+      readonly _oscLinkService: { getLinkData(id: number): { readonly uri: string } | undefined }
     }
   }
 }

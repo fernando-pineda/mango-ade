@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use mango_bus::{BusService, SessionDirectory};
 use mango_client::Client;
 use mango_daemon::{Caller, DaemonConfig, DaemonError, EventSink, Service, Services, serve_until};
 use mango_files::family::MAX_PAGE;
@@ -107,26 +106,6 @@ fn holder_program() -> PathBuf {
 
 const KNOWN_SESSION: SessionId = SessionId(7);
 
-struct KnownSession;
-
-impl SessionDirectory for KnownSession {
-    async fn contains(&self, session: SessionId) -> bool {
-        session == KNOWN_SESSION
-    }
-
-    async fn is_listed(&self, session: SessionId) -> bool {
-        session == KNOWN_SESSION
-    }
-
-    async fn subtree(&self, session: SessionId) -> Vec<SessionId> {
-        if session == KNOWN_SESSION {
-            vec![session]
-        } else {
-            Vec::new()
-        }
-    }
-}
-
 const REFUSAL: &str = "session 7 is a worker of bot 1; bot workers cannot start sessions";
 
 struct RefusesChildren;
@@ -155,12 +134,6 @@ impl Service for RefusesChildren {
     }
 }
 
-fn bus_services(state: &Path) -> Result<Services, String> {
-    let bus =
-        BusService::open(&state.join("bus"), KnownSession).map_err(|error| error.to_string())?;
-    Services::new().with(bus).map_err(|error| error.to_string())
-}
-
 struct Daemon {
     shutdown: Option<oneshot::Sender<()>>,
     timeline: TimelineSender,
@@ -172,7 +145,6 @@ struct Daemon {
 enum Served {
     Nothing,
     Sessions,
-    Bus,
     RefusingChildren,
     #[cfg(target_os = "linux")]
     Display,
@@ -212,7 +184,6 @@ impl Daemon {
                     )
                     .await
                     .unwrap(),
-                    Served::Bus => bus_services(&state).unwrap(),
                     Served::RefusingChildren => Services::new().with(RefusesChildren).unwrap(),
                     #[cfg(target_os = "linux")]
                     Served::Display => Services::new()
@@ -1214,7 +1185,7 @@ async fn replacing_a_place_ends_its_attachments_and_follows_only_the_new_daemon(
     daemon_b.stop().await;
 }
 
-mod file_browser;
+mod opened_files;
 mod paste;
 mod timeline;
 mod vault;

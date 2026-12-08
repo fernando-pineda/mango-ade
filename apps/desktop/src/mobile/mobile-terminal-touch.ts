@@ -36,7 +36,7 @@ export type TouchTarget = {
   isApplicationCursorKeys: () => boolean
   scrollLines: (lines: number) => void
   sendInput: (bytes: Uint8Array) => void
-  openLinkAt: (col: number, row: number) => boolean
+  openLinkAt: (col: number, row: number, urlsOnly?: boolean) => boolean
   focus: () => void
   now?: () => number
   requestFrame?: (callback: (time: number) => void) => number
@@ -306,6 +306,7 @@ export function attachMobileTerminalTouch(container: HTMLElement, target: TouchT
       const { col, row } = cellAt(tapX, tapY)
       const mouseMode = target.getMouseMode()
       if (mouseMode !== "none") {
+        if (target.openLinkAt(col, row, true)) return
         const payloads = encodeMouseTap(col, row, mouseMode, target.getMouseEncoding())
         for (const payload of payloads) target.sendInput(payload)
         return

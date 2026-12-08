@@ -1,8 +1,9 @@
+import { Terminal } from "@xterm/xterm"
 import { describe, expect, it, vi } from "vitest"
 
 import type { EntryKind } from "@/lib/ipc"
 
-import { findLinks, linksForLine, parseFileUri, readLogicalLine, resolvePath } from "./links"
+import { findLinks, linkAt, linksForLine, parseFileUri, readLogicalLine, resolvePath } from "./links"
 
 function targets(text: string) {
   return findLinks(text).map(({ kind, target }) => [kind, target])
@@ -138,5 +139,64 @@ describe("readLogicalLine and linksForLine", () => {
     const links = await linksForLine(readLogicalLine(fakeLines(["/etc/hosts http://a.io"], []), 0), 1, null, kinds)
     expect(kinds).not.toHaveBeenCalled()
     expect(links.map((link) => link.target)).toEqual(["http://a.io"])
+  })
+})
+
+async function terminalWith(output: string, cols = 20) {
+  const term = new Terminal({ cols, rows: 6 })
+  await new Promise<void>((done) => {
+    term.write(output, done)
+  })
+  const buffer = term.buffer.active
+  return (row: number, col: number) =>
+    linkAt(
+      (y) => buffer.getLine(y),
+      row,
+      col,
+      (id) => term._core._oscLinkService.getLinkData(id)?.uri,
+    )
+}
+
+describe("linkAt on a real terminal buffer", () => {
+  it("returns the OSC 8 hyperlink under the tapped cell even when its text is not a URL", async () => {
+    const at = await terminalWith("go \x1b]8;;https://example.com/pr/42\x07pull 42\x1b]8;;\x07 now")
+    expect(at(0, 4)).toEqual({ kind: "uri", target: "https://example.com/pr/42" })
+    expect(at(0, 10)).toEqual({ kind: "uri", target: "https://example.com/pr/42" })
+    expect(at(0, 2)).toBeNull()
+    expect(at(0, 12)).toBeNull()
+  })
+
+  it("returns an OSC 8 hyperlink on every row it wraps across", async () => {
+    const at = await terminalWith("\x1b]8;;file:///home/me/report.pdf\x07" + "r".repeat(30) + "\x1b]8;;\x07")
+    expect(at(0, 20)).toEqual({ kind: "uri", target: "file:///home/me/report.pdf" })
+    expect(at(1, 5)).toEqual({ kind: "uri", target: "file:///home/me/report.pdf" })
+  })
+
+  it("joins a URL that a TUI broke with a hard newline and an indent, from either row", async () => {
+    const at = await terminalWith("https://example.com/\r\n  pull/42 is up")
+    expect(at(0, 3)).toEqual({ kind: "url", target: "https://example.com/pull/42" })
+    expect(at(1, 5)).toEqual({ kind: "url", target: "https://example.com/pull/42" })
+    expect(at(1, 13)).toBeNull()
+  })
+
+  it("joins a URL hard-broken over three rows", async () => {
+    const at = await terminalWith("https://example.com/\r\naaaaaaaaaaaaaaaaaaaa\r\nb.html")
+    expect(at(2, 2)).toEqual({ kind: "url", target: "https://example.com/aaaaaaaaaaaaaaaaaaaab.html" })
+  })
+
+  it("finds a soft-wrapped URL on both rows", async () => {
+    const at = await terminalWith("see https://example.com/a/long/path")
+    expect(at(0, 8)).toEqual({ kind: "url", target: "https://example.com/a/long/path" })
+    expect(at(1, 3)).toEqual({ kind: "url", target: "https://example.com/a/long/path" })
+  })
+
+  it("does not join rows when the URL ends before the edge or the full row holds no URL", async () => {
+    const short = await terminalWith("see https://a.io/x\r\nnext.md")
+    expect(short(0, 8)).toEqual({ kind: "url", target: "https://a.io/x" })
+    expect(short(1, 2)).toEqual({ kind: "path", target: "next.md" })
+
+    const plain = await terminalWith("aaaaaaaaaaaaaaaaaaaa\r\nhttps://b.io")
+    expect(plain(1, 3)).toEqual({ kind: "url", target: "https://b.io" })
+    expect(plain(0, 3)).toBeNull()
   })
 })

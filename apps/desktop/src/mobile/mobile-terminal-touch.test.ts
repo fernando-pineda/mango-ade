@@ -110,7 +110,7 @@ describe("attachMobileTerminalTouch", () => {
     const scrolled: number[] = []
     const sent: Uint8Array[] = []
     let focused = 0
-    const openedLinks: { col: number; row: number }[] = []
+    const openedLinks: { col: number; row: number; urlsOnly?: boolean }[] = []
     let now = 1_000
     const frames: ((time: number) => void)[] = []
 
@@ -128,8 +128,8 @@ describe("attachMobileTerminalTouch", () => {
       sendInput: (bytes) => {
         sent.push(bytes)
       },
-      openLinkAt: (col, row) => {
-        openedLinks.push({ col, row })
+      openLinkAt: (col, row, urlsOnly) => {
+        openedLinks.push(urlsOnly ? { col, row, urlsOnly } : { col, row })
         return false
       },
       focus: () => {
@@ -258,5 +258,35 @@ describe("attachMobileTerminalTouch", () => {
     linkHit.surface.emit("touchend", makeTouchEvent([], [{ identifier: 2, clientX: 83, clientY: 65 }]))
     expect(linkHit.focused).toBe(0)
     linkHit.detach()
+  })
+
+  it("opens a URL under a tap instead of sending a mouse click when mouse tracking is active", () => {
+    const opened: { col: number; row: number; urlsOnly: boolean | undefined }[] = []
+    const h = createHarness({
+      getMouseMode: () => "vt200",
+      openLinkAt: (col, row, urlsOnly) => {
+        opened.push({ col, row, urlsOnly })
+        return true
+      },
+    })
+    h.surface.emit("touchstart", makeTouchEvent([{ identifier: 1, clientX: 82, clientY: 65 }]))
+    h.advance(60)
+    const end = makeTouchEvent([], [{ identifier: 1, clientX: 84, clientY: 66 }])
+    h.surface.emit("touchend", end)
+    expect(end.defaultPrevented).toBe(true)
+    expect(opened).toEqual([{ col: 11, row: 4, urlsOnly: true }])
+    expect(h.sent).toEqual([])
+    expect(h.focused).toBe(0)
+    h.detach()
+  })
+
+  it("asks only for URLs before sending the mouse click when the tap misses a link in mouse mode", () => {
+    const h = createHarness({ getMouseMode: () => "vt200" })
+    h.surface.emit("touchstart", makeTouchEvent([{ identifier: 1, clientX: 82, clientY: 65 }]))
+    h.advance(60)
+    h.surface.emit("touchend", makeTouchEvent([], [{ identifier: 1, clientX: 84, clientY: 66 }]))
+    expect(h.openedLinks).toEqual([{ col: 11, row: 4, urlsOnly: true }])
+    expect(h.sent.map((bytes) => decoder.decode(bytes))).toEqual(["\x1b[<0;11;4M", "\x1b[<0;11;4m"])
+    h.detach()
   })
 })

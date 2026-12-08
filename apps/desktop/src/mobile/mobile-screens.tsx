@@ -1,44 +1,29 @@
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 
 import { newAgent, newBotWorker } from "@/actions"
-import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
 import { BellIcon } from "@/components/animate-ui/icons/bell"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
 import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
 import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
-import { EyeIcon } from "@/components/animate-ui/icons/eye"
-import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
 import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 import { LayersIcon } from "@/components/animate-ui/icons/layers"
 import { LoaderIcon } from "@/components/animate-ui/icons/loader"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { SearchIcon } from "@/components/animate-ui/icons/search"
-import { SendIcon } from "@/components/animate-ui/icons/send"
 import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { XIcon } from "@/components/animate-ui/icons/x"
 import { PlaceSwitch } from "@/components/place-switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
 import { ProviderPicker, sessionRequest, sessionTitle, TERMINAL_NAME, useAgentProviders } from "@/dialogs/new-agent-dialog"
-import { childOf, parentOf } from "@/dialogs/directory-path"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
-import { FileList, opensAsFolder } from "@/files/file-list"
-import { FilePreview } from "@/files/file-preview"
-import { openFolderStore, selectedFileStore, showHiddenStore } from "@/files/files-state"
-import { baseName, pathCrumbs } from "@/files/paths"
-import { SendPathDialog } from "@/files/send-path-dialog"
 import {
   copyPassword,
   copyVaultEntry,
   deleteVaultEntry,
-  listEntries,
   revealPassword,
-  type FileEntry,
   type PlaceId,
   type PlaceSnapshot,
   type Settings,
@@ -242,251 +227,6 @@ export function MobileNewAgentDialog({
         </form>
       </DialogContent>
     </Dialog>
-  )
-}
-
-type Listing = { dir: string; entries: readonly FileEntry[]; error: string | null }
-
-function RemoteFilesBrowser({ place, home }: { place: PlaceId; home: string }) {
-  const dir = openFolderStore.use((state) => state[place]) ?? home
-  const selection = selectedFileStore.use((state) => state[place])
-  const showHidden = showHiddenStore.use((value) => value)
-  const [listing, setListing] = useState<Listing | null>(null)
-  const [reloadToken, setReloadToken] = useState(0)
-  const [status, setStatus] = useState<string | null>(null)
-  const [sendTarget, setSendTarget] = useState<string | null>(null)
-  const [previewOpen, setPreviewOpen] = useState(false)
-
-  useEffect(() => {
-    let active = true
-    listEntries(place, dir).then(
-      (entries) => {
-        if (active) setListing({ dir, entries, error: null })
-      },
-      (failure: unknown) => {
-        if (active) setListing({ dir, entries: [], error: String(failure) })
-      },
-    )
-    return () => {
-      active = false
-    }
-  }, [dir, place, reloadToken])
-
-  const shown = listing !== null && listing.dir === dir ? listing : null
-  const entries = (shown?.entries ?? []).filter((entry) => showHidden || !entry.name.startsWith("."))
-  const selectedName = selection !== undefined && selection.dir === dir ? selection.name : null
-  const selected = entries.find((entry) => entry.name === selectedName) ?? null
-  const selectedPath = selected === null ? null : childOf(dir, selected.name)
-  const crumbs = pathCrumbs(dir, home)
-
-  const openPath = (path: string) => {
-    setStatus(null)
-    setPreviewOpen(false)
-    openFolderStore.set({ ...openFolderStore.get(), [place]: path })
-  }
-
-  const goUp = () => {
-    if (dir !== "/") openPath(parentOf(dir))
-  }
-
-  const openEntry = (entry: FileEntry) => {
-    const path = childOf(dir, entry.name)
-    if (entry.kind === "directory") {
-      openPath(path)
-      return
-    }
-    if (opensAsFolder(entry)) {
-      listEntries(place, path).then(
-        () => {
-          openPath(path)
-        },
-        (failure: unknown) => {
-          setStatus(String(failure))
-        },
-      )
-      return
-    }
-    selectedFileStore.set({ ...selectedFileStore.get(), [place]: { dir, name: entry.name } })
-    setPreviewOpen(true)
-  }
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col bg-black" data-slot="mobile-files-browser">
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-white/[0.08] px-3 py-2">
-        <button
-          aria-label="Parent folder"
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-white/70 active:bg-white/[0.1] disabled:opacity-35"
-          disabled={dir === "/"}
-          type="button"
-          onClick={goUp}
-        >
-          <ArrowUpIcon size={16} />
-        </button>
-        <button
-          aria-label="Refresh"
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-white/70 active:bg-white/[0.1]"
-          type="button"
-          onClick={() => {
-            setReloadToken((count) => count + 1)
-          }}
-        >
-          <RefreshCwIcon size={15} />
-        </button>
-        <div className="mobile-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-[13px] text-white/65">
-          {crumbs.map((crumb, index) => (
-            <button
-              key={crumb.path}
-              className={cn(
-                "shrink-0 rounded px-1 py-0.5 active:bg-white/[0.1]",
-                index === crumbs.length - 1 ? "font-medium text-white" : "text-white/50",
-              )}
-              type="button"
-              onClick={() => {
-                openPath(crumb.path)
-              }}
-            >
-              {index > 0 ? `/ ${crumb.label}` : crumb.label}
-            </button>
-          ))}
-        </div>
-        <button
-          aria-label={showHidden ? "Hide hidden files" : "Show hidden files"}
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-white/70 active:bg-white/[0.1]"
-          type="button"
-          onClick={() => {
-            showHiddenStore.set(!showHidden)
-          }}
-        >
-          {showHidden ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
-        </button>
-      </div>
-
-      {status ? (
-        <p className="shrink-0 px-3 py-1.5 text-[12px] text-red-400" role="alert">
-          {status}
-        </p>
-      ) : null}
-
-      <div className="min-h-0 flex-1 px-2 py-2">
-        {shown?.error ? (
-          <p className="p-3 text-red-400">{shown.error}</p>
-        ) : shown === null || entries.length === 0 ? (
-          <p className="p-3 text-white/50">{shown === null ? "Loading…" : "This folder is empty."}</p>
-        ) : (
-          <FileList
-            dir={dir}
-            dropDir={null}
-            entries={entries}
-            selected={selectedName}
-            onOpen={openEntry}
-            onSelect={(name) => {
-              selectedFileStore.set({ ...selectedFileStore.get(), [place]: { dir, name } })
-              const picked = entries.find((entry) => entry.name === name)
-              if (picked && !opensAsFolder(picked)) setPreviewOpen(true)
-            }}
-            onUp={goUp}
-          />
-        )}
-      </div>
-
-      {selected !== null && selectedPath !== null ? (
-        <div className="mobile-safe-bottom flex shrink-0 items-center justify-between gap-2 border-t border-white/[0.08] bg-[#0a0a0c] px-3 pt-2">
-          <span className="min-w-0 flex-1 truncate text-[12px] text-white/70">{selected.name}</span>
-          <button
-            aria-label="Open terminal here"
-            className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 text-[12px] text-white active:bg-white/[0.14]"
-            type="button"
-            onClick={() => {
-              const target = selected.kind === "directory" ? selectedPath : dir
-              newAgent(place, baseName(target), target, "").then(
-                () => {
-                  viewStore.set("terminals")
-                },
-                (failure: unknown) => {
-                  setStatus(String(failure))
-                },
-              )
-            }}
-          >
-            <TerminalIcon size={13} />
-            <span>Terminal</span>
-          </button>
-          <button
-            aria-label="Send path to an agent"
-            className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 text-[12px] text-white active:bg-white/[0.14]"
-            type="button"
-            onClick={() => {
-              setSendTarget(selectedPath)
-            }}
-          >
-            <SendIcon size={13} />
-            <span>Send</span>
-          </button>
-        </div>
-      ) : null}
-
-      {previewOpen && selected !== null && selectedPath !== null && !opensAsFolder(selected) ? (
-        <div className="fixed inset-0 z-30 flex flex-col bg-black" data-slot="mobile-file-preview">
-          <div className="mobile-safe-top flex shrink-0 items-center justify-between border-b border-white/[0.08] px-3 py-2.5">
-            <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-white">{selected.name}</span>
-            <button
-              aria-label="Close preview"
-              className="flex size-8 items-center justify-center rounded-lg text-white/70 active:bg-white/[0.1]"
-              type="button"
-              onClick={() => {
-                setPreviewOpen(false)
-              }}
-            >
-              <XIcon size={17} />
-            </button>
-          </div>
-          <div className="mobile-scroll min-h-0 flex-1 overflow-auto p-3">
-            <FilePreview entry={selected} path={selectedPath} place={place} />
-          </div>
-        </div>
-      ) : null}
-
-      <SendPathDialog
-        path={sendTarget}
-        place={place}
-        onClose={() => {
-          setSendTarget(null)
-        }}
-      />
-    </div>
-  )
-}
-
-export function MobileFilesScreen({ onOpenDrawer }: { onOpenDrawer: () => void }) {
-  const online = useNetworkOnline()
-  const remotes = useRemotePlaces()
-  const { place, setPlace } = useChosenRemote(remotes)
-  const snapshot = remotes.find((candidate) => candidate.place === place)
-  const offlineMessage = offlineBannerMessage(online, place === null ? remotes : snapshot)
-  const connected = online && isConnected(snapshot)
-  const home = usePlaceHome(connected && place !== null ? place : undefined)
-
-  return (
-    <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-files">
-      <MobileHeader subtitle={snapshot?.label ?? "Machines"} title="Files" onOpenDrawer={onOpenDrawer} />
-      <MobileOfflineBanner message={offlineMessage} />
-      <div className="flex shrink-0 items-center px-4 pt-3">
-        <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
-      </div>
-      {!connected || place === null ? (
-        <p className="p-4 text-white/50">
-          {!online
-            ? "Offline — connect to browse files."
-            : snapshot
-              ? `${snapshot.label} is ${placeText(snapshot)}.`
-              : "Connect a machine to browse files."}
-        </p>
-      ) : home === null ? (
-        <p className="p-4 text-white/50">Loading…</p>
-      ) : (
-        <RemoteFilesBrowser home={home} place={place} />
-      )}
-    </section>
   )
 }
 

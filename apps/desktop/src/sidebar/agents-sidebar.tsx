@@ -6,7 +6,6 @@ import { NoReadyProvider } from "@/bots/bot-dialog"
 import { BotRow, useBotEntries, useBotsRefresh } from "@/bots/bot-row"
 import { botEditorStore, botKey, botsStore, loadProviders, shownBotStore, usableProviders } from "@/bots/store"
 import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { FolderIcon } from "@/components/animate-ui/icons/folder"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { MangoLogo } from "@/components/brand/mango-logo"
@@ -298,7 +297,6 @@ export function AgentsSidebar() {
         </div>
       </div>
       <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5" style={{ gap: ROW_GAP }}>
-        <NavItem icon={<FolderIcon animateOnHover size={14} />} label="Files" view="files" />
         <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
         <NavItem icon={<SettingsIcon animateOnHover size={14} />} label="Settings" view="settings" />
         <ModsMachines places={places} />
