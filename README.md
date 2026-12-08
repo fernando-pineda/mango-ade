@@ -228,7 +228,6 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 | `crates/mango-bots` | Bot terminals, spawn profiles, provider discovery, deliveries, memory, and tool dispatch. |
 | `crates/mango-vault` | Encrypted credential store with secret-safe `run` and `fill` operations. |
 | `crates/mango-files` | Remote directory listing, text/media previews, and streaming file transfers. |
-| `crates/mango-dictation` | System-wide speech-to-text dictation with local ONNX and cloud STT providers. |
 | `crates/mango-media` | Automatic video/image attachment compression and video review metadata extraction. |
 | `crates/mango-push` | Server-side Apple Push Notification service (APNs) HTTP/2 ES256 delivery and SQLite device registry. |
 | `crates/mango-transport` | Framed Unix socket and Tailscale QUIC transport with TLS pinning. |

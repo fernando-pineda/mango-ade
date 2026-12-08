@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client"
 
 import { browserOpened, splitBeside } from "@/actions"
 import { App } from "@/app"
-import { DictationOverlayWindow, isDictationOverlayWindow } from "@/dictation/dictation-overlay"
 import "@/index.css"
 import { onBrowserOpened, onSplit } from "@/lib/ipc"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
@@ -27,46 +26,35 @@ function isGone(key: SessionKey): boolean {
 const root = document.getElementById("root")
 if (!root) throw new Error("index.html has no #root")
 
-if (isDictationOverlayWindow()) {
-  document.documentElement.classList.add("dictation-overlay-window")
-  createRoot(root).render(
-    <StrictMode>
-      <MotionConfig reducedMotion="user">
-        <DictationOverlayWindow />
-      </MotionConfig>
-    </StrictMode>,
-  )
-} else {
-  placesStore.subscribe(() => {
-    pruneGone(isGone)
-    disposeGone(isGone)
-  })
+placesStore.subscribe(() => {
+  pruneGone(isGone)
+  disposeGone(isGone)
+})
 
-  startPlaces().catch((error: unknown) => {
-    console.error(error)
-  })
+startPlaces().catch((error: unknown) => {
+  console.error(error)
+})
 
-  onSplit(splitBeside).catch((error: unknown) => {
-    console.error(error)
-  })
+onSplit(splitBeside).catch((error: unknown) => {
+  console.error(error)
+})
 
-  onBrowserOpened(browserOpened).catch((error: unknown) => {
-    console.error(error)
-  })
+onBrowserOpened(browserOpened).catch((error: unknown) => {
+  console.error(error)
+})
 
-  if (!IS_MOBILE) startAppZoom().catch(report)
+if (!IS_MOBILE) startAppZoom().catch(report)
 
-  if (!IS_MOBILE) startMods().catch(report)
+if (!IS_MOBILE) startMods().catch(report)
 
-  startNotifications().catch(report)
+startNotifications().catch(report)
 
-  if (IS_MAC && !IS_MOBILE) watchFullscreen().catch(report)
+if (IS_MAC && !IS_MOBILE) watchFullscreen().catch(report)
 
-  createRoot(root).render(
-    <StrictMode>
-      <MotionConfig reducedMotion="user">
-        <App />
-      </MotionConfig>
-    </StrictMode>,
-  )
-}
+createRoot(root).render(
+  <StrictMode>
+    <MotionConfig reducedMotion="user">
+      <App />
+    </MotionConfig>
+  </StrictMode>,
+)

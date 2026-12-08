@@ -3,7 +3,6 @@ mod attach;
 mod bots;
 mod commands;
 mod config;
-mod dictation;
 mod display;
 mod file_browser;
 mod files;
@@ -130,7 +129,6 @@ pub fn run() -> Result<(), tauri::Error> {
                 window.set_zoom(zoom::factor(zoom.percent()))?;
             }
             app.manage(zoom);
-            dictation::setup(app)?;
             #[cfg(not(target_os = "ios"))]
             {
                 let handle = app.handle().clone();
@@ -235,14 +233,6 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::set_app_foreground,
             commands::install_app_update,
             commands::update_daemon,
-            commands::dictation_get_status,
-            commands::dictation_save_config,
-            commands::dictation_download_model,
-            commands::dictation_cancel_download,
-            commands::dictation_delete_model,
-            commands::dictation_test_cloud,
-            commands::dictation_open_permission_settings,
-            commands::dictation_trigger_test,
         ])
         .run(tauri::generate_context!())
 }

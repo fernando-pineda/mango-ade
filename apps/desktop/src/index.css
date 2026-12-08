@@ -81,12 +81,6 @@
   }
 }
 
-.dictation-overlay-window,
-.dictation-overlay-window body,
-.dictation-overlay-window #root {
-  background: transparent !important;
-}
-
 .mobile-surface {
   background-color: #000000;
   color: #ffffff;
