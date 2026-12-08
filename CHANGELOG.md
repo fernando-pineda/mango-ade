@@ -2,6 +2,12 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.11.0 (2026-12-08)
+
+### Features
+
+- **bots**: Antigravity (`agy`) as a persistent-agent provider: the New persistent agent dialog offers it wherever `agy` is on the daemon's login shell PATH, launching the unmodified interactive CLI with the profile bypass flag and reasoning effort, the mango tools injected as one MCP server, and a per-agent isolated HOME that symlinks agy's own auth files (#194)
+
 ## v1.10.2 (2026-12-06)
 
 ### Fixes
