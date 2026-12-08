@@ -49,6 +49,7 @@ import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
 import { MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
+import { useReconnectablePlaces } from "./mobile-reconnect"
 
 const DRAWER_WIDTH = 312
 const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
@@ -336,6 +337,7 @@ function MobileDrawerContent({
   const anyOnline = online && connected.length > 0
   const primary = remotes[0]
   const offlineMessage = hostConfigured ? offlineBannerMessage(online, remotes) : null
+  const reconnect = useReconnectablePlaces(online, remotes)
   const filteredSessions = useMemo(
     () => sessionsProp ?? remoteSessions(storeSessions),
     [sessionsProp, storeSessions],
@@ -459,7 +461,7 @@ function MobileDrawerContent({
               </button>
             </div>
 
-            <MobileOfflineBanner message={offlineMessage} />
+            <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
 
             <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3">
               <div className="flex h-10 items-center justify-between px-2">

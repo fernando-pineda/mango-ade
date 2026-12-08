@@ -1,6 +1,6 @@
 import * as v from "valibot"
 
-import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
+import { PLACE_ID_PATTERN, type PlaceId, type PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { placesStore, sessionKey, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
@@ -22,6 +22,7 @@ export const MOBILE_BOTS_ACTIVE_INTERVAL_MS = 5_000
 export const MOBILE_BOTS_IDLE_INTERVAL_MS = 15_000
 export const BOT_SEEN_STORAGE_KEY = "mango.bot-seen.v1"
 export const BOT_ACTIVITY_STORAGE_KEY = "mango.bot-activity.v1"
+export const LAST_SHOWN_BOT_STORAGE_KEY = "mango.last-bot.v1"
 
 export type PlaceBots = {
   bots: readonly ListedBot[]
@@ -56,7 +57,7 @@ export function botTerminals(byPlace: ReadonlyMap<PlaceId, PlaceBots>): Map<Sess
   return terminals
 }
 
-export const shownBotStore = createStore<ShownBot | null>(null)
+export const botsLoadedStore = createStore<ReadonlySet<PlaceId>>(new Set())
 
 export const botEditorStore = createStore<BotEditor | null>(null)
 
@@ -66,6 +67,11 @@ export const botWorkerStore = createStore<BotWorkerRequest | null>(null)
 
 const timestampMapSchema = v.record(v.string(), v.number())
 
+const shownBotSchema = v.object({
+  place: v.pipe(v.string(), v.regex(PLACE_ID_PATTERN)),
+  bot: v.pipe(v.number(), v.integer(), v.minValue(0)),
+})
+
 function storage(): Storage | null {
   try {
     return typeof globalThis.localStorage === "undefined" ? null : globalThis.localStorage
@@ -74,23 +80,19 @@ function storage(): Storage | null {
   }
 }
 
-function loadTimestamps(key: string): Readonly<Record<string, number>> {
+function readStored(key: string): unknown {
   const store = storage()
-  if (store === null) return {}
-  let raw: string | null
+  if (store === null) return null
   try {
-    raw = store.getItem(key)
+    const raw = store.getItem(key)
+    return raw === null ? null : JSON.parse(raw)
   } catch {
-    return {}
+    return null
   }
-  if (raw === null) return {}
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return {}
-  }
-  const checked = v.safeParse(timestampMapSchema, parsed)
+}
+
+function loadTimestamps(key: string): Readonly<Record<string, number>> {
+  const checked = v.safeParse(timestampMapSchema, readStored(key))
   if (!checked.success) return {}
   const entries: [string, number][] = []
   for (const [entryKey, value] of Object.entries(checked.output)) {
@@ -109,6 +111,23 @@ function saveTimestamps(key: string, next: Readonly<Record<string, number>>): vo
     void 0
   }
 }
+
+export function lastShownBot(): ShownBot | null {
+  const checked = v.safeParse(shownBotSchema, readStored(LAST_SHOWN_BOT_STORAGE_KEY))
+  return checked.success ? checked.output : null
+}
+
+function saveLastShownBot(shown: ShownBot | null): void {
+  const store = storage()
+  if (store === null || shown === null) return
+  try {
+    store.setItem(LAST_SHOWN_BOT_STORAGE_KEY, JSON.stringify(shown))
+  } catch {
+    void 0
+  }
+}
+
+export const shownBotStore = createStore<ShownBot | null>(null, saveLastShownBot)
 
 export const botSeenStore = createStore<Readonly<Record<string, number>>>(
   loadTimestamps(BOT_SEEN_STORAGE_KEY),
@@ -251,6 +270,8 @@ export async function refreshBots(place: PlaceId) {
     if (previousState === undefined || previousState.error !== null || !sameListedBots(previous, bots)) {
       update(place, (state) => ({ ...state, bots, error: null }))
     }
+    const loaded = botsLoadedStore.get()
+    if (!loaded.has(place)) botsLoadedStore.set(new Set(loaded).add(place))
   } catch (failure) {
     const message = String(failure)
     if (botsStore.get().get(place)?.error !== message) {
@@ -290,6 +311,10 @@ export function keepPlaces(places: readonly PlaceId[]) {
   const current = botsStore.get()
   if (![...current.keys()].every((place) => places.includes(place))) {
     botsStore.set(new Map([...current].filter(([place]) => places.includes(place))))
+  }
+  const loaded = botsLoadedStore.get()
+  if (![...loaded].every((place) => places.includes(place))) {
+    botsLoadedStore.set(new Set([...loaded].filter((place) => places.includes(place))))
   }
 }
 

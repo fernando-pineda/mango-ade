@@ -231,6 +231,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::push_status,
             commands::compress_attachment,
             commands::set_app_foreground,
+            commands::reconnect_place,
             commands::install_app_update,
             commands::update_daemon,
         ])

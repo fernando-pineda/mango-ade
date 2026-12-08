@@ -12,6 +12,7 @@ import { placesStore } from "@/state/places"
 
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces } from "./mobile-places"
+import { useReconnectablePlaces } from "./mobile-reconnect"
 import { MobileSessionInput } from "./mobile-session-input"
 import { MobileTerminal } from "./mobile-terminal"
 
@@ -21,6 +22,7 @@ function LoadedBotPane({
   providers,
   offline,
   offlineMessage,
+  reconnect,
   resizePaused,
   onOpenDrawer,
 }: {
@@ -29,6 +31,7 @@ function LoadedBotPane({
   providers: readonly Provider[] | null
   offline: boolean
   offlineMessage: string | null
+  reconnect: readonly PlaceId[]
   resizePaused: boolean
   onOpenDrawer: () => void
 }) {
@@ -46,7 +49,7 @@ function LoadedBotPane({
         trailing={<BotHeaderMenu disabled={offline} tone="mobile" {...handlers} />}
         onOpenDrawer={onOpenDrawer}
       />
-      <MobileOfflineBanner message={offlineMessage} />
+      <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
       {terminal === undefined ? (
         <div className="min-h-0 flex-1">
           <BotTerminalStart bot={bot} disabled={offline} place={place} />
@@ -62,7 +65,15 @@ function LoadedBotPane({
   )
 }
 
-export function MobileBotView({ resizePaused = false, onOpenDrawer }: { resizePaused?: boolean; onOpenDrawer: () => void }) {
+export function MobileBotView({
+  resizePaused = false,
+  restoring = false,
+  onOpenDrawer,
+}: {
+  resizePaused?: boolean
+  restoring?: boolean
+  onOpenDrawer: () => void
+}) {
   const online = useNetworkOnline()
   const places = placesStore.use((state) => state.places)
   const shown = shownBotStore.use((current) => current)
@@ -70,7 +81,9 @@ export function MobileBotView({ resizePaused = false, onOpenDrawer }: { resizePa
   const remotes = remotePlaces(places)
   const shownPlace = shown?.place
   const placeSnapshot = places.find((snapshot) => snapshot.place === shownPlace)
-  const offlineMessage = offlineBannerMessage(online, shownPlace === undefined ? remotes : placeSnapshot)
+  const bannerTarget = shownPlace === undefined ? remotes : placeSnapshot
+  const offlineMessage = offlineBannerMessage(online, bannerTarget)
+  const reconnect = useReconnectablePlaces(online, bannerTarget)
   const offline = offlineMessage !== null
   const placeBots = shownPlace === undefined ? undefined : byPlace.get(shownPlace)
   const activeListedBot =
@@ -87,10 +100,12 @@ export function MobileBotView({ resizePaused = false, onOpenDrawer }: { resizePa
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-bot-empty">
         <MobileHeader title="Agents" onOpenDrawer={onOpenDrawer} />
-        <MobileOfflineBanner message={offlineMessage} />
+        <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-white/50">
           <BotIcon size={28} />
-          <p className="text-[14px]">Select an agent from the drawer to open its terminal.</p>
+          <p className="text-[14px]">
+            {restoring ? "Opening your agent…" : "Select an agent from the drawer to open its terminal."}
+          </p>
         </div>
       </div>
     )
@@ -103,6 +118,7 @@ export function MobileBotView({ resizePaused = false, onOpenDrawer }: { resizePa
       offline={offline}
       offlineMessage={offlineMessage}
       place={shown.place}
+      reconnect={reconnect}
       providers={providers}
       resizePaused={resizePaused}
       onOpenDrawer={onOpenDrawer}

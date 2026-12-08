@@ -532,6 +532,51 @@ async fn stopped_daemon_is_lost_then_reconnects_with_its_sessions() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reconnect_skips_the_backoff_and_connects_at_once() {
+    let host = Host::new();
+    let mut watch = Watch::local(&host.socket());
+    let unreachable =
+        |snapshot: &PlaceSnapshot| matches!(snapshot.status, PlaceStatus::Unreachable { .. });
+    watch.until(unreachable).await;
+    watch.places.reconnect(PlaceId::local()).unwrap();
+    watch
+        .until(|snapshot| snapshot.status == PlaceStatus::Connecting)
+        .await;
+    watch.until(unreachable).await;
+    let daemon = Daemon::sessions(&host).await;
+    watch.places.reconnect(PlaceId::local()).unwrap();
+    watch.until(is_connected).await;
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnect_replaces_a_live_connection_and_keeps_its_sessions() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let session = host.create("exec cat").await;
+    let mut watch = Watch::local(&host.socket());
+    watch.until(is_connected).await;
+    watch.places.reconnect(PlaceId::local()).unwrap();
+    watch
+        .until(|snapshot| snapshot.status == PlaceStatus::Connecting)
+        .await;
+    let again = watch.until(is_connected).await;
+    assert_eq!(
+        again
+            .sessions
+            .iter()
+            .map(|listed| listed.id)
+            .collect::<Vec<_>>(),
+        [session.0]
+    );
+    assert!(matches!(
+        watch.places.reconnect(PlaceId::parse("gone").unwrap()),
+        Err(CommandError::UnknownPlace(_))
+    ));
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn newer_daemon_protocol_asks_to_update_the_app() {
     let host = Host::new();
     let socket = host.socket();

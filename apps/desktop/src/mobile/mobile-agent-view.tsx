@@ -21,6 +21,7 @@ import { workspaceStore } from "@/state/workspace"
 import type { ComposerAction } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { agentFamily, offlineBannerMessage } from "./mobile-places"
+import { useReconnectablePlaces } from "./mobile-reconnect"
 import { MobileSessionInput } from "./mobile-session-input"
 import { MobileTerminal } from "./mobile-terminal"
 
@@ -48,7 +49,9 @@ export function MobileAgentView({
   const primary = remotes[0]
   const anyConnected = remotes.some(isConnected)
   const activePlace = active === null ? undefined : remotes.find((snapshot) => snapshot.place === active.place)
-  const offlineMessage = offlineBannerMessage(online, active === null ? remotes : activePlace)
+  const bannerTarget = active === null ? remotes : activePlace
+  const offlineMessage = offlineBannerMessage(online, bannerTarget)
+  const reconnect = useReconnectablePlaces(online, bannerTarget)
   const offline = offlineMessage !== null
   const anyOnline = anyConnected && online
 
@@ -81,7 +84,7 @@ export function MobileAgentView({
           onOpenDrawer={onOpenDrawer}
         />
 
-        <MobileOfflineBanner message={offlineMessage} />
+        <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
 
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
           <div className="flex size-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-[#111114] text-white/70">
@@ -190,7 +193,7 @@ export function MobileAgentView({
         onOpenDrawer={onOpenDrawer}
       />
 
-      <MobileOfflineBanner message={offlineMessage} />
+      <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
 
       {family.length > 1 ? (
         <div
