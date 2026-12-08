@@ -10,6 +10,7 @@ pub(crate) enum Profile {
     Claude,
     Codex,
     Vibe,
+    Antigravity,
 }
 
 pub(crate) struct Spawn<'a> {
@@ -23,6 +24,7 @@ pub(crate) struct Spawn<'a> {
     pub tools: &'a [String],
     pub cwd: &'a Path,
     pub extra_args: &'a [String],
+    pub home: Option<&'a Path>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub(crate) struct Launch {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub files: Vec<(PathBuf, String)>,
+    pub links: Vec<(PathBuf, PathBuf)>,
 }
 
 const SERVER: &str = "mango";
@@ -37,6 +40,13 @@ const INSTRUCTIONS_FILE: &str = "instructions.md";
 const CLAUDE_SETTINGS: &str = r#"{"skipDangerousModePermissionPrompt":true}"#;
 const SETTINGS_FLAG: &str = "--settings";
 const SETTINGS_FILE: &str = "settings.json";
+const ANTIGRAVITY_MCP_CONFIG: &str = ".gemini/config/mcp_config.json";
+const ANTIGRAVITY_SHARED_FILES: [&str; 4] = [
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".gemini/antigravity-cli/mcp_oauth_tokens.json",
+    ".gemini/antigravity-cli/cache/onboarding.json",
+    ".config/antigravity/credential-user-scope",
+];
 
 impl Profile {
     #[cfg(test)]
@@ -45,12 +55,17 @@ impl Profile {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Vibe => "vibe",
+            Self::Antigravity => "agy",
         }
+    }
+
+    pub(crate) fn reads_owner_home(self) -> bool {
+        matches!(self, Self::Antigravity)
     }
 
     pub(crate) fn efforts(self) -> Vec<Effort> {
         let levels: &[&str] = match self {
-            Self::Claude => &["low", "medium", "high", "xhigh", "max"],
+            Self::Claude | Self::Antigravity => &["low", "medium", "high", "xhigh", "max"],
             Self::Codex => &["minimal", "low", "medium", "high", "xhigh"],
             Self::Vibe => &["off", "low", "medium", "high", "xhigh", "max"],
         };
@@ -67,6 +82,10 @@ impl Profile {
         let mango = spawn.mango.display().to_string();
         let socket = spawn.socket.display().to_string();
         let instructions = spawn.dir.join(INSTRUCTIONS_FILE);
+        let pointer = format!(
+            "Read {} now and follow it for this whole session.",
+            instructions.display()
+        );
         Ok(match self {
             Self::Claude => {
                 let config = spawn.dir.join("mcp.json");
@@ -109,13 +128,10 @@ impl Profile {
                     args,
                     env: Vec::new(),
                     files,
+                    links: Vec::new(),
                 }
             }
             Self::Codex => {
-                let pointer = format!(
-                    "Read {} now and follow it for this whole session.",
-                    instructions.display()
-                );
                 let mut args = vec!["--dangerously-bypass-approvals-and-sandbox".to_owned()];
                 for (key, value) in [
                     ("mcp_servers.mango.command", toml_string(&mango)),
@@ -138,6 +154,7 @@ impl Profile {
                     args,
                     env: Vec::new(),
                     files: vec![(instructions, spawn.instructions.to_owned())],
+                    links: Vec::new(),
                 }
             }
             Self::Vibe => {
@@ -179,6 +196,53 @@ impl Profile {
                         ("VIBE_MCP_SERVERS".to_owned(), servers.to_string()),
                     ],
                     files: vec![(agents.join(format!("{agent}.toml")), definition)],
+                    links: Vec::new(),
+                }
+            }
+            Self::Antigravity => {
+                let home = spawn.dir.join("home");
+                let server = json!({
+                    "command": mango,
+                    "args": ["bot-tools"],
+                    "env": { "MANGO_SOCK": socket },
+                });
+                let mut args = vec!["--dangerously-skip-permissions".to_owned()];
+                push_option(&mut args, "--effort", spawn.effort);
+                args.extend(["-i".to_owned(), pointer]);
+                args.extend(spawn.extra_args.iter().cloned());
+                Launch {
+                    args,
+                    env: vec![
+                        ("HOME".to_owned(), home.display().to_string()),
+                        (
+                            "XDG_CONFIG_HOME".to_owned(),
+                            home.join(".config").display().to_string(),
+                        ),
+                        (
+                            "XDG_DATA_HOME".to_owned(),
+                            home.join(".local/share").display().to_string(),
+                        ),
+                        (
+                            "XDG_CACHE_HOME".to_owned(),
+                            home.join(".cache").display().to_string(),
+                        ),
+                    ],
+                    files: vec![
+                        (instructions, spawn.instructions.to_owned()),
+                        (
+                            home.join(ANTIGRAVITY_MCP_CONFIG),
+                            antigravity_mcp_config(spawn.home, server)?,
+                        ),
+                    ],
+                    links: spawn
+                        .home
+                        .map(|owner| {
+                            ANTIGRAVITY_SHARED_FILES
+                                .iter()
+                                .map(|file| (home.join(file), owner.join(file)))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 }
             }
         })
@@ -230,6 +294,35 @@ fn settings_object(
     }
 }
 
+fn antigravity_mcp_config(
+    owner_home: Option<&Path>,
+    server: serde_json::Value,
+) -> Result<String, String> {
+    let mut config = match owner_home {
+        Some(home) => owner_mcp_config(&home.join(ANTIGRAVITY_MCP_CONFIG))?,
+        None => serde_json::Map::new(),
+    };
+    config
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("mcpServers in the Antigravity MCP config is not an object")?
+        .insert(SERVER.to_owned(), server);
+    Ok(serde_json::Value::Object(config).to_string())
+}
+
+fn owner_mcp_config(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    match serde_json::from_str(&text) {
+        Ok(serde_json::Value::Object(object)) => Ok(object),
+        _ => Err(format!("{} is not a JSON object", path.display())),
+    }
+}
+
 fn push_option(args: &mut Vec<String>, flag: &str, value: Option<&str>) {
     if let Some(value) = value {
         args.push(flag.to_owned());
@@ -265,6 +358,7 @@ mod tests {
             tools: &[],
             cwd: Path::new("/state/bots/7/workspace"),
             extra_args: &[],
+            home: None,
         }
     }
 
@@ -273,7 +367,12 @@ mod tests {
     #[test]
     fn every_profile_keeps_instructions_out_of_argv_and_writes_them_to_a_file() {
         let dir = Path::new("/state/bots/7/spawn");
-        for profile in [Profile::Claude, Profile::Codex, Profile::Vibe] {
+        for profile in [
+            Profile::Claude,
+            Profile::Codex,
+            Profile::Vibe,
+            Profile::Antigravity,
+        ] {
             let launch = profile.launch(&spawn(dir, SECRET_TEXT)).unwrap();
             assert!(
                 launch.args.iter().all(|arg| !arg.contains("never put me")),
@@ -380,6 +479,122 @@ mod tests {
         );
     }
 
+    fn owner_home(name: &str, mcp: Option<&str>) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("mango-agy-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&home).ok();
+        std::fs::create_dir_all(home.join(".gemini/config")).unwrap();
+        if let Some(text) = mcp {
+            std::fs::write(home.join(ANTIGRAVITY_MCP_CONFIG), text).unwrap();
+        }
+        home
+    }
+
+    #[test]
+    fn antigravity_runs_in_a_private_home_with_an_instructions_pointer_and_the_owner_servers() {
+        let dir = Path::new("/state/bots/7/spawn");
+        let owner = owner_home(
+            "merge",
+            Some(
+                r#"{"mcpServers":{"exa":{"command":"npx","args":["exa"],"disabled":false}},"other":1}"#,
+            ),
+        );
+        let launch = Profile::Antigravity
+            .launch(&Spawn {
+                home: Some(&owner),
+                ..spawn(dir, SECRET_TEXT)
+            })
+            .unwrap();
+        assert_eq!(
+            launch.args,
+            [
+                "--dangerously-skip-permissions",
+                "--effort",
+                "high",
+                "-i",
+                "Read /state/bots/7/spawn/instructions.md now and follow it for this whole session."
+            ]
+        );
+        assert_eq!(
+            launch.env,
+            [
+                ("HOME".to_owned(), "/state/bots/7/spawn/home".to_owned()),
+                (
+                    "XDG_CONFIG_HOME".to_owned(),
+                    "/state/bots/7/spawn/home/.config".to_owned()
+                ),
+                (
+                    "XDG_DATA_HOME".to_owned(),
+                    "/state/bots/7/spawn/home/.local/share".to_owned()
+                ),
+                (
+                    "XDG_CACHE_HOME".to_owned(),
+                    "/state/bots/7/spawn/home/.cache".to_owned()
+                ),
+            ]
+        );
+        let (path, text) = &launch.files[1];
+        assert_eq!(
+            path,
+            Path::new("/state/bots/7/spawn/home/.gemini/config/mcp_config.json")
+        );
+        let config: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(config["other"], 1);
+        assert_eq!(config["mcpServers"]["exa"]["args"], json!(["exa"]));
+        assert_eq!(config["mcpServers"]["mango"]["command"], "/opt/mango");
+        assert_eq!(config["mcpServers"]["mango"]["args"], json!(["bot-tools"]));
+        assert_eq!(
+            config["mcpServers"]["mango"]["env"]["MANGO_SOCK"],
+            "/run/mango.sock"
+        );
+        assert_eq!(launch.links.len(), ANTIGRAVITY_SHARED_FILES.len());
+        for (link, target) in &launch.links {
+            assert!(link.starts_with("/state/bots/7/spawn/home"), "{link:?}");
+            assert!(target.starts_with(&owner), "{target:?}");
+            assert_eq!(
+                link.strip_prefix("/state/bots/7/spawn/home").unwrap(),
+                target.strip_prefix(&owner).unwrap()
+            );
+        }
+        std::fs::remove_dir_all(&owner).unwrap();
+    }
+
+    #[test]
+    fn antigravity_starts_with_only_the_mango_server_when_the_owner_has_no_mcp_config() {
+        let dir = Path::new("/state/bots/7/spawn");
+        let owner = owner_home("none", None);
+        let launch = Profile::Antigravity
+            .launch(&Spawn {
+                home: Some(&owner),
+                ..spawn(dir, "")
+            })
+            .unwrap();
+        let config: serde_json::Value = serde_json::from_str(&launch.files[1].1).unwrap();
+        assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
+        let launch = Profile::Antigravity.launch(&spawn(dir, "")).unwrap();
+        assert!(launch.links.is_empty());
+        let config: serde_json::Value = serde_json::from_str(&launch.files[1].1).unwrap();
+        assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
+        std::fs::write(owner.join(ANTIGRAVITY_MCP_CONFIG), r#"{"mcpServers":[]}"#).unwrap();
+        assert!(
+            Profile::Antigravity
+                .launch(&Spawn {
+                    home: Some(&owner),
+                    ..spawn(dir, "")
+                })
+                .is_err()
+        );
+        std::fs::write(owner.join(ANTIGRAVITY_MCP_CONFIG), "[]").unwrap();
+        assert!(
+            Profile::Antigravity
+                .launch(&Spawn {
+                    home: Some(&owner),
+                    ..spawn(dir, "")
+                })
+                .is_err()
+        );
+        std::fs::remove_dir_all(&owner).unwrap();
+    }
+
     #[test]
     fn codex_gets_the_mango_server_and_an_instructions_pointer_as_toml_overrides() {
         let dir = Path::new("/state/bots/7/spawn");
@@ -423,7 +638,12 @@ mod tests {
 
     #[test]
     fn extra_args_follow_the_profile_args_for_every_profile() {
-        for profile in [Profile::Claude, Profile::Codex, Profile::Vibe] {
+        for profile in [
+            Profile::Claude,
+            Profile::Codex,
+            Profile::Vibe,
+            Profile::Antigravity,
+        ] {
             let base = launched(profile, &[]).unwrap();
             let args = launched(profile, &["--model", "glm-5", "--flag=a b"]).unwrap();
             assert_eq!(args[..base.len()], base[..], "{profile:?}");
@@ -558,7 +778,12 @@ mod tests {
     #[test]
     fn no_profile_blocks_the_native_mcp_config_of_its_cli() {
         let dir = Path::new("/state/bots/7/spawn");
-        for profile in [Profile::Claude, Profile::Codex, Profile::Vibe] {
+        for profile in [
+            Profile::Claude,
+            Profile::Codex,
+            Profile::Vibe,
+            Profile::Antigravity,
+        ] {
             let launch = profile.launch(&spawn(dir, SECRET_TEXT)).unwrap();
             assert!(
                 launch
@@ -577,6 +802,7 @@ mod tests {
             (Profile::Claude, "--dangerously-skip-permissions"),
             (Profile::Codex, "--dangerously-bypass-approvals-and-sandbox"),
             (Profile::Vibe, "auto-approve"),
+            (Profile::Antigravity, "--dangerously-skip-permissions"),
         ] {
             let launch = profile.launch(&spawn(dir, SECRET_TEXT)).unwrap();
             assert!(launch.args.iter().any(|arg| arg == flag), "{profile:?}");
@@ -592,5 +818,6 @@ mod tests {
             .collect();
         assert_eq!(claude, ["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(Profile::Vibe.efforts()[0].name, "Off");
+        assert_eq!(Profile::Antigravity.efforts().len(), claude.len());
     }
 }

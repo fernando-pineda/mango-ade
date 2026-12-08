@@ -619,6 +619,100 @@ async fn the_spawn_command_adds_the_mango_server_without_blocking_native_mcp_con
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_antigravity_bot_runs_in_its_own_home_with_the_owner_mcp_servers_and_shared_login() {
+    let host = Host::with_providers(
+        &fake_provider().replace("profile = \"claude\"", "profile = \"antigravity\""),
+    );
+    let owner = host.dir.join("home");
+    let shared = [
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        ".gemini/antigravity-cli/mcp_oauth_tokens.json",
+        ".gemini/antigravity-cli/cache/onboarding.json",
+        ".config/antigravity/credential-user-scope",
+    ];
+    for file in &shared[..3] {
+        std::fs::create_dir_all(owner.join(file).parent().unwrap()).unwrap();
+        std::fs::write(owner.join(file), format!("owner {file}")).unwrap();
+    }
+    std::fs::create_dir_all(owner.join(".gemini/config")).unwrap();
+    std::fs::write(
+        owner.join(".gemini/config/mcp_config.json"),
+        r#"{"mcpServers":{"native":{"command":"native-server","args":["--stdio"]}}}"#,
+    )
+    .unwrap();
+    let bot = match host
+        .request(BotsRequest::Create(spec_with_effort(Some("high"))))
+        .await
+    {
+        BotsResponse::Bot(bot) => bot.id,
+        other => panic!("create answered {other:?}"),
+    };
+    let (_, spawned) = host.spawned(bot).await;
+    let spawn_dir = host.dir.join(format!("state/mango/bots/spawn/{}", bot.0));
+    let home = spawn_dir.join("home");
+    let instructions = spawn_dir.join("instructions.md");
+    assert_eq!(
+        spawned["args"],
+        json!([
+            "--dangerously-skip-permissions",
+            "--effort",
+            "high",
+            "-i",
+            format!(
+                "Read {} now and follow it for this whole session.",
+                instructions.display()
+            )
+        ])
+    );
+    assert_eq!(spawned["home"], home.display().to_string());
+    assert_eq!(
+        spawned["xdg_config"],
+        home.join(".config").display().to_string()
+    );
+    assert!(
+        std::fs::read_to_string(&instructions)
+            .unwrap()
+            .contains("be brief")
+    );
+
+    let config: Value = serde_json::from_str(
+        &std::fs::read_to_string(home.join(".gemini/config/mcp_config.json")).unwrap(),
+    )
+    .unwrap();
+    let servers = config["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.len(), 2, "{config}");
+    assert_eq!(servers["native"]["command"], "native-server");
+    assert_eq!(servers["mango"]["command"], MANGO);
+    assert_eq!(servers["mango"]["args"], json!(["bot-tools"]));
+    assert_eq!(
+        servers["mango"]["env"]["MANGO_SOCK"],
+        host.dir.join("mango.sock").display().to_string()
+    );
+    assert_eq!(
+        std::fs::read_to_string(owner.join(".gemini/config/mcp_config.json")).unwrap(),
+        r#"{"mcpServers":{"native":{"command":"native-server","args":["--stdio"]}}}"#
+    );
+
+    for file in &shared[..3] {
+        let link = home.join(file);
+        assert_eq!(std::fs::read_link(&link).unwrap(), owner.join(file));
+        assert_eq!(
+            std::fs::read_to_string(&link).unwrap(),
+            format!("owner {file}")
+        );
+    }
+    assert!(std::fs::symlink_metadata(home.join(shared[3])).is_err());
+    assert!(
+        !home
+            .join(".gemini/antigravity-cli/conversations")
+            .is_symlink()
+    );
+
+    let agents = host.say(bot, "tool agents {}").await;
+    assert!(!agents.contains("isError\":true"), "{agents}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn additional_parameters_reach_the_spawn_command_as_separate_arguments() {
     let host = Host::start();
     let mut with_args = spec();

@@ -80,7 +80,14 @@ fn main() {
     let instructions = option(&args, "--append-system-prompt-file")
         .map(|path| std::fs::read_to_string(path).unwrap())
         .unwrap_or_default();
-    let config: Value = option(&args, "--mcp-config")
+    let config_path = option(&args, "--mcp-config")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(".gemini/config/mcp_config.json"))
+                .filter(|path| path.exists())
+        });
+    let config: Value = config_path
         .map(|path| serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
         .unwrap_or(Value::Null);
     log(&json!({
@@ -88,6 +95,8 @@ fn main() {
         "instructions": instructions,
         "cwd": std::env::current_dir().unwrap(),
         "secret": std::env::var("FAKE_CLI_SECRET").ok(),
+        "home": std::env::var("HOME").ok(),
+        "xdg_config": std::env::var("XDG_CONFIG_HOME").ok(),
     }));
     Command::new(std::env::var("FAKE_CLI_MANGO").unwrap())
         .args(["status", "working"])

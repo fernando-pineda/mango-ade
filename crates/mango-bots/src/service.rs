@@ -566,6 +566,11 @@ impl<H: Host> Shared<H> {
             }
         };
         let instructions = context::system_prompt(bot, &self.store.memory(bot.id)?);
+        let owner_home = if spec.profile.reads_owner_home() {
+            self.owner_home().await
+        } else {
+            None
+        };
         let launch = spec
             .profile
             .launch(&Spawn {
@@ -580,10 +585,14 @@ impl<H: Host> Shared<H> {
                 cwd: Path::new(&cwd),
                 extra_args: &profiles::split_args(&bot.spec.extra_args)
                     .map_err(BotsError::Refused)?,
+                home: owner_home.as_deref(),
             })
             .map_err(BotsError::Refused)?;
         for (path, content) in &launch.files {
             write_private(path, content).map_err(storage)?;
+        }
+        for (link, target) in &launch.links {
+            link_private(link, target).map_err(storage)?;
         }
         let mut command = vec![spec.command];
         command.extend(launch.args);
@@ -1479,16 +1488,7 @@ impl<H: Host> Shared<H> {
             Some(dir) => Some(PathBuf::from(dir)),
             None => self.host.default_agent_cwd().await,
         };
-        let home = match std::env::var_os("HOME").filter(|value| !value.is_empty()) {
-            Some(value) => Some(PathBuf::from(value)),
-            None => self
-                .host
-                .login_env()
-                .await
-                .into_iter()
-                .find(|(key, value)| key == "HOME" && !value.is_empty())
-                .map(|(_, value)| PathBuf::from(value)),
-        };
+        let home = self.owner_home().await;
         let cwd = resolve_agent_cwd(spec.cwd, default_cwd.as_deref(), home.as_deref())?;
         let mut command = Vec::with_capacity(1 + spec.args.len());
         command.push(program.to_owned());
@@ -1678,6 +1678,19 @@ impl<H: Host> Shared<H> {
 
     fn spawn_dir(&self, bot: BotId) -> PathBuf {
         self.config.state_dir.join("spawn").join(bot.0.to_string())
+    }
+
+    async fn owner_home(&self) -> Option<PathBuf> {
+        match std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+            Some(value) => Some(PathBuf::from(value)),
+            None => self
+                .host
+                .login_env()
+                .await
+                .into_iter()
+                .find(|(key, value)| key == "HOME" && !value.is_empty())
+                .map(|(_, value)| PathBuf::from(value)),
+        }
     }
 }
 
@@ -1887,6 +1900,16 @@ fn write_private(path: &Path, content: &str) -> io::Result<()> {
         .open(path)?;
     file.set_permissions(Permissions::from_mode(0o600))?;
     file.write_all(content.as_bytes())
+}
+
+fn link_private(link: &Path, target: &Path) -> io::Result<()> {
+    if !target.try_exists()? {
+        return Ok(());
+    }
+    if let Some(parent) = link.parent() {
+        private_dir(parent)?;
+    }
+    std::os::unix::fs::symlink(target, link)
 }
 
 fn remove_dir(path: &Path) -> io::Result<()> {
