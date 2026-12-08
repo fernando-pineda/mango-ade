@@ -7,6 +7,8 @@ type CellPosition = { x: number; y: number }
 
 type LogicalLine = { text: string; positions: readonly CellPosition[] }
 
+export type TappedLink = { kind: "uri" | "url" | "path"; target: string }
+
 export type FoundLink = {
   range: { start: CellPosition; end: CellPosition }
   text: string
@@ -14,11 +16,19 @@ export type FoundLink = {
   kind: "url" | EntryKind
 }
 
-type CellLike = { getChars: () => string; getWidth: () => number }
+type CellLike = {
+  getChars: () => string
+  getWidth: () => number
+  hasExtendedAttrs?: () => number | boolean
+  extended?: { readonly urlId?: number }
+}
 type LineLike = { readonly length: number; readonly isWrapped: boolean; getCell: (x: number) => CellLike | undefined }
 
 const MAX_CANDIDATES = 32
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`]+/g
+const URL_TAIL = /\bhttps?:\/\/[^\s<>"'`]+$/
+const URL_CHAR = /^[^\s<>"'`]$/
+const MAX_JOINED_ROWS = 16
 const TOKEN_PATTERN = /[^\s"'`<>()[\]{}|;,=]+/g
 const TRAILING_PUNCTUATION = /[.,;:!?]+$/
 const LOCATION_SUFFIX = /(?::\d+){1,2}$/
@@ -87,23 +97,95 @@ export function parseFileUri(uri: string): string | null {
   }
 }
 
-export function readLogicalLine(getLine: (y: number) => LineLike | undefined, row: number): LogicalLine {
+function softStart(getLine: (y: number) => LineLike | undefined, row: number): number {
   let first = row
   while (first > 0 && getLine(first)?.isWrapped) first -= 1
-  let text = ""
-  const positions: CellPosition[] = []
-  for (let y = first; ; y += 1) {
-    const line = getLine(y)
-    if (!line || (y > first && !line.isWrapped)) break
-    for (let x = 0; x < line.length; x += 1) {
-      const cell = line.getCell(x)
+  return first
+}
+
+function softEnd(getLine: (y: number) => LineLike | undefined, row: number): number {
+  let last = row
+  while (getLine(last + 1)?.isWrapped) last += 1
+  return last
+}
+
+function firstChars(line: LineLike): string {
+  for (let x = 0; x < line.length; x += 1) {
+    const chars = line.getCell(x)?.getChars() ?? ""
+    if (chars.trim() !== "") return chars
+  }
+  return ""
+}
+
+function breaksAfter(getLine: (y: number) => LineLike | undefined, last: number): boolean {
+  const end = getLine(last)
+  const next = getLine(last + 1)
+  if (!end || !next || next.isWrapped) return false
+  const edge = end.getCell(end.length - 1)?.getChars() ?? ""
+  return URL_CHAR.test(edge) && URL_CHAR.test(firstChars(next).charAt(0))
+}
+
+function appendRows(
+  getLine: (y: number) => LineLike | undefined,
+  first: number,
+  last: number,
+  line: { text: string; positions: CellPosition[] },
+  skipIndent: boolean,
+) {
+  let indent = skipIndent
+  for (let y = first; y <= last; y += 1) {
+    const row = getLine(y)
+    if (!row) return
+    for (let x = 0; x < row.length; x += 1) {
+      const cell = row.getCell(x)
       if (!cell || cell.getWidth() === 0) continue
       const chars = cell.getChars() || " "
-      text += chars
-      for (let unit = 0; unit < chars.length; unit += 1) positions.push({ x: x + 1, y: y + 1 })
+      if (indent && chars.trim() === "") continue
+      indent = false
+      line.text += chars
+      for (let unit = 0; unit < chars.length; unit += 1) line.positions.push({ x: x + 1, y: y + 1 })
     }
   }
-  return { text, positions }
+}
+
+export function readLogicalLine(getLine: (y: number) => LineLike | undefined, row: number): LogicalLine {
+  let first = softStart(getLine, row)
+  for (let hops = 0; hops < MAX_JOINED_ROWS && first > 0 && breaksAfter(getLine, first - 1); hops += 1) {
+    first = softStart(getLine, first - 1)
+  }
+  let line = { text: "", positions: [] as CellPosition[] }
+  for (let segment = first, hops = 0; ; hops += 1) {
+    const last = softEnd(getLine, segment)
+    appendRows(getLine, segment, last, line, line.text !== "")
+    const joins = hops < MAX_JOINED_ROWS && breaksAfter(getLine, last) && URL_TAIL.test(line.text)
+    if (!joins) {
+      if (last >= row) return line
+      line = { text: "", positions: [] }
+    }
+    segment = last + 1
+  }
+}
+
+export function linkAt(
+  getLine: (y: number) => LineLike | undefined,
+  row: number,
+  col: number,
+  uriOf: (id: number) => string | undefined,
+): TappedLink | null {
+  const cell = getLine(row)?.getCell(col - 1)
+  const id = cell?.hasExtendedAttrs?.() ? cell.extended?.urlId : undefined
+  const uri = id ? uriOf(id) : undefined
+  if (uri !== undefined) return { kind: "uri", target: uri }
+  const line = readLogicalLine(getLine, row)
+  for (const candidate of findLinks(line.text)) {
+    const start = line.positions[candidate.start]
+    const end = line.positions[candidate.end - 1]
+    if (!start || !end) continue
+    const afterStart = row + 1 > start.y || (row + 1 === start.y && col >= start.x)
+    const beforeEnd = row + 1 < end.y || (row + 1 === end.y && col <= end.x)
+    if (afterStart && beforeEnd) return { kind: candidate.kind, target: candidate.target }
+  }
+  return null
 }
 
 export async function linksForLine(

@@ -13,8 +13,8 @@ use mango_vault::{Entry, EntryChange, EntrySummary};
 use serde::Serialize;
 #[cfg(not(target_os = "ios"))]
 use tauri::WebviewWindow;
-use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
-use tauri::{AppHandle, Manager, State};
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
@@ -25,12 +25,12 @@ use crate::config::{self as settings_file, Settings, UsageCommand};
 use crate::display::{
     ControlOutcome, DisplaySize, InputOutcome, PasteOutcome, ViewTarget, Viewers,
 };
-use crate::file_browser::{self, EntryDto, EntryKindDto, PreviewDto, TransferDto, Transfers};
-use crate::files;
+use crate::files::{self, EntryKindDto};
 use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
 use crate::links;
 use crate::media;
 use crate::mods::{self, ModEntry};
+use crate::open_file;
 use crate::paste::{self, PasteProgress};
 use crate::permissions::{self, NotificationPermission};
 use crate::place::{
@@ -351,50 +351,22 @@ fn terminal_size(cols: u16, rows: u16) -> Result<Size, CommandError> {
 }
 
 #[tauri::command]
-pub async fn list_entries(
-    places: State<'_, Places>,
-    place: PlaceId,
-    path: PathBuf,
-) -> Result<Vec<EntryDto>, CommandError> {
-    file_browser::list(&places.connector(place)?, path).await
-}
-
-#[tauri::command]
-pub async fn preview_file(
-    places: State<'_, Places>,
-    place: PlaceId,
-    path: PathBuf,
-) -> Result<PreviewDto, CommandError> {
-    file_browser::preview(&places.connector(place)?, path).await
-}
-
-#[tauri::command]
-pub async fn read_image(
-    places: State<'_, Places>,
-    place: PlaceId,
-    path: PathBuf,
-) -> Result<Response, CommandError> {
-    let bytes = file_browser::image(&places.connector(place)?, path).await?;
-    Ok(Response::new(bytes))
-}
-
-#[tauri::command]
-pub async fn send_path(
-    places: State<'_, Places>,
-    place: PlaceId,
-    session: u64,
-    path: String,
-) -> Result<(), CommandError> {
-    file_browser::send_path(&places.connector(place)?, SessionId(session), path).await
-}
-
-#[tauri::command]
 pub async fn path_kinds(
     places: State<'_, Places>,
     place: PlaceId,
     paths: Vec<PathBuf>,
 ) -> Result<Vec<Option<EntryKindDto>>, CommandError> {
-    file_browser::kinds(&places.connector(place)?, paths).await
+    files::kinds(&places.connector(place)?, paths).await
+}
+
+#[tauri::command]
+pub async fn open_place_file(
+    app: AppHandle,
+    places: State<'_, Places>,
+    place: PlaceId,
+    path: PathBuf,
+) -> Result<(), CommandError> {
+    open_file::open(&app, places.connector(place.clone()), &place, path).await
 }
 
 #[tauri::command]
@@ -462,46 +434,6 @@ fn progress_sender(progress: Channel<PasteProgress>) -> impl Fn(PasteProgress) +
             eprintln!("paste progress not delivered: {error}");
         }
     }
-}
-
-#[tauri::command]
-pub async fn start_uploads(
-    places: State<'_, Places>,
-    transfers: State<'_, Transfers>,
-    place: PlaceId,
-    paths: Vec<PathBuf>,
-    dir: PathBuf,
-) -> Result<(), CommandError> {
-    transfers
-        .upload(place.clone(), &places.connector(place)?, paths, dir)
-        .await;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn start_download(
-    app: AppHandle,
-    places: State<'_, Places>,
-    transfers: State<'_, Transfers>,
-    place: PlaceId,
-    path: PathBuf,
-) -> Result<(), CommandError> {
-    let downloads = app
-        .path()
-        .download_dir()
-        .map_err(|error| CommandError::Refused(error.to_string()))?;
-    transfers.download(place.clone(), &places.connector(place)?, path, downloads)
-}
-
-#[tauri::command]
-pub fn transfers(transfers: State<'_, Transfers>) -> Vec<TransferDto> {
-    transfers.list()
-}
-
-#[tauri::command]
-pub async fn remove_transfer(transfers: State<'_, Transfers>, id: u64) -> Result<(), CommandError> {
-    transfers.remove(id);
-    Ok(())
 }
 
 #[tauri::command]

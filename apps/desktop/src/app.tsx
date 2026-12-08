@@ -6,7 +6,6 @@ import { MobileApp } from "@/mobile/mobile-app"
 import { BotDialogs } from "@/bots/bot-dialogs"
 import { botWorkerStore } from "@/bots/store"
 import { CloseDialog } from "@/dialogs/close-dialog"
-import { FilesScreen } from "@/files/files-screen"
 import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
 import { newSessionStore, useNewSession } from "@/state/new-session"
 import { ModsFooter } from "@/mods/footer"
@@ -57,7 +56,6 @@ function DesktopApp() {
               {view === "terminals" ? <ShownTab /> : null}
             </div>
           </div>
-          {view === "files" ? <FilesScreen /> : null}
           {view === "bots" ? (
             <Suspense fallback={null}>
               <BotView />

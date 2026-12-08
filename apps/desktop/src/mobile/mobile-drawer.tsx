@@ -21,7 +21,6 @@ import {
   usableProviders,
 } from "@/bots/store"
 import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
-import { FolderIcon } from "@/components/animate-ui/icons/folder"
 import { KeyIcon } from "@/components/animate-ui/icons/key"
 import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import { SettingsIcon } from "@/components/animate-ui/icons/settings"
@@ -260,8 +259,7 @@ function DrawerBotRow({
   )
 }
 
-const FOOTER_ITEMS: readonly { id: Extract<View, "files" | "vault" | "settings">; label: string; icon: Icon }[] = [
-  { id: "files", label: "Files", icon: FolderIcon },
+const FOOTER_ITEMS: readonly { id: Extract<View, "vault" | "settings">; label: string; icon: Icon }[] = [
   { id: "vault", label: "Vault", icon: KeyIcon },
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ]
@@ -572,7 +570,7 @@ function MobileDrawerContent({
             </div>
 
             <nav aria-label="Primary sections" className="shrink-0 border-t border-white/[0.08] px-2 pt-2 pb-1">
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-2 gap-1">
                 {FOOTER_ITEMS.map(({ id, label, icon: Icon }) => {
                   const active = view === id
                   return (

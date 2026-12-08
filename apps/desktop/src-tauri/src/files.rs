@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use mango_files::family::{
     Entry, EntryKind, Files, FilesError, FilesRequest, FilesResponse, MAX_PAGE,
 };
+use serde::Serialize;
 
 use crate::place::{CommandError, Connector};
 
@@ -49,6 +50,42 @@ pub async fn entries(connector: &Connector, path: PathBuf) -> Result<Vec<Entry>,
             Some(next) => after = Some(next),
             None => return Ok(entries),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKindDto {
+    File,
+    Directory,
+    Symlink,
+    Special,
+}
+
+pub async fn kinds(
+    connector: &Connector,
+    paths: Vec<PathBuf>,
+) -> Result<Vec<Option<EntryKindDto>>, CommandError> {
+    let mut client = connector.connect().await?;
+    let mut kinds = Vec::with_capacity(paths.len());
+    for path in paths {
+        kinds.push(
+            match client.request::<Files>(FilesRequest::Stat { path }).await? {
+                FilesResponse::Entry(entry) => Some(kind_dto(&entry.kind)),
+                FilesResponse::Error(_) => None,
+                _ => return Err(CommandError::Unexpected),
+            },
+        );
+    }
+    Ok(kinds)
+}
+
+fn kind_dto(kind: &EntryKind) -> EntryKindDto {
+    match kind {
+        EntryKind::File => EntryKindDto::File,
+        EntryKind::Directory => EntryKindDto::Directory,
+        EntryKind::Symlink { .. } => EntryKindDto::Symlink,
+        EntryKind::Special => EntryKindDto::Special,
     }
 }
 

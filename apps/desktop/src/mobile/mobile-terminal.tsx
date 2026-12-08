@@ -142,7 +142,7 @@ export function MobileTerminal({
       sendInput: (bytes) => {
         sendInput(place, session, bytes).catch(report)
       },
-      openLinkAt: (col, row) => shownRef.current?.openLinkAt(col, row) ?? false,
+      openLinkAt: (col, row, urlsOnly) => shownRef.current?.openLinkAt(col, row, urlsOnly) ?? false,
       focus: () => {
         shownRef.current?.term.focus()
       },

@@ -31,6 +31,7 @@ png = "0.18.1"
 serde.workspace = true
 tauri = { version = "2.13.0", features = ["macos-private-api"] }
 tauri-plugin-clipboard-manager = "2.5.0"
+tauri-plugin-mango-open = { path = "plugins/tauri-plugin-mango-open" }
 tauri-plugin-mango-push = { path = "plugins/tauri-plugin-mango-push" }
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-opener = "2.7.3"

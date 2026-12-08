@@ -4,7 +4,6 @@ mod bots;
 mod commands;
 mod config;
 mod display;
-mod file_browser;
 mod files;
 mod host;
 mod input;
@@ -13,6 +12,7 @@ mod links;
 mod local_daemon;
 mod media;
 mod mods;
+mod open_file;
 mod paste;
 mod permissions;
 mod place;
@@ -34,7 +34,6 @@ use tauri::{Emitter, Manager};
 
 use crate::attach::Attachments;
 use crate::display::Viewers;
-use crate::file_browser::{PublishTransfer, TransferDto, Transfers};
 use crate::place::{PlaceSnapshot, Places, Publish, PublishRemoved};
 use crate::watch::{BrowserOpened, PublishBrowserOpened, PublishSplit, Split};
 use crate::zoom::Zoom;
@@ -65,6 +64,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_mango_push::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_mango_open::init())
         .setup(|app| {
             #[cfg(target_os = "ios")]
             config::set_config_dir(app.path().app_config_dir()?);
@@ -113,16 +113,12 @@ pub fn run() -> Result<(), tauri::Error> {
                     publish_removed,
                 )
             });
-            let handle = app.handle().clone();
-            let publish_transfer: PublishTransfer = Arc::new(move |transfer: &TransferDto| {
-                if let Err(error) = handle.emit("transfer", transfer) {
-                    eprintln!("transfer update not delivered: {error}");
-                }
-            });
             app.manage(places);
             app.manage(Attachments::default());
             app.manage(Viewers::default());
-            app.manage(Transfers::new(publish_transfer));
+            tauri::async_runtime::spawn(open_file::forget_opened(open_file::opened_dir(
+                app.handle(),
+            )?));
             let zoom = Zoom::load(app.path().app_config_dir()?.join("zoom"));
             #[cfg(not(target_os = "ios"))]
             if let Some(window) = app.get_webview_window("main") {
@@ -170,20 +166,13 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::display_is_page_only,
             commands::display_open_url,
             commands::display_close_tab,
-            commands::list_entries,
-            commands::preview_file,
-            commands::read_image,
-            commands::send_path,
             commands::path_kinds,
+            commands::open_place_file,
             commands::open_url,
             commands::clipboard_read_text,
             commands::clipboard_write_text,
             commands::paste_clipboard,
             commands::paste_files,
-            commands::start_uploads,
-            commands::start_download,
-            commands::transfers,
-            commands::remove_transfer,
             commands::vault_entries,
             commands::vault_reveal,
             commands::vault_copy_password,

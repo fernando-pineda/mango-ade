@@ -29,7 +29,7 @@ import {
   workspaceSelectedKey,
 } from "./mobile-places"
 import { subscribeNetworkRecovery } from "./mobile-reconnect"
-import { MobileFilesScreen, MobileNewAgentDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
+import { MobileNewAgentDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
 import { useStartupBotRestore } from "./mobile-startup"
 import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
 
@@ -122,8 +122,6 @@ export function MobileApp() {
         <Suspense fallback={<div className="flex-1 bg-black" />}>
           <MobileBotView resizePaused={terminalCovered} restoring={restoring} onOpenDrawer={openDrawer} />
         </Suspense>
-      ) : view === "files" ? (
-        <MobileFilesScreen onOpenDrawer={openDrawer} />
       ) : view === "vault" ? (
         <MobileVaultScreen onOpenDrawer={openDrawer} />
       ) : (

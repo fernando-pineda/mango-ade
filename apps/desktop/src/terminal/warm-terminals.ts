@@ -1,7 +1,6 @@
 import { WebglAddon } from "@xterm/addon-webgl"
 import { Terminal, type ILinkProvider } from "@xterm/xterm"
 
-import { revealInFiles } from "@/files/files-state"
 import { placeHome } from "@/dialogs/directory-field"
 import {
   attach,
@@ -11,12 +10,15 @@ import {
   FRAME_OUTPUT,
   FRAME_SNAPSHOT,
   FRAME_TAKEN_OVER,
+  isLocalPlace,
+  openPlaceFile,
   openUrl,
   pasteClipboard,
   pasteFiles,
   pathKinds,
   resize,
   sendInput,
+  type EntryKind,
   type PlaceId,
 } from "@/lib/ipc"
 import { IS_MAC } from "@/lib/platform"
@@ -25,9 +27,8 @@ import { createStore } from "@/lib/store"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 
 import { createOsc52Handler, createTerminalCopyController, defaultClientClipboard } from "./clipboard"
-import { findLinks, linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink } from "./links"
-import { linkHint, type LinkHint, type MediaPreviewSource } from "./link-hint"
-import { createMediaPreviewCache, extractMediaTargets, mediaInfoForPath } from "./media-preview-cache"
+import { linkAt, linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink, type TappedLink } from "./links"
+import { linkHint, type LinkHint } from "./link-hint"
 import { gridFor, type Box, type Grid } from "./pane-grid"
 import { runPaste } from "./paste"
 
@@ -50,7 +51,7 @@ export type WarmTerminal = {
   syncSize: (box?: Box) => void
   gridForBox: (box: Box | undefined) => Grid
   cellSize: () => Box | null
-  openLinkAt: (col: number, viewportRow: number) => boolean
+  openLinkAt: (col: number, viewportRow: number, urlsOnly?: boolean) => boolean
   pasteDropped: (paths: string[]) => void
   hideLinkHint: () => void
   dispose: () => void
@@ -76,9 +77,6 @@ const HOLDER_ANSWERED_QUERIES = [
 ]
 
 const warm = new Map<SessionKey, WarmTerminal>()
-const mediaPreviews = createMediaPreviewCache()
-const MEDIA_SCAN_DEBOUNCE_MS = 120
-const MEDIA_SCAN_BACKLOG_ROWS = 40
 
 export const conditions = createStore<ReadonlyMap<SessionKey, Condition>>(new Map())
 
@@ -128,20 +126,51 @@ function opensLink(event: MouseEvent): boolean {
 }
 
 function linkAction(link: Pick<FoundLink, "kind">): string {
-  return link.kind === "url" ? "Open in browser" : "Show in Files"
+  if (link.kind === "url") return "Open in browser"
+  return link.kind === "directory" ? "Open folder" : "Open file"
 }
 
-function openLink(place: PlaceId, link: Pick<FoundLink, "kind" | "target">) {
+function opensOnDevice(place: PlaceId, kind: EntryKind | "url"): boolean {
+  return kind === "url" || kind === "file" || kind === "symlink" || (kind === "directory" && isLocalPlace(place))
+}
+
+function openFile(place: PlaceId, path: string) {
+  openPlaceFile(place, path).catch(report)
+}
+
+export function openLink(place: PlaceId, link: Pick<FoundLink, "kind" | "target">) {
   if (link.kind === "url") openUrl(link.target).catch(report)
-  else revealInFiles(place, link.target, link.kind)
+  else openFile(place, link.target)
 }
 
-function revealFileUri(place: PlaceId, uri: string) {
-  const path = parseFileUri(uri)
-  if (path === null) return
-  pathKinds(place, [path]).then(([kind]) => {
-    if (kind) revealInFiles(place, path, kind)
-  }, report)
+function openUri(place: PlaceId, uri: string, urlsOnly = false): boolean {
+  if (/^https?:/i.test(uri)) {
+    openUrl(uri).catch(report)
+    return true
+  }
+  const path = urlsOnly ? null : parseFileUri(uri)
+  if (path === null) return false
+  openFile(place, path)
+  return true
+}
+
+export function activateTappedLink(place: PlaceId, key: SessionKey, link: TappedLink, urlsOnly: boolean): boolean {
+  if (link.kind === "uri") return openUri(place, link.target, urlsOnly)
+  if (link.kind === "url") {
+    openUrl(link.target).catch(report)
+    return true
+  }
+  if (urlsOnly) return false
+  void pathResolver(place, key)
+    .then((resolve) => {
+      if (!resolve) return
+      const resolved = resolve(link.target)
+      return pathKinds(place, [resolved]).then(([kind]) => {
+        if (kind && opensOnDevice(place, kind)) openFile(place, resolved)
+      })
+    })
+    .catch(report)
+  return true
 }
 
 async function pathResolver(place: PlaceId, key: SessionKey): Promise<((target: string) => string) | null> {
@@ -154,25 +183,6 @@ async function pathResolver(place: PlaceId, key: SessionKey): Promise<((target: 
   return (target) => resolvePath(target, cwd, home)
 }
 
-function mediaSourceFor(place: PlaceId, path: string): MediaPreviewSource | undefined {
-  if (mediaInfoForPath(path) === null) return undefined
-  return {
-    getCached: () => mediaPreviews.getCached(place, path),
-    load: () => mediaPreviews.load(place, path),
-  }
-}
-
-function collectMediaRange(term: Terminal, startRow: number, endRow: number, candidates: Set<string>) {
-  const buffer = term.buffer.active
-  const clampedStart = Math.max(0, startRow)
-  const clampedEnd = Math.min(buffer.length - 1, endRow)
-  for (let row = clampedStart; row <= clampedEnd; row += 1) {
-    if (row > clampedStart && buffer.getLine(row)?.isWrapped) continue
-    const line = readLogicalLine((y) => buffer.getLine(y), row)
-    for (const target of extractMediaTargets(line.text)) candidates.add(target)
-  }
-}
-
 function linkProvider(term: Terminal, place: PlaceId, key: SessionKey, hint: LinkHint): ILinkProvider {
   return {
     provideLinks(row, callback) {
@@ -181,16 +191,10 @@ function linkProvider(term: Terminal, place: PlaceId, key: SessionKey, hint: Lin
         .then((resolve) => linksForLine(line, row, resolve, (paths) => pathKinds(place, paths)))
         .then(
           (links) => {
-            for (const link of links) {
-              if ((link.kind === "file" || link.kind === "symlink") && mediaInfoForPath(link.target) !== null) {
-                void mediaPreviews.preload(place, link.target)
-              }
-            }
             callback(
-              links.map((link) => {
-                const media =
-                  link.kind === "file" || link.kind === "symlink" ? mediaSourceFor(place, link.target) : undefined
-                return {
+              links
+                .filter((link) => opensOnDevice(place, link.kind))
+                .map((link) => ({
                   range: link.range,
                   text: link.text,
                   activate: (event) => {
@@ -198,12 +202,11 @@ function linkProvider(term: Terminal, place: PlaceId, key: SessionKey, hint: Lin
                     hint.hide()
                     openLink(place, link)
                   },
-                  hover: (event) => {
-                    hint.show(link.range, linkAction(link), { modifier: opensLink(event), media })
+                  hover: () => {
+                    hint.show(link.range, linkAction(link))
                   },
                   leave: hint.hide,
-                }
-              }),
+                })),
             )
           },
           (error: unknown) => {
@@ -240,14 +243,10 @@ function open(
     activate: (event, uri) => {
       if (!opensLink(event)) return
       hint.hide()
-      if (/^https?:/i.test(uri)) openUrl(uri).catch(report)
-      else revealFileUri(place, uri)
+      openUri(place, uri)
     },
-    hover: (event, uri, range) => {
-      const filePath = parseFileUri(uri)
-      const media = filePath !== null ? mediaSourceFor(place, filePath) : undefined
-      if (filePath !== null && media !== undefined) void mediaPreviews.preload(place, filePath)
-      hint.show(range, uri, { modifier: opensLink(event), media })
+    hover: (_event, uri, range) => {
+      hint.show(range, uri)
     },
     leave: hint.hide,
   }
@@ -428,58 +427,18 @@ function open(
     void runPaste(key, (onProgress) => pasteFiles(place, session, paths, onProgress), insert)
   }
 
-  const openLinkAt = (col: number, viewportRow: number): boolean => {
-    const bufferRow = term.buffer.active.viewportY + viewportRow - 1
-    if (bufferRow < 0 || bufferRow >= term.buffer.active.length) return false
-    const row1 = bufferRow + 1
-    const line = readLogicalLine((y) => term.buffer.active.getLine(y), bufferRow)
-    for (const candidate of findLinks(line.text)) {
-      const start = line.positions[candidate.start]
-      const end = line.positions[candidate.end - 1]
-      if (!start || !end) continue
-      const afterStart = row1 > start.y || (row1 === start.y && col >= start.x)
-      const beforeEnd = row1 < end.y || (row1 === end.y && col <= end.x)
-      if (!afterStart || !beforeEnd) continue
-      if (candidate.kind === "url") {
-        openUrl(candidate.target).catch(report)
-        return true
-      }
-      void pathResolver(place, key)
-        .then((resolve) => {
-          if (!resolve) return
-          const resolved = resolve(candidate.target)
-          return pathKinds(place, [resolved]).then(([kind]) => {
-            if (kind) revealInFiles(place, resolved, kind)
-          })
-        })
-        .catch(report)
-      return true
-    }
-    return false
-  }
-
-  let scanTimer: ReturnType<typeof setTimeout> | null = null
-  const scanOutputMedia = () => {
-    scanTimer = null
-    if (disposed) return
+  const openLinkAt = (col: number, viewportRow: number, urlsOnly = false): boolean => {
     const buffer = term.buffer.active
-    const candidates = new Set<string>()
-    collectMediaRange(term, buffer.baseY - MEDIA_SCAN_BACKLOG_ROWS, buffer.length - 1, candidates)
-    if (buffer.viewportY < buffer.baseY) {
-      collectMediaRange(term, buffer.viewportY, buffer.viewportY + term.rows - 1, candidates)
-    }
-    if (candidates.size === 0) return
-    void pathResolver(place, key).then((resolve) => {
-      if (disposed || resolve === null) return
-      for (const target of candidates) void mediaPreviews.preload(place, resolve(target))
-    })
+    const bufferRow = buffer.viewportY + viewportRow - 1
+    if (bufferRow < 0 || bufferRow >= buffer.length) return false
+    const link = linkAt(
+      (y) => buffer.getLine(y),
+      bufferRow,
+      col,
+      (id) => term._core._oscLinkService.getLinkData(id)?.uri,
+    )
+    return link !== null && activateTappedLink(place, key, link, urlsOnly)
   }
-  const writeParsed = mobile
-    ? null
-    : term.onWriteParsed(() => {
-        if (scanTimer !== null) clearTimeout(scanTimer)
-        scanTimer = setTimeout(scanOutputMedia, MEDIA_SCAN_DEBOUNCE_MS)
-      })
 
   const rendered = term.onRender(() => {
     const cell = cellOf(term)
@@ -488,11 +447,6 @@ function open(
 
   const dispose = () => {
     disposed = true
-    if (scanTimer !== null) {
-      clearTimeout(scanTimer)
-      scanTimer = null
-    }
-    writeParsed?.dispose()
     osc52.dispose()
     typed.dispose()
     binary.dispose()
@@ -551,6 +505,5 @@ export function disposeGone(isGone: (key: SessionKey) => boolean) {
     warm.delete(key)
     remaining.delete(key)
   }
-  if (warm.size === 0) mediaPreviews.clear()
   conditions.set(remaining)
 }

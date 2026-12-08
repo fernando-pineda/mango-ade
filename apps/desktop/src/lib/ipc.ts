@@ -330,63 +330,12 @@ export async function closeDisplayTab(target: DisplayTarget): Promise<void> {
   await invoke("display_close_tab", { target })
 }
 
-const fileEntrySchema = v.object({
-  name: v.string(),
-  kind: v.picklist(["file", "directory", "symlink", "special"]),
-  size: v.number(),
-  modifiedMs: v.number(),
-  readable: v.boolean(),
-})
-
-const filePreviewSchema = v.variant("kind", [
-  v.object({ kind: v.literal("text"), text: v.string(), size: v.number(), truncated: v.boolean() }),
-  v.object({ kind: v.literal("image"), size: v.number() }),
-  v.object({ kind: v.literal("video"), size: v.number() }),
-  v.object({ kind: v.literal("other"), size: v.number() }),
-])
-
-const transferSchema = v.object({
-  id: v.number(),
-  place: placeIdSchema,
-  direction: v.picklist(["upload", "download"]),
-  name: v.string(),
-  local: v.string(),
-  remote: v.string(),
-  transferred: v.number(),
-  size: v.number(),
-  state: v.variant("kind", [
-    v.object({ kind: v.literal("queued") }),
-    v.object({ kind: v.literal("running") }),
-    v.object({ kind: v.literal("interrupted"), reason: v.string() }),
-    v.object({ kind: v.literal("done") }),
-    v.object({ kind: v.literal("failed"), reason: v.string() }),
-  ]),
-})
-
-export type FileEntry = v.InferOutput<typeof fileEntrySchema>
-export type FilePreview = v.InferOutput<typeof filePreviewSchema>
-export type Transfer = v.InferOutput<typeof transferSchema>
-
-export async function listEntries(place: PlaceId, path: string): Promise<FileEntry[]> {
-  return v.parse(v.array(fileEntrySchema), await invoke("list_entries", { place, path }))
-}
-
-export async function previewFile(place: PlaceId, path: string): Promise<FilePreview> {
-  return v.parse(filePreviewSchema, await invoke("preview_file", { place, path }))
-}
-
-export async function readImage(place: PlaceId, path: string): Promise<ArrayBuffer> {
-  return v.parse(v.instance(ArrayBuffer), await invoke("read_image", { place, path }))
-}
-
-export async function sendPath(place: PlaceId, session: number, path: string): Promise<void> {
-  await invoke("send_path", { place, session, path })
-}
+const entryKindSchema = v.picklist(["file", "directory", "symlink", "special"])
 
 const pasteProgressSchema = v.object({ name: v.string(), sent: v.number(), total: v.number() })
 
 export type PasteProgress = v.InferOutput<typeof pasteProgressSchema>
-export type EntryKind = FileEntry["kind"]
+export type EntryKind = v.InferOutput<typeof entryKindSchema>
 
 function progressChannel(onProgress: (progress: PasteProgress) => void): Channel {
   return new Channel((message) => {
@@ -422,33 +371,15 @@ export async function pasteFiles(
 }
 
 export async function pathKinds(place: PlaceId, paths: string[]): Promise<(EntryKind | null)[]> {
-  return v.parse(v.array(v.nullable(fileEntrySchema.entries.kind)), await invoke("path_kinds", { place, paths }))
+  return v.parse(v.array(v.nullable(entryKindSchema)), await invoke("path_kinds", { place, paths }))
 }
 
 export async function openUrl(url: string): Promise<void> {
   await invoke("open_url", { url })
 }
 
-export async function startUploads(place: PlaceId, paths: string[], dir: string): Promise<void> {
-  await invoke("start_uploads", { place, paths, dir })
-}
-
-export async function startDownload(place: PlaceId, path: string): Promise<void> {
-  await invoke("start_download", { place, path })
-}
-
-export async function loadTransfers(): Promise<Transfer[]> {
-  return v.parse(v.array(transferSchema), await invoke("transfers"))
-}
-
-export async function removeTransfer(id: number): Promise<void> {
-  await invoke("remove_transfer", { id })
-}
-
-export function onTransfer(handler: (transfer: Transfer) => void): Promise<UnlistenFn> {
-  return listen("transfer", (event) => {
-    handler(v.parse(transferSchema, event.payload))
-  })
+export async function openPlaceFile(place: PlaceId, path: string): Promise<void> {
+  await invoke("open_place_file", { place, path })
 }
 
 const vaultEntrySchema = v.object({
