@@ -32,6 +32,15 @@ pub(crate) enum ToHolder {
     Paste { id: u64, text: String },
 }
 
+impl ToHolder {
+    pub(crate) fn drives_client_output(&self) -> bool {
+        matches!(
+            self,
+            Self::Snapshot { .. } | Self::Input(_) | Self::Resize { .. } | Self::Paste { .. }
+        )
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum FromHolder {
     Welcome {

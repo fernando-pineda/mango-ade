@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::bytes::Bytes;
 
+use crate::activity::is_client_echo;
 use crate::clock::now_ms;
 use crate::detection::{Detector, write_detected};
 use crate::dir::SessionDir;
@@ -119,6 +120,7 @@ pub async fn run_holder(dir: &Path) -> Result<(), HolderError> {
         link: None,
         pid,
         last_output_ms: now_ms(),
+        last_client_ms: 0,
         processes: Arc::new(SessionProcesses::new(pid, scope)),
         closing: None,
         master,
@@ -278,6 +280,7 @@ struct Holder {
     link: Option<Link>,
     pid: u32,
     last_output_ms: u64,
+    last_client_ms: u64,
     processes: Arc<SessionProcesses>,
     closing: Option<JoinHandle<Result<(), sysinfo::Error>>>,
     master: OwnedFd,
@@ -384,7 +387,10 @@ impl Holder {
             }
         }
         self.publish_state();
-        self.last_output_ms = now_ms();
+        let at_ms = now_ms();
+        if !is_client_echo(self.last_client_ms, at_ms) {
+            self.last_output_ms = at_ms;
+        }
         self.forward(&FromHolder::Output(bytes.to_vec()));
     }
 
@@ -482,6 +488,9 @@ impl Holder {
                 return;
             }
         };
+        if request.drives_client_output() {
+            self.last_client_ms = now_ms();
+        }
         match request {
             ToHolder::Snapshot { id, cols, rows } => {
                 self.resize(cols, rows);

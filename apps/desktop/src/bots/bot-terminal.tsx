@@ -1,16 +1,18 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import type { PlaceId } from "@/lib/ipc"
+import { useDocumentVisible } from "@/lib/visibility"
+import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
 import { placesStore, sessionKey, type SessionEntry } from "@/state/places"
 
 import { effortLabel } from "./effort"
 import type { BotHeaderMenuHandlers } from "./header-menu"
 import { botTerminal, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
-import { botDeletionStore, botEditorStore, refreshBots } from "./store"
+import { botDeletionStore, botEditorStore, markBotViewed, refreshBots, terminalActivityMs } from "./store"
 import { TasksDialog } from "./tasks-dialog"
 
 type Panel = "screen" | "tasks"
@@ -25,6 +27,22 @@ export function botSubtitle(bot: Bot, providers: readonly Provider[] | null): st
 export function useBotTerminal(place: PlaceId, terminal: number | null): SessionEntry | undefined {
   const entry = placesStore.use((state) => (terminal === null ? undefined : state.sessions.get(sessionKey(place, terminal))))
   return entry?.session.running === false ? undefined : entry
+}
+
+export function useBotViewed(place: PlaceId, bot: number, terminal: number | null): void {
+  const visible = useDocumentVisible()
+  const activityMs = placesStore.use((state) => terminalActivityMs(state.sessions, place, terminal))
+  useEffect(() => {
+    if (!visible) return
+    markBotViewed(place, bot)
+    dismissBotToastsForBot(place, bot)
+  }, [visible, place, bot, activityMs])
+  useEffect(
+    () => () => {
+      if (document.visibilityState !== "hidden") markBotViewed(place, bot)
+    },
+    [place, bot],
+  )
 }
 
 function openTerminal(place: PlaceId, bot: number): Promise<void> {
