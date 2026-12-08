@@ -4,7 +4,7 @@
      ▄██▀██████▄
    ▄█▀ ▄█████████▄
    ██ ████████████▄
-   █  █████████████       mango-tools 0.5.0
+   █  █████████████       mango-tools 0.6.0
    ████████████████       skills, rules and hooks for coding agents
    ███████████████▀       github.com/fernando-pineda/mango-ade
    ██████████████▀
@@ -85,7 +85,7 @@ The installer copies the selected tools to `~/.config/mango-tools/`, registers h
 | `mango-ade` | The `mango` skill (`skill/mango/SKILL.md`) for driving Mango sessions, messages, displays, and secrets. Installs skill only. |
 | `de-slop-communication` | Direct, verified writing rules for replies and user-facing messages. Installs skill, session rule, and turn reminder. |
 | `coding-best-practices` | Coding rules, stack best-practice skill discovery via `npx skills`, and a per-project review pack. Installs skill, session rule, and turn reminder. |
-| `mango-orchestration` | Task triage with a single-session worktree worker model per complexity level and workspace hygiene rules. Installs session rule and turn reminder; worker sessions (`MANGO_ROLE`, `MANGO_PARENT` or a bot's `MANGO_BOT`) are told to look up `mango-mem` and `mango-wiki` before a task and to save decisions, corrections, lessons and E2E outcomes before reporting; on `claude` and `vibe` workers it also drains `mango inbox` after each tool call (PostToolUse/post_tool `additionalContext`), so `mango send <session> "..."` reaches a busy worker. Model table lives in `mango-orchestration/providers/<harness>.json`. |
+| `mango-orchestration` | Task triage with a single-session worktree worker model per complexity level and workspace hygiene rules. Installs session rule and turn reminder; each task gets one worker session that owns recon, plan, code, one review of the full diff, checks and the PR, with native subagents only as optional helpers and a short reason behind each rule; worker sessions (`MANGO_ROLE`, `MANGO_PARENT` or a bot's `MANGO_BOT`) are told to look up `mango-mem` and `mango-wiki` before a task and to save decisions, corrections, lessons and E2E outcomes before reporting; on `claude` and `vibe` workers it also drains `mango inbox` after each tool call (PostToolUse/post_tool `additionalContext`), so `mango send <session> "..."` reaches a busy worker. Model table lives in `mango-orchestration/providers/<harness>.json` (Claude 5.5 family for `claude` and `opencode`). |
 
 ## CLI Reference
 

@@ -2,6 +2,25 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v1.12.0 (2026-12-08)
+
+### Features
+
+- **desktop**: clicking or tapping a file path or OSC 8 `file://` link in a terminal opens the file on this device: local paths open with the system opener, remote files stream over the Mango connection into the app cache first (512 MiB cap), and iOS presents them through the new `tauri-plugin-mango-open` with Open in, Save to Files and Share (#200)
+- **mobile**: the app reopens on the last shown agent (or the first available one), and a Reconnect action appears in the offline banner, the drawer and the desktop Machines settings; QUIC connect, list probe and daemon commands now time out so a half-open connection after iOS suspends recovers on its own (#199)
+- **tools**: `mango-orchestration` worker and bot prompts drop the ALL-CAPS boosters, give a short reason per rule, make native subagents optional helpers with one diff review before the PR, and pin the Claude 5.5 models (#196)
+
+### Removals
+
+- **desktop**: the dictation feature and the `mango-dictation` crate are removed, along with its overlay, commands and Settings section; a leftover `dictation.toml` is ignored (#197)
+- **desktop**: the Files browser and every file and media preview are removed on desktop and mobile; terminal drag-and-drop paste is unchanged (#200)
+
+### Fixes
+
+- **bots**: agents no longer show phantom unseen dots: output echoed within 1s of input, paste, resize or attach does not count as activity, seen is marked on open, on activity and on leave (mobile too), and a device's first sighting baselines seen (#198)
+- **mobile**: tapping a hard-wrapped URL opens the whole URL, OSC 8 hyperlinks open, and in mouse-tracking apps a tap on a link opens it (#200)
+- **session**: a long waiting-prompt excerpt keeps its tail, so the prompt line itself is never cut off (#196)
+
 ## v1.11.0 (2026-12-08)
 
 ### Features

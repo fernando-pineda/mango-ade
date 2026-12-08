@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "mango"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -2679,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "mango-bots"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "mango-bus"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "futures-util",
  "mango-client",
@@ -2720,7 +2720,7 @@ dependencies = [
 
 [[package]]
 name = "mango-client"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "futures-util",
  "mango-protocol",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "mango-daemon"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -2749,7 +2749,7 @@ dependencies = [
 
 [[package]]
 name = "mango-desktop"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "arboard",
  "block2",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "mango-display"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "base64 0.22.1",
  "mango-client",
@@ -2812,7 +2812,7 @@ dependencies = [
 
 [[package]]
 name = "mango-files"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "getrandom 0.4.3",
  "mango-client",
@@ -2828,7 +2828,7 @@ dependencies = [
 
 [[package]]
 name = "mango-host"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "mango-daemon",
  "mango-protocol",
@@ -2841,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "mango-media"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "image",
  "serde",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "mango-protocol"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "mango-push"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2887,7 +2887,7 @@ dependencies = [
 
 [[package]]
 name = "mango-session"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "alacritty_terminal",
  "futures-util",
@@ -2913,7 +2913,7 @@ dependencies = [
 
 [[package]]
 name = "mango-test-support"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "rustix",
  "sysinfo",
@@ -2921,7 +2921,7 @@ dependencies = [
 
 [[package]]
 name = "mango-transport"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "quinn",
  "rcgen",
@@ -2934,7 +2934,7 @@ dependencies = [
 
 [[package]]
 name = "mango-vault"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "mango-client",
  "mango-daemon",

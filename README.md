@@ -4,7 +4,7 @@
      ▄██▀██████▄
    ▄█▀ ▄█████████▄
    ██ ████████████▄
-   █  █████████████       mango-tools 0.5.0
+   █  █████████████       mango-tools 0.6.0
    ████████████████       skills, rules and hooks for coding agents
    ███████████████▀       github.com/fernando-pineda/mango-ade
    ██████████████▀
@@ -38,7 +38,7 @@ Agent tree across remote Linux (`dev-server`) and local macOS (`MacBook Pro`), s
 
 ### Mango iOS Companion
 
-Mobile agent terminal with quick composer bar and slide-out drawer for switching agents, Bots, Files, Vault, and Settings over Tailscale.
+Mobile agent terminal with quick composer bar and slide-out drawer for switching agents, Bots, Vault, and Settings over Tailscale. The app reopens on the last agent and offers a Reconnect action when a host connection drops.
 
 ![Mango iOS companion UI showing agent terminal and slide-out navigation drawer](docs/assets/mango-ios.png)
 
@@ -227,7 +227,7 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 | `crates/mango-display` | Per-agent isolated display lifecycle (Xvfb/Chromium/xdotool on Linux, headless Chrome on macOS) and live frame streaming. |
 | `crates/mango-bots` | Bot terminals, spawn profiles, provider discovery, deliveries, memory, and tool dispatch. |
 | `crates/mango-vault` | Encrypted credential store with secret-safe `run` and `fill` operations. |
-| `crates/mango-files` | Remote directory listing, text/media previews, and streaming file transfers. |
+| `crates/mango-files` | Remote file reads and streaming transfers, used to open clicked terminal files on the device. |
 | `crates/mango-media` | Automatic video/image attachment compression and video review metadata extraction. |
 | `crates/mango-push` | Server-side Apple Push Notification service (APNs) HTTP/2 ES256 delivery and SQLite device registry. |
 | `crates/mango-transport` | Framed Unix socket and Tailscale QUIC transport with TLS pinning. |
