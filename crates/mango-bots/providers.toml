@@ -35,6 +35,13 @@ enabled = false
 MISTRAL_API_KEY = "mistral-api-key"
 
 [[provider]]
+id = "antigravity"
+label = "Antigravity"
+command = "agy"
+profile = "antigravity"
+install = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+
+[[provider]]
 id = "codex"
 label = "Codex"
 command = "codex"

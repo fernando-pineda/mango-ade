@@ -333,7 +333,7 @@ mod tests {
             .iter()
             .map(|provider| provider.id.as_str())
             .collect();
-        assert_eq!(ids, ["claude", "zai", "vibe", "codex"]);
+        assert_eq!(ids, ["claude", "zai", "vibe", "antigravity", "codex"]);
         for provider in &bundled {
             assert_eq!(
                 provider.command,
