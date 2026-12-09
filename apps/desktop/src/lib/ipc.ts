@@ -322,6 +322,10 @@ export async function isDisplayPageOnly(viewer: number): Promise<boolean> {
   return v.parse(v.boolean(), await invoke("display_is_page_only", { viewer }))
 }
 
+export async function isDisplayActive(target: DisplayTarget): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("display_is_active", { target }))
+}
+
 export async function openDisplayUrl(viewer: number, url: string): Promise<void> {
   await invoke("display_open_url", { viewer, url })
 }
