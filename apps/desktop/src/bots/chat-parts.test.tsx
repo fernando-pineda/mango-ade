@@ -37,7 +37,7 @@ describe("chat horizontal containment", () => {
       action: { name: "web_fetch", url: "https://example.com/" + "b".repeat(200) },
       outcome: { type: "text", text: "c".repeat(300) },
     }
-    const html = renderToStaticMarkup(<ToolRow live={false} part={part} />)
+    const html = renderToStaticMarkup(<ToolRow live={false} owner={owner} part={part} />)
     expect(html).toMatch(/class="[^"]*max-w-full[^"]*overflow-hidden[^"]*" data-tool="web_fetch"/)
   })
 })

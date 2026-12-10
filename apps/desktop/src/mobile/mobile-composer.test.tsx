@@ -21,23 +21,34 @@ describe("MobileComposer floating overlay sheet", () => {
     expect(html).toContain("bottom-full")
   })
 
-  it("offers steer and queue beside stop while busy and renders content above the input", () => {
-    const html = renderToStaticMarkup(
-      <MobileComposer
-        allowSubmitWhileBusy
-        busy
-        above={<div data-testid="queued" />}
-        placeholder="Ask Ops Assistant"
-        status="streaming"
-        value="Use staging"
-        onStop={() => {}}
-        onSubmit={() => {}}
-      />,
-    )
-    expect(html).toContain("data-composer-steer")
-    expect(html).toContain("data-composer-queue")
-    expect(html).toContain("data-composer-stop")
-    expect(html.indexOf('data-testid="queued"')).toBeLessThan(html.indexOf('data-slot="prompt-input-root"'))
+  it("sends with the arrow while busy and typing, stops when empty, and renders content above the input", () => {
+    const busy = (value: string, allowSubmitWhileBusy: boolean) =>
+      renderToStaticMarkup(
+        <MobileComposer
+          allowSubmitWhileBusy={allowSubmitWhileBusy}
+          busy
+          above={<div data-testid="queued" />}
+          placeholder="Ask Ops Assistant"
+          status="streaming"
+          value={value}
+          onStop={() => {}}
+          onSubmit={() => {}}
+        />,
+      )
+    const typing = busy("Use staging", true)
+    expect(typing).toContain("data-composer-send")
+    expect(typing).not.toContain("data-composer-stop")
+    expect(typing).not.toContain("data-composer-steer")
+    expect(typing).not.toContain("data-composer-queue")
+    expect(typing.indexOf('data-testid="queued"')).toBeLessThan(typing.indexOf('data-slot="prompt-input-root"'))
+
+    const empty = busy("", true)
+    expect(empty).toContain("data-composer-stop")
+    expect(empty).not.toContain("data-composer-send")
+
+    const terminal = busy("ls", false)
+    expect(terminal).toContain("data-composer-stop")
+    expect(terminal).not.toContain("data-composer-send")
   })
 
   it("omits the quick-actions plus toggle when neither touch keys nor actions are provided", () => {

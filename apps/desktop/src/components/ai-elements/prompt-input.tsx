@@ -1,4 +1,4 @@
-import { RiArrowUpLine, RiAttachment2, RiCheckboxCircleLine, RiCloseLine, RiFileTextLine, RiPlayLine, RiSlashCommands2, RiSteering2Line, RiStopFill } from "@remixicon/react"
+import { RiArrowUpLine, RiAttachment2, RiCheckboxCircleLine, RiCloseLine, RiFileTextLine, RiPlayLine, RiSlashCommands2, RiStopFill } from "@remixicon/react"
 import { SpinnerGlyph } from "@/components/base/spinner/spinner"
 import { AnimatePresence, motion } from "motion/react"
 import {
@@ -46,12 +46,9 @@ export type PromptInputCommand = {
   onSelect?: () => void
 }
 
-export type PromptInputIntent = "queue" | "steer"
-
 export type PromptInputMessage = {
   text: string
   files: PromptInputAttachmentFile[]
-  intent?: PromptInputIntent
 }
 
 const MAX_HISTORY_ITEMS = 50
@@ -117,9 +114,10 @@ type PromptInputContextValue = {
   removeFile: (id: string) => void
   clearFiles: () => void
   openFileDialog: () => void
-  submit: (intent?: PromptInputIntent) => void
+  submit: () => void
   disabled: boolean
   busy: boolean
+  allowSubmitWhileBusy: boolean
   canSubmit: boolean
   isDragging: boolean
   textareaRef: RefObject<HTMLTextAreaElement | null>
@@ -307,7 +305,7 @@ export function PromptInput({
 
   const canSubmit = !disabled && (!busy || allowSubmitWhileBusy) && (text.trim().length > 0 || files.length > 0)
 
-  const submit = useCallback((intent?: PromptInputIntent) => {
+  const submit = useCallback(() => {
     if (disabled || (busy && !allowSubmitWhileBusy)) return
     const trimmed = text.trim()
     if (trimmed.length === 0 && files.length === 0) return
@@ -327,7 +325,7 @@ export function PromptInput({
     onValueChange?.("")
     setFiles([])
     restoreFocus()
-    void Promise.resolve(onSubmit({ text: trimmed, files: outgoingFiles, ...(intent === undefined ? {} : { intent }) })).finally(() => {
+    void Promise.resolve(onSubmit({ text: trimmed, files: outgoingFiles })).finally(() => {
       for (const item of outgoingFiles) revokeAttachmentUrl(item)
     })
   }, [allowSubmitWhileBusy, busy, disabled, files, isControlled, onSubmit, onValueChange, restoreFocus, text])
@@ -468,6 +466,7 @@ export function PromptInput({
       submit,
       disabled,
       busy,
+      allowSubmitWhileBusy,
       canSubmit,
       isDragging,
       textareaRef,
@@ -485,6 +484,7 @@ export function PromptInput({
     }),
     [
       addFiles,
+      allowSubmitWhileBusy,
       busy,
       canSubmit,
       clampedActiveIndex,
@@ -1119,92 +1119,6 @@ export function PromptInputSlashButton({
   )
 }
 
-export type PromptInputQueueButtonProps = Omit<ComponentProps<typeof Button>, "type"> & {
-  queueLabel?: string
-}
-
-export function PromptInputQueueButton({
-  className,
-  queueLabel = "Queue",
-  size = "small",
-  variant = "secondary",
-  onClick,
-  ...props
-}: PromptInputQueueButtonProps) {
-  const { busy, canSubmit, disabled, submit, variant: layoutVariant } = usePromptInputContext()
-  if (!busy || !canSubmit || disabled) return null
-
-  return (
-    <Button
-      aria-label={queueLabel}
-      className={cx(
-        "shrink-0 transition-all duration-150 active:scale-95",
-        layoutVariant === "mobile"
-          ? "h-9 gap-1 rounded-full px-3 text-body-2-medium"
-          : layoutVariant === "pill"
-            ? "gap-1.5 rounded-full px-3"
-            : "gap-1 px-2.5",
-        className,
-      )}
-      data-composer-queue=""
-      data-slot="prompt-input-queue"
-      leadingIcon={RiArrowUpLine}
-      size={layoutVariant === "mobile" ? "medium" : size}
-      variant={layoutVariant === "mobile" ? "primary" : variant}
-      onClick={(event) => {
-        onClick?.(event)
-        if (!event.defaultPrevented) submit("queue")
-      }}
-      {...props}
-    >
-      <span>{queueLabel}</span>
-    </Button>
-  )
-}
-
-export type PromptInputSteerButtonProps = Omit<ComponentProps<typeof Button>, "type"> & {
-  steerLabel?: string
-}
-
-export function PromptInputSteerButton({
-  className,
-  steerLabel = "Steer",
-  size = "small",
-  onClick,
-  ...props
-}: PromptInputSteerButtonProps) {
-  const { busy, canSubmit, disabled, submit, variant: layoutVariant } = usePromptInputContext()
-  if (!busy || !canSubmit || disabled) return null
-
-  return (
-    <Button
-      aria-label={steerLabel}
-      className={cx(
-        "shrink-0 transition-all duration-150 active:scale-95",
-        layoutVariant === "mobile"
-          ? "h-9 gap-1 rounded-full px-3 text-body-2-medium"
-          : layoutVariant === "pill"
-            ? "gap-1.5 rounded-full px-3"
-            : "gap-1 px-2.5",
-        className,
-      )}
-      data-composer-steer=""
-      data-slot="prompt-input-steer"
-      leadingIcon={RiSteering2Line}
-      size={layoutVariant === "mobile" ? "medium" : size}
-      title="Stop the current reply and send this now"
-      variant="secondary"
-      onClick={(event) => {
-        onClick?.(event)
-        if (!event.defaultPrevented) submit("steer")
-      }}
-      {...props}
-    >
-      <span>{steerLabel}</span>
-    </Button>
-  )
-}
-
 export type PromptInputSubmitProps = Omit<ComponentProps<typeof Button>, "type"> & {
   status?: PromptInputStatus
   busy?: boolean
@@ -1254,10 +1168,16 @@ export function PromptInputSubmit({
   children,
   ...props
 }: PromptInputSubmitProps) {
-  const { canSubmit, busy: contextBusy, disabled: contextDisabled, variant: layoutVariant } =
-    usePromptInputContext()
+  const {
+    canSubmit,
+    busy: contextBusy,
+    allowSubmitWhileBusy,
+    disabled: contextDisabled,
+    variant: layoutVariant,
+  } = usePromptInputContext()
   const isBusy = busyProp ?? (contextBusy || status === "submitted" || status === "streaming")
-  const showStop = isBusy && onStop !== undefined
+  const queuesWhileBusy = isBusy && allowSubmitWhileBusy && canSubmit
+  const showStop = isBusy && onStop !== undefined && !queuesWhileBusy
   const isDisabled = showStop
     ? (disabledProp ?? contextDisabled)
     : (disabledProp ?? (contextDisabled || !canSubmit))

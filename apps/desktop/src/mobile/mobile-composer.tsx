@@ -9,9 +9,7 @@ import {
   PromptInputAttachments,
   PromptInputBody,
   PromptInputButton,
-  PromptInputQueueButton,
   PromptInputSlashButton,
-  PromptInputSteerButton,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputToolbar,
@@ -212,8 +210,6 @@ export function MobileComposer({
             {tools}
           </PromptInputTools>
           <div className="flex shrink-0 items-center gap-1.5">
-            <PromptInputSteerButton />
-            <PromptInputQueueButton />
             <PromptInputSubmit
               busy={busy}
               disabled={busy && stopDisabled ? true : undefined}

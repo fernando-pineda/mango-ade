@@ -446,6 +446,8 @@ const harness = vi.hoisted(() => {
     addEventListener: () => {},
     removeEventListener: () => {},
     getComputedStyle,
+    setTimeout,
+    clearTimeout,
     requestAnimationFrame,
     cancelAnimationFrame,
     matchMedia,
@@ -670,7 +672,121 @@ describe("MobileBotView header actions menu", () => {
     }
   })
 
-  it("queues and steers from the composer and manages queued messages while the agent replies", async () => {
+  it("renders only a bounded window of a long conversation", async () => {
+    vi.mocked(botHistory).mockResolvedValue({
+      messages: Array.from({ length: 200 }, (_, index) => ({
+        role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+        parts: [{ type: "text" as const, text: `Message number ${String(index)}` }],
+        sentAtMs: index + 1,
+      })),
+      replying: null,
+      queue: [],
+    })
+    const root = createRoot(harness.container as unknown as HTMLElement)
+    try {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+
+      const rendered = harness.container.querySelectorAll("[data-index]").length
+      expect(rendered).toBeGreaterThan(0)
+      expect(rendered).toBeLessThan(25)
+    } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+    }
+  })
+
+  it("starts tool calls collapsed, expands them on click and keeps them open across a remount", async () => {
+    vi.mocked(botHistory).mockResolvedValue({
+      messages: [
+        {
+          role: "assistant",
+          parts: [
+            {
+              type: "tool",
+              call: 1,
+              action: { name: "prompt_agent", agent: 4, text: "run the unit tests" },
+              outcome: { type: "text", text: "queued behind the build" },
+            },
+            {
+              type: "tool",
+              call: 2,
+              action: { name: "tool_call", tool: "web_search_exa", input: JSON.stringify({ query: "boardui" }) },
+              outcome: { type: "text", text: "Title: Task list\nURL: https://www.boardui.com/components/task-list" },
+            },
+          ],
+          sentAtMs: 1,
+        },
+      ],
+      replying: null,
+      queue: [],
+    })
+    const render = async (root: ReturnType<typeof createRoot>) => {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+    }
+    const headerOf = (index: number) => harness.container.querySelectorAll("[data-tool]")[index]?.querySelector("button")
+    const first = createRoot(harness.container as unknown as HTMLElement)
+    let second: ReturnType<typeof createRoot> | null = null
+    try {
+      await render(first)
+
+      expect(headerOf(0)?.getAttribute("aria-expanded")).toBe("false")
+      expect(headerOf(1)?.getAttribute("aria-expanded")).toBe("false")
+      expect(harness.container.textContent).toContain("Prompted worker 4")
+      expect(harness.container.textContent).not.toContain("Sources")
+      expect(harness.container.querySelector("[data-tool-details]")).toBeNull()
+
+      await act(async () => {
+        headerOf(0)?.click()
+        headerOf(1)?.click()
+        await flush()
+      })
+
+      expect(headerOf(0)?.getAttribute("aria-expanded")).toBe("true")
+      expect(headerOf(1)?.getAttribute("aria-expanded")).toBe("true")
+      const details = harness.container.querySelectorAll("[data-tool-details]")
+      expect(details).toHaveLength(2)
+      expect(details[0]?.textContent).toContain("run the unit tests")
+      expect(details[0]?.textContent).toContain("queued behind the build")
+      expect(details[1]?.textContent).toContain("boardui")
+      expect(harness.container.textContent).toContain("Sources")
+
+      await act(async () => {
+        first.unmount()
+        await flush()
+      })
+      second = createRoot(harness.container as unknown as HTMLElement)
+      await render(second)
+
+      expect(headerOf(0)?.getAttribute("aria-expanded")).toBe("true")
+      expect(harness.container.querySelectorAll("[data-tool-details]")).toHaveLength(2)
+
+      await act(async () => {
+        headerOf(0)?.click()
+        headerOf(1)?.click()
+        await flush()
+      })
+
+      expect(headerOf(0)?.getAttribute("aria-expanded")).toBe("false")
+      expect(harness.container.querySelector("[data-tool-details]")).toBeNull()
+      expect(harness.container.textContent).not.toContain("Sources")
+    } finally {
+      await act(async () => {
+        if (second === null) first.unmount()
+        else second.unmount()
+        await flush()
+      })
+    }
+  })
+
+  it("queues from the send button and manages queued messages while the agent replies", async () => {
     vi.mocked(botHistory).mockResolvedValue({
       messages: [{ role: "user", parts: [{ type: "text", text: "Ship the release notes" }], sentAtMs: 1 }],
       replying: [],
@@ -690,7 +806,10 @@ describe("MobileBotView header actions menu", () => {
 
       expect(harness.container.querySelector('[data-queued-message="9"]')).not.toBeNull()
       expect(harness.container.textContent).toContain("Then tag the release")
-      expect(harness.container.querySelector("[data-composer-queue]")).not.toBeNull()
+      expect(harness.container.querySelector("[data-composer-queue]")).toBeNull()
+      expect(harness.container.querySelector("[data-composer-steer]")).toBeNull()
+      expect(harness.container.querySelector("[data-composer-stop]")).toBeNull()
+      expect(harness.container.querySelector("[data-composer-send]")).not.toBeNull()
 
       await act(async () => {
         harness.container.querySelector("[data-queued-steer]")?.click()
@@ -705,14 +824,14 @@ describe("MobileBotView header actions menu", () => {
       expect(unqueueBotMessage).toHaveBeenCalledWith("host", TEST_BOT.id, 9)
 
       await act(async () => {
-        harness.container.querySelector("[data-composer-steer]")?.click()
+        harness.container.querySelector("form")?.dispatchEvent({ type: "submit", bubbles: true })
         await flush()
       })
       expect(queueBotMessage).toHaveBeenCalledWith(
         "host",
         TEST_BOT.id,
         { text: "Use the staging notes instead", images: [], videos: [], files: [] },
-        true,
+        false,
       )
     } finally {
       await act(async () => {

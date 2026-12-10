@@ -63,18 +63,24 @@ describe("desktop composer queue and steer", () => {
     expect(renderToStaticMarkup(<QueuedMessages queue={[]} replying={false} onRemove={() => {}} onSteer={() => {}} />)).toBe("")
   })
 
-  it("offers queue and steer next to stop while the agent replies and only send when idle", () => {
+  it("sends with the arrow while the agent replies and a draft is typed, and stops when the draft is empty", () => {
+    const streaming = { ...EMPTY_CHAT, status: "streaming" as const, live: [], queue: QUEUE }
     setBotDraft("host", 1, "Use staging instead")
-    const busy = composer({ ...EMPTY_CHAT, status: "streaming", live: [], queue: QUEUE })
-    expect(busy).toContain("data-composer-queue")
-    expect(busy).toContain("data-composer-steer")
-    expect(busy).toContain("data-composer-stop")
-    expect(busy).toContain('data-queued-message="3"')
+    const typing = composer(streaming)
+    expect(typing).toContain("data-composer-send")
+    expect(typing).not.toContain("data-composer-stop")
+    expect(typing).not.toContain("data-composer-queue")
+    expect(typing).not.toContain("data-composer-steer")
+    expect(typing.match(/data-queued-steer/g)).toHaveLength(QUEUE.length)
+
+    setBotDraft("host", 1, "")
+    const empty = composer(streaming)
+    expect(empty).toContain("data-composer-stop")
+    expect(empty).not.toContain("data-composer-send")
 
     const idle = composer({ ...EMPTY_CHAT, status: "idle" })
-    expect(idle).not.toContain("data-composer-queue")
-    expect(idle).not.toContain("data-composer-steer")
     expect(idle).toContain("data-composer-send")
+    expect(idle).not.toContain("data-composer-stop")
     expect(idle).not.toContain("data-chat-queue")
   })
 })
