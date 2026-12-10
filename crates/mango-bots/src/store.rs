@@ -2,8 +2,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mango_protocol::bots::{
-    Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage, Role, Schedule, ScheduledTask,
-    ScheduledTaskSpec, TaskRunStatus, WorkTask, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
+    Avatar, Bot, BotId, BotSettings, BotSpec, BotsError, ChatMessage, Role, Schedule,
+    ScheduledTask, ScheduledTaskSpec, TaskRunStatus, WorkTask, WorkTaskPriority, WorkTaskSpec,
+    WorkTaskStatus,
 };
 
 use crate::schedule;
@@ -23,8 +24,7 @@ CREATE TABLE IF NOT EXISTS bots (
     instructions TEXT NOT NULL,
     turn_reminder TEXT NOT NULL DEFAULT '',
     workspace TEXT,
-    extra_args TEXT NOT NULL DEFAULT '',
-    terminal INTEGER
+    extra_args TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS messages (
     agent_session INTEGER,
     agent_name TEXT,
     agent_program TEXT,
-    peer_place TEXT
+    peer_place TEXT,
+    peer_avatar TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_by_bot ON messages (bot, id);
 CREATE TABLE IF NOT EXISTS memory (
@@ -96,6 +97,8 @@ pub(crate) fn normalize_legacy_defaults(spec: &mut BotSpec) {
         spec.instructions.clear();
     }
 }
+
+const COMPOSABLE_UI_KEY: &str = "composable_ui_enabled";
 
 const BOT_COLUMNS: &str =
     "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args";
@@ -201,51 +204,11 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn terminal(&self, id: BotId) -> Result<Option<SessionId>, BotsError> {
-        self.connection()
-            .query_row("SELECT terminal FROM bots WHERE id = ?1", [id.0], |row| {
-                row.get::<_, Option<u64>>(0)
-            })
-            .optional()
-            .map_err(storage)?
-            .ok_or(BotsError::NotFound(id))
-            .map(|terminal| terminal.map(SessionId))
-    }
-
-    pub(crate) fn set_terminal(
-        &self,
-        id: BotId,
-        terminal: Option<SessionId>,
-    ) -> Result<(), BotsError> {
-        self.connection()
-            .execute(
-                "UPDATE bots SET terminal = ?2 WHERE id = ?1",
-                params![id.0, terminal.map(|session| session.0)],
-            )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    pub(crate) fn bot_with_terminal(
-        &self,
-        terminal: SessionId,
-    ) -> Result<Option<BotId>, BotsError> {
-        self.connection()
-            .query_row(
-                "SELECT id FROM bots WHERE terminal = ?1",
-                [terminal.0],
-                |row| row.get::<_, u64>(0),
-            )
-            .optional()
-            .map_err(storage)
-            .map(|bot| bot.map(BotId))
-    }
-
     pub(crate) fn history(&self, id: BotId, last: u32) -> Result<Vec<ChatMessage>, BotsError> {
         let connection = self.connection();
         let mut statement = connection
             .prepare(
-                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place FROM messages
+                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
                  WHERE bot = ?1 ORDER BY id DESC LIMIT ?2",
             )
             .map_err(storage)?;
@@ -260,8 +223,48 @@ impl Store {
         Ok(messages)
     }
 
-    #[cfg(test)]
+    pub(crate) fn uncompacted(
+        &self,
+        id: BotId,
+    ) -> Result<(Option<ChatMessage>, Vec<ChatMessage>), BotsError> {
+        let connection = self.connection();
+        let latest_compaction = connection
+            .query_row(
+                "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar
+                 FROM messages WHERE bot = ?1 AND role = 3 ORDER BY id DESC LIMIT 1",
+                [id.0],
+                |row| Ok((row.get::<_, i64>(0)?, message_row_from(row, 1)?)),
+            )
+            .optional()
+            .map_err(storage)?;
+        let (after_id, previous) = match latest_compaction {
+            Some((row_id, row)) => (row_id, Some(decode_message(row)?)),
+            None => (0, None),
+        };
+        let mut statement = connection
+            .prepare(
+                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
+                 WHERE bot = ?1 AND id > ?2 ORDER BY id ASC",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(params![id.0, after_id], message_row)
+            .map_err(storage)?;
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(decode_message(row.map_err(storage)?)?);
+        }
+        Ok((previous, messages))
+    }
+
     pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<(), BotsError> {
+        let peer_avatar = match &message.role {
+            Role::PeerBot {
+                avatar: Some(avatar),
+                ..
+            } => Some(serde_json::to_string(avatar).map_err(storage)?),
+            _ => None,
+        };
         let (role, agent_session, agent_name, agent_program, peer_place) = match &message.role {
             Role::User => (0, None, None, None, None),
             Role::Bot => (1, None, None, None, None),
@@ -277,7 +280,9 @@ impl Store {
                 None,
             ),
             Role::Compaction => (3, None, None, None, None),
-            Role::PeerBot { place, bot, name } => (
+            Role::PeerBot {
+                place, bot, name, ..
+            } => (
                 4,
                 Some(bot.0),
                 Some(name.as_str()),
@@ -289,8 +294,8 @@ impl Store {
         let parts = serde_json::to_string(&message.parts).map_err(storage)?;
         self.connection()
             .execute(
-                "INSERT INTO messages (bot, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO messages (bot, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     id.0,
                     role,
@@ -299,7 +304,37 @@ impl Store {
                     agent_session,
                     agent_name,
                     agent_program,
-                    peer_place
+                    peer_place,
+                    peer_avatar
+                ],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn settings(&self) -> Result<BotSettings, BotsError> {
+        let composable_ui: Option<String> = self
+            .connection()
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [COMPOSABLE_UI_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        Ok(BotSettings {
+            composable_ui: composable_ui.is_none_or(|value| value != "0"),
+        })
+    }
+
+    pub(crate) fn set_settings(&self, settings: &BotSettings) -> Result<(), BotsError> {
+        self.connection()
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![
+                    COMPOSABLE_UI_KEY,
+                    if settings.composable_ui { "1" } else { "0" }
                 ],
             )
             .map_err(storage)?;
@@ -468,17 +503,16 @@ impl Store {
     }
 
     pub(crate) fn fail_unfinished_tasks(&self) -> rusqlite::Result<()> {
-        self.connection()
-            .execute(
-                "UPDATE scheduled_tasks
-                 SET last_status = ?1, last_output = 'the daemon restarted before the task reached the bot terminal'
+        self.connection().execute(
+            "UPDATE scheduled_tasks
+                 SET last_status = ?1, last_output = 'the daemon restarted before the task finished'
                  WHERE last_status IN (?2, ?3)",
-                params![
-                    status_as_str(TaskRunStatus::Failed),
-                    status_as_str(TaskRunStatus::Queued),
-                    status_as_str(TaskRunStatus::Running)
-                ],
-            )?;
+            params![
+                status_as_str(TaskRunStatus::Failed),
+                status_as_str(TaskRunStatus::Queued),
+                status_as_str(TaskRunStatus::Running)
+            ],
+        )?;
         Ok(())
     }
 
@@ -688,13 +722,14 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "turn_reminder", "TEXT")?;
     add_column_if_missing(connection, "bots", "workspace", "TEXT")?;
     add_column_if_missing(connection, "bots", "extra_args", "TEXT NOT NULL DEFAULT ''")?;
-    add_column_if_missing(connection, "bots", "terminal", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
     add_column_if_missing(connection, "messages", "peer_place", "TEXT")?;
+    add_column_if_missing(connection, "messages", "peer_avatar", "TEXT")?;
     drop_column_if_present(connection, "bots", "answer_prompts")?;
     drop_column_if_present(connection, "bots", "trust_worker_dirs")?;
+    drop_column_if_present(connection, "bots", "terminal")?;
     drop_column_if_present(connection, "scheduled_tasks", "legacy_toolkit")?;
     clear_legacy_defaults(connection)?;
     rewrite_tool_parts(
@@ -841,22 +876,37 @@ type MessageRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
+    message_row_from(row, 0)
+}
+
+fn message_row_from(row: &Row<'_>, first: usize) -> rusqlite::Result<MessageRow> {
     Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-        row.get(6)?,
+        row.get(first)?,
+        row.get(first + 1)?,
+        row.get(first + 2)?,
+        row.get(first + 3)?,
+        row.get(first + 4)?,
+        row.get(first + 5)?,
+        row.get(first + 6)?,
+        row.get(first + 7)?,
     ))
 }
 
 fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
-    let (role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place) = row;
+    let (
+        role,
+        parts,
+        sent_at_ms,
+        agent_session,
+        agent_name,
+        agent_program,
+        peer_place,
+        peer_avatar,
+    ) = row;
     let role = match role {
         0 => Role::User,
         2 => Role::Agent {
@@ -869,6 +919,7 @@ fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
             place: peer_place.unwrap_or_default(),
             bot: BotId(agent_session.unwrap_or_default()),
             name: agent_name.unwrap_or_default(),
+            avatar: peer_avatar.and_then(|avatar| serde_json::from_str(&avatar).ok()),
         },
         5 => Role::Task {
             task: agent_session.unwrap_or_default(),
@@ -1486,7 +1537,6 @@ mod tests {
         assert_eq!(bots.len(), 1);
         assert_eq!(bots[0].spec.name, "legacy");
         assert_eq!(bots[0].spec.effort, None);
-        assert_eq!(store.terminal(bots[0].id).unwrap(), None);
         let mut updated = bots[0].spec.clone();
         updated.effort = Some("high".to_owned());
         updated.instructions = "Custom initial instructions".to_owned();
@@ -1606,26 +1656,6 @@ mod tests {
         let expected = edited.instructions.clone();
         normalize_legacy_defaults(&mut edited);
         assert_eq!(edited.instructions, expected);
-    }
-
-    #[test]
-    fn the_terminal_session_of_a_bot_is_stored_and_cleared() {
-        let store = Store::open(Path::new(":memory:")).unwrap();
-        let bot = store.create(spec("pip")).unwrap();
-        assert_eq!(store.terminal(bot.id).unwrap(), None);
-        store.set_terminal(bot.id, Some(SessionId(41))).unwrap();
-        assert_eq!(store.terminal(bot.id).unwrap(), Some(SessionId(41)));
-        assert_eq!(
-            store.bot_with_terminal(SessionId(41)).unwrap(),
-            Some(bot.id)
-        );
-        assert_eq!(store.bot_with_terminal(SessionId(42)).unwrap(), None);
-        store.set_terminal(bot.id, None).unwrap();
-        assert_eq!(store.terminal(bot.id).unwrap(), None);
-        assert!(matches!(
-            store.terminal(BotId(99)),
-            Err(BotsError::NotFound(BotId(99)))
-        ));
     }
 
     #[test]
@@ -1770,5 +1800,71 @@ mod tests {
         };
         store.add_message(bot.id, &message).unwrap();
         assert_eq!(store.history(bot.id, 10).unwrap(), vec![message]);
+    }
+
+    #[test]
+    fn composable_ui_defaults_on_and_the_choice_persists() {
+        let dir = std::env::temp_dir().join(format!("mango-bots-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        let store = Store::open(&path).unwrap();
+        assert!(store.settings().unwrap().composable_ui);
+        store
+            .set_settings(&BotSettings {
+                composable_ui: false,
+            })
+            .unwrap();
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert!(!reopened.settings().unwrap().composable_ui);
+        reopened
+            .set_settings(&BotSettings {
+                composable_ui: true,
+            })
+            .unwrap();
+        assert!(reopened.settings().unwrap().composable_ui);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_peer_bot_message_keeps_its_sender_avatar_and_compaction_splits_history() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("pip")).unwrap().id;
+        let text = |text: &str| vec![mango_protocol::bots::Part::Text(text.to_owned())];
+        let peer = ChatMessage {
+            role: Role::PeerBot {
+                place: "vps".to_owned(),
+                bot: BotId(9),
+                name: "Kinal".to_owned(),
+                avatar: Some(Avatar {
+                    shape: "bolt".to_owned(),
+                    color: "#22aa88".to_owned(),
+                }),
+            },
+            parts: text("ping"),
+            sent_at_ms: 1,
+        };
+        let compaction = ChatMessage {
+            role: Role::Compaction,
+            parts: text("Compacted 1 messages after inactivity"),
+            sent_at_ms: 2,
+        };
+        let owner = ChatMessage {
+            role: Role::User,
+            parts: text("hi"),
+            sent_at_ms: 3,
+        };
+        for message in [&peer, &compaction, &owner] {
+            store.add_message(bot, message).unwrap();
+        }
+        assert_eq!(
+            store.history(bot, 10).unwrap(),
+            vec![peer, compaction.clone(), owner.clone()]
+        );
+        assert_eq!(
+            store.uncompacted(bot).unwrap(),
+            (Some(compaction), vec![owner])
+        );
     }
 }

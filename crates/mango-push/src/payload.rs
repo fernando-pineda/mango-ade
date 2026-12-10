@@ -40,7 +40,6 @@ pub struct AgentNotification {
     pub cwd: String,
     pub status: ReportedStatus,
     pub mobile_viewing: bool,
-    pub bot: Option<BotId>,
 }
 
 impl AgentNotification {
@@ -77,10 +76,55 @@ impl AgentNotification {
                 sound: "default",
                 mutable_content: 1,
             },
-            kind: if self.bot.is_some() { "bot" } else { "agent" },
+            kind: "agent",
             place: DEFAULT_PLACE.to_owned(),
-            session: self.bot.is_none().then_some(self.session.0),
-            bot: self.bot.map(|bot| bot.0),
+            session: Some(self.session.0),
+            bot: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotPushEvent {
+    Finished { snippet: Option<String> },
+    Failed { error: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotPushNotification {
+    pub bot: BotId,
+    pub bot_name: String,
+    pub event: BotPushEvent,
+}
+
+impl BotPushNotification {
+    pub fn to_apns_payload(&self) -> ApnsPayload {
+        let fallback = format!("Bot #{}", self.bot.0);
+        let name = trimmed_or(&self.bot_name, &fallback);
+        let (headline, detail) = match &self.event {
+            BotPushEvent::Finished { snippet } => (
+                format!("{name} finished"),
+                snippet.as_deref().and_then(compact_snippet),
+            ),
+            BotPushEvent::Failed { error } => (format!("{name} failed"), compact_snippet(error)),
+        };
+        let body = match detail {
+            Some(detail) => format!("{headline}\n{detail}"),
+            None => headline,
+        };
+        ApnsPayload {
+            aps: Aps {
+                alert: ApsAlert {
+                    title: NOTIFICATION_TITLE.to_owned(),
+                    body,
+                },
+                sound: "default",
+                mutable_content: 1,
+            },
+            kind: "bot",
+            place: DEFAULT_PLACE.to_owned(),
+            session: None,
+            bot: Some(self.bot.0),
         }
     }
 }

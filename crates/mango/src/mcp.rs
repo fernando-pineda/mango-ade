@@ -66,13 +66,6 @@ pub async fn run() -> Result<(), CommandError> {
     serve(tools::tools).await
 }
 
-pub fn bot_tool_names() -> Vec<String> {
-    bot_tools::tools()
-        .into_iter()
-        .map(|tool| tool.name.to_owned())
-        .collect()
-}
-
 pub async fn run_bot_tools() -> Result<(), CommandError> {
     serve(bot_tools::tools).await
 }

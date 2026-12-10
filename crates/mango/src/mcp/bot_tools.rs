@@ -1,8 +1,10 @@
+use std::env;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
-    Action, Bots, BotsError, BotsRequest, BotsResponse, Computer, Key, MAX_SENT_KEYS, Outcome,
-    ScrollDirection, present,
+    Action, Bots, BotsError, BotsRequest, BotsResponse, Computer, Key, MAX_SENT_KEYS, MediaKind,
+    MediaSource, Metric, Outcome, ScrollDirection, Tone, UiComponent, UiMedia, present,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,7 @@ use serde_json::{Map, Value, json};
 use super::tools::{Annotations, CallFuture, Content, READS, Tool, WRITES, object, respond, text};
 use crate::command::{CommandError, connect};
 
+const KEY_VARIABLE: &str = "MANGO_BOT_KEY";
 const DEFAULT_WAIT_SECONDS: u32 = 120;
 const DEFAULT_READ_LINES: u32 = 60;
 
@@ -210,6 +213,57 @@ pub fn tools() -> Vec<Tool> {
                     })
                 })
             },
+        },
+        Tool {
+            name: "render_ui",
+            description: "Show the owner a composable UI component in the chat, rendered with the app's design system: image (a screenshot or evidence picture), carousel (several images or videos), video, metrics (a row of stat cards), table or callout (a status notice). Media src is an absolute local file path on this machine or an http(s) URL; local files are copied into the chat so the owner sees them on every device. Use it instead of pasting file paths whenever you present visual evidence or structured results.",
+            input_schema: || {
+                let media = json!({
+                    "type": "object",
+                    "properties": {
+                        "src": { "type": "string", "minLength": 1, "description": "Absolute local file path or http(s) URL." },
+                        "alt": { "type": "string", "description": "Short description of the media." },
+                        "title": { "type": "string" },
+                        "caption": { "type": "string" },
+                        "kind": { "type": "string", "enum": ["image", "video"], "description": "Defaults to image." },
+                    },
+                    "required": ["src"],
+                    "additionalProperties": false,
+                });
+                object(
+                    json!({
+                        "kind": { "type": "string", "enum": ["image", "carousel", "video", "metrics", "table", "callout"] },
+                        "title": { "type": "string", "description": "Optional heading (required for callout)." },
+                        "src": { "type": "string", "minLength": 1, "description": "image and video: absolute local file path or http(s) URL." },
+                        "alt": { "type": "string", "description": "image and video: short description of the media." },
+                        "caption": { "type": "string", "description": "image and video: caption under the media." },
+                        "poster": { "type": "string", "description": "video: optional poster image path or URL." },
+                        "items": {
+                            "type": "array",
+                            "minItems": 1,
+                            "description": "carousel: media items ({ src, alt, title, caption, kind }); metrics: stat cards ({ label, value, delta, tone }).",
+                            "items": { "anyOf": [media, {
+                                "type": "object",
+                                "properties": {
+                                    "label": { "type": "string", "minLength": 1 },
+                                    "value": { "type": ["string", "number"] },
+                                    "delta": { "type": "string", "description": "Change shown beside the value, such as +12%." },
+                                    "tone": { "type": "string", "enum": ["neutral", "info", "success", "warning", "danger"] },
+                                },
+                                "required": ["label", "value"],
+                                "additionalProperties": false,
+                            }] },
+                        },
+                        "columns": { "type": "array", "items": { "type": "string" }, "description": "table: column headers." },
+                        "rows": { "type": "array", "items": { "type": "array", "items": { "type": ["string", "number", "boolean", "null"] } }, "description": "table: rows of cells, one per column." },
+                        "tone": { "type": "string", "enum": ["info", "success", "warning", "danger"], "description": "callout: severity." },
+                        "body": { "type": "string", "description": "callout: the notice text." },
+                    }),
+                    &["kind"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| act_with(arguments, render_ui),
         },
         Tool {
             name: "remember",
@@ -638,8 +692,13 @@ where
 }
 
 async fn act(action: Action) -> Result<Vec<Content>, CommandError> {
+    let key = env::var(KEY_VARIABLE)
+        .map_err(|_| CommandError::Refused(format!("{KEY_VARIABLE} is not set")))?;
     let mut client = connect().await?;
-    match client.request::<Bots>(BotsRequest::Act(action)).await? {
+    match client
+        .request::<Bots>(BotsRequest::Act { key, action })
+        .await?
+    {
         BotsResponse::Acted(Outcome::Text(said)) => Ok(text(said)),
         BotsResponse::Acted(Outcome::Image { png }) => Ok(vec![Content::Image {
             data: STANDARD.encode(png),
@@ -703,6 +762,187 @@ struct SendKeys {
 struct RenameAgent {
     agent: SessionId,
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MediaKindArg {
+    Image,
+    Video,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaArg {
+    src: String,
+    alt: Option<String>,
+    title: Option<String>,
+    caption: Option<String>,
+    kind: Option<MediaKindArg>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ToneArg {
+    Neutral,
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+impl From<ToneArg> for Tone {
+    fn from(tone: ToneArg) -> Self {
+        match tone {
+            ToneArg::Neutral => Self::Neutral,
+            ToneArg::Info => Self::Info,
+            ToneArg::Success => Self::Success,
+            ToneArg::Warning => Self::Warning,
+            ToneArg::Danger => Self::Danger,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetricArg {
+    label: String,
+    value: Value,
+    delta: Option<String>,
+    tone: Option<ToneArg>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum RenderUi {
+    Image {
+        src: String,
+        alt: Option<String>,
+        title: Option<String>,
+        caption: Option<String>,
+    },
+    Carousel {
+        title: Option<String>,
+        items: Vec<MediaArg>,
+    },
+    Video {
+        src: String,
+        alt: Option<String>,
+        title: Option<String>,
+        caption: Option<String>,
+        poster: Option<String>,
+    },
+    Metrics {
+        title: Option<String>,
+        items: Vec<MetricArg>,
+    },
+    Table {
+        title: Option<String>,
+        columns: Vec<String>,
+        rows: Vec<Vec<Value>>,
+    },
+    Callout {
+        tone: ToneArg,
+        title: String,
+        body: String,
+    },
+}
+
+fn media_source(src: String) -> MediaSource {
+    if src.starts_with("http://") || src.starts_with("https://") {
+        MediaSource::Url(src)
+    } else {
+        MediaSource::Path(src)
+    }
+}
+
+fn media(
+    kind: MediaKind,
+    src: String,
+    alt: Option<String>,
+    title: Option<String>,
+    caption: Option<String>,
+) -> UiMedia {
+    UiMedia {
+        kind,
+        source: media_source(src),
+        alt: alt.unwrap_or_default(),
+        title,
+        caption,
+    }
+}
+
+fn cell(value: Value) -> String {
+    match value {
+        Value::String(text) => text,
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn render_ui(input: RenderUi) -> Result<Action, CommandError> {
+    Ok(Action::RenderUi(match input {
+        RenderUi::Image {
+            src,
+            alt,
+            title,
+            caption,
+        } => UiComponent::Image {
+            media: media(MediaKind::Image, src, alt, title, caption),
+        },
+        RenderUi::Carousel { title, items } => UiComponent::Carousel {
+            title,
+            items: items
+                .into_iter()
+                .map(|item| {
+                    let kind = match item.kind {
+                        Some(MediaKindArg::Video) => MediaKind::Video,
+                        Some(MediaKindArg::Image) | None => MediaKind::Image,
+                    };
+                    media(kind, item.src, item.alt, item.title, item.caption)
+                })
+                .collect(),
+        },
+        RenderUi::Video {
+            src,
+            alt,
+            title,
+            caption,
+            poster,
+        } => UiComponent::Video {
+            media: media(MediaKind::Video, src, alt, title, caption),
+            poster: poster.map(media_source),
+        },
+        RenderUi::Metrics { title, items } => UiComponent::Metrics {
+            title,
+            items: items
+                .into_iter()
+                .map(|item| Metric {
+                    label: item.label,
+                    value: cell(item.value),
+                    delta: item.delta,
+                    tone: item.tone.map(Tone::from),
+                })
+                .collect(),
+        },
+        RenderUi::Table {
+            title,
+            columns,
+            rows,
+        } => UiComponent::Table {
+            title,
+            columns,
+            rows: rows
+                .into_iter()
+                .map(|row| row.into_iter().map(cell).collect())
+                .collect(),
+        },
+        RenderUi::Callout { tone, title, body } => UiComponent::Callout {
+            tone: tone.into(),
+            title,
+            body,
+        },
+    }))
 }
 
 #[derive(Deserialize)]

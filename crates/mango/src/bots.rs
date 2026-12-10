@@ -39,6 +39,7 @@ struct BotRow<'a> {
     id: u64,
     name: &'a str,
     provider: &'a str,
+    replying: bool,
     local: bool,
 }
 
@@ -72,6 +73,7 @@ async fn list(args: ListArgs) -> Result<(), CommandError> {
                 id: bot.bot.0,
                 name: &bot.name,
                 provider: &bot.provider,
+                replying: bot.replying,
                 local: bot.local,
             })
             .collect();
@@ -89,6 +91,7 @@ async fn send(args: SendBotArgs) -> Result<(), CommandError> {
         from_place: String::new(),
         from_bot: None,
         from_name: args.from.unwrap_or_else(|| "owner".to_owned()),
+        from_avatar: None,
         message: args.text.join(" "),
     };
     match client.request::<Bots>(request).await? {
@@ -116,8 +119,8 @@ async fn refresh(args: RefreshArgs) -> Result<(), CommandError> {
         .request::<Bots>(BotsRequest::Refresh(BotId(args.id)))
         .await?
     {
-        BotsResponse::Terminal(session) => {
-            println!("bot {} restarted in session {}", args.id, session.id.0);
+        BotsResponse::Accepted => {
+            println!("bot {} starts a fresh session on its next turn", args.id);
             Ok(())
         }
         BotsResponse::Error(error) => Err(CommandError::from(error)),
@@ -131,10 +134,11 @@ fn print_bots(bots: &[PeerBot]) {
         return;
     }
     for bot in bots {
+        let state = if bot.replying { "replying" } else { "idle" };
         let locality = if bot.local { "local" } else { "remote" };
         println!(
-            "{}:{}\t{}\t{}\t{}",
-            bot.place, bot.bot.0, bot.name, bot.provider, locality
+            "{}:{}\t{}\t{}\t{}\t{}",
+            bot.place, bot.bot.0, bot.name, bot.provider, state, locality
         );
     }
 }

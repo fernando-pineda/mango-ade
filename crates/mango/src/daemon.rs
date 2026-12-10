@@ -2,9 +2,13 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Args;
-use mango_bots::{BotsConfig, BotsService, read_max_workers};
+use mango_bots::{
+    BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, Runners, read_compact_after,
+    read_max_workers, read_refresh,
+};
 use mango_bus::BusService;
 use mango_daemon::{
     Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence, RestartSignal, Services,
@@ -138,6 +142,10 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
         )
         .await?
     };
+    let compact_after = std::env::var("MANGO_BOT_COMPACT_AFTER_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or_else(|| read_compact_after(&config_file), Duration::from_millis);
     let bots = BotsService::open(
         BotsConfig {
             state_dir: root.join("bots"),
@@ -145,8 +153,10 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             mango_program,
             daemon_socket: socket.clone(),
             task_poll_interval: None,
+            compact_after,
+            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: read_max_workers(&config_file),
-            tool_names: crate::mcp::bot_tool_names(),
+            refresh: read_refresh(&config_file),
         },
         BotHost {
             sessions: sessions.clone(),
@@ -157,13 +167,13 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
                 config_file,
                 HostCredentialPaths::beside(&socket),
             )),
+            push: push.clone(),
         },
     )?;
-    let terminals = bots.clone();
-    sessions.set_terminal_lookup(move |session| terminals.bot_with_terminal(session));
     let identities = Identities {
         displays: displays.clone(),
         sessions,
+        bots: bots.runners(),
     };
     let bots_for_sessions = bots.clone();
     let services = services
@@ -221,13 +231,18 @@ async fn notify_browser_opened(
 struct Identities {
     displays: Displays,
     sessions: SessionService,
+    bots: Runners,
 }
 
 impl Callers for Identities {
     fn examine(&self, pid: u32) -> Evidence {
         match self.sessions.examine(pid) {
             Evidence::Session(session) => Evidence::Session(session),
-            unproven => self.displays.running(pid).unwrap_or(unproven),
+            unproven => self
+                .bots
+                .examine(pid)
+                .or_else(|| self.displays.running(pid))
+                .unwrap_or(unproven),
         }
     }
 
@@ -265,7 +280,6 @@ async fn follow_sessions(
                     cwd: change.cwd,
                     status: change.status,
                     mobile_viewing: change.mobile_viewing,
-                    bot: bots.bot_with_terminal(change.session),
                 });
             }
             Lifecycle::Ended(session) => {

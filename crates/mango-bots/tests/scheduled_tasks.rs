@@ -1,28 +1,120 @@
 mod support;
 
 use std::fs::DirBuilder;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mango_bots::{BotsConfig, BotsService, DEFAULT_MAX_WORKERS};
-use mango_client::Client;
-use mango_protocol::bots::{
-    Action, BotId, Bots, BotsError, BotsRequest, BotsResponse, Outcome, Schedule, ScheduledTask,
-    ScheduledTaskSpec, TaskRunStatus,
+use mango_bots::{
+    BotNotification, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
+    DEFAULT_MAX_WORKERS, DEFAULT_REFRESH, Host, NewWorker,
 };
-use mango_protocol::session::SessionKey;
+use mango_client::Client;
+use mango_daemon::{DaemonConfig, Services, serve_until};
+use mango_protocol::bots::{
+    Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Computer,
+    Outcome, Part, Role, Schedule, ScheduledTask, ScheduledTaskSpec, TaskRunStatus,
+};
+use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
+use mango_transport::{IdentityError, IdentitySource, LocalNode, PeerNode, UserId};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use support::{Daemon, FakeHost, NOT_READY, install_provider};
+use support::FakeAgent;
+use tokio::sync::oneshot;
 
-const DELIVERED: &str = "delivered to the bot terminal";
+const OWNER: UserId = UserId(5301);
+
+#[derive(Clone)]
+struct LocalIdentity;
+
+impl IdentitySource for LocalIdentity {
+    async fn local(&self) -> Result<LocalNode, IdentityError> {
+        Ok(LocalNode {
+            user: OWNER,
+            ipv4: Ipv4Addr::LOCALHOST,
+        })
+    }
+
+    async fn whois(&self, _peer: SocketAddr) -> Result<Option<UserId>, IdentityError> {
+        Ok(Some(OWNER))
+    }
+
+    async fn peers(&self) -> Result<Vec<PeerNode>, IdentityError> {
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Clone, Default)]
+struct TestHost {
+    notifications: Arc<Mutex<Vec<BotNotification>>>,
+}
+
+impl Host for TestHost {
+    async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn create_agent(&self, _bot: BotId, _worker: NewWorker) -> Result<SessionInfo, String> {
+        Err("not implemented".to_owned())
+    }
+
+    async fn prompt(&self, _agent: SessionId, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn read(&self, _agent: SessionId, _lines: u32) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    async fn browse(&self, _bot: BotId, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn screenshot(&self, _bot: BotId) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn open_screen(&self, _bot: BotId) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
+
+    async fn computer(&self, _bot: BotId, _action: Computer) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn close_display(&self, _bot: BotId) {}
+
+    async fn password(&self, _entry: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    async fn login_env(&self) -> Vec<(String, String)> {
+        vec![("PATH".to_owned(), std::env::var("PATH").unwrap_or_default())]
+    }
+
+    async fn read_login_env_again(&self) -> Vec<(String, String)> {
+        self.login_env().await
+    }
+
+    async fn close_agent(&self, _id: SessionId, _force: bool) -> Result<Vec<SessionId>, String> {
+        Ok(Vec::new())
+    }
+
+    fn notify_bot(&self, notification: BotNotification) {
+        self.notifications.lock().unwrap().push(notification);
+    }
+}
 
 struct TestNode {
     dir: PathBuf,
-    host: FakeHost,
-    daemon: Daemon,
+    socket: PathBuf,
+    agent: FakeAgent,
+    host: TestHost,
+    shutdown: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl TestNode {
@@ -39,56 +131,109 @@ impl TestNode {
             .mode(0o700)
             .create(&dir)
             .unwrap();
-        Self::open(dir, FakeHost::new("local")).await
+        Self::open(dir).await
     }
 
-    async fn open(dir: PathBuf, host: FakeHost) -> Self {
+    async fn open(dir: PathBuf) -> Self {
+        let agent = FakeAgent::install(&dir);
         let socket = dir.join("mango.sock");
+        let host = TestHost::default();
         let bots = BotsService::open(
             BotsConfig {
                 state_dir: dir.join("bots"),
-                providers_file: install_provider(&dir),
-                mango_program: PathBuf::from("/bin/true"),
+                providers_file: agent.providers_file(),
+                mango_program: agent.mango_program(),
                 daemon_socket: socket.clone(),
                 task_poll_interval: Some(Duration::from_millis(50)),
+                compact_after: DEFAULT_COMPACT_AFTER,
+                compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
                 max_workers: DEFAULT_MAX_WORKERS,
-                tool_names: Vec::new(),
+                refresh: DEFAULT_REFRESH,
             },
             host.clone(),
         )
         .unwrap();
-        let daemon = Daemon::start(socket, None, bots).await;
-        Self { dir, host, daemon }
+        let services = Services::new().with(bots).unwrap();
+        let (shutdown, rx) = oneshot::channel();
+        let config = DaemonConfig {
+            socket: socket.clone(),
+            quic_port: None,
+        };
+        let task = tokio::spawn(async move {
+            let _ = serve_until(config, LocalIdentity, services, async {
+                let _ = rx.await;
+            })
+            .await;
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !socket.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "daemon socket did not appear"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Self {
+            dir,
+            socket,
+            agent,
+            host,
+            shutdown,
+            task,
+        }
+    }
+
+    async fn close(self) -> PathBuf {
+        let _ = self.shutdown.send(());
+        let _ = self.task.await;
+        let _ = std::fs::remove_file(&self.socket);
+        self.dir
     }
 
     async fn reopen(self, change: impl FnOnce(&Connection)) -> Self {
-        self.daemon.stop().await;
-        change(&Connection::open(self.dir.join("bots/bots.sqlite3")).unwrap());
-        Self::open(self.dir, self.host).await
+        let dir = self.close().await;
+        change(&Connection::open(dir.join("bots/bots.sqlite3")).unwrap());
+        Self::open(dir).await
     }
 
     async fn stop(self) {
-        self.daemon.stop().await;
-        let _ = std::fs::remove_dir_all(self.dir);
+        let dir = self.close().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn request(&self, request: BotsRequest) -> BotsResponse {
-        self.daemon.request(request).await
+        Client::connect_unix(&self.socket)
+            .await
+            .unwrap()
+            .request::<Bots>(request)
+            .await
+            .unwrap()
     }
 
     async fn create_bot(&self, name: &str) -> BotId {
-        self.daemon.create_bot(name).await
+        let BotsResponse::Bot(bot) = self
+            .request(BotsRequest::Create(BotSpec {
+                name: name.to_owned(),
+                avatar: Avatar {
+                    shape: "circle".to_owned(),
+                    color: "#22c55e".to_owned(),
+                },
+                provider: "fake".to_owned(),
+                effort: None,
+                soul: String::new(),
+                instructions: String::new(),
+                workspace: None,
+                extra_args: String::new(),
+            }))
+            .await
+        else {
+            panic!("expected Bot response");
+        };
+        bot.id
     }
 
     async fn create_task(&self, bot: BotId, spec: ScheduledTaskSpec) -> ScheduledTask {
         match self.request(BotsRequest::CreateTask { bot, spec }).await {
-            BotsResponse::Task(task) => task,
-            other => panic!("expected Task, got {other:?}"),
-        }
-    }
-
-    async fn run_task(&self, bot: BotId, task: u64) -> ScheduledTask {
-        match self.request(BotsRequest::RunTask { bot, task }).await {
             BotsResponse::Task(task) => task,
             other => panic!("expected Task, got {other:?}"),
         }
@@ -124,28 +269,50 @@ impl TestNode {
         }
     }
 
-    async fn act(&self, bot: BotId, name: &str, input: Value) -> Outcome {
-        self.daemon
-            .act(
-                bot,
-                Action::ToolCall {
+    async fn act(&self, key: &str, name: &str, input: Value) -> Outcome {
+        match self
+            .request(BotsRequest::Act {
+                key: key.to_owned(),
+                action: Action::ToolCall {
                     name: name.to_owned(),
                     input: input.to_string(),
                 },
-            )
+            })
             .await
+        {
+            BotsResponse::Acted(outcome) => outcome,
+            other => panic!("expected Acted, got {other:?}"),
+        }
     }
 
-    fn pasted_tasks(&self) -> Vec<String> {
-        self.host
-            .pasted()
-            .into_iter()
-            .filter_map(|(_, text)| {
-                text.starts_with("<mango-scheduled-task ")
-                    .then(|| text.lines().last().unwrap_or_default().to_owned())
-            })
-            .collect()
+    fn notifications(&self) -> usize {
+        self.host.notifications.lock().unwrap().len()
     }
+}
+
+async fn turn_at(socket: &Path, bot: BotId, text: &str) -> Vec<BotEvent> {
+    let mut client = Client::connect_unix(socket).await.unwrap();
+    let (response, mut stream) = client
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot,
+            text: text.to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(response, BotsResponse::Accepted));
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        let event = event.unwrap();
+        let done = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    events
 }
 
 fn spec(name: &str, prompt: &str, schedule: Schedule, enabled: bool) -> ScheduledTaskSpec {
@@ -179,7 +346,7 @@ fn text_of(outcome: &Outcome) -> Value {
 }
 
 #[tokio::test]
-async fn panel_crud_and_run_now_paste_the_task_into_the_bot_terminal() {
+async fn panel_crud_and_run_now_start_agent_turns_that_never_push_the_owner() {
     let node = TestNode::start("crud").await;
     let bot = node.create_bot("Planner").await;
 
@@ -232,42 +399,70 @@ async fn panel_crud_and_run_now_paste_the_task_into_the_bot_terminal() {
     assert!(!updated.spec.enabled);
     assert_eq!(updated.next_run_ms, None);
 
-    let started = node.run_task(bot, created.id).await;
+    let started = match node
+        .request(BotsRequest::RunTask {
+            bot,
+            task: created.id,
+        })
+        .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
     assert!(matches!(
         started.last_status,
-        TaskRunStatus::Queued | TaskRunStatus::Succeeded
+        TaskRunStatus::Running | TaskRunStatus::Succeeded
     ));
     let done = node
         .wait_status(bot, created.id, TaskRunStatus::Succeeded)
         .await;
-    assert_eq!(done.last_output.as_deref(), Some(DELIVERED));
+    assert_eq!(done.last_output.as_deref(), Some("ok: echo digest"));
     assert!(done.last_run_ms.is_some());
-    let terminal = node.daemon.terminal(bot).await;
-    let pasted = node.host.pasted();
-    assert_eq!(pasted.len(), 1, "{pasted:?}");
-    assert_eq!(pasted[0].0, terminal);
     assert!(
-        pasted[0]
-            .1
-            .starts_with("<mango-scheduled-task name=\"Daily digest\">"),
-        "{pasted:?}"
+        node.agent.prompts()[0].contains("<mango-scheduled-task name=\"Daily digest\">"),
+        "{:?}",
+        node.agent.prompts()
     );
-    assert!(pasted[0].1.ends_with("echo digest"), "{pasted:?}");
-    let created_terminals = node.host.created();
-    assert_eq!(created_terminals.len(), 1);
-    assert_eq!(created_terminals[0].0, bot);
-    assert_eq!(created_terminals[0].1.name, "Planner");
+
+    let BotsResponse::History { messages, .. } = node.request(BotsRequest::History(bot)).await
+    else {
+        panic!("expected History");
+    };
+    let task_at = messages
+        .iter()
+        .position(|message| {
+            message.role
+                == Role::Task {
+                    task: created.id,
+                    name: "Daily digest".to_owned(),
+                }
+                && message.parts == vec![Part::Text("echo digest".to_owned())]
+        })
+        .expect("task message stored");
+    assert_eq!(messages[task_at + 1].role, Role::Bot);
 
     let failing = node
-        .create_task(bot, spec("Broken", "echo broken", Schedule::Manual, true))
+        .create_task(bot, spec("Broken", "fail", Schedule::Manual, true))
         .await;
-    node.host.fail_next_prompt("the terminal exploded");
-    node.run_task(bot, failing.id).await;
+    node.request(BotsRequest::RunTask {
+        bot,
+        task: failing.id,
+    })
+    .await;
     let failed = node
         .wait_status(bot, failing.id, TaskRunStatus::Failed)
         .await;
-    assert_eq!(failed.last_output.as_deref(), Some("the terminal exploded"));
-    assert_eq!(node.host.pasted().len(), 1);
+    assert!(
+        failed
+            .last_output
+            .as_deref()
+            .is_some_and(|output| output.contains("task exploded")),
+        "{failed:?}"
+    );
+    assert_eq!(node.notifications(), 0);
+
+    turn_at(&node.socket, bot, "echo owner").await;
+    assert_eq!(node.notifications(), 1);
 
     assert_eq!(
         node.request(BotsRequest::DeleteTask {
@@ -289,50 +484,38 @@ async fn panel_crud_and_run_now_paste_the_task_into_the_bot_terminal() {
 }
 
 #[tokio::test]
-async fn deliveries_wait_for_a_ready_terminal_and_keep_their_order() {
-    let node = TestNode::start("not-ready").await;
+async fn a_busy_bot_queues_the_task_until_its_turn_ends() {
+    let node = TestNode::start("busy").await;
     let bot = node.create_bot("Busy").await;
-    let first = node
-        .create_task(bot, spec("First", "echo first", Schedule::Manual, true))
-        .await;
-    let second = node
-        .create_task(bot, spec("Second", "echo second", Schedule::Manual, true))
+    let task = node
+        .create_task(bot, spec("Queued", "echo queued", Schedule::Manual, true))
         .await;
 
-    node.host.fail_next_prompt(NOT_READY);
-    assert_eq!(
-        node.run_task(bot, first.id).await.last_status,
-        TaskRunStatus::Queued
-    );
-    assert_eq!(
-        node.run_task(bot, second.id).await.last_status,
-        TaskRunStatus::Queued
-    );
+    let owner = tokio::spawn({
+        let socket = node.socket.clone();
+        async move { turn_at(&socket, bot, "hold").await }
+    });
+    assert_eq!(node.agent.wait_commands(1).await, vec!["hold"]);
+
+    let queued = match node
+        .request(BotsRequest::RunTask { bot, task: task.id })
+        .await
+    {
+        BotsResponse::Task(task) => task,
+        other => panic!("expected Task, got {other:?}"),
+    };
+    assert_eq!(queued.last_status, TaskRunStatus::Queued);
     let again = node
-        .request(BotsRequest::RunTask {
-            bot,
-            task: second.id,
-        })
+        .request(BotsRequest::RunTask { bot, task: task.id })
         .await;
     assert!(refused(&again), "{again:?}");
-    assert!(node.host.pasted().is_empty());
-    assert_eq!(
-        node.task(bot, first.id).await.last_status,
-        TaskRunStatus::Running
-    );
-    assert_eq!(
-        node.task(bot, second.id).await.last_status,
-        TaskRunStatus::Queued
-    );
+    assert_eq!(node.agent.commands(), vec!["hold"]);
 
-    node.host.wait_pasted(2).await;
-    node.wait_status(bot, second.id, TaskRunStatus::Succeeded)
+    node.agent.release();
+    assert_eq!(owner.await.unwrap().last(), Some(&BotEvent::Finished));
+    node.wait_status(bot, task.id, TaskRunStatus::Succeeded)
         .await;
-    assert_eq!(
-        node.task(bot, first.id).await.last_status,
-        TaskRunStatus::Succeeded
-    );
-    assert_eq!(node.pasted_tasks(), vec!["echo first", "echo second"]);
+    assert_eq!(node.agent.commands(), vec!["hold", "echo queued"]);
     node.stop().await;
 }
 
@@ -348,10 +531,17 @@ async fn bot_tools_manage_only_their_own_scheduled_tasks() {
         )
         .await;
 
+    let owner = tokio::spawn({
+        let socket = node.socket.clone();
+        async move { turn_at(&socket, bot, "hold").await }
+    });
+    node.agent.wait_commands(1).await;
+    let key = node.agent.key(bot).await;
+
     let created = text_of(
         &node
             .act(
-                bot,
+                &key,
                 "schedule_create",
                 json!({ "name": "Standup", "prompt": "echo standup", "cron": "30 9 * * mon-fri" }),
             )
@@ -363,7 +553,7 @@ async fn bot_tools_manage_only_their_own_scheduled_tasks() {
 
     let both = node
         .act(
-            bot,
+            &key,
             "schedule_create",
             json!({ "name": "Both", "prompt": "echo", "cron": "* * * * *", "every_seconds": 60 }),
         )
@@ -373,7 +563,7 @@ async fn bot_tools_manage_only_their_own_scheduled_tasks() {
     let updated = text_of(
         &node
             .act(
-                bot,
+                &key,
                 "schedule_update",
                 json!({ "id": id, "every_seconds": 3600, "enabled": false }),
             )
@@ -383,14 +573,14 @@ async fn bot_tools_manage_only_their_own_scheduled_tasks() {
     assert_eq!(updated["enabled"], json!(false));
     assert_eq!(updated["prompt"], json!("echo standup"));
 
-    let listed = text_of(&node.act(bot, "schedule_list", json!({})).await);
+    let listed = text_of(&node.act(&key, "schedule_list", json!({})).await);
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["name"], json!("Standup"));
 
     let temporary = text_of(
         &node
             .act(
-                bot,
+                &key,
                 "schedule_create",
                 json!({ "name": "Temp", "prompt": "echo temp" }),
             )
@@ -398,43 +588,29 @@ async fn bot_tools_manage_only_their_own_scheduled_tasks() {
     );
     assert_eq!(temporary["schedule"], json!({ "manual": true }));
     let deleted = node
-        .act(bot, "schedule_delete", json!({ "id": temporary["id"] }))
+        .act(&key, "schedule_delete", json!({ "id": temporary["id"] }))
         .await;
     assert!(matches!(deleted, Outcome::Text(_)), "{deleted:?}");
     for tool in ["schedule_delete", "schedule_run", "schedule_update"] {
-        let denied = node.act(bot, tool, json!({ "id": foreign.id })).await;
+        let denied = node.act(&key, tool, json!({ "id": foreign.id })).await;
         assert!(
             matches!(&denied, Outcome::Failed(reason) if reason.contains("no scheduled task")),
             "{tool}: {denied:?}"
         );
     }
 
-    let queued = text_of(&node.act(bot, "schedule_run", json!({ "id": id })).await);
+    let queued = text_of(&node.act(&key, "schedule_run", json!({ "id": id })).await);
     assert_eq!(queued["last_status"], json!("queued"));
+    assert_eq!(node.agent.commands(), vec!["hold"]);
+
+    node.agent.release();
+    owner.await.unwrap();
     node.wait_status(bot, id, TaskRunStatus::Succeeded).await;
-    assert_eq!(node.pasted_tasks(), vec!["echo standup"]);
+    assert_eq!(node.agent.commands(), vec!["hold", "echo standup"]);
     assert_eq!(
         node.task(other, foreign.id).await.last_status,
         TaskRunStatus::Idle
     );
-    assert_eq!(node.host.created().len(), 1);
-
-    let stranger = Client::connect_unix_as(&node.daemon.socket, Some(SessionKey("999".to_owned())))
-        .await
-        .unwrap()
-        .request::<Bots>(BotsRequest::Act(Action::ToolCall {
-            name: "schedule_list".to_owned(),
-            input: "{}".to_owned(),
-        }))
-        .await;
-    assert!(stranger.is_err(), "{stranger:?}");
-    let owner = node
-        .request(BotsRequest::Act(Action::ToolCall {
-            name: "schedule_list".to_owned(),
-            input: "{}".to_owned(),
-        }))
-        .await;
-    assert!(refused(&owner), "{owner:?}");
     node.stop().await;
 }
 
@@ -490,7 +666,7 @@ async fn due_slots_run_once_and_missed_slots_are_skipped() {
     let ran = node
         .wait_status(bot, due.id, TaskRunStatus::Succeeded)
         .await;
-    assert_eq!(ran.last_output.as_deref(), Some(DELIVERED));
+    assert_eq!(ran.last_output.as_deref(), Some("ok: echo due"));
     assert!(
         ran.next_run_ms
             .is_some_and(|next| next > now_ms() + 3_000_000)
@@ -516,7 +692,7 @@ async fn due_slots_run_once_and_missed_slots_are_skipped() {
     );
 
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(node.pasted_tasks(), vec!["echo due"]);
+    assert_eq!(node.agent.commands(), vec!["echo due"]);
     node.stop().await;
 }
 

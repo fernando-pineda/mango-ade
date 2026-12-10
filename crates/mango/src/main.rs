@@ -23,6 +23,7 @@ mod status;
 mod update;
 mod updater;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -72,6 +73,12 @@ enum Command {
     Mcp,
     #[command(hide = true)]
     BotTools,
+    #[command(hide = true)]
+    BotAgent {
+        program: PathBuf,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -92,6 +99,11 @@ enum CliError {
     Ping(#[from] ping::PingError),
     #[error(transparent)]
     Command(#[from] CommandError),
+    #[error("cannot start the bot agent {program}: {source}")]
+    BotAgent {
+        program: PathBuf,
+        source: std::io::Error,
+    },
     #[error("cannot exec the restarted daemon {program}: {source}")]
     ExecDaemon {
         program: PathBuf,
@@ -107,6 +119,7 @@ impl CliError {
             | Self::Daemon(_)
             | Self::Holder(_)
             | Self::Ping(_)
+            | Self::BotAgent { .. }
             | Self::ExecDaemon { .. } => 1,
         }
     }
@@ -163,8 +176,12 @@ fn run(command: Command) -> Result<(), CliError> {
                     Command::Update(args) => update::run(args).await?,
                     Command::Mcp => mcp::run().await?,
                     Command::BotTools => mcp::run_bot_tools().await?,
+                    Command::BotAgent { program, args } => {
+                        let source = mango_bots::exec_agent(&program, &args);
+                        return Err(CliError::BotAgent { program, source });
+                    }
                 }
-                Ok::<_, CliError>(())
+                Ok(())
             })?;
             drop(runtime);
             Ok(())
