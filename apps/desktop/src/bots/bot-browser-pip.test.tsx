@@ -25,7 +25,7 @@ describe("BrowserPipWindow", () => {
     expect(html).not.toContain("data-live-dot")
   })
 
-  it("shows a live dot and the page host while the agent browser streams", () => {
+  it("shows a live badge and the page host while the agent browser streams", () => {
     const page = { title: "Example Domain", url: "https://www.example.com/path?q=1" }
 
     const html = renderToStaticMarkup(<BrowserPipWindow canvas={canvas} live page={page} onOpen={() => {}} />)
