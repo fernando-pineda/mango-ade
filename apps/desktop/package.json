@@ -29,7 +29,6 @@
     "@xterm/xterm": "6.0.0",
     "ai": "7.0.184",
     "motion": "14.14.0",
-    "open-bot-avatar": "0.5.2",
     "react": "19.3.1",
     "react-aria-components": "1.23.0",
     "react-dom": "19.3.1",

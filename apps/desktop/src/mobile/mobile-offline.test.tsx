@@ -19,12 +19,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   reconnectPlace: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock("open-bot-avatar/dom", () => ({
-  mountAvatar: () => ({
-    update: () => {},
-    destroy: () => {},
-  }),
-}))
+vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
 
 import { botProviders, listBots, type Bot } from "@/bots/ipc"
 import { botsStore, shownBotStore } from "@/bots/store"

@@ -11,7 +11,9 @@ import type { PlaceId } from "@/lib/ipc"
 import { cx } from "@/utils/cx"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
-import { AVATAR_COLORS, AVATAR_SHAPES, BotAvatar } from "./bot-avatar"
+import { AvatarPicker } from "./avatar-picker"
+import { DEFAULT_AVATAR } from "./avatar-model"
+import { BotAvatar } from "./bot-avatar"
 import { botEditorStore, usableProviders } from "./store"
 import { saveBot, type Bot, type BotSpec, type Provider } from "./ipc"
 
@@ -90,8 +92,8 @@ export function BotForm({
   onSaved: (bot: Bot) => void
 }) {
   const [name, setName] = useState(editing?.spec.name ?? "")
-  const [shape, setShape] = useState(editing?.spec.avatar.shape ?? AVATAR_SHAPES[0]?.id ?? "")
-  const [color, setColor] = useState(editing?.spec.avatar.color ?? AVATAR_COLORS[0] ?? "")
+  const [shape, setShape] = useState(editing?.spec.avatar.shape ?? DEFAULT_AVATAR.shape)
+  const [color, setColor] = useState(editing?.spec.avatar.color ?? DEFAULT_AVATAR.color)
   const [provider, setProvider] = useState(editing?.spec.provider ?? firstUsable(providers))
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
@@ -125,49 +127,13 @@ export function BotForm({
       }}
     >
       <ModalBody className="flex flex-col gap-4">
-        <div className="flex items-start gap-4">
-          <BotAvatar avatar={{ shape, color }} className="rounded-2xl bg-background-secondary-default" size={88} />
-          <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <div className="flex items-center gap-4">
+          <BotAvatar avatar={{ shape, color }} className="rounded-3xl bg-background-secondary-default" size={112} />
+          <div className="min-w-0 flex-1">
             <Input autoFocus label="Name" name="name" placeholder="Pip" value={name} onChange={setName} />
-            <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Color">
-              {AVATAR_COLORS.map((swatch) => (
-                <button
-                  key={swatch}
-                  aria-checked={swatch === color}
-                  aria-label={swatch}
-                  className={cx("size-5 rounded-full ring-offset-2 ring-offset-background-full transition-shadow", swatch === color && "ring-2 ring-border-focus-ring")}
-                  role="radio"
-                  style={{ backgroundColor: swatch }}
-                  type="button"
-                  onClick={() => {
-                    setColor(swatch)
-                  }}
-                />
-              ))}
-            </div>
           </div>
         </div>
-        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Shape">
-          {AVATAR_SHAPES.map((option) => (
-            <button
-              key={option.id}
-              aria-checked={option.id === shape}
-              aria-label={option.name}
-              className={cx(
-                "rounded-xl border p-1 transition-colors hover:bg-background-secondary-hover",
-                option.id === shape ? "border-accent-500 bg-background-secondary-default" : "border-transparent",
-              )}
-              role="radio"
-              title={option.name}
-              type="button"
-              onClick={() => {
-                setShape(option.id)
-              }}
-            >
-              <BotAvatar avatar={{ shape: option.id, color }} size={36} still />
-            </button>
-          ))}
-        </div>
+        <AvatarPicker color={color} shape={shape} onColorChange={setColor} onShapeChange={setShape} />
         <div className="flex flex-col gap-1">
           <Select
             aria-label="Provider"

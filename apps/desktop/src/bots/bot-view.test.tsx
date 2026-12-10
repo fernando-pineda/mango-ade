@@ -2,10 +2,6 @@ import type { ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-vi.mock("open-bot-avatar/dom", () => ({
-  mountAvatar: () => ({ update: () => {}, destroy: () => {} }),
-}))
-
 vi.mock("./ipc", () => ({
   botTerminal: vi.fn(),
   listBots: vi.fn(),

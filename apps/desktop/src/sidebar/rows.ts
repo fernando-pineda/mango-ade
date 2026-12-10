@@ -1,6 +1,4 @@
-import type { AvatarState } from "open-bot-avatar"
-
-import { avatarToIndicatorState, isBotActiveAvatarState } from "@/bots/bot-avatar"
+import { avatarToIndicatorState, isBotActiveAvatarState, type AvatarState } from "@/bots/bot-avatar"
 import type { ListedBot } from "@/bots/ipc"
 import { botKey } from "@/bots/store"
 import { findPane } from "@/layout/tree"

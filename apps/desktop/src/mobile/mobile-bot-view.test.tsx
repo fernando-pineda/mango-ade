@@ -494,12 +494,7 @@ vi.mock("@/bots/screen-dialog", () => ({
   ScreenDialog: ({ open }: { open: boolean }) => (open ? <div data-mock-screen-open="" /> : null),
 }))
 
-vi.mock("open-bot-avatar/dom", () => ({
-  mountAvatar: () => ({
-    update: () => {},
-    destroy: () => {},
-  }),
-}))
+vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
 
 import { botProviders, type Bot } from "@/bots/ipc"
 import { botDeletionStore, botEditorStore, botsStore, shownBotStore } from "@/bots/store"

@@ -45,13 +45,6 @@ vi.mock("@/lib/ipc", async () => {
   }
 })
 
-vi.mock("open-bot-avatar/dom", () => ({
-  mountAvatar: () => ({
-    update: () => {},
-    destroy: () => {},
-  }),
-}))
-
 import type { Bot } from "@/bots/ipc"
 import { botsStore, isBotUnseen, markBotSeen, resetBotActivityAndSeen, showBot, shownBotStore } from "@/bots/store"
 import type { PlaceId, Session } from "@/lib/ipc"

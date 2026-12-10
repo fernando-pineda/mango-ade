@@ -77,6 +77,33 @@ describe("BotForm", () => {
     expect(html).not.toContain('role="switch"')
   })
 
+  it("offers the nine BoardUI silhouettes and palette colors, nothing the daemon does not store", () => {
+    const html = render(null)
+
+    expect(html.match(/role="radio"/g)).toHaveLength(18)
+    for (const shape of ["Slender", "Pocket", "Petal", "Flower", "Star", "Heart", "Cloud", "Diamond", "Shield"]) {
+      expect(html).toContain(`aria-label="${shape}"`)
+    }
+    for (const color of ["Blue", "Teal", "Violet", "Pink", "Red", "Orange", "Cyan", "Lime", "Green"]) {
+      expect(html).toContain(`aria-label="${color}"`)
+    }
+    for (const absent of ["Voice", "Language", "Emotion", "Speed"]) expect(html).not.toContain(absent)
+  })
+
+  it("starts new agents on the default silhouette and color", () => {
+    const html = render(null)
+
+    expect(html).toContain('aria-checked="true" aria-label="Slender"')
+    expect(html).toContain('aria-checked="true" aria-label="Orange"')
+  })
+
+  it("selects the silhouette a legacy shape maps to and keeps its stored color", () => {
+    const html = render(bot({ avatar: { shape: "mug", color: "#ff6a1a" } }))
+
+    expect(html).toContain('aria-checked="true" aria-label="Cloud"')
+    expect(html.match(/aria-checked="true"/g)).toHaveLength(1)
+  })
+
   it("shows the stored additional parameters when editing and an empty field otherwise", () => {
     expect(input(render(null), "extra_args")).toContain('value=""')
     const edited = render(bot({ extra_args: "--model glm-5 --settings './glm config.json'" }))
