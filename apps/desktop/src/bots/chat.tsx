@@ -7,7 +7,6 @@ import { prepareBotMessagePayload } from "@/components/ai-elements/prompt-attach
 import {
   PromptInput,
   PromptInputAttachButton,
-  PromptInputAttachments,
   PromptInputBody,
   PromptInputQueueButton,
   PromptInputSteerButton,
@@ -43,6 +42,7 @@ import {
   unqueueChat,
   type BotChatState,
 } from "./chat-store"
+import { ComposerAttachmentTiles } from "./composer-attachments"
 import { getBotDraft, setBotDraft, useBotDraft } from "./drafts"
 import { stopBot, type Bot, type MessageDto, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
@@ -253,7 +253,7 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
     <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-4" data-chat-composer="">
       <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
       <PromptInput allowSubmitWhileBusy busy={busy} value={draft} variant="pill" onSubmit={submit} onValueChange={setDraft}>
-        <PromptInputAttachments className="px-4 pt-3 pb-0" />
+        <ComposerAttachmentTiles className="px-4 pt-3 pb-0" />
         <div className="flex items-end gap-1.5 px-2.5 py-2">
           <div className="flex h-9 shrink-0 items-center">
             <PromptInputAttachButton

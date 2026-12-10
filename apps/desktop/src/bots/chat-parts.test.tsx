@@ -6,8 +6,9 @@ vi.mock("@/lib/ipc", () => ({ openUrl: vi.fn() }))
 
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
 
-import { AssistantParts, ToolRow, UserParts } from "./chat-parts"
+import { AssistantParts, UserParts } from "./chat-parts"
 import type { PartDto } from "./ipc"
+import { ToolRow } from "./tool-row"
 
 const owner = { place: "host" as const, bot: 1 }
 

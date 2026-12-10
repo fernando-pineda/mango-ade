@@ -56,6 +56,7 @@ function LoadedBotPane({
       <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
       <ChatTranscript bot={bot} chat={chat} place={place} />
       <MobileComposer
+        attachmentTiles
         allowSubmitWhileBusy
         above={<QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />}
         busy={busy}

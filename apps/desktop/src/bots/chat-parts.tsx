@@ -1,148 +1,17 @@
-import {
-  RiArrowRightSLine,
-  RiBrainLine,
-  RiCheckLine,
-  RiCloseCircleLine,
-  RiFileTextLine,
-  RiToolsLine,
-} from "@remixicon/react"
+import { RiArrowRightSLine, RiBrainLine, RiFileTextLine } from "@remixicon/react"
 import { useState, type CSSProperties } from "react"
 
 import { StreamedText } from "@/components/application/agent-chat/agent-chat-message"
 import { formatAttachmentSize } from "@/components/ai-elements/prompt-attachments"
-import { SpinnerGlyph } from "@/components/base/spinner/spinner"
 import type { PlaceId } from "@/lib/ipc"
 import { cx } from "@/utils/cx"
 
 import { useMediaUrl } from "./attachment-url"
 import { ComposableUi } from "./composable-ui"
-import type { ActionDto, OutcomeDto, PartDto } from "./ipc"
+import type { PartDto } from "./ipc"
+import { ToolRow } from "./tool-row"
 
 type Owner = { place: PlaceId; bot: number }
-
-export function toolTitle(action: ActionDto): string {
-  switch (action.name) {
-    case "agents":
-      return "List workers"
-    case "prompt_agent":
-      return `Prompt worker ${String(action.agent)}`
-    case "read_agent":
-      return `Read worker ${String(action.agent)}`
-    case "wait_agent":
-      return `Wait for worker ${String(action.agent)}`
-    case "remember":
-      return "Remember"
-    case "forget":
-      return `Forget memory ${String(action.number)}`
-    case "browser_open":
-      return "Open in browser"
-    case "screenshot":
-      return "Take a screenshot"
-    case "computer":
-      return "Use the computer"
-    case "web_search":
-      return "Search the web"
-    case "web_fetch":
-      return "Fetch a page"
-    case "create_agent":
-      return `Start worker ${action.agent_name}`
-    case "message_bot":
-      return `Message ${action.target}`
-    case "tool_call":
-      return action.tool
-  }
-}
-
-export function toolInput(action: ActionDto): string {
-  switch (action.name) {
-    case "agents":
-    case "screenshot":
-      return ""
-    case "prompt_agent":
-    case "remember":
-    case "message_bot":
-      return action.text
-    case "read_agent":
-      return `${String(action.lines)} lines`
-    case "wait_agent":
-      return `${String(action.seconds)} s`
-    case "forget":
-      return String(action.number)
-    case "browser_open":
-    case "web_fetch":
-      return action.url
-    case "computer":
-      return action.summary
-    case "web_search":
-      return action.query
-    case "create_agent":
-      return [action.program, ...action.args].join(" ") + (action.prompt === null ? "" : `\n\n${action.prompt}`)
-    case "tool_call":
-      return action.input
-  }
-}
-
-type ToolState = "running" | "done" | "failed" | "interrupted"
-
-function toolState(outcome: OutcomeDto | null, live: boolean): ToolState {
-  if (outcome === null) return live ? "running" : "interrupted"
-  return outcome.type === "failed" ? "failed" : "done"
-}
-
-function ToolStatusIcon({ state }: { state: ToolState }) {
-  if (state === "running") return <SpinnerGlyph className="text-foreground-icon-secondary" size="xs" />
-  if (state === "done") return <RiCheckLine aria-hidden className="size-3.5 text-state-success-text" />
-  if (state === "failed") return <RiCloseCircleLine aria-hidden className="size-3.5 text-text-destructive" />
-  return <RiToolsLine aria-hidden className="size-3.5 text-foreground-icon-tertiary" />
-}
-
-function OutcomeBody({ outcome }: { outcome: OutcomeDto }) {
-  if (outcome.type === "image") {
-    return <img alt="Tool result" className="max-h-80 w-full rounded-lg object-contain" src={`data:image/png;base64,${outcome.data}`} />
-  }
-  return (
-    <pre className={cx("max-h-80 overflow-auto font-mono text-caption-1-regular whitespace-pre-wrap [overflow-wrap:anywhere]", outcome.type === "failed" ? "text-text-destructive" : "text-text-secondary")}>
-      {outcome.type === "failed" ? outcome.reason : outcome.text}
-    </pre>
-  )
-}
-
-export function ToolRow({ part, live }: { part: Extract<PartDto, { type: "tool" }>; live: boolean }) {
-  const [open, setOpen] = useState(false)
-  const state = toolState(part.outcome, live)
-  const input = toolInput(part.action)
-  const expandable = input !== "" || part.outcome !== null
-  return (
-    <div className="flex max-w-full min-w-0 flex-col overflow-hidden rounded-xl border border-separator-border bg-background-primary-default" data-tool={part.action.name} data-tool-state={state}>
-      <button
-        aria-expanded={expandable ? open : undefined}
-        className="flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring disabled:cursor-default"
-        disabled={!expandable}
-        type="button"
-        onClick={() => {
-          setOpen((current) => !current)
-        }}
-      >
-        <span className="flex size-4 shrink-0 items-center justify-center">
-          <ToolStatusIcon state={state} />
-        </span>
-        <span className="max-w-[55%] shrink-0 truncate text-body-2-medium text-text-primary">{toolTitle(part.action)}</span>
-        <span className="min-w-0 flex-1 truncate text-caption-1-regular text-text-tertiary">{input}</span>
-        {expandable ? (
-          <RiArrowRightSLine aria-hidden className={cx("size-4 shrink-0 text-foreground-icon-tertiary transition-transform", open && "rotate-90")} />
-        ) : null}
-      </button>
-      {open ? (
-        <div className="flex min-w-0 flex-col gap-2 border-t border-separator-border px-2.5 py-2">
-          {input === "" ? null : (
-            <pre className="max-h-60 overflow-auto font-mono text-caption-1-regular whitespace-pre-wrap text-text-primary [overflow-wrap:anywhere]">{input}</pre>
-          )}
-          {part.outcome === null ? null : <OutcomeBody outcome={part.outcome} />}
-        </div>
-      ) : null}
-    </div>
-  )
-}
 
 const THINKING_TONE: CSSProperties & { "--bui-agent-thinking-tone": string } = { "--bui-agent-thinking-tone": "var(--color-text-tertiary)" }
 
