@@ -2,6 +2,25 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.1.0 (2026-12-10)
+
+### Features
+
+- **bots**: persistent agents run over ACP again for exactly four providers, Claude Code (`claude-agent-acp`), Codex (`codex-acp`), Antigravity (`agy acp`) and OpenCode (`opencode acp`), with extra args, NeedsLogin and NotFound handling; the Tasks board, scheduled tasks, worker tools and trust are kept (#208)
+- **desktop**: the agent chat is rebuilt on BoardUI Pro on desktop and mobile with history, streamed replies, stop, refresh session, per-agent drafts, image, video and file attachments, reasoning and one row per tool call (#208)
+- **bots**: the composer has a model and effort menu fed live by the ACP session (`configOptions` or `availableModels`), applied through `session/set_model` or `session/set_config_option`, saved per agent and re-applied on every fresh session; the effort section hides when the model offers none (#208)
+- **bots**: idle chats auto-compact after `[bots] idle_compact_minutes` (default 30, 0 disables) and the next session starts with a wake-up directive to re-read knowledge (`knowledge_for` / `knowledge_search`), saved memories and live workers (#208)
+- **desktop**: composable chat components through the `render_ui` tool (images with lightbox, screenshots, carousels, videos, metrics, tables and callouts) controlled by the `Composable chat UI` checkbox in Settings > Providers > Chat, default on (#208)
+- **desktop**: messages from other agents (`message_bot`), agent reports, compactions and scheduled runs show as compact centered notices with the sender's animated avatar (#208)
+
+### Removals
+
+- **desktop**: the New agent entry is removed from the menu, command palette, tab strip, shortcuts and mobile; New terminal, New worker and New persistent agent remain (#208)
+
+### Fixes
+
+- **notifications**: notifications fire only for agent replies to the owner, not for turns triggered by worker reports (#208)
+
 ## v2.0.0 (2026-12-09)
 
 ### Features
