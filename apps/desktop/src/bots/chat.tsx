@@ -1,4 +1,4 @@
-import { RiAddLine, RiErrorWarningLine } from "@remixicon/react"
+import { RiAddLine, RiCloseLine, RiErrorWarningLine, RiSteering2Line, RiTimeLine } from "@remixicon/react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
 import { AgentThinking } from "@/components/application/agent-thinking/agent-thinking"
@@ -9,15 +9,19 @@ import {
   PromptInputAttachButton,
   PromptInputAttachments,
   PromptInputBody,
+  PromptInputQueueButton,
+  PromptInputSteerButton,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputToolbar,
   PromptInputTools,
   type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input"
+import { Button } from "@/components/base/buttons/button"
 import { Spinner } from "@/components/base/spinner/spinner"
 import { NoticeCard } from "@/components/notice-card"
 import type { PlaceId } from "@/lib/ipc"
+import { cx } from "@/utils/cx"
 
 import type { AvatarState } from "./avatar-model"
 import { BotAvatar } from "./bot-avatar"
@@ -31,12 +35,16 @@ import {
   EMPTY_CHAT,
   isChatBusy,
   loadChat,
+  queueChat,
+  queuesNext,
   sendChat,
   showChatError,
+  steerQueuedChat,
+  unqueueChat,
   type BotChatState,
 } from "./chat-store"
 import { getBotDraft, setBotDraft, useBotDraft } from "./drafts"
-import { stopBot, type Bot, type MessageDto } from "./ipc"
+import { stopBot, type Bot, type MessageDto, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
 import { botKey } from "./store"
 import { trackStickToBottom, type StickTracker } from "./stick-to-bottom"
@@ -62,7 +70,7 @@ export function useBotChat(place: PlaceId, bot: number, replying: boolean): BotC
 
 export function useChatActions(place: PlaceId, bot: number) {
   return {
-    submit: async ({ text, files }: PromptInputMessage) => {
+    submit: async ({ text, files, intent }: PromptInputMessage) => {
       const prepared = await prepareBotMessagePayload(text, files)
       if ("error" in prepared) {
         showChatError(place, bot, prepared.error)
@@ -71,11 +79,20 @@ export function useChatActions(place: PlaceId, bot: number) {
       if (prepared.text === "" && prepared.files.length === 0) return
       const draft = getBotDraft(place, bot)
       setBotDraft(place, bot, "")
+      const outgoing = outgoingFrom(prepared.text, prepared.files)
       try {
-        await sendChat(place, bot, outgoingFrom(prepared.text, prepared.files))
+        if (intent === "steer") await queueChat(place, bot, outgoing, true)
+        else if (intent === "queue" || queuesNext(place, bot)) await queueChat(place, bot, outgoing, false)
+        else await sendChat(place, bot, outgoing)
       } catch {
         setBotDraft(place, bot, draft)
       }
+    },
+    unqueue: (id: number) => {
+      void unqueueChat(place, bot, id)
+    },
+    steerQueued: (id: number) => {
+      void steerQueuedChat(place, bot, id)
     },
     stop: () => {
       stopBot(place, bot).catch((failure: unknown) => {
@@ -164,13 +181,78 @@ export function ChatTranscript({ place, bot, chat }: { place: PlaceId; bot: Bot;
   )
 }
 
+function queuedLabel(item: QueuedDto): string {
+  const attachments = item.attachments.length === 1 ? "1 attachment" : `${String(item.attachments.length)} attachments`
+  if (item.attachments.length === 0) return item.text
+  return item.text === "" ? attachments : `${item.text} · ${attachments}`
+}
+
+export function QueuedMessages({
+  queue,
+  replying,
+  className,
+  onSteer,
+  onRemove,
+}: {
+  queue: readonly QueuedDto[]
+  replying: boolean
+  className?: string
+  onSteer: (id: number) => void
+  onRemove: (id: number) => void
+}) {
+  if (queue.length === 0) return null
+  return (
+    <div
+      aria-label="Queued messages"
+      className={cx("flex flex-col gap-0.5 rounded-2xl border border-separator-border bg-background-primary-default p-1.5 shadow-xs", className)}
+      data-chat-queue=""
+      role="list"
+    >
+      <p className="px-2 pt-0.5 pb-1 text-caption-1-medium text-text-tertiary">
+        {queue.length === 1 ? "1 message queued" : `${String(queue.length)} messages queued`} ·{" "}
+        {replying ? "sends when the reply finishes" : "paused, Steer sends one now"}
+      </p>
+      {queue.map((item) => (
+        <div key={item.id} className="flex min-w-0 items-center gap-2 rounded-xl py-0.5 pr-0.5 pl-2" data-queued-message={item.id} role="listitem">
+          <RiTimeLine aria-hidden className="size-4 shrink-0 text-foreground-icon-tertiary" />
+          <p className="min-w-0 flex-1 truncate text-body-2-medium text-text-primary">{queuedLabel(item)}</p>
+          <Button
+            data-queued-steer=""
+            leadingIcon={RiSteering2Line}
+            size="xs"
+            title="Stop the current reply and send this now"
+            variant="quiet"
+            onClick={() => {
+              onSteer(item.id)
+            }}
+          >
+            Steer
+          </Button>
+          <Button
+            iconOnly
+            aria-label="Remove queued message"
+            data-queued-remove=""
+            leadingIcon={RiCloseLine}
+            size="xs"
+            variant="quiet"
+            onClick={() => {
+              onRemove(item.id)
+            }}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot; chat: BotChatState }) {
   const draft = useBotDraft(place, bot.id)
-  const { submit, stop, setDraft } = useChatActions(place, bot.id)
+  const { submit, stop, setDraft, unqueue, steerQueued } = useChatActions(place, bot.id)
   const busy = isChatBusy(chat)
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-4" data-chat-composer="">
-      <PromptInput busy={busy} value={draft} variant="pill" onSubmit={submit} onValueChange={setDraft}>
+      <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
+      <PromptInput allowSubmitWhileBusy busy={busy} value={draft} variant="pill" onSubmit={submit} onValueChange={setDraft}>
         <PromptInputAttachments className="px-4 pt-3 pb-0" />
         <div className="flex items-end gap-1.5 px-2.5 py-2">
           <div className="flex h-9 shrink-0 items-center">
@@ -186,6 +268,8 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
           <PromptInputToolbar className="shrink-0">
             <PromptInputTools className="gap-1">
               <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />
+              <PromptInputSteerButton />
+              <PromptInputQueueButton />
               <PromptInputSubmit
                 busy={busy}
                 sendLabel="Send message"

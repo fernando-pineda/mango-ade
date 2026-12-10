@@ -16,9 +16,9 @@ use mango_protocol::bots::{
     Action, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
     BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, Key, KeysSent,
     ListedBot, Login, MAX_SENT_KEYS, MediaKind, MediaSource, Outcome, Part, PeerBot, PromptKind,
-    Provider, ProviderStatus, Role, Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions,
-    TaskRunStatus, UiComponent, UiMedia, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec,
-    WorkTaskStatus, present,
+    Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
+    SessionOptions, TaskRunStatus, UiComponent, UiMedia, WorkTask, WorkTaskPatch, WorkTaskPriority,
+    WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -93,7 +93,7 @@ const MAX_WORKER_NAME_BYTES: usize = 128;
 pub(crate) const WORK_TASK_TOOLS: &[&str] =
     &["task_list", "task_create", "task_update", "task_delete"];
 const TASK_GRACE: Duration = Duration::from_secs(60);
-const REPORT_BROADCAST_CAPACITY: usize = 64;
+const REPORT_BROADCAST_CAPACITY: usize = 256;
 const WAITING_ALERT_DEDUP: Duration = Duration::from_secs(30);
 const WAITING_ALERT_READ_LINES: u32 = 25;
 const INHERITED_ENV: [&str; 11] = [
@@ -354,7 +354,8 @@ struct Shared<H> {
     choices: Mutex<HashMap<BotId, Arc<tokio::sync::Mutex<()>>>>,
     task_poll: Duration,
     runners: Runners,
-    reports: broadcast::Sender<(BotId, ChatMessage)>,
+    reports: broadcast::Sender<BotEvent>,
+    next_queued: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -411,6 +412,45 @@ struct BotState {
     options: Option<SessionOptions>,
     generation: u64,
     running_task: Option<u64>,
+    queue: VecDeque<Queued>,
+    steer: Option<MessageInput>,
+    paused: bool,
+}
+
+impl BotState {
+    fn queued(&self) -> Vec<QueuedMessage> {
+        self.queue.iter().map(Queued::message).collect()
+    }
+}
+
+struct Queued {
+    id: u64,
+    input: MessageInput,
+    queued_at_ms: u64,
+}
+
+impl Queued {
+    fn message(&self) -> QueuedMessage {
+        let input = &self.input;
+        let names = input
+            .images
+            .iter()
+            .map(|image| (&image.name, &image.mime_type))
+            .chain(
+                input
+                    .videos
+                    .iter()
+                    .chain(&input.files)
+                    .map(|item| (&item.name, &item.mime_type)),
+            )
+            .map(|(name, mime_type)| name.clone().unwrap_or_else(|| mime_type.clone()));
+        QueuedMessage {
+            id: self.id,
+            text: input.text.clone(),
+            attachments: names.collect(),
+            queued_at_ms: self.queued_at_ms,
+        }
+    }
 }
 
 enum TurnInput {
@@ -461,6 +501,17 @@ struct MessageInput {
     images: Vec<BotImage>,
     videos: Vec<PersistedAttachment>,
     files: Vec<PersistedAttachment>,
+    steered: bool,
+}
+
+impl MessageInput {
+    fn discard(&self) {
+        for item in self.videos.iter().chain(&self.files) {
+            if let Err(error) = std::fs::remove_file(&item.abs_path) {
+                eprintln!("bots cannot remove {}: {error}", item.abs_path.display());
+            }
+        }
+    }
 }
 
 struct TurnLog {
@@ -689,6 +740,7 @@ impl<H: Host> BotsService<H> {
         })?;
         let store = Store::open(&config.state_dir.join(DATABASE))?;
         store.fail_unfinished_tasks()?;
+        start_fresh_sessions(&store);
         let poll_interval = config.task_poll_interval.unwrap_or(DEFAULT_TASK_POLL);
         let shared = Arc::new(Shared {
             config,
@@ -701,6 +753,7 @@ impl<H: Host> BotsService<H> {
             task_poll: poll_interval,
             runners: Runners::default(),
             reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
+            next_queued: AtomicU64::new(1),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(run_task_scheduler(Arc::downgrade(&shared), poll_interval));
@@ -807,6 +860,29 @@ impl<H: Host> Service for BotsService<H> {
                 shared.set_choice(bot, Choice::Effort(effort)).await
             }
             BotsRequest::SetSettings(settings) => shared.set_settings(&settings),
+            BotsRequest::Queue {
+                bot,
+                text,
+                images,
+                videos,
+                files,
+            } => shared
+                .clone()
+                .enqueue(bot, text, images, videos, files, false),
+            BotsRequest::Steer {
+                bot,
+                text,
+                images,
+                videos,
+                files,
+            } => shared
+                .clone()
+                .enqueue(bot, text, images, videos, files, true),
+            BotsRequest::Unqueue { bot, id } => shared.unqueue(bot, id).map(|queued| {
+                queued.input.discard();
+                BotsResponse::Accepted
+            }),
+            BotsRequest::SteerQueued { bot, id } => shared.clone().steer_queued(bot, id),
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
             BotsRequest::Refresh(bot) => shared.refresh(bot),
@@ -1215,13 +1291,17 @@ impl<H: Host> Shared<H> {
     fn history(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
         let messages = self.store.history(bot, HISTORY)?;
-        let replying = self
-            .live()
-            .bots
-            .get(&bot)
+        let live = self.live();
+        let state = live.bots.get(&bot);
+        let replying = state
             .and_then(|state| state.turn.as_ref())
             .and_then(|turn| turn.active_parts());
-        Ok(BotsResponse::History { messages, replying })
+        let queue = state.map(BotState::queued).unwrap_or_default();
+        Ok(BotsResponse::History {
+            messages,
+            replying,
+            queue,
+        })
     }
 
     fn memory(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
@@ -1241,11 +1321,12 @@ impl<H: Host> Shared<H> {
     }
 
     async fn stop(&self, bot: BotId) -> BotsResponse {
-        let turn = self
-            .live()
-            .bots
-            .get(&bot)
-            .and_then(|state| state.turn.clone());
+        let turn = self.live().bots.get_mut(&bot).and_then(|state| {
+            if let Some(steer) = state.steer.take() {
+                self.requeue(bot, state, steer);
+            }
+            state.turn.clone()
+        });
         if let Some(turn) = turn {
             turn.stop.cancel();
             let _ =
@@ -1375,16 +1456,23 @@ impl<H: Host> Shared<H> {
             self.store.add_message(bot, &entry)?;
             let state = live.bots.entry(bot).or_default();
             state.unseen_reports.push(entry.clone());
+            self.publish(BotEvent::Report {
+                bot,
+                message: entry,
+            });
             if state.turn.is_none() {
                 let turn = Arc::new(Turn::new());
                 state.idle += 1;
                 state.turn = Some(turn.clone());
+                self.publish(BotEvent::Turn {
+                    bot,
+                    replying: true,
+                });
                 Some(turn)
             } else {
                 None
             }
         };
-        let _ = self.reports.send((bot, entry));
         if let Some(turn) = wake_turn {
             tokio::spawn(self.run_turn(bot_record, TurnInput::Reports, turn));
         }
@@ -1510,19 +1598,41 @@ impl<H: Host> Shared<H> {
     }
 
     fn watch(&self, events: EventSink<Bots>) -> BotsResponse {
-        let mut receiver = self.reports.subscribe();
+        let (mut receiver, snapshot) = {
+            let live = self.live();
+            let snapshot: Vec<BotEvent> = live
+                .bots
+                .iter()
+                .flat_map(|(bot, state)| {
+                    let turn = state.turn.is_some().then_some(BotEvent::Turn {
+                        bot: *bot,
+                        replying: true,
+                    });
+                    let queue = (!state.queue.is_empty()).then(|| BotEvent::Queue {
+                        bot: *bot,
+                        queue: state.queued(),
+                    });
+                    turn.into_iter().chain(queue)
+                })
+                .collect();
+            (self.reports.subscribe(), snapshot)
+        };
         tokio::spawn(async move {
+            for event in snapshot {
+                if events.send(event).await.is_err() {
+                    return;
+                }
+            }
             loop {
                 tokio::select! {
                     () = events.closed() => break,
                     received = receiver.recv() => match received {
-                        Ok((bot, message)) => {
-                            if events.send(BotEvent::Report { bot, message }).await.is_err() {
+                        Ok(event) => {
+                            if events.send(event).await.is_err() {
                                 break;
                             }
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => break,
+                        Err(broadcast::error::RecvError::Lagged(_) | broadcast::error::RecvError::Closed) => break,
                     },
                 }
             }
@@ -1599,6 +1709,30 @@ impl<H: Host> Shared<H> {
         }
     }
 
+    fn publish(&self, event: BotEvent) {
+        let _ = self.reports.send(event);
+    }
+
+    fn owner_input(
+        &self,
+        bot: BotId,
+        text: String,
+        images: Vec<BotImage>,
+        videos: Vec<BotVideo>,
+        files: Vec<BotFile>,
+    ) -> Result<MessageInput, BotsError> {
+        validate_message_input(&text, &images, &videos, &files)?;
+        let videos = self.persist_video_attachments(bot, videos)?;
+        let files = self.persist_file_attachments(bot, files)?;
+        Ok(MessageInput {
+            text,
+            images,
+            videos,
+            files,
+            steered: false,
+        })
+    }
+
     fn send(
         self: Arc<Self>,
         bot: BotId,
@@ -1608,50 +1742,150 @@ impl<H: Host> Shared<H> {
         files: Vec<BotFile>,
         events: EventSink<Bots>,
     ) -> Result<BotsResponse, BotsError> {
-        validate_message_input(&text, &images, &videos, &files)?;
         let bot = self.store.bot(bot)?;
+        if self
+            .live()
+            .bots
+            .get(&bot.id)
+            .is_some_and(|state| state.turn.is_some())
+        {
+            return Err(BotsError::Busy(bot.id));
+        }
+        let input = self.owner_input(bot.id, text, images, videos, files)?;
         let turn = Arc::new(Turn::new());
         let (replay, rx) = turn.subscribe();
         {
             let mut live = self.live();
             let state = live.bots.entry(bot.id).or_default();
             if state.turn.is_some() {
+                drop(live);
+                input.discard();
                 return Err(BotsError::Busy(bot.id));
             }
             state.idle += 1;
             state.turn = Some(turn.clone());
+            state.paused = false;
+            self.publish(BotEvent::Turn {
+                bot: bot.id,
+                replying: true,
+            });
         }
-        let persisted_videos = match self.persist_video_attachments(bot.id, videos) {
-            Ok(persisted) => persisted,
-            Err(error) => {
-                let mut live = self.live();
-                if let Some(state) = live.bots.get_mut(&bot.id) {
-                    state.turn = None;
-                }
-                return Err(error);
-            }
-        };
-        let persisted_files = match self.persist_file_attachments(bot.id, files) {
-            Ok(persisted) => persisted,
-            Err(error) => {
-                let mut live = self.live();
-                if let Some(state) = live.bots.get_mut(&bot.id) {
-                    state.turn = None;
-                }
-                return Err(error);
-            }
-        };
         tokio::spawn(forward_events(events, replay, rx));
-        tokio::spawn(self.run_turn(
+        tokio::spawn(self.run_turn(bot, TurnInput::Owner(input), turn));
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn enqueue(
+        self: Arc<Self>,
+        bot: BotId,
+        text: String,
+        images: Vec<BotImage>,
+        videos: Vec<BotVideo>,
+        files: Vec<BotFile>,
+        steer: bool,
+    ) -> Result<BotsResponse, BotsError> {
+        let bot = self.store.bot(bot)?;
+        let input = self.owner_input(bot.id, text, images, videos, files)?;
+        self.dispatch(bot, input, steer);
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn dispatch(self: Arc<Self>, bot: Bot, mut input: MessageInput, steer: bool) {
+        let (started, interrupt) = {
+            let mut live = self.live();
+            let state = live.bots.entry(bot.id).or_default();
+            state.paused = false;
+            match state.turn.clone() {
+                None => {
+                    let turn = Arc::new(Turn::new());
+                    state.idle += 1;
+                    state.turn = Some(turn.clone());
+                    let input = match state.queue.pop_front() {
+                        Some(first) if !steer => {
+                            state.queue.push_back(self.queued(input));
+                            self.publish(BotEvent::Queue {
+                                bot: bot.id,
+                                queue: state.queued(),
+                            });
+                            first.input
+                        }
+                        first => {
+                            if let Some(first) = first {
+                                state.queue.push_front(first);
+                            }
+                            input
+                        }
+                    };
+                    self.publish(BotEvent::Turn {
+                        bot: bot.id,
+                        replying: true,
+                    });
+                    (Some((turn, input)), None)
+                }
+                Some(turn) if steer => {
+                    input.steered = true;
+                    if let Some(previous) = state.steer.replace(input) {
+                        self.requeue(bot.id, state, previous);
+                    }
+                    (None, Some(turn))
+                }
+                Some(_) => {
+                    state.queue.push_back(self.queued(input));
+                    self.publish(BotEvent::Queue {
+                        bot: bot.id,
+                        queue: state.queued(),
+                    });
+                    (None, None)
+                }
+            }
+        };
+        if let Some(turn) = interrupt {
+            turn.stop.cancel();
+        }
+        if let Some((turn, input)) = started {
+            tokio::spawn(self.run_turn(bot, TurnInput::Owner(input), turn));
+        }
+    }
+
+    fn requeue(&self, bot: BotId, state: &mut BotState, mut input: MessageInput) {
+        input.steered = false;
+        state.queue.push_front(self.queued(input));
+        self.publish(BotEvent::Queue {
             bot,
-            TurnInput::Owner(MessageInput {
-                text,
-                images,
-                videos: persisted_videos,
-                files: persisted_files,
-            }),
-            turn,
-        ));
+            queue: state.queued(),
+        });
+    }
+
+    fn queued(&self, input: MessageInput) -> Queued {
+        Queued {
+            id: self.next_queued.fetch_add(1, Ordering::Relaxed),
+            input,
+            queued_at_ms: now_ms(),
+        }
+    }
+
+    fn unqueue(&self, bot: BotId, id: u64) -> Result<Queued, BotsError> {
+        self.store.bot(bot)?;
+        let mut live = self.live();
+        let state = live.bots.get_mut(&bot);
+        let queued = state.and_then(|state| {
+            let position = state.queue.iter().position(|queued| queued.id == id)?;
+            let queued = state.queue.remove(position)?;
+            self.publish(BotEvent::Queue {
+                bot,
+                queue: state.queued(),
+            });
+            Some(queued)
+        });
+        queued.ok_or_else(|| {
+            BotsError::Refused("that queued message was already sent or removed".to_owned())
+        })
+    }
+
+    fn steer_queued(self: Arc<Self>, bot: BotId, id: u64) -> Result<BotsResponse, BotsError> {
+        let record = self.store.bot(bot)?;
+        let queued = self.unqueue(bot, id)?;
+        self.dispatch(record, queued.input, true);
         Ok(BotsResponse::Accepted)
     }
 
@@ -1748,8 +1982,14 @@ impl<H: Host> Shared<H> {
                     parts: user_parts,
                     sent_at_ms: now_ms(),
                 };
-                if let Err(error) = self.store.add_message(bot.id, &user) {
-                    eprintln!("bots cannot store a message of bot {}: {error:?}", bot.id.0);
+                match self.store.add_message(bot.id, &user) {
+                    Ok(()) => self.publish(BotEvent::Message {
+                        bot: bot.id,
+                        message: user,
+                    }),
+                    Err(error) => {
+                        eprintln!("bots cannot store a message of bot {}: {error:?}", bot.id.0);
+                    }
                 }
             }
             let limit = tokio::spawn({
@@ -1788,8 +2028,14 @@ impl<H: Host> Shared<H> {
                     parts,
                     sent_at_ms: now_ms(),
                 };
-                if let Err(error) = self.store.add_message(bot.id, &reply) {
-                    eprintln!("bots cannot store a reply of bot {}: {error:?}", bot.id.0);
+                match self.store.add_message(bot.id, &reply) {
+                    Ok(()) => self.publish(BotEvent::Message {
+                        bot: bot.id,
+                        message: reply,
+                    }),
+                    Err(error) => {
+                        eprintln!("bots cannot store a reply of bot {}: {error:?}", bot.id.0);
+                    }
                 }
             }
             let discarded = turn.discard.load(Ordering::Relaxed);
@@ -1812,7 +2058,31 @@ impl<H: Host> Shared<H> {
                     if matches!(input, TurnInput::Reports) && outcome.is_err() {
                         state.unseen_reports.clear();
                     }
-                    let chained = if !stopped_or_discarded
+                    state.paused |= stopped_by_owner || discarded || outcome.is_err();
+                    let steer = match state.steer.take() {
+                        Some(steer) if discarded => {
+                            self.requeue(bot.id, state, steer);
+                            None
+                        }
+                        steer => steer,
+                    };
+                    let owner = match steer {
+                        Some(steer) => Some(steer),
+                        None if state.paused => None,
+                        None => state.queue.pop_front().map(|queued| {
+                            self.publish(BotEvent::Queue {
+                                bot: bot.id,
+                                queue: state.queued(),
+                            });
+                            queued.input
+                        }),
+                    };
+                    if owner.is_some() {
+                        state.paused = false;
+                    }
+                    let chained = if let Some(owner) = owner {
+                        Some((TurnInput::Owner(owner), bot.clone()))
+                    } else if !stopped_or_discarded
                         && outcome.is_ok()
                         && !state.unseen_reports.is_empty()
                     {
@@ -1831,6 +2101,10 @@ impl<H: Host> Shared<H> {
                         }
                         None => {
                             state.turn = None;
+                            self.publish(BotEvent::Turn {
+                                bot: bot.id,
+                                replying: false,
+                            });
                             Err((state.idle, state.unseen_reports.is_empty()))
                         }
                     }
@@ -1900,7 +2174,10 @@ impl<H: Host> Shared<H> {
                 task.id, task.bot.0
             );
         }
-        let _ = self.reports.send((task.bot, entry));
+        self.publish(BotEvent::Report {
+            bot: task.bot,
+            message: entry,
+        });
         self.record_task(task, TaskRunStatus::Running, Some(now_ms()), None);
     }
 
@@ -1954,6 +2231,10 @@ impl<H: Host> Shared<H> {
                 state.idle += 1;
                 state.turn = Some(turn.clone());
                 state.running_task = Some(task.id);
+                self.publish(BotEvent::Turn {
+                    bot: bot.id,
+                    replying: true,
+                });
                 Some(turn)
             }
         };
@@ -2063,7 +2344,10 @@ impl<H: Host> Shared<H> {
             }
             entry
         };
-        let _ = self.reports.send((bot, compacted));
+        self.publish(BotEvent::Report {
+            bot,
+            message: compacted,
+        });
     }
 
     async fn reply(
@@ -2171,6 +2455,12 @@ impl<H: Host> Shared<H> {
         drop(choosing);
         self.publish_options(&running);
         let (body, images, videos, files) = match input {
+            TurnInput::Owner(message) if message.steered => (
+                context::with_reports(unseen, &context::steered(&message.text)),
+                message.images.as_slice(),
+                message.videos.as_slice(),
+                message.files.as_slice(),
+            ),
             TurnInput::Owner(message) => (
                 context::with_reports(unseen, &message.text),
                 message.images.as_slice(),
@@ -3740,6 +4030,27 @@ impl<H: Host> Shared<H> {
                 .find(|(key, value)| key == "HOME" && !value.is_empty())
                 .map(|(_, value)| PathBuf::from(value)),
         }
+    }
+}
+
+fn start_fresh_sessions(store: &Store) {
+    let version = env!("CARGO_PKG_VERSION");
+    let started = store.begin_fresh_sessions(
+        version,
+        &context::instructions_digest(),
+        |previous, messages| ChatMessage {
+            role: Role::Compaction,
+            parts: vec![Part::Text(context::update_summary(
+                version, previous, messages,
+            ))],
+            sent_at_ms: now_ms(),
+        },
+    );
+    if let Err(error) = started {
+        eprintln!(
+            "bots cannot start fresh sessions after the Mango {version} update: {}",
+            describe(&error)
+        );
     }
 }
 

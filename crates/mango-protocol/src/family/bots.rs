@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 15;
+    const VERSION: u16 = 16;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -141,6 +141,14 @@ pub struct ChatMessage {
     pub role: Role,
     pub parts: Vec<Part>,
     pub sent_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedMessage {
+    pub id: u64,
+    pub text: String,
+    pub attachments: Vec<String>,
+    pub queued_at_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -794,6 +802,34 @@ pub enum BotsRequest {
         bot: BotId,
         effort: String,
     },
+    Queue {
+        bot: BotId,
+        text: String,
+        #[serde(default)]
+        images: Vec<BotImage>,
+        #[serde(default)]
+        videos: Vec<BotVideo>,
+        #[serde(default)]
+        files: Vec<BotFile>,
+    },
+    Unqueue {
+        bot: BotId,
+        id: u64,
+    },
+    Steer {
+        bot: BotId,
+        text: String,
+        #[serde(default)]
+        images: Vec<BotImage>,
+        #[serde(default)]
+        videos: Vec<BotVideo>,
+        #[serde(default)]
+        files: Vec<BotFile>,
+    },
+    SteerQueued {
+        bot: BotId,
+        id: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -805,6 +841,7 @@ pub enum BotsResponse {
     History {
         messages: Vec<ChatMessage>,
         replying: Option<Vec<Part>>,
+        queue: Vec<QueuedMessage>,
     },
     Memory(Vec<String>),
     Acted(Outcome),
@@ -836,12 +873,33 @@ pub enum BotsResponse {
 pub enum BotEvent {
     Text(String),
     Reasoning(String),
-    ToolStarted { call: u64, action: Action },
-    ToolEnded { call: u64, outcome: Outcome },
+    ToolStarted {
+        call: u64,
+        action: Action,
+    },
+    ToolEnded {
+        call: u64,
+        outcome: Outcome,
+    },
     Finished,
     Failed(String),
-    Report { bot: BotId, message: ChatMessage },
+    Report {
+        bot: BotId,
+        message: ChatMessage,
+    },
     Ui(UiComponent),
+    Message {
+        bot: BotId,
+        message: ChatMessage,
+    },
+    Turn {
+        bot: BotId,
+        replying: bool,
+    },
+    Queue {
+        bot: BotId,
+        queue: Vec<QueuedMessage>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1239,6 +1297,102 @@ mod tests {
         };
         let encoded = postcard::to_stdvec(&peer).unwrap();
         assert_eq!(postcard::from_bytes::<Role>(&encoded).unwrap(), peer);
+    }
+
+    #[test]
+    fn queue_and_steer_requests_and_live_chat_events_are_appended_after_the_session_options() {
+        let requests = [
+            (
+                BotsRequest::Queue {
+                    bot: BotId(1),
+                    text: "next".to_owned(),
+                    images: Vec::new(),
+                    videos: Vec::new(),
+                    files: Vec::new(),
+                },
+                37,
+            ),
+            (
+                BotsRequest::Unqueue {
+                    bot: BotId(1),
+                    id: 2,
+                },
+                38,
+            ),
+            (
+                BotsRequest::Steer {
+                    bot: BotId(1),
+                    text: "instead".to_owned(),
+                    images: Vec::new(),
+                    videos: Vec::new(),
+                    files: Vec::new(),
+                },
+                39,
+            ),
+            (
+                BotsRequest::SteerQueued {
+                    bot: BotId(1),
+                    id: 2,
+                },
+                40,
+            ),
+        ];
+        for (request, index) in requests {
+            let encoded = postcard::to_stdvec(&request).unwrap();
+            assert_eq!(encoded[0], index, "{request:?}");
+            assert_eq!(
+                postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
+                request
+            );
+        }
+        let queued = QueuedMessage {
+            id: 2,
+            text: "next".to_owned(),
+            attachments: vec!["a.txt".to_owned()],
+            queued_at_ms: 9,
+        };
+        let message = ChatMessage {
+            role: Role::User,
+            parts: vec![Part::Text("hi".to_owned())],
+            sent_at_ms: 1,
+        };
+        for (event, index) in [
+            (
+                BotEvent::Message {
+                    bot: BotId(1),
+                    message,
+                },
+                8,
+            ),
+            (
+                BotEvent::Turn {
+                    bot: BotId(1),
+                    replying: true,
+                },
+                9,
+            ),
+            (
+                BotEvent::Queue {
+                    bot: BotId(1),
+                    queue: vec![queued.clone()],
+                },
+                10,
+            ),
+        ] {
+            let encoded = postcard::to_stdvec(&event).unwrap();
+            assert_eq!(encoded[0], index, "{event:?}");
+            assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
+        }
+        let history = BotsResponse::History {
+            messages: Vec::new(),
+            replying: None,
+            queue: vec![queued],
+        };
+        let encoded = postcard::to_stdvec(&history).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<BotsResponse>(&encoded).unwrap(),
+            history
+        );
     }
 
     #[test]
