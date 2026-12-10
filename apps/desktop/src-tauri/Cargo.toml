@@ -30,6 +30,7 @@ mango-transport.workspace = true
 mango-vault.workspace = true
 png = "0.18.1"
 serde.workspace = true
+serde_json.workspace = true
 tauri = { version = "2.13.0", features = ["macos-private-api"] }
 tauri-plugin-clipboard-manager = "2.5.0"
 tauri-plugin-mango-open = { path = "plugins/tauri-plugin-mango-open" }
@@ -54,7 +55,6 @@ notify = "9.0.0"
 reqwest.workspace = true
 ring.workspace = true
 rustls.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 mango-bus.workspace = true
