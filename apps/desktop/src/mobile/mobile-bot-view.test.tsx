@@ -402,10 +402,12 @@ const harness = vi.hoisted(() => {
     overflowY: "visible",
     position: "static",
   })
-  const requestAnimationFrame = (cb: FrameRequestCallback) => {
-    cb(0)
-    return 1
-  }
+  const requestAnimationFrame = (cb: FrameRequestCallback) =>
+    Number(
+      setTimeout(() => {
+        cb(0)
+      }, 0),
+    )
   const cancelAnimationFrame = () => {}
   const matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })
 
@@ -477,8 +479,10 @@ const harness = vi.hoisted(() => {
 
 vi.mock("@/bots/ipc", () => ({
   botHistory: vi.fn(),
-  botTerminal: vi.fn(),
   refreshBot: vi.fn(),
+  sendToBot: vi.fn(),
+  stopBot: vi.fn(),
+  subscribeBot: vi.fn(),
   listBots: vi.fn(),
   botProviders: vi.fn(),
   checkBotProviders: vi.fn(),
@@ -496,7 +500,7 @@ vi.mock("@/bots/screen-dialog", () => ({
 
 vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
 
-import { botProviders, type Bot } from "@/bots/ipc"
+import { botHistory, botProviders, refreshBot, type Bot } from "@/bots/ipc"
 import { botDeletionStore, botEditorStore, botsStore, shownBotStore } from "@/bots/store"
 import { placesStore } from "@/state/places"
 
@@ -541,7 +545,7 @@ describe("MobileBotView header actions menu", () => {
         [
           "host",
           {
-            bots: [{ bot: TEST_BOT, terminal: null }],
+            bots: [{ bot: TEST_BOT, replying: false }],
             providers: [
               { id: "anthropic", label: "Claude", status: { state: "ready" }, efforts: [] },
             ],
@@ -552,6 +556,21 @@ describe("MobileBotView header actions menu", () => {
       ]),
     )
     shownBotStore.set({ place: "host", bot: TEST_BOT.id })
+    vi.mocked(botHistory).mockResolvedValue({
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "Ship the release notes" }], sentAtMs: 1 },
+        { role: "assistant", parts: [{ type: "text", text: "Drafted and posted them." }], sentAtMs: 2 },
+        {
+          role: "system",
+          parts: [{ type: "text", text: "Ready for review" }],
+          sentAtMs: 3,
+          kind: "bot-message",
+          peer: { place: "host", botId: 2, name: "Scout", avatar: { shape: "star", color: "#22c55e" } },
+        },
+      ],
+      replying: null,
+    })
+    vi.mocked(refreshBot).mockResolvedValue(undefined)
     vi.mocked(botProviders).mockResolvedValue([
       { id: "anthropic", label: "Claude", status: { state: "ready" }, efforts: [] },
     ])
@@ -562,7 +581,7 @@ describe("MobileBotView header actions menu", () => {
     vi.unstubAllGlobals()
   })
 
-  it("shows the start terminal state and wires Scheduled tasks, View screen, Edit agent, and Delete agent from header menu and offers nothing else", async () => {
+  it("shows the ACP chat with its history and composer and wires every header action", async () => {
     const root = createRoot(harness.container as unknown as HTMLElement)
     try {
       await act(async () => {
@@ -570,8 +589,12 @@ describe("MobileBotView header actions menu", () => {
         await flush()
       })
 
-      expect(harness.container.querySelector('[data-bot-terminal="none"]')).not.toBeNull()
+      expect(harness.container.querySelector("[data-bot-terminal]")).toBeNull()
+      expect(harness.container.querySelector('[data-slot="mobile-composer"]')).not.toBeNull()
       expect(harness.container.querySelector("[data-composer-toggle]")).toBeNull()
+      expect(harness.container.textContent).toContain("Ship the release notes")
+      expect(harness.container.textContent).toContain("Message from Scout")
+      expect(harness.container.querySelector('[data-chat-notice="bot-message"]')).not.toBeNull()
 
       const openMenu = () => {
         const trigger = harness.container.querySelector("[data-bot-actions-trigger]")
@@ -587,6 +610,7 @@ describe("MobileBotView header actions menu", () => {
       expect([...harness.doc.querySelectorAll("[data-bot-action]")].map((item) => item.getAttribute("data-bot-action"))).toEqual([
         "scheduled-tasks",
         "view-screen",
+        "refresh-session",
         "edit-bot",
         "delete-bot",
       ])
@@ -603,6 +627,12 @@ describe("MobileBotView header actions menu", () => {
         harness.doc.querySelector('[data-bot-action="view-screen"]')?.click()
       })
       expect(harness.container.querySelector("[data-mock-screen-open]")).not.toBeNull()
+
+      openMenu()
+      act(() => {
+        harness.doc.querySelector('[data-bot-action="refresh-session"]')?.click()
+      })
+      expect(refreshBot).toHaveBeenCalledWith("host", TEST_BOT.id)
 
       openMenu()
       act(() => {

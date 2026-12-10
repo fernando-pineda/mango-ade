@@ -2,6 +2,11 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterAll, describe, expect, it, vi } from "vitest"
 
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: vi.fn(),
+  invoke: vi.fn((command: string) => Promise.resolve(command === "home_dir" ? "/home/owner" : [])),
+}))
+
 const harness = vi.hoisted(() => {
   type Listener = (event: Record<string, unknown>) => void
 
@@ -465,9 +470,9 @@ import { workspaceStore } from "@/state/workspace"
 import { AgentTabStrip } from "@/tabs/tab-strip"
 import { DropdownMenuItem } from "@/components/base/dropdown-menu/dropdown-menu"
 import { botEditorStore } from "@/bots/store"
-import { newSessionStore, useNewSession } from "@/state/new-session"
+import { newTerminalStore } from "@/state/new-session"
 
-import { NewAgentDialog, sessionRequest, sessionTitle, TERMINAL_NAME } from "./new-agent-dialog"
+import { NewSessionDialog, sessionRequest, sessionTitle, TERMINAL_NAME } from "./new-session-dialog"
 import { NewSessionMenu } from "./new-session-menu"
 
 const trigger = () => harness.container.querySelector("[data-new-session-trigger]")
@@ -487,13 +492,17 @@ function pick(selector: string) {
   })
 }
 
+function menuLabels() {
+  return [...harness.doc.querySelectorAll('[data-slot="dropdown-menu-item"]')].map((item) => item.textContent.trim())
+}
+
 describe("New session choice", () => {
   afterAll(async () => {
     await act(async () => {})
     vi.unstubAllGlobals()
   })
 
-  it("offers New agent and New terminal from the plus menu and opens the matching dialog kind", () => {
+  it("offers only New terminal from the plus menu and never New agent", () => {
     const root = createRoot(harness.container as unknown as HTMLElement)
     act(() => {
       root.render(
@@ -509,25 +518,21 @@ describe("New session choice", () => {
 
     const menu = openMenu()
     expect(menu).not.toBeNull()
-    expect(harness.doc.querySelector('[data-new-session="agent"]')?.textContent).toContain("New agent")
-    expect(harness.doc.querySelector('[data-new-session="terminal"]')?.textContent).toContain("New terminal")
+    expect(menuLabels()).toEqual(["New terminal"])
+    expect(harness.doc.querySelector('[data-new-session="agent"]')).toBeNull()
+    expect(menu?.textContent).not.toContain("New agent")
 
     pick('[data-new-session="terminal"]')
-    expect(newSessionStore.get()).toBe("terminal")
+    expect(newTerminalStore.get()).toBe(true)
     expect(trigger()?.getAttribute("aria-expanded")).toBe("false")
-
-    newSessionStore.set(null)
-    openMenu()
-    pick('[data-new-session="agent"]')
-    expect(newSessionStore.get()).toBe("agent")
-    newSessionStore.set(null)
+    newTerminalStore.set(false)
 
     act(() => {
       root.unmount()
     })
   })
 
-  it("lists the extra New persistent agent item after the two session kinds and keeps it separate from the session store", () => {
+  it("lists New persistent agent after New terminal as the only agent choice", () => {
     botEditorStore.set(null)
     const root = createRoot(harness.container as unknown as HTMLElement)
     act(() => {
@@ -551,18 +556,14 @@ describe("New session choice", () => {
 
     const plus = harness.container.querySelector('[aria-label="New session"]')
     expect(plus).not.toBeNull()
-    expect(harness.container.querySelector('[aria-label="New persistent agent"]')).toBeNull()
     act(() => {
       plus?.click()
     })
-    const labels = [...harness.doc.querySelectorAll('[data-slot="dropdown-menu-item"]')].map(
-      (item) => item.textContent.trim(),
-    )
-    expect(labels).toEqual(["New agent", "New terminal", "New persistent agent"])
+    expect(menuLabels()).toEqual(["New terminal", "New persistent agent"])
 
     pick("[data-new-bot]")
     expect(botEditorStore.get()).toEqual({ place: null, bot: null })
-    expect(newSessionStore.get()).toBeNull()
+    expect(newTerminalStore.get()).toBe(false)
     botEditorStore.set(null)
 
     act(() => {
@@ -585,37 +586,14 @@ describe("New session choice", () => {
     openMenu()
     pick('[data-new-session="terminal"]')
     expect(onSelect).toHaveBeenCalledTimes(1)
-    expect(newSessionStore.get()).toBe("terminal")
-    newSessionStore.set(null)
+    expect(newTerminalStore.get()).toBe(true)
+    newTerminalStore.set(false)
     act(() => {
       root.unmount()
     })
   })
 
-  it("keeps the last requested kind while the dialog closes", () => {
-    const seen: { requested: boolean; kind: string }[] = []
-    function Probe() {
-      seen.push(useNewSession())
-      return null
-    }
-    const root = createRoot(harness.container as unknown as HTMLElement)
-    act(() => {
-      root.render(<Probe />)
-    })
-    act(() => {
-      newSessionStore.set("terminal")
-    })
-    act(() => {
-      newSessionStore.set(null)
-    })
-    expect(seen.at(-1)).toEqual({ requested: false, kind: "terminal" })
-    expect(seen.some((state) => state.requested && state.kind === "terminal")).toBe(true)
-    act(() => {
-      root.unmount()
-    })
-  })
-
-  it("lists New agent beside New terminal and New browser tab in the tab strip plus menu", () => {
+  it("offers New terminal without New agent in the tab strip plus menu", () => {
     const store = new Map<string, string>()
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => store.get(key) ?? null,
@@ -635,14 +613,7 @@ describe("New session choice", () => {
     act(() => {
       plus?.click()
     })
-    const labels = [...harness.doc.querySelectorAll('[data-slot="dropdown-menu-item"]')].map((item) =>
-      item.textContent.trim(),
-    )
-    expect(labels).toEqual(["New agent", "New terminal"])
-
-    pick('[data-new-session="agent"]')
-    expect(newSessionStore.get()).toBe("agent")
-    newSessionStore.set(null)
+    expect(menuLabels()).toEqual(["New terminal"])
 
     act(() => {
       root.unmount()
@@ -650,36 +621,32 @@ describe("New session choice", () => {
     workspaceStore.set(before)
   })
 
-  it("titles the dialog by kind and starts a terminal with the login shell and a default name", () => {
-    expect(sessionTitle("agent", false)).toBe("New agent")
-    expect(sessionTitle("terminal", false)).toBe("New terminal")
-    expect(sessionTitle("terminal", true)).toBe("New worker")
-    expect(sessionRequest("terminal", "  ", "claude")).toEqual({ name: TERMINAL_NAME, line: "" })
-    expect(sessionRequest("terminal", " build ", "claude")).toEqual({ name: "build", line: "" })
-    expect(sessionRequest("agent", " ", "claude")).toBeNull()
-    expect(sessionRequest("agent", " refactor ", "claude")).toEqual({ name: "refactor", line: "claude" })
+  it("titles the dialog and starts a terminal with the login shell and a default name", () => {
+    expect(sessionTitle(false)).toBe("New terminal")
+    expect(sessionTitle(true)).toBe("New worker")
+    expect(sessionRequest(false, "  ", "claude")).toEqual({ name: TERMINAL_NAME, line: "" })
+    expect(sessionRequest(false, " build ", "claude")).toEqual({ name: "build", line: "" })
+    expect(sessionRequest(true, " ", "claude")).toBeNull()
+    expect(sessionRequest(true, " refactor ", "claude")).toEqual({ name: "refactor", line: "claude" })
   })
 
-  it("hides the provider and command fields for a terminal and shows them for an agent", () => {
+  it("hides the provider and command fields for a terminal and shows them for a worker", () => {
     const root = createRoot(harness.container as unknown as HTMLElement)
-    const dialog = (kind: "agent" | "terminal") => (
-      <NewAgentDialog kind={kind} open onOpenChange={() => {}} />
-    )
 
     act(() => {
-      root.render(dialog("terminal"))
+      root.render(<NewSessionDialog open onOpenChange={() => {}} />)
     })
     expect(harness.doc.body.textContent).toContain("New terminal")
     expect(harness.doc.body.textContent).toContain("Start terminal")
-    expect(harness.doc.body.textContent).not.toContain("Start agent")
+    expect(harness.doc.body.textContent).not.toContain("New agent")
     expect(harness.doc.querySelector('[data-slot="provider-picker"]')).toBeNull()
     expect(harness.doc.body.textContent).not.toContain("Command")
 
     act(() => {
-      root.render(dialog("agent"))
+      root.render(<NewSessionDialog open worker={{ place: "host", bot: 1 }} onOpenChange={() => {}} />)
     })
-    expect(harness.doc.body.textContent).toContain("Start agent")
-    expect(harness.doc.body.textContent).not.toContain("Start terminal")
+    expect(harness.doc.body.textContent).toContain("New worker")
+    expect(harness.doc.body.textContent).toContain("Start worker")
     expect(harness.doc.querySelector('[data-slot="provider-picker"]')).not.toBeNull()
     expect(harness.doc.body.textContent).toContain("Command")
 

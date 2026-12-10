@@ -1,18 +1,15 @@
-import { RiTerminalBoxLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
-import { Button } from "@/components/base/buttons/button"
-import { EmptyState } from "@/components/empty-state"
 import type { PlaceId } from "@/lib/ipc"
 import { useDocumentVisible } from "@/lib/visibility"
 import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
-import { placesStore, sessionKey, type SessionEntry } from "@/state/places"
 
+import { showChatError } from "./chat-store"
 import { effortLabel } from "./effort"
 import type { BotHeaderMenuHandlers } from "./header-menu"
-import { botTerminal, type Bot, type Provider } from "./ipc"
+import { refreshBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
-import { botDeletionStore, botEditorStore, markBotViewed, refreshBots, terminalActivityMs } from "./store"
+import { botActivityStore, botDeletionStore, botEditorStore, botKey, markBotViewed } from "./store"
 import { TasksDialog } from "./tasks-dialog"
 
 type Panel = "screen" | "tasks"
@@ -24,14 +21,9 @@ export function botSubtitle(bot: Bot, providers: readonly Provider[] | null): st
     .join(" · ")
 }
 
-export function useBotTerminal(place: PlaceId, terminal: number | null): SessionEntry | undefined {
-  const entry = placesStore.use((state) => (terminal === null ? undefined : state.sessions.get(sessionKey(place, terminal))))
-  return entry?.session.running === false ? undefined : entry
-}
-
-export function useBotViewed(place: PlaceId, bot: number, terminal: number | null): void {
+export function useBotViewed(place: PlaceId, bot: number): void {
   const visible = useDocumentVisible()
-  const activityMs = placesStore.use((state) => terminalActivityMs(state.sessions, place, terminal))
+  const activityMs = botActivityStore.use((current) => current[botKey(place, bot)] ?? 0)
   useEffect(() => {
     if (!visible) return
     markBotViewed(place, bot)
@@ -43,10 +35,6 @@ export function useBotViewed(place: PlaceId, bot: number, terminal: number | nul
     },
     [place, bot],
   )
-}
-
-function openTerminal(place: PlaceId, bot: number): Promise<void> {
-  return botTerminal(place, bot).then(() => refreshBots(place))
 }
 
 export function useBotPanels(place: PlaceId, bot: Bot) {
@@ -63,6 +51,11 @@ export function useBotPanels(place: PlaceId, bot: Bot) {
   const handlers: BotHeaderMenuHandlers = {
     onOpenTasks: opener("tasks"),
     onOpenScreen: openScreen,
+    onRefreshSession: () => {
+      refreshBot(place, bot.id).catch((failure: unknown) => {
+        showChatError(place, bot.id, `Could not refresh the session: ${String(failure)}`)
+      })
+    },
     onEditBot: () => {
       botEditorStore.set({ place, bot })
     },
@@ -77,36 +70,4 @@ export function useBotPanels(place: PlaceId, bot: Bot) {
     </>
   )
   return { handlers, dialogs, openScreen, screenOpen: panel === "screen", covered: panel !== null || editing || deleting }
-}
-
-export function BotTerminalStart({ place, bot, disabled = false }: { place: PlaceId; bot: Bot; disabled?: boolean }) {
-  const [starting, setStarting] = useState(false)
-  const [failure, setFailure] = useState<string | null>(null)
-  return (
-    <EmptyState
-      className="h-full"
-      data-bot-terminal="none"
-      description={failure ?? `Start ${bot.spec.name}'s terminal to work with it.`}
-      icon={RiTerminalBoxLine}
-      title="No terminal yet"
-    >
-      <Button
-        aria-busy={starting || undefined}
-        disabled={disabled || starting}
-        onClick={() => {
-          setStarting(true)
-          setFailure(null)
-          openTerminal(place, bot.id)
-            .catch((error: unknown) => {
-              setFailure(`Could not start: ${String(error)}`)
-            })
-            .finally(() => {
-              setStarting(false)
-            })
-        }}
-      >
-        {starting ? "Starting…" : "Start terminal"}
-      </Button>
-    </EmptyState>
-  )
 }

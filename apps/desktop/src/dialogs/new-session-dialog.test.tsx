@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import type { AgentProvider } from "@/lib/ipc"
 import { ProgramIcon } from "@/sidebar/programs"
 
-import { authBadge, ProviderPicker, sortProviders } from "./new-agent-dialog"
+import { authBadge, ProviderPicker, sortProviders } from "./new-session-dialog"
 
 const SAMPLE_PROVIDERS: AgentProvider[] = [
   {

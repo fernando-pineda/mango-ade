@@ -19,7 +19,7 @@ import { viewStore } from "@/state/view"
 import { listAllBots, messageBot, type ListedBot } from "./ipc"
 import { aggregateBots, botsStore, openBotTarget, resolveBotTarget, shownBotStore } from "./store"
 
-function listedBot(id: number, name: string, terminal: number | null = null): ListedBot {
+function listedBot(id: number, name: string, replying = false): ListedBot {
   return {
     bot: {
       id,
@@ -33,7 +33,7 @@ function listedBot(id: number, name: string, terminal: number | null = null): Li
         extra_args: "",
       },
     },
-    terminal,
+    replying,
   }
 }
 
@@ -63,7 +63,7 @@ describe("cross-machine bot aggregation and routing", () => {
   it("aggregates remote and local bots with their place labels and resolves targets", () => {
     botsStore.set(
       new Map([
-        ["host", { bots: [listedBot(1, "Beta", 9), listedBot(2, "Shared")], providers: null, error: null, providersError: null }],
+        ["host", { bots: [listedBot(1, "Beta", true), listedBot(2, "Shared")], providers: null, error: null, providersError: null }],
         ["local", { bots: [listedBot(1, "Alpha"), listedBot(2, "Shared")], providers: null, error: null, providersError: null }],
       ]),
     )
@@ -106,7 +106,7 @@ describe("cross-machine bot aggregation and routing", () => {
         place: "host",
         placeLabel: "vps",
         bot: listedBot(3, "RemoteBot").bot,
-        terminal: null,
+        replying: false,
       },
     ])
     const listed = await listAllBots()
@@ -116,13 +116,14 @@ describe("cross-machine bot aggregation and routing", () => {
     expect(listed[0]?.placeLabel).toBe("vps")
 
     mockInvoke.mockResolvedValueOnce(undefined)
-    await messageBot("host", 3, "mac", 1, "Alpha", "ping")
+    await messageBot("host", 3, "mac", 1, "Alpha", null, "ping")
     expect(mockInvoke).toHaveBeenCalledWith("message_bot", {
       place: "host",
       bot: 3,
       fromPlace: "mac",
       fromBot: 1,
       fromName: "Alpha",
+      fromAvatar: null,
       message: "ping",
     })
   })

@@ -1,7 +1,7 @@
 import { RiTerminalBoxLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
-import { newAgent, newBotWorker } from "@/actions"
+import { newBotWorker, newTerminal } from "@/actions"
 import { PlaceSwitch } from "@/components/place-switch"
 import { Button } from "@/components/base/buttons/button"
 import { PendingGlyph } from "@/components/pending-glyph"
@@ -11,7 +11,6 @@ import { agentProviders, type AgentProvider, type PlaceId, type ProviderAuthStat
 import { isConnected } from "@/lib/place-status"
 import { cx } from "@/utils/cx"
 import { ProgramIcon } from "@/sidebar/programs"
-import type { SessionKind } from "@/state/new-session"
 import { placesStore } from "@/state/places"
 
 import { DirectoryField, usePlaceHome } from "./directory-field"
@@ -193,18 +192,17 @@ export type WorkerTarget = { place: PlaceId; bot: number }
 
 export const TERMINAL_NAME = "terminal"
 
-export function sessionTitle(kind: SessionKind, worker: boolean): string {
-  if (worker) return "New worker"
-  return kind === "terminal" ? "New terminal" : "New agent"
+export function sessionTitle(worker: boolean): string {
+  return worker ? "New worker" : "New terminal"
 }
 
-export function sessionRequest(kind: SessionKind, name: string, line: string): { name: string; line: string } | null {
+export function sessionRequest(worker: boolean, name: string, line: string): { name: string; line: string } | null {
   const trimmed = name.trim()
-  if (kind === "terminal") return { name: trimmed === "" ? TERMINAL_NAME : trimmed, line: "" }
+  if (!worker) return { name: trimmed === "" ? TERMINAL_NAME : trimmed, line: "" }
   return trimmed === "" ? null : { name: trimmed, line }
 }
 
-function NewAgentForm({ kind, onDone, worker }: { kind: SessionKind; onDone: () => void; worker?: WorkerTarget | null }) {
+function NewSessionForm({ onDone, worker }: { onDone: () => void; worker: WorkerTarget | null }) {
   const places = placesStore.use((state) => state.places)
   const [place, setPlace] = useState<PlaceId | undefined>(
     worker?.place ?? places.find(isConnected)?.place,
@@ -217,8 +215,8 @@ function NewAgentForm({ kind, onDone, worker }: { kind: SessionKind; onDone: () 
   const [error, setError] = useState<string | null>(null)
   const close = useModalClose()
   const home = usePlaceHome(place)
-  const { providers, loading } = useAgentProviders(kind === "agent" ? place : undefined)
-  const request = sessionRequest(kind, name, line)
+  const { providers, loading } = useAgentProviders(worker === null ? undefined : place)
+  const request = sessionRequest(worker !== null, name, line)
   const ready = place !== undefined && request !== null && !busy
 
   const submit = async () => {
@@ -229,7 +227,7 @@ function NewAgentForm({ kind, onDone, worker }: { kind: SessionKind; onDone: () 
       if (worker) {
         await newBotWorker(worker.place, worker.bot, request.name, cwd === "" ? null : cwd, request.line)
       } else {
-        await newAgent(place, request.name, cwd === "" ? null : cwd, request.line)
+        await newTerminal(place, request.name, cwd === "" ? null : cwd, request.line)
       }
       onDone()
     } catch (failure) {
@@ -247,7 +245,7 @@ function NewAgentForm({ kind, onDone, worker }: { kind: SessionKind; onDone: () 
       }}
     >
       <ModalBody className="flex flex-col gap-4">
-        <Input autoFocus label="Name" name="name" placeholder={kind === "terminal" ? TERMINAL_NAME : "refactor-auth"} value={name} onChange={setName} />
+        <Input autoFocus label="Name" name="name" placeholder={worker ? "refactor-auth" : TERMINAL_NAME} value={name} onChange={setName} />
         <div className="flex flex-col gap-1.5">
           <span className="text-body-medium text-text-primary">Place</span>
           {worker ? (
@@ -276,7 +274,7 @@ function NewAgentForm({ kind, onDone, worker }: { kind: SessionKind; onDone: () 
             <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
           )}
         </div>
-        {kind === "terminal" ? null : (
+        {worker === null ? null : (
           <>
             <ProviderPicker
               loading={loading}
@@ -315,30 +313,27 @@ function NewAgentForm({ kind, onDone, worker }: { kind: SessionKind; onDone: () 
           Cancel
         </Button>
         <Button aria-busy={busy || undefined} disabled={!ready || busy} leadingIcon={busy ? PendingGlyph : undefined} type="submit">
-          {busy ? "Starting…" : kind === "terminal" ? "Start terminal" : "Start agent"}
+          {busy ? "Starting…" : worker ? "Start worker" : "Start terminal"}
         </Button>
       </ModalFooter>
     </form>
   )
 }
 
-export function NewAgentDialog({
+export function NewSessionDialog({
   open,
-  kind = "agent",
   onOpenChange,
   worker = null,
 }: {
   open: boolean
-  kind?: SessionKind
   onOpenChange: (open: boolean) => void
   worker?: WorkerTarget | null
 }) {
   return (
     <Modal isOpen={open} size="md" onOpenChange={onOpenChange}>
-      <ModalHeader title={sessionTitle(kind, worker !== null)} />
-      <NewAgentForm
-        key={worker ? `${worker.place}:${String(worker.bot)}` : `new-${kind}`}
-        kind={worker ? "agent" : kind}
+      <ModalHeader title={sessionTitle(worker !== null)} />
+      <NewSessionForm
+        key={worker ? `${worker.place}:${String(worker.bot)}` : "new-terminal"}
         worker={worker}
         onDone={() => {
           onOpenChange(false)

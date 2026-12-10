@@ -1,4 +1,13 @@
-import { RiArrowDownSLine, RiDeleteBinLine, RiFullscreenLine, RiPencilLine, RiSettings3Line, RiStackLine, type RemixiconComponentType } from "@remixicon/react"
+import {
+  RiArrowDownSLine,
+  RiDeleteBinLine,
+  RiFullscreenLine,
+  RiPencilLine,
+  RiRefreshLine,
+  RiSettings3Line,
+  RiStackLine,
+  type RemixiconComponentType,
+} from "@remixicon/react"
 
 import { Button } from "@/components/base/buttons/button"
 import {
@@ -15,11 +24,12 @@ import { cx } from "@/utils/cx"
 export type BotHeaderMenuHandlers = {
   onOpenTasks: () => void
   onOpenScreen?: () => void
+  onRefreshSession?: () => void
   onEditBot: () => void
   onDeleteBot: () => void
 }
 
-type PrimaryActionKey = "onOpenTasks" | "onOpenScreen" | "onEditBot"
+type PrimaryActionKey = "onOpenTasks" | "onOpenScreen" | "onRefreshSession" | "onEditBot"
 
 type PrimaryAction = {
   id: string
@@ -45,6 +55,13 @@ const PRIMARY_ACTIONS: readonly PrimaryAction[] = [
     handlerKey: "onOpenScreen",
   },
   {
+    id: "refresh-session",
+    label: "Refresh session",
+    description: "Fresh session after this reply, workers kept",
+    icon: RiRefreshLine,
+    handlerKey: "onRefreshSession",
+  },
+  {
     id: "edit-bot",
     label: "Edit agent",
     description: "Name, provider, folder & parameters",
@@ -58,6 +75,7 @@ export function BotHeaderMenuItems({
   tone = "desktop",
   onOpenTasks,
   onOpenScreen,
+  onRefreshSession,
   onEditBot,
   onDeleteBot,
 }: BotHeaderMenuHandlers & {
@@ -67,6 +85,7 @@ export function BotHeaderMenuItems({
   const handlers: Record<PrimaryActionKey, (() => void) | undefined> = {
     onOpenTasks,
     onOpenScreen,
+    onRefreshSession,
     onEditBot,
   }
   const mobile = tone === "mobile"
@@ -128,6 +147,7 @@ export function BotHeaderMenu({
   onOpenChange,
   onOpenTasks,
   onOpenScreen,
+  onRefreshSession,
   onEditBot,
   onDeleteBot,
 }: BotHeaderMenuHandlers & {
@@ -177,6 +197,7 @@ export function BotHeaderMenu({
           onEditBot={onEditBot}
           onOpenScreen={onOpenScreen}
           onOpenTasks={onOpenTasks}
+          onRefreshSession={onRefreshSession}
         />
       </DropdownMenuContent>
     </DropdownMenu>

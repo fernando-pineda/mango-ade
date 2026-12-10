@@ -9,7 +9,7 @@ import { useDocumentVisible } from "@/lib/visibility"
 import { botRollupIndicator, botRollupSection, type BotEntry } from "@/sidebar/rows"
 import { ROW_START, rowClass, TreeLines } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
-import { placesStore, sessionKey, type SessionEntry, type SessionKey } from "@/state/places"
+import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { togglePinBot } from "@/state/workspace"
 
@@ -60,7 +60,6 @@ export function useBotsRefresh(places: readonly PlaceId[]) {
 export function collectBotEntries(
   places: readonly PlaceSnapshot[],
   byPlace: ReadonlyMap<PlaceId, PlaceBots>,
-  sessions: ReadonlyMap<SessionKey, SessionEntry>,
   activityMap: Readonly<Record<string, number>>,
   seenMap: Readonly<Record<string, number>>,
   shown: ShownBot | null,
@@ -77,9 +76,7 @@ export function collectBotEntries(
         place: snapshot.place,
         placeLabel: snapshot.label,
         listed,
-        avatarState:
-          (listed.terminal === null ? undefined : sessions.get(sessionKey(snapshot.place, listed.terminal)))?.session.state ??
-          "idle",
+        avatarState: listed.replying ? "working" : "idle",
         unseen: isBotUnseen(snapshot.place, listed.bot.id, selected, activityMap, seenMap),
       }
     }),
@@ -89,14 +86,13 @@ export function collectBotEntries(
 export function useBotEntries(): BotEntry[] {
   const places = placesStore.use((state) => state.places)
   const byPlace = botsStore.use((current) => current)
-  const sessions = placesStore.use((state) => state.sessions)
   const activityMap = botActivityStore.use((current) => current)
   const seenMap = botSeenStore.use((current) => current)
   const shown = shownBotStore.use((current) => current)
   const botsShown = viewStore.use((current) => current === "bots")
   return useMemo(
-    () => collectBotEntries(places, byPlace, sessions, activityMap, seenMap, shown, botsShown),
-    [places, byPlace, sessions, activityMap, seenMap, shown, botsShown],
+    () => collectBotEntries(places, byPlace, activityMap, seenMap, shown, botsShown),
+    [places, byPlace, activityMap, seenMap, shown, botsShown],
   )
 }
 

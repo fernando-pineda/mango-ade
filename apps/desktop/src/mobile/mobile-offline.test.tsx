@@ -417,7 +417,7 @@ describe("mobile offline resilience", () => {
       sessions: new Map(),
       displays: new Set(),
     })
-    vi.mocked(listBots).mockResolvedValue([{ bot: HOST_BOT, terminal: null }])
+    vi.mocked(listBots).mockResolvedValue([{ bot: HOST_BOT, replying: false }])
     vi.mocked(botProviders).mockResolvedValue(DEMO_PROVIDERS)
   })
 
@@ -445,9 +445,7 @@ describe("mobile offline resilience", () => {
     shownBotStore.set({ place: "host", bot: HOST_BOT.id })
 
     const root = createRoot(harness.container)
-    const textOf = (node: StubEl): string =>
-      node.nodeType === 3 ? (node.nodeValue ?? "") : node.childNodes.length === 0 ? node.textContent : node.childNodes.map(textOf).join("")
-    const startButton = () => harness.find((el) => el.tagName === "BUTTON" && textOf(el).includes("Start terminal"))
+    const composer = () => harness.find((el) => el.tagName === "TEXTAREA")
     const setHost = async (status: PlaceSnapshot["status"]) => {
       await act(async () => {
         placesStore.set({ places: [hostSnapshot(status)], sessions: new Map(), displays: new Set() })
@@ -474,10 +472,10 @@ describe("mobile offline resilience", () => {
 
       expect(harness.find((el) => el.getAttribute("data-screen") === "mobile-bot")).not.toBeNull()
       expect(harness.find((el) => el.getAttribute("data-mobile-offline-banner") !== null)).toBeNull()
-      expect(harness.find((el) => el.getAttribute("data-bot-terminal") === "none")).not.toBeNull()
+      expect(harness.find((el) => el.getAttribute("data-slot") === "mobile-composer")).not.toBeNull()
       expect(harness.find((el) => el.getAttribute("data-mobile-bot") === "host:1")).not.toBeNull()
       expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(false)
-      expect(startButton()?.disabled).toBe(false)
+      expect(composer()?.disabled).toBe(false)
 
       await setHost({ kind: "lost", reason: "Wi-Fi switched to cellular" })
 
@@ -487,9 +485,9 @@ describe("mobile offline resilience", () => {
       expect(harness.find((el) => el.getAttribute("data-mobile-offline-banner") !== null)).not.toBeNull()
       expect(harness.text()).toContain("Connection lost — reconnecting…")
       expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(true)
-      expect(startButton()?.disabled).toBe(true)
+      expect(composer()?.disabled).toBe(true)
       expect(harness.find((el) => el.getAttribute("data-mobile-new-bot") !== null)?.disabled).toBe(true)
-      expect(harness.find((el) => el.getAttribute("data-mobile-new-agent") !== null)?.disabled).toBe(true)
+      expect(harness.find((el) => el.getAttribute("data-mobile-new-session") !== null)?.disabled).toBe(true)
 
       await act(async () => {
         harness.setOnline(false)
@@ -506,14 +504,14 @@ describe("mobile offline resilience", () => {
       expect(harness.find((el) => el.getAttribute("data-mobile-offline-banner") !== null)).toBeNull()
       expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(false)
       expect(harness.find((el) => el.getAttribute("data-mobile-new-bot") !== null)?.disabled).toBe(false)
-      expect(startButton()?.disabled).toBe(false)
+      expect(composer()?.disabled).toBe(false)
 
       vi.mocked(listBots).mockResolvedValue([])
       await setHost({ kind: "lost", reason: "blip" })
       await setHost({ kind: "connected", daemonVersion: "1.3.1", display: false })
 
       expect(harness.find((el) => el.getAttribute("data-screen") === "mobile-bot-empty")).not.toBeNull()
-      expect(harness.text()).toContain("Select an agent from the drawer to open its terminal.")
+      expect(harness.text()).toContain("Select an agent from the drawer to open its chat.")
     } finally {
       await act(async () => {
         root.unmount()
@@ -601,8 +599,9 @@ describe("mobile offline resilience", () => {
 
     expect(html).toContain('aria-label="New session"')
     expect(html).not.toContain('aria-label="New agent"')
-    expect(html).toContain("Start agent")
+    expect(html).toContain("New persistent agent")
     expect(html).toContain("Start terminal")
+    expect(html).not.toContain("Start agent")
   })
 
   it("disables network actions and shows offline banner in MobileAgentView while offline", () => {

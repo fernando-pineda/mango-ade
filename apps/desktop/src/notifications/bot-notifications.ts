@@ -1,6 +1,7 @@
 import { DEFAULT_AVATAR } from "@/bots/avatar-model"
 import type { Bot } from "@/bots/ipc"
-import { botsStore, botTerminals, showBot, shownBotStore, type PlaceBots } from "@/bots/store"
+import { takeSilentTurn } from "@/bots/chat-store"
+import { botKey, botsStore, replyingBots, showBot, shownBotStore, type PlaceBots, type ShownBot } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { placesStore } from "@/state/places"
@@ -8,7 +9,7 @@ import { viewStore } from "@/state/view"
 
 import { notificationsEnabledStore } from "./notification-setting"
 
-export type BotNotificationKind = "waiting" | "done"
+export type BotNotificationKind = "done"
 
 export type BotToastItem = {
   id: string
@@ -42,7 +43,7 @@ const MAX_TOASTS = 3
 const DEFAULT_TOAST_TTL_MS = 7000
 const NOTIFICATION_TITLE = "Mango needs you"
 
-const HEADLINES: Record<BotNotificationKind, string> = { waiting: "Waiting for you", done: "Finished" }
+const HEADLINES: Record<BotNotificationKind, string> = { done: "Finished" }
 
 export const botToastsStore = createStore<readonly BotToastItem[]>([])
 
@@ -148,6 +149,14 @@ function formatOsBody(kind: BotNotificationKind, botName: string, placeLabel: st
   return detail === null ? summary : `${summary}\n${detail}`
 }
 
+function replyingByKey(byPlace: ReadonlyMap<PlaceId, PlaceBots>): Map<string, ShownBot> {
+  return new Map(replyingBots(byPlace).map((target) => [botKey(target.place, target.bot), target]))
+}
+
+function isListed(byPlace: ReadonlyMap<PlaceId, PlaceBots>, target: ShownBot): boolean {
+  return byPlace.get(target.place)?.bots.some((entry) => entry.bot.id === target.bot) ?? false
+}
+
 function pruneDeletedBotToasts(byPlace: ReadonlyMap<PlaceId, PlaceBots>): void {
   const current = botToastsStore.get()
   if (current.length === 0) return
@@ -173,7 +182,7 @@ export function startBotNotifications({
 }: BotNotificationStartOptions): () => void {
   activeTtlMs = toastTtlMs
   let active = true
-  let previous = placesStore.get().sessions
+  let previous = replyingByKey(botsStore.get())
 
   const emitNotification = (place: PlaceId, bot: number, kind: BotNotificationKind, detail: string | null) => {
     if (!active || !notificationsEnabledStore.get() || isBotFocused(place, bot, isWindowFocused())) return
@@ -204,21 +213,16 @@ export function startBotNotifications({
     if (shown !== null) dismissBotToastsForBot(shown.place, shown.bot)
   }
 
-  const unsubSessions = placesStore.subscribe(() => {
-    const next = placesStore.get().sessions
-    for (const [key, target] of botTerminals(botsStore.get())) {
-      const entry = next.get(key)
-      const state = entry?.session.state
-      if (entry === undefined || (state !== "waiting" && state !== "done")) continue
-      const before = previous.get(key)
-      if (before === undefined || before.session.state === state) continue
-      emitNotification(target.place, target.bot, state, entry.session.statusText)
+  const unsubBots = botsStore.subscribe(() => {
+    const byPlace = botsStore.get()
+    pruneDeletedBotToasts(byPlace)
+    const next = replyingByKey(byPlace)
+    for (const [key, target] of previous) {
+      if (next.has(key) || !isListed(byPlace, target)) continue
+      if (takeSilentTurn(target.place, target.bot)) continue
+      emitNotification(target.place, target.bot, "done", null)
     }
     previous = next
-  })
-
-  const unsubBots = botsStore.subscribe(() => {
-    pruneDeletedBotToasts(botsStore.get())
   })
   const unsubShown = shownBotStore.subscribe(dismissIfFocused)
   const unsubView = viewStore.subscribe(dismissIfFocused)
@@ -228,7 +232,6 @@ export function startBotNotifications({
 
   return () => {
     active = false
-    unsubSessions()
     unsubBots()
     unsubShown()
     unsubView()

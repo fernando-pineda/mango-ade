@@ -17,6 +17,11 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock("@/bots/ipc", () => ({
+  botHistory: vi.fn(),
+  refreshBot: vi.fn(),
+  sendToBot: vi.fn(),
+  stopBot: vi.fn(),
+  subscribeBot: vi.fn(),
   botProviders: vi.fn(),
   checkBotProviders: vi.fn(),
   deleteBot: mocks.deleteBot,
@@ -47,8 +52,9 @@ vi.mock("@/lib/ipc", async () => {
 
 import type { Bot } from "@/bots/ipc"
 import { botsStore, isBotUnseen, markBotSeen, resetBotActivityAndSeen, showBot, shownBotStore } from "@/bots/store"
-import type { PlaceId, Session } from "@/lib/ipc"
-import { placesStore, type SessionEntry } from "@/state/places"
+import { receiveReport } from "@/bots/chat-store"
+import type { PlaceId } from "@/lib/ipc"
+import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 
 import { botToastsStore, clearBotToasts } from "./bot-notifications"
@@ -73,7 +79,7 @@ function makeBot(id: number, name: string): Bot {
   }
 }
 
-function setBots(place: PlaceId, entries: Array<{ bot: Bot; terminal: number | null }>) {
+function setBots(place: PlaceId, entries: Array<{ bot: Bot; replying: boolean }>) {
   const next = new Map(botsStore.get())
   next.set(place, {
     bots: entries,
@@ -84,32 +90,8 @@ function setBots(place: PlaceId, entries: Array<{ bot: Bot; terminal: number | n
   botsStore.set(next)
 }
 
-function sessionEntry(id: number, ownerBot: number, state: Session["state"], statusText: string | null = null): SessionEntry {
-  const key = `host:${String(id)}`
-  return {
-    key,
-    place: "host",
-    placeLabel: "vps",
-    parentKey: null,
-    agentKey: key,
-    session: {
-      id,
-      parent: null,
-      name: "bot",
-      cwd: "/",
-      state,
-      statusText,
-      lastActivityMs: 1,
-      program: "claude",
-      running: true,
-      mobileViewing: false,
-      ownerBot,
-    },
-  }
-}
-
-function setSessions(...entries: SessionEntry[]) {
-  placesStore.set({ places: [HOST], sessions: new Map(entries.map((entry) => [entry.key, entry])), displays: new Set() })
+function setSessions() {
+  placesStore.set({ places: [HOST], sessions: new Map(), displays: new Set() })
 }
 
 async function flush() {
@@ -160,12 +142,11 @@ describe("bot notifications", () => {
     clearBotToasts()
   })
 
-  it("notifies with OS banner + in-app toast when an unfocused bot terminal finishes and opens on click", async () => {
-    setBots("host", [{ bot: makeBot(1, "Ops"), terminal: 20 }])
-    setSessions(sessionEntry(20, 1, "working"))
+  it("notifies with OS banner + in-app toast when an unfocused agent finishes a reply and opens on click", async () => {
+    setBots("host", [{ bot: makeBot(1, "Ops"), replying: true }])
     stop = await startNotifications(false, false)
 
-    setSessions(sessionEntry(20, 1, "done", "Deploy checks are green."))
+    setBots("host", [{ bot: makeBot(1, "Ops"), replying: false }])
     await flush()
 
     expect(botToastsStore.get()).toHaveLength(1)
@@ -176,7 +157,7 @@ describe("bot notifications", () => {
       botName: "Ops",
       kind: "done",
       headline: "Finished",
-      detail: "Deploy checks are green.",
+      detail: null,
     })
 
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
@@ -187,14 +168,12 @@ describe("bot notifications", () => {
       extra: { kind: string; place: string; bot: number }
     }
     expect(osCall.title).toBe("Mango needs you")
-    expect(osCall.body).toBe("Ops is done · vps\nDeploy checks are green.")
+    expect(osCall.body).toBe("Ops is done · vps")
     expect(osCall.extra).toEqual({ kind: "bot", place: "host", bot: 1 })
 
     const html = renderToStaticMarkup(createElement(BotNotificationToasts))
     expect(html).toContain('data-bot-toast="host:1"')
     expect(html).toContain("Ops")
-    expect(html).toContain("Done")
-    expect(html).toContain("Deploy checks are green.")
 
     actionCallback?.({
       actionId: "tap",
@@ -210,55 +189,74 @@ describe("bot notifications", () => {
     expect(botToastsStore.get()).toHaveLength(0)
   })
 
-  it("suppresses notifications when the user is actively viewing that bot, and notifies when unfocused", async () => {
-    setBots("host", [{ bot: makeBot(2, "Reviewer"), terminal: 21 }])
-    setSessions(sessionEntry(21, 2, "working"))
+  it("suppresses notifications when the user is actively viewing that agent, and notifies when unfocused", async () => {
+    setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: true }])
     showBot("host", 2)
     stop = await startNotifications(false, false)
 
-    setSessions(sessionEntry(21, 2, "done"))
+    setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: false }])
     await flush()
     expect(botToastsStore.get()).toHaveLength(0)
     expect(mocks.sendNotification).not.toHaveBeenCalled()
 
     focusHandler?.({ payload: false })
-    setSessions(sessionEntry(21, 2, "waiting", "Allow edits?"))
+    setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: true }])
+    setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: false }])
     await flush()
 
     expect(botToastsStore.get()).toHaveLength(1)
-    expect(botToastsStore.get()[0]).toMatchObject({ kind: "waiting", headline: "Waiting for you", detail: "Allow edits?" })
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
 
     focusHandler?.({ payload: true })
     expect(botToastsStore.get()).toHaveLength(0)
   })
 
-  it("only notifies on a change of the bot's own terminal state", async () => {
-    setBots("host", [{ bot: makeBot(3, "Coordinator"), terminal: 22 }])
-    setSessions(sessionEntry(22, 3, "done"), sessionEntry(30, 3, "working"))
+  it("stays quiet for replies to worker reports, peer agent messages and scheduled tasks", async () => {
     stop = await startNotifications(false, false)
-
-    setSessions(sessionEntry(22, 3, "done"), sessionEntry(30, 3, "done"))
-    await flush()
+    for (const kind of ["agent-report", "bot-message", "scheduled-task"] as const) {
+      setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: false }])
+      receiveReport({ place: "host", bot: 3, message: { role: "system", parts: [{ type: "text", text: "done" }], sentAtMs: 5, kind } })
+      setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: true }])
+      setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: false }])
+      await flush()
+    }
     expect(botToastsStore.get()).toHaveLength(0)
+    expect(mocks.sendNotification).not.toHaveBeenCalled()
 
-    setSessions(sessionEntry(22, 3, "working"), sessionEntry(30, 3, "done"))
+    setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: true }])
+    setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: false }])
+    await flush()
+    expect(botToastsStore.get()).toHaveLength(1)
+  })
+
+  it("still notifies the owner's reply when a worker report lands during that turn", async () => {
+    setBots("host", [{ bot: makeBot(7, "Lead"), replying: true }])
+    stop = await startNotifications(false, false)
+    receiveReport({ place: "host", bot: 7, message: { role: "system", parts: [{ type: "text", text: "done" }], sentAtMs: 5, kind: "agent-report" } })
+    setBots("host", [{ bot: makeBot(7, "Lead"), replying: false }])
+    await flush()
+    expect(botToastsStore.get()).toHaveLength(1)
+  })
+
+  it("only notifies when a reply ends, not while an agent stays idle or keeps replying", async () => {
+    setBots("host", [{ bot: makeBot(4, "Idle"), replying: false }])
+    stop = await startNotifications(false, false)
+    setBots("host", [{ bot: makeBot(4, "Idle"), replying: false }, { bot: makeBot(6, "Busy"), replying: true }])
     await flush()
     expect(botToastsStore.get()).toHaveLength(0)
   })
 
   it("respects notificationsEnabledStore when disabled and marks unseen cleanly", async () => {
     notificationsEnabledStore.set(false)
-    setBots("host", [{ bot: makeBot(5, "Muted"), terminal: 23 }])
-    setSessions(sessionEntry(23, 5, "working"))
+    setBots("host", [{ bot: makeBot(5, "Muted"), replying: true }])
     stop = await startNotifications(false, false)
 
-    setSessions(sessionEntry(23, 5, "done"))
+    setBots("host", [{ bot: makeBot(5, "Muted"), replying: false }])
     await flush()
 
     expect(botToastsStore.get()).toHaveLength(0)
     expect(mocks.sendNotification).not.toHaveBeenCalled()
-    markBotSeen("host", 5, 100)
+    markBotSeen("host", 5, Date.now())
     expect(isBotUnseen("host", 5, false)).toBe(false)
   })
 })

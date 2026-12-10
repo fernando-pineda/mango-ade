@@ -22,6 +22,7 @@ export type BotFormFields = {
   shape: string
   color: string
   provider: string
+  effort: string | null
   soul: string
   workspace: string
   extraArgs: string
@@ -32,13 +33,15 @@ export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): Bot
     name: fields.name.trim(),
     avatar: { shape: fields.shape, color: fields.color },
     provider: fields.provider,
-    effort: editing !== null && editing.spec.provider === fields.provider ? editing.spec.effort : null,
+    effort: fields.effort,
     soul: fields.soul,
     instructions: editing?.spec.instructions ?? "",
     workspace: fields.workspace === "" ? null : fields.workspace,
     extra_args: fields.extraArgs.trim(),
   }
 }
+
+const DEFAULT_EFFORT = "__default__"
 
 function FieldHint({ children }: { children: ReactNode }) {
   return <span className="text-body-2-regular text-text-tertiary">{children}</span>
@@ -65,7 +68,7 @@ function firstUsable(providers: readonly Provider[]): string {
   return providers.find((provider) => provider.status.state === "ready")?.id ?? ""
 }
 
-function disabledReason(status: Provider["status"]): string | null {
+export function providerReason(status: Provider["status"]): string | null {
   switch (status.state) {
     case "ready":
       return null
@@ -77,6 +80,10 @@ function disabledReason(status: Provider["status"]): string | null {
       return "Needs vault entry"
     case "vault-unreadable":
       return "Unavailable"
+    case "needs-login":
+      return "Needs a login — see Settings"
+    case "cannot-start":
+      return "Cannot start"
   }
 }
 
@@ -95,6 +102,7 @@ export function BotForm({
   const [shape, setShape] = useState(editing?.spec.avatar.shape ?? DEFAULT_AVATAR.shape)
   const [color, setColor] = useState(editing?.spec.avatar.color ?? DEFAULT_AVATAR.color)
   const [provider, setProvider] = useState(editing?.spec.provider ?? firstUsable(providers))
+  const [effort, setEffort] = useState<string | null>(editing?.spec.effort ?? null)
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
   const [extraArgs, setExtraArgs] = useState(editing?.spec.extra_args ?? "")
@@ -103,6 +111,8 @@ export function BotForm({
   const close = useModalClose()
   const home = usePlaceHome(place)
   const chosen = providers.find((candidate) => candidate.id === provider)
+  const efforts = chosen?.efforts ?? []
+  const chosenEffort = efforts.some((option) => option.id === effort) ? effort : null
   const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
   const ready = name.trim() !== "" && chosen?.status.state === "ready" && !busy
 
@@ -111,7 +121,7 @@ export function BotForm({
     setBusy(true)
     setError(null)
     try {
-      onSaved(await saveBot(place, editing?.id ?? null, botSpecFromForm(editing, { name, shape, color, provider, soul, workspace, extraArgs })))
+      onSaved(await saveBot(place, editing?.id ?? null, botSpecFromForm(editing, { name, shape, color, provider, effort: chosenEffort, soul, workspace, extraArgs })))
     } catch (failure) {
       setError(String(failure))
       setBusy(false)
@@ -137,16 +147,18 @@ export function BotForm({
         <div className="flex flex-col gap-1">
           <Select
             aria-label="Provider"
-            disabledKeys={listed.filter((option) => disabledReason(option.status) !== null).map((option) => option.id)}
+            disabledKeys={listed.filter((option) => providerReason(option.status) !== null).map((option) => option.id)}
             label="Provider"
             placeholder="Choose a provider"
             value={provider === "" ? null : provider}
             onChange={(next) => {
-              if (typeof next === "string") setProvider(next)
+              if (typeof next !== "string") return
+              setProvider(next)
+              setEffort(null)
             }}
           >
             {listed.map((option) => {
-              const reason = disabledReason(option.status)
+              const reason = providerReason(option.status)
               return (
                 <SelectItem key={option.id} id={option.id} textValue={option.label}>
                   <span className="flex min-w-0 flex-col">
@@ -161,6 +173,28 @@ export function BotForm({
             Manage providers
           </button>
         </div>
+        {efforts.length === 0 ? null : (
+          <div data-bot-field="effort">
+            <Select
+              aria-label="Effort"
+              label="Effort"
+              placeholder="Provider default"
+              value={chosenEffort ?? DEFAULT_EFFORT}
+              onChange={(next) => {
+                if (typeof next === "string") setEffort(next === DEFAULT_EFFORT ? null : next)
+              }}
+            >
+              <SelectItem id={DEFAULT_EFFORT} textValue="Provider default">
+                Provider default
+              </SelectItem>
+              {efforts.map((option) => (
+                <SelectItem key={option.id} id={option.id} textValue={option.name}>
+                  {option.name}
+                </SelectItem>
+              ))}
+            </Select>
+          </div>
+        )}
         <div className="flex flex-col gap-1.5" data-bot-field="workspace">
           <span className="text-body-medium text-text-primary">Project folder</span>
           <div className="flex items-center gap-2">

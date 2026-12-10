@@ -34,7 +34,7 @@ function bot(id: number, name: string): ListedBot {
     instructions: "",
     extra_args: "",
   }
-  return { bot: { id, spec }, terminal: null }
+  return { bot: { id, spec }, replying: false }
 }
 
 function place(id: PlaceId, status: PlaceSnapshot["status"] = { kind: "connected", daemonVersion: "1.11.0", display: false }): PlaceSnapshot {

@@ -4,7 +4,6 @@ import type { ReactNode } from "react"
 import { newTerminalTab } from "@/actions"
 import { Button } from "@/components/base/buttons/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/base/dropdown-menu/dropdown-menu"
-import { NewSessionMenuItem } from "@/dialogs/new-session-menu"
 import { tabId, tabsOf, TERMINALS, type Tab } from "@/layout/tabs"
 import { closeDisplayTab } from "@/lib/ipc"
 import { report } from "@/lib/report"
@@ -145,7 +144,6 @@ export function AgentTabStrip() {
           render={<Button aria-label="New tab" className="shrink-0" iconOnly leadingIcon={RiAddLine} size="small" variant="quiet" />}
         />
         <DropdownMenuContent align="start" sideOffset={6}>
-          <NewSessionMenuItem kind="agent" />
           <DropdownMenuItem
             onClick={() => {
               newTerminalTab(active).catch(report)

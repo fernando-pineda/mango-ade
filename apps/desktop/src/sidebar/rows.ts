@@ -3,7 +3,7 @@ import type { ListedBot } from "@/bots/ipc"
 import { botKey } from "@/bots/store"
 import { findPane } from "@/layout/tree"
 import type { PlaceId, Session } from "@/lib/ipc"
-import { sessionKey, type SessionEntry, type SessionKey } from "@/state/places"
+import type { SessionEntry, SessionKey } from "@/state/places"
 import type { AgentLayout } from "@/state/workspace"
 
 import type { IndicatorState } from "./state-indicator"
@@ -124,10 +124,7 @@ function groupSessions(
   sessions: Iterable<SessionEntry>,
   bots: readonly BotEntry[],
 ): SessionGroups {
-  const terminals = new Set(
-    bots.flatMap((entry) => (entry.listed.terminal === null ? [] : [sessionKey(entry.place, entry.listed.terminal)])),
-  )
-  const all = [...sessions].filter((entry) => !terminals.has(entry.key))
+  const all = [...sessions]
   const knownBots = new Set(bots.map((entry) => entry.key))
   const unowned: SessionEntry[] = []
   const workers = new Map<string, SessionEntry[]>()

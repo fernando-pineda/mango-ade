@@ -6,8 +6,8 @@ import { MobileApp } from "@/mobile/mobile-app"
 import { BotDialogs } from "@/bots/bot-dialogs"
 import { botWorkerStore } from "@/bots/store"
 import { CloseDialog } from "@/dialogs/close-dialog"
-import { NewAgentDialog } from "@/dialogs/new-agent-dialog"
-import { newSessionStore, useNewSession } from "@/state/new-session"
+import { NewSessionDialog } from "@/dialogs/new-session-dialog"
+import { newTerminalStore } from "@/state/new-session"
 import { ModsFooter } from "@/mods/footer"
 import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
 import { CommandPalette } from "@/palette/command-palette"
@@ -30,7 +30,7 @@ const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default
 
 function DesktopApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const newSession = useNewSession()
+  const newTerminal = newTerminalStore.use((current) => current)
   const workerRequest = botWorkerStore.use((current) => current)
   const settingsOpen = viewStore.use((current) => current === "settings")
   const view = workspaceViewStore.use((current) => current)
@@ -73,13 +73,12 @@ function DesktopApp() {
       <ZoomToast />
       <SettingsModal open={settingsOpen} onClose={closeSettings} />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
-      <NewAgentDialog
-        kind={newSession.kind}
-        open={newSession.requested || workerRequest !== null}
+      <NewSessionDialog
+        open={newTerminal || workerRequest !== null}
         worker={workerRequest === null ? null : { place: workerRequest.place, bot: workerRequest.bot.id }}
         onOpenChange={(open) => {
           if (open) return
-          newSessionStore.set(null)
+          newTerminalStore.set(false)
           botWorkerStore.set(null)
         }}
       />

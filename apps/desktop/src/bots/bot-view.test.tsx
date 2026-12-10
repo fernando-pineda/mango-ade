@@ -3,18 +3,16 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("./ipc", () => ({
-  botTerminal: vi.fn(),
+  botHistory: vi.fn(),
+  refreshBot: vi.fn(),
+  sendToBot: vi.fn(),
+  stopBot: vi.fn(),
+  subscribeBot: vi.fn(),
   listBots: vi.fn(),
   botProviders: vi.fn(),
   checkBotProviders: vi.fn(),
   deleteBot: vi.fn(),
   setBotProviderEnabled: vi.fn(),
-}))
-
-vi.mock("@/terminal/terminal-area", () => ({ useBox: () => null }))
-
-vi.mock("@/terminal/terminal-pane", () => ({
-  TerminalPane: ({ session }: { session: number }) => <div data-terminal-pane={session} />,
 }))
 
 vi.mock("./screen-dialog", () => ({
@@ -23,14 +21,14 @@ vi.mock("./screen-dialog", () => ({
 
 vi.mock("./tasks-dialog", () => ({ TasksDialog: () => null }))
 
-import type { Session } from "@/lib/ipc"
-import { placesStore, type SessionEntry } from "@/state/places"
+import { placesStore } from "@/state/places"
 
 import { BotView } from "./bot-view"
-import type { ListedBot } from "./ipc"
+import { chatsStore, EMPTY_CHAT, type BotChatState } from "./chat-store"
+import type { ListedBot, MessageDto } from "./ipc"
 import { botsStore, shownBotStore } from "./store"
 
-function listed(terminal: number | null): ListedBot {
+function listed(replying = false): ListedBot {
   return {
     bot: {
       id: 3,
@@ -44,45 +42,131 @@ function listed(terminal: number | null): ListedBot {
         extra_args: "",
       },
     },
-    terminal,
+    replying,
   }
 }
 
-function showAgent(terminal: number | null) {
-  botsStore.set(new Map([["local", { bots: [listed(terminal)], providers: [], error: null, providersError: null }]]))
+function showAgent(chat: Partial<BotChatState>, replying = false) {
+  botsStore.set(new Map([["local", { bots: [listed(replying)], providers: [], error: null, providersError: null }]]))
   shownBotStore.set({ place: "local", bot: 3 })
+  chatsStore.set(new Map([["local:3", { ...EMPTY_CHAT, status: "idle", ...chat }]]))
 }
 
-function runningTerminal(id: number) {
-  const session: Session = { id, parent: null, name: "bot", cwd: "/", state: null, statusText: null, lastActivityMs: 0, program: null, running: true, mobileViewing: false, ownerBot: 3 }
-  const key = `local:${String(id)}`
-  const entry: SessionEntry = { key, place: "local", placeLabel: "local", parentKey: null, agentKey: key, session }
-  placesStore.set({ places: [], sessions: new Map([[key, entry]]), displays: new Set() })
+const PEER: MessageDto = {
+  role: "system",
+  parts: [{ type: "text", text: "Release branch is ready for your review\nand the changelog is attached." }],
+  sentAtMs: 30,
+  kind: "bot-message",
+  peer: { place: "host", botId: 7, name: "Scout", avatar: { shape: "star", color: "#22c55e" } },
+}
+
+const COMPACTION: MessageDto = {
+  role: "system",
+  parts: [{ type: "text", text: "Compacted 12 messages after inactivity. We shipped v2 and agreed on the release checklist." }],
+  sentAtMs: 40,
+  kind: "compaction",
+}
+
+const REPORT: MessageDto = {
+  role: "system",
+  parts: [{ type: "text", text: "Tests are green on the branch" }],
+  sentAtMs: 50,
+  kind: "agent-report",
+  agent: { session: 12, name: "builder", program: "demo" },
 }
 
 describe("BotView", () => {
   beforeEach(() => {
     placesStore.set({ places: [], sessions: new Map(), displays: new Set() })
+    chatsStore.set(new Map())
   })
 
-  it("anchors the floating browser window over a running terminal and drops the header button", () => {
-    runningTerminal(11)
-    showAgent(11)
+  it("renders the ACP chat with its composer and anchors the floating browser window over it", () => {
+    showAgent({})
 
     const html = renderToStaticMarkup(<BotView />)
 
-    expect(html).toContain('data-terminal-pane="11"')
+    expect(html).toContain('data-chat-composer=""')
+    expect(html).toContain('aria-label="Ask Mango"')
     expect(html).toContain('aria-label="Open agent browser"')
     expect(html).toContain('data-screen-dialog="false"')
-    expect(html).not.toContain('aria-label="View screen"')
+    expect(html).not.toContain("data-terminal-pane")
+    expect(html).not.toContain("data-bot-terminal")
   })
 
-  it("shows the floating browser window next to the start prompt when there is no terminal", () => {
-    showAgent(null)
+  it("renders owner and agent turns with every tool call as its own row, reasoning and composable UI in order", () => {
+    showAgent({
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "Check the release" }], sentAtMs: 1 },
+        {
+          role: "assistant",
+          parts: [
+            { type: "reasoning", text: "Look at the workers first" },
+            { type: "tool", call: 1, action: { name: "agents" }, outcome: { type: "text", text: "builder" } },
+            { type: "tool", call: 2, action: { name: "read_agent", agent: 12, lines: 40 }, outcome: { type: "text", text: "ok" } },
+            { type: "text", text: "Everything is green." },
+            { type: "ui", component: { kind: "callout", tone: "success", title: "Release ready", body: "All checks passed" } },
+          ],
+          sentAtMs: 2,
+        },
+      ],
+    })
 
     const html = renderToStaticMarkup(<BotView />)
 
-    expect(html).toContain('data-bot-terminal="none"')
-    expect(html).toContain('aria-label="Open agent browser"')
+    expect(html).toContain('data-message="user"')
+    expect(html).toContain("Check the release")
+    expect(html.match(/data-tool="/g)).toHaveLength(2)
+    expect(html).toContain('data-tool="agents"')
+    expect(html).toContain('data-tool="read_agent"')
+    expect(html).toContain("Read worker 12")
+    expect(html).toContain('data-part="reasoning"')
+    expect(html).not.toContain("×2")
+    expect(html.indexOf("Everything is green.")).toBeLessThan(html.indexOf('data-ui="callout"'))
+  })
+
+  it("centers an inter-agent message with the sender's animated avatar above Message from its name", () => {
+    showAgent({ messages: [PEER] })
+
+    const html = renderToStaticMarkup(<BotView />)
+    const notice = html.slice(html.indexOf('data-chat-notice="bot-message"'))
+
+    expect(notice).toContain("<canvas")
+    expect(notice.indexOf("<canvas")).toBeLessThan(notice.indexOf("Message from Scout"))
+    expect(notice).toContain('data-notice-preview="closed"')
+    expect(notice).toContain("Release branch is ready for your review and the changelog is attached.")
+    expect(html).not.toContain('data-message="assistant"')
+  })
+
+  it("falls back to the default avatar when a peer has none", () => {
+    showAgent({ messages: [{ ...PEER, peer: { place: "host", botId: 7, name: "Old", avatar: null } }] })
+
+    expect(renderToStaticMarkup(<BotView />)).toContain("Message from Old")
+  })
+
+  it("shows idle auto-compaction and worker reports as minimal centered notices, never bubbles", () => {
+    showAgent({ messages: [COMPACTION, REPORT] })
+
+    const html = renderToStaticMarkup(<BotView />)
+
+    expect(html).toContain('data-chat-notice="compaction"')
+    expect(html).toContain("Compacted 12 messages after inactivity")
+    expect(html).toContain("We shipped v2 and agreed on the release checklist.")
+    expect(html).toContain('data-chat-notice="agent-report"')
+    expect(html).toContain("builder sent a message")
+    expect(html).not.toContain('data-message="user"')
+    expect(html).not.toContain('data-message="assistant"')
+  })
+
+  it("streams a live reply with a stop control and a thinking state before the first part", () => {
+    showAgent({ status: "streaming", live: [] }, true)
+    let html = renderToStaticMarkup(<BotView />)
+    expect(html).toContain("Mango is thinking")
+    expect(html).toContain('aria-label="Stop response"')
+
+    showAgent({ status: "streaming", live: [{ type: "text", text: "Working on it" }] }, true)
+    html = renderToStaticMarkup(<BotView />)
+    expect(html).toContain("Working on it")
+    expect(html).toContain('data-bot-state="working"')
   })
 })

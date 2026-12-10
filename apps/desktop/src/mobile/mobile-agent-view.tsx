@@ -1,6 +1,7 @@
 import { RiAddLine, RiDeleteBinLine, RiSparkling2Line, RiTerminalBoxLine } from "@remixicon/react"
 import { useMemo } from "react"
 
+import { botEditorStore } from "@/bots/store"
 import { Button } from "@/components/base/buttons/button"
 import { NewSessionMenu } from "@/dialogs/new-session-menu"
 import type { PlaceSnapshot } from "@/lib/ipc"
@@ -11,7 +12,7 @@ import { timelineStore } from "@/notifications/targets"
 import { indicatorState } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { requestClose } from "@/state/close-confirmation"
-import { newSessionStore } from "@/state/new-session"
+import { newTerminalStore } from "@/state/new-session"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import { workspaceStore } from "@/state/workspace"
 
@@ -104,16 +105,16 @@ export function MobileAgentView({
               <Button
                 size="small"
                 onClick={() => {
-                  newSessionStore.set("agent")
+                  botEditorStore.set({ place: null, bot: null })
                 }}
               >
-                Start agent
+                New persistent agent
               </Button>
               <Button
                 variant="secondary"
                 size="small"
                 onClick={() => {
-                  newSessionStore.set("terminal")
+                  newTerminalStore.set(true)
                 }}
               >
                 Start terminal
@@ -139,21 +140,12 @@ export function MobileAgentView({
       },
     },
     {
-      id: "new-agent",
-      label: "New agent",
-      icon: <RiSparkling2Line size={14} />,
-      disabled: offline,
-      onSelect: () => {
-        newSessionStore.set("agent")
-      },
-    },
-    {
       id: "new-terminal",
       label: "New terminal",
       icon: <RiTerminalBoxLine size={14} />,
       disabled: offline,
       onSelect: () => {
-        newSessionStore.set("terminal")
+        newTerminalStore.set(true)
       },
     },
     {

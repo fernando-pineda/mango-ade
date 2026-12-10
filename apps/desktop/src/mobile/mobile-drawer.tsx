@@ -12,7 +12,7 @@ import {
   botEditorStore,
   botKey,
   botSeenStore,
-  botTerminals,
+  replyingBots,
   botsStore,
   keepPlaces,
   loadProviders,
@@ -363,14 +363,13 @@ function MobileDrawerContent({
       collectBotEntries(
         remotes,
         botsByPlace,
-        storeSessions,
         activityMap,
         seenBots,
         shownBot,
         view === "bots",
         true,
       ),
-    [remotes, botsByPlace, storeSessions, activityMap, seenBots, shownBot, view],
+    [remotes, botsByPlace, activityMap, seenBots, shownBot, view],
   )
   const rows = useMemo(
     () => sidebarRows(filteredSessions.values(), pinned, collapsed, botEntries, pinnedBots),
@@ -503,7 +502,7 @@ function MobileDrawerContent({
                         <button
                           aria-label="New session"
                           className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
-                          data-mobile-new-agent
+                          data-mobile-new-session
                           type="button"
                         />
                       }
@@ -654,11 +653,7 @@ export function MobileDrawer({
   const remotes = useMemo(() => places ?? remotePlaces(storePlaces), [places, storePlaces])
   const view = viewStore.use((current) => current)
   const byPlace = botsStore.use((current) => current)
-  const storeSessions = placesStore.use((state) => state.sessions)
-  const anyWorking = [...botTerminals(byPlace)].some(
-    ([key, target]) =>
-      remotes.some((snapshot) => snapshot.place === target.place) && storeSessions.get(key)?.session.state === "working",
-  )
+  const anyWorking = replyingBots(byPlace).some((target) => remotes.some((snapshot) => snapshot.place === target.place))
 
   useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || view === "tasks" || anyWorking)
 

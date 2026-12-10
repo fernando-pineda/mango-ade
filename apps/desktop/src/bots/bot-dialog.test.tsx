@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
-import { BotForm, botSpecFromForm, type BotFormFields } from "./bot-dialog"
+import { BotForm, botSpecFromForm, providerReason, type BotFormFields } from "./bot-dialog"
 import type { Bot, Provider } from "./ipc"
 
 const READY_PROVIDERS: readonly Provider[] = [
@@ -45,6 +45,7 @@ const FIELDS: BotFormFields = {
   shape: "mug",
   color: "#ff6a1a",
   provider: "demo",
+  effort: null,
   soul: "Cheerful.",
   workspace: "",
   extraArgs: "",
@@ -59,14 +60,15 @@ function input(html: string, name: string) {
 }
 
 describe("BotForm", () => {
-  it("offers only the name, look, provider, project folder, soul and additional parameters", () => {
+  it("offers the name, look, provider, effort, project folder, soul and additional parameters", () => {
     const html = render(null)
 
     expect(html).toContain("Create agent")
-    for (const label of ["Name", "Provider", "Project folder", "Soul", "Additional parameters"]) {
+    for (const label of ["Name", "Provider", "Effort", "Project folder", "Soul", "Additional parameters"]) {
       expect(html).toContain(label)
     }
-    for (const removed of ["Effort", "Instructions", "Memory", "Trust worker folders", "Prompts this bot may answer", "Turn reminder"]) {
+    expect(html).toContain('data-bot-field="effort"')
+    for (const removed of ["Model", "Instructions", "Memory", "Trust worker folders", "Prompts this bot may answer", "Turn reminder"]) {
       expect(html).not.toContain(removed)
     }
     for (const field of ["effort", "instructions", "memory", "turn_reminder"]) {
@@ -153,17 +155,36 @@ describe("botSpecFromForm", () => {
     expect(botSpecFromForm(null, { ...FIELDS, extraArgs: "   " }).extra_args).toBe("")
   })
 
-  it("keeps the stored instructions and effort of an edited bot and updates the parameters", () => {
+  it("keeps the stored instructions of an edited bot and saves the chosen effort and parameters", () => {
     const existing = bot({ extra_args: "--model old" })
-    const spec = botSpecFromForm(existing, { ...FIELDS, extraArgs: "--model glm-5", workspace: "/srv/repos/mango" })
+    const spec = botSpecFromForm(existing, { ...FIELDS, effort: "low", extraArgs: "--model glm-5", workspace: "/srv/repos/mango" })
 
     expect(spec.instructions).toBe("Manage release checklists and delegate builds to agents.")
-    expect(spec.effort).toBe("high")
+    expect(spec.effort).toBe("low")
     expect(spec.extra_args).toBe("--model glm-5")
     expect(spec.workspace).toBe("/srv/repos/mango")
   })
 
-  it("drops the stored effort when the provider changes", () => {
+  it("saves the provider default effort as null", () => {
     expect(botSpecFromForm(bot(), { ...FIELDS, provider: "other" }).effort).toBeNull()
+  })
+})
+
+describe("provider choices", () => {
+  it("hides the effort selector when the provider advertises no efforts", () => {
+    const html = renderToStaticMarkup(
+      <BotForm editing={null} place="host" providers={[{ id: "plain", label: "Plain", status: { state: "ready" }, efforts: [] }]} onSaved={noop} />,
+    )
+    expect(html).toContain("Provider")
+    expect(html).not.toContain('data-bot-field="effort"')
+  })
+
+  it("explains why a provider cannot be picked", () => {
+    expect(providerReason({ state: "ready" })).toBeNull()
+    expect(providerReason({ state: "needs-login", logins: [{ name: "demo", description: "Sign in", command: ["demo", "login"] }] })).toBe(
+      "Needs a login — see Settings",
+    )
+    expect(providerReason({ state: "not-found", command: "demo-acp", install: null })).toBe("Not installed")
+    expect(providerReason({ state: "cannot-start", error: "boom" })).toBe("Cannot start")
   })
 })

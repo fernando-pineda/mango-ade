@@ -13,7 +13,7 @@ import {
   type BotNotificationKind,
 } from "./bot-notifications"
 
-const KIND_BADGE: Record<BotNotificationKind, string> = { waiting: "Waiting", done: "Done" }
+const KIND_BADGE: Record<BotNotificationKind, string> = { done: "Done" }
 
 export function BotNotificationToasts({ className }: { className?: string }) {
   const toasts = botToastsStore.use((current) => current)

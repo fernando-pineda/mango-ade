@@ -64,17 +64,12 @@ describe("new terminal under an agent", () => {
       sessions: entries.map((each) => each.session),
     }
     placesStore.set({ places: [snapshot], sessions: new Map(entries.map((each) => [each.key, each])), displays: new Set() })
-    botsStore.set(new Map([["host", { bots: [{ bot: BOT, terminal: 10 }], providers: null, error: null, providersError: null }]]))
-  })
-
-  it("never asks the daemon to split the terminal of a bot", async () => {
-    await newTerminalTab("host:10")
-    expect(mocks.createSession).not.toHaveBeenCalled()
+    botsStore.set(new Map([["host", { bots: [{ bot: BOT, replying: false }], providers: null, error: null, providersError: null }]]))
   })
 
   it("splits the workers of a bot and plain sessions", async () => {
-    await newTerminalTab("host:11")
+    await newTerminalTab("host:10")
     await newTerminalTab("host:12")
-    expect(mocks.createSession.mock.calls.map(([request]) => request.parent)).toEqual([11, 12])
+    expect(mocks.createSession.mock.calls.map(([request]) => request.parent)).toEqual([10, 12])
   })
 })

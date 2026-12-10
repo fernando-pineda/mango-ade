@@ -58,6 +58,6 @@ export function listedBot(id: number, name: string, color = "#ff6a1a"): ListedBo
         extra_args: "",
       },
     },
-    terminal: null,
+    replying: false,
   }
 }

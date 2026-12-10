@@ -1,7 +1,7 @@
 import { RiAlertLine, RiCheckLine, RiFileCopyLine, RiRefreshLine, RiRobot2Line, RiTerminalBoxLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
-import { newAgent } from "@/actions"
+import { newTerminal } from "@/actions"
 import type { Provider } from "@/bots/ipc"
 import { botsStore, checkProviders, loadProviders, setProviderEnabled } from "@/bots/store"
 import { Button } from "@/components/base/buttons/button"
@@ -14,6 +14,7 @@ import { cx } from "@/utils/cx"
 import { placesStore } from "@/state/places"
 import { vaultRequestStore, viewStore } from "@/state/view"
 
+import { ComposableUiSetting } from "./composable-ui-setting"
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
 
@@ -46,7 +47,7 @@ function CommandLine({ place, name, command }: { place: PlaceId; name: string; c
         title="Run in a new terminal"
         type="button"
         onClick={() => {
-          void newAgent(place, name, null, command)
+          void newTerminal(place, name, null, command)
         }}
       >
         <RiTerminalBoxLine size={12} />
@@ -68,6 +69,10 @@ function statusLine(provider: Provider, placeLabel: string): Line {
       return { text: `add the vault entry ${status.entry} on ${placeLabel}`, tone: "muted" }
     case "vault-unreadable":
       return { text: `Failed: ${firstLine(status.error)}`, tone: "error" }
+    case "needs-login":
+      return { text: `Needs a login on ${placeLabel}`, tone: "muted" }
+    case "cannot-start":
+      return { text: `Cannot start on ${placeLabel}: ${firstLine(status.error)}`, tone: "error" }
   }
 }
 
@@ -80,6 +85,19 @@ function Extra({ place, provider }: { place: PlaceId; provider: Provider }) {
       <>
         <span>Install it with this command, then check again:</span>
         <CommandLine command={status.install} name={`install ${provider.label}`} place={place} />
+      </>
+    )
+  }
+  if (status.state === "needs-login") {
+    return (
+      <>
+        <span>Sign in with one of these commands, then check again:</span>
+        {status.logins.map((login) => (
+          <span key={login.name} className="flex flex-col gap-0.5" data-provider-login={login.name}>
+            <span>{login.description}</span>
+            <CommandLine command={login.command.join(" ")} name={`${provider.label} login`} place={place} />
+          </span>
+        ))}
       </>
     )
   }
@@ -211,6 +229,7 @@ export function ProvidersSection() {
           </Button>
         </SettingsRow>
       </SettingsGroup>
+      <ComposableUiSetting places={connected} />
       {connected.length === 0 ? <p className="text-text-secondary">No machine is connected.</p> : null}
       {connected.map((snapshot) => (
         <PlaceProviders

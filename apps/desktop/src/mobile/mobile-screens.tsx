@@ -1,11 +1,11 @@
 import { RiAddLine, RiCpuLine, RiDashboard3Line, RiDownloadCloud2Line, RiNotification3Line, RiPaletteLine, RiSearchLine, RiSparkling2Line, RiStackLine } from "@remixicon/react"
 import { useMemo, useState } from "react"
 
-import { newAgent, newBotWorker } from "@/actions"
+import { newBotWorker, newTerminal } from "@/actions"
 import { PlaceSwitch } from "@/components/place-switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
-import { ProviderPicker, sessionRequest, sessionTitle, TERMINAL_NAME, useAgentProviders } from "@/dialogs/new-agent-dialog"
+import { ProviderPicker, sessionRequest, sessionTitle, TERMINAL_NAME, useAgentProviders } from "@/dialogs/new-session-dialog"
 import { Button } from "@/components/base/buttons/button"
 import { PendingGlyph } from "@/components/pending-glyph"
 import { Input } from "@/components/base/input/input"
@@ -32,7 +32,6 @@ import { ProvidersSection } from "@/settings/providers-section"
 import { SkillSection } from "@/settings/skill-section"
 import { UpdatesSection } from "@/settings/updates-section"
 import { UsageSection } from "@/settings/usage-section"
-import type { SessionKind } from "@/state/new-session"
 import { placesStore } from "@/state/places"
 import { checkForUpdates, updatesStore } from "@/state/updates"
 import { settingsSectionStore, viewStore, type SettingsSection } from "@/state/view"
@@ -73,14 +72,12 @@ function RemotePlaceSwitch({
   return <PlaceSwitch places={remotes} value={place ?? undefined} onValueChange={onChange} />
 }
 
-export function MobileNewAgentDialog({
+export function MobileNewSessionDialog({
   open,
-  kind = "agent",
   onOpenChange,
   worker = null,
 }: {
   open: boolean
-  kind?: SessionKind
   onOpenChange: (open: boolean) => void
   worker?: { place: PlaceId; bot: number } | null
 }) {
@@ -94,8 +91,8 @@ export function MobileNewAgentDialog({
   const { place: chosenPlace, setPlace } = useChosenRemote(remotes)
   const place = worker?.place ?? chosenPlace
   const home = usePlaceHome(place ?? undefined)
-  const { providers, loading } = useAgentProviders(open && kind === "agent" ? (place ?? undefined) : undefined)
-  const request = sessionRequest(kind, name, line)
+  const { providers, loading } = useAgentProviders(open && worker !== null ? (place ?? undefined) : undefined)
+  const request = sessionRequest(worker !== null, name, line)
   const ready = request !== null && place !== null && !busy
 
   const reset = () => {
@@ -115,7 +112,7 @@ export function MobileNewAgentDialog({
       if (worker) {
         await newBotWorker(worker.place, worker.bot, request.name, cwd === "" ? null : cwd, request.line)
       } else {
-        await newAgent(place, request.name, cwd === "" ? null : cwd, request.line)
+        await newTerminal(place, request.name, cwd === "" ? null : cwd, request.line)
       }
       reset()
       onOpenChange(false)
@@ -134,7 +131,7 @@ export function MobileNewAgentDialog({
   return (
     <Modal isOpen={open} size="sm" onOpenChange={close}>
       <ModalHeader
-        title={`${sessionTitle(kind, worker !== null)}${place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}`}
+        title={`${sessionTitle(worker !== null)}${place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}`}
       >
         {worker ? null : (
           <div className="mt-2">
@@ -154,7 +151,7 @@ export function MobileNewAgentDialog({
             autoFocus
             label="Name"
             name="name"
-            placeholder={kind === "terminal" ? TERMINAL_NAME : "refactor-auth"}
+            placeholder={worker ? "refactor-auth" : TERMINAL_NAME}
             value={name}
             onChange={setName}
           />
@@ -166,7 +163,7 @@ export function MobileNewAgentDialog({
               <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
             )}
           </div>
-          {kind === "terminal" ? null : (
+          {worker === null ? null : (
             <>
               <ProviderPicker
                 loading={loading}
@@ -210,7 +207,7 @@ export function MobileNewAgentDialog({
             Cancel
           </Button>
           <Button aria-busy={busy || undefined} disabled={!ready || busy} leadingIcon={busy ? PendingGlyph : undefined} type="submit">
-            {busy ? "Starting…" : kind === "terminal" ? "Start terminal" : "Start agent"}
+            {busy ? "Starting…" : worker ? "Start worker" : "Start terminal"}
           </Button>
         </ModalFooter>
       </form>

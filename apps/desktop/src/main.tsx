@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client"
 
 import { browserOpened, splitBeside } from "@/actions"
 import { App } from "@/app"
+import { receiveReport } from "@/bots/chat-store"
+import { onBotReport } from "@/bots/ipc"
 import "@/index.css"
 import { onBrowserOpened, onSplit } from "@/lib/ipc"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
@@ -45,6 +47,8 @@ onSplit(splitBeside).catch((error: unknown) => {
 onBrowserOpened(browserOpened).catch((error: unknown) => {
   console.error(error)
 })
+
+onBotReport(receiveReport).catch(report)
 
 if (!IS_MOBILE) startAppZoom().catch(report)
 
