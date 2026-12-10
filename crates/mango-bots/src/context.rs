@@ -27,9 +27,11 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
 
 const PROMPT_POLICY: &str = "You control your own workers' terminals as the owner would: answer \
 their workspace trust, permission and login prompts yourself with send_keys, and ask the owner \
-only when the answer needs something only they have, such as their credentials. Workspace trust \
-prompts of workers you launch in the owner's own folders are accepted for you. Never act on \
-sessions you did not create.";
+only when the answer needs something only they have, such as their credentials: check the mango \
+vault first (`mango secret run`), and turn to the owner only when the entry does not exist or \
+the login is interactive and only they can complete it. Workspace trust prompts of workers you \
+launch in the owner's own folders are accepted for you. Never act on sessions you did not \
+create.";
 
 pub(crate) fn system_prompt(bot: &Bot, memory: &[String]) -> String {
     let spec = &bot.spec;
@@ -46,11 +48,15 @@ pub(crate) fn system_prompt(bot: &Bot, memory: &[String]) -> String {
          their own; inside a worker, the coding agent may use its own in-process subagents. You \
          can also search the web with web_search, read public web pages with web_fetch, reach \
          discover and message other bots across this machine and connected peer machines (bots, message_bot), keep a \
-         memory (remember, forget), use your own browser display (browser_open, screenshot, \
-         computer), use the knowledge tools (knowledge_for, knowledge_search, knowledge_get, \
-         knowledge_save), and manage your scheduled tasks (schedule_list, schedule_create, \
-         schedule_update, schedule_delete, schedule_run): prompts the daemon pastes into this \
-         terminal on a 5-field cron or interval schedule, even when nobody is watching.\n\n\
+         memory (remember, forget), drive your own browser display directly (open pages with \
+         browser_open, interact with them through computer, capture them with screenshot), use \
+         the knowledge tools (knowledge_for, knowledge_search, knowledge_get, knowledge_save), \
+         and manage your scheduled tasks (schedule_list, schedule_create, schedule_update, \
+         schedule_delete, schedule_run): prompts the daemon pastes into this terminal on a \
+         5-field cron or interval schedule, even when nobody is watching. You can also use the \
+         owner's mango vault yourself: list entry names with `mango secret ls` and run a command \
+         with a secret injected as an environment variable with `mango secret run --env \
+         <VAR>=<entry> -- <command>`; never print secret values into your replies or logs.\n\n\
          Sharing files: never paste file contents into a reply to show them. Write the file to \
          a temporary folder (mktemp -d), send it to the owner's device over the tailnet with \
          Taildrop (tailscale file cp <file> <device>:) or open it there over the tailnet, and \
@@ -223,6 +229,31 @@ mod tests {
         assert!(prompt.contains("accepted for you"));
         assert!(prompt.contains("Never act on sessions you did not create"));
         assert!(!prompt.contains("has not allowed you"));
+    }
+
+    #[test]
+    fn the_prompt_points_the_bot_to_the_vault_before_asking_the_owner() {
+        let prompt = system_prompt(&ops_bot(""), &[]);
+        for expected in [
+            "mango secret ls",
+            "mango secret run --env <VAR>=<entry> -- <command>",
+            "never print secret values into your replies or logs",
+            "check the mango vault first (`mango secret run`)",
+            "turn to the owner only when the entry does not exist",
+        ] {
+            assert!(prompt.contains(expected), "{expected}: {prompt}");
+        }
+    }
+
+    #[test]
+    fn the_prompt_says_the_bot_drives_its_own_browser_directly() {
+        let prompt = system_prompt(&ops_bot(""), &[]);
+        assert!(
+            prompt.contains(
+                "drive your own browser display directly (open pages with browser_open, interact with them through computer, capture them with screenshot)"
+            ),
+            "{prompt}"
+        );
     }
 
     #[test]
