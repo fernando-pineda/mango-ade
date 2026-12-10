@@ -158,3 +158,42 @@ describe("tool registry and legacy bun-tools cleanup", () => {
     expect(uninstallOut).not.toContain("history");
   });
 });
+
+describe("user orchestration roster survives install and update", () => {
+  test("install and reinstall keep orchestration.json, plain uninstall keeps it, --purge removes it", () => {
+    createFakeBin("claude");
+    const configRoot = join(tempDir, ".config", "mango-tools");
+    const rosterFile = join(configRoot, "orchestration.json");
+    const roster = JSON.stringify({ levels: { Low: { worker: "my-cli --cheap" } }, rules: ["mine"] });
+    const localBin = join(tempDir, ".local", "bin");
+    mkdirSync(localBin, { recursive: true });
+    const env = {
+      HOME: tempDir,
+      XDG_CONFIG_HOME: join(tempDir, ".config"),
+      XDG_DATA_HOME: join(tempDir, ".local", "share"),
+      XDG_CACHE_HOME: join(tempDir, ".cache"),
+      XDG_STATE_HOME: join(tempDir, ".local", "state"),
+      PATH: [localBin, fakeBin, dirname(BUN_BIN), dirname(GIT_BIN)].join(delimiter),
+    };
+    const setup = (...args: string[]) => {
+      const res = Bun.spawnSync([BUN_BIN, SETUP_ENTRY, ...args], { env, stdout: "pipe", stderr: "pipe" });
+      expect(res.exitCode, res.stdout.toString() + res.stderr.toString()).toBe(0);
+      return res.stdout.toString();
+    };
+
+    mkdirSync(configRoot, { recursive: true });
+    writeFileSync(rosterFile, roster);
+    expect(setup("--tools", "mango-orchestration", "--providers", "claude")).toContain("orchestration roster");
+    expect(readFileSync(rosterFile, "utf8")).toBe(roster);
+    setup("--tools", "mango-orchestration,mango-mem", "--providers", "claude");
+    expect(readFileSync(rosterFile, "utf8")).toBe(roster);
+
+    setup("--uninstall");
+    expect(existsSync(join(configRoot, "core"))).toBe(false);
+    expect(readFileSync(rosterFile, "utf8")).toBe(roster);
+
+    setup("--tools", "mango-orchestration", "--providers", "claude");
+    setup("--uninstall", "--purge");
+    expect(existsSync(rosterFile)).toBe(false);
+  }, 60_000);
+});

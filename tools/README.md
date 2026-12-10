@@ -85,7 +85,7 @@ The installer copies the selected tools to `~/.config/mango-tools/`, registers h
 | `mango-ade` | The `mango` skill (`skill/mango/SKILL.md`) for driving Mango sessions, messages, displays, and secrets. Installs skill only. |
 | `de-slop-communication` | Direct, verified writing rules for replies and user-facing messages. Installs skill, session rule, and turn reminder. |
 | `coding-best-practices` | Coding rules, stack best-practice skill discovery via `npx skills`, and a per-project review pack. Installs skill, session rule, and turn reminder. |
-| `mango-orchestration` | Task triage with a single-session worktree worker model per complexity level and workspace hygiene rules. Installs session rule and turn reminder; each task gets one worker session that owns recon, plan, code, one review of the full diff, checks and the PR, with native subagents only as optional helpers and a short reason behind each rule; worker sessions (`MANGO_ROLE`, `MANGO_PARENT` or a bot's `MANGO_BOT`) are told to look up `mango-mem` and `mango-wiki` before a task and to save decisions, corrections, lessons and E2E outcomes before reporting; on `claude` and `vibe` workers it also drains `mango inbox` after each tool call (PostToolUse/post_tool `additionalContext`), so `mango send <session> "..."` reaches a busy worker. Model table lives in `mango-orchestration/providers/<harness>.json` (Claude 5.5 family for `claude` and `opencode`). |
+| `mango-orchestration` | Task triage with a single-session worktree worker model per complexity level and workspace hygiene rules. Installs session rule and turn reminder; each task gets one worker session that owns recon, plan, code, one review of the full diff, checks and the PR, with native subagents only as optional helpers and a short reason behind each rule; worker sessions (`MANGO_ROLE`, `MANGO_PARENT` or a bot's `MANGO_BOT`) are told to look up `mango-mem` and `mango-wiki` before a task and to save decisions, corrections, lessons and E2E outcomes before reporting; on `claude` and `vibe` workers it also drains `mango inbox` after each tool call (PostToolUse/post_tool `additionalContext`), so `mango send <session> "..."` reaches a busy worker. Built-in model tables live in `mango-orchestration/providers/<harness>.json` (Claude 5.5 family for `claude` and `opencode`); workers go to the best provider available on the machine, and a user roster in `~/.config/mango-tools/orchestration.json` replaces them entirely (see [Orchestration roster](#orchestration-roster)). |
 
 ## CLI Reference
 
@@ -99,10 +99,38 @@ mango-tools --off mango-mem             # pause rules and gates for one tool
 mango-tools --on [tool]                 # resume all tools or one tool
 mango-tools --stats                     # show turns and tool calls per turn by active tool set
 mango-tools --uninstall mango-mem       # remove one tool (saved data stays in ~/.config/mango-tools)
-mango-tools --uninstall                 # remove all tools, hooks, and launchers (keeps memories and review packs)
+mango-tools --uninstall                 # remove all tools, hooks, and launchers (keeps memories, review packs and orchestration.json)
 mango-tools --uninstall --purge         # remove everything including memories, cache, and stats
 mango-tools --help                      # print full usage
 ```
+
+### Orchestration roster
+
+Without a user roster, the coordinator session keeps its own harness for triage and sends workers to the best provider available in Mango on this machine. A provider is available when its CLI is on `PATH` and `~/.config/mango/providers.toml` (`$XDG_CONFIG_HOME/mango/providers.toml`) does not set `enabled = false` for it; a malformed `providers.toml` is ignored, as the Mango daemon does. The first available provider in the order `claude`, `codex`, `opencode`, `antigravity`, `gemini`, `cursor`, `vibe` supplies the worker launch line, the model per level and the advisor. With none available, the coordinator's own harness profile is used.
+
+To use your own roster, write `~/.config/mango-tools/orchestration.json` (`$XDG_CONFIG_HOME/mango-tools/orchestration.json`). When the file exists, the built-in provider tables are ignored on every harness (`antigravity`, `claude`, `codex`, ...), for coordinator sessions and for worker sessions (`MANGO_ROLE`, `MANGO_PARENT`, `MANGO_BOT`). Every field is optional:
+
+| Field | Used for |
+| --- | --- |
+| `levels` | Triage levels in order, each `{ "when", "worker", "reviewer", "subagents" }`. Custom levels such as `Cyber` are allowed; `Low`, `Medium` and `Large` get a default `when`. Coordinators get the full table with the `worker` launch command; workers get each level's `reviewer` and `subagents`. Without `levels`, triage uses `Low`, `Medium` and `Large` and no launch table is emitted. |
+| `advisor` | Who to consult when a design decision is unclear or after a second failed review (coordinators). |
+| `subagent` | Text naming the native subagents workers may use. |
+| `rules` | Extra rule lines emitted to coordinators and workers. |
+
+```json
+{
+  "levels": {
+    "Low": { "worker": "mango session new --name <task> --cwd <worktree> -- claude --model claude-sonnet-5-5 --effort medium \"Read your brief at <path> and start.\"", "reviewer": "reviewer (Opus 5.5)" },
+    "Large": { "worker": "mango session new --name <task> --cwd <worktree> -- claude --model claude-opus-5-5 --effort medium \"Read your brief at <path> and start.\"", "reviewer": "reviewer (Opus 5.5)", "subagents": "Haiku 5.5 explorers" },
+    "Cyber": { "when": "security work at any size", "worker": "mango session new --name <task> --cwd <worktree> -- codex --model gpt-5.4 \"Read your brief at <path> and start.\"" }
+  },
+  "advisor": "claude-opus-5-5",
+  "subagent": "the reviewer and explorers your level names",
+  "rules": ["Never launch workers on a provider outside this roster."]
+}
+```
+
+The installer and `mango-tools --update` never touch this file, `mango-tools --uninstall` keeps it, and only `--uninstall --purge` removes it. `mango-tools --doctor` reports whether it is in use and fails when it is not valid JSON; a session started with an invalid file gets one line naming the error instead of a roster.
 
 ### Markdown Memories (`mango-mem` / `mango-tools mem`)
 
@@ -188,7 +216,7 @@ All installed code, memories, wiki pages, review packs, and metrics stay outside
 
 | Path | Contents |
 | --- | --- |
-| `~/.config/mango-tools/` | Installed tools, `memory/<project>/`, `wiki/<project>/`, `packs/<project>/`, `tools.json`, `providers.json` |
+| `~/.config/mango-tools/` | Installed tools, `memory/<project>/`, `wiki/<project>/`, `packs/<project>/`, `tools.json`, `providers.json`, optional `orchestration.json` user roster |
 | `~/.local/state/mango-tools/` | Per-conversation measurements used by `mango-tools --stats` |
 | `~/.local/bin/mango-tools` | Launcher script (`~/.bun/bin/mango-tools` fallback) |
 | `~/.local/bin/mango-mem` | Launcher script when `mango-mem` is installed |

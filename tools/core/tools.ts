@@ -31,7 +31,7 @@ export type Tool = {
   needs?: string[];
   checks?: () => Check[];
   skill?: { name: string; file: string };
-  session?: (ctx: Context) => string;
+  session?: (ctx: Context) => string | Promise<string>;
   brief?: (ctx: Context) => string | null | void;
   reminder?: (ctx: Context) => string;
   gates?: Call["kind"][];
