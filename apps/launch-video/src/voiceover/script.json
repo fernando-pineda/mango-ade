@@ -1,7 +1,5 @@
 {
-  "voice": "en-US-Chirp3-HD-Charon",
-  "languageCode": "en-US",
-  "speakingRate": 1,
+  "voice": "Aoede",
   "lines": [
     {
       "id": "hook",

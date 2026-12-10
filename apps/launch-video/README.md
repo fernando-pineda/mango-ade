@@ -1,6 +1,6 @@
 # Meet Mango (launch video)
 
-Remotion project for **Meet Mango**, the Mango 2.0 product video (`1920x1080`, `30fps`, H.264 + AAC, about 53 s). Every app screen in it is a real capture of `apps/desktop` rendered by Vite with a mocked Tauri IPC; the narration is generated with Google Cloud Text-to-Speech (Chirp 3: HD).
+Remotion project for **Meet Mango**, the Mango 2.0 product video (`1920x1080`, `30fps`, H.264 + AAC, about 55 s). Every app screen in it is a real capture of `apps/desktop` rendered by Vite with a mocked Tauri IPC; the narration is a female voice from Gemini TTS (`gemini-3.8-flash-tts`) and the background music is generated with Lyria (`lyria-002`), both on Vertex AI.
 
 ## Workflow
 
@@ -8,6 +8,7 @@ Remotion project for **Meet Mango**, the Mango 2.0 product video (`1920x1080`, `
 cd apps/launch-video
 bun install
 bun run voiceover    # Narration clips + timing manifest
+bun run music        # Background music bed
 bun run capture      # Real Desktop (dark + light) and iOS captures
 bun run render       # out/meet-mango.mp4
 bun run poster       # out/meet-mango-poster.png
@@ -18,12 +19,15 @@ bun run export:web   # Landing screenshots, web MP4 and poster in apps/web/publi
 
 ## Voiceover
 
-`scripts/generate-voiceover.mjs` reads the lines in `src/voiceover/script.json`, synthesizes each one with the `en-US-Chirp3-HD-*` voice set there through `POST https://texttospeech.googleapis.com/v1/text:synthesize`, trims silence, measures loudness on the whole narration and applies one linear `loudnorm` pass (`I=-16:TP=-1.5:LRA=11`) to every clip. It writes `public/audio/vo-<scene>.wav` and `src/voiceover/manifest.json` with the exact `ffprobe` duration of each clip; `src/timeline.ts` sizes every scene from those durations.
+`scripts/generate-voiceover.mjs` reads the lines in `src/voiceover/script.json` and synthesizes each one with the prebuilt voice set there (`Aoede`) through `gemini-3.8-flash-tts` (`location: global`, `:generateContent`, `responseModalities: ["AUDIO"]`). The prompt is the spoken text only: style instructions would be read aloud and `systemInstruction` is rejected. The script trims silence, measures loudness on the whole narration and applies one linear `loudnorm` pass (`I=-16:TP=-1.5:LRA=11`) to every clip. It writes `public/audio/vo-<scene>.wav` and `src/voiceover/manifest.json` with the exact `ffprobe` duration of each clip; `src/timeline.ts` sizes every scene from those durations.
 
-Credentials are read at runtime and never written anywhere:
+## Music
 
-- `GOOGLE_APPLICATION_CREDENTIALS`, or the first `authorized_user` file among `~/.config/gcloud/application_default_credentials.json` and `~/.config/gcloud/legacy_credentials/*/adc.json` (run `gcloud auth application-default login` once).
-- `GOOGLE_CLOUD_QUOTA_PROJECT`: the project billed for Text-to-Speech, sent as `x-goog-user-project`.
+`scripts/generate-music.mjs` generates two instrumental takes with `lyria-002` (`location: us-central1`, `:predict`, 48 kHz stereo, about 33 s each), joins them with a 4 s crossfade and normalizes the result to `I=-20` LUFS in `public/audio/music-bed.mp3`. `src/timeline.ts` (`musicVolume`) fades the bed in over the first 1.6 s, ducks it under every narration clip, lets it swell slightly between clips and fades it out after the outro line, so the voice stays at about -16 LUFS with the music 6 to 10 dB below it.
+
+## Credentials
+
+Both scripts call Vertex AI with a service account key read at runtime and never written anywhere: `GOOGLE_APPLICATION_CREDENTIALS`, or the `DEFAULT_KEY` file in `scripts/gcp.mjs` when unset. The key's `project_id` is the project billed for the calls and needs `roles/aiplatform.user`.
 
 ## Captures
 

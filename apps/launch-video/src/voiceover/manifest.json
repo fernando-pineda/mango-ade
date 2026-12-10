@@ -1,43 +1,43 @@
 {
-  "voice": "en-US-Chirp3-HD-Charon",
-  "model": "Chirp 3: HD",
+  "voice": "Aoede",
+  "model": "gemini-3.8-flash-tts",
   "loudness": "I=-16:TP=-1.5:LRA=11",
   "clips": [
     {
       "id": "hook",
       "text": "Meet Mango. The workspace built for orchestrating coding agents across your Mac, your VPS, and your iPhone.",
       "file": "audio/vo-hook.wav",
-      "durationInSeconds": 6.04
+      "durationInSeconds": 7.57
     },
     {
       "id": "workspace",
       "text": "Persistent orchestrator agents come alive with expressive animated avatars, live terminals, and split panes, in light or dark.",
       "file": "audio/vo-workspace.wav",
-      "durationInSeconds": 7.6
+      "durationInSeconds": 9.14
     },
     {
       "id": "tasks",
       "text": "Agents create tasks and assign a live worker to every card. Work moves from Backlog to In Progress, Review, and Done, while scheduled tasks run on their own.",
       "file": "audio/vo-tasks.wav",
-      "durationInSeconds": 9.738
+      "durationInSeconds": 10.075
     },
     {
       "id": "browser",
       "text": "A floating browser lets you watch your agent browse live, right beside its terminal. Take over in one click whenever you need to.",
       "file": "audio/vo-browser.wav",
-      "durationInSeconds": 7.099
+      "durationInSeconds": 6.78
     },
     {
       "id": "mobile",
       "text": "On your iPhone, check in over Tailscale QUIC: live terminals, the Tasks board, and instant handoff back to your desk.",
       "file": "audio/vo-mobile.wav",
-      "durationInSeconds": 6.92
+      "durationInSeconds": 6.795
     },
     {
       "id": "outro",
       "text": "Meet Mango two point oh. One-line install, native on macOS and iOS, and zero cloud lock-in.",
       "file": "audio/vo-outro.wav",
-      "durationInSeconds": 8.222
+      "durationInSeconds": 7.766
     }
   ]
 }

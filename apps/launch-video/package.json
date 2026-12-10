@@ -5,6 +5,7 @@
   "scripts": {
     "capture": "node scripts/capture-real-app.mjs",
     "voiceover": "node scripts/generate-voiceover.mjs",
+    "music": "node scripts/generate-music.mjs",
     "studio": "remotion studio",
     "typecheck": "tsc --noEmit",
     "build": "remotion bundle src/index.ts",

@@ -7,7 +7,7 @@ import { MobileScene } from "./scenes/MobileScene";
 import { OutroScene } from "./scenes/OutroScene";
 import { TasksScene } from "./scenes/TasksScene";
 import { WorkspaceScene } from "./scenes/WorkspaceScene";
-import { SCENES, type SceneId } from "./timeline";
+import { SCENES, musicVolume, type SceneId } from "./timeline";
 
 const SCENE_COMPONENTS: Record<SceneId, React.FC> = {
   hook: HookScene,
@@ -21,6 +21,7 @@ const SCENE_COMPONENTS: Record<SceneId, React.FC> = {
 export const MeetMango: React.FC = () => (
   <AbsoluteFill>
     <Backdrop />
+    <Html5Audio src={staticFile("audio/music-bed.mp3")} volume={musicVolume} />
     <Series>
       {SCENES.map((scene) => {
         const Scene = SCENE_COMPONENTS[scene.id];
