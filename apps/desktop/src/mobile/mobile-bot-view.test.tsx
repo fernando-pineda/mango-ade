@@ -507,6 +507,7 @@ vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvat
 
 vi.mock("@/components/application/agent-thinking/agent-thinking", () => ({ AgentThinking: () => null }))
 
+import { chatsStore } from "@/bots/chat-store"
 import { setBotDraft } from "@/bots/drafts"
 import {
   botHistory,
@@ -544,6 +545,7 @@ async function flush() {
 describe("MobileBotView header actions menu", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    chatsStore.set(new Map())
     botEditorStore.set(null)
     botDeletionStore.set(null)
     placesStore.set({
@@ -712,6 +714,7 @@ describe("MobileBotView header actions menu", () => {
               action: { name: "prompt_agent", agent: 4, text: "run the unit tests" },
               outcome: { type: "text", text: "queued behind the build" },
             },
+            { type: "text", text: "Now searching the docs." },
             {
               type: "tool",
               call: 2,
@@ -777,6 +780,98 @@ describe("MobileBotView header actions menu", () => {
       expect(headerOf(0)?.getAttribute("aria-expanded")).toBe("false")
       expect(harness.container.querySelector("[data-tool-details]")).toBeNull()
       expect(harness.container.textContent).not.toContain("Sources")
+    } finally {
+      await act(async () => {
+        if (second === null) first.unmount()
+        else second.unmount()
+        await flush()
+      })
+    }
+  })
+
+  it("stacks consecutive calls into one collapsed row that opens in place and stays open across a remount", async () => {
+    vi.mocked(botHistory).mockResolvedValue({
+      messages: [
+        {
+          role: "assistant",
+          parts: [
+            { type: "reasoning", text: "Plan the check" },
+            {
+              type: "tool",
+              call: 11,
+              action: { name: "prompt_agent", agent: 4, text: "run the unit tests" },
+              outcome: { type: "text", text: "queued behind the build" },
+            },
+            { type: "tool", call: 12, action: { name: "wait_agent", agent: 4, seconds: 5 }, outcome: { type: "failed", reason: "worker is gone" } },
+            { type: "text", text: "All done." },
+          ],
+          sentAtMs: 1,
+        },
+      ],
+      replying: null,
+      queue: [],
+    })
+    const render = async (root: ReturnType<typeof createRoot>) => {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+    }
+    const trigger = () => harness.container.querySelector("[data-tool-stack]")?.querySelector("button")
+    const rowButton = (selector: string, index: number) => harness.container.querySelectorAll(selector)[index]?.querySelector("button")
+    const first = createRoot(harness.container as unknown as HTMLElement)
+    let second: ReturnType<typeof createRoot> | null = null
+    try {
+      await render(first)
+
+      expect(trigger()?.getAttribute("aria-expanded")).toBe("false")
+      expect(harness.container.textContent).toContain("Thought · 2 tools")
+      expect(harness.container.textContent).toContain("1 failed")
+      expect(harness.container.querySelector("[data-tool]")).toBeNull()
+      expect(harness.container.querySelector("[data-tool-stack-list]")).toBeNull()
+
+      await act(async () => {
+        trigger()?.click()
+        await flush()
+      })
+
+      expect(trigger()?.getAttribute("aria-expanded")).toBe("true")
+      expect(harness.container.querySelector("[data-tool-stack-list]")).not.toBeNull()
+      expect(harness.container.querySelectorAll("[data-tool]")).toHaveLength(2)
+      expect(harness.container.querySelector("[data-tool-details]")).toBeNull()
+      expect(harness.container.textContent).not.toContain("Plan the check")
+
+      await act(async () => {
+        rowButton("[data-tool]", 0)?.click()
+        rowButton("[data-part]", 0)?.click()
+        await flush()
+      })
+
+      expect(harness.container.querySelectorAll("[data-tool-details]")).toHaveLength(1)
+      expect(harness.container.querySelector("[data-tool-details]")?.textContent).toContain("run the unit tests")
+      expect(harness.container.textContent).toContain("Plan the check")
+
+      await act(async () => {
+        first.unmount()
+        await flush()
+      })
+      second = createRoot(harness.container as unknown as HTMLElement)
+      await render(second)
+
+      expect(trigger()?.getAttribute("aria-expanded")).toBe("true")
+      expect(harness.container.querySelectorAll("[data-tool]")).toHaveLength(2)
+      expect(harness.container.querySelectorAll("[data-tool-details]")).toHaveLength(1)
+      expect(harness.container.textContent).toContain("Plan the check")
+
+      await act(async () => {
+        rowButton("[data-tool]", 0)?.click()
+        rowButton("[data-part]", 0)?.click()
+        trigger()?.click()
+        await flush()
+      })
+
+      expect(trigger()?.getAttribute("aria-expanded")).toBe("false")
+      expect(harness.container.querySelector("[data-tool-stack-list]")).toBeNull()
     } finally {
       await act(async () => {
         if (second === null) first.unmount()

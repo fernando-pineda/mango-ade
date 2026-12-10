@@ -1,13 +1,25 @@
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 
 import type { ActionDto, OutcomeDto, PartDto } from "./ipc"
-import { ToolRow } from "./tool-row"
+import { setToolOpen, ToolRow } from "./tool-row"
 
 const owner = { place: "host" as const, bot: 1 }
 
-const html = (action: ActionDto, outcome: OutcomeDto | null, live = false) =>
-  renderToStaticMarkup(<ToolRow live={live} owner={owner} part={{ type: "tool", call: 1, action, outcome } satisfies Extract<PartDto, { type: "tool" }>} />)
+const opened: string[] = []
+
+const openCall = (call: number) => {
+  const key = `host:1:${String(call)}`
+  opened.push(key)
+  setToolOpen(key, true)
+}
+
+afterEach(() => {
+  for (const key of opened.splice(0)) setToolOpen(key, false)
+})
+
+const html = (action: ActionDto, outcome: OutcomeDto | null, live = false, animate?: boolean) =>
+  renderToStaticMarkup(<ToolRow animate={animate} live={live} owner={owner} part={{ type: "tool", call: 1, action, outcome } satisfies Extract<PartDto, { type: "tool" }>} />)
 
 describe("ToolRow", () => {
   it("routes web search calls to the research trail with every source linked", () => {
@@ -38,6 +50,7 @@ describe("ToolRow", () => {
   })
 
   it("renders other tools as a task with chips and the landed title", () => {
+    openCall(1)
     const out = html({ name: "prompt_agent", agent: 4, text: "run tests" }, { type: "text", text: "queued" })
     expect(out).toContain('data-tool="prompt_agent"')
     expect(out).toContain("Prompted worker 4")
@@ -58,7 +71,46 @@ describe("ToolRow", () => {
     }
   })
 
+  it("does not mount the steps behind a collapsed call", () => {
+    const finished = html({ name: "prompt_agent", agent: 4, text: "run tests" }, { type: "text", text: "queued" })
+    const running = html({ name: "prompt_agent", agent: 4, text: "run tests" }, null, true)
+    for (const out of [finished, running]) {
+      expect(out).toContain("Prompt")
+      expect(out).not.toContain("<ul")
+      expect(out).not.toContain("run tests")
+      expect(out).not.toContain("Worker 4")
+    }
+    openCall(1)
+    expect(html({ name: "prompt_agent", agent: 4, text: "run tests" }, { type: "text", text: "queued" })).toContain("<ul")
+  })
+
+  it("starts a collapsed call at its final height, not stretched open", () => {
+    const out = html({ name: "prompt_agent", agent: 4, text: "run tests" }, { type: "text", text: "queued" })
+    expect(out).toContain('style="height:0px;opacity:0"')
+  })
+
+  it("keeps a single collapsed header compact so the chevron sits beside the title", () => {
+    const task = html({ name: "prompt_agent", agent: 4, text: "run tests" }, { type: "text", text: "queued" })
+    expect(task).toContain("w-fit max-w-full")
+    expect(task).not.toContain("group flex w-full")
+    const search = html({ name: "web_search", query: "q", max_results: 3 }, { type: "text", text: "Title: A\nURL: https://a.dev/x" })
+    expect(search).toContain("relative flex w-fit max-w-full items-start gap-1")
+  })
+
+  it("plays the entrance reveal only while the call is live, and never for settled history", () => {
+    const action: ActionDto = { name: "prompt_agent", agent: 4, text: "run tests" }
+    expect(html(action, null, true)).toContain("blur(6px)")
+    expect(html(action, { type: "text", text: "queued" })).not.toContain("blur(6px)")
+    expect(html(action, { type: "text", text: "queued" })).toContain("opacity:1;height:auto")
+    expect(html(action, null, true, false)).not.toContain("blur(6px)")
+    expect(html(action, { type: "text", text: "queued" }, false, true)).toContain("blur(6px)")
+    const search: ActionDto = { name: "web_search", query: "q", max_results: 3 }
+    expect(html(search, null, true)).toContain("blur(6px)")
+    expect(html(search, { type: "text", text: "Title: A\nURL: https://a.dev/x" })).not.toContain("blur(6px)")
+  })
+
   it("marks a failed call with the error tone and reason", () => {
+    openCall(1)
     const out = html({ name: "wait_agent", agent: 9, seconds: 5 }, { type: "failed", reason: "worker is gone" })
     expect(out).toContain('data-tool-state="failed"')
     expect(out).toContain("Waiting for worker 9 failed")
@@ -67,6 +119,7 @@ describe("ToolRow", () => {
   })
 
   it("contains long unbroken text so mobile never scrolls sideways", () => {
+    openCall(1)
     const out = html({ name: "tool_call", tool: "read_file", input: JSON.stringify({ path: "a".repeat(300) }) }, null, true)
     expect(out).toContain("wrap-anywhere")
     expect(out).toContain("min-w-0")

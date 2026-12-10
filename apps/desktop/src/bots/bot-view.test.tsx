@@ -95,7 +95,7 @@ describe("BotView", () => {
     expect(html).not.toContain("data-bot-terminal")
   })
 
-  it("renders owner and agent turns with every tool call as its own row, reasoning and composable UI in order", () => {
+  it("renders owner and agent turns with consecutive thoughts and tool calls stacked into one row, text and composable UI in order", () => {
     showAgent({
       messages: [
         { role: "user", parts: [{ type: "text", text: "Check the release" }], sentAtMs: 1 },
@@ -117,12 +117,12 @@ describe("BotView", () => {
 
     expect(html).toContain('data-message="user"')
     expect(html).toContain("Check the release")
-    expect(html.match(/data-tool="/g)).toHaveLength(2)
-    expect(html).toContain('data-tool="agents"')
-    expect(html).toContain('data-tool="read_agent"')
-    expect(html).toContain("Read worker 12")
-    expect(html).toContain('data-part="reasoning"')
+    expect(html.match(/data-tool-stack=/g)).toHaveLength(1)
+    expect(html).toContain("Thought · 2 tools")
+    expect(html).not.toContain("data-tool=")
+    expect(html).not.toContain('data-part="reasoning"')
     expect(html).not.toContain("×2")
+    expect(html.indexOf("Thought · 2 tools")).toBeLessThan(html.indexOf("Everything is green."))
     expect(html.indexOf("Everything is green.")).toBeLessThan(html.indexOf('data-ui="callout"'))
   })
 

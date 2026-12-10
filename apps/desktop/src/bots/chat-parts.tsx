@@ -1,44 +1,15 @@
-import { RiArrowRightSLine, RiBrainLine, RiFileTextLine } from "@remixicon/react"
-import { useState, type CSSProperties } from "react"
+import { RiFileTextLine } from "@remixicon/react"
 
 import { StreamedText } from "@/components/application/agent-chat/agent-chat-message"
 import { formatAttachmentSize } from "@/components/ai-elements/prompt-attachments"
-import type { PlaceId } from "@/lib/ipc"
-import { cx } from "@/utils/cx"
 
 import { useMediaUrl } from "./attachment-url"
 import { ComposableUi } from "./composable-ui"
 import type { PartDto } from "./ipc"
-import { ToolRow } from "./tool-row"
-
-type Owner = { place: PlaceId; bot: number }
-
-const THINKING_TONE: CSSProperties & { "--bui-agent-thinking-tone": string } = { "--bui-agent-thinking-tone": "var(--color-text-tertiary)" }
-
-export function ReasoningBlock({ text, live }: { text: string; live: boolean }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div className="flex max-w-full min-w-0 flex-col" data-part="reasoning">
-      <button
-        aria-expanded={open}
-        className="flex w-fit items-center gap-1.5 rounded-md text-caption-1-medium text-text-tertiary outline-none transition-colors hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-        type="button"
-        onClick={() => {
-          setOpen((current) => !current)
-        }}
-      >
-        <RiBrainLine aria-hidden className="size-3.5" />
-        <span className={cx(live && "bui-agent-thinking-label")} style={live ? THINKING_TONE : undefined}>
-          {live ? "Thinking" : "Thought"}
-        </span>
-        <RiArrowRightSLine aria-hidden className={cx("size-3.5 transition-transform", open && "rotate-90")} />
-      </button>
-      {open ? (
-        <p className="mt-1 border-s-2 border-separator-border ps-3 whitespace-pre-wrap text-body-2-regular text-text-secondary [overflow-wrap:anywhere]">{text}</p>
-      ) : null}
-    </div>
-  )
-}
+import { ReasoningBlock } from "./reasoning-block"
+import { ToolRow, type Owner } from "./tool-row"
+import { ToolStack } from "./tool-stack"
+import { groupParts, type PartGroup } from "./tool-parts"
 
 function AttachmentChip({ name, mimeType, size }: { name: string | undefined; mimeType: string; size: number }) {
   return (
@@ -59,7 +30,7 @@ function StoredVideo({ owner, part }: { owner: Owner; part: Extract<PartDto, { t
 export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; live: boolean }) {
   switch (part.type) {
     case "text":
-      return <StreamedText text={part.text} />
+      return <StreamedText animate={live} text={part.text} />
     case "reasoning":
       return <ReasoningBlock live={live} text={part.text} />
     case "tool":
@@ -75,12 +46,28 @@ export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; l
   }
 }
 
-export function AssistantParts({ owner, parts, live }: { owner: Owner; parts: readonly PartDto[]; live: boolean }) {
+function stackKey(owner: Owner, messageKey: string, group: Extract<PartGroup, { type: "stack" }>): string {
+  const first = group.parts.find((part) => part.type === "tool")
+  const prefix = `${owner.place}:${String(owner.bot)}`
+  return first === undefined ? `${prefix}:${messageKey}:${String(group.index)}` : `${prefix}:stack:${String(first.call)}`
+}
+
+export function AssistantParts({ owner, parts, live, messageKey }: { owner: Owner; parts: readonly PartDto[]; live: boolean; messageKey: string }) {
   return (
     <div className="flex max-w-full min-w-0 flex-col gap-3 overflow-x-hidden px-1" data-message="assistant">
-      {parts.map((part, index) => (
-        <PartView key={`${part.type}-${String(index)}`} live={live && index === parts.length - 1} owner={owner} part={part} />
-      ))}
+      {groupParts(parts).map((group) =>
+        group.type === "stack" ? (
+          <ToolStack
+            key={`stack-${String(group.index)}`}
+            live={live && group.index + group.parts.length === parts.length}
+            owner={owner}
+            parts={group.parts}
+            stackKey={stackKey(owner, messageKey, group)}
+          />
+        ) : (
+          <PartView key={`${group.part.type}-${String(group.index)}`} live={live && group.index === parts.length - 1} owner={owner} part={group.part} />
+        ),
+      )}
     </div>
   )
 }

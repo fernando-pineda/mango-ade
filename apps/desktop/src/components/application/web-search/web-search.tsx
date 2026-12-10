@@ -111,6 +111,12 @@ export interface WebSearchProps {
   /** Folds the trail down to its first step; that step then toggles the rest. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /**
+   * Plays the entrance reveal on mount. Pass false for a trail that is already
+   * settled, such as history, so it renders at its final height on the first
+   * frame. Default true.
+   */
+  animate?: boolean;
   /** Fires once, after the last step lands. */
   onComplete?: () => void;
   className?: string;
@@ -481,8 +487,8 @@ function StepRow({
     <LogRow first={first} last={last} reduce={reduce} className="ps-[14px]">
       <div className="py-1">
         {toggle ? (
-          <div className="relative flex items-start gap-1">
-            <div className="min-w-0 flex-1">
+          <div className="relative flex w-fit max-w-full items-start gap-1">
+            <div className="min-w-0">
               <StepContent step={step} active={active} />
             </div>
             <button
@@ -585,10 +591,12 @@ export function WebSearch({
   onOpenSource,
   open = true,
   onOpenChange,
+  animate = true,
   onComplete,
   className,
 }: WebSearchProps) {
-  const reduce = useLogMotion();
+  const reduceMotion = useLogMotion();
+  const reduce = reduceMotion || !animate;
 
   // Every row is a unit, so a step that found sources contributes two and the
   // log can pause between them.
@@ -669,7 +677,7 @@ export function WebSearch({
             key={stepIndex}
             step={step}
             // Still the newest thing in the log, sources pending included.
-            active={!reduce && index === lastShownIndex && (live || revealed < total)}
+            active={!reduceMotion && index === lastShownIndex && (live || revealed < total)}
             first={index === 0}
             last={index === lastShownIndex}
             showSources={!folded && sourcesUnit !== -1 && revealed > sourcesUnit}
@@ -709,7 +717,7 @@ export function WebSearch({
   return (
     <div className={cx("flex w-full flex-col", className)}>
       {revealed > 0 ? (
-        <HeadingRow step={head} active={!reduce && revealed === 1 && total > 1} reduce={reduce} />
+        <HeadingRow step={head} active={!reduceMotion && revealed === 1 && total > 1} reduce={reduce} />
       ) : null}
       {revealed > 1 ? (
         <div className="relative">
