@@ -1,7 +1,7 @@
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 
-import { appendMessage, applyChunk, INTERNAL_KINDS, isLastChunk, messageText, withNewerEvents } from "./chat-model"
+import { appendMessage, applyChunk, INTERNAL_KINDS, isLastChunk, messageText, sinceLatestCompaction, withCompaction, withNewerEvents } from "./chat-model"
 import {
   botHistory,
   queueBotMessage,
@@ -70,9 +70,11 @@ export function queuesNext(place: PlaceId, bot: number): boolean {
 
 function merged(key: string, history: readonly MessageDto[], previous: readonly MessageDto[]): MessageDto[] {
   const optimistic = pendingSent.get(key)
-  return withNewerEvents(
-    history,
-    previous.filter((message) => message !== optimistic),
+  return sinceLatestCompaction(
+    withNewerEvents(
+      history,
+      previous.filter((message) => message !== optimistic),
+    ),
   )
 }
 
@@ -281,7 +283,10 @@ export function receiveReport(event: BotReport | BotLiveEvent): void {
   if (message.kind !== undefined && INTERNAL_KINDS.has(message.kind) && !replying && !isChatBusy(chatOf(key))) silentTurns.add(key)
   recordBotActivity(place, bot, message.sentAtMs)
   if (!chatsStore.get().has(key)) return
-  patch(key, (previous) => ({ ...previous, messages: appendMessage(previous.messages, message) }))
+  patch(key, (previous) => ({
+    ...previous,
+    messages: message.kind === "compaction" ? withCompaction(previous.messages, message, pendingSent.get(key)) : appendMessage(previous.messages, message),
+  }))
 }
 
 export function takeSilentTurn(place: PlaceId, bot: number): boolean {

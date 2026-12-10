@@ -209,22 +209,17 @@ impl Store {
     }
 
     pub(crate) fn history(&self, id: BotId, last: u32) -> Result<Vec<ChatMessage>, BotsError> {
+        messages_since(&self.connection(), id, 0, last)
+    }
+
+    pub(crate) fn visible_history(
+        &self,
+        id: BotId,
+        last: u32,
+    ) -> Result<Vec<ChatMessage>, BotsError> {
         let connection = self.connection();
-        let mut statement = connection
-            .prepare(
-                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
-                 WHERE bot = ?1 ORDER BY id DESC LIMIT ?2",
-            )
-            .map_err(storage)?;
-        let rows = statement
-            .query_map(params![id.0, last], message_row)
-            .map_err(storage)?;
-        let mut messages = Vec::new();
-        for row in rows {
-            messages.push(decode_message(row.map_err(storage)?)?);
-        }
-        messages.reverse();
-        Ok(messages)
+        let boundary = latest_compaction_id(&connection, id)?;
+        messages_since(&connection, id, boundary, last)
     }
 
     pub(crate) fn uncompacted(
@@ -686,6 +681,39 @@ impl Store {
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn latest_compaction_id(connection: &Connection, id: BotId) -> Result<i64, BotsError> {
+    connection
+        .query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM messages WHERE bot = ?1 AND role = 3",
+            [id.0],
+            |row| row.get(0),
+        )
+        .map_err(storage)
+}
+
+fn messages_since(
+    connection: &Connection,
+    id: BotId,
+    first_id: i64,
+    last: u32,
+) -> Result<Vec<ChatMessage>, BotsError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
+             WHERE bot = ?1 AND id >= ?2 ORDER BY id DESC LIMIT ?3",
+        )
+        .map_err(storage)?;
+    let rows = statement
+        .query_map(params![id.0, first_id, last], message_row)
+        .map_err(storage)?;
+    let mut messages = Vec::new();
+    for row in rows {
+        messages.push(decode_message(row.map_err(storage)?)?);
+    }
+    messages.reverse();
+    Ok(messages)
 }
 
 fn uncompacted(
@@ -1954,6 +1982,45 @@ mod tests {
         assert_eq!(
             store.uncompacted(bot).unwrap(),
             (Some(compaction), vec![owner])
+        );
+    }
+
+    #[test]
+    fn visible_history_starts_at_the_latest_compaction_and_keeps_the_older_rows() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("pip")).unwrap().id;
+        let other = store.create(spec("pop")).unwrap().id;
+        let message = |role: Role, text: &str, sent_at_ms: u64| ChatMessage {
+            role,
+            parts: vec![mango_protocol::bots::Part::Text(text.to_owned())],
+            sent_at_ms,
+        };
+        let before = message(Role::User, "before", 1);
+        let first = message(Role::Compaction, "first", 2);
+        let between = message(Role::Bot, "between", 3);
+        let latest = message(Role::Compaction, "latest", 4);
+        let after = message(Role::User, "after", 5);
+        let untouched = message(Role::User, "other bot", 6);
+        assert!(store.visible_history(bot, 10).unwrap().is_empty());
+        for entry in [&before, &first, &between] {
+            store.add_message(bot, entry).unwrap();
+        }
+        assert_eq!(
+            store.visible_history(bot, 10).unwrap(),
+            vec![first.clone(), between.clone()]
+        );
+        for entry in [&latest, &after] {
+            store.add_message(bot, entry).unwrap();
+        }
+        store.add_message(other, &untouched).unwrap();
+        assert_eq!(
+            store.visible_history(bot, 10).unwrap(),
+            vec![latest.clone(), after.clone()]
+        );
+        assert_eq!(store.visible_history(bot, 1).unwrap(), vec![after.clone()]);
+        assert_eq!(
+            store.history(bot, 10).unwrap(),
+            vec![before, first, between, latest, after]
         );
     }
 }

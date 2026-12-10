@@ -142,7 +142,7 @@ async fn idle_auto_compaction_posts_a_notice_and_the_fresh_session_re_reads_memo
         summary.starts_with("Compacted 4 messages after inactivity"),
         "{summary}"
     );
-    assert_eq!(history(&daemon, bot).await.last(), Some(&notice.1));
+    assert_eq!(history(&daemon, bot).await, vec![notice.1.clone()]);
 
     let before = daemon.agent.prompts();
     assert!(
@@ -321,8 +321,10 @@ async fn render_ui_stores_media_as_attachments_and_the_setting_controls_the_rule
             composable_ui: false,
         })
     );
+    let visible = history(&daemon, bot).await;
     let sessions = daemon.agent.prompts().len();
     turn(&daemon, bot, "plain").await;
+    assert_eq!(history(&daemon, bot).await[..visible.len()], visible);
     let fresh = daemon.agent.prompts()[sessions].clone();
     assert!(fresh.contains("<mango-context>"), "{fresh}");
     assert!(!fresh.contains("Composable chat UI (required)"), "{fresh}");

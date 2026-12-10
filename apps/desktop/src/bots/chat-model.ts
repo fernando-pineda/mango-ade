@@ -53,7 +53,17 @@ export function withNewerEvents(history: readonly MessageDto[], previous: readon
     .reduce<MessageDto[]>((messages, message) => appendMessage(messages, message), [...history])
 }
 
-export const COMPACTION_HEADLINE = /^(Compacted \d+ messages? after inactivity|Fresh session after the Mango \S+ update)[.:]?\s*/
+export function sinceLatestCompaction(messages: readonly MessageDto[]): MessageDto[] {
+  return messages.slice(Math.max(messages.findLastIndex((message) => message.kind === "compaction"), 0))
+}
+
+export function withCompaction(messages: readonly MessageDto[], notice: MessageDto, pending?: MessageDto): MessageDto[] {
+  if (messages.some((existing) => sameMessage(existing, notice))) return [...messages]
+  return pending !== undefined && messages.includes(pending) ? [notice, pending] : [notice]
+}
+
+export const COMPACTION_HEADLINE =
+  /^(Compacted \d+ messages? after inactivity|Fresh session after the Mango \S+ update|Fresh session|Conversation compacted)[.:]?\s*/
 
 export function compactionSummary(text: string): { headline: string; summary: string } {
   const match = COMPACTION_HEADLINE.exec(text)
