@@ -12,7 +12,8 @@ use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, Service};
 use mango_protocol::bots::{
     Action, BlockingPrompt, Bot, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse,
     Computer, Key, KeysSent, ListedBot, MAX_SENT_KEYS, Outcome, PeerBot, PromptKind, Provider,
-    ProviderStatus, Schedule, ScheduledTask, ScheduledTaskSpec, TaskRunStatus,
+    ProviderStatus, Schedule, ScheduledTask, ScheduledTaskSpec, TaskRunStatus, WorkTask,
+    WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -46,6 +47,13 @@ const DELIVERY_WINDOW: Duration = Duration::from_secs(15 * 60);
 const MAX_TASK_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_TASK_OUTPUT_BYTES: usize = 4096;
 const MAX_TASKS_PER_BOT: usize = 50;
+const MAX_WORK_TASKS: usize = 2000;
+const MAX_WORK_TASKS_PER_BOT: usize = 500;
+const MAX_WORK_TASK_TITLE_BYTES: usize = 256;
+const MAX_WORK_TASK_DESCRIPTION_BYTES: usize = 4 * 1024;
+const MAX_WORKER_NAME_BYTES: usize = 128;
+pub(crate) const WORK_TASK_TOOLS: &[&str] =
+    &["task_list", "task_create", "task_update", "task_delete"];
 const TASK_GRACE: Duration = Duration::from_secs(60);
 const WAITING_ALERT_DEDUP: Duration = Duration::from_secs(30);
 const WAITING_ALERT_READ_LINES: u32 = 25;
@@ -378,6 +386,29 @@ impl<H: Host> Service for BotsService<H> {
                 session,
                 message,
             } => shared.clone().report(bot, session, &message).await,
+            BotsRequest::ListWorkTasks => {
+                shared.store.work_tasks(None).map(BotsResponse::WorkTasks)
+            }
+            BotsRequest::CreateWorkTask(spec) => shared
+                .create_work_task(spec)
+                .await
+                .map(BotsResponse::WorkTask),
+            BotsRequest::UpdateWorkTask { task, patch } => shared
+                .update_work_task(task, patch)
+                .await
+                .map(BotsResponse::WorkTask),
+            BotsRequest::MoveWorkTask {
+                task,
+                status,
+                index,
+            } => shared
+                .store
+                .move_work_task(task, status, index, now_ms())
+                .map(BotsResponse::WorkTask),
+            BotsRequest::DeleteWorkTask(task) => shared
+                .store
+                .delete_work_task(task)
+                .map(|()| BotsResponse::Accepted),
             BotsRequest::ListPeers => shared.list_peers().await,
             BotsRequest::ReceivePeerMessage {
                 bot,
@@ -1218,6 +1249,10 @@ impl<H: Host> Shared<H> {
                         .schedule_tool(bot, &name, &input)
                         .await
                         .map(Outcome::Text)
+                } else if WORK_TASK_TOOLS.contains(&name.as_str()) {
+                    self.work_task_tool(bot, &name, &input)
+                        .await
+                        .map(Outcome::Text)
                 } else {
                     Err("external tool calls cannot be invoked through mango".to_owned())
                 }
@@ -1447,6 +1482,191 @@ impl<H: Host> Shared<H> {
             _ => return Err(format!("unknown scheduled task tool {name}")),
         };
         task.map(|task| task_json(&task).to_string())
+            .map_err(|error| describe(&error))
+    }
+
+    async fn create_work_task(&self, mut spec: WorkTaskSpec) -> Result<WorkTask, BotsError> {
+        spec.worker_name = self.worker_name(spec.worker, spec.worker_name).await?;
+        let spec = self.normalize_work_task(spec)?;
+        let limits = [(None, MAX_WORK_TASKS)]
+            .into_iter()
+            .chain(spec.bot.map(|bot| (Some(bot), MAX_WORK_TASKS_PER_BOT)));
+        for (owner, limit) in limits {
+            if self.store.work_task_count(owner)? >= limit
+                && !self.store.prune_done_work_task(owner)?
+            {
+                return Err(BotsError::Refused(format!(
+                    "{} at most {limit} open tasks; finish or delete some first",
+                    if owner.is_some() {
+                        "an agent can have"
+                    } else {
+                        "the board holds"
+                    }
+                )));
+            }
+        }
+        self.store.create_work_task(&spec, now_ms())
+    }
+
+    async fn update_work_task(
+        &self,
+        task: u64,
+        patch: WorkTaskPatch,
+    ) -> Result<WorkTask, BotsError> {
+        let mut spec = patch.apply(self.store.work_task(task)?.spec);
+        spec.worker_name = self.worker_name(spec.worker, spec.worker_name).await?;
+        let spec = self.normalize_work_task(spec)?;
+        self.store.update_work_task(task, &spec, now_ms())
+    }
+
+    async fn worker_name(
+        &self,
+        worker: Option<SessionId>,
+        name: Option<String>,
+    ) -> Result<Option<String>, BotsError> {
+        let (Some(worker), None) = (worker, &name) else {
+            return Ok(name);
+        };
+        self.host
+            .agents()
+            .await
+            .map_err(BotsError::Agent)?
+            .into_iter()
+            .find(|owned| owned.info.id == worker)
+            .map(|owned| Some(owned.info.name))
+            .ok_or_else(|| BotsError::Refused(format!("session {} is not running", worker.0)))
+    }
+
+    fn normalize_work_task(&self, mut spec: WorkTaskSpec) -> Result<WorkTaskSpec, BotsError> {
+        spec.title = spec.title.trim().to_owned();
+        spec.description = spec.description.trim().to_owned();
+        spec.worker_name = spec
+            .worker_name
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty() && spec.worker.is_some());
+        if spec.title.is_empty() {
+            return Err(BotsError::Refused("a task needs a title".to_owned()));
+        }
+        if spec.title.len() > MAX_WORK_TASK_TITLE_BYTES
+            || spec.description.len() > MAX_WORK_TASK_DESCRIPTION_BYTES
+            || spec
+                .worker_name
+                .as_ref()
+                .is_some_and(|name| name.len() > MAX_WORKER_NAME_BYTES)
+        {
+            return Err(BotsError::Refused("a task field is too long".to_owned()));
+        }
+        if let Some(bot) = spec.bot {
+            self.store.bot(bot)?;
+        }
+        Ok(spec)
+    }
+
+    fn own_work_task(&self, bot: BotId, id: u64) -> Result<WorkTask, String> {
+        let task = self.store.work_task(id).map_err(|error| describe(&error))?;
+        if task.spec.bot != Some(bot) {
+            return Err(format!(
+                "task {id} is not yours; you change only tasks you created or the owner gave you"
+            ));
+        }
+        Ok(task)
+    }
+
+    async fn own_worker_name(
+        &self,
+        bot: BotId,
+        worker: Option<SessionId>,
+        name: Option<String>,
+    ) -> Result<Option<String>, String> {
+        let Some(worker) = worker else {
+            return Ok(None);
+        };
+        let live = self.worker(bot, worker).await?;
+        Ok(Some(name.unwrap_or(live.name)))
+    }
+
+    async fn work_task_tool(&self, bot: BotId, name: &str, input: &str) -> Result<String, String> {
+        let input: WorkTaskInput =
+            serde_json::from_str(if input.trim().is_empty() { "{}" } else { input })
+                .map_err(|error| format!("invalid {name} input: {error}"))?;
+        let status = input.status()?;
+        let priority = input.priority()?;
+        let task = match name {
+            "task_list" => {
+                let tasks = self
+                    .store
+                    .work_tasks(Some(bot))
+                    .map_err(|error| describe(&error))?;
+                return Ok(Value::Array(
+                    tasks
+                        .iter()
+                        .filter(|task| status.is_none_or(|status| task.spec.status == status))
+                        .map(work_task_json)
+                        .collect(),
+                )
+                .to_string());
+            }
+            "task_create" => {
+                let worker = input.worker_session_id.flatten().map(SessionId);
+                let spec = WorkTaskSpec {
+                    title: input.title.unwrap_or_default(),
+                    description: input.description.unwrap_or_default(),
+                    status: status.unwrap_or(WorkTaskStatus::Backlog),
+                    priority: priority.unwrap_or(WorkTaskPriority::Medium),
+                    bot: Some(bot),
+                    worker,
+                    worker_name: self.own_worker_name(bot, worker, input.worker_name).await?,
+                };
+                let created = self.create_work_task(spec).await;
+                match (created, input.position) {
+                    (Ok(task), Some(index)) => {
+                        self.store
+                            .move_work_task(task.id, task.spec.status, index, now_ms())
+                    }
+                    (created, _) => created,
+                }
+            }
+            "task_update" => {
+                let id = input.id()?;
+                let current = self.own_work_task(bot, id)?;
+                let worker = input.worker_session_id.map(|worker| worker.map(SessionId));
+                let worker_name = match worker {
+                    Some(worker) => {
+                        Some(self.own_worker_name(bot, worker, input.worker_name).await?)
+                    }
+                    None => input.worker_name.map(Some),
+                };
+                let patch = WorkTaskPatch {
+                    title: input.title,
+                    description: input.description,
+                    status: status.filter(|_| input.position.is_none()),
+                    priority,
+                    bot: None,
+                    worker,
+                    worker_name,
+                };
+                let updated = self.update_work_task(id, patch).await;
+                match (updated, input.position) {
+                    (Ok(_), Some(index)) => self.store.move_work_task(
+                        id,
+                        status.unwrap_or(current.spec.status),
+                        index,
+                        now_ms(),
+                    ),
+                    (updated, _) => updated,
+                }
+            }
+            "task_delete" => {
+                let id = input.id()?;
+                self.own_work_task(bot, id)?;
+                self.store
+                    .delete_work_task(id)
+                    .map_err(|error| describe(&error))?;
+                return Ok(format!("deleted task {id}"));
+            }
+            _ => return Err(format!("unknown task tool {name}")),
+        };
+        task.map(|task| work_task_json(&task).to_string())
             .map_err(|error| describe(&error))
     }
 
@@ -1852,6 +2072,66 @@ impl ScheduleInput {
         }
         Ok(schedule)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkTaskInput {
+    id: Option<u64>,
+    title: Option<String>,
+    description: Option<String>,
+    status: Option<String>,
+    priority: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    worker_session_id: Option<Option<u64>>,
+    worker_name: Option<String>,
+    position: Option<u32>,
+}
+
+impl WorkTaskInput {
+    fn id(&self) -> Result<u64, String> {
+        self.id.ok_or_else(|| "id is required".to_owned())
+    }
+
+    fn status(&self) -> Result<Option<WorkTaskStatus>, String> {
+        self.status
+            .as_deref()
+            .map(|status| {
+                WorkTaskStatus::parse(status).ok_or_else(|| {
+                    format!(
+                        "status must be one of backlog, in_progress, review or done, not {status}"
+                    )
+                })
+            })
+            .transpose()
+    }
+
+    fn priority(&self) -> Result<Option<WorkTaskPriority>, String> {
+        self.priority
+            .as_deref()
+            .map(|priority| {
+                WorkTaskPriority::parse(priority).ok_or_else(|| {
+                    format!("priority must be one of low, medium or high, not {priority}")
+                })
+            })
+            .transpose()
+    }
+}
+
+fn work_task_json(task: &WorkTask) -> Value {
+    json!({
+        "id": task.id,
+        "title": task.spec.title,
+        "description": task.spec.description,
+        "status": task.spec.status.as_str(),
+        "priority": task.spec.priority.as_str(),
+        "bot_id": task.spec.bot.map(|bot| bot.0),
+        "worker_session_id": task.spec.worker.map(|worker| worker.0),
+        "worker_name": task.spec.worker_name,
+        "position": task.position,
+        "created_at_ms": task.created_at_ms,
+        "updated_at_ms": task.updated_at_ms,
+    })
 }
 
 fn task_json(task: &ScheduledTask) -> Value {

@@ -2,7 +2,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
     Action, Bots, BotsError, BotsRequest, BotsResponse, Computer, Key, MAX_SENT_KEYS, Outcome,
-    ScrollDirection,
+    ScrollDirection, present,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -537,6 +537,91 @@ pub fn tools() -> Vec<Tool> {
                 })
             },
         },
+        Tool {
+            name: "task_list",
+            description: "List your tasks on the owner's Kanban board (title, description, status, priority, assigned worker, timestamps) as JSON, optionally only one status.",
+            input_schema: || {
+                object(
+                    json!({
+                        "status": { "type": "string", "enum": ["backlog", "in_progress", "review", "done"] },
+                    }),
+                    &[],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |args: TaskArgs| {
+                    knowledge_action("task_list", &args)
+                })
+            },
+        },
+        Tool {
+            name: "task_create",
+            description: "Add a task to the owner's Kanban board, owned by you. Set worker_session_id when you delegate it to one of your workers so the owner can jump to that worker's terminal.",
+            input_schema: || {
+                object(
+                    json!({
+                        "title": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Short task title shown on the owner's board." },
+                        "description": { "type": "string", "maxLength": 4096, "description": "Optional details shown on the task card." },
+                        "status": { "type": "string", "enum": ["backlog", "in_progress", "review", "done"], "description": "Board column; defaults to backlog." },
+                        "priority": { "type": "string", "enum": ["low", "medium", "high"], "description": "Defaults to medium." },
+                        "worker_session_id": { "type": "integer", "minimum": 0, "description": "Session id of the worker you delegated the task to (one of yours, from agents)." },
+                        "worker_name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Name shown for the worker; defaults to its session name." },
+                        "position": { "type": "integer", "minimum": 0, "description": "0-based place in the column, counting every task on the board in that column; 0 is the top." },
+                    }),
+                    &["title"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: TaskArgs| {
+                    knowledge_action("task_create", &args)
+                })
+            },
+        },
+        Tool {
+            name: "task_update",
+            description: "Change one of your board tasks; omitted fields keep their value. Move it across columns with status, reorder it with position, and assign or unassign its worker.",
+            input_schema: || {
+                object(
+                    json!({
+                        "id": { "type": "integer", "minimum": 1, "description": "Task id from task_list." },
+                        "title": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Short task title shown on the owner's board." },
+                        "description": { "type": "string", "maxLength": 4096, "description": "Optional details shown on the task card." },
+                        "status": { "type": "string", "enum": ["backlog", "in_progress", "review", "done"], "description": "Board column." },
+                        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+                        "worker_session_id": { "type": ["integer", "null"], "minimum": 0, "description": "Session id of the worker you delegated the task to (one of yours, from agents); null unassigns it." },
+                        "worker_name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Name shown for the worker; defaults to its session name." },
+                        "position": { "type": "integer", "minimum": 0, "description": "0-based place in the column, counting every task on the board in that column; 0 is the top." },
+                    }),
+                    &["id"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: TaskArgs| {
+                    knowledge_action("task_update", &args)
+                })
+            },
+        },
+        Tool {
+            name: "task_delete",
+            description: "Delete one of your tasks from the owner's board.",
+            input_schema: || {
+                object(
+                    json!({
+                        "id": { "type": "integer", "minimum": 1, "description": "Task id from task_list." },
+                    }),
+                    &["id"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: TaskArgs| {
+                    knowledge_action("task_delete", &args)
+                })
+            },
+        },
     ]
 }
 
@@ -812,6 +897,31 @@ struct ScheduleArgs {
     enabled: Option<bool>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    priority: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    worker_session_id: Option<Option<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position: Option<u32>,
+}
+
 fn knowledge_action(tool: &str, args: &impl Serialize) -> Result<Action, CommandError> {
     let input =
         serde_json::to_string(args).map_err(|error| CommandError::Refused(error.to_string()))?;
@@ -819,4 +929,29 @@ fn knowledge_action(tool: &str, args: &impl Serialize) -> Result<Action, Command
         name: tool.to_owned(),
         input,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_args_keep_an_explicit_null_worker_apart_from_an_omitted_one() {
+        let forward = |input: Value| {
+            let args: TaskArgs = serde_json::from_value(input).unwrap();
+            match knowledge_action("task_update", &args).unwrap() {
+                Action::ToolCall { input, .. } => serde_json::from_str::<Value>(&input).unwrap(),
+                other => panic!("expected a tool call, got {other:?}"),
+            }
+        };
+        assert_eq!(
+            forward(json!({ "id": 3, "worker_session_id": null })),
+            json!({ "id": 3, "worker_session_id": null })
+        );
+        assert_eq!(forward(json!({ "id": 3 })), json!({ "id": 3 }));
+        assert_eq!(
+            forward(json!({ "id": 3, "worker_session_id": 8, "position": 0 })),
+            json!({ "id": 3, "worker_session_id": 8, "position": 0 })
+        );
+    }
 }
