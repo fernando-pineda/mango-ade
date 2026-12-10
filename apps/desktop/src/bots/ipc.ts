@@ -1,7 +1,8 @@
-import { invoke } from "@tauri-apps/api/core"
+import { Channel, invoke } from "@tauri-apps/api/core"
+import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import * as v from "valibot"
 
-import { placeIdSchema, sessionSchema, type PlaceId, type Session } from "@/lib/ipc"
+import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 
 const avatarSchema = v.object({ shape: v.string(), color: v.string() })
 
@@ -9,6 +10,7 @@ const specSchema = v.object({
   name: v.string(),
   avatar: avatarSchema,
   provider: v.string(),
+  model: v.optional(v.nullable(v.string()), null),
   effort: v.nullable(v.string()),
   soul: v.string(),
   instructions: v.string(),
@@ -18,14 +20,16 @@ const specSchema = v.object({
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })
 
-const listedSchema = v.object({ bot: botSchema, terminal: v.nullable(v.number()) })
+const listedSchema = v.object({ bot: botSchema, replying: v.boolean() })
 
 const aggregatedBotSchema = v.object({
   place: placeIdSchema,
   placeLabel: v.string(),
   bot: botSchema,
-  terminal: v.nullable(v.number()),
+  replying: v.boolean(),
 })
+
+const loginSchema = v.object({ name: v.string(), description: v.string(), command: v.array(v.string()) })
 
 const providerStatusSchema = v.variant("state", [
   v.object({ state: v.literal("ready") }),
@@ -33,24 +37,165 @@ const providerStatusSchema = v.variant("state", [
   v.object({ state: v.literal("not-found"), command: v.string(), install: v.nullable(v.string()) }),
   v.object({ state: v.literal("needs-vault-entry"), entry: v.string() }),
   v.object({ state: v.literal("vault-unreadable"), error: v.string() }),
+  v.object({ state: v.literal("needs-login"), logins: v.array(loginSchema) }),
+  v.object({ state: v.literal("cannot-start"), error: v.string() }),
 ])
-
-const effortSchema = v.object({ id: v.string(), name: v.string() })
 
 const providerSchema = v.object({
   id: v.string(),
   label: v.string(),
   status: providerStatusSchema,
-  efforts: v.array(effortSchema),
 })
 
+const choiceSchema = v.object({ id: v.string(), name: v.string(), description: v.optional(v.nullable(v.string()), null) })
+
+const sessionOptionsSchema = v.object({
+  models: v.array(choiceSchema),
+  model: v.nullable(v.string()),
+  efforts: v.array(choiceSchema),
+  effort: v.nullable(v.string()),
+})
+
+const actionSchema = v.variant("name", [
+  v.object({ name: v.literal("agents") }),
+  v.object({ name: v.literal("prompt_agent"), agent: v.number(), text: v.string() }),
+  v.object({ name: v.literal("read_agent"), agent: v.number(), lines: v.number() }),
+  v.object({ name: v.literal("wait_agent"), agent: v.number(), seconds: v.number() }),
+  v.object({ name: v.literal("remember"), text: v.string() }),
+  v.object({ name: v.literal("forget"), number: v.number() }),
+  v.object({ name: v.literal("browser_open"), url: v.string() }),
+  v.object({ name: v.literal("screenshot") }),
+  v.object({ name: v.literal("computer"), summary: v.string() }),
+  v.object({ name: v.literal("web_search"), query: v.string(), max_results: v.number() }),
+  v.object({ name: v.literal("web_fetch"), url: v.string() }),
+  v.object({ name: v.literal("tool_call"), tool: v.string(), input: v.string() }),
+  v.object({
+    name: v.literal("create_agent"),
+    agent_name: v.string(),
+    program: v.string(),
+    args: v.array(v.string()),
+    cwd: v.nullable(v.string()),
+    parent: v.nullable(v.number()),
+    prompt: v.nullable(v.string()),
+  }),
+  v.object({ name: v.literal("message_bot"), target: v.string(), text: v.string() }),
+])
+
+const outcomeSchema = v.variant("type", [
+  v.object({ type: v.literal("text"), text: v.string() }),
+  v.object({ type: v.literal("image"), data: v.string() }),
+  v.object({ type: v.literal("failed"), reason: v.string() }),
+])
+
+const mediaSourceSchema = v.variant("type", [
+  v.object({ type: v.literal("url"), url: v.string() }),
+  v.object({ type: v.literal("attachment"), id: v.string(), mimeType: v.string(), size: v.number() }),
+])
+
+const toneSchema = v.picklist(["neutral", "info", "success", "warning", "danger"])
+
+const uiMediaSchema = v.object({
+  kind: v.picklist(["image", "video"]),
+  source: mediaSourceSchema,
+  alt: v.string(),
+  title: v.optional(v.string()),
+  caption: v.optional(v.string()),
+})
+
+const uiComponentSchema = v.variant("kind", [
+  v.object({ kind: v.literal("image"), media: uiMediaSchema }),
+  v.object({ kind: v.literal("carousel"), title: v.optional(v.string()), items: v.array(uiMediaSchema) }),
+  v.object({ kind: v.literal("video"), media: uiMediaSchema, poster: v.optional(mediaSourceSchema) }),
+  v.object({
+    kind: v.literal("metrics"),
+    title: v.optional(v.string()),
+    items: v.array(
+      v.object({ label: v.string(), value: v.string(), delta: v.optional(v.string()), tone: v.optional(toneSchema) }),
+    ),
+  }),
+  v.object({
+    kind: v.literal("table"),
+    title: v.optional(v.string()),
+    columns: v.array(v.string()),
+    rows: v.array(v.array(v.string())),
+  }),
+  v.object({ kind: v.literal("callout"), tone: toneSchema, title: v.string(), body: v.string() }),
+])
+
+const chunkSchema = v.variant("type", [
+  v.object({ type: v.literal("text"), delta: v.string() }),
+  v.object({ type: v.literal("reasoning"), delta: v.string() }),
+  v.object({ type: v.literal("tool-started"), call: v.number(), action: actionSchema }),
+  v.object({ type: v.literal("tool-ended"), call: v.number(), outcome: outcomeSchema }),
+  v.object({ type: v.literal("ui"), component: uiComponentSchema }),
+  v.object({ type: v.literal("finished") }),
+  v.object({ type: v.literal("failed"), message: v.string() }),
+])
+
+const partSchema = v.variant("type", [
+  v.object({ type: v.literal("text"), text: v.string() }),
+  v.object({ type: v.literal("reasoning"), text: v.string() }),
+  v.object({ type: v.literal("tool"), call: v.number(), action: actionSchema, outcome: v.nullable(outcomeSchema) }),
+  v.object({ type: v.literal("image"), mimeType: v.string(), name: v.optional(v.string()), data: v.string() }),
+  v.object({
+    type: v.literal("video"),
+    mimeType: v.string(),
+    name: v.optional(v.string()),
+    size: v.number(),
+    attachmentId: v.string(),
+  }),
+  v.object({
+    type: v.literal("file"),
+    mimeType: v.string(),
+    name: v.optional(v.string()),
+    size: v.number(),
+    attachmentId: v.string(),
+  }),
+  v.object({ type: v.literal("ui"), component: uiComponentSchema }),
+])
+
+const messageSchema = v.object({
+  role: v.picklist(["user", "assistant", "system"]),
+  parts: v.array(partSchema),
+  sentAtMs: v.number(),
+  agent: v.optional(v.object({ session: v.number(), name: v.string(), program: v.nullable(v.string()) })),
+  peer: v.optional(
+    v.object({ place: v.string(), botId: v.number(), name: v.string(), avatar: v.nullable(avatarSchema) }),
+  ),
+  kind: v.optional(v.picklist(["agent-report", "compaction", "scheduled-task", "bot-message"])),
+})
+
+const historySchema = v.object({ messages: v.array(messageSchema), replying: v.nullable(v.array(partSchema)) })
+
+const attachmentSchema = v.object({ mimeType: v.string(), dataBase64: v.string() })
+
+const settingsSchema = v.object({ composableUiEnabled: v.boolean() })
+
+const reportSchema = v.object({ place: placeIdSchema, bot: v.number(), message: messageSchema })
+
+export type Avatar = v.InferOutput<typeof avatarSchema>
 export type BotSpec = v.InferOutput<typeof specSchema>
 export type Bot = v.InferOutput<typeof botSchema>
 export type ListedBot = v.InferOutput<typeof listedSchema>
 export type AggregatedBot = v.InferOutput<typeof aggregatedBotSchema>
 export type Provider = v.InferOutput<typeof providerSchema>
 export type ProviderStatus = v.InferOutput<typeof providerStatusSchema>
-export type Effort = v.InferOutput<typeof effortSchema>
+export type SessionOptions = v.InferOutput<typeof sessionOptionsSchema>
+export type ActionDto = v.InferOutput<typeof actionSchema>
+export type OutcomeDto = v.InferOutput<typeof outcomeSchema>
+export type MediaSource = v.InferOutput<typeof mediaSourceSchema>
+export type Tone = v.InferOutput<typeof toneSchema>
+export type UiMedia = v.InferOutput<typeof uiMediaSchema>
+export type UiComponent = v.InferOutput<typeof uiComponentSchema>
+export type ChunkDto = v.InferOutput<typeof chunkSchema>
+export type PartDto = v.InferOutput<typeof partSchema>
+export type MessageDto = v.InferOutput<typeof messageSchema>
+export type HistoryDto = v.InferOutput<typeof historySchema>
+export type AttachmentDto = v.InferOutput<typeof attachmentSchema>
+export type BotSettings = v.InferOutput<typeof settingsSchema>
+export type BotReport = v.InferOutput<typeof reportSchema>
+export type MediaInput = { mimeType: string; name?: string; dataBase64: string }
+export type Outgoing = { text: string; images: MediaInput[]; videos: MediaInput[]; files: MediaInput[] }
 
 export async function listBots(place: PlaceId): Promise<ListedBot[]> {
   return v.parse(v.array(listedSchema), await invoke("bots", { place }))
@@ -66,16 +211,10 @@ export async function messageBot(
   fromPlace: string,
   fromBot: number,
   fromName: string,
+  fromAvatar: Avatar | null,
   message: string,
 ): Promise<void> {
-  await invoke("message_bot", {
-    place,
-    bot,
-    fromPlace,
-    fromBot,
-    fromName,
-    message,
-  })
+  await invoke("message_bot", { place, bot, fromPlace, fromBot, fromName, fromAvatar, message })
 }
 
 export async function botProviders(place: PlaceId): Promise<Provider[]> {
@@ -98,6 +237,65 @@ export async function deleteBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("delete_bot", { place, bot })
 }
 
-export async function botTerminal(place: PlaceId, bot: number): Promise<Session> {
-  return v.parse(sessionSchema, await invoke("bot_terminal", { place, bot }))
+export async function botHistory(place: PlaceId, bot: number): Promise<HistoryDto> {
+  return v.parse(historySchema, await invoke("bot_history", { place, bot }))
+}
+
+function chunkChannel(onChunk: (chunk: ChunkDto) => void): Channel {
+  return new Channel((raw) => {
+    const parsed = v.safeParse(chunkSchema, raw)
+    onChunk(parsed.success ? parsed.output : { type: "failed", message: "The reply sent something this app cannot read." })
+  })
+}
+
+export async function sendToBot(
+  place: PlaceId,
+  bot: number,
+  outgoing: Outgoing,
+  onChunk: (chunk: ChunkDto) => void,
+): Promise<void> {
+  await invoke("send_to_bot", { place, bot, ...outgoing, chunks: chunkChannel(onChunk) })
+}
+
+export async function subscribeBot(place: PlaceId, bot: number, onChunk: (chunk: ChunkDto) => void): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("subscribe_bot", { place, bot, chunks: chunkChannel(onChunk) }))
+}
+
+export async function stopBot(place: PlaceId, bot: number): Promise<void> {
+  await invoke("stop_bot", { place, bot })
+}
+
+export async function refreshBot(place: PlaceId, bot: number): Promise<void> {
+  await invoke("refresh_bot", { place, bot })
+}
+
+export async function botAttachment(place: PlaceId, bot: number, id: string): Promise<AttachmentDto> {
+  return v.parse(attachmentSchema, await invoke("bot_attachment", { place, bot, id }))
+}
+
+export async function botSessionOptions(place: PlaceId, bot: number): Promise<SessionOptions> {
+  return v.parse(sessionOptionsSchema, await invoke("bot_session_options", { place, bot }))
+}
+
+export async function setBotModel(place: PlaceId, bot: number, model: string): Promise<SessionOptions> {
+  return v.parse(sessionOptionsSchema, await invoke("set_bot_model", { place, bot, model }))
+}
+
+export async function setBotEffort(place: PlaceId, bot: number, effort: string): Promise<SessionOptions> {
+  return v.parse(sessionOptionsSchema, await invoke("set_bot_effort", { place, bot, effort }))
+}
+
+export async function botSettings(place: PlaceId): Promise<BotSettings> {
+  return v.parse(settingsSchema, await invoke("bot_settings", { place }))
+}
+
+export async function setBotSettings(place: PlaceId, settings: BotSettings): Promise<BotSettings> {
+  return v.parse(settingsSchema, await invoke("set_bot_settings", { place, settings }))
+}
+
+export function onBotReport(handler: (report: BotReport) => void): Promise<UnlistenFn> {
+  return listen("bot-report", (event) => {
+    const parsed = v.safeParse(reportSchema, event.payload)
+    if (parsed.success) handler(parsed.output)
+  })
 }

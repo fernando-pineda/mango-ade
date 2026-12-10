@@ -21,6 +21,7 @@ function bot(id: number, name: string): Bot {
       name,
       avatar: { shape: "circle", color: "#ff6a1a" },
       provider: "demo",
+      model: null,
       effort: null,
       soul: "",
       instructions: "",
@@ -79,8 +80,8 @@ describe("mobile drawer multi-host", () => {
         [
           "host",
           {
-            bots: [{ bot: bot(1, "VPS Bot"), terminal: null }],
-            providers: [{ id: "demo", label: "Demo", status: { state: "ready" }, efforts: [] }],
+            bots: [{ bot: bot(1, "VPS Bot"), replying: false }],
+            providers: [{ id: "demo", label: "Demo", status: { state: "ready" } }],
             error: null,
             providersError: null,
           },
@@ -88,8 +89,8 @@ describe("mobile drawer multi-host", () => {
         [
           "mac",
           {
-            bots: [{ bot: bot(2, "Mac Bot"), terminal: null }],
-            providers: [{ id: "demo", label: "Demo", status: { state: "ready" }, efforts: [] }],
+            bots: [{ bot: bot(2, "Mac Bot"), replying: false }],
+            providers: [{ id: "demo", label: "Demo", status: { state: "ready" } }],
             error: null,
             providersError: null,
           },
@@ -118,7 +119,7 @@ describe("mobile drawer multi-host", () => {
     )
 
     expect(html).toContain('aria-label="New session"')
-    expect(html).toContain("data-mobile-new-agent")
+    expect(html).toContain("data-mobile-new-session")
     expect(html).toContain('aria-label="New persistent agent"')
     expect(html).toContain('data-mobile-place="host"')
     expect(html).toContain('data-mobile-place="mac"')

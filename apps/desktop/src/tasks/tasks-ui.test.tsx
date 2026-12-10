@@ -120,13 +120,11 @@ describe("kanban board", () => {
     expect(html).toContain('aria-label="Move Plan the release"')
   })
 
-  it("lists the place's live sessions as workers, the agent's own first, without agent terminals", () => {
+  it("lists the place's live sessions as workers, the agent's own first", () => {
     const other = { ...session(10, "another"), key: "host:10" }
-    const terminal = { ...session(11, "lead terminal"), key: "host:11" }
     const remote = { ...session(12, "remote"), place: "local", key: "local:12" }
     other.session = { ...other.session, ownerBot: 2 }
-    const withTerminal = [{ ...listedBot(1, "Lead"), terminal: 11 }, listedBot(2, "Scout")]
-    const workers = placeWorkers("host", [other, terminal, worker, remote], withTerminal, 1)
+    const workers = placeWorkers("host", [other, worker, remote], 1)
     expect(workers.map((entry) => entry.session.name)).toEqual(["builder", "another"])
   })
 })

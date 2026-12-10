@@ -112,6 +112,7 @@ impl From<BotsError> for CommandError {
             BotsError::NotFound(bot) => format!("no bot {}", bot.0),
             BotsError::UnknownProvider(provider) => format!("unknown provider {provider}"),
             BotsError::Unusable { provider, reason } => format!("{provider} cannot run: {reason}"),
+            BotsError::Busy(bot) => format!("bot {} is busy", bot.0),
             BotsError::Agent(reason) | BotsError::Refused(reason) | BotsError::Storage(reason) => {
                 reason
             }

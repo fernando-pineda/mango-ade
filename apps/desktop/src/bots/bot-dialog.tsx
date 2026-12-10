@@ -28,11 +28,13 @@ export type BotFormFields = {
 }
 
 export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): BotSpec {
+  const kept = editing?.spec.provider === fields.provider ? editing.spec : null
   return {
     name: fields.name.trim(),
     avatar: { shape: fields.shape, color: fields.color },
     provider: fields.provider,
-    effort: editing !== null && editing.spec.provider === fields.provider ? editing.spec.effort : null,
+    model: kept?.model ?? null,
+    effort: kept?.effort ?? null,
     soul: fields.soul,
     instructions: editing?.spec.instructions ?? "",
     workspace: fields.workspace === "" ? null : fields.workspace,
@@ -65,7 +67,7 @@ function firstUsable(providers: readonly Provider[]): string {
   return providers.find((provider) => provider.status.state === "ready")?.id ?? ""
 }
 
-function disabledReason(status: Provider["status"]): string | null {
+export function providerReason(status: Provider["status"]): string | null {
   switch (status.state) {
     case "ready":
       return null
@@ -77,6 +79,10 @@ function disabledReason(status: Provider["status"]): string | null {
       return "Needs vault entry"
     case "vault-unreadable":
       return "Unavailable"
+    case "needs-login":
+      return "Needs a login — see Settings"
+    case "cannot-start":
+      return "Cannot start"
   }
 }
 
@@ -137,16 +143,17 @@ export function BotForm({
         <div className="flex flex-col gap-1">
           <Select
             aria-label="Provider"
-            disabledKeys={listed.filter((option) => disabledReason(option.status) !== null).map((option) => option.id)}
+            disabledKeys={listed.filter((option) => providerReason(option.status) !== null).map((option) => option.id)}
             label="Provider"
             placeholder="Choose a provider"
             value={provider === "" ? null : provider}
             onChange={(next) => {
-              if (typeof next === "string") setProvider(next)
+              if (typeof next !== "string") return
+              setProvider(next)
             }}
           >
             {listed.map((option) => {
-              const reason = disabledReason(option.status)
+              const reason = providerReason(option.status)
               return (
                 <SelectItem key={option.id} id={option.id} textValue={option.label}>
                   <span className="flex min-w-0 flex-col">

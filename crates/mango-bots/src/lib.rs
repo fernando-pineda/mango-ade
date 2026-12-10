@@ -1,15 +1,21 @@
+mod acp;
 mod address;
 mod context;
 mod knowledge;
 mod peers;
-mod profiles;
+mod provider_error;
 mod providers;
+mod runners;
 mod schedule;
 mod service;
 mod store;
 mod web_search;
 
 pub use peers::{ConfiguredPeer, local_hostname, read_configured_peers, read_local_place_name};
+pub use provider_error::{is_transient_provider_error, sanitize_provider_error};
+pub use runners::{Runners, exec_agent};
 pub use service::{
-    BotsConfig, BotsService, DEFAULT_MAX_WORKERS, Host, NewWorker, OpenError, read_max_workers,
+    BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER,
+    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, DEFAULT_REFRESH, Host, NewWorker, OpenError,
+    PeerSender, RefreshPolicy, read_compact_after, read_max_workers, read_refresh,
 };

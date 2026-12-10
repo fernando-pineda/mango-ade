@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-const EXCLUDED: &[&str] = &["crates/mango-bots/src/profiles.rs"];
-
 const BOT_SOURCES: &[&str] = &[
     "crates/mango-bots/src",
     "crates/mango/src/bot_host.rs",
@@ -68,7 +66,6 @@ fn no_provider_is_named_in_bot_code() {
     for source in BOT_SOURCES {
         files(&root.join(source), &mut sources);
     }
-    sources.retain(|source| !EXCLUDED.iter().any(|excluded| source.ends_with(excluded)));
     assert!(sources.len() > 10, "{sources:?}");
     let mut found = Vec::new();
     for source in &sources {

@@ -7,6 +7,7 @@ import { isConnected } from "@/lib/place-status"
 import { ownedSessionCount, placesStore } from "@/state/places"
 
 import { BotDialog } from "./bot-dialog"
+import { forgetChat } from "./chat-store"
 import { botDeletionStore, botEditorStore, botsStore, loadProviders, refreshBots, removeBot, showBot } from "./store"
 
 function EditorDialog() {
@@ -54,11 +55,8 @@ function DeletionDialog() {
   const deletion = botDeletionStore.use((current) => current)
   const sessions = placesStore.use((state) => state.sessions)
   const [shown, setShown] = useState(deletion)
-  const terminal = botsStore.use((current) =>
-    shown === null ? null : (current.get(shown.place)?.bots.find((listed) => listed.bot.id === shown.bot.id)?.terminal ?? null),
-  )
   if (deletion !== null && deletion !== shown) setShown(deletion)
-  const workers = shown === null ? 0 : ownedSessionCount(sessions, shown.place, shown.bot.id, terminal)
+  const workers = shown === null ? 0 : ownedSessionCount(sessions, shown.place, shown.bot.id)
   const workerNote =
     workers === 0
       ? ""
@@ -70,7 +68,10 @@ function DeletionDialog() {
           title: `Delete ${shown.bot.spec.name}?`,
           detail: `Its conversation, memory, workspace and screen are removed. This cannot be undone.${workerNote}`,
           action: "Delete",
-          run: () => removeBot(shown.place, shown.bot.id),
+          run: () =>
+            removeBot(shown.place, shown.bot.id).then(() => {
+              forgetChat(shown.place, shown.bot.id)
+            }),
         }
       }
       open={deletion !== null}

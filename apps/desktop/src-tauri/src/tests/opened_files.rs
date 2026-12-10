@@ -21,6 +21,7 @@ fn host_places(host: &Host) -> Places {
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
         Arc::new(|_: &_| {}),
+        Arc::new(|_: &_| {}),
         Arc::new(|_: &PlaceId| {}),
     )
 }

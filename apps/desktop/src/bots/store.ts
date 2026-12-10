@@ -2,7 +2,6 @@ import * as v from "valibot"
 
 import { PLACE_ID_PATTERN, type PlaceId, type PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
-import { placesStore, sessionKey, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { prunePinnedBots } from "@/state/workspace"
 
@@ -47,14 +46,10 @@ export type BotWorkerRequest = { place: PlaceId; bot: Bot }
 
 export const botsStore = createStore<ReadonlyMap<PlaceId, PlaceBots>>(new Map())
 
-export function botTerminals(byPlace: ReadonlyMap<PlaceId, PlaceBots>): Map<SessionKey, ShownBot> {
-  const terminals = new Map<SessionKey, ShownBot>()
-  for (const [place, state] of byPlace) {
-    for (const listed of state.bots) {
-      if (listed.terminal !== null) terminals.set(sessionKey(place, listed.terminal), { place, bot: listed.bot.id })
-    }
-  }
-  return terminals
+export function replyingBots(byPlace: ReadonlyMap<PlaceId, PlaceBots>): ShownBot[] {
+  return [...byPlace].flatMap(([place, state]) =>
+    state.bots.filter((listed) => listed.replying).map((listed) => ({ place, bot: listed.bot.id })),
+  )
 }
 
 export const botsLoadedStore = createStore<ReadonlySet<PlaceId>>(new Set())
@@ -168,24 +163,8 @@ export function markBotSeen(place: PlaceId, bot: number, lastActivityMs: number 
   botSeenStore.set({ ...current, [key]: lastActivityMs })
 }
 
-export function terminalActivityMs(
-  sessions: ReadonlyMap<SessionKey, SessionEntry>,
-  place: PlaceId,
-  terminal: number | null,
-): number {
-  if (terminal === null) return 0
-  return sessions.get(sessionKey(place, terminal))?.session.lastActivityMs ?? 0
-}
-
-function liveBotActivityMs(place: PlaceId, bot: number): number {
-  const terminal = botsStore.get().get(place)?.bots.find((listed) => listed.bot.id === bot)?.terminal ?? null
-  return terminalActivityMs(placesStore.get().sessions, place, terminal)
-}
-
 export function markBotViewed(place: PlaceId, bot: number): void {
-  const activityMs = liveBotActivityMs(place, bot)
-  recordBotActivity(place, bot, activityMs)
-  markBotSeen(place, bot, activityMs)
+  markBotSeen(place, bot)
 }
 
 export function isBotUnseen(
@@ -258,11 +237,9 @@ export async function refreshBots(place: PlaceId) {
     const previousState = botsStore.get().get(place)
     const previous = previousState?.bots ?? []
     const bots = await listBots(place)
-    const sessions = placesStore.get().sessions
     for (const listed of bots) {
-      if (listed.terminal === null) continue
-      const terminal = sessions.get(sessionKey(place, listed.terminal))
-      if (terminal !== undefined) recordBotActivity(place, listed.bot.id, terminal.session.lastActivityMs)
+      const before = previous.find((candidate) => candidate.bot.id === listed.bot.id)
+      if (before?.replying === true && !listed.replying) recordBotActivity(place, listed.bot.id, Date.now())
     }
     const liveIds = new Set(bots.map((listed) => listed.bot.id))
     prunePlaceBotTimestamps(place, liveIds)
@@ -278,6 +255,13 @@ export async function refreshBots(place: PlaceId) {
       update(place, (state) => ({ ...state, error: message }))
     }
   }
+}
+
+export function markBotReplying(place: PlaceId, bot: number, replying: boolean): void {
+  update(place, (previous) => ({
+    ...previous,
+    bots: previous.bots.map((listed) => (listed.bot.id === bot ? { ...listed, replying } : listed)),
+  }))
 }
 
 export async function loadProviders(place: PlaceId) {

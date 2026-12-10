@@ -5,14 +5,17 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use mango_bots::{BotsConfig, BotsService, DEFAULT_MAX_WORKERS};
+use mango_bots::{
+    BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
+    DEFAULT_MAX_WORKERS, DEFAULT_REFRESH,
+};
 use mango_protocol::bots::{
     Action, BotId, BotsError, BotsRequest, BotsResponse, Outcome, WorkTask, WorkTaskPatch,
     WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
 };
 use mango_protocol::session::SessionId;
 use serde_json::{Value, json};
-use support::{Daemon, FakeHost, install_provider};
+use support::{Daemon, FakeAgent, FakeHost};
 
 async fn start() -> (PathBuf, Daemon) {
     let dir = std::env::temp_dir().join(format!("mango-bots-work-tasks-{}", std::process::id()));
@@ -23,20 +26,23 @@ async fn start() -> (PathBuf, Daemon) {
         .create(&dir)
         .unwrap();
     let socket = dir.join("mango.sock");
+    let agent = FakeAgent::install(&dir);
     let bots = BotsService::open(
         BotsConfig {
             state_dir: dir.join("bots"),
-            providers_file: install_provider(&dir),
-            mango_program: PathBuf::from("/bin/true"),
+            providers_file: agent.providers_file(),
+            mango_program: agent.mango_program(),
             daemon_socket: socket.clone(),
             task_poll_interval: Some(Duration::from_secs(60)),
+            compact_after: DEFAULT_COMPACT_AFTER,
+            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
-            tool_names: Vec::new(),
+            refresh: DEFAULT_REFRESH,
         },
         FakeHost::new("local"),
     )
     .unwrap();
-    let daemon = Daemon::start(socket, None, bots).await;
+    let daemon = Daemon::start(socket, None, bots, agent).await;
     (dir, daemon)
 }
 

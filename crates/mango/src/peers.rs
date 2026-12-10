@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mango_bots::{local_hostname, read_configured_peers, read_local_place_name};
+use mango_bots::{PeerSender, local_hostname, read_configured_peers, read_local_place_name};
 use mango_client::Client;
 use mango_protocol::bots::{BotId, Bots, BotsRequest, BotsResponse, PeerBot};
 use mango_transport::{HostCredentialPaths, IdentitySource, QUIC_PORT};
@@ -134,9 +134,7 @@ impl<I: IdentitySource> PeerDirectory<I> {
         &self,
         place: &str,
         bot: BotId,
-        from_place: &str,
-        from_bot: BotId,
-        from_name: &str,
+        from: &PeerSender,
         message: &str,
     ) -> Result<(), String> {
         let peers = self.discover_peers().await;
@@ -146,9 +144,10 @@ impl<I: IdentitySource> PeerDirectory<I> {
             .ok_or_else(|| format!("no reachable peer place named {place:?}"))?;
         let request = BotsRequest::ReceivePeerMessage {
             bot,
-            from_place: from_place.to_owned(),
-            from_bot,
-            from_name: from_name.to_owned(),
+            from_place: from.place.clone(),
+            from_bot: from.bot,
+            from_name: from.name.clone(),
+            from_avatar: from.avatar.clone(),
             message: message.to_owned(),
         };
         let work = async {
@@ -202,7 +201,9 @@ async fn fetch_peer_bots<I: IdentitySource>(
                 bot: item.bot.id,
                 name: item.bot.spec.name,
                 provider: item.bot.spec.provider,
+                replying: item.replying,
                 local: false,
+                avatar: Some(item.bot.spec.avatar),
             })
             .collect()),
         _ => Err("unexpected bots response".to_owned()),

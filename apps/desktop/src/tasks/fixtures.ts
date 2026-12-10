@@ -52,12 +52,13 @@ export function listedBot(id: number, name: string, color = "#ff6a1a"): ListedBo
         name,
         avatar: { shape: "circle", color },
         provider: "demo",
+        model: null,
         effort: null,
         soul: "",
         instructions: "",
         extra_args: "",
       },
     },
-    terminal: null,
+    replying: false,
   }
 }

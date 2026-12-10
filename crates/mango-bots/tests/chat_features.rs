@@ -1,0 +1,332 @@
+mod support;
+
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use mango_bots::{
+    BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, DEFAULT_REFRESH,
+};
+use mango_client::Client;
+use mango_protocol::bots::{
+    Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, ChatMessage, MediaKind,
+    MediaSource, Outcome, Part, Role, UiComponent, UiMedia,
+};
+use support::{Daemon, FakeAgent, FakeHost};
+
+async fn start(label: &str, compact_after: Duration) -> (PathBuf, Daemon, FakeHost) {
+    let dir = std::env::temp_dir().join(format!("mango-bots-chat-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .unwrap();
+    let socket = dir.join("mango.sock");
+    let agent = FakeAgent::install(&dir);
+    let host = FakeHost::new("local");
+    let bots = BotsService::open(
+        BotsConfig {
+            state_dir: dir.join("bots"),
+            providers_file: agent.providers_file(),
+            mango_program: agent.mango_program(),
+            daemon_socket: socket.clone(),
+            task_poll_interval: Some(Duration::from_secs(3600)),
+            compact_after,
+            compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            max_workers: DEFAULT_MAX_WORKERS,
+            refresh: DEFAULT_REFRESH,
+        },
+        host.clone(),
+    )
+    .unwrap();
+    let daemon = Daemon::start(socket, None, bots, agent).await;
+    (dir, daemon, host)
+}
+
+async fn turn(daemon: &Daemon, bot: BotId, text: &str) {
+    if let Some(error) = attempt(daemon, bot, text).await {
+        panic!("the turn failed: {error}");
+    }
+}
+
+async fn attempt(daemon: &Daemon, bot: BotId, text: &str) -> Option<String> {
+    let mut client = Client::connect_unix(&daemon.socket).await.unwrap();
+    let (response, mut events) = client
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot,
+            text: text.to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(response, BotsResponse::Accepted);
+    while let Some(event) = events.next().await {
+        match event.unwrap() {
+            BotEvent::Finished => return None,
+            BotEvent::Failed(error) => return Some(error),
+            _ => {}
+        }
+    }
+    panic!("the turn never finished");
+}
+
+async fn history(daemon: &Daemon, bot: BotId) -> Vec<ChatMessage> {
+    match daemon.request(BotsRequest::History(bot)).await {
+        BotsResponse::History { messages, .. } => messages,
+        other => panic!("expected History, got {other:?}"),
+    }
+}
+
+fn image(source: MediaSource) -> Action {
+    Action::RenderUi(UiComponent::Image {
+        media: UiMedia {
+            kind: MediaKind::Image,
+            source,
+            alt: "after".to_owned(),
+            title: Some("Settings page".to_owned()),
+            caption: None,
+        },
+    })
+}
+
+#[tokio::test]
+async fn idle_auto_compaction_posts_a_notice_and_the_fresh_session_re_reads_memory() {
+    let (dir, daemon, host) = start("compact", Duration::from_millis(400)).await;
+    let bot = daemon.create_bot("Keeper").await;
+    let worker = match daemon
+        .request(BotsRequest::CreateWorker {
+            bot,
+            name: "builder".to_owned(),
+            cwd: None,
+            command: vec!["cat".to_owned()],
+        })
+        .await
+    {
+        BotsResponse::Worker(info) => info.id,
+        other => panic!("expected Worker, got {other:?}"),
+    };
+    let remembered = daemon
+        .act(
+            bot,
+            Action::Remember("deploys go through staging".to_owned()),
+        )
+        .await;
+    assert_eq!(remembered, Outcome::Text("remembered as 1".to_owned()));
+    let mut watcher = Client::connect_unix(&daemon.socket).await.unwrap();
+    let (accepted, mut reports) = watcher
+        .request_stream::<Bots>(BotsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(accepted, BotsResponse::Accepted);
+    turn(&daemon, bot, "one").await;
+    let notice = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let BotEvent::Report { bot: from, message } = reports.next().await.unwrap().unwrap()
+                && message.role == Role::Compaction
+            {
+                return (from, message);
+            }
+        }
+    })
+    .await
+    .expect("no compaction notice");
+    assert_eq!(notice.0, bot);
+    let Part::Text(summary) = &notice.1.parts[0] else {
+        panic!("expected a text summary, got {:?}", notice.1.parts);
+    };
+    assert!(
+        summary.starts_with("Compacted 4 messages after inactivity"),
+        "{summary}"
+    );
+    assert_eq!(history(&daemon, bot).await.last(), Some(&notice.1));
+
+    let before = daemon.agent.prompts();
+    assert!(
+        before
+            .iter()
+            .all(|prompt| !prompt.contains("<mango-wake-up>"))
+    );
+    turn(&daemon, bot, "two").await;
+    let woke = daemon.agent.prompts().last().unwrap().clone();
+    for expected in [
+        "<mango-wake-up>",
+        "knowledge_for",
+        "knowledge_search",
+        "1. deploys go through staging",
+        "\"name\":\"builder\"",
+        "Previous conversation summary: Compacted 4 messages",
+    ] {
+        assert!(woke.contains(expected), "{expected}: {woke}");
+    }
+    assert!(woke.trim_end().ends_with("two"), "{woke}");
+    assert!(host.created().iter().any(|(owner, _)| *owner == bot));
+    assert!(
+        host.agents_now()
+            .iter()
+            .any(|owned| owned.info.id == worker && owned.owner_bot == Some(bot))
+    );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_failed_turn_after_compaction_keeps_the_wake_up_for_the_next_session() {
+    let (dir, daemon, _host) = start("woke-failed", Duration::from_millis(400)).await;
+    let bot = daemon.create_bot("Keeper").await;
+    turn(&daemon, bot, "one").await;
+    turn(&daemon, bot, "two").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while history(&daemon, bot)
+        .await
+        .last()
+        .map(|message| &message.role)
+        != Some(&Role::Compaction)
+    {
+        assert!(tokio::time::Instant::now() < deadline, "never compacted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let failed = attempt(&daemon, bot, "fail").await;
+    assert!(
+        failed
+            .as_deref()
+            .is_some_and(|error| error.contains("task exploded")),
+        "{failed:?}"
+    );
+    assert_eq!(history(&daemon, bot).await.last().unwrap().role, Role::Bot);
+    turn(&daemon, bot, "three").await;
+    let prompts = daemon.agent.prompts();
+    let woke: Vec<&String> = prompts
+        .iter()
+        .filter(|prompt| prompt.contains("<mango-wake-up>"))
+        .collect();
+    assert_eq!(woke.len(), 2, "{prompts:#?}");
+    assert!(woke[1].trim_end().ends_with("three"), "{prompts:#?}");
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn zero_idle_minutes_never_compacts() {
+    let (dir, daemon, _host) = start("never", Duration::ZERO).await;
+    let bot = daemon.create_bot("Keeper").await;
+    turn(&daemon, bot, "one").await;
+    turn(&daemon, bot, "two").await;
+    let roles: Vec<Role> = history(&daemon, bot)
+        .await
+        .into_iter()
+        .map(|message| message.role)
+        .collect();
+    assert_eq!(roles, [Role::User, Role::Bot, Role::User, Role::Bot]);
+    assert!(
+        daemon
+            .agent
+            .prompts()
+            .iter()
+            .all(|prompt| !prompt.contains("<mango-wake-up>"))
+    );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn render_ui_stores_media_as_attachments_and_the_setting_controls_the_rule() {
+    let (dir, daemon, _host) = start("ui", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Shower").await;
+    let settings = daemon.request(BotsRequest::Settings).await;
+    assert_eq!(settings, BotsResponse::Settings(BotSettings::default()));
+
+    let shot = dir.join("shot.png");
+    std::fs::write(&shot, b"\x89PNG fake").unwrap();
+    let shown = daemon
+        .act(bot, image(MediaSource::Path(shot.display().to_string())))
+        .await;
+    assert_eq!(
+        shown,
+        Outcome::Text("shown to the owner in the chat".to_owned())
+    );
+    let first = daemon.agent.prompts()[0].clone();
+    assert!(first.contains("Composable chat UI (required)"), "{first}");
+
+    let reply = history(&daemon, bot).await.pop().unwrap();
+    assert_eq!(reply.role, Role::Bot);
+    let component = reply
+        .parts
+        .iter()
+        .find_map(|part| match part {
+            Part::Ui(component) => Some(component.clone()),
+            _ => None,
+        })
+        .expect("the reply keeps the component");
+    assert!(
+        !reply
+            .parts
+            .iter()
+            .any(|part| matches!(part, Part::Tool { .. })),
+        "{reply:?}"
+    );
+    let UiComponent::Image { media } = component else {
+        panic!("expected an image, got {component:?}");
+    };
+    let MediaSource::Attachment {
+        id,
+        mime_type,
+        size,
+    } = media.source
+    else {
+        panic!("a local path must become an attachment");
+    };
+    assert_eq!((mime_type.as_str(), size), ("image/png", 9));
+    let served = daemon.request(BotsRequest::Attachment { bot, id }).await;
+    assert!(
+        matches!(&served, BotsResponse::Attachment { mime_type, data, .. } if mime_type == "image/png" && data.as_slice() == b"\x89PNG fake"),
+        "{served:?}"
+    );
+
+    for (source, reason) in [
+        (
+            MediaSource::Path("shot.png".to_owned()),
+            "not an absolute path",
+        ),
+        (
+            MediaSource::Path(dir.join("providers.toml").display().to_string()),
+            "not a supported image",
+        ),
+        (
+            MediaSource::Url("ftp://example.com/a.png".to_owned()),
+            "not an http(s) URL",
+        ),
+    ] {
+        let refused = daemon.act(bot, image(source)).await;
+        assert!(
+            matches!(&refused, Outcome::Failed(text) if text.contains(reason)),
+            "{reason}: {refused:?}"
+        );
+    }
+
+    let off = daemon
+        .request(BotsRequest::SetSettings(BotSettings {
+            composable_ui: false,
+        }))
+        .await;
+    assert_eq!(
+        off,
+        BotsResponse::Settings(BotSettings {
+            composable_ui: false,
+        })
+    );
+    let sessions = daemon.agent.prompts().len();
+    turn(&daemon, bot, "plain").await;
+    let fresh = daemon.agent.prompts()[sessions].clone();
+    assert!(fresh.contains("<mango-context>"), "{fresh}");
+    assert!(!fresh.contains("Composable chat UI (required)"), "{fresh}");
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

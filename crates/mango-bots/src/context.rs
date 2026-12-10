@@ -1,8 +1,17 @@
 use std::fmt::Write;
+use std::path::Path;
 
-use mango_protocol::bots::{Bot, BotId};
-use mango_protocol::session::{SessionId, SessionInfo};
+use mango_protocol::bots::{
+    Bot, BotSpec, ChatMessage, Effort, Model, Part, Role, SessionOptions, UiComponent,
+};
+use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
+
+pub(crate) const RECENT_MESSAGES: u32 = 20;
+const RECENT_BYTES: usize = 8 * 1024;
+const COMPACTION_SUMMARY_BYTES: usize = 4096;
+const COMPACTION_SNIPPET_CHARS: usize = 240;
+const COMPACTION_EARLIER_CHARS: usize = 480;
 
 pub(crate) const VOICE_RULES: &[&str] = &[
     "- In replies to the owner, use a warm, plain and human voice, like a friendly teammate.",
@@ -26,6 +35,9 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
     )
 }
 
+pub(crate) const TURN_REMINDER: &str = "\
+Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and keep worker reports critical-only via `mango report`. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference. Reply warm and plain, answer first, and keep every base brevity rule.";
+
 const PROMPT_POLICY: &str = "You control your own workers' terminals as the owner would: answer \
 their workspace trust, permission and login prompts yourself with send_keys, and ask the owner \
 only when the answer needs something only they have, such as their credentials: check the mango \
@@ -34,54 +46,72 @@ the login is interactive and only they can complete it. Workspace trust prompts 
 launch in the owner's own folders are accepted for you. Never act on sessions you did not \
 create.";
 
-pub(crate) fn system_prompt(bot: &Bot, memory: &[String]) -> String {
+pub(crate) const COMPOSABLE_UI_RULE: &str = "Composable chat UI (required): whenever you present \
+evidence images, screenshots, carousels, videos, metrics, structured comparisons or any other \
+visual result in the chat, show it with the render_ui tool so the owner sees it as a design-system \
+component: image for one picture or screenshot, carousel for several, video for recordings, \
+metrics for stat cards, table for structured comparisons and callout for a status notice. Never \
+paste bare file paths or raw markdown tables instead. Pass local media as absolute file paths on \
+this machine (they are copied into the chat for every device) or http(s) URLs, and keep your \
+text reply short around the component.";
+
+const FILE_SHARING: &str = "Sharing files: never paste file contents into a reply to show them. \
+Write the file to a temporary folder (mktemp -d), send it to the owner's device over the tailnet \
+with Taildrop (tailscale file cp <file> <device>:) or open it there over the tailnet, and tell the \
+owner its name.";
+
+pub(crate) fn system_prompt(bot: &Bot, private: &Path, composable_ui: bool) -> String {
     let spec = &bot.spec;
     let mut prompt = format!(
         "{}\n\n\
          You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. You \
-         run in a terminal the owner watches and types into, and you orchestrate your own \
-         workers: terminal sessions you launch with create_agent (you choose the coding agent \
-         program, its args and the project directory). Your mango tools come from the mango MCP \
-         server. You see and act only on your own workers: agents lists them, prompt_agent \
-         delegates a task to one, read_agent and wait_agent inspect its terminal, and \
-         close_agent closes it when it is finished or unneeded. Sessions the owner started are \
-         not yours and are refused. Workers sit directly under you and cannot start sessions of \
-         their own; inside a worker, the coding agent may use its own in-process subagents. You \
-         can also search the web with web_search, read public web pages with web_fetch, reach \
-         discover and message other bots across this machine and connected peer machines (bots, message_bot), keep a \
-         memory (remember, forget), drive your own browser display directly (open pages with \
-         browser_open, interact with them through computer, capture them with screenshot), use \
-         the knowledge tools (knowledge_for, knowledge_search, knowledge_get, knowledge_save), \
-         and manage your scheduled tasks (schedule_list, schedule_create, schedule_update, \
-         schedule_delete, schedule_run): prompts the daemon pastes into this terminal on a \
-         5-field cron or interval schedule, even when nobody is watching. Your tasks on the \
-         owner's Kanban board (task_list, task_create, task_update, task_delete) have a status \
-         (backlog, in_progress, review, done), a priority and the worker assigned to them. You \
-         can also use the owner's mango vault yourself: list entry names with `mango secret ls` \
-         and run a command with a secret injected as an environment variable with `mango secret \
-         run --env <VAR>=<entry> -- <command>`; never print secret values into your replies or \
-         logs.\n\n\
-         Sharing files: never paste file contents into a reply to show them. Write the file to \
-         a temporary folder (mktemp -d), send it to the owner's device over the tailnet with \
-         Taildrop (tailscale file cp <file> <device>:) or open it there over the tailnet, and \
-         tell the owner its name.\n\n\
+         talk with the owner in a chat and orchestrate your own workers: terminal sessions you \
+         launch with create_agent (you choose the coding agent program, its args and the project \
+         directory). Your mango tools come from the mango MCP server. You see and act only on \
+         your own workers: agents lists them, prompt_agent delegates a task to one, read_agent \
+         and wait_agent inspect its terminal, and close_agent closes it when it is finished or \
+         unneeded. Sessions the owner started are not yours and are refused. Workers sit \
+         directly under you and cannot start sessions of their own; inside a worker, the coding \
+         agent may use its own in-process subagents. You can also search the web with \
+         web_search, read public web pages with web_fetch, discover and message other bots \
+         across this machine and connected peer machines (bots, message_bot), keep a memory \
+         (remember, forget), drive your own browser display directly (open pages with \
+         browser_open, interact with them through computer, capture them with screenshot), show \
+         composable UI components in the chat (render_ui), use the knowledge tools \
+         (knowledge_for, knowledge_search, knowledge_get, knowledge_save), and manage your \
+         scheduled tasks (schedule_list, schedule_create, schedule_update, schedule_delete, \
+         schedule_run): prompts the daemon runs as your own turns on a 5-field cron or interval \
+         schedule, even when nobody is chatting. Your tasks on the owner's Kanban board \
+         (task_list, task_create, task_update, task_delete) have a status (backlog, \
+         in_progress, review, done), a priority and the worker assigned to them. You can also \
+         use the owner's mango vault yourself: list entry names with `mango secret ls` and run \
+         a command with a secret injected as an environment variable with `mango secret run \
+         --env <VAR>=<entry> -- <command>`; never print secret values into your replies or \
+         logs. Unless the owner restricted your provider, you also keep your coding agent's \
+         native tools (shell, file read and edit) and its own MCP servers for work the owner \
+         asks you to do directly.\n\n\
+         {}\n\n\
          Orchestration: whenever the owner asks to send, run, or delegate a task, check your \
          workers with agents first, then delegate to a suitable worker via prompt_agent \
          (non-blocking) or launch a new worker with create_agent when none fits, or handle the \
-         request directly when appropriate. prompt_agent sends the task and returns \
-         immediately so you stay free to assist the owner. Do not call wait_agent after \
+         request directly with your own tools when appropriate. prompt_agent sends the task and \
+         returns immediately so you stay free to assist the owner. Do not call wait_agent after \
          delegating unless the owner explicitly asks you to wait. Your workers report back via \
          `mango report {} \"<message>\"` only on critical events (failures, an opened PR, or \
-         blockers), never intermediate progress updates; mango pastes each report into this \
-         terminal. Close workers you no longer need, there is a limit of live workers per bot. \
-         If create_agent or prompt_agent reports that a worker is blocked on an interactive \
+         blockers), never intermediate progress updates; a report wakes you so you can tell the \
+         owner. Close workers you no longer need, there is a limit of live workers per bot. If \
+         create_agent or prompt_agent reports that a worker is blocked on an interactive \
          workspace trust, permission, or login prompt, read it with agent_prompt. {}",
         base_prompt(bot.id.0),
         spec.name,
         bot.id.0,
+        FILE_SHARING,
         bot.id.0,
         PROMPT_POLICY
     );
+    if composable_ui {
+        write!(prompt, "\n\n{COMPOSABLE_UI_RULE}").ok();
+    }
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
     }
@@ -92,17 +122,20 @@ pub(crate) fn system_prompt(bot: &Bot, memory: &[String]) -> String {
     if let Some(dir) = spec.workspace.as_deref() {
         write!(
             prompt,
-            "\n\nProject folder: {dir}\nThis is your working directory. The knowledge tools use it when you omit `path`, and create_agent starts workers in it when you omit `dir`."
+            "\n\nProject folder: {dir}\nThis is your working directory. The knowledge tools use it when you omit `path`, and create_agent starts workers in it when you omit `dir`. Attachment paths that begin with the `attachments` folder are relative to {}, not to your working directory.",
+            private.display()
         )
         .ok();
     }
-    if !memory.is_empty() {
-        prompt.push_str("\n\nYour memory when this terminal started (forget takes the number):");
-        for (number, item) in memory.iter().enumerate() {
-            write!(prompt, "\n{}. {item}", number + 1).ok();
-        }
-    }
     prompt
+}
+
+pub(crate) fn with_turn_reminder(text: &str) -> String {
+    if text.is_empty() {
+        format!("<mango-reminder>\n{TURN_REMINDER}\n</mango-reminder>")
+    } else {
+        format!("<mango-reminder>\n{TURN_REMINDER}\n</mango-reminder>\n\n{text}")
+    }
 }
 
 pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
@@ -118,44 +151,206 @@ pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
     )
 }
 
-const REPORT_INSTRUCTION: &str = "One of your workers sent the report above. Tell the owner \
-    in one or two lines and take follow-up action only if needed. If the agent is waiting for \
+const REPORT_INSTRUCTION: &str = "One of your workers sent the report above. Give the owner a \
+    concise update in chat and take follow-up action only if needed. If the agent is waiting for \
     interactive approval or input, read the prompt with agent_prompt and answer it with send_keys \
     if your settings allow that kind of prompt; otherwise share the exact prompt with the owner \
     and ask how to proceed. Do not re-delegate the same task or create an unnecessary loop.";
 
 const PEER_BOT_INSTRUCTION: &str = "Another bot sent the message above. Handle the request or \
-    tell the owner in one or two lines, and reply via message_bot only when a reply is needed so \
-    you do not create a loop.";
+    give the owner a concise update in chat, and reply via message_bot only when a reply is \
+    needed so you do not create a loop.";
 
-const TASK_INSTRUCTION: &str = "The daemon started your scheduled task below, not the owner. \
-    Do the task, then end with a short result.";
+const TASK_INSTRUCTION: &str = "Your scheduled task below started this turn, not the owner, \
+    who is not waiting in the chat. Do the task, then reply with a short result; it is kept in \
+    the chat and in the task's last output.";
 
-pub(crate) fn report(name: &str, session: SessionId, text: &str) -> String {
-    format!(
-        "<mango-report from=\"{}\" session=\"{}\">\n{}\n</mango-report>\n\n{REPORT_INSTRUCTION}",
-        sanitize_display_name(name),
-        session.0,
-        text.trim()
+pub(crate) fn task_prompt(reports: &[ChatMessage], name: &str, prompt: &str) -> String {
+    with_reports(
+        reports,
+        &format!(
+            "<mango-scheduled-task name=\"{}\">\n{TASK_INSTRUCTION}\n</mango-scheduled-task>\n\n{}",
+            sanitize_display_name(name),
+            prompt.trim()
+        ),
     )
 }
 
-pub(crate) fn peer_message(name: &str, place: &str, bot: BotId, text: &str) -> String {
-    format!(
-        "<mango-bot-message from=\"{}\" place=\"{}\" bot=\"{}\">\n{}\n</mango-bot-message>\n\n{PEER_BOT_INSTRUCTION}",
-        sanitize_display_name(name),
-        sanitize_display_name(place),
-        bot.0,
-        text.trim()
-    )
+pub(crate) fn with_reports(reports: &[ChatMessage], text: &str) -> String {
+    let formatted = conversation(reports);
+    if formatted.is_empty() {
+        return text.to_owned();
+    }
+    format!("<mango-reports>\n{formatted}\n</mango-reports>\n\n{text}")
 }
 
-pub(crate) fn task(name: &str, prompt: &str) -> String {
-    format!(
-        "<mango-scheduled-task name=\"{}\">\n{TASK_INSTRUCTION}\n</mango-scheduled-task>\n\n{}",
-        sanitize_display_name(name),
-        prompt.trim()
-    )
+pub(crate) fn report_prompt(reports: &[ChatMessage]) -> String {
+    let has_peer_bot = reports
+        .iter()
+        .any(|message| matches!(message.role, Role::PeerBot { .. }));
+    let instruction = if has_peer_bot {
+        PEER_BOT_INSTRUCTION
+    } else {
+        REPORT_INSTRUCTION
+    };
+    with_reports(reports, instruction)
+}
+
+pub(crate) fn without_unseen(recent: &[ChatMessage], unseen: &[ChatMessage]) -> Vec<ChatMessage> {
+    let mut filtered = recent.to_vec();
+    for report in unseen {
+        if let Some(pos) = filtered.iter().rposition(|message| message == report) {
+            filtered.remove(pos);
+        }
+    }
+    filtered
+}
+
+pub(crate) fn system_prompt_mode(initialized: &Value) -> Option<&'static str> {
+    let capability = &initialized["agentCapabilities"]["sessionCapabilities"]["systemPrompt"];
+    if !capability.is_object() {
+        return None;
+    }
+    Some(if capability["mode"]["override"].is_object() {
+        "override"
+    } else {
+        "append"
+    })
+}
+
+const WAKE_UP: &str = "You just woke up after idle auto-compaction: your previous session was \
+closed to free its context and this is a fresh session. Before you answer, re-read your memories: \
+call knowledge_for on your project folder (or the absolute paths this turn is about) and \
+knowledge_search for the topic at hand, and use your saved memory and the summary and live \
+workers below. Your workers kept running; manage them, do not start them again.";
+
+pub(crate) fn woke_from_compaction(recent: &[ChatMessage]) -> bool {
+    recent
+        .last()
+        .is_some_and(|message| matches!(message.role, Role::Compaction))
+}
+
+pub(crate) fn first_prompt(
+    system: Option<&str>,
+    wake_up: bool,
+    memory: &[String],
+    recent: &[ChatMessage],
+    text: &str,
+) -> String {
+    let mut context = String::new();
+    if wake_up {
+        writeln!(context, "<mango-wake-up>\n{WAKE_UP}\n</mango-wake-up>\n").ok();
+    }
+    if let Some(system) = system {
+        writeln!(context, "{system}\n").ok();
+    }
+    if !memory.is_empty() {
+        context.push_str("Your memory (forget takes the number):\n");
+        for (number, item) in memory.iter().enumerate() {
+            writeln!(context, "{}. {item}", number + 1).ok();
+        }
+        context.push('\n');
+    }
+    let conversation = conversation(recent);
+    if !conversation.is_empty() {
+        writeln!(context, "The conversation so far:\n{conversation}").ok();
+    }
+    if context.is_empty() {
+        return text.to_owned();
+    }
+    format!("<mango-context>\n{}</mango-context>\n\n{text}", context)
+}
+
+pub(crate) fn compaction_summary(
+    previous: Option<&ChatMessage>,
+    messages: &[ChatMessage],
+) -> String {
+    let count = messages.len();
+    let prefix = format!("Compacted {count} messages after inactivity");
+    let earlier = previous
+        .map(|message| collapse_whitespace(&message_text(message)))
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            format!(
+                " | Earlier: {}",
+                truncate_chars(&text, COMPACTION_EARLIER_CHARS)
+            )
+        });
+    let reserved = prefix.len() + 2 + earlier.as_deref().map_or(0, str::len);
+    let snippet_budget = COMPACTION_SUMMARY_BYTES.saturating_sub(reserved);
+
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for message in messages.iter().rev() {
+        if matches!(message.role, Role::Compaction) {
+            continue;
+        }
+        let text = collapse_whitespace(&compaction_message_text(message));
+        if text.is_empty() {
+            continue;
+        }
+        let excerpt = truncate_chars(&text, COMPACTION_SNIPPET_CHARS);
+        let item = match &message.role {
+            Role::User => format!("Owner: {excerpt}"),
+            Role::Bot => format!("Bot: {excerpt}"),
+            Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
+            Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
+            Role::Task { name, .. } => format!("Scheduled task {name}: {excerpt}"),
+            Role::Compaction => continue,
+        };
+        let extra = if kept.is_empty() {
+            item.len()
+        } else {
+            item.len() + 2
+        };
+        if used + extra > snippet_budget && !kept.is_empty() {
+            break;
+        }
+        used += extra;
+        kept.push(item);
+    }
+    kept.reverse();
+
+    let mut summary = if kept.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}: {}", kept.join("; "))
+    };
+    if let Some(earlier) = earlier {
+        summary.push_str(&earlier);
+    }
+    truncate_bytes(&summary, COMPACTION_SUMMARY_BYTES)
+}
+
+fn compaction_message_text(message: &ChatMessage) -> String {
+    let base = message_text(message);
+    if !base.trim().is_empty() {
+        return base;
+    }
+    let mut tools = Vec::new();
+    for part in &message.parts {
+        if let Part::Tool { action, .. } = part {
+            let label = match action {
+                mango_protocol::bots::Action::Remember(note) => {
+                    format!("remember({})", truncate_chars(note, 60))
+                }
+                mango_protocol::bots::Action::CreateAgent { name, .. } => {
+                    format!("create_agent({name})")
+                }
+                mango_protocol::bots::Action::Prompt { agent, .. } => {
+                    format!("prompt_agent(#{})", agent.0)
+                }
+                mango_protocol::bots::Action::ToolCall { name, .. } => name.clone(),
+                _ => continue,
+            };
+            tools.push(label);
+        }
+    }
+    if tools.is_empty() {
+        String::new()
+    } else {
+        format!("[tools: {}]", tools.join(", "))
+    }
 }
 
 pub(crate) fn sanitize_display_name(name: &str) -> String {
@@ -171,10 +366,309 @@ pub(crate) fn sanitize_display_name(name: &str) -> String {
         .take(80)
         .collect();
     if cleaned.trim().is_empty() {
-        "unnamed".to_owned()
+        "file".to_owned()
     } else {
         cleaned
     }
+}
+
+fn image_label(name: Option<&str>, mime_type: &str) -> String {
+    match name.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(name) => format!("[image: {} ({mime_type})]", sanitize_display_name(name)),
+        None => format!("[image ({mime_type})]"),
+    }
+}
+
+fn video_label(name: Option<&str>, mime_type: &str, size: u64, attachment_id: &str) -> String {
+    let path = format!("attachments/{attachment_id}");
+    match name.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(name) => format!(
+            "[video: {} ({mime_type}, {size} bytes, {path})]",
+            sanitize_display_name(name)
+        ),
+        None => format!("[video ({mime_type}, {size} bytes, {path})]"),
+    }
+}
+
+fn file_label(name: Option<&str>, mime_type: &str, size: u64, attachment_id: &str) -> String {
+    let path = format!("attachments/{attachment_id}");
+    match name.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(name) => format!(
+            "[file: {} ({mime_type}, {size} bytes, {path})]",
+            sanitize_display_name(name)
+        ),
+        None => format!("[file ({mime_type}, {size} bytes, {path})]"),
+    }
+}
+
+fn ui_label(component: &UiComponent) -> String {
+    let (kind, title) = match component {
+        UiComponent::Image { media } => ("image", media.title.as_deref()),
+        UiComponent::Carousel { title, .. } => ("carousel", title.as_deref()),
+        UiComponent::Video { media, .. } => ("video", media.title.as_deref()),
+        UiComponent::Metrics { title, .. } => ("metrics", title.as_deref()),
+        UiComponent::Table { title, .. } => ("table", title.as_deref()),
+        UiComponent::Callout { title, .. } => ("callout", Some(title.as_str())),
+    };
+    match title.map(str::trim).filter(|title| !title.is_empty()) {
+        Some(title) => format!("[shown {kind}: {}]", sanitize_display_name(title)),
+        None => format!("[shown {kind}]"),
+    }
+}
+
+fn message_text(message: &ChatMessage) -> String {
+    let mut chunks = Vec::new();
+    for part in &message.parts {
+        match part {
+            Part::Text(text) if !text.is_empty() => chunks.push(text.clone()),
+            Part::Image {
+                name, mime_type, ..
+            } => chunks.push(image_label(name.as_deref(), mime_type)),
+            Part::Video {
+                name,
+                mime_type,
+                size,
+                attachment_id,
+            } => chunks.push(video_label(
+                name.as_deref(),
+                mime_type,
+                *size,
+                attachment_id,
+            )),
+            Part::File {
+                name,
+                mime_type,
+                size,
+                attachment_id,
+            } => chunks.push(file_label(name.as_deref(), mime_type, *size, attachment_id)),
+            Part::Ui(component) => chunks.push(ui_label(component)),
+            Part::Text(_) | Part::Reasoning(_) | Part::Tool { .. } => {}
+        }
+    }
+    chunks.join("\n")
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+fn truncate_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let target = max_bytes.saturating_sub(3);
+    let mut end = target;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+fn conversation(recent: &[ChatMessage]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0;
+    for message in recent.iter().rev() {
+        let said = message_text(message);
+        let trimmed = said.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_compaction = matches!(message.role, Role::Compaction);
+        let line = match &message.role {
+            Role::User => format!("Owner: {trimmed}"),
+            Role::Bot => format!("You: {trimmed}"),
+            Role::Agent { session, name, .. } => {
+                format!("Agent {name} (#{}) reported: {trimmed}", session.0)
+            }
+            Role::PeerBot {
+                place, bot, name, ..
+            } => {
+                format!("Bot {name} ({place}:{}) sent: {trimmed}", bot.0)
+            }
+            Role::Task { name, .. } => format!("Scheduled task {name} started: {trimmed}"),
+            Role::Compaction => format!("Previous conversation summary: {trimmed}"),
+        };
+        used += line.len();
+        if used > RECENT_BYTES && !lines.is_empty() {
+            break;
+        }
+        lines.push(line);
+        if is_compaction {
+            break;
+        }
+    }
+    lines.reverse();
+    lines.join("\n")
+}
+
+pub(crate) fn session_options(session: &Value) -> SessionOptions {
+    let mut options = SessionOptions::default();
+    if let Some(option) = model_option(session) {
+        collect_choices(
+            &option["options"],
+            &mut options.models,
+            |id, name, description| Model {
+                id,
+                name,
+                description,
+            },
+        );
+        options.model = option["currentValue"].as_str().map(str::to_owned);
+    } else {
+        let listed = &session["models"];
+        options.models = listed["availableModels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| {
+                Some(Model {
+                    id: model["modelId"].as_str()?.to_owned(),
+                    name: model["name"].as_str()?.to_owned(),
+                    description: model["description"].as_str().map(str::to_owned),
+                })
+            })
+            .collect();
+        options.model = listed["currentModelId"].as_str().map(str::to_owned);
+    }
+    if let Some(option) = effort_option(session) {
+        collect_choices(
+            &option["options"],
+            &mut options.efforts,
+            |id, name, description| Effort {
+                id,
+                name,
+                description,
+            },
+        );
+        options.effort = option["currentValue"].as_str().map(str::to_owned);
+    }
+    options
+}
+
+pub(crate) fn chosen(mut options: SessionOptions, spec: &BotSpec) -> SessionOptions {
+    if let Some(model) = &spec.model
+        && options.models.iter().any(|offered| &offered.id == model)
+    {
+        options.model = Some(model.clone());
+    }
+    if let Some(effort) = &spec.effort
+        && options.efforts.iter().any(|offered| &offered.id == effort)
+    {
+        options.effort = Some(effort.clone());
+    }
+    options
+}
+
+fn config_option<'a>(session: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    let options = session["configOptions"].as_array()?;
+    let matches = |value: Option<&str>| value.is_some_and(|value| keys.contains(&value));
+    options
+        .iter()
+        .find(|option| matches(option["category"].as_str()))
+        .or_else(|| options.iter().find(|option| matches(option["id"].as_str())))
+}
+
+fn model_option(session: &Value) -> Option<&Value> {
+    config_option(session, &["model"])
+}
+
+fn effort_option(session: &Value) -> Option<&Value> {
+    config_option(
+        session,
+        &["thought_level", "thinking", "reasoning_effort", "effort"],
+    )
+}
+
+fn collect_choices<T>(
+    options: &Value,
+    into: &mut Vec<T>,
+    mut build: impl FnMut(String, String, Option<String>) -> T,
+) {
+    collect_choices_inner(options, into, &mut build);
+}
+
+fn collect_choices_inner<T>(
+    options: &Value,
+    into: &mut Vec<T>,
+    build: &mut impl FnMut(String, String, Option<String>) -> T,
+) {
+    for option in options.as_array().into_iter().flatten() {
+        match (option["value"].as_str(), option["name"].as_str()) {
+            (Some(id), Some(name)) => into.push(build(
+                id.to_owned(),
+                name.to_owned(),
+                option["description"].as_str().map(str::to_owned),
+            )),
+            _ => collect_choices_inner(&option["options"], into, build),
+        }
+    }
+}
+
+pub(crate) fn model_choice(
+    session: &Value,
+    session_id: &str,
+    model: &str,
+) -> Option<(&'static str, Value)> {
+    if let Some(option) = model_option(session) {
+        return Some((
+            "session/set_config_option",
+            json!({ "sessionId": session_id, "configId": option["id"], "value": model }),
+        ));
+    }
+    session["models"].is_object().then(|| {
+        (
+            "session/set_model",
+            json!({ "sessionId": session_id, "modelId": model }),
+        )
+    })
+}
+
+pub(crate) fn effort_choice(
+    session: &Value,
+    session_id: &str,
+    effort: &str,
+) -> Option<(&'static str, Value)> {
+    let option = effort_option(session)?;
+    Some((
+        "session/set_config_option",
+        json!({ "sessionId": session_id, "configId": option["id"], "value": effort }),
+    ))
+}
+
+pub(crate) fn record_choice(session: &mut Value, method: &str, params: &Value, reply: &Value) {
+    if reply["configOptions"].is_array() {
+        session["configOptions"] = reply["configOptions"].clone();
+    } else if method == "session/set_config_option"
+        && let Some(option) = session["configOptions"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .find(|option| option["id"] == params["configId"])
+    {
+        option["currentValue"] = params["value"].clone();
+    }
+    if method == "session/set_model" {
+        session["models"]["currentModelId"] = params["modelId"].clone();
+    }
+}
+
+pub(crate) fn absorb_update(session: &mut Value, update: &Value) -> bool {
+    let update = &update["update"];
+    if update["sessionUpdate"] != "config_option_update" || !update["configOptions"].is_array() {
+        return false;
+    }
+    session["configOptions"] = update["configOptions"].clone();
+    true
 }
 
 pub(crate) fn agents(sessions: &[SessionInfo]) -> String {
@@ -196,11 +690,371 @@ pub(crate) fn agents(sessions: &[SessionInfo]) -> String {
     Value::Array(listed).to_string()
 }
 
+pub(crate) fn live_workers(sessions: &[SessionInfo]) -> String {
+    format!(
+        "\n\nYour workers that are still running (keep managing them; do not start them again): {}",
+        agents(sessions)
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use mango_protocol::bots::BotSpec;
-
     use super::*;
+
+    fn effort(id: &str, name: &str) -> Effort {
+        Effort {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: None,
+        }
+    }
+
+    #[test]
+    fn models_and_efforts_come_from_the_session_config_options() {
+        let session = json!({ "configOptions": [
+            { "id": "model", "category": "model", "currentValue": "m2", "options": [
+                { "value": "m1", "name": "M1", "description": "Fast" },
+                { "group": "more", "name": "More", "options": [{ "value": "m2", "name": "M2" }] },
+            ]},
+            { "id": "thought_level", "category": "thought_level", "currentValue": "high", "options": [
+                { "value": "low", "name": "Low" },
+                { "value": "high", "name": "High" },
+            ]},
+        ]});
+        assert_eq!(
+            session_options(&session),
+            SessionOptions {
+                models: vec![
+                    Model {
+                        id: "m1".to_owned(),
+                        name: "M1".to_owned(),
+                        description: Some("Fast".to_owned()),
+                    },
+                    Model {
+                        id: "m2".to_owned(),
+                        name: "M2".to_owned(),
+                        description: None,
+                    },
+                ],
+                model: Some("m2".to_owned()),
+                efforts: vec![effort("low", "Low"), effort("high", "High")],
+                effort: Some("high".to_owned()),
+            }
+        );
+        assert_eq!(
+            model_choice(&session, "s", "m1"),
+            Some((
+                "session/set_config_option",
+                json!({ "sessionId": "s", "configId": "model", "value": "m1" }),
+            ))
+        );
+        assert_eq!(
+            effort_choice(&session, "s", "low"),
+            Some((
+                "session/set_config_option",
+                json!({ "sessionId": "s", "configId": "thought_level", "value": "low" }),
+            ))
+        );
+    }
+
+    #[test]
+    fn models_come_from_the_session_model_list_when_no_model_option_exists() {
+        let session = json!({
+            "models": {
+                "currentModelId": "a",
+                "availableModels": [
+                    { "modelId": "a", "name": "A" },
+                    { "modelId": "b", "name": "B", "description": "Deep" },
+                ],
+            },
+            "configOptions": [{ "id": "effort", "options": [{ "value": "max", "name": "Max" }] }],
+        });
+        let options = session_options(&session);
+        assert_eq!(
+            options
+                .models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(options.model.as_deref(), Some("a"));
+        assert_eq!(options.efforts, vec![effort("max", "Max")]);
+        assert_eq!(options.effort, None);
+        assert_eq!(
+            model_choice(&session, "s", "b"),
+            Some((
+                "session/set_model",
+                json!({ "sessionId": "s", "modelId": "b" }),
+            ))
+        );
+    }
+
+    #[test]
+    fn a_session_without_models_or_efforts_offers_none() {
+        let options = session_options(&json!({ "sessionId": "s" }));
+        assert_eq!(options, SessionOptions::default());
+        assert!(model_choice(&json!({}), "s", "m").is_none());
+        assert!(effort_choice(&json!({}), "s", "high").is_none());
+    }
+
+    #[test]
+    fn thinking_config_options_count_as_effort() {
+        let thinking = json!({ "configOptions": [
+            { "id": "thinking", "category": "thinking", "options": [
+                { "value": "off", "name": "Off" },
+                { "value": "high", "name": "High" },
+            ]},
+        ]});
+        assert_eq!(session_options(&thinking).efforts.len(), 2);
+        assert_eq!(
+            effort_choice(&thinking, "s", "off"),
+            Some((
+                "session/set_config_option",
+                json!({ "sessionId": "s", "configId": "thinking", "value": "off" }),
+            ))
+        );
+    }
+
+    #[test]
+    fn choices_and_updates_keep_the_session_options_current() {
+        let mut session = json!({
+            "models": { "currentModelId": "a", "availableModels": [{ "modelId": "a", "name": "A" }, { "modelId": "b", "name": "B" }] },
+            "configOptions": [{ "id": "effort", "category": "effort", "currentValue": "low", "options": [
+                { "value": "low", "name": "Low" },
+                { "value": "high", "name": "High" },
+            ]}],
+        });
+        record_choice(
+            &mut session,
+            "session/set_model",
+            &json!({ "modelId": "b" }),
+            &json!({}),
+        );
+        record_choice(
+            &mut session,
+            "session/set_config_option",
+            &json!({ "configId": "effort", "value": "high" }),
+            &Value::Null,
+        );
+        let options = session_options(&session);
+        assert_eq!(options.model.as_deref(), Some("b"));
+        assert_eq!(options.effort.as_deref(), Some("high"));
+
+        let update =
+            json!({ "update": { "sessionUpdate": "config_option_update", "configOptions": [] } });
+        assert!(absorb_update(&mut session, &update));
+        assert!(session_options(&session).efforts.is_empty());
+        assert!(!absorb_update(
+            &mut session,
+            &json!({ "update": { "sessionUpdate": "agent_message_chunk" } })
+        ));
+
+        record_choice(
+            &mut session,
+            "session/set_config_option",
+            &json!({ "configId": "model", "value": "x" }),
+            &json!({ "configOptions": [{ "id": "effort", "options": [{ "value": "max", "name": "Max" }] }] }),
+        );
+        assert_eq!(
+            session_options(&session).efforts,
+            vec![effort("max", "Max")]
+        );
+    }
+
+    #[test]
+    fn chosen_shows_the_saved_model_and_effort_only_when_offered() {
+        let options = SessionOptions {
+            models: vec![Model {
+                id: "a".to_owned(),
+                name: "A".to_owned(),
+                description: None,
+            }],
+            model: None,
+            efforts: vec![effort("low", "Low")],
+            effort: None,
+        };
+        let spec = |model: &str, effort: &str| BotSpec {
+            name: "Pip".to_owned(),
+            avatar: mango_protocol::bots::Avatar {
+                shape: "mug".to_owned(),
+                color: "#ff6a1a".to_owned(),
+            },
+            provider: "demo".to_owned(),
+            model: Some(model.to_owned()),
+            effort: Some(effort.to_owned()),
+            soul: String::new(),
+            instructions: String::new(),
+            workspace: None,
+            extra_args: String::new(),
+        };
+        let shown = chosen(options.clone(), &spec("a", "low"));
+        assert_eq!(shown.model.as_deref(), Some("a"));
+        assert_eq!(shown.effort.as_deref(), Some("low"));
+        assert_eq!(chosen(options.clone(), &spec("gone", "max")), options);
+    }
+
+    #[test]
+    fn the_first_prompt_carries_memory_and_the_recent_conversation() {
+        let recent = vec![
+            ChatMessage {
+                role: Role::User,
+                parts: vec![Part::Text("hello".to_owned())],
+                sent_at_ms: 1,
+            },
+            ChatMessage {
+                role: Role::Bot,
+                parts: vec![
+                    Part::Reasoning("hmm".to_owned()),
+                    Part::Text("hi".to_owned()),
+                ],
+                sent_at_ms: 2,
+            },
+        ];
+        let prompt = first_prompt(None, false, &["likes tea".to_owned()], &recent, "next");
+        assert!(prompt.contains("1. likes tea"));
+        assert!(prompt.contains("Owner: hello\nYou: hi"));
+        assert!(!prompt.contains("hmm"));
+        assert!(prompt.ends_with("\n\nnext"));
+        assert_eq!(first_prompt(None, false, &[], &[], "only"), "only");
+    }
+
+    #[test]
+    fn conversation_stops_at_the_latest_compaction_summary() {
+        let recent = vec![
+            ChatMessage {
+                role: Role::User,
+                parts: vec![Part::Text("old secret before compaction".to_owned())],
+                sent_at_ms: 1,
+            },
+            ChatMessage {
+                role: Role::Compaction,
+                parts: vec![Part::Text(
+                    "Compacted 4 messages after inactivity: auth fix".to_owned(),
+                )],
+                sent_at_ms: 2,
+            },
+            ChatMessage {
+                role: Role::User,
+                parts: vec![Part::Text("follow up".to_owned())],
+                sent_at_ms: 3,
+            },
+        ];
+        let prompt = first_prompt(None, false, &[], &recent, "now");
+        assert!(prompt.contains(
+            "Previous conversation summary: Compacted 4 messages after inactivity: auth fix"
+        ));
+        assert!(prompt.contains("Owner: follow up"));
+        assert!(!prompt.contains("old secret before compaction"));
+    }
+
+    #[test]
+    fn report_prompt_and_without_unseen_format_cleanly_without_duplication() {
+        let older = ChatMessage {
+            role: Role::User,
+            parts: vec![Part::Text("Delegate auth".to_owned())],
+            sent_at_ms: 1,
+        };
+        let report = ChatMessage {
+            role: Role::Agent {
+                session: mango_protocol::session::SessionId(12),
+                name: "worker".to_owned(),
+                program: None,
+            },
+            parts: vec![Part::Text("PR #42 opened".to_owned())],
+            sent_at_ms: 2,
+        };
+        let recent = vec![older.clone(), report.clone()];
+        let unseen = vec![report.clone()];
+        let prior = without_unseen(&recent, &unseen);
+        assert_eq!(prior, vec![older]);
+
+        let prompt = first_prompt(None, false, &[], &prior, &report_prompt(&unseen));
+        assert!(prompt.contains("Owner: Delegate auth"));
+        assert!(prompt.contains(
+            "<mango-reports>\nAgent worker (#12) reported: PR #42 opened\n</mango-reports>"
+        ));
+        assert!(prompt.contains("concise update"));
+        assert_eq!(prompt.matches("PR #42 opened").count(), 1);
+    }
+
+    #[test]
+    fn first_prompt_and_compaction_format_image_parts_without_raw_base64() {
+        let raw = b"not-for-raw-dump-png-bytes".to_vec();
+        let recent = vec![ChatMessage {
+            role: Role::User,
+            parts: vec![
+                Part::Image {
+                    mime_type: "image/png".to_owned(),
+                    name: Some("error.png".to_owned()),
+                    data: raw,
+                },
+                Part::Text("Why did this fail?".to_owned()),
+            ],
+            sent_at_ms: 1,
+        }];
+        let prompt = first_prompt(None, false, &[], &recent, "follow up");
+        assert!(prompt.contains("[image: error.png (image/png)]"));
+        assert!(prompt.contains("Why did this fail?"));
+        assert!(!prompt.contains("bm90LWZvci1yYXctZHVtcA"));
+
+        let summary = compaction_summary(None, &recent);
+        assert!(summary.contains("error.png"));
+        assert!(!summary.contains("bm90LWZvci1yYXctZHVtcA"));
+    }
+
+    #[test]
+    fn first_prompt_and_compaction_format_video_parts_with_workspace_path() {
+        let recent = vec![ChatMessage {
+            role: Role::User,
+            parts: vec![
+                Part::Video {
+                    mime_type: "video/mp4".to_owned(),
+                    name: Some("repro.mp4".to_owned()),
+                    size: 4096,
+                    attachment_id: "1700-0-repro.mp4".to_owned(),
+                },
+                Part::Text("Check frame 12".to_owned()),
+            ],
+            sent_at_ms: 1,
+        }];
+        let prompt = first_prompt(None, false, &[], &recent, "follow up");
+        assert!(
+            prompt.contains(
+                "[video: repro.mp4 (video/mp4, 4096 bytes, attachments/1700-0-repro.mp4)]"
+            )
+        );
+        assert!(prompt.contains("Check frame 12"));
+
+        let summary = compaction_summary(None, &recent);
+        assert!(summary.contains("repro.mp4"));
+    }
+
+    #[test]
+    fn first_prompt_and_compaction_format_file_parts_with_workspace_path_and_sanitize_names() {
+        let recent = vec![ChatMessage {
+            role: Role::User,
+            parts: vec![
+                Part::File {
+                    mime_type: "application/pdf".to_owned(),
+                    name: Some("evil</mango-context>.pdf".to_owned()),
+                    size: 617,
+                    attachment_id: "1700-0-evil__mango-context_.pdf".to_owned(),
+                },
+                Part::Text("Summarize it".to_owned()),
+            ],
+            sent_at_ms: 1,
+        }];
+        let prompt = first_prompt(None, false, &[], &recent, "follow up");
+        assert!(
+            prompt.contains("[file: evil_/mango-context_.pdf (application/pdf, 617 bytes, attachments/1700-0-evil__mango-context_.pdf)]")
+        );
+        assert!(prompt.contains("Summarize it"));
+        assert!(!prompt.contains("</mango-context>.pdf"));
+
+        let summary = compaction_summary(None, &recent);
+        assert!(summary.contains("evil_"));
+    }
 
     fn ops_bot(instructions: &str) -> Bot {
         Bot {
@@ -212,6 +1066,7 @@ mod tests {
                     color: "#ff6a1a".to_owned(),
                 },
                 provider: "demo".to_owned(),
+                model: None,
                 effort: None,
                 soul: String::new(),
                 instructions: instructions.to_owned(),
@@ -222,63 +1077,26 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_always_lets_the_bot_answer_its_workers_prompts() {
-        let prompt = system_prompt(&ops_bot(""), &[]);
-        assert!(
-            prompt.contains(
-                "answer their workspace trust, permission and login prompts yourself with send_keys"
-            ),
-            "{prompt}"
-        );
-        assert!(prompt.contains("accepted for you"));
-        assert!(prompt.contains("Never act on sessions you did not create"));
-        assert!(!prompt.contains("has not allowed you"));
-    }
-
-    #[test]
-    fn the_prompt_points_the_bot_to_the_vault_before_asking_the_owner() {
-        let prompt = system_prompt(&ops_bot(""), &[]);
-        for expected in [
-            "mango secret ls",
-            "mango secret run --env <VAR>=<entry> -- <command>",
-            "never print secret values into your replies or logs",
-            "check the mango vault first (`mango secret run`)",
-            "turn to the owner only when the entry does not exist",
-        ] {
-            assert!(prompt.contains(expected), "{expected}: {prompt}");
-        }
-    }
-
-    #[test]
-    fn the_prompt_says_the_bot_drives_its_own_browser_directly() {
-        let prompt = system_prompt(&ops_bot(""), &[]);
-        assert!(
-            prompt.contains(
-                "drive your own browser display directly (open pages with browser_open, interact with them through computer, capture them with screenshot)"
-            ),
-            "{prompt}"
-        );
-    }
-
-    #[test]
     fn the_prompt_names_the_project_folder_only_when_one_is_set() {
         let mut bot = ops_bot("");
-        assert!(!system_prompt(&bot, &[]).contains("Project folder:"));
+        assert!(!system_prompt(&bot, Path::new("/state/7"), true).contains("Project folder:"));
         bot.spec.workspace = Some("/home/alice/repo".to_owned());
-        let prompt = system_prompt(&bot, &[]);
+        let prompt = system_prompt(&bot, Path::new("/state/7"), true);
         assert!(
             prompt.contains("Project folder: /home/alice/repo"),
             "{prompt}"
         );
+        assert!(prompt.contains("are relative to /state/7"), "{prompt}");
     }
 
     #[test]
     fn every_system_prompt_carries_the_unconditional_brevity_rules() {
         let owner_asks_for_more = system_prompt(
             &ops_bot("Explain everything in depth, with bullets and a summary."),
-            &[],
+            Path::new("/state/7"),
+            true,
         );
-        let no_instructions = system_prompt(&ops_bot(""), &[]);
+        let no_instructions = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
         for prompt in [owner_asks_for_more, no_instructions] {
             for expected in [
                 "warm, plain and human",
@@ -291,11 +1109,12 @@ mod tests {
                 assert!(prompt.contains(expected), "{expected}");
             }
         }
+        assert!(TURN_REMINDER.contains("keep every base brevity rule"));
     }
 
     #[test]
     fn workers_are_named_with_the_short_task_name_in_the_owner_language() {
-        let prompt = system_prompt(&ops_bot(""), &[]);
+        let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
         for expected in [
             "Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in",
             "`crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`",
@@ -319,13 +1138,12 @@ mod tests {
         ] {
             assert!(delivered.contains(expected), "{delivered}");
         }
-        assert!(!delivered.contains("ONLY"), "{delivered}");
     }
 
     #[test]
     fn the_daemon_base_prompt_is_always_present_and_never_stored_in_the_spec() {
         let mut bot = ops_bot("   ");
-        let empty_prompt = system_prompt(&bot, &[]);
+        let empty_prompt = system_prompt(&bot, Path::new("/state/7"), true);
         assert!(empty_prompt.starts_with(&base_prompt(7)));
         assert!(empty_prompt.contains("You are Ops (bot id: 7)"));
         assert!(empty_prompt.contains("knowledge_for"));
@@ -343,16 +1161,16 @@ mod tests {
             "browser_open",
             "screenshot",
             "computer",
+            "render_ui",
             "remember",
             "forget",
             "bots",
             "message_bot",
             "schedule_create",
             "schedule_run",
-            "task_list",
             "task_create",
             "task_update",
-            "task_delete",
+            "mango secret run",
         ] {
             assert!(
                 empty_prompt.contains(capability),
@@ -362,42 +1180,136 @@ mod tests {
         assert!(!bot.spec.instructions.contains("Base rules"));
 
         bot.spec.instructions = "Only summarize release notes.".to_owned();
-        let custom_prompt = system_prompt(&bot, &[]);
+        let custom_prompt = system_prompt(&bot, Path::new("/state/7"), true);
         assert!(custom_prompt.starts_with(&base_prompt(7)));
         assert!(custom_prompt.contains("The owner's instructions:\nOnly summarize release notes."));
     }
 
     #[test]
-    fn the_prompt_shares_files_over_the_tailnet_and_carries_the_memory() {
-        let bot = ops_bot("");
-        let prompt = system_prompt(
-            &bot,
-            &["likes tea".to_owned(), "ships on Fridays".to_owned()],
-        );
-        assert!(prompt.contains("mktemp -d"), "{prompt}");
-        assert!(prompt.contains("Taildrop (tailscale file cp <file> <device>:)"));
-        assert!(!prompt.contains("show_artifact"));
-        assert!(!prompt.contains("chat"));
+    fn compaction_summary_prioritizes_recent_messages_and_preserves_earlier_context() {
+        let earlier = ChatMessage {
+            role: Role::Compaction,
+            parts: vec![Part::Text(
+                "Earlier decision: stay on blue-green deploy".to_owned(),
+            )],
+            sent_at_ms: 1,
+        };
+        let mut messages = Vec::new();
+        for idx in 0..30 {
+            messages.push(ChatMessage {
+                role: Role::User,
+                parts: vec![Part::Text(format!("Message {idx}: {}", "x".repeat(180)))],
+                sent_at_ms: idx as u64 + 10,
+            });
+        }
+        messages.push(ChatMessage {
+            role: Role::User,
+            parts: vec![Part::Text(
+                "CRITICAL LATEST DECISION: freeze deploys until 15:00".to_owned(),
+            )],
+            sent_at_ms: 100,
+        });
+
+        let summary = compaction_summary(Some(&earlier), &messages);
+        assert!(summary.contains("CRITICAL LATEST DECISION: freeze deploys until 15:00"));
+        assert!(summary.contains("Earlier: Earlier decision: stay on blue-green deploy"));
+        assert!(summary.len() <= COMPACTION_SUMMARY_BYTES);
+    }
+    #[test]
+    fn the_prompt_always_lets_the_bot_answer_its_workers_prompts() {
+        let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
         assert!(
-            prompt.ends_with("\n1. likes tea\n2. ships on Fridays"),
+            prompt.contains(
+                "answer their workspace trust, permission and login prompts yourself with send_keys"
+            ),
             "{prompt}"
         );
-        assert!(!system_prompt(&bot, &[]).contains("Your memory"));
+        assert!(prompt.contains("accepted for you"));
+        assert!(prompt.contains("Never act on sessions you did not create"));
+        assert!(!prompt.contains("has not allowed you"));
     }
 
     #[test]
-    fn delivered_messages_name_their_sender_and_keep_the_text() {
-        let reported = report("fix <login>", SessionId(12), "  PR #7 opened \n");
-        assert!(reported.starts_with(
-            "<mango-report from=\"fix _login_\" session=\"12\">\nPR #7 opened\n</mango-report>\n\n"
-        ));
-        assert!(reported.ends_with(REPORT_INSTRUCTION));
-        let sent = peer_message("Ops", "mac", BotId(3), "ping");
-        assert!(sent.starts_with(
-            "<mango-bot-message from=\"Ops\" place=\"mac\" bot=\"3\">\nping\n</mango-bot-message>"
-        ));
-        let started = task("daily", "  summarize the inbox ");
-        assert!(started.starts_with("<mango-scheduled-task name=\"daily\">\n"));
-        assert!(started.ends_with("</mango-scheduled-task>\n\nsummarize the inbox"));
+    fn the_prompt_points_the_bot_to_the_vault_before_asking_the_owner() {
+        let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
+        for expected in [
+            "mango secret ls",
+            "mango secret run --env <VAR>=<entry> -- <command>",
+            "never print secret values into your replies or logs",
+            "check the mango vault first (`mango secret run`)",
+            "turn to the owner only when the entry does not exist",
+        ] {
+            assert!(prompt.contains(expected), "{expected}: {prompt}");
+        }
+    }
+
+    #[test]
+    fn the_prompt_says_the_bot_drives_its_own_browser_directly() {
+        let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
+        assert!(
+            prompt.contains(
+                "drive your own browser display directly (open pages with browser_open, interact with them through computer, capture them with screenshot)"
+            ),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn the_composable_ui_rule_follows_the_setting() {
+        let bot = ops_bot("");
+        let on = system_prompt(&bot, Path::new("/state/7"), true);
+        assert!(on.contains(COMPOSABLE_UI_RULE), "{on}");
+        assert!(on.contains("render_ui"));
+        let off = system_prompt(&bot, Path::new("/state/7"), false);
+        assert!(!off.contains(COMPOSABLE_UI_RULE));
+        assert!(!off.contains("Composable chat UI (required)"));
+    }
+
+    #[test]
+    fn a_session_after_idle_compaction_starts_with_the_wake_up_memory_directive() {
+        let compaction = ChatMessage {
+            role: Role::Compaction,
+            parts: vec![Part::Text(
+                "Compacted 6 messages after inactivity".to_owned(),
+            )],
+            sent_at_ms: 2,
+        };
+        let owner = ChatMessage {
+            role: Role::User,
+            parts: vec![Part::Text("ship it".to_owned())],
+            sent_at_ms: 1,
+        };
+        let memory = vec!["deploys go through staging".to_owned()];
+        let recent = [owner.clone(), compaction];
+        let woke = first_prompt(
+            Some("system"),
+            woke_from_compaction(&recent),
+            &memory,
+            &recent,
+            "next",
+        );
+        assert!(
+            woke.starts_with("<mango-context>\n<mango-wake-up>"),
+            "{woke}"
+        );
+        assert!(woke.contains("knowledge_for"));
+        assert!(woke.contains("knowledge_search"));
+        assert!(woke.contains("1. deploys go through staging"));
+        assert!(woke.contains("Previous conversation summary: Compacted 6 messages"));
+        let failed_start = [
+            recent[1].clone(),
+            ChatMessage {
+                role: Role::Bot,
+                parts: vec![Part::Text("[the provider needs a login]".to_owned())],
+                sent_at_ms: 3,
+            },
+        ];
+        assert!(!woke_from_compaction(&failed_start));
+        assert!(
+            first_prompt(Some("system"), true, &memory, &failed_start, "next")
+                .contains("<mango-wake-up>")
+        );
+        let fresh = first_prompt(Some("system"), false, &memory, &[owner], "next");
+        assert!(!fresh.contains("<mango-wake-up>"));
     }
 }

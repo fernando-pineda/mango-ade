@@ -1,59 +1,45 @@
 import { RiRobot2Line } from "@remixicon/react"
-import { useEffect, useRef } from "react"
+import { useEffect } from "react"
 
 import type { PlaceId } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
-import { useBox } from "@/terminal/terminal-area"
-import { TerminalPane } from "@/terminal/terminal-pane"
 
 import { BotBrowserPip } from "./bot-browser-pip"
 import { BotStatusAvatar } from "./bot-avatar"
-import { botSubtitle, BotTerminalStart, useBotPanels, useBotTerminal, useBotViewed } from "./bot-terminal"
+import { botSubtitle, useBotPanels, useBotViewed } from "./bot-panels"
+import { chatAvatarState, ChatTranscript, DesktopComposer, useBotChat } from "./chat"
 import { BotHeaderMenu, type BotHeaderMenuHandlers } from "./header-menu"
 import type { ListedBot, Provider } from "./ipc"
 import { botsStore, loadProviders, shownBotStore } from "./store"
-export function BotHeaderActions({ onOpenTasks, onEditBot, onDeleteBot }: Omit<BotHeaderMenuHandlers, "onOpenScreen">) {
+
+export function BotHeaderActions({ onOpenTasks, onRefreshSession, onEditBot, onDeleteBot }: Omit<BotHeaderMenuHandlers, "onOpenScreen">) {
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      <BotHeaderMenu onDeleteBot={onDeleteBot} onEditBot={onEditBot} onOpenTasks={onOpenTasks} />
-    </div>
-  )
-}
-
-function TerminalBody({ place, session, focused }: { place: PlaceId; session: number; focused: boolean }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const box = useBox(ref)
-  return (
-    <div ref={ref} className="min-h-0 flex-1">
-      <TerminalPane box={box ?? undefined} focused={focused} place={place} session={session} />
+      <BotHeaderMenu onDeleteBot={onDeleteBot} onEditBot={onEditBot} onOpenTasks={onOpenTasks} onRefreshSession={onRefreshSession} />
     </div>
   )
 }
 
 function BotPane({ place, listed, providers }: { place: PlaceId; listed: ListedBot; providers: readonly Provider[] | null }) {
   const { bot } = listed
-  const terminal = useBotTerminal(place, listed.terminal)
-  const { handlers, dialogs, openScreen, screenOpen, covered } = useBotPanels(place, bot)
-  useBotViewed(place, bot.id, listed.terminal)
+  const chat = useBotChat(place, bot.id, listed.replying)
+  const { handlers, dialogs, openScreen, screenOpen } = useBotPanels(place, bot)
+  useBotViewed(place, bot.id)
   const canBrowse = placesStore.use((state) => state.displays.has(place))
+  const state = chatAvatarState(chat)
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-bot-state={terminal?.session.state ?? "idle"}>
-      <div className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
-        <BotStatusAvatar avatar={bot.spec.avatar} size={40} state={terminal?.session.state ?? "idle"} />
+    <div className="flex min-h-0 flex-1 flex-col" data-bot-state={state}>
+      <div className="flex shrink-0 items-center gap-3 border-b border-separator-border px-4 py-2">
+        <BotStatusAvatar avatar={bot.spec.avatar} size={40} state={state} />
         <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">{bot.spec.name}</p>
-          <p className="truncate text-[12px] text-text-secondary">{botSubtitle(bot, providers)}</p>
+          <p className="truncate text-body-medium text-text-primary">{bot.spec.name}</p>
+          <p className="truncate text-caption-1-regular text-text-secondary">{botSubtitle(bot, providers)}</p>
         </div>
         <BotHeaderActions {...handlers} />
       </div>
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {terminal === undefined ? (
-          <div className="min-h-0 flex-1">
-            <BotTerminalStart bot={bot} place={place} />
-          </div>
-        ) : (
-          <TerminalBody focused={!covered} place={place} session={terminal.session.id} />
-        )}
+        <ChatTranscript bot={bot} chat={chat} place={place} />
+        <DesktopComposer bot={bot} chat={chat} place={place} />
         {!screenOpen && <BotBrowserPip bot={bot.id} paused={!canBrowse} place={place} onOpen={openScreen} />}
       </div>
       {dialogs}

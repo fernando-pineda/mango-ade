@@ -9,8 +9,7 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-import type { Session } from "@/lib/ipc"
-import { placesStore, type SessionEntry } from "@/state/places"
+import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { togglePinBot, workspaceStore } from "@/state/workspace"
 
@@ -24,13 +23,11 @@ import {
   botsStore,
   getBotLastActivityMs,
   isBotUnseen,
-  markBotSeen,
   markBotViewed,
   recordBotActivity,
   refreshBots,
   removeBot,
   resetBotActivityAndSeen,
-  showBot,
 } from "./store"
 
 function makeBot(id: number, name = `Bot ${String(id)}`): Bot {
@@ -40,37 +37,13 @@ function makeBot(id: number, name = `Bot ${String(id)}`): Bot {
       name,
       avatar: { shape: "circle", color: "#ff6a1a" },
       provider: "demo",
+      model: null,
       effort: null,
       soul: "",
       instructions: "",
       extra_args: "",
     },
   }
-}
-
-function terminalSession(id: number, state: Session["state"], lastActivityMs: number): Session {
-  return {
-    id,
-    parent: null,
-    name: "bot",
-    cwd: "/",
-    state,
-    statusText: null,
-    lastActivityMs,
-    program: null,
-    running: true,
-    mobileViewing: false,
-    ownerBot: 1,
-  }
-}
-
-function terminalEntry(session: Session): SessionEntry {
-  const key = `local:${String(session.id)}`
-  return { key, place: "local", placeLabel: "local", parentKey: null, agentKey: key, session }
-}
-
-function showTerminal(session: Session): void {
-  placesStore.set({ places: [], sessions: new Map([[`local:${String(session.id)}`, terminalEntry(session)]]), displays: new Set() })
 }
 
 function createMemoryStorage(): Storage {
@@ -114,64 +87,41 @@ describe("bot activity, seen tracking, and merged bot rows", () => {
     vi.unstubAllGlobals()
   })
 
-  it("tracks lastActivityMs from the bot's terminal session", async () => {
-    showTerminal(terminalSession(5, "working", 1000))
-    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), terminal: 5 }])
+  it("records activity when a reply finishes and flags it unseen until viewed", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1000)
+    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), replying: true }])
+    await refreshBots("local")
+    expect(getBotLastActivityMs("local", 1)).toBe(0)
+
+    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), replying: false }])
     await refreshBots("local")
     expect(getBotLastActivityMs("local", 1)).toBe(1000)
     expect(isBotUnseen("local", 1, false)).toBe(false)
 
-    showTerminal(terminalSession(5, "done", 2500))
+    vi.setSystemTime(2500)
+    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), replying: true }])
+    await refreshBots("local")
+    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), replying: false }])
     await refreshBots("local")
     expect(getBotLastActivityMs("local", 1)).toBe(2500)
     expect(isBotUnseen("local", 1, false)).toBe(true)
     expect(isBotUnseen("local", 1, true)).toBe(false)
 
-    markBotSeen("local", 1)
-    expect(isBotUnseen("local", 1, false)).toBe(false)
-  })
-
-  it("does not flag a bot as unseen the first time this device sees its activity", async () => {
-    showTerminal(terminalSession(5, "done", 9000))
-    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), terminal: 5 }])
-    await refreshBots("local")
-    expect(isBotUnseen("local", 1, false)).toBe(false)
-    expect(botSeenStore.get()).toEqual({ "local:1": 9000 })
-
-    await refreshBots("local")
-    expect(isBotUnseen("local", 1, false)).toBe(false)
-  })
-
-  it("marks the live terminal activity as seen when a bot is opened, ahead of the poll", async () => {
-    showTerminal(terminalSession(5, "working", 1000))
-    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), terminal: 5 }])
-    await refreshBots("local")
-
-    showTerminal(terminalSession(5, "done", 2000))
-    showBot("local", 1)
-    expect(getBotLastActivityMs("local", 1)).toBe(2000)
-    expect(botSeenStore.get()["local:1"]).toBe(2000)
-
-    viewStore.set("terminals")
-    await refreshBots("local")
-    expect(isBotUnseen("local", 1, false)).toBe(false)
-  })
-
-  it("keeps a bot seen when output arrived after the last poll and the owner then leaves it", async () => {
-    showTerminal(terminalSession(5, "working", 1000))
-    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), terminal: 5 }])
-    await refreshBots("local")
-    showBot("local", 1)
-
-    showTerminal(terminalSession(5, "done", 2600))
     markBotViewed("local", 1)
-    viewStore.set("terminals")
-    await refreshBots("local")
     expect(isBotUnseen("local", 1, false)).toBe(false)
+    vi.useRealTimers()
+  })
 
-    showTerminal(terminalSession(5, "done", 3100))
+  it("does not record activity while a bot stays idle or keeps replying", async () => {
+    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), replying: false }])
     await refreshBots("local")
-    expect(isBotUnseen("local", 1, false)).toBe(true)
+    await refreshBots("local")
+    expect(getBotLastActivityMs("local", 1)).toBe(0)
+    vi.mocked(listBots).mockResolvedValue([{ bot: makeBot(1), replying: true }])
+    await refreshBots("local")
+    await refreshBots("local")
+    expect(getBotLastActivityMs("local", 1)).toBe(0)
   })
 
   it("persists botSeen and botActivity in localStorage and prunes deleted bots", async () => {
@@ -188,7 +138,7 @@ describe("bot activity, seen tracking, and merged bot rows", () => {
       "local:2": 5000,
     })
 
-    vi.mocked(listBots).mockResolvedValueOnce([{ bot: makeBot(1), terminal: null }])
+    vi.mocked(listBots).mockResolvedValueOnce([{ bot: makeBot(1), replying: false }])
     togglePinBot("local", 1)
     togglePinBot("local", 2)
     togglePinBot("host", 7)
@@ -212,7 +162,7 @@ describe("bot activity, seen tracking, and merged bot rows", () => {
           key: "local:1",
           place: "local",
           placeLabel: "local",
-          listed: { bot, terminal: null },
+          listed: { bot, replying: false },
           avatarState: "idle",
           unseen: false,
         }}

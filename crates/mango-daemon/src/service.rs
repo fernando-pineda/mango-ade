@@ -23,16 +23,6 @@ pub trait Service: Send + Sync + 'static {
         events: EventSink<Self::Family>,
     ) -> impl Future<Output = <Self::Family as Family>::Response> + Send;
 
-    fn handle_as(
-        &self,
-        caller: Caller,
-        request: <Self::Family as Family>::Request,
-        events: EventSink<Self::Family>,
-    ) -> impl Future<Output = <Self::Family as Family>::Response> + Send {
-        let _ = caller;
-        self.handle(request, events)
-    }
-
     fn authorize(
         &self,
         caller: Caller,
@@ -135,7 +125,7 @@ impl<S: Service> ErasedService for S {
                 response_queued,
                 family: PhantomData,
             };
-            let response = self.handle_as(caller, request, events).await;
+            let response = self.handle(request, events).await;
             match encode(&ReplyHeader::Response { id }, &response) {
                 Ok(frame) => {
                     if outbox.send(frame).await.is_ok() {

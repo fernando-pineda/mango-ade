@@ -2691,6 +2691,7 @@ dependencies = [
  "mango-transport",
  "reqwest",
  "rusqlite",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
@@ -2752,6 +2753,7 @@ name = "mango-desktop"
 version = "2.0.0"
 dependencies = [
  "arboard",
+ "base64 0.22.1",
  "block2",
  "mango-bus",
  "mango-client",

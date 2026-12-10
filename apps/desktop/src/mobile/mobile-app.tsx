@@ -10,7 +10,7 @@ import { setAppForeground } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { useSettings } from "@/settings/use-settings"
 import { closeRequestStore } from "@/state/close-confirmation"
-import { newSessionStore, useNewSession } from "@/state/new-session"
+import { newTerminalStore } from "@/state/new-session"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { openSession, workspaceStore } from "@/state/workspace"
@@ -30,7 +30,7 @@ import {
   workspaceSelectedKey,
 } from "./mobile-places"
 import { subscribeNetworkRecovery } from "./mobile-reconnect"
-import { MobileNewAgentDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
+import { MobileNewSessionDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
 import { MobileTasksView } from "./mobile-tasks-view"
 import { useStartupBotRestore } from "./mobile-startup"
 import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
@@ -39,7 +39,7 @@ const MobileBotView = lazy(() => import("./mobile-bot-view").then((module) => ({
 
 export function MobileApp() {
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const newSession = useNewSession()
+  const newTerminal = newTerminalStore.use((current) => current)
   const workerRequest = botWorkerStore.use((current) => current)
   const [selection, setSelection] = useState<{ key: SessionKey; workspaceKey: SessionKey | null } | null>(null)
   const [settings, reloadSettings] = useSettings()
@@ -57,7 +57,7 @@ export function MobileApp() {
   const sessions = useMemo(() => remoteSessions(allSessions), [allSessions])
   const requestedKey = selection !== null && selection.workspaceKey === workspaceKey ? selection.key : workspaceKey
   const activeSession = useMemo(() => resolveActiveMobileSession(sessions, requestedKey), [sessions, requestedKey])
-  const terminalCovered = drawerOpen || newSession.requested || workerRequest !== null || closeOpen || timelineOpen || quickReplyOpen
+  const terminalCovered = drawerOpen || newTerminal || workerRequest !== null || closeOpen || timelineOpen || quickReplyOpen
 
   const openDrawer = useCallback(() => {
     setDrawerOpen(true)
@@ -122,7 +122,7 @@ export function MobileApp() {
         />
       ) : view === "bots" ? (
         <Suspense fallback={<div className="flex-1 bg-background-full" />}>
-          <MobileBotView resizePaused={terminalCovered} restoring={restoring} onOpenDrawer={openDrawer} />
+          <MobileBotView restoring={restoring} onOpenDrawer={openDrawer} />
         </Suspense>
       ) : view === "tasks" ? (
         <MobileTasksView places={remotes} onOpenDrawer={openDrawer} onSelectSession={selectSession} />
@@ -142,13 +142,12 @@ export function MobileApp() {
         onSelectSession={selectSession}
       />
 
-      <MobileNewAgentDialog
-        kind={newSession.kind}
-        open={newSession.requested || workerRequest !== null}
+      <MobileNewSessionDialog
+        open={newTerminal || workerRequest !== null}
         worker={workerRequest === null ? null : { place: workerRequest.place, bot: workerRequest.bot.id }}
         onOpenChange={(open) => {
           if (open) return
-          newSessionStore.set(null)
+          newTerminalStore.set(false)
           botWorkerStore.set(null)
         }}
       />

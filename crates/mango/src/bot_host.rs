@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mango_bots::{Host, NewWorker};
+use mango_bots::{BotNotification, BotNotificationKind, Host, NewWorker, PeerSender};
 use mango_protocol::bots::{BlockingPrompt, BotId, Computer, Key, KeysSent, PeerBot, PromptKind};
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
+use mango_push::{BotPushEvent, BotPushNotification, PushService};
 use mango_session::{KeysError, LaunchEnv, PasteError, SessionService, TrustError};
 use mango_transport::{IdentitySource, TailscaleCli};
 
@@ -17,6 +18,7 @@ pub struct BotHost<I = TailscaleCli> {
     pub displays: Displays,
     pub vault_dir: PathBuf,
     pub peers: Arc<PeerDirectory<I>>,
+    pub push: PushService,
 }
 
 impl<I: IdentitySource> Host for BotHost<I> {
@@ -40,10 +42,7 @@ impl<I: IdentitySource> Host for BotHost<I> {
                 worker.cwd,
                 worker.command,
                 worker.gh_user,
-                LaunchEnv {
-                    vars: worker.vars,
-                    vault: worker.vault,
-                },
+                LaunchEnv::default(),
             )
             .await
             .map_err(describe)
@@ -179,14 +178,24 @@ impl<I: IdentitySource> Host for BotHost<I> {
         &self,
         place: &str,
         bot: BotId,
-        from_place: &str,
-        from_bot: BotId,
-        from_name: &str,
+        from: &PeerSender,
         message: &str,
     ) -> Result<(), String> {
         self.peers
-            .send_peer_bot_message(place, bot, from_place, from_bot, from_name, message)
+            .send_peer_bot_message(place, bot, from, message)
             .await
+    }
+
+    fn notify_bot(&self, notification: BotNotification) {
+        let event = match notification.kind {
+            BotNotificationKind::Finished { snippet } => BotPushEvent::Finished { snippet },
+            BotNotificationKind::Failed { error } => BotPushEvent::Failed { error },
+        };
+        self.push.notify_bot(BotPushNotification {
+            bot: notification.bot,
+            bot_name: notification.bot_name,
+            event,
+        });
     }
 }
 

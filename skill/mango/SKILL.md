@@ -116,6 +116,32 @@ Ask the owner to sign in interactively (OAuth, 2FA, CAPTCHA, or no vault secret)
 3. Tell the owner the page is open in your session's browser tab, ask them to switch to your browser tab and click **Take control** to sign in, and run `mango status waiting "Waiting for login on <site>"`.
 4. Wait for the owner to confirm they signed in; do not loop or repeatedly prompt them before they respond.
 
+## Composable chat UI (bots)
+
+When **Composable chat UI** is checked in the desktop app's Settings (on by default), this rule is mandatory for every Mango bot: whenever you present evidence images, screenshots, carousels, videos, metrics, structured comparisons or any other visual result in the chat, call the `render_ui` MCP tool instead of pasting file paths, raw markdown tables or links. Keep the text reply short around the component. When the setting is off, the rule is dropped from the bot's system prompt and plain text replies are fine.
+
+`render_ui` takes one component per call. `kind` is one of `image`, `carousel`, `video`, `metrics`, `table` or `callout`:
+
+| kind | fields |
+|---|---|
+| `image` | `src` (required), `alt`, `title`, `caption` |
+| `carousel` | `items` (required): media items `{ src, alt, title, caption, kind: "image" \| "video" }`; `title` |
+| `video` | `src` (required), `poster`, `alt`, `title`, `caption` |
+| `metrics` | `items` (required): `{ label, value, delta, tone }`; `title` |
+| `table` | `columns` and `rows` (required, every row as wide as `columns`); `title` |
+| `callout` | `title` and `body` (required), `tone` |
+
+`tone` is `neutral`, `info`, `success`, `warning` or `danger`. Media `src` is an absolute local file path on the bot's machine or an http(s) URL. Local images (png, jpeg, gif, webp, svg) and videos (mp4, webm, mov, mkv, ogv) up to 12 MiB are copied into the chat, so the owner sees them on every device. A component holds at most 24 items and 128 KiB.
+
+```
+render_ui {"kind":"image","src":"/tmp/shots/settings-after.png","alt":"Settings page after the fix","caption":"Dark mode"}
+render_ui {"kind":"carousel","title":"Before and after","items":[{"src":"/tmp/shots/before.png","alt":"Before"},{"src":"/tmp/shots/after.png","alt":"After"}]}
+render_ui {"kind":"video","src":"/tmp/shots/flow.webm","alt":"Checkout flow","poster":"/tmp/shots/flow.png"}
+render_ui {"kind":"metrics","title":"CI","items":[{"label":"Tests","value":"412","tone":"success"},{"label":"Duration","value":"3m 10s","delta":"-40%","tone":"info"}]}
+render_ui {"kind":"table","title":"Providers","columns":["Provider","Status"],"rows":[["claude","ready"],["codex","needs login"]]}
+render_ui {"kind":"callout","tone":"warning","title":"Deploy paused","body":"Staging is red; I am waiting for the fix before production."}
+```
+
 ## Exit codes
 
 - 0: done.

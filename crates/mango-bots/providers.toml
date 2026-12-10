@@ -1,50 +1,47 @@
 [[provider]]
 id = "claude"
 label = "Claude Code"
-command = "claude"
+command = "claude-agent-acp"
+cli = "claude"
 aliases = ["claude-code"]
-profile = "claude"
-install = "npm install -g @anthropic-ai/claude-code"
+install = "npm install -g @agentclientprotocol/claude-agent-acp"
+transport = "acp"
+restricted = false
+compaction = true
 
 [provider.env]
 ENABLE_CLAUDEAI_MCP_SERVERS = "false"
 
-[[provider]]
-id = "zai"
-label = "Z.ai GLM"
-command = "claude"
-profile = "claude"
-install = "npm install -g @anthropic-ai/claude-code"
-
-[provider.env]
-ENABLE_CLAUDEAI_MCP_SERVERS = "false"
-ANTHROPIC_BASE_URL = "https://api.z.ai/api/anthropic"
-
-[provider.vault_env]
-ANTHROPIC_AUTH_TOKEN = "zai-api-key"
+[provider.restricted_meta.claudeCode.options]
+tools = []
+allowDangerouslySkipPermissions = false
+allowedTools = ["mcp__mango"]
 
 [[provider]]
-id = "vibe"
-label = "Mistral Vibe"
-command = "vibe"
-profile = "vibe"
-install = "curl -LsSf https://mistral.ai/vibe/install.sh | bash"
-enabled = false
-
-[provider.optional_vault_env]
-MISTRAL_API_KEY = "mistral-api-key"
+id = "codex"
+label = "Codex"
+command = "codex-acp"
+cli = "codex"
+install = "npm install -g @zed-industries/codex-acp"
+login = ["codex", "login"]
+transport = "acp"
+restricted = false
 
 [[provider]]
 id = "antigravity"
 label = "Antigravity"
 command = "agy"
-profile = "antigravity"
+args = ["acp"]
 install = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+transport = "acp"
+restricted = false
 
 [[provider]]
-id = "codex"
-label = "Codex"
-command = "codex"
-profile = "codex"
-install = "npm install -g @openai/codex"
-enabled = false
+id = "opencode"
+label = "OpenCode"
+command = "opencode"
+args = ["acp"]
+install = "curl -fsSL https://opencode.ai/install.sh | bash"
+login = ["opencode", "auth", "login"]
+transport = "acp"
+restricted = false

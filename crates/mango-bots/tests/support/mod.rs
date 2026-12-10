@@ -2,20 +2,23 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mango_bots::{BotsService, Host, NewWorker};
+use mango_bots::{BotsService, Host, NewWorker, PeerSender};
 use mango_client::Client;
-use mango_daemon::{Callers, DaemonConfig, Evidence, Services, serve_until};
+use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
-    Action, Avatar, BotId, BotSpec, Bots, BotsRequest, BotsResponse, Computer, Outcome, PeerBot,
+    Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsRequest, BotsResponse, Computer, Outcome,
+    PeerBot,
 };
-use mango_protocol::session::{OwnedSession, SessionId, SessionInfo, SessionKey};
+use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{
     HostCredentialPaths, IdentityError, IdentitySource, LocalNode, PeerNode, UserId,
 };
+use serde_json::Value;
 use tokio::sync::oneshot;
 
 pub const OWNER: UserId = UserId(4242);
@@ -38,18 +41,6 @@ impl IdentitySource for LoopbackIdentity {
 
     async fn peers(&self) -> Result<Vec<PeerNode>, IdentityError> {
         Ok(Vec::new())
-    }
-}
-
-struct KeyNamesSession;
-
-impl Callers for KeyNamesSession {
-    fn examine(&self, _pid: u32) -> Evidence {
-        Evidence::None
-    }
-
-    fn session_with_key(&self, key: &SessionKey) -> Option<SessionId> {
-        key.0.parse().ok().map(SessionId)
     }
 }
 
@@ -103,6 +94,10 @@ impl FakeHost {
             .unwrap()
             .prompt_errors
             .push_back(error.to_owned());
+    }
+
+    pub fn agents_now(&self) -> Vec<OwnedSession> {
+        self.terminals.lock().unwrap().sessions.clone()
     }
 
     pub fn created(&self) -> Vec<(BotId, NewWorker)> {
@@ -229,7 +224,9 @@ impl Host for FakeHost {
                     bot: item.bot.id,
                     name: item.bot.spec.name,
                     provider: item.bot.spec.provider,
+                    replying: item.replying,
                     local: false,
+                    avatar: Some(item.bot.spec.avatar),
                 }));
             }
         }
@@ -240,9 +237,7 @@ impl Host for FakeHost {
         &self,
         place: &str,
         bot: BotId,
-        from_place: &str,
-        from_bot: BotId,
-        from_name: &str,
+        from: &PeerSender,
         message: &str,
     ) -> Result<(), String> {
         let peer = self
@@ -260,9 +255,10 @@ impl Host for FakeHost {
         match client
             .request::<Bots>(BotsRequest::ReceivePeerMessage {
                 bot,
-                from_place: from_place.to_owned(),
-                from_bot,
-                from_name: from_name.to_owned(),
+                from_place: from.place.clone(),
+                from_bot: from.bot,
+                from_name: from.name.clone(),
+                from_avatar: from.avatar.clone(),
                 message: message.to_owned(),
             })
             .await
@@ -275,21 +271,6 @@ impl Host for FakeHost {
     }
 }
 
-pub fn install_provider(dir: &Path) -> PathBuf {
-    let cli = dir.join("fake-cli");
-    std::fs::write(&cli, "").unwrap();
-    let providers = dir.join("providers.toml");
-    std::fs::write(
-        &providers,
-        format!(
-            "[[provider]]\nid = \"fake\"\nlabel = \"Fake\"\ncommand = \"{}\"\nprofile = \"claude\"\n",
-            cli.display()
-        ),
-    )
-    .unwrap();
-    providers
-}
-
 pub fn bot_spec(name: &str) -> BotSpec {
     BotSpec {
         name: name.to_owned(),
@@ -298,6 +279,7 @@ pub fn bot_spec(name: &str) -> BotSpec {
             color: "#22c55e".to_owned(),
         },
         provider: "fake".to_owned(),
+        model: None,
         effort: None,
         soul: String::new(),
         instructions: String::new(),
@@ -308,6 +290,7 @@ pub fn bot_spec(name: &str) -> BotSpec {
 
 pub struct Daemon {
     pub socket: PathBuf,
+    pub agent: FakeAgent,
     shutdown: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -317,11 +300,9 @@ impl Daemon {
         socket: PathBuf,
         quic_port: Option<u16>,
         bots: BotsService<FakeHost>,
+        agent: FakeAgent,
     ) -> Self {
-        let services = Services::new()
-            .with(bots)
-            .unwrap()
-            .identify_with(KeyNamesSession);
+        let services = Services::new().with(bots).unwrap();
         let (shutdown, stopped) = oneshot::channel();
         let config = DaemonConfig {
             socket: socket.clone(),
@@ -344,6 +325,7 @@ impl Daemon {
         }
         Self {
             socket,
+            agent,
             shutdown,
             task,
         }
@@ -371,26 +353,197 @@ impl Daemon {
         }
     }
 
-    pub async fn terminal(&self, bot: BotId) -> SessionId {
-        match self.request(BotsRequest::Terminal(bot)).await {
-            BotsResponse::Terminal(info) => info.id,
-            other => panic!("expected Terminal, got {other:?}"),
+    pub async fn act(&self, bot: BotId, action: Action) -> Outcome {
+        let held = self.agent.commands().len() + 1;
+        let socket = self.socket.clone();
+        let turn = tokio::spawn(async move {
+            let mut client = Client::connect_unix(&socket).await.unwrap();
+            let (response, mut events) = client
+                .request_stream::<Bots>(BotsRequest::Send {
+                    bot,
+                    text: "hold".to_owned(),
+                    images: Vec::new(),
+                    videos: Vec::new(),
+                    files: Vec::new(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(response, BotsResponse::Accepted);
+            while let Some(event) = events.next().await {
+                if matches!(event.unwrap(), BotEvent::Finished | BotEvent::Failed(_)) {
+                    break;
+                }
+            }
+        });
+        self.agent.wait_commands(held).await;
+        let key = self.agent.key(bot).await;
+        let outcome = match self.request(BotsRequest::Act { key, action }).await {
+            BotsResponse::Acted(outcome) => outcome,
+            other => panic!("expected Acted, got {other:?}"),
+        };
+        self.agent.release();
+        turn.await.unwrap();
+        outcome
+    }
+}
+pub struct FakeAgent {
+    dir: PathBuf,
+}
+
+impl FakeAgent {
+    pub fn install(dir: &Path) -> Self {
+        let agent = dir.join("fake-task-acp");
+        std::fs::write(
+            &agent,
+            FAKE_AGENT.replace("__DIR__", &dir.display().to_string()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let wrapper = dir.join("fake-mango");
+        std::fs::write(&wrapper, FAKE_MANGO).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            dir.join("providers.toml"),
+            format!(
+                "[[provider]]\nid = \"fake\"\nlabel = \"Fake\"\ncommand = \"{}\"\ntransport = \"acp\"\nrestricted = true\nenabled = true\n",
+                agent.display()
+            ),
+        )
+        .unwrap();
+        Self {
+            dir: dir.to_owned(),
         }
     }
 
-    pub async fn act(&self, bot: BotId, action: Action) -> Outcome {
-        let terminal = self.terminal(bot).await;
-        let key = SessionKey(terminal.0.to_string());
-        let mut client = Client::connect_unix_as(&self.socket, Some(key))
-            .await
-            .unwrap();
-        match client
-            .request::<Bots>(BotsRequest::Act(action))
-            .await
-            .unwrap()
-        {
-            BotsResponse::Acted(outcome) => outcome,
-            other => panic!("expected Acted, got {other:?}"),
+    pub fn mango_program(&self) -> PathBuf {
+        self.dir.join("fake-mango")
+    }
+
+    pub fn providers_file(&self) -> PathBuf {
+        self.dir.join("providers.toml")
+    }
+
+    pub fn release(&self) {
+        std::fs::write(self.dir.join("release"), "").unwrap();
+    }
+
+    pub fn prompts(&self) -> Vec<String> {
+        self.logged("prompts.jsonl")
+            .into_iter()
+            .map(|prompt| prompt["text"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    pub fn commands(&self) -> Vec<String> {
+        self.logged("prompts.jsonl")
+            .into_iter()
+            .map(|prompt| prompt["command"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    pub async fn wait_commands(&self, count: usize) -> Vec<String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let commands = self.commands();
+            if commands.len() >= count {
+                return commands;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "only {commands:?} reached the agent"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+
+    pub async fn key(&self, bot: BotId) -> String {
+        let suffix = format!("/workspace/{}", bot.0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(key) = self
+                .logged("sessions.jsonl")
+                .into_iter()
+                .rev()
+                .find(|session| {
+                    session["cwd"]
+                        .as_str()
+                        .is_some_and(|cwd| cwd.ends_with(&suffix))
+                })
+                .and_then(|session| session["key"].as_str().map(str::to_owned))
+            {
+                return key;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "bot {} never started an agent",
+                bot.0
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn logged(&self, name: &str) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.join(name))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
 }
+
+const FAKE_MANGO: &str =
+    "#!/usr/bin/env python3\nimport os, sys\nos.setsid()\nos.execv(sys.argv[2], sys.argv[2:])\n";
+
+const FAKE_AGENT: &str = r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+DIR = r"__DIR__"
+
+def log(name, value):
+    with open(os.path.join(DIR, name), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(value) + "\n")
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        params = msg.get("params") or {}
+        key = ""
+        for server in params.get("mcpServers", []):
+            for item in server.get("env", []):
+                if item.get("name") == "MANGO_BOT_KEY":
+                    key = item.get("value", "")
+        session = f"s-{os.getpid()}"
+        log("sessions.jsonl", {"session": session, "cwd": params.get("cwd", ""), "key": key})
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": session}})
+    elif method == "session/prompt":
+        session = msg["params"]["sessionId"]
+        text = "".join(block.get("text", "") for block in msg["params"]["prompt"])
+        lines = [item.strip() for item in text.splitlines() if item.strip()]
+        command = lines[-1] if lines else ""
+        log("prompts.jsonl", {"session": session, "text": text, "command": command})
+        if command == "hold":
+            release = os.path.join(DIR, "release")
+            deadline = time.time() + 20
+            while not os.path.exists(release) and time.time() < deadline:
+                time.sleep(0.02)
+            if os.path.exists(release):
+                os.remove(release)
+        if command == "fail":
+            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "task exploded"}})
+            continue
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"ok: {command}"}}}})
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+    elif req_id is not None:
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+"#;

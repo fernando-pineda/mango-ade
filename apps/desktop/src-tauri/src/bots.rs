@@ -1,22 +1,233 @@
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::RequestError;
 use mango_protocol::bots::{
-    Bot, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Effort, ListedBot, Provider,
-    ProviderStatus, Schedule, ScheduledTask, ScheduledTaskSpec, TaskRunStatus, WorkTask,
-    WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
+    Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
+    BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, ListedBot, MediaKind, MediaSource,
+    Metric, Outcome, Part, Provider, ProviderStatus, Role, Schedule, ScheduledTask,
+    ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone, UiComponent, UiMedia,
+    WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+use tokio::task::JoinHandle;
 
 use crate::config::PlaceId;
-use crate::place::{CommandError, Connector};
+use crate::keep_alive::KeepAlive;
+use crate::place::{
+    Backoff, CommandError, Connector, ReportProtocolWarning, protocol_warning, wait_retry,
+};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ChunkDto {
+    Text { delta: String },
+    Reasoning { delta: String },
+    ToolStarted { call: u64, action: ActionDto },
+    ToolEnded { call: u64, outcome: OutcomeDto },
+    Ui { component: UiComponentDto },
+    Finished,
+    Failed { message: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "name", rename_all = "snake_case")]
+pub enum ActionDto {
+    Agents,
+    PromptAgent {
+        agent: u64,
+        text: String,
+    },
+    ReadAgent {
+        agent: u64,
+        lines: u32,
+    },
+    WaitAgent {
+        agent: u64,
+        seconds: u32,
+    },
+    Remember {
+        text: String,
+    },
+    Forget {
+        number: u32,
+    },
+    BrowserOpen {
+        url: String,
+    },
+    Screenshot,
+    Computer {
+        summary: String,
+    },
+    WebSearch {
+        query: String,
+        max_results: u32,
+    },
+    WebFetch {
+        url: String,
+    },
+    ToolCall {
+        tool: String,
+        input: String,
+    },
+    CreateAgent {
+        agent_name: String,
+        program: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        parent: Option<u64>,
+        prompt: Option<String>,
+    },
+    MessageBot {
+        target: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum OutcomeDto {
+    Text { text: String },
+    Image { data: String },
+    Failed { reason: String },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaAttachmentInput {
+    pub mime_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MediaSourceDto {
+    Url {
+        url: String,
+    },
+    Attachment {
+        id: String,
+        mime_type: String,
+        size: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiMediaDto {
+    kind: &'static str,
+    source: MediaSourceDto,
+    alt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caption: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricDto {
+    label: String,
+    value: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delta: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tone: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum UiComponentDto {
+    Image {
+        media: UiMediaDto,
+    },
+    Carousel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        items: Vec<UiMediaDto>,
+    },
+    Video {
+        media: UiMediaDto,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        poster: Option<MediaSourceDto>,
+    },
+    Metrics {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        items: Vec<MetricDto>,
+    },
+    Table {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    Callout {
+        tone: &'static str,
+        title: String,
+        body: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum PartDto {
+    Text {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    Tool {
+        call: u64,
+        action: ActionDto,
+        outcome: Option<OutcomeDto>,
+    },
+    Image {
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        data: String,
+    },
+    Video {
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        size: u64,
+        #[serde(rename = "attachmentId")]
+        attachment_id: String,
+    },
+    File {
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        size: u64,
+        #[serde(rename = "attachmentId")]
+        attachment_id: String,
+    },
+    Ui {
+        component: UiComponentDto,
+    },
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderDto {
     id: String,
     label: String,
     status: ProviderStatusDto,
-    efforts: Vec<Effort>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,6 +245,19 @@ pub enum ProviderStatusDto {
     VaultUnreadable {
         error: String,
     },
+    NeedsLogin {
+        logins: Vec<LoginDto>,
+    },
+    CannotStart {
+        error: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LoginDto {
+    name: String,
+    description: String,
+    command: Vec<String>,
 }
 
 impl From<Provider> for ProviderDto {
@@ -48,12 +272,22 @@ impl From<Provider> for ProviderDto {
                 ProviderStatusDto::NeedsVaultEntry { entry }
             }
             ProviderStatus::VaultUnreadable(error) => ProviderStatusDto::VaultUnreadable { error },
+            ProviderStatus::NeedsLogin(logins) => ProviderStatusDto::NeedsLogin {
+                logins: logins
+                    .into_iter()
+                    .map(|login| LoginDto {
+                        name: login.name,
+                        description: login.description,
+                        command: login.command,
+                    })
+                    .collect(),
+            },
+            ProviderStatus::CannotStart(error) => ProviderStatusDto::CannotStart { error },
         };
         Self {
             id: provider.id,
             label: provider.label,
             status,
-            efforts: provider.efforts,
         }
     }
 }
@@ -299,11 +533,411 @@ impl From<WorkTask> for WorkTaskDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentOriginDto {
+    session: u64,
+    name: String,
+    program: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerOriginDto {
+    place: String,
+    bot_id: u64,
+    name: String,
+    avatar: Option<Avatar>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDto {
+    role: &'static str,
+    parts: Vec<PartDto>,
+    sent_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<AgentOriginDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer: Option<PeerOriginDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotReportDto {
+    pub place: PlaceId,
+    pub bot: u64,
+    pub message: MessageDto,
+}
+
+pub type PublishBotReport = Arc<dyn Fn(&BotReportDto) + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryDto {
+    messages: Vec<MessageDto>,
+    replying: Option<Vec<PartDto>>,
+}
+
+impl HistoryDto {
+    pub fn is_replying(&self) -> bool {
+        self.replying.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotSettingsDto {
+    composable_ui_enabled: bool,
+}
+
+impl From<BotSettings> for BotSettingsDto {
+    fn from(settings: BotSettings) -> Self {
+        Self {
+            composable_ui_enabled: settings.composable_ui,
+        }
+    }
+}
+
+impl From<BotSettingsDto> for BotSettings {
+    fn from(settings: BotSettingsDto) -> Self {
+        Self {
+            composable_ui: settings.composable_ui_enabled,
+        }
+    }
+}
+
+impl From<Action> for ActionDto {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::Agents => Self::Agents,
+            Action::Prompt { agent, text } => Self::PromptAgent {
+                agent: agent.0,
+                text,
+            },
+            Action::Read { agent, lines } => Self::ReadAgent {
+                agent: agent.0,
+                lines,
+            },
+            Action::Wait { agent, seconds } => Self::WaitAgent {
+                agent: agent.0,
+                seconds,
+            },
+            Action::Remember(text) => Self::Remember { text },
+            Action::Forget(number) => Self::Forget { number },
+            Action::Browse(url) => Self::BrowserOpen { url },
+            Action::Screenshot => Self::Screenshot,
+            Action::Computer(computer) => Self::Computer {
+                summary: summary(&computer),
+            },
+            Action::WebSearch { query, max_results } => Self::WebSearch { query, max_results },
+            Action::WebFetch { url } => Self::WebFetch { url },
+            Action::ToolCall { name, input } => Self::ToolCall { tool: name, input },
+            Action::CreateAgent {
+                name,
+                program,
+                args,
+                cwd,
+                parent,
+                prompt,
+                ..
+            } => Self::CreateAgent {
+                agent_name: name,
+                program,
+                args,
+                cwd,
+                parent: parent.map(|id| id.0),
+                prompt,
+            },
+            Action::Bots => Self::ToolCall {
+                tool: "bots".to_owned(),
+                input: String::new(),
+            },
+            Action::MessageBot { target, text } => Self::MessageBot { target, text },
+            Action::CloseAgent { agent, tree } => Self::ToolCall {
+                tool: format!("close_agent {}", agent.0),
+                input: format!(r#"{{"agent":{},"tree":{tree}}}"#, agent.0),
+            },
+            Action::SendKeys { agent, keys } => Self::ToolCall {
+                tool: format!("send_keys {}", agent.0),
+                input: format!("{keys:?}"),
+            },
+            Action::AgentPrompt { agent } => Self::ToolCall {
+                tool: "agent_prompt".to_owned(),
+                input: agent.0.to_string(),
+            },
+            Action::RenameAgent { agent, name } => Self::ToolCall {
+                tool: format!("rename_agent {}", agent.0),
+                input: name,
+            },
+            Action::RenderUi(component) => Self::ToolCall {
+                tool: "render_ui".to_owned(),
+                input: serde_json::to_string(&UiComponentDto::from(component)).unwrap_or_default(),
+            },
+        }
+    }
+}
+
+fn summary(computer: &Computer) -> String {
+    match computer {
+        Computer::Click { x, y } => format!("click at {x}, {y}"),
+        Computer::Move { x, y } => format!("move to {x}, {y}"),
+        Computer::Type(text) => format!("type {text:?}"),
+        Computer::Key(combo) => format!("press {combo}"),
+        Computer::Scroll { direction, x, y } => {
+            let direction = match direction {
+                ScrollDirection::Up => "up",
+                ScrollDirection::Down => "down",
+                ScrollDirection::Left => "left",
+                ScrollDirection::Right => "right",
+            };
+            format!("scroll {direction} at {x}, {y}")
+        }
+    }
+}
+
+impl From<Outcome> for OutcomeDto {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Text(text) => Self::Text { text },
+            Outcome::Image { png } => Self::Image {
+                data: STANDARD.encode(png),
+            },
+            Outcome::Failed(reason) => Self::Failed { reason },
+        }
+    }
+}
+
+impl From<MediaSource> for MediaSourceDto {
+    fn from(source: MediaSource) -> Self {
+        match source {
+            MediaSource::Url(url) | MediaSource::Path(url) => Self::Url { url },
+            MediaSource::Attachment {
+                id,
+                mime_type,
+                size,
+            } => Self::Attachment {
+                id,
+                mime_type,
+                size,
+            },
+        }
+    }
+}
+
+impl From<UiMedia> for UiMediaDto {
+    fn from(media: UiMedia) -> Self {
+        Self {
+            kind: match media.kind {
+                MediaKind::Image => "image",
+                MediaKind::Video => "video",
+            },
+            source: media.source.into(),
+            alt: media.alt,
+            title: media.title,
+            caption: media.caption,
+        }
+    }
+}
+
+fn tone(tone: Tone) -> &'static str {
+    match tone {
+        Tone::Neutral => "neutral",
+        Tone::Info => "info",
+        Tone::Success => "success",
+        Tone::Warning => "warning",
+        Tone::Danger => "danger",
+    }
+}
+
+impl From<Metric> for MetricDto {
+    fn from(metric: Metric) -> Self {
+        Self {
+            label: metric.label,
+            value: metric.value,
+            delta: metric.delta,
+            tone: metric.tone.map(tone),
+        }
+    }
+}
+
+impl From<UiComponent> for UiComponentDto {
+    fn from(component: UiComponent) -> Self {
+        match component {
+            UiComponent::Image { media } => Self::Image {
+                media: media.into(),
+            },
+            UiComponent::Carousel { title, items } => Self::Carousel {
+                title,
+                items: items.into_iter().map(Into::into).collect(),
+            },
+            UiComponent::Video { media, poster } => Self::Video {
+                media: media.into(),
+                poster: poster.map(Into::into),
+            },
+            UiComponent::Metrics { title, items } => Self::Metrics {
+                title,
+                items: items.into_iter().map(Into::into).collect(),
+            },
+            UiComponent::Table {
+                title,
+                columns,
+                rows,
+            } => Self::Table {
+                title,
+                columns,
+                rows,
+            },
+            UiComponent::Callout {
+                tone: level,
+                title,
+                body,
+            } => Self::Callout {
+                tone: tone(level),
+                title,
+                body,
+            },
+        }
+    }
+}
+
+fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
+    Some(match event {
+        BotEvent::Text(delta) => ChunkDto::Text { delta },
+        BotEvent::Reasoning(delta) => ChunkDto::Reasoning { delta },
+        BotEvent::ToolStarted { call, action } => ChunkDto::ToolStarted {
+            call,
+            action: action.into(),
+        },
+        BotEvent::ToolEnded { call, outcome } => ChunkDto::ToolEnded {
+            call,
+            outcome: outcome.into(),
+        },
+        BotEvent::Ui(component) => ChunkDto::Ui {
+            component: component.into(),
+        },
+        BotEvent::Finished => ChunkDto::Finished,
+        BotEvent::Failed(message) => ChunkDto::Failed { message },
+        BotEvent::Report { .. } => return None,
+    })
+}
+
+impl From<Part> for PartDto {
+    fn from(part: Part) -> Self {
+        match part {
+            Part::Text(text) => Self::Text { text },
+            Part::Reasoning(text) => Self::Reasoning { text },
+            Part::Tool {
+                call,
+                action,
+                outcome,
+            } => Self::Tool {
+                call,
+                action: action.into(),
+                outcome: outcome.map(OutcomeDto::from),
+            },
+            Part::Image {
+                mime_type,
+                name,
+                data,
+            } => Self::Image {
+                mime_type,
+                name,
+                data: STANDARD.encode(data),
+            },
+            Part::Video {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            } => Self::Video {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            },
+            Part::File {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            } => Self::File {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            },
+            Part::Ui(component) => Self::Ui {
+                component: component.into(),
+            },
+        }
+    }
+}
+
+impl From<ChatMessage> for MessageDto {
+    fn from(message: ChatMessage) -> Self {
+        let (role, agent, peer, kind) = match message.role {
+            Role::User => ("user", None, None, None),
+            Role::Bot => ("assistant", None, None, None),
+            Role::Agent {
+                session,
+                name,
+                program,
+            } => (
+                "system",
+                Some(AgentOriginDto {
+                    session: session.0,
+                    name,
+                    program,
+                }),
+                None,
+                Some("agent-report"),
+            ),
+            Role::Compaction => ("system", None, None, Some("compaction")),
+            Role::Task { task, name } => (
+                "system",
+                Some(AgentOriginDto {
+                    session: task,
+                    name,
+                    program: None,
+                }),
+                None,
+                Some("scheduled-task"),
+            ),
+            Role::PeerBot {
+                place,
+                bot,
+                name,
+                avatar,
+            } => (
+                "system",
+                None,
+                Some(PeerOriginDto {
+                    place,
+                    bot_id: bot.0,
+                    name,
+                    avatar,
+                }),
+                Some("bot-message"),
+            ),
+        };
+        Self {
+            role,
+            parts: message.parts.into_iter().map(PartDto::from).collect(),
+            sent_at_ms: message.sent_at_ms,
+            agent,
+            peer,
+            kind,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AggregatedBotDto {
     pub place: PlaceId,
     pub place_label: String,
     pub bot: Bot,
-    pub terminal: Option<SessionId>,
+    pub replying: bool,
 }
 
 pub async fn list(connector: &Connector) -> Result<Vec<ListedBot>, CommandError> {
@@ -319,6 +953,7 @@ pub async fn send_peer_message(
     from_place: String,
     from_bot: u64,
     from_name: String,
+    from_avatar: Option<Avatar>,
     message: String,
 ) -> Result<(), CommandError> {
     accepted(
@@ -328,6 +963,7 @@ pub async fn send_peer_message(
             from_place,
             from_bot: BotId(from_bot),
             from_name,
+            from_avatar,
             message,
         },
     )
@@ -404,13 +1040,278 @@ pub async fn save(
     }
 }
 
-pub async fn terminal(
-    connector: &Connector,
-    body: BotsRequest,
-) -> Result<SessionInfo, CommandError> {
-    match request(connector, body).await? {
-        BotsResponse::Terminal(info) => Ok(info),
+pub async fn history(connector: &Connector, bot: u64) -> Result<HistoryDto, CommandError> {
+    match request(connector, BotsRequest::History(BotId(bot))).await? {
+        BotsResponse::History { messages, replying } => Ok(HistoryDto {
+            messages: messages.into_iter().map(MessageDto::from).collect(),
+            replying: replying.map(|parts| parts.into_iter().map(PartDto::from).collect()),
+        }),
         _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn memory(connector: &Connector, bot: u64) -> Result<Vec<String>, CommandError> {
+    match request(connector, BotsRequest::Memory(BotId(bot))).await? {
+        BotsResponse::Memory(memory) => Ok(memory),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn session_options(
+    connector: &Connector,
+    place: &PlaceId,
+    body: BotsRequest,
+) -> Result<SessionOptions, CommandError> {
+    match request(connector, body)
+        .await
+        .map_err(needs_update(place, "choose the agent model"))?
+    {
+        BotsResponse::SessionOptions(options) => Ok(options),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn settings(
+    connector: &Connector,
+    place: &PlaceId,
+    body: BotsRequest,
+) -> Result<BotSettingsDto, CommandError> {
+    match request(connector, body)
+        .await
+        .map_err(needs_update(place, "change agent settings"))?
+    {
+        BotsResponse::Settings(settings) => Ok(settings.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn attachment(
+    connector: &Connector,
+    bot: u64,
+    id: String,
+) -> Result<AttachmentDto, CommandError> {
+    match request(
+        connector,
+        BotsRequest::Attachment {
+            bot: BotId(bot),
+            id,
+        },
+    )
+    .await?
+    {
+        BotsResponse::Attachment {
+            mime_type, data, ..
+        } => Ok(AttachmentDto {
+            mime_type,
+            data_base64: STANDARD.encode(data),
+        }),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDto {
+    mime_type: String,
+    data_base64: String,
+}
+
+fn decode_attachments<T>(
+    inputs: Vec<MediaAttachmentInput>,
+    kind: &str,
+    build: impl Fn(String, Option<String>, Vec<u8>) -> T,
+) -> Result<Vec<T>, CommandError> {
+    inputs
+        .into_iter()
+        .map(|input| {
+            let data = STANDARD
+                .decode(&input.data_base64)
+                .map_err(|_| CommandError::Refused(format!("invalid base64 {kind} data")))?;
+            Ok(build(input.mime_type, input.name, data))
+        })
+        .collect()
+}
+
+pub struct Outgoing {
+    pub text: String,
+    pub images: Vec<MediaAttachmentInput>,
+    pub videos: Vec<MediaAttachmentInput>,
+    pub files: Vec<MediaAttachmentInput>,
+}
+
+pub async fn send(
+    connector: &Connector,
+    bot: u64,
+    outgoing: Outgoing,
+    chunks: Channel<ChunkDto>,
+) -> Result<(), CommandError> {
+    let images = decode_attachments(outgoing.images, "image", |mime_type, name, data| BotImage {
+        mime_type,
+        name,
+        data,
+    })?;
+    let videos = decode_attachments(outgoing.videos, "video", |mime_type, name, data| BotVideo {
+        mime_type,
+        name,
+        data,
+    })?;
+    let files = decode_attachments(outgoing.files, "file", |mime_type, name, data| BotFile {
+        mime_type,
+        name,
+        data,
+    })?;
+    let mut client = connector.connect().await?;
+    let (response, events) = client
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot: BotId(bot),
+            text: outgoing.text,
+            images,
+            videos,
+            files,
+        })
+        .await?;
+    refuse(response)?;
+    forward_chunks(events, chunks).await
+}
+
+pub async fn subscribe(
+    connector: &Connector,
+    bot: u64,
+    chunks: Channel<ChunkDto>,
+    keep_alive: KeepAlive,
+) -> Result<bool, CommandError> {
+    let mut client = connector.connect().await?;
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let stream = client
+            .request_stream::<Bots>(BotsRequest::Subscribe(BotId(bot)))
+            .await;
+        let (response, events) = match stream {
+            Ok(pair) => pair,
+            Err(error) => {
+                let _ = ready_tx.send(Err(CommandError::from(error)));
+                return;
+            }
+        };
+        match refuse(response) {
+            Ok(BotsResponse::Idle) => {
+                let _ = ready_tx.send(Ok(false));
+            }
+            Ok(BotsResponse::Accepted) => {
+                let _guard = keep_alive.acquire();
+                let _ = ready_tx.send(Ok(true));
+                if let Err(error) = forward_chunks(events, chunks.clone()).await {
+                    let _ = chunks.send(ChunkDto::Failed {
+                        message: error.to_string(),
+                    });
+                }
+            }
+            Ok(_) => {
+                let _ = ready_tx.send(Err(CommandError::Unexpected));
+            }
+            Err(error) => {
+                let _ = ready_tx.send(Err(error));
+            }
+        }
+    });
+    ready_rx.await.map_err(|_| {
+        CommandError::Refused("the agent subscription ended before starting".to_owned())
+    })?
+}
+
+async fn forward_chunks(
+    mut events: mango_client::Events<'_, Bots>,
+    chunks: Channel<ChunkDto>,
+) -> Result<(), CommandError> {
+    while let Some(event) = events.next().await {
+        let Some(chunk) = event_chunk(event?) else {
+            continue;
+        };
+        let last = matches!(chunk, ChunkDto::Finished | ChunkDto::Failed { .. });
+        chunks
+            .send(chunk)
+            .map_err(|error| CommandError::Refused(format!("the chat view closed: {error}")))?;
+        if last {
+            return Ok(());
+        }
+    }
+    Err(CommandError::Refused(
+        "the daemon closed the reply".to_owned(),
+    ))
+}
+
+pub fn watch_reports(
+    place: PlaceId,
+    connector: Connector,
+    publish: PublishBotReport,
+    report_warning: ReportProtocolWarning,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last_reason = String::new();
+        let mut backoff = Backoff::default();
+        let mut foreground = connector.foreground();
+        let mut reconnect = connector.reconnects();
+        loop {
+            if !*foreground.borrow() {
+                if foreground.wait_for(|active| *active).await.is_err() {
+                    break;
+                }
+                backoff.reset();
+            }
+            let reason = follow_reports(
+                place.clone(),
+                &connector,
+                &publish,
+                &report_warning,
+                &mut backoff,
+            )
+            .await
+            .to_string();
+            if reason != last_reason {
+                eprintln!("bot reports from {place:?} stopped: {reason}");
+                last_reason = reason;
+            }
+            if !wait_retry(&mut backoff, &mut foreground, &mut reconnect).await {
+                break;
+            }
+        }
+    })
+}
+
+async fn follow_reports(
+    place: PlaceId,
+    connector: &Connector,
+    publish: &PublishBotReport,
+    report_warning: &ReportProtocolWarning,
+    backoff: &mut Backoff,
+) -> ClientError {
+    let mut client = match connector.connect().await {
+        Ok(client) => client,
+        Err(error) => return error,
+    };
+    let mut events = match client.request_stream::<Bots>(BotsRequest::Watch).await {
+        Ok((_, events)) => {
+            report_warning("bots", None);
+            events
+        }
+        Err(ClientError::Failure(RequestError::FamilyVersionMismatch(mismatch))) => {
+            report_warning("bots", Some(protocol_warning("bots", mismatch)));
+            return ClientError::Failure(RequestError::FamilyVersionMismatch(mismatch));
+        }
+        Err(error) => return error,
+    };
+    backoff.reset();
+    loop {
+        match events.next().await {
+            Some(Ok(BotEvent::Report { bot, message })) => publish(&BotReportDto {
+                place: place.clone(),
+                bot: bot.0,
+                message: message.into(),
+            }),
+            Some(Ok(_)) => return ClientError::UnexpectedFrame,
+            Some(Err(error)) => return error,
+            None => return ClientError::Closed,
+        }
     }
 }
 
@@ -544,6 +1445,7 @@ fn describe(error: BotsError) -> String {
         BotsError::NotFound(bot) => format!("bot {} no longer exists", bot.0),
         BotsError::UnknownProvider(provider) => format!("there is no provider {provider}"),
         BotsError::Unusable { provider, reason } => format!("{provider} cannot run: {reason}"),
+        BotsError::Busy(_) => "the agent is still replying".to_owned(),
         BotsError::Agent(reason) | BotsError::Refused(reason) | BotsError::Storage(reason) => {
             reason
         }

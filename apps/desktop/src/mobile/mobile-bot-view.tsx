@@ -2,7 +2,11 @@ import { RiRobot2Line } from "@remixicon/react"
 import { useEffect } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
-import { botSubtitle, BotTerminalStart, useBotPanels, useBotTerminal, useBotViewed } from "@/bots/bot-terminal"
+import { botSubtitle, useBotPanels, useBotViewed } from "@/bots/bot-panels"
+import { chatAvatarState, ChatTranscript, useBotChat, useChatActions } from "@/bots/chat"
+import { isChatBusy } from "@/bots/chat-store"
+import { useBotDraft } from "@/bots/drafts"
+import { BotModelMenu } from "@/bots/model-menu"
 import { BotHeaderMenu } from "@/bots/header-menu"
 import type { ListedBot, Provider } from "@/bots/ipc"
 import { botsStore, loadProviders, shownBotStore } from "@/bots/store"
@@ -10,11 +14,10 @@ import type { PlaceId } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { placesStore } from "@/state/places"
 
+import { MobileComposer } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces } from "./mobile-places"
 import { useReconnectablePlaces } from "./mobile-reconnect"
-import { MobileSessionInput } from "./mobile-session-input"
-import { MobileTerminal } from "./mobile-terminal"
 
 function LoadedBotPane({
   place,
@@ -23,7 +26,6 @@ function LoadedBotPane({
   offline,
   offlineMessage,
   reconnect,
-  resizePaused,
   onOpenDrawer,
 }: {
   place: PlaceId
@@ -32,14 +34,16 @@ function LoadedBotPane({
   offline: boolean
   offlineMessage: string | null
   reconnect: readonly PlaceId[]
-  resizePaused: boolean
   onOpenDrawer: () => void
 }) {
   const { bot } = listed
-  const terminal = useBotTerminal(place, listed.terminal)
+  const chat = useBotChat(place, bot.id, listed.replying)
+  const draft = useBotDraft(place, bot.id)
+  const { submit, stop, setDraft } = useChatActions(place, bot.id)
   const { handlers, dialogs } = useBotPanels(place, bot)
-  useBotViewed(place, bot.id, listed.terminal)
-  const state = terminal?.session.state ?? "idle"
+  useBotViewed(place, bot.id)
+  const state = chatAvatarState(chat)
+  const busy = isChatBusy(chat)
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-bot-state={state} data-screen="mobile-bot">
       <MobileHeader
@@ -50,27 +54,27 @@ function LoadedBotPane({
         onOpenDrawer={onOpenDrawer}
       />
       <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
-      {terminal === undefined ? (
-        <div className="min-h-0 flex-1">
-          <BotTerminalStart bot={bot} disabled={offline} place={place} />
-        </div>
-      ) : (
-        <>
-          <MobileTerminal paused={resizePaused} place={place} session={terminal.session.id} />
-          <MobileSessionInput entry={terminal} name={bot.spec.name} offline={offline} />
-        </>
-      )}
+      <ChatTranscript bot={bot} chat={chat} place={place} />
+      <MobileComposer
+        busy={busy}
+        disabled={offline}
+        placeholder={offline ? "Offline — waiting to reconnect" : `Ask ${bot.spec.name}`}
+        status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
+        tools={offline ? null : <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />}
+        value={draft}
+        onStop={stop}
+        onSubmit={submit}
+        onValueChange={setDraft}
+      />
       {dialogs}
     </div>
   )
 }
 
 export function MobileBotView({
-  resizePaused = false,
   restoring = false,
   onOpenDrawer,
 }: {
-  resizePaused?: boolean
   restoring?: boolean
   onOpenDrawer: () => void
 }) {
@@ -104,7 +108,7 @@ export function MobileBotView({
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-text-secondary">
           <RiRobot2Line size={28} />
           <p className="text-body-regular">
-            {restoring ? "Opening your agent…" : "Select an agent from the drawer to open its terminal."}
+            {restoring ? "Opening your agent…" : "Select an agent from the drawer to open its chat."}
           </p>
         </div>
       </div>
@@ -120,7 +124,6 @@ export function MobileBotView({
       place={shown.place}
       reconnect={reconnect}
       providers={providers}
-      resizePaused={resizePaused}
       onOpenDrawer={onOpenDrawer}
     />
   )

@@ -16,7 +16,8 @@ use mango_protocol::bots::BotId;
 use mango_protocol::push::{Push, PushEnvironment, PushRequest, PushResponse};
 use mango_protocol::session::{AgentState, ReportedStatus, SessionId};
 use mango_push::{
-    AgentNotification, ApnsConfig, DEFAULT_PLACE, DEFAULT_TOPIC, NOTIFICATION_TITLE, PushService,
+    AgentNotification, ApnsConfig, BotPushEvent, BotPushNotification, DEFAULT_PLACE, DEFAULT_TOPIC,
+    NOTIFICATION_TITLE, PushService,
 };
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use ring::rand::SystemRandom;
@@ -402,7 +403,6 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
                 text: Some("Need review on PR #115".to_owned()),
             },
             mobile_viewing: false,
-            bot: None,
         })
         .await;
     assert_eq!(report.delivered, 1);
@@ -454,7 +454,6 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
                 text: Some("Finished sub-task".to_owned()),
             },
             mobile_viewing: false,
-            bot: None,
         })
         .await;
     assert_eq!(child_report.delivered, 0);
@@ -472,7 +471,6 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
                 text: None,
             },
             mobile_viewing: true,
-            bot: None,
         })
         .await;
     assert_eq!(viewing_report.delivered, 0);
@@ -490,25 +488,19 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
                 text: None,
             },
             mobile_viewing: false,
-            bot: None,
         })
         .await;
     assert_eq!(working_report.delivered, 0);
     assert!(mock.take_requests().is_empty());
 
-    // 5. Bot terminal waiting -> MUST send push with kind="bot" and bot id.
+    // 5. Bot completion notification -> MUST send push with kind="bot" and bot id.
     let bot_report = service
-        .dispatch_agent(AgentNotification {
-            session: SessionId(44),
-            parent: None,
-            name: "Ops Bot".to_owned(),
-            cwd: "/home/fernando/mango-ade".to_owned(),
-            status: ReportedStatus {
-                state: AgentState::Waiting,
-                text: Some("Deployment completed cleanly.".to_owned()),
+        .dispatch_bot(BotPushNotification {
+            bot: BotId(7),
+            bot_name: "Ops Bot".to_owned(),
+            event: BotPushEvent::Finished {
+                snippet: Some("Deployment completed cleanly.".to_owned()),
             },
-            mobile_viewing: false,
-            bot: Some(BotId(7)),
         })
         .await;
     assert_eq!(bot_report.delivered, 1);
@@ -519,27 +511,33 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
     assert_eq!(bot_reqs[0].body["bot"], 7);
     assert!(bot_reqs[0].body.get("session").is_none());
     assert_eq!(
+        bot_reqs[0].body["aps"]["alert"]["title"],
+        NOTIFICATION_TITLE
+    );
+    assert_eq!(
         bot_reqs[0].body["aps"]["alert"]["body"],
-        "Ops Bot is waiting\nDeployment completed cleanly."
+        "Ops Bot finished\nDeployment completed cleanly."
+    );
+
+    // 6. Bot failure notification.
+    service
+        .dispatch_bot(BotPushNotification {
+            bot: BotId(7),
+            bot_name: "Ops Bot".to_owned(),
+            event: BotPushEvent::Failed {
+                error: "provider timeout".to_owned(),
+            },
+        })
+        .await;
+    let extra_reqs = mock.take_requests();
+    assert_eq!(extra_reqs.len(), 1);
+    assert_eq!(
+        extra_reqs[0].body["aps"]["alert"]["body"],
+        "Ops Bot failed\nprovider timeout"
     );
 
     let _ = stop.send(());
     let _ = task.await;
-}
-
-fn done_agent() -> AgentNotification {
-    AgentNotification {
-        session: SessionId(1),
-        parent: None,
-        name: "agent".to_owned(),
-        cwd: "/tmp".to_owned(),
-        status: ReportedStatus {
-            state: AgentState::Done,
-            text: None,
-        },
-        mobile_viewing: false,
-        bot: None,
-    }
 }
 
 #[tokio::test]
@@ -576,7 +574,13 @@ async fn auto_prunes_tokens_on_410_gone_and_400_bad_device_token_only() {
         .unwrap();
     assert_eq!(service.device_count(), 1);
     mock.set_reply(MockReply::error(410, "Gone", "Unregistered"));
-    let r1 = service.dispatch_agent(done_agent()).await;
+    let r1 = service
+        .dispatch_bot(BotPushNotification {
+            bot: BotId(1),
+            bot_name: "Bot".to_owned(),
+            event: BotPushEvent::Finished { snippet: None },
+        })
+        .await;
     assert_eq!(r1.pruned, 1);
     assert_eq!(service.device_count(), 0);
 
@@ -590,7 +594,13 @@ async fn auto_prunes_tokens_on_410_gone_and_400_bad_device_token_only() {
         .await
         .unwrap();
     mock.set_reply(MockReply::error(400, "Bad Request", "BadDeviceToken"));
-    let r2 = service.dispatch_agent(done_agent()).await;
+    let r2 = service
+        .dispatch_bot(BotPushNotification {
+            bot: BotId(1),
+            bot_name: "Bot".to_owned(),
+            event: BotPushEvent::Finished { snippet: None },
+        })
+        .await;
     assert_eq!(r2.pruned, 1);
     assert_eq!(service.device_count(), 0);
 
@@ -604,7 +614,13 @@ async fn auto_prunes_tokens_on_410_gone_and_400_bad_device_token_only() {
         .await
         .unwrap();
     mock.set_reply(MockReply::error(400, "Bad Request", "PayloadTooLarge"));
-    let r3 = service.dispatch_agent(done_agent()).await;
+    let r3 = service
+        .dispatch_bot(BotPushNotification {
+            bot: BotId(1),
+            bot_name: "Bot".to_owned(),
+            event: BotPushEvent::Finished { snippet: None },
+        })
+        .await;
     assert_eq!(r3.pruned, 0);
     assert_eq!(r3.failed, 1);
     assert_eq!(service.device_count(), 1);
@@ -652,7 +668,6 @@ async fn notify_agent_dispatches_non_blocking_in_background() {
             text: None,
         },
         mobile_viewing: false,
-        bot: None,
     });
 
     let mut received = Vec::new();

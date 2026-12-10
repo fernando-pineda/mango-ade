@@ -1,16 +1,16 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::session::{SessionId, SessionInfo};
-use super::{Family, FamilyId, NoEvent, bytes_or_base64};
+use super::{Family, FamilyId, bytes_or_base64};
 
 pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 13;
+    const VERSION: u16 = 15;
     type Request = BotsRequest;
     type Response = BotsResponse;
-    type Event = NoEvent;
+    type Event = BotEvent;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,6 +27,7 @@ pub struct BotSpec {
     pub name: String,
     pub avatar: Avatar,
     pub provider: String,
+    pub model: Option<String>,
     pub effort: Option<String>,
     pub soul: String,
     pub instructions: String,
@@ -45,7 +46,7 @@ pub struct Bot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedBot {
     pub bot: Bot,
-    pub terminal: Option<SessionId>,
+    pub replying: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +55,9 @@ pub struct PeerBot {
     pub bot: BotId,
     pub name: String,
     pub provider: String,
+    pub replying: bool,
     pub local: bool,
+    pub avatar: Option<Avatar>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +65,6 @@ pub struct Provider {
     pub id: String,
     pub label: String,
     pub status: ProviderStatus,
-    pub efforts: Vec<Effort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,12 +79,37 @@ pub enum ProviderStatus {
         entry: String,
     },
     VaultUnreadable(String),
+    NeedsLogin(Vec<Login>),
+    CannotStart(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Login {
+    pub name: String,
+    pub description: String,
+    pub command: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Effort {
     pub id: String,
     pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOptions {
+    pub models: Vec<Model>,
+    pub model: Option<String>,
+    pub efforts: Vec<Effort>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +127,8 @@ pub enum Role {
         place: String,
         bot: BotId,
         name: String,
+        #[serde(default)]
+        avatar: Option<Avatar>,
     },
     Task {
         task: u64,
@@ -112,6 +141,33 @@ pub struct ChatMessage {
     pub role: Role,
     pub parts: Vec<Part>,
     pub sent_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotImage {
+    pub mime_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(with = "bytes_or_base64")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotVideo {
+    pub mime_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(with = "bytes_or_base64")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotFile {
+    pub mime_type: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(with = "bytes_or_base64")]
+    pub data: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +200,92 @@ pub enum Part {
         size: u64,
         attachment_id: String,
     },
+    Ui(UiComponent),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaSource {
+    Url(String),
+    Path(String),
+    Attachment {
+        id: String,
+        mime_type: String,
+        size: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaKind {
+    Image,
+    Video,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiMedia {
+    pub kind: MediaKind,
+    pub source: MediaSource,
+    pub alt: String,
+    pub title: Option<String>,
+    pub caption: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tone {
+    Neutral,
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Metric {
+    pub label: String,
+    pub value: String,
+    pub delta: Option<String>,
+    pub tone: Option<Tone>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiComponent {
+    Image {
+        media: UiMedia,
+    },
+    Carousel {
+        title: Option<String>,
+        items: Vec<UiMedia>,
+    },
+    Video {
+        media: UiMedia,
+        poster: Option<MediaSource>,
+    },
+    Metrics {
+        title: Option<String>,
+        items: Vec<Metric>,
+    },
+    Table {
+        title: Option<String>,
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    Callout {
+        tone: Tone,
+        title: String,
+        body: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotSettings {
+    pub composable_ui: bool,
+}
+
+impl Default for BotSettings {
+    fn default() -> Self {
+        Self {
+            composable_ui: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +517,7 @@ pub enum Action {
         agent: SessionId,
         keys: Vec<Key>,
     },
+    RenderUi(UiComponent),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,7 +698,10 @@ pub enum BotsRequest {
     History(BotId),
     Memory(BotId),
     Screen(BotId),
-    Act(Action),
+    Act {
+        key: String,
+        action: Action,
+    },
     SetProviderEnabled {
         provider: String,
         enabled: bool,
@@ -590,6 +736,7 @@ pub enum BotsRequest {
         from_place: String,
         from_bot: BotId,
         from_name: String,
+        from_avatar: Option<Avatar>,
         message: String,
     },
     MessagePeerBot {
@@ -597,6 +744,7 @@ pub enum BotsRequest {
         from_place: String,
         from_bot: Option<BotId>,
         from_name: String,
+        from_avatar: Option<Avatar>,
         message: String,
     },
     CreateWorker {
@@ -606,7 +754,6 @@ pub enum BotsRequest {
         command: Vec<String>,
     },
     Refresh(BotId),
-    Terminal(BotId),
     ListWorkTasks,
     CreateWorkTask(WorkTaskSpec),
     UpdateWorkTask {
@@ -619,6 +766,34 @@ pub enum BotsRequest {
         index: u32,
     },
     DeleteWorkTask(u64),
+    Send {
+        bot: BotId,
+        text: String,
+        #[serde(default)]
+        images: Vec<BotImage>,
+        #[serde(default)]
+        videos: Vec<BotVideo>,
+        #[serde(default)]
+        files: Vec<BotFile>,
+    },
+    Subscribe(BotId),
+    Stop(BotId),
+    Watch,
+    Attachment {
+        bot: BotId,
+        id: String,
+    },
+    Settings,
+    SetSettings(BotSettings),
+    SessionOptions(BotId),
+    SetModel {
+        bot: BotId,
+        model: String,
+    },
+    SetEffort {
+        bot: BotId,
+        effort: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -627,7 +802,10 @@ pub enum BotsResponse {
     Providers(Vec<Provider>),
     Bot(Bot),
     Accepted,
-    History(Vec<ChatMessage>),
+    History {
+        messages: Vec<ChatMessage>,
+        replying: Option<Vec<Part>>,
+    },
     Memory(Vec<String>),
     Acted(Outcome),
     Tasks(Vec<ScheduledTask>),
@@ -640,9 +818,30 @@ pub enum BotsResponse {
         name: String,
     },
     Worker(SessionInfo),
-    Terminal(SessionInfo),
     WorkTasks(Vec<WorkTask>),
     WorkTask(WorkTask),
+    Idle,
+    Attachment {
+        mime_type: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(with = "bytes_or_base64")]
+        data: Vec<u8>,
+    },
+    Settings(BotSettings),
+    SessionOptions(SessionOptions),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BotEvent {
+    Text(String),
+    Reasoning(String),
+    ToolStarted { call: u64, action: Action },
+    ToolEnded { call: u64, outcome: Outcome },
+    Finished,
+    Failed(String),
+    Report { bot: BotId, message: ChatMessage },
+    Ui(UiComponent),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -653,6 +852,7 @@ pub enum BotsError {
     Agent(String),
     Refused(String),
     Storage(String),
+    Busy(BotId),
 }
 
 #[cfg(test)]
@@ -744,6 +944,10 @@ mod tests {
             from_place: "mac".to_owned(),
             from_bot: BotId(1),
             from_name: "Alpha".to_owned(),
+            from_avatar: Some(Avatar {
+                shape: "bolt".to_owned(),
+                color: "#22aa88".to_owned(),
+            }),
             message: "ping from mac".to_owned(),
         };
         let encoded = postcard::to_stdvec(&incoming).unwrap();
@@ -771,8 +975,11 @@ mod tests {
         assert_eq!(decoded, create_worker);
 
         for request in [
-            BotsRequest::Terminal(BotId(1)),
-            BotsRequest::Act(Action::Agents),
+            BotsRequest::Refresh(BotId(1)),
+            BotsRequest::Act {
+                key: "k".to_owned(),
+                action: Action::Agents,
+            },
         ] {
             let encoded = postcard::to_stdvec(&request).unwrap();
             let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
@@ -815,6 +1022,7 @@ mod tests {
                 color: "#ff6a1a".to_owned(),
             },
             provider: "demo".to_owned(),
+            model: Some("m1".to_owned()),
             effort: Some("high".to_owned()),
             soul: "concise".to_owned(),
             instructions: "custom instructions".to_owned(),
@@ -838,10 +1046,48 @@ mod tests {
     }
 
     #[test]
+    fn session_option_requests_and_responses_are_appended_after_the_existing_ones() {
+        let set_model = BotsRequest::SetModel {
+            bot: BotId(1),
+            model: "m2".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&set_model).unwrap();
+        assert_eq!(encoded[0], 35);
+        assert_eq!(
+            postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
+            set_model
+        );
+        assert_eq!(
+            postcard::to_stdvec(&BotsRequest::SessionOptions(BotId(1))).unwrap()[0],
+            34
+        );
+        let options = BotsResponse::SessionOptions(SessionOptions {
+            models: vec![Model {
+                id: "m1".to_owned(),
+                name: "M1".to_owned(),
+                description: Some("fast".to_owned()),
+            }],
+            model: Some("m1".to_owned()),
+            efforts: vec![Effort {
+                id: "high".to_owned(),
+                name: "High".to_owned(),
+                description: None,
+            }],
+            effort: None,
+        });
+        let encoded = postcard::to_stdvec(&options).unwrap();
+        assert_eq!(encoded[0], 18);
+        assert_eq!(
+            postcard::from_bytes::<BotsResponse>(&encoded).unwrap(),
+            options
+        );
+    }
+
+    #[test]
     fn work_task_requests_and_responses_are_appended_after_the_existing_ones() {
         assert_eq!(
-            postcard::to_stdvec(&BotsRequest::Terminal(BotId(1))).unwrap()[0],
-            22
+            postcard::to_stdvec(&BotsRequest::Refresh(BotId(1))).unwrap()[0],
+            21
         );
         let spec = WorkTaskSpec {
             title: "Ship the board".to_owned(),
@@ -853,8 +1099,8 @@ mod tests {
             worker_name: Some("builder".to_owned()),
         };
         let requests = [
-            (BotsRequest::ListWorkTasks, 23),
-            (BotsRequest::CreateWorkTask(spec.clone()), 24),
+            (BotsRequest::ListWorkTasks, 22),
+            (BotsRequest::CreateWorkTask(spec.clone()), 23),
             (
                 BotsRequest::UpdateWorkTask {
                     task: 1,
@@ -864,7 +1110,7 @@ mod tests {
                         ..WorkTaskPatch::default()
                     },
                 },
-                25,
+                24,
             ),
             (
                 BotsRequest::MoveWorkTask {
@@ -872,9 +1118,9 @@ mod tests {
                     status: WorkTaskStatus::Done,
                     index: 0,
                 },
-                26,
+                25,
             ),
-            (BotsRequest::DeleteWorkTask(1), 27),
+            (BotsRequest::DeleteWorkTask(1), 26),
         ];
         for (request, index) in requests {
             let encoded = postcard::to_stdvec(&request).unwrap();
@@ -894,14 +1140,105 @@ mod tests {
             updated_at_ms: 20,
         };
         for (response, index) in [
-            (BotsResponse::WorkTasks(vec![task.clone()]), 14),
-            (BotsResponse::WorkTask(task), 15),
+            (BotsResponse::WorkTasks(vec![task.clone()]), 13),
+            (BotsResponse::WorkTask(task), 14),
         ] {
             let encoded = postcard::to_stdvec(&response).unwrap();
             assert_eq!(encoded[0], index);
             let decoded: BotsResponse = postcard::from_bytes(&encoded).unwrap();
             assert_eq!(decoded, response);
         }
+    }
+
+    #[test]
+    fn chat_requests_events_and_ui_parts_are_appended_after_the_work_tasks() {
+        let requests = [
+            (
+                BotsRequest::Send {
+                    bot: BotId(1),
+                    text: "hi".to_owned(),
+                    images: Vec::new(),
+                    videos: Vec::new(),
+                    files: vec![BotFile {
+                        mime_type: "text/plain".to_owned(),
+                        name: Some("a.txt".to_owned()),
+                        data: b"a".to_vec(),
+                    }],
+                },
+                27,
+            ),
+            (BotsRequest::Subscribe(BotId(1)), 28),
+            (BotsRequest::Stop(BotId(1)), 29),
+            (BotsRequest::Watch, 30),
+            (
+                BotsRequest::Attachment {
+                    bot: BotId(1),
+                    id: "1-0-shot.png".to_owned(),
+                },
+                31,
+            ),
+            (BotsRequest::Settings, 32),
+            (
+                BotsRequest::SetSettings(BotSettings {
+                    composable_ui: false,
+                }),
+                33,
+            ),
+        ];
+        for (request, index) in requests {
+            let encoded = postcard::to_stdvec(&request).unwrap();
+            assert_eq!(encoded[0], index, "{request:?}");
+            assert_eq!(
+                postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
+                request
+            );
+        }
+        for (response, index) in [
+            (BotsResponse::Idle, 15),
+            (BotsResponse::Settings(BotSettings::default()), 17),
+        ] {
+            let encoded = postcard::to_stdvec(&response).unwrap();
+            assert_eq!(encoded[0], index);
+            assert_eq!(
+                postcard::from_bytes::<BotsResponse>(&encoded).unwrap(),
+                response
+            );
+        }
+        assert!(BotSettings::default().composable_ui);
+        let component = UiComponent::Carousel {
+            title: Some("Evidence".to_owned()),
+            items: vec![UiMedia {
+                kind: MediaKind::Video,
+                source: MediaSource::Attachment {
+                    id: "1-0-run.mp4".to_owned(),
+                    mime_type: "video/mp4".to_owned(),
+                    size: 9,
+                },
+                alt: "run".to_owned(),
+                title: None,
+                caption: Some("after".to_owned()),
+            }],
+        };
+        let part = Part::Ui(component.clone());
+        let encoded = postcard::to_stdvec(&part).unwrap();
+        assert_eq!(encoded[0], 6);
+        assert_eq!(postcard::from_bytes::<Part>(&encoded).unwrap(), part);
+        let action = Action::RenderUi(component.clone());
+        assert_eq!(postcard::to_stdvec(&action).unwrap()[0], 19);
+        let event = BotEvent::Ui(component);
+        let encoded = postcard::to_stdvec(&event).unwrap();
+        assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
+        let peer = Role::PeerBot {
+            place: "vps".to_owned(),
+            bot: BotId(3),
+            name: "Kinal".to_owned(),
+            avatar: Some(Avatar {
+                shape: "mug".to_owned(),
+                color: "#ff6a1a".to_owned(),
+            }),
+        };
+        let encoded = postcard::to_stdvec(&peer).unwrap();
+        assert_eq!(postcard::from_bytes::<Role>(&encoded).unwrap(), peer);
     }
 
     #[test]

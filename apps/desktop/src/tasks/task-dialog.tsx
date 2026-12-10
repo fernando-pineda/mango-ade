@@ -26,12 +26,10 @@ function pick<T extends string>(values: readonly T[], next: unknown): T | null {
 export function placeWorkers(
   place: PlaceId,
   sessions: Iterable<SessionEntry>,
-  bots: readonly ListedBot[],
   owner: number | null,
 ): SessionEntry[] {
-  const terminals = new Set(bots.flatMap((listed) => (listed.terminal === null ? [] : [listed.terminal])))
   return [...sessions]
-    .filter((entry) => entry.place === place && !terminals.has(entry.session.id))
+    .filter((entry) => entry.place === place)
     .sort(
       (a, b) =>
         Number(b.session.ownerBot === owner && owner !== null) - Number(a.session.ownerBot === owner && owner !== null) ||
@@ -54,7 +52,7 @@ export function TaskForm({
 }) {
   const { place, task } = editor
   const [spec, setSpec] = useState<WorkTaskSpec>(() => (task === null ? emptySpec(editor.status, defaultBot) : specOf(task)))
-  const workers = placeWorkers(place, sessions, bots, spec.botId)
+  const workers = placeWorkers(place, sessions, spec.botId)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const close = useModalClose()

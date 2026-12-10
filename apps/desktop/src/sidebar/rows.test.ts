@@ -50,7 +50,7 @@ function botEntry(
   id: number,
   name: string,
   avatarState: AvatarState,
-  options: { terminal?: number; unseen?: boolean; place?: string; placeLabel?: string } = {},
+  options: { unseen?: boolean; place?: string; placeLabel?: string } = {},
 ): BotEntry {
   const place = options.place ?? "local"
   return {
@@ -64,13 +64,14 @@ function botEntry(
           name,
           avatar: { shape: "circle", color: "#ff6a1a" },
           provider: "demo",
+          model: null,
           effort: null,
           soul: "",
           instructions: "",
           extra_args: "",
         },
       },
-      terminal: options.terminal ?? null,
+      replying: avatarState === "working",
     },
     avatarState,
     unseen: options.unseen ?? false,
@@ -220,12 +221,6 @@ describe("merged bot rows", () => {
     expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "Done 1", "s99"])
   })
 
-  it("hides a bot's own terminal from its workers and the top level", () => {
-    const bot = botEntry(1, "Builder", "working", { terminal: 5 })
-    const rows = sidebarRows([entry(5, null, "working", 0, 1), entry(10, null, "done", 0, 1)], new Set(), new Set(), [bot])
-    expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10"])
-  })
-
   it("keeps sessions without a bot at the top level", () => {
     const bot = botEntry(1, "Builder", "idle")
     const rows = sidebarRows(
@@ -237,7 +232,7 @@ describe("merged bot rows", () => {
     expect(labels(rows)).toEqual(["Working 1", "bot:Builder", "-s10", "Done 2", "s20", "s21"])
   })
 
-  it("rolls a bot up to Working when any worker or its terminal works", () => {
+  it("rolls a bot up to Working when any worker works or it is replying", () => {
     const bot = botEntry(1, "Builder", "idle")
     const working = botRollupSection(bot, [{ ...entry(10, null, "working", 0, 1).session }])
     expect(working).toBe("working")

@@ -1,6 +1,5 @@
 import type { Direction } from "@/layout/tree"
 import { findPane, paneShowing } from "@/layout/tree"
-import { botsStore, botTerminals } from "@/bots/store"
 import { LOGIN_SHELL, shellLine } from "@/lib/command-line"
 import {
   createBotWorker,
@@ -15,7 +14,7 @@ import { placesStore, sessionKey, type SessionKey } from "@/state/places"
 import { rememberDir } from "@/state/recent-dirs"
 import { ensureBrowserTab, openSession, openTab, placeSession, splitPane, workspaceStore } from "@/state/workspace"
 
-export async function newAgent(place: PlaceId, name: string, cwd: string | null, line: string): Promise<void> {
+export async function newTerminal(place: PlaceId, name: string, cwd: string | null, line: string): Promise<void> {
   const session = await createSession({ place, parent: null, name, cwd, command: shellLine(line) })
   if (cwd !== null) rememberDir(place, withoutTrailingSlash(cwd))
   const key = sessionKey(place, session.id)
@@ -38,7 +37,7 @@ export async function newBotWorker(
 async function newShell(agentKey: SessionKey, cwdFrom: SessionKey): Promise<SessionKey | null> {
   const { sessions } = placesStore.get()
   const agent = sessions.get(agentKey)
-  if (!agent || botTerminals(botsStore.get()).has(agentKey)) return null
+  if (!agent) return null
   const source = sessions.get(cwdFrom)
   const cwd = source && source.place === agent.place ? source.session.cwd : agent.session.cwd
   const session = await createSession({
