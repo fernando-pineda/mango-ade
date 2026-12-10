@@ -276,6 +276,15 @@ pub async fn display_is_page_only(
 }
 
 #[tauri::command]
+pub async fn display_is_active(
+    places: State<'_, Places>,
+    viewers: State<'_, Viewers>,
+    target: ViewTarget,
+) -> Result<bool, CommandError> {
+    viewers.is_active(&places, target).await
+}
+
+#[tauri::command]
 pub async fn display_open_url(
     viewers: State<'_, Viewers>,
     viewer: u64,

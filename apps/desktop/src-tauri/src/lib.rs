@@ -164,6 +164,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::display_input,
             commands::display_paste,
             commands::display_is_page_only,
+            commands::display_is_active,
             commands::display_open_url,
             commands::display_close_tab,
             commands::path_kinds,

@@ -473,7 +473,6 @@ describe("BotHeaderMenu", () => {
       <BotHeaderActions
         onDeleteBot={noop}
         onEditBot={noop}
-        onOpenScreen={noop}
         onOpenTasks={noop}
       />,
     )
@@ -482,7 +481,7 @@ describe("BotHeaderMenu", () => {
     expect(actionsHtml).toContain('aria-label="Agent actions"')
     expect(actionsHtml).toContain('aria-expanded="false"')
     expect(actionsHtml).toContain('aria-haspopup="menu"')
-    expect(actionsHtml).toContain('aria-label="View screen"')
+    expect(actionsHtml).not.toContain('aria-label="View screen"')
     expect(actionsHtml).not.toContain("data-connect-mcps")
     expect(actionsHtml).not.toContain("data-automated-tasks")
     expect(actionsHtml).not.toContain("Connect MCPs")

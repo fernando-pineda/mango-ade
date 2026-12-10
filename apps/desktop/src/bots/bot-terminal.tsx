@@ -59,9 +59,10 @@ export function useBotPanels(place: PlaceId, bot: Bot) {
   const onOpenChange = (open: boolean) => {
     if (!open) setPanel(null)
   }
+  const openScreen = opener("screen")
   const handlers: BotHeaderMenuHandlers = {
     onOpenTasks: opener("tasks"),
-    onOpenScreen: opener("screen"),
+    onOpenScreen: openScreen,
     onEditBot: () => {
       botEditorStore.set({ place, bot })
     },
@@ -75,7 +76,7 @@ export function useBotPanels(place: PlaceId, bot: Bot) {
       <TasksDialog bot={bot} open={panel === "tasks"} place={place} onOpenChange={onOpenChange} />
     </>
   )
-  return { handlers, dialogs, covered: panel !== null || editing || deleting }
+  return { handlers, dialogs, openScreen, screenOpen: panel === "screen", covered: panel !== null || editing || deleting }
 }
 
 export function BotTerminalStart({ place, bot, disabled = false }: { place: PlaceId; bot: Bot; disabled?: boolean }) {

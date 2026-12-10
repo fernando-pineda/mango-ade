@@ -168,6 +168,23 @@ impl Viewers {
         Ok(shown.is_some_and(|info| matches!(info.surface, Surface::Chrome { .. })))
     }
 
+    pub async fn is_active(
+        &self,
+        places: &Places,
+        target: ViewTarget,
+    ) -> Result<bool, CommandError> {
+        let (place, target, _) = target.display();
+        let connector = places.connector(place)?;
+        let Ok(mut client) = connector.connect().await else {
+            return Ok(false);
+        };
+        match listed(&mut client, target).await {
+            Ok(shown) => Ok(shown.is_some()),
+            Err(CommandError::Client(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub async fn open_url(&self, id: u64, url: String) -> Result<(), CommandError> {
         let (connector, target, tab) = self.target(id)?;
         let mut client = connector.connect().await?;

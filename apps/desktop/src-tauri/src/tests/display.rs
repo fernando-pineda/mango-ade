@@ -298,6 +298,89 @@ async fn a_bot_screen_is_watched_only_while_open_and_the_owner_can_control_it() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn checking_whether_a_bot_screen_is_open_never_opens_one() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::Display).await;
+    let _cleanup = SliceCleanup(host.state());
+    let mut client = Client::connect_unix(&host.socket()).await.unwrap();
+    if !has_video_stack(&mut client).await {
+        return;
+    }
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+    let bot = ViewTarget::Bot {
+        place: PlaceId::host(),
+        bot: 3,
+    };
+
+    assert!(!viewers.is_active(&places, bot.clone()).await.unwrap());
+    assert!(displays(&mut client).await.is_empty());
+
+    let opened = DisplayRequest::OpenUrl {
+        target: BOT,
+        url: "about:blank".to_owned(),
+        profile: None,
+    };
+    assert_eq!(request(&mut client, opened).await, DisplayResponse::Opened);
+    assert!(viewers.is_active(&places, bot.clone()).await.unwrap());
+    let other = ViewTarget::Bot {
+        place: PlaceId::host(),
+        bot: 4,
+    };
+    assert!(!viewers.is_active(&places, other).await.unwrap());
+    assert_eq!(displays(&mut client).await.len(), 1);
+
+    assert_eq!(
+        request(&mut client, DisplayRequest::Close { target: BOT }).await,
+        DisplayResponse::Closed
+    );
+    assert!(!viewers.is_active(&places, bot).await.unwrap());
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_without_displays_has_no_active_screen() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+
+    assert!(
+        !viewers
+            .is_active(
+                &places,
+                ViewTarget::Bot {
+                    place: PlaceId::host(),
+                    bot: 3,
+                },
+            )
+            .await
+            .unwrap()
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_that_is_not_connected_has_no_active_screen() {
+    let host = Host::new();
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+
+    assert!(
+        !viewers
+            .is_active(
+                &places,
+                ViewTarget::Bot {
+                    place: PlaceId::host(),
+                    bot: 3,
+                },
+            )
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_x11_display_has_no_address_field_and_opens_urls_in_the_held_profile() {
     let host = Host::new();
     let daemon = Daemon::start(&host, Served::Display).await;
