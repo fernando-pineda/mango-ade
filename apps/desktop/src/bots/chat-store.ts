@@ -1,16 +1,21 @@
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 
-import { appendMessage, applyChunk, INTERNAL_KINDS, isLastChunk, withNewerEvents } from "./chat-model"
+import { appendMessage, applyChunk, INTERNAL_KINDS, isLastChunk, messageText, withNewerEvents } from "./chat-model"
 import {
   botHistory,
+  queueBotMessage,
   sendToBot,
+  steerQueuedBotMessage,
   subscribeBot,
+  unqueueBotMessage,
+  type BotLiveEvent,
   type BotReport,
   type ChunkDto,
   type MessageDto,
   type Outgoing,
   type PartDto,
+  type QueuedDto,
 } from "./ipc"
 import { botKey, botsStore, markBotReplying, recordBotActivity, refreshBots } from "./store"
 
@@ -21,14 +26,16 @@ export type BotChatState = {
   live: readonly PartDto[] | null
   status: ChatStatus
   error: string | null
+  queue: readonly QueuedDto[]
 }
 
-export const EMPTY_CHAT: BotChatState = { messages: [], live: null, status: "loading", error: null }
+export const EMPTY_CHAT: BotChatState = { messages: [], live: null, status: "loading", error: null, queue: [] }
 
 export const chatsStore = createStore<ReadonlyMap<string, BotChatState>>(new Map())
 
 const generations = new Map<string, number>()
 const silentTurns = new Set<string>()
+const pendingSent = new Map<string, MessageDto>()
 
 function chatOf(key: string): BotChatState {
   return chatsStore.get().get(key) ?? EMPTY_CHAT
@@ -52,6 +59,23 @@ export function isChatBusy(chat: BotChatState): boolean {
   return chat.status === "sending" || chat.status === "streaming"
 }
 
+function listedReplying(place: PlaceId, bot: number): boolean {
+  return botsStore.get().get(place)?.bots.some((listed) => listed.bot.id === bot && listed.replying) ?? false
+}
+
+export function queuesNext(place: PlaceId, bot: number): boolean {
+  const chat = chatOf(botKey(place, bot))
+  return isChatBusy(chat) || chat.queue.length > 0 || listedReplying(place, bot)
+}
+
+function merged(key: string, history: readonly MessageDto[], previous: readonly MessageDto[]): MessageDto[] {
+  const optimistic = pendingSent.get(key)
+  return withNewerEvents(
+    history,
+    previous.filter((message) => message !== optimistic),
+  )
+}
+
 async function settle(place: PlaceId, bot: number, generation: number, error: string | null): Promise<void> {
   const key = botKey(place, bot)
   recordBotActivity(place, bot, Date.now())
@@ -59,7 +83,8 @@ async function settle(place: PlaceId, bot: number, generation: number, error: st
   try {
     const history = await botHistory(place, bot)
     if (!current(key, generation)) return
-    patch(key, (previous) => ({ messages: withNewerEvents(history.messages, previous.messages), live: null, status: "idle", error }))
+    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error, queue: history.queue }))
+    pendingSent.delete(key)
     if (history.replying !== null) void attachChat(place, bot)
   } catch (failure) {
     if (!current(key, generation)) return
@@ -89,7 +114,7 @@ export async function loadChat(place: PlaceId, bot: number): Promise<void> {
   try {
     const history = await botHistory(place, bot)
     if (!current(key, generation)) return
-    patch(key, (previous) => ({ messages: withNewerEvents(history.messages, previous.messages), live: null, status: "idle", error: null }))
+    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error: null, queue: history.queue }))
     if (history.replying !== null) await attachChat(place, bot)
   } catch (failure) {
     if (!current(key, generation)) return
@@ -102,11 +127,24 @@ export async function attachChat(place: PlaceId, bot: number): Promise<void> {
   if (isChatBusy(chatOf(key))) return
   const generation = nextGeneration(key)
   patch(key, (previous) => ({ ...previous, live: [], status: "streaming", error: null }))
+  let running: boolean
   try {
-    const running = await subscribeBot(place, bot, chunkHandler(place, bot, generation))
-    if (!running && current(key, generation)) await settle(place, bot, generation, null)
+    running = await subscribeBot(place, bot, chunkHandler(place, bot, generation))
   } catch (failure) {
     if (current(key, generation)) await settle(place, bot, generation, String(failure))
+    return
+  }
+  if (!running) {
+    if (current(key, generation)) await settle(place, bot, generation, null)
+    return
+  }
+  try {
+    const history = await botHistory(place, bot)
+    if (current(key, generation) && isChatBusy(chatOf(key))) {
+      patch(key, (previous) => ({ ...previous, messages: merged(key, history.messages, previous.messages), queue: history.queue }))
+    }
+  } catch (failure) {
+    if (current(key, generation)) patch(key, (previous) => ({ ...previous, error: `Could not load the conversation: ${String(failure)}` }))
   }
 }
 
@@ -134,8 +172,9 @@ export async function sendChat(place: PlaceId, bot: number, outgoing: Outgoing):
   const generation = nextGeneration(key)
   const sent = userMessage(outgoing, Date.now())
   silentTurns.delete(key)
+  pendingSent.set(key, sent)
   markBotReplying(place, bot, true)
-  patch(key, (previous) => ({ messages: [...previous.messages, sent], live: [], status: "sending", error: null }))
+  patch(key, (previous) => ({ ...previous, messages: [...previous.messages, sent], live: [], status: "sending", error: null }))
   try {
     await sendToBot(place, bot, outgoing, chunkHandler(place, bot, generation))
   } catch (failure) {
@@ -145,6 +184,7 @@ export async function sendChat(place: PlaceId, bot: number, outgoing: Outgoing):
       return
     }
     silentTurns.add(key)
+    pendingSent.delete(key)
     markBotReplying(place, bot, false)
     patch(key, (previous) => ({
       ...previous,
@@ -170,15 +210,74 @@ export function forgetChat(place: PlaceId, bot: number): void {
   const key = botKey(place, bot)
   generations.delete(key)
   silentTurns.delete(key)
+  pendingSent.delete(key)
   if (!chatsStore.get().has(key)) return
   const next = new Map(chatsStore.get())
   next.delete(key)
   chatsStore.set(next)
 }
 
-export function receiveReport({ place, bot, message }: BotReport): void {
+function receiveMessage(key: string, message: MessageDto): void {
+  const chat = chatOf(key)
+  const optimistic = pendingSent.get(key)
+  if (message.role === "user" && optimistic !== undefined && messageText(optimistic) === messageText(message)) {
+    pendingSent.delete(key)
+    patch(key, (previous) => ({ ...previous, messages: previous.messages.map((existing) => (existing === optimistic ? message : existing)) }))
+    return
+  }
+  if (message.role === "assistant" && isChatBusy(chat)) return
+  patch(key, (previous) => ({ ...previous, messages: appendMessage(previous.messages, message) }))
+}
+
+function receiveTurn(place: PlaceId, bot: number, replying: boolean): void {
+  if (!replying && listedReplying(place, bot)) recordBotActivity(place, bot, Date.now())
+  markBotReplying(place, bot, replying)
+}
+
+function receiveLive(event: BotLiveEvent): void {
+  const key = botKey(event.place, event.bot)
+  if (event.type === "turn") {
+    receiveTurn(event.place, event.bot, event.replying)
+    return
+  }
+  if (!chatsStore.get().has(key)) return
+  if (event.type === "message") receiveMessage(key, event.message)
+  else patch(key, (previous) => ({ ...previous, queue: event.queue }))
+}
+
+export async function queueChat(place: PlaceId, bot: number, outgoing: Outgoing, steer: boolean): Promise<void> {
+  try {
+    await queueBotMessage(place, bot, outgoing, steer)
+  } catch (failure) {
+    showChatError(place, bot, `Could not ${steer ? "steer" : "queue"}: ${String(failure)}`)
+    throw failure
+  }
+}
+
+export async function unqueueChat(place: PlaceId, bot: number, id: number): Promise<void> {
+  try {
+    await unqueueBotMessage(place, bot, id)
+  } catch (failure) {
+    showChatError(place, bot, `Could not remove the queued message: ${String(failure)}`)
+  }
+}
+
+export async function steerQueuedChat(place: PlaceId, bot: number, id: number): Promise<void> {
+  try {
+    await steerQueuedBotMessage(place, bot, id)
+  } catch (failure) {
+    showChatError(place, bot, `Could not steer: ${String(failure)}`)
+  }
+}
+
+export function receiveReport(event: BotReport | BotLiveEvent): void {
+  if ("type" in event) {
+    receiveLive(event)
+    return
+  }
+  const { place, bot, message } = event
   const key = botKey(place, bot)
-  const replying = botsStore.get().get(place)?.bots.some((listed) => listed.bot.id === bot && listed.replying) ?? false
+  const replying = listedReplying(place, bot)
   if (message.kind !== undefined && INTERNAL_KINDS.has(message.kind) && !replying && !isChatBusy(chatOf(key))) silentTurns.add(key)
   recordBotActivity(place, bot, message.sentAtMs)
   if (!chatsStore.get().has(key)) return

@@ -922,6 +922,69 @@ pub async fn send_to_bot(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn queue_bot_message(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    text: String,
+    images: Option<Vec<bots::MediaAttachmentInput>>,
+    videos: Option<Vec<bots::MediaAttachmentInput>>,
+    files: Option<Vec<bots::MediaAttachmentInput>>,
+    steer: bool,
+) -> Result<(), CommandError> {
+    bots::enqueue(
+        &places.connector(place.clone())?,
+        bot,
+        bots::Outgoing {
+            text,
+            images: images.unwrap_or_default(),
+            videos: videos.unwrap_or_default(),
+            files: files.unwrap_or_default(),
+        },
+        steer,
+    )
+    .await
+    .map_err(bots::needs_update(&place, "queue or steer messages"))
+}
+
+#[tauri::command]
+pub async fn unqueue_bot_message(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    id: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place.clone())?,
+        BotsRequest::Unqueue {
+            bot: BotId(bot),
+            id,
+        },
+    )
+    .await
+    .map_err(bots::needs_update(&place, "queue or steer messages"))
+}
+
+#[tauri::command]
+pub async fn steer_queued_bot_message(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    id: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place.clone())?,
+        BotsRequest::SteerQueued {
+            bot: BotId(bot),
+            id,
+        },
+    )
+    .await
+    .map_err(bots::needs_update(&place, "queue or steer messages"))
+}
+
+#[tauri::command]
 pub async fn subscribe_bot(
     places: State<'_, Places>,
     keep_alive: State<'_, KeepAlive>,

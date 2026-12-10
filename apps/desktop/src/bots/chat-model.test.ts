@@ -60,6 +60,10 @@ describe("chat helpers", () => {
       summary: "Summary here",
     })
     expect(compactionSummary("Something else")).toEqual({ headline: "Conversation compacted", summary: "Something else" })
+    expect(compactionSummary("Fresh session after the Mango 2.2.0 update: Owner: ship it")).toEqual({
+      headline: "Fresh session after the Mango 2.2.0 update",
+      summary: "Owner: ship it",
+    })
   })
 
   it("flattens whitespace for one-line previews", () => {

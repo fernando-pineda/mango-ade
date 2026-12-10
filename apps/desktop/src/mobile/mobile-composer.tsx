@@ -10,6 +10,7 @@ import {
   PromptInputButton,
   PromptInputQueueButton,
   PromptInputSlashButton,
+  PromptInputSteerButton,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputToolbar,
@@ -47,6 +48,7 @@ export function MobileComposer({
   commands = [],
   initialHistory = [],
   tools = null,
+  above = null,
   onSubmit,
   onStop,
   onTouchKey,
@@ -65,6 +67,7 @@ export function MobileComposer({
   commands?: readonly PromptInputCommand[]
   initialHistory?: readonly string[]
   tools?: ReactNode
+  above?: ReactNode
   onSubmit: (message: PromptInputMessage) => void | Promise<void>
   onStop?: () => void
   onTouchKey?: (key: TouchKey) => void
@@ -149,6 +152,7 @@ export function MobileComposer({
       data-slot="mobile-composer"
       style={{ paddingBottom }}
     >
+      {above}
       <PromptInput
         allowSubmitWhileBusy={allowSubmitWhileBusy}
         beforeForm={floatingSheet}
@@ -205,6 +209,7 @@ export function MobileComposer({
             {tools}
           </PromptInputTools>
           <div className="flex shrink-0 items-center gap-1.5">
+            <PromptInputSteerButton />
             <PromptInputQueueButton />
             <PromptInputSubmit
               busy={busy}

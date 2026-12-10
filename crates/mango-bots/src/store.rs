@@ -100,6 +100,8 @@ pub(crate) fn normalize_legacy_defaults(spec: &mut BotSpec) {
 }
 
 const COMPOSABLE_UI_KEY: &str = "composable_ui_enabled";
+const MANGO_VERSION_KEY: &str = "mango_version";
+const MANGO_INSTRUCTIONS_KEY: &str = "mango_instructions_digest";
 
 const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model";
 const TASK_COLUMNS: &str =
@@ -229,118 +231,66 @@ impl Store {
         &self,
         id: BotId,
     ) -> Result<(Option<ChatMessage>, Vec<ChatMessage>), BotsError> {
-        let connection = self.connection();
-        let latest_compaction = connection
-            .query_row(
-                "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar
-                 FROM messages WHERE bot = ?1 AND role = 3 ORDER BY id DESC LIMIT 1",
-                [id.0],
-                |row| Ok((row.get::<_, i64>(0)?, message_row_from(row, 1)?)),
-            )
-            .optional()
-            .map_err(storage)?;
-        let (after_id, previous) = match latest_compaction {
-            Some((row_id, row)) => (row_id, Some(decode_message(row)?)),
-            None => (0, None),
-        };
-        let mut statement = connection
-            .prepare(
-                "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
-                 WHERE bot = ?1 AND id > ?2 ORDER BY id ASC",
-            )
-            .map_err(storage)?;
-        let rows = statement
-            .query_map(params![id.0, after_id], message_row)
-            .map_err(storage)?;
-        let mut messages = Vec::new();
-        for row in rows {
-            messages.push(decode_message(row.map_err(storage)?)?);
-        }
-        Ok((previous, messages))
+        uncompacted(&self.connection(), id)
     }
 
     pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<(), BotsError> {
-        let peer_avatar = match &message.role {
-            Role::PeerBot {
-                avatar: Some(avatar),
-                ..
-            } => Some(serde_json::to_string(avatar).map_err(storage)?),
-            _ => None,
-        };
-        let (role, agent_session, agent_name, agent_program, peer_place) = match &message.role {
-            Role::User => (0, None, None, None, None),
-            Role::Bot => (1, None, None, None, None),
-            Role::Agent {
-                session,
-                name,
-                program,
-            } => (
-                2,
-                Some(session.0),
-                Some(name.as_str()),
-                program.as_deref(),
-                None,
-            ),
-            Role::Compaction => (3, None, None, None, None),
-            Role::PeerBot {
-                place, bot, name, ..
-            } => (
-                4,
-                Some(bot.0),
-                Some(name.as_str()),
-                None,
-                Some(place.as_str()),
-            ),
-            Role::Task { task, name } => (5, Some(*task), Some(name.as_str()), None, None),
-        };
-        let parts = serde_json::to_string(&message.parts).map_err(storage)?;
-        self.connection()
-            .execute(
-                "INSERT INTO messages (bot, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    id.0,
-                    role,
-                    parts,
-                    message.sent_at_ms,
-                    agent_session,
-                    agent_name,
-                    agent_program,
-                    peer_place,
-                    peer_avatar
-                ],
-            )
+        insert_message(&self.connection(), id, message)
+    }
+
+    pub(crate) fn begin_fresh_sessions(
+        &self,
+        version: &str,
+        digest: &str,
+        boundary: impl Fn(Option<&ChatMessage>, &[ChatMessage]) -> ChatMessage,
+    ) -> Result<(), BotsError> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(storage)?;
+        let applied = (
+            meta_value(&transaction, MANGO_VERSION_KEY)?,
+            meta_value(&transaction, MANGO_INSTRUCTIONS_KEY)?,
+        );
+        if applied.0.as_deref() == Some(version) && applied.1.as_deref() == Some(digest) {
+            return Ok(());
+        }
+        let ids = transaction
+            .prepare("SELECT id FROM bots ORDER BY id")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| row.get::<_, u64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
             .map_err(storage)?;
-        Ok(())
+        for id in ids.into_iter().map(BotId) {
+            let (previous, messages) = match uncompacted(&transaction, id) {
+                Ok(found) => found,
+                Err(error) => {
+                    eprintln!("bots cannot read the history of bot {}: {error:?}", id.0);
+                    continue;
+                }
+            };
+            if !messages.is_empty() {
+                insert_message(&transaction, id, &boundary(previous.as_ref(), &messages))?;
+            }
+        }
+        set_meta(&transaction, MANGO_VERSION_KEY, version)?;
+        set_meta(&transaction, MANGO_INSTRUCTIONS_KEY, digest)?;
+        transaction.commit().map_err(storage)
     }
 
     pub(crate) fn settings(&self) -> Result<BotSettings, BotsError> {
-        let composable_ui: Option<String> = self
-            .connection()
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [COMPOSABLE_UI_KEY],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(storage)?;
+        let composable_ui = meta_value(&self.connection(), COMPOSABLE_UI_KEY)?;
         Ok(BotSettings {
             composable_ui: composable_ui.is_none_or(|value| value != "0"),
         })
     }
 
     pub(crate) fn set_settings(&self, settings: &BotSettings) -> Result<(), BotsError> {
-        self.connection()
-            .execute(
-                "INSERT INTO meta (key, value) VALUES (?1, ?2)
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                params![
-                    COMPOSABLE_UI_KEY,
-                    if settings.composable_ui { "1" } else { "0" }
-                ],
-            )
-            .map_err(storage)?;
-        Ok(())
+        set_meta(
+            &self.connection(),
+            COMPOSABLE_UI_KEY,
+            if settings.composable_ui { "1" } else { "0" },
+        )
     }
 
     pub(crate) fn memory(&self, id: BotId) -> Result<Vec<String>, BotsError> {
@@ -736,6 +686,118 @@ impl Store {
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn uncompacted(
+    connection: &Connection,
+    id: BotId,
+) -> Result<(Option<ChatMessage>, Vec<ChatMessage>), BotsError> {
+    let latest_compaction = connection
+        .query_row(
+            "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar
+             FROM messages WHERE bot = ?1 AND role = 3 ORDER BY id DESC LIMIT 1",
+            [id.0],
+            |row| Ok((row.get::<_, i64>(0)?, message_row_from(row, 1)?)),
+        )
+        .optional()
+        .map_err(storage)?;
+    let (after_id, previous) = match latest_compaction {
+        Some((row_id, row)) => (row_id, Some(decode_message(row)?)),
+        None => (0, None),
+    };
+    let mut statement = connection
+        .prepare(
+            "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
+             WHERE bot = ?1 AND id > ?2 ORDER BY id ASC",
+        )
+        .map_err(storage)?;
+    let rows = statement
+        .query_map(params![id.0, after_id], message_row)
+        .map_err(storage)?;
+    let mut messages = Vec::new();
+    for row in rows {
+        messages.push(decode_message(row.map_err(storage)?)?);
+    }
+    Ok((previous, messages))
+}
+
+fn insert_message(
+    connection: &Connection,
+    id: BotId,
+    message: &ChatMessage,
+) -> Result<(), BotsError> {
+    let peer_avatar = match &message.role {
+        Role::PeerBot {
+            avatar: Some(avatar),
+            ..
+        } => Some(serde_json::to_string(avatar).map_err(storage)?),
+        _ => None,
+    };
+    let (role, agent_session, agent_name, agent_program, peer_place) = match &message.role {
+        Role::User => (0, None, None, None, None),
+        Role::Bot => (1, None, None, None, None),
+        Role::Agent {
+            session,
+            name,
+            program,
+        } => (
+            2,
+            Some(session.0),
+            Some(name.as_str()),
+            program.as_deref(),
+            None,
+        ),
+        Role::Compaction => (3, None, None, None, None),
+        Role::PeerBot {
+            place, bot, name, ..
+        } => (
+            4,
+            Some(bot.0),
+            Some(name.as_str()),
+            None,
+            Some(place.as_str()),
+        ),
+        Role::Task { task, name } => (5, Some(*task), Some(name.as_str()), None, None),
+    };
+    let parts = serde_json::to_string(&message.parts).map_err(storage)?;
+    connection
+        .execute(
+            "INSERT INTO messages (bot, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id.0,
+                role,
+                parts,
+                message.sent_at_ms,
+                agent_session,
+                agent_name,
+                agent_program,
+                peer_place,
+                peer_avatar
+            ],
+        )
+        .map_err(storage)?;
+    Ok(())
+}
+
+fn meta_value(connection: &Connection, key: &str) -> Result<Option<String>, BotsError> {
+    connection
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(storage)
+}
+
+fn set_meta(connection: &Connection, key: &str, value: &str) -> Result<(), BotsError> {
+    connection
+        .execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(storage)?;
+    Ok(())
 }
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {

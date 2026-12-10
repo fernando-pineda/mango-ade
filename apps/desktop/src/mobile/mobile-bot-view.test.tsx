@@ -479,6 +479,9 @@ const harness = vi.hoisted(() => {
 
 vi.mock("@/bots/ipc", () => ({
   botHistory: vi.fn(),
+  queueBotMessage: vi.fn(),
+  steerQueuedBotMessage: vi.fn(),
+  unqueueBotMessage: vi.fn(),
   refreshBot: vi.fn(),
   sendToBot: vi.fn(),
   stopBot: vi.fn(),
@@ -500,7 +503,19 @@ vi.mock("@/bots/screen-dialog", () => ({
 
 vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
 
-import { botHistory, botProviders, refreshBot, type Bot } from "@/bots/ipc"
+vi.mock("@/components/application/agent-thinking/agent-thinking", () => ({ AgentThinking: () => null }))
+
+import { setBotDraft } from "@/bots/drafts"
+import {
+  botHistory,
+  botProviders,
+  queueBotMessage,
+  refreshBot,
+  steerQueuedBotMessage,
+  subscribeBot,
+  unqueueBotMessage,
+  type Bot,
+} from "@/bots/ipc"
 import { botDeletionStore, botEditorStore, botsStore, shownBotStore } from "@/bots/store"
 import { placesStore } from "@/state/places"
 
@@ -570,6 +585,7 @@ describe("MobileBotView header actions menu", () => {
         },
       ],
       replying: null,
+      queue: [],
     })
     vi.mocked(refreshBot).mockResolvedValue(undefined)
     vi.mocked(botProviders).mockResolvedValue([
@@ -651,6 +667,59 @@ describe("MobileBotView header actions menu", () => {
         root.unmount()
         await flush()
       })
+    }
+  })
+
+  it("queues and steers from the composer and manages queued messages while the agent replies", async () => {
+    vi.mocked(botHistory).mockResolvedValue({
+      messages: [{ role: "user", parts: [{ type: "text", text: "Ship the release notes" }], sentAtMs: 1 }],
+      replying: [],
+      queue: [{ id: 9, text: "Then tag the release", attachments: [], queuedAtMs: 2 }],
+    })
+    vi.mocked(subscribeBot).mockResolvedValue(true)
+    vi.mocked(queueBotMessage).mockResolvedValue(undefined)
+    vi.mocked(steerQueuedBotMessage).mockResolvedValue(undefined)
+    vi.mocked(unqueueBotMessage).mockResolvedValue(undefined)
+    setBotDraft("host", TEST_BOT.id, "Use the staging notes instead")
+    const root = createRoot(harness.container as unknown as HTMLElement)
+    try {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+
+      expect(harness.container.querySelector('[data-queued-message="9"]')).not.toBeNull()
+      expect(harness.container.textContent).toContain("Then tag the release")
+      expect(harness.container.querySelector("[data-composer-queue]")).not.toBeNull()
+
+      await act(async () => {
+        harness.container.querySelector("[data-queued-steer]")?.click()
+        await flush()
+      })
+      expect(steerQueuedBotMessage).toHaveBeenCalledWith("host", TEST_BOT.id, 9)
+
+      await act(async () => {
+        harness.container.querySelector("[data-queued-remove]")?.click()
+        await flush()
+      })
+      expect(unqueueBotMessage).toHaveBeenCalledWith("host", TEST_BOT.id, 9)
+
+      await act(async () => {
+        harness.container.querySelector("[data-composer-steer]")?.click()
+        await flush()
+      })
+      expect(queueBotMessage).toHaveBeenCalledWith(
+        "host",
+        TEST_BOT.id,
+        { text: "Use the staging notes instead", images: [], videos: [], files: [] },
+        true,
+      )
+    } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+      setBotDraft("host", TEST_BOT.id, "")
     }
   })
 })

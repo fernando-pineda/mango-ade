@@ -218,11 +218,53 @@ pub(crate) fn system_prompt_mode(initialized: &Value) -> Option<&'static str> {
     })
 }
 
-const WAKE_UP: &str = "You just woke up after idle auto-compaction: your previous session was \
-closed to free its context and this is a fresh session. Before you answer, re-read your memories: \
+const WAKE_UP: &str = "You just woke up in a fresh session: your previous session was closed \
+after idle auto-compaction or a Mango update. Before you answer, re-read your memories: \
 call knowledge_for on your project folder (or the absolute paths this turn is about) and \
 knowledge_search for the topic at hand, and use your saved memory and the summary and live \
 workers below. Your workers kept running; manage them, do not start them again.";
+
+const STEER: &str = "The owner stopped your previous reply mid-turn to redirect you with the \
+message below. Everything you did and wrote so far still stands: build on it, follow the new \
+direction, and do not repeat finished steps.";
+
+pub(crate) fn steered(text: &str) -> String {
+    format!("<mango-steer>\n{STEER}\n</mango-steer>\n\n{text}")
+}
+
+pub(crate) fn instructions_digest() -> String {
+    let probe = Bot {
+        id: mango_protocol::bots::BotId(0),
+        spec: BotSpec {
+            name: String::new(),
+            avatar: mango_protocol::bots::Avatar {
+                shape: String::new(),
+                color: String::new(),
+            },
+            provider: String::new(),
+            model: None,
+            effort: None,
+            soul: String::new(),
+            instructions: String::new(),
+            workspace: None,
+            extra_args: String::new(),
+        },
+    };
+    let text = [
+        system_prompt(&probe, Path::new(""), true).as_str(),
+        TURN_REMINDER,
+        WAKE_UP,
+        STEER,
+        REPORT_INSTRUCTION,
+        PEER_BOT_INSTRUCTION,
+        TASK_INSTRUCTION,
+    ]
+    .join("\n");
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
 
 pub(crate) fn woke_from_compaction(recent: &[ChatMessage]) -> bool {
     recent
@@ -265,8 +307,26 @@ pub(crate) fn compaction_summary(
     previous: Option<&ChatMessage>,
     messages: &[ChatMessage],
 ) -> String {
-    let count = messages.len();
-    let prefix = format!("Compacted {count} messages after inactivity");
+    summary(
+        format!("Compacted {} messages after inactivity", messages.len()),
+        previous,
+        messages,
+    )
+}
+
+pub(crate) fn update_summary(
+    version: &str,
+    previous: Option<&ChatMessage>,
+    messages: &[ChatMessage],
+) -> String {
+    summary(
+        format!("Fresh session after the Mango {version} update"),
+        previous,
+        messages,
+    )
+}
+
+fn summary(prefix: String, previous: Option<&ChatMessage>, messages: &[ChatMessage]) -> String {
     let earlier = previous
         .map(|message| collapse_whitespace(&message_text(message)))
         .filter(|text| !text.is_empty())
@@ -1263,6 +1323,29 @@ mod tests {
         let off = system_prompt(&bot, Path::new("/state/7"), false);
         assert!(!off.contains(COMPOSABLE_UI_RULE));
         assert!(!off.contains("Composable chat UI (required)"));
+    }
+
+    #[test]
+    fn a_steered_message_tells_the_bot_to_build_on_the_interrupted_work() {
+        let steered = steered("Use the staging database instead");
+        assert!(steered.starts_with("<mango-steer>\n"));
+        assert!(steered.contains("do not repeat finished steps"));
+        assert!(steered.ends_with("</mango-steer>\n\nUse the staging database instead"));
+    }
+
+    #[test]
+    fn the_instructions_digest_is_stable_and_the_update_summary_names_the_version() {
+        assert_eq!(instructions_digest(), instructions_digest());
+        assert_eq!(instructions_digest().len(), 16);
+        let messages = [ChatMessage {
+            role: Role::User,
+            parts: vec![Part::Text("ship it".to_owned())],
+            sent_at_ms: 1,
+        }];
+        assert_eq!(
+            update_summary("9.9.9", None, &messages),
+            "Fresh session after the Mango 9.9.9 update: Owner: ship it"
+        );
     }
 
     #[test]

@@ -501,6 +501,23 @@ fn set_effort(bot: BotId, effort: &str) -> BotsRequest {
     }
 }
 
+async fn next_report(events: &mut mango_client::Events<'_, Bots>, limit: Duration) -> BotEvent {
+    tokio::time::timeout(limit, async {
+        loop {
+            let event = events
+                .next()
+                .await
+                .expect("watch stream ended")
+                .expect("watch event error");
+            if matches!(event, BotEvent::Report { .. }) {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for a report event")
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn models_and_efforts_come_from_the_agent_and_switch_live_and_across_fresh_sessions() {
     let host = Host::start();
@@ -646,6 +663,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     let BotsResponse::History {
         messages: history,
         replying: None,
+        ..
     } = host.request(BotsRequest::History(bot)).await
     else {
         panic!("no history");
@@ -1566,8 +1584,9 @@ async fn dropped_client_stream_does_not_stop_turn_and_persists_full_reply() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let BotsResponse::History { messages, replying } =
-        host.request(BotsRequest::History(bot)).await
+    let BotsResponse::History {
+        messages, replying, ..
+    } = host.request(BotsRequest::History(bot)).await
     else {
         panic!("no history");
     };
@@ -1805,11 +1824,7 @@ async fn bot_delegation_leaves_bot_free_and_allows_critical_agent_reports_end_to
     .await;
     assert!(child_ok.starts_with("0:"), "{child_ok}");
 
-    let live_event = tokio::time::timeout(Duration::from_secs(5), watch_events.next())
-        .await
-        .expect("timed out waiting for live report event")
-        .expect("watch stream ended")
-        .expect("watch event error");
+    let live_event = next_report(&mut watch_events, Duration::from_secs(5)).await;
     let reported_program = match live_event {
         BotEvent::Report {
             bot: reported_bot,
@@ -1919,11 +1934,7 @@ async fn idle_auto_compaction_summarizes_persists_broadcasts_and_restarts_contex
     host.turn(bot, "echo alpha-one").await;
     host.turn(bot, "echo beta-two").await;
 
-    let compaction_event = tokio::time::timeout(Duration::from_secs(5), watch_events.next())
-        .await
-        .expect("timed out waiting for idle compaction event")
-        .expect("watch stream ended")
-        .expect("watch event error");
+    let compaction_event = next_report(&mut watch_events, Duration::from_secs(5)).await;
     let summary = match compaction_event {
         BotEvent::Report {
             bot: compacted_bot,
@@ -2301,6 +2312,7 @@ async fn report_wakes_idle_bot_and_streams_proactive_reply_without_fake_user_mes
     let BotsResponse::History {
         messages: live_messages,
         replying,
+        ..
     } = host.request(BotsRequest::History(bot)).await
     else {
         panic!("no history");
@@ -2345,8 +2357,9 @@ async fn report_wakes_idle_bot_and_streams_proactive_reply_without_fake_user_mes
     assert_eq!(rest.last(), Some(&BotEvent::Finished));
     assert!(said(&rest).contains("PR #42 opened: auth fix"), "{rest:?}");
 
-    let BotsResponse::History { messages, replying } =
-        host.request(BotsRequest::History(bot)).await
+    let BotsResponse::History {
+        messages, replying, ..
+    } = host.request(BotsRequest::History(bot)).await
     else {
         panic!("no history");
     };
@@ -2382,8 +2395,9 @@ async fn report_wakes_idle_bot_and_streams_proactive_reply_without_fake_user_mes
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let BotsResponse::History { messages, replying } =
-            host.request(BotsRequest::History(bot)).await
+        let BotsResponse::History {
+            messages, replying, ..
+        } = host.request(BotsRequest::History(bot)).await
         else {
             panic!("no history");
         };
@@ -2480,8 +2494,9 @@ async fn report_while_turn_in_flight_is_queued_and_triggers_followup_reply() {
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let BotsResponse::History { messages, replying } =
-            host.request(BotsRequest::History(bot)).await
+        let BotsResponse::History {
+            messages, replying, ..
+        } = host.request(BotsRequest::History(bot)).await
         else {
             panic!("no history");
         };
@@ -2607,8 +2622,9 @@ async fn stop_cancels_report_triggered_turn_cleanly_without_looping() {
         "report turn must not loop after Stop: {prompts:?}"
     );
 
-    let BotsResponse::History { messages, replying } =
-        host.request(BotsRequest::History(bot)).await
+    let BotsResponse::History {
+        messages, replying, ..
+    } = host.request(BotsRequest::History(bot)).await
     else {
         panic!("no history");
     };
@@ -2702,6 +2718,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
     let BotsResponse::History {
         messages,
         replying: None,
+        ..
     } = host.request(BotsRequest::History(vision_bot)).await
     else {
         panic!("no history");
@@ -2825,6 +2842,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
     let BotsResponse::History {
         messages,
         replying: None,
+        ..
     } = host.request(BotsRequest::History(bot)).await
     else {
         panic!("no history");
@@ -3004,6 +3022,7 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
     let BotsResponse::History {
         messages,
         replying: None,
+        ..
     } = host.request(BotsRequest::History(bot)).await
     else {
         panic!("no history");
@@ -4798,11 +4817,7 @@ exec cat
         .find(|info| info.name == "sql-worker")
         .expect("sql-worker in session ls");
 
-    let report_event = tokio::time::timeout(Duration::from_secs(12), watch_events.next())
-        .await
-        .expect("timed out waiting for permission prompt alert to bot")
-        .expect("watch stream ended")
-        .expect("watch event error");
+    let report_event = next_report(&mut watch_events, Duration::from_secs(12)).await;
     match report_event {
         BotEvent::Report {
             bot: reported_bot,
