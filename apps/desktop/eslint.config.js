@@ -3,7 +3,7 @@ import reactHooks from "eslint-plugin-react-hooks"
 import globals from "globals"
 import tseslint from "typescript-eslint"
 
-const vendored = ["src/components/ui/**", "src/components/animate-ui/**"]
+const vendored = ["src/components/ui/**", "src/components/animate-ui/**", "src/components/application/**"]
 
 const bannedImports = {
   "no-restricted-imports": [

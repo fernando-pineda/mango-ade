@@ -1,3 +1,4 @@
+import { DEFAULT_AVATAR } from "@/bots/avatar-model"
 import type { Bot } from "@/bots/ipc"
 import { botsStore, botTerminals, showBot, shownBotStore, type PlaceBots } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
@@ -39,7 +40,6 @@ export type BotNotificationStartOptions = {
 
 const MAX_TOASTS = 3
 const DEFAULT_TOAST_TTL_MS = 7000
-const DEFAULT_AVATAR: Bot["spec"]["avatar"] = { shape: "circle", color: "#ff6a1a" }
 const NOTIFICATION_TITLE = "Mango needs you"
 
 const HEADLINES: Record<BotNotificationKind, string> = { waiting: "Waiting for you", done: "Finished" }

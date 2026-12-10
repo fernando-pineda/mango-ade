@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest"
 
+import type { AvatarState } from "@/bots/bot-avatar"
 import type { Session } from "@/lib/ipc"
 import type { SessionEntry } from "@/state/places"
-
-import type { AvatarState } from "open-bot-avatar"
 
 import {
   botRollupIndicator,

@@ -1,22 +1,21 @@
-import { useEffect, useRef } from "react"
-import { examples, getExample, type AvatarState } from "open-bot-avatar"
-import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom"
-import { fluffy } from "open-bot-avatar/materials/fluffy"
+import { useMemo, useState } from "react"
 
+import { AgentAvatar } from "@/components/application/agent-avatar/agent-avatar"
 import { cx } from "@/utils/cx"
 import { useDocumentVisible } from "@/lib/visibility"
 import type { IndicatorState } from "@/sidebar/state-indicator"
 
+import { avatarConfig, isBotActiveAvatarState, type AvatarState } from "./avatar-model"
 import type { BotSpec } from "./ipc"
 
-export const AVATAR_SHAPES = examples.map((example) => ({ id: example.id, name: example.name }))
+export { isBotActiveAvatarState, type AvatarState } from "./avatar-model"
 
-export const AVATAR_COLORS = ["#ff6a1a", "#f5b700", "#3ddc97", "#38bdf8", "#a78bfa", "#f472b6", "#e5e5e5"]
+const WORKING_CYCLES = 3
 
-function definition(shape: string) {
-  const found = getExample(shape) ?? examples[0]
-  if (found === undefined) throw new Error("open-bot-avatar ships no example shapes")
-  return found
+function useWorkingKey(working: boolean): number | undefined {
+  const [turn, setTurn] = useState({ working, key: 1 })
+  if (turn.working !== working) setTurn({ working, key: working ? turn.key + 1 : turn.key })
+  return working ? turn.key : undefined
 }
 
 export function BotAvatar({
@@ -32,40 +31,16 @@ export function BotAvatar({
   size: number
   className?: string
 }) {
-  const host = useRef<HTMLDivElement>(null)
-  const mounted = useRef<MountedAvatar | null>(null)
   const visible = useDocumentVisible()
-  const effectiveStill = still || !visible
+  const { shape, color } = avatar
+  const config = useMemo(() => avatarConfig({ shape, color }, state), [shape, color, state])
+  const workingKey = useWorkingKey(state === "working")
 
-  useEffect(
-    () => () => {
-      mounted.current?.destroy()
-      mounted.current = null
-    },
-    [],
+  return (
+    <div aria-hidden className={cx("shrink-0", className)} style={{ width: size, height: size }}>
+      <AgentAvatar config={config} label="" paused={still || !visible} size={size} workingCycles={WORKING_CYCLES} workingKey={workingKey} />
+    </div>
   )
-
-  useEffect(() => {
-    const options = {
-      definition: definition(avatar.shape),
-      color: avatar.color,
-      material: fluffy,
-      state,
-      still: effectiveStill,
-      label: "",
-    }
-    if (mounted.current !== null) {
-      mounted.current.update(options)
-    } else if (host.current !== null) {
-      mounted.current = mountAvatar(host.current, options)
-    }
-  }, [avatar.shape, avatar.color, state, effectiveStill])
-
-  return <div ref={host} aria-hidden className={cx("shrink-0", className)} style={{ width: size, height: size }} />
-}
-
-export function isBotActiveAvatarState(state: AvatarState): boolean {
-  return state === "working" || state === "thinking"
 }
 
 export function avatarToIndicatorState(state: AvatarState): IndicatorState {
