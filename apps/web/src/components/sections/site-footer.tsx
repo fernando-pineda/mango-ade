@@ -12,11 +12,11 @@ interface FooterLink {
 }
 
 const PRODUCT_LINKS: readonly FooterLink[] = [
-  { label: "Agent Workspace", href: "#workspace" },
-  { label: "Isolated Displays", href: "#displays" },
-  { label: "ACP Bots", href: "#displays" },
+  { label: "Meet Mango", href: "#meet-mango" },
+  { label: "Persistent Agents", href: "#workspace" },
+  { label: "Tasks Kanban", href: "#tasks" },
+  { label: "Agent Browser", href: "#browser" },
   { label: "Vault Secrets", href: "#companion" },
-  { label: "Remote Files", href: "#workspace-demo" },
   { label: "iOS Companion", href: "#companion" },
   { label: "CLI & MCP", href: DOCS_URL, external: true },
 ]

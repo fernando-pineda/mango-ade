@@ -1,11 +1,10 @@
 import type { ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { Bot } from "@/components/animate-ui/icons/bot"
 import { Eye } from "@/components/animate-ui/icons/eye"
 import { Globe } from "@/components/animate-ui/icons/globe"
 import { Layers } from "@/components/animate-ui/icons/layers"
 import { Terminal } from "@/components/animate-ui/icons/terminal"
-import { SmartphoneIcon } from "@/components/icons/brand-icons"
+import { SmartphoneIcon, SunIcon } from "@/components/icons/brand-icons"
 import { DesktopFrame, PhoneFrame } from "@/components/ui/device-frames"
 import { FeatureBadge } from "@/components/ui/feature-badge"
 import {
@@ -29,38 +28,38 @@ interface HeroTabSpec {
 
 const DEFAULT_HERO_TAB: HeroTabSpec = {
   id: "agents",
-  label: "Agents & Split Panes",
+  label: "Agents & Terminals",
   tone: "orange",
   icon: <Terminal size={12} />,
-  desktop: DESKTOP_SCREENSHOTS.workspace,
-  companionIos: IOS_SCREENS.terminal,
+  desktop: DESKTOP_SCREENSHOTS.agent,
+  companionIos: IOS_SCREENS.agent,
 }
 
 const HERO_TABS: readonly HeroTabSpec[] = [
   DEFAULT_HERO_TAB,
   {
-    id: "workers",
-    label: "Workers Tree",
-    tone: "amber",
+    id: "tasks",
+    label: "Tasks Kanban",
+    tone: "violet",
     icon: <Layers size={12} />,
-    desktop: DESKTOP_SCREENSHOTS.tree,
-    companionIos: IOS_SCREENS.drawer,
+    desktop: DESKTOP_SCREENSHOTS.tasks,
+    companionIos: IOS_SCREENS.tasks,
   },
   {
-    id: "displays",
-    label: "Browser & Display",
+    id: "browser",
+    label: "Agent Browser",
     tone: "emerald",
     icon: <Globe size={12} />,
     desktop: DESKTOP_SCREENSHOTS.browser,
-    companionIos: IOS_SCREENS.keys,
+    companionIos: IOS_SCREENS.terminal,
   },
   {
-    id: "bots",
-    label: "ACP Bots",
-    tone: "violet",
-    icon: <Bot size={12} />,
-    desktop: DESKTOP_SCREENSHOTS.bot,
-    companionIos: IOS_SCREENS.bot,
+    id: "themes",
+    label: "Light & Dark",
+    tone: "amber",
+    icon: <SunIcon className="size-3" />,
+    desktop: DESKTOP_SCREENSHOTS.agentLight,
+    companionIos: IOS_SCREENS.tasksLight,
   },
   {
     id: "ios",
@@ -72,16 +71,16 @@ const HERO_TABS: readonly HeroTabSpec[] = [
 ]
 
 const DESKTOP_GALLERY: readonly ScreenshotAsset[] = [
-  DESKTOP_SCREENSHOTS.workspace,
-  DESKTOP_SCREENSHOTS.tree,
+  DESKTOP_SCREENSHOTS.agent,
+  DESKTOP_SCREENSHOTS.tasks,
   DESKTOP_SCREENSHOTS.browser,
-  DESKTOP_SCREENSHOTS.bot,
+  DESKTOP_SCREENSHOTS.agentLight,
 ]
 
 const IOS_HERO_TRIO: readonly ScreenshotAsset[] = [
   IOS_SCREENS.terminal,
+  IOS_SCREENS.tasks,
   IOS_SCREENS.drawer,
-  IOS_SCREENS.bot,
 ]
 
 interface HeroWorkspaceDemoProps {
@@ -279,12 +278,12 @@ export function HeroWorkspaceDemo({
             <p className="text-xs font-medium text-foreground">
               {desktopAsset
                 ? desktopAsset.title
-                : "Native Mango iOS companion across Terminal, Drawer, and ACP Bots"}
+                : "Native Mango iOS app with live terminals, the Tasks board, and your agents"}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {desktopAsset
                 ? desktopAsset.caption
-                : "Connected directly to your Host VPS and Mac over Tailscale QUIC with zero port forwarding."}
+                : "Connected directly to your VPS and Mac over Tailscale QUIC with zero port forwarding."}
             </p>
           </div>
           <span className="font-mono text-[11px] text-muted-foreground">

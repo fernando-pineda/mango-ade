@@ -1,0 +1,29 @@
+{
+  "voice": "Aoede",
+  "lines": [
+    {
+      "id": "hook",
+      "text": "Meet Mango. The workspace built for orchestrating coding agents across your Mac, your VPS, and your iPhone."
+    },
+    {
+      "id": "workspace",
+      "text": "Persistent orchestrator agents come alive with expressive animated avatars, live terminals, and split panes, in light or dark."
+    },
+    {
+      "id": "tasks",
+      "text": "Agents create tasks and assign a live worker to every card. Work moves from Backlog to In Progress, Review, and Done, while scheduled tasks run on their own."
+    },
+    {
+      "id": "browser",
+      "text": "A floating browser lets you watch your agent browse live, right beside its terminal. Take over in one click whenever you need to."
+    },
+    {
+      "id": "mobile",
+      "text": "On your iPhone, check in over Tailscale QUIC: live terminals, the Tasks board, and instant handoff back to your desk."
+    },
+    {
+      "id": "outro",
+      "text": "Meet Mango two point oh. One-line install, native on macOS and iOS, and zero cloud lock-in."
+    }
+  ]
+}
