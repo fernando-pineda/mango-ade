@@ -10,8 +10,8 @@ use std::time::Duration;
 use mango_client::Client;
 use mango_protocol::bots::{
     Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Login,
-    Outcome, Part, Provider, ProviderStatus, Role, Schedule, Tone, UiComponent, WorkTaskPriority,
-    WorkTaskStatus,
+    Outcome, Part, Provider, ProviderStatus, Role, Schedule, SessionOptions, Tone, UiComponent,
+    WorkTaskPriority, WorkTaskStatus,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
 use mango_test_support::{Guard, Owner};
@@ -455,12 +455,144 @@ fn spec_with_effort(effort: Option<&str>) -> BotSpec {
             color: "#ff6a1a".to_owned(),
         },
         provider: "fake".to_owned(),
+        model: None,
         effort: effort.map(str::to_owned),
         soul: "cheerful".to_owned(),
         instructions: "be brief".to_owned(),
         workspace: None,
         extra_args: String::new(),
     }
+}
+
+async fn session_options(host: &Host, request: BotsRequest) -> SessionOptions {
+    match host.request(request).await {
+        BotsResponse::SessionOptions(options) => options,
+        other => panic!("session options answered {other:?}"),
+    }
+}
+
+fn model_ids(options: &SessionOptions) -> Vec<&str> {
+    options
+        .models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect()
+}
+
+fn effort_ids(options: &SessionOptions) -> Vec<&str> {
+    options
+        .efforts
+        .iter()
+        .map(|effort| effort.id.as_str())
+        .collect()
+}
+
+fn set_model(bot: BotId, model: &str) -> BotsRequest {
+    BotsRequest::SetModel {
+        bot,
+        model: model.to_owned(),
+    }
+}
+
+fn set_effort(bot: BotId, effort: &str) -> BotsRequest {
+    BotsRequest::SetEffort {
+        bot,
+        effort: effort.to_owned(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn models_and_efforts_come_from_the_agent_and_switch_live_and_across_fresh_sessions() {
+    let host = Host::start();
+    let bot = create(&host).await;
+
+    let probed = session_options(&host, BotsRequest::SessionOptions(bot)).await;
+    assert_eq!(
+        model_ids(&probed),
+        ["fake-small", "fake-large", "fake-plain"]
+    );
+    assert_eq!(probed.model.as_deref(), Some("fake-small"));
+    assert_eq!(effort_ids(&probed), ["low", "medium", "high"]);
+    assert_eq!(probed.effort.as_deref(), Some("medium"));
+
+    let large = session_options(&host, set_model(bot, "fake-large")).await;
+    assert_eq!(large.model.as_deref(), Some("fake-large"));
+    assert_eq!(effort_ids(&large), ["low", "medium", "high", "max"]);
+    let max = session_options(&host, set_effort(bot, "max")).await;
+    assert_eq!(max.effort.as_deref(), Some("max"));
+    assert_eq!(
+        said(&host.turn(bot, "context").await),
+        "model=\"fake-large\" effort=\"max\" system=\"override\" first=true"
+    );
+
+    let plain = session_options(&host, set_model(bot, "fake-plain")).await;
+    assert_eq!(plain.model.as_deref(), Some("fake-plain"));
+    assert!(plain.efforts.is_empty(), "{plain:?}");
+    assert_eq!(plain.effort, None);
+    assert_eq!(
+        session_options(&host, BotsRequest::SessionOptions(bot)).await,
+        plain
+    );
+    assert!(said(&host.turn(bot, "context").await).starts_with("model=\"fake-plain\""));
+
+    let back = session_options(&host, set_model(bot, "fake-large")).await;
+    assert_eq!(effort_ids(&back), ["low", "medium", "high", "max"]);
+    assert_eq!(back.effort.as_deref(), Some("max"));
+
+    assert!(matches!(
+        host.request(BotsRequest::Refresh(bot)).await,
+        BotsResponse::Accepted
+    ));
+    assert_eq!(
+        said(&host.turn(bot, "context").await),
+        "model=\"fake-large\" effort=\"max\" system=\"override\" first=true"
+    );
+    let BotsResponse::Bots(listed) = host.request(BotsRequest::List).await else {
+        panic!("no bots");
+    };
+    assert_eq!(listed[0].bot.spec.model.as_deref(), Some("fake-large"));
+    assert_eq!(listed[0].bot.spec.effort.as_deref(), Some("max"));
+
+    assert!(matches!(
+        host.request(set_model(bot, "not-offered")).await,
+        BotsResponse::Error(BotsError::Refused(_))
+    ));
+    let mut renamed = spec();
+    renamed.name = "Renamed".to_owned();
+    let BotsResponse::Bot(edited) = host
+        .request(BotsRequest::Update { bot, spec: renamed })
+        .await
+    else {
+        panic!("update failed");
+    };
+    assert_eq!(edited.spec.model.as_deref(), Some("fake-large"));
+    assert_eq!(edited.spec.effort.as_deref(), Some("max"));
+    assert_eq!(
+        said(&host.turn(bot, "context").await),
+        "model=\"fake-large\" effort=\"max\" system=\"override\" first=true"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_list_agent_switches_with_set_model_and_its_effort_updates_follow() {
+    let host = Host::with_providers(&format!(
+        "{}\n[provider.env]\nFAKE_ACP_MODEL_LIST = \"1\"\n",
+        fake_provider()
+    ));
+    let bot = create(&host).await;
+    assert_eq!(said(&host.turn(bot, "echo hi").await), "echo: hi");
+
+    let live = session_options(&host, BotsRequest::SessionOptions(bot)).await;
+    assert_eq!(model_ids(&live), ["fake-small", "fake-large", "fake-plain"]);
+    assert_eq!(live.model.as_deref(), Some("fake-small"));
+
+    let plain = session_options(&host, set_model(bot, "fake-plain")).await;
+    assert_eq!(plain.model.as_deref(), Some("fake-plain"));
+    assert!(plain.efforts.is_empty(), "{plain:?}");
+
+    let large = session_options(&host, set_model(bot, "fake-large")).await;
+    assert_eq!(effort_ids(&large), ["low", "medium", "high", "max"]);
+    assert!(said(&host.turn(bot, "context").await).starts_with("model=\"fake-large\""));
 }
 
 async fn create(host: &Host) -> BotId {
@@ -482,12 +614,6 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
         .find(|provider| provider.id == "fake")
         .unwrap();
     assert_eq!(fake.status, ProviderStatus::Ready);
-    let effort_ids: Vec<&str> = fake
-        .efforts
-        .iter()
-        .map(|effort| effort.id.as_str())
-        .collect();
-    assert_eq!(effort_ids, ["low", "medium", "high"]);
     let mut ids: Vec<&str> = providers
         .iter()
         .map(|provider| provider.id.as_str())
@@ -604,7 +730,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-small\" effort=\"medium\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"high\" system=\"override\" first=true"
     );
 
     host.mango(&["session", "close", &agent.0.to_string()]);
@@ -890,13 +1016,13 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     assert_eq!(failed_tool(&prompted), None, "{prompted:?}");
     host.wait_for_text(recognized, "got:hello recognized");
 
-    let mut updated = spec_with_effort(Some("low"));
-    updated.name = "Pip".to_owned();
     assert!(matches!(
-        host.request(BotsRequest::Update { bot, spec: updated })
+        host.request(BotsRequest::Update { bot, spec: spec() })
             .await,
         BotsResponse::Bot(_)
     ));
+    let low = session_options(&host, set_effort(bot, "low")).await;
+    assert_eq!(low.effort.as_deref(), Some("low"));
     assert_eq!(
         said(&host.turn(bot, "context").await),
         "model=\"fake-small\" effort=\"low\" system=\"override\" first=true"
@@ -3464,6 +3590,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             color: "#ff6a1a".to_owned(),
         },
         provider: "capture-sys".to_owned(),
+        model: None,
         effort: None,
         soul: String::new(),
         instructions: String::new(),
@@ -3592,6 +3719,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
                 color: "#38bdf8".to_owned(),
             },
             provider: "capture-nosys".to_owned(),
+            model: None,
             effort: None,
             soul: String::new(),
             instructions: String::new(),

@@ -308,6 +308,7 @@ impl MachineNode {
                     color: "#22c55e".to_owned(),
                 },
                 provider: "nonexistent-test-provider".to_owned(),
+                model: None,
                 effort: None,
                 soul: String::new(),
                 instructions: String::new(),

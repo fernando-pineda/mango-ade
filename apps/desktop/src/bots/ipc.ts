@@ -10,6 +10,7 @@ const specSchema = v.object({
   name: v.string(),
   avatar: avatarSchema,
   provider: v.string(),
+  model: v.optional(v.nullable(v.string()), null),
   effort: v.nullable(v.string()),
   soul: v.string(),
   instructions: v.string(),
@@ -40,13 +41,19 @@ const providerStatusSchema = v.variant("state", [
   v.object({ state: v.literal("cannot-start"), error: v.string() }),
 ])
 
-const effortSchema = v.object({ id: v.string(), name: v.string() })
-
 const providerSchema = v.object({
   id: v.string(),
   label: v.string(),
   status: providerStatusSchema,
-  efforts: v.array(effortSchema),
+})
+
+const choiceSchema = v.object({ id: v.string(), name: v.string(), description: v.optional(v.nullable(v.string()), null) })
+
+const sessionOptionsSchema = v.object({
+  models: v.array(choiceSchema),
+  model: v.nullable(v.string()),
+  efforts: v.array(choiceSchema),
+  effort: v.nullable(v.string()),
 })
 
 const actionSchema = v.variant("name", [
@@ -173,7 +180,7 @@ export type ListedBot = v.InferOutput<typeof listedSchema>
 export type AggregatedBot = v.InferOutput<typeof aggregatedBotSchema>
 export type Provider = v.InferOutput<typeof providerSchema>
 export type ProviderStatus = v.InferOutput<typeof providerStatusSchema>
-export type Effort = v.InferOutput<typeof effortSchema>
+export type SessionOptions = v.InferOutput<typeof sessionOptionsSchema>
 export type ActionDto = v.InferOutput<typeof actionSchema>
 export type OutcomeDto = v.InferOutput<typeof outcomeSchema>
 export type MediaSource = v.InferOutput<typeof mediaSourceSchema>
@@ -264,6 +271,18 @@ export async function refreshBot(place: PlaceId, bot: number): Promise<void> {
 
 export async function botAttachment(place: PlaceId, bot: number, id: string): Promise<AttachmentDto> {
   return v.parse(attachmentSchema, await invoke("bot_attachment", { place, bot, id }))
+}
+
+export async function botSessionOptions(place: PlaceId, bot: number): Promise<SessionOptions> {
+  return v.parse(sessionOptionsSchema, await invoke("bot_session_options", { place, bot }))
+}
+
+export async function setBotModel(place: PlaceId, bot: number, model: string): Promise<SessionOptions> {
+  return v.parse(sessionOptionsSchema, await invoke("set_bot_model", { place, bot, model }))
+}
+
+export async function setBotEffort(place: PlaceId, bot: number, effort: string): Promise<SessionOptions> {
+  return v.parse(sessionOptionsSchema, await invoke("set_bot_effort", { place, bot, effort }))
 }
 
 export async function botSettings(place: PlaceId): Promise<BotSettings> {

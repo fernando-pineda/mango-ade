@@ -27,6 +27,7 @@ function listedBot(id: number, name: string, replying = false): ListedBot {
         name,
         avatar: { shape: "circle", color: "#22c55e" },
         provider: "provider-a",
+        model: null,
         effort: null,
         soul: "",
         instructions: "",

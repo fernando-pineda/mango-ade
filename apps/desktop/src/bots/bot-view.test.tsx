@@ -36,6 +36,7 @@ function listed(replying = false): ListedBot {
         name: "Mango",
         avatar: { shape: "circle", color: "#ff6a1a" },
         provider: "demo",
+        model: null,
         effort: null,
         soul: "",
         instructions: "",

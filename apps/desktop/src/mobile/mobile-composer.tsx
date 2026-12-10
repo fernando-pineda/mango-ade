@@ -46,6 +46,7 @@ export function MobileComposer({
   actions = [],
   commands = [],
   initialHistory = [],
+  tools = null,
   onSubmit,
   onStop,
   onTouchKey,
@@ -63,6 +64,7 @@ export function MobileComposer({
   actions?: readonly ComposerAction[]
   commands?: readonly PromptInputCommand[]
   initialHistory?: readonly string[]
+  tools?: ReactNode
   onSubmit: (message: PromptInputMessage) => void | Promise<void>
   onStop?: () => void
   onTouchKey?: (key: TouchKey) => void
@@ -200,6 +202,7 @@ export function MobileComposer({
               className="size-8 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
               size="small"
             />
+            {tools}
           </PromptInputTools>
           <div className="flex shrink-0 items-center gap-1.5">
             <PromptInputQueueButton />

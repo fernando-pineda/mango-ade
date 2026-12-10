@@ -37,6 +37,7 @@ import {
 } from "./chat-store"
 import { getBotDraft, setBotDraft, useBotDraft } from "./drafts"
 import { stopBot, type Bot, type MessageDto } from "./ipc"
+import { BotModelMenu } from "./model-menu"
 import { botKey } from "./store"
 
 const STICK_DISTANCE_PX = 96
@@ -193,6 +194,7 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
           </PromptInputBody>
           <PromptInputToolbar className="shrink-0">
             <PromptInputTools className="gap-1">
+              <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />
               <PromptInputSubmit
                 busy={busy}
                 sendLabel="Send message"

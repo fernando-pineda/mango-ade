@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS bots (
     shape TEXT NOT NULL,
     color TEXT NOT NULL,
     provider TEXT NOT NULL,
+    acp_model TEXT,
     effort TEXT,
     soul TEXT NOT NULL,
     instructions TEXT NOT NULL,
@@ -100,8 +101,7 @@ pub(crate) fn normalize_legacy_defaults(spec: &mut BotSpec) {
 
 const COMPOSABLE_UI_KEY: &str = "composable_ui_enabled";
 
-const BOT_COLUMNS: &str =
-    "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model";
 const TASK_COLUMNS: &str =
     "id, bot, name, prompt, schedule, enabled, anchor_ms, last_run_ms, last_status, last_output";
 const WORK_TASK_COLUMNS: &str = "id, title, description, status, priority, bot, worker_session, worker_name, position, created_at_ms, updated_at_ms";
@@ -147,8 +147,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, extra_args)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -158,7 +158,8 @@ impl Store {
                     spec.soul,
                     spec.instructions,
                     spec.workspace,
-                    spec.extra_args
+                    spec.extra_args,
+                    spec.model
                 ],
             )
             .map_err(storage)?;
@@ -172,7 +173,7 @@ impl Store {
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5,
                  effort = ?6, soul = ?7, instructions = ?8,
-                 workspace = ?9, extra_args = ?10 WHERE id = ?1",
+                 workspace = ?9, extra_args = ?10, acp_model = ?11 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -183,7 +184,8 @@ impl Store {
                     spec.soul,
                     spec.instructions,
                     spec.workspace,
-                    spec.extra_args
+                    spec.extra_args,
+                    spec.model
                 ],
             )
             .map_err(storage)?;
@@ -712,6 +714,25 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn set_model(&self, id: BotId, model: &str) -> Result<(), BotsError> {
+        self.set_choice(id, "UPDATE bots SET acp_model = ?2 WHERE id = ?1", model)
+    }
+
+    pub(crate) fn set_effort(&self, id: BotId, effort: &str) -> Result<(), BotsError> {
+        self.set_choice(id, "UPDATE bots SET effort = ?2 WHERE id = ?1", effort)
+    }
+
+    fn set_choice(&self, id: BotId, sql: &str, value: &str) -> Result<(), BotsError> {
+        let changed = self
+            .connection()
+            .execute(sql, params![id.0, value])
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::NotFound(id));
+        }
+        Ok(())
+    }
+
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -719,6 +740,7 @@ impl Store {
 
 fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "effort", "TEXT")?;
+    add_column_if_missing(connection, "bots", "acp_model", "TEXT")?;
     add_column_if_missing(connection, "bots", "turn_reminder", "TEXT")?;
     add_column_if_missing(connection, "bots", "workspace", "TEXT")?;
     add_column_if_missing(connection, "bots", "extra_args", "TEXT NOT NULL DEFAULT ''")?;
@@ -983,6 +1005,7 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
                 color: row.get(3)?,
             },
             provider: row.get(4)?,
+            model: row.get(10)?,
             effort: row.get(5)?,
             soul: row.get(6)?,
             instructions: row.get(7)?,
@@ -1119,6 +1142,7 @@ mod tests {
                 color: "#ff6a1a".to_owned(),
             },
             provider: "p".to_owned(),
+            model: None,
             effort: None,
             soul: String::new(),
             instructions: String::new(),
@@ -1537,8 +1561,10 @@ mod tests {
         assert_eq!(bots.len(), 1);
         assert_eq!(bots[0].spec.name, "legacy");
         assert_eq!(bots[0].spec.effort, None);
+        assert_eq!(bots[0].spec.model, None);
         let mut updated = bots[0].spec.clone();
         updated.effort = Some("high".to_owned());
+        updated.model = Some("m2".to_owned());
         updated.instructions = "Custom initial instructions".to_owned();
         store.update(bots[0].id, updated).unwrap();
         drop(store);
@@ -1546,6 +1572,7 @@ mod tests {
         let reopened = Store::open(&path).unwrap();
         let persisted = reopened.bot(bots[0].id).unwrap();
         assert_eq!(persisted.spec.effort.as_deref(), Some("high"));
+        assert_eq!(persisted.spec.model.as_deref(), Some("m2"));
         assert_eq!(persisted.spec.instructions, "Custom initial instructions");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 14;
+    const VERSION: u16 = 15;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -27,6 +27,7 @@ pub struct BotSpec {
     pub name: String,
     pub avatar: Avatar,
     pub provider: String,
+    pub model: Option<String>,
     pub effort: Option<String>,
     pub soul: String,
     pub instructions: String,
@@ -64,7 +65,6 @@ pub struct Provider {
     pub id: String,
     pub label: String,
     pub status: ProviderStatus,
-    pub efforts: Vec<Effort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +94,22 @@ pub struct Login {
 pub struct Effort {
     pub id: String,
     pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOptions {
+    pub models: Vec<Model>,
+    pub model: Option<String>,
+    pub efforts: Vec<Effort>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -769,6 +785,15 @@ pub enum BotsRequest {
     },
     Settings,
     SetSettings(BotSettings),
+    SessionOptions(BotId),
+    SetModel {
+        bot: BotId,
+        model: String,
+    },
+    SetEffort {
+        bot: BotId,
+        effort: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -804,6 +829,7 @@ pub enum BotsResponse {
         data: Vec<u8>,
     },
     Settings(BotSettings),
+    SessionOptions(SessionOptions),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -996,6 +1022,7 @@ mod tests {
                 color: "#ff6a1a".to_owned(),
             },
             provider: "demo".to_owned(),
+            model: Some("m1".to_owned()),
             effort: Some("high".to_owned()),
             soul: "concise".to_owned(),
             instructions: "custom instructions".to_owned(),
@@ -1016,6 +1043,44 @@ mod tests {
         assert_eq!(encoded[0], 15);
         let decoded: Action = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, close_agent);
+    }
+
+    #[test]
+    fn session_option_requests_and_responses_are_appended_after_the_existing_ones() {
+        let set_model = BotsRequest::SetModel {
+            bot: BotId(1),
+            model: "m2".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&set_model).unwrap();
+        assert_eq!(encoded[0], 35);
+        assert_eq!(
+            postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
+            set_model
+        );
+        assert_eq!(
+            postcard::to_stdvec(&BotsRequest::SessionOptions(BotId(1))).unwrap()[0],
+            34
+        );
+        let options = BotsResponse::SessionOptions(SessionOptions {
+            models: vec![Model {
+                id: "m1".to_owned(),
+                name: "M1".to_owned(),
+                description: Some("fast".to_owned()),
+            }],
+            model: Some("m1".to_owned()),
+            efforts: vec![Effort {
+                id: "high".to_owned(),
+                name: "High".to_owned(),
+                description: None,
+            }],
+            effort: None,
+        });
+        let encoded = postcard::to_stdvec(&options).unwrap();
+        assert_eq!(encoded[0], 18);
+        assert_eq!(
+            postcard::from_bytes::<BotsResponse>(&encoded).unwrap(),
+            options
+        );
     }
 
     #[test]

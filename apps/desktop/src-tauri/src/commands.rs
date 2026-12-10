@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mango_display::family::OwnerInput;
-use mango_protocol::bots::{Avatar, Bot, BotId, BotSpec, BotsRequest, ListedBot};
+use mango_protocol::bots::{Avatar, Bot, BotId, BotSpec, BotsRequest, ListedBot, SessionOptions};
 use mango_protocol::session::{
     AgentProviderInfo, ProviderAuthStatus, ProviderTransport, Session, SessionId, SessionInfo,
     SessionRequest, SessionResponse,
@@ -963,6 +963,56 @@ pub async fn bot_memory(
     bot: u64,
 ) -> Result<Vec<String>, CommandError> {
     bots::memory(&places.connector(place)?, bot).await
+}
+
+#[tauri::command]
+pub async fn bot_session_options(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<SessionOptions, CommandError> {
+    bots::session_options(
+        &places.connector(place.clone())?,
+        &place,
+        BotsRequest::SessionOptions(BotId(bot)),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_bot_model(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    model: String,
+) -> Result<SessionOptions, CommandError> {
+    bots::session_options(
+        &places.connector(place.clone())?,
+        &place,
+        BotsRequest::SetModel {
+            bot: BotId(bot),
+            model,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_bot_effort(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    effort: String,
+) -> Result<SessionOptions, CommandError> {
+    bots::session_options(
+        &places.connector(place.clone())?,
+        &place,
+        BotsRequest::SetEffort {
+            bot: BotId(bot),
+            effort,
+        },
+    )
+    .await
 }
 
 #[tauri::command]

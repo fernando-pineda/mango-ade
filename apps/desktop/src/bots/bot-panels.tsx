@@ -5,7 +5,6 @@ import { useDocumentVisible } from "@/lib/visibility"
 import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
 
 import { showChatError } from "./chat-store"
-import { effortLabel } from "./effort"
 import type { BotHeaderMenuHandlers } from "./header-menu"
 import { refreshBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
@@ -16,9 +15,7 @@ type Panel = "screen" | "tasks"
 
 export function botSubtitle(bot: Bot, providers: readonly Provider[] | null): string {
   const provider = providers?.find((candidate) => candidate.id === bot.spec.provider)
-  return [provider?.label ?? bot.spec.provider, effortLabel(provider?.efforts ?? [], bot.spec.effort)]
-    .filter((part): part is string => part !== null)
-    .join(" · ")
+  return provider?.label ?? bot.spec.provider
 }
 
 export function useBotViewed(place: PlaceId, bot: number): void {

@@ -14,9 +14,9 @@ use chrono::Local;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
-    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, Effort, Key,
-    KeysSent, ListedBot, Login, MAX_SENT_KEYS, MediaKind, MediaSource, Outcome, Part, PeerBot,
-    PromptKind, Provider, ProviderStatus, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
+    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, Key, KeysSent,
+    ListedBot, Login, MAX_SENT_KEYS, MediaKind, MediaSource, Outcome, Part, PeerBot, PromptKind,
+    Provider, ProviderStatus, Role, Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions,
     TaskRunStatus, UiComponent, UiMedia, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec,
     WorkTaskStatus, present,
 };
@@ -350,7 +350,8 @@ struct Shared<H> {
     host: H,
     store: Store,
     live: Mutex<Live>,
-    probes: Mutex<HashMap<String, Result<Probe, String>>>,
+    probes: Mutex<HashMap<ProbeKey, Result<Probe, String>>>,
+    choices: Mutex<HashMap<BotId, Arc<tokio::sync::Mutex<()>>>>,
     task_poll: Duration,
     runners: Runners,
     reports: broadcast::Sender<(BotId, ChatMessage)>,
@@ -359,7 +360,36 @@ struct Shared<H> {
 #[derive(Clone)]
 struct Probe {
     signed_out: Option<Vec<Login>>,
-    efforts: Vec<Effort>,
+    session: Value,
+}
+
+type ProbeKey = (String, Option<String>);
+
+enum Choice {
+    Model(String),
+    Effort(String),
+}
+
+impl Choice {
+    fn id(&self) -> &str {
+        match self {
+            Self::Model(id) | Self::Effort(id) => id,
+        }
+    }
+
+    fn offered(&self, options: &SessionOptions) -> bool {
+        match self {
+            Self::Model(model) => options.models.iter().any(|offered| &offered.id == model),
+            Self::Effort(effort) => options.efforts.iter().any(|offered| &offered.id == effort),
+        }
+    }
+
+    fn apply(&self, spec: &mut BotSpec) {
+        match self {
+            Self::Model(model) => spec.model = Some(model.clone()),
+            Self::Effort(effort) => spec.effort = Some(effort.clone()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -378,6 +408,8 @@ struct BotState {
     refresh: bool,
     wake_up: bool,
     pending_tasks: VecDeque<u64>,
+    options: Option<SessionOptions>,
+    generation: u64,
     running_task: Option<u64>,
 }
 
@@ -401,6 +433,8 @@ struct PromptCaps {
 }
 
 struct Running {
+    bot: BotId,
+    options: Value,
     agent: Box<dyn AgentDriver>,
     updates: mpsc::UnboundedReceiver<Value>,
     session: String,
@@ -663,6 +697,7 @@ impl<H: Host> BotsService<H> {
             store,
             live: Mutex::new(Live::default()),
             probes: Mutex::new(HashMap::new()),
+            choices: Mutex::new(HashMap::new()),
             task_poll: poll_interval,
             runners: Runners::default(),
             reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
@@ -764,6 +799,13 @@ impl<H: Host> Service for BotsService<H> {
                     .unwrap_or_else(|error| Err(BotsError::Storage(error.to_string())))
             }
             BotsRequest::Settings => shared.store.settings().map(BotsResponse::Settings),
+            BotsRequest::SessionOptions(bot) => shared.session_options(bot).await,
+            BotsRequest::SetModel { bot, model } => {
+                shared.set_choice(bot, Choice::Model(model)).await
+            }
+            BotsRequest::SetEffort { bot, effort } => {
+                shared.set_choice(bot, Choice::Effort(effort)).await
+            }
             BotsRequest::SetSettings(settings) => shared.set_settings(&settings),
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
@@ -868,22 +910,21 @@ impl<H: Host> Shared<H> {
         let listed = providers::load(&self.config.providers_file)
             .into_iter()
             .map(|spec| async {
-                let (status, efforts) = match self.status(&spec, &env).await {
-                    ProviderStatus::Ready => match self.probe(&spec.id).await {
+                let status = match self.status(&spec, &env).await {
+                    ProviderStatus::Ready => match self.probe(&spec.id, None).await {
                         Ok(Probe {
                             signed_out: Some(logins),
                             ..
-                        }) => (ProviderStatus::NeedsLogin(logins), Vec::new()),
-                        Ok(Probe { efforts, .. }) => (ProviderStatus::Ready, efforts),
-                        Err(error) => (ProviderStatus::CannotStart(error), Vec::new()),
+                        }) => ProviderStatus::NeedsLogin(logins),
+                        Ok(_) => ProviderStatus::Ready,
+                        Err(error) => ProviderStatus::CannotStart(error),
                     },
-                    status => (status, Vec::new()),
+                    status => status,
                 };
                 Provider {
                     status,
                     id: spec.id,
                     label: spec.label,
-                    efforts,
                 }
             });
         futures_util::future::join_all(listed).await
@@ -1006,22 +1047,23 @@ impl<H: Host> Shared<H> {
         Ok(env)
     }
 
-    async fn probe(&self, provider: &str) -> Result<Probe, String> {
-        if let Some(probe) = lock(&self.probes).get(provider) {
+    async fn probe(&self, provider: &str, model: Option<&str>) -> Result<Probe, String> {
+        let key = (provider.to_owned(), model.map(str::to_owned));
+        if let Some(probe) = lock(&self.probes).get(&key) {
             return probe.clone();
         }
-        let probe = match tokio::time::timeout(PROBE_LIMIT, self.run_probe(provider)).await {
+        let probe = match tokio::time::timeout(PROBE_LIMIT, self.run_probe(provider, model)).await {
             Ok(probe) => probe.map_err(|error| describe(&error)),
             Err(_) => Err(format!(
                 "it did not answer within {}s",
                 PROBE_LIMIT.as_secs()
             )),
         };
-        lock(&self.probes).insert(provider.to_owned(), probe.clone());
+        lock(&self.probes).insert(key, probe.clone());
         probe
     }
 
-    async fn run_probe(&self, provider: &str) -> Result<Probe, BotsError> {
+    async fn run_probe(&self, provider: &str, model: Option<&str>) -> Result<Probe, BotsError> {
         let Usable { spec, program, env } = self.usable_provider(provider).await?;
         let probe = self.config.state_dir.join("probe");
         private_dir(&probe).map_err(storage)?;
@@ -1051,7 +1093,7 @@ impl<H: Host> Shared<H> {
             if status["state"] == "unauthenticated" {
                 return Ok(Probe {
                     signed_out: Some(logins(&spec, &initialized)),
-                    efforts: Vec::new(),
+                    session: Value::Null,
                 });
             }
         }
@@ -1060,16 +1102,33 @@ impl<H: Host> Shared<H> {
             params["_meta"] = meta;
         }
         match agent.request("session/new", params).await {
-            Ok(session) => Ok(Probe {
-                signed_out: None,
-                efforts: context::provider_efforts(&spec.efforts, &session),
-            }),
+            Ok(mut session) => {
+                if let Some(model) = model
+                    && context::session_options(&session)
+                        .models
+                        .iter()
+                        .any(|offered| offered.id == model)
+                    && let Some(session_id) = session["sessionId"].as_str().map(str::to_owned)
+                    && let Some((method, params)) =
+                        context::model_choice(&session, &session_id, model)
+                {
+                    let reply = agent
+                        .request(method, params.clone())
+                        .await
+                        .map_err(agent_error)?;
+                    context::record_choice(&mut session, method, &params, &reply);
+                }
+                Ok(Probe {
+                    signed_out: None,
+                    session,
+                })
+            }
             Err(AcpError::Refused {
                 code: AUTH_REQUIRED,
                 ..
             }) => Ok(Probe {
                 signed_out: Some(logins(&spec, &initialized)),
-                efforts: Vec::new(),
+                session: Value::Null,
             }),
             Err(error) => Err(agent_error(error)),
         }
@@ -1083,7 +1142,7 @@ impl<H: Host> Shared<H> {
                 ..
             }
         ) {
-            lock(&self.probes).remove(provider);
+            lock(&self.probes).retain(|(probed, _), _| probed != provider);
             return BotsError::Unusable {
                 provider: provider.to_owned(),
                 reason: NEEDS_LOGIN.to_owned(),
@@ -1119,8 +1178,17 @@ impl<H: Host> Shared<H> {
 
     fn update(&self, bot: BotId, mut spec: BotSpec) -> Result<BotsResponse, BotsError> {
         prepare_spec(&mut spec)?;
+        let stored = self.store.bot(bot)?.spec;
+        (spec.model, spec.effort) = if stored.provider == spec.provider {
+            (stored.model, stored.effort)
+        } else {
+            (None, None)
+        };
         let updated = self.store.update(bot, spec)?;
         self.discard_agent(bot);
+        if let Some(state) = self.live().bots.get_mut(&bot) {
+            state.options = None;
+        }
         Ok(BotsResponse::Bot(updated))
     }
 
@@ -1133,6 +1201,7 @@ impl<H: Host> Shared<H> {
             turn.ended.cancelled().await;
         }
         self.live().bots.remove(&bot);
+        lock(&self.choices).remove(&bot);
         self.host.close_display(bot).await;
         let workspace = self.workspace(bot);
         match std::fs::remove_dir_all(&workspace) {
@@ -1474,6 +1543,7 @@ impl<H: Host> Shared<H> {
         let mut live = self.live();
         let live = &mut *live;
         if let Some(state) = live.bots.get_mut(&bot) {
+            state.generation += 1;
             if state.turn.is_some() {
                 state.refresh = true;
             } else if let Some(running) = state.agent.take() {
@@ -1520,7 +1590,10 @@ impl<H: Host> Shared<H> {
 
     fn discard_idle_agent(&self, bot: BotId) {
         let mut live = self.live();
-        let running = live.bots.get_mut(&bot).and_then(|state| state.agent.take());
+        let running = live.bots.get_mut(&bot).and_then(|state| {
+            state.generation += 1;
+            state.agent.take()
+        });
         if let Some(running) = running {
             live.keys.remove(&running.key);
         }
@@ -1980,6 +2053,7 @@ impl<H: Host> Shared<H> {
                 state.idle += 1;
                 state.unseen_reports.clear();
                 state.wake_up = true;
+                state.generation += 1;
                 if let Some(running) = state.agent.take() {
                     dropped_key = Some(running.key);
                 }
@@ -2041,6 +2115,10 @@ impl<H: Host> Shared<H> {
         unseen: &[ChatMessage],
         turn: &Turn,
     ) -> Result<(), ReplyError> {
+        let choosing = tokio::select! {
+            guard = self.choice_lock(bot.id).lock_owned() => guard,
+            () = turn.stop.cancelled() => return Ok(()),
+        };
         let idle = {
             let mut live = self.live();
             let state = live.bots.get_mut(&bot.id);
@@ -2072,6 +2150,26 @@ impl<H: Host> Shared<H> {
             }
             return Ok(());
         }
+        let spec = match self.store.bot(bot.id) {
+            Ok(stored) => stored.spec,
+            Err(error) => {
+                self.live().keys.remove(&running.key);
+                return Err(ReplyError::Fatal(describe(&error)));
+            }
+        };
+        tokio::select! {
+            synced = self.sync_choices(&mut running, &spec) => {
+                if let Err(error) = synced {
+                    eprintln!("bots cannot apply the model or effort of bot {}: {error}", bot.id.0);
+                }
+            }
+            () = turn.stop.cancelled() => {
+                self.live().keys.remove(&running.key);
+                return Ok(());
+            }
+        }
+        drop(choosing);
+        self.publish_options(&running);
         let (body, images, videos, files) = match input {
             TurnInput::Owner(message) => (
                 context::with_reports(unseen, &message.text),
@@ -2358,7 +2456,12 @@ impl<H: Host> Shared<H> {
                 }
             };
             tokio::select! {
-                Some(update) = running.updates.recv() => self.apply(turn, &update),
+                Some(update) = running.updates.recv() => {
+                    if context::absorb_update(&mut running.options, &update) {
+                        self.publish_options(running);
+                    }
+                    self.apply(turn, &update);
+                }
                 result = &mut request => break result.map(|_| ()),
                 () = turn.stop.cancelled(), if cancelled_at.is_none() => {
                     running.agent.notify("session/cancel", json!({ "sessionId": running.session }));
@@ -2368,9 +2471,178 @@ impl<H: Host> Shared<H> {
             }
         };
         while let Ok(update) = running.updates.try_recv() {
+            if context::absorb_update(&mut running.options, &update) {
+                self.publish_options(running);
+            }
             self.apply(turn, &update);
         }
         result
+    }
+
+    fn choice_lock(&self, bot: BotId) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.choices).entry(bot).or_default().clone()
+    }
+
+    fn publish_options(&self, running: &Running) {
+        if let Some(state) = self.live().bots.get_mut(&running.bot) {
+            state.options = Some(context::session_options(&running.options));
+        }
+    }
+
+    async fn sync_choices(&self, running: &mut Running, spec: &BotSpec) -> Result<(), AcpError> {
+        let offered = context::session_options(&running.options);
+        if let Some(model) = &spec.model
+            && offered.model.as_ref() != Some(model)
+            && offered.models.iter().any(|offered| &offered.id == model)
+            && let Some((method, params)) =
+                context::model_choice(&running.options, &running.session, model)
+        {
+            self.choose(running, method, params).await?;
+        }
+        let offered = context::session_options(&running.options);
+        if let Some(effort) = &spec.effort
+            && offered.effort.as_ref() != Some(effort)
+            && offered.efforts.iter().any(|offered| &offered.id == effort)
+            && let Some((method, params)) =
+                context::effort_choice(&running.options, &running.session, effort)
+        {
+            self.choose(running, method, params).await?;
+        }
+        Ok(())
+    }
+
+    async fn choose(
+        &self,
+        running: &mut Running,
+        method: &'static str,
+        params: Value,
+    ) -> Result<(), AcpError> {
+        absorb_pending(running);
+        let reply = running.agent.request(method, params.clone()).await?;
+        absorb_pending(running);
+        context::record_choice(&mut running.options, method, &params, &reply);
+        Ok(())
+    }
+
+    async fn session_options(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        let spec = self.store.bot(bot)?.spec;
+        let cached = self
+            .live()
+            .bots
+            .get(&bot)
+            .and_then(|state| state.options.clone());
+        let options = match cached {
+            Some(options) => options,
+            None => self.probed_options(&spec).await?,
+        };
+        Ok(BotsResponse::SessionOptions(context::chosen(
+            options, &spec,
+        )))
+    }
+
+    async fn probed_options(&self, spec: &BotSpec) -> Result<SessionOptions, BotsError> {
+        let unusable = |reason: String| BotsError::Unusable {
+            provider: spec.provider.clone(),
+            reason,
+        };
+        match self.probe(&spec.provider, spec.model.as_deref()).await {
+            Ok(Probe {
+                signed_out: Some(_),
+                ..
+            }) => Err(unusable(NEEDS_LOGIN.to_owned())),
+            Ok(probe) => Ok(context::session_options(&probe.session)),
+            Err(reason) => Err(unusable(reason)),
+        }
+    }
+
+    async fn set_choice(&self, bot: BotId, choice: Choice) -> Result<BotsResponse, BotsError> {
+        let choosing = self.choice_lock(bot);
+        let _choosing = choosing.lock().await;
+        let mut spec = self.store.bot(bot)?.spec;
+        let idle = {
+            let mut live = self.live();
+            live.bots
+                .get_mut(&bot)
+                .filter(|state| state.turn.is_none())
+                .and_then(|state| Some((state.agent.take()?, state.generation)))
+        };
+        let options = match idle {
+            Some((mut running, generation)) if !running.agent.is_stopped() => {
+                let offered = choice.offered(&context::session_options(&running.options));
+                choice.apply(&mut spec);
+                let synced = if offered {
+                    match tokio::time::timeout(PROBE_LIMIT, self.sync_choices(&mut running, &spec))
+                        .await
+                    {
+                        Ok(synced) => {
+                            synced.map_err(|error| self.agent_failure(&spec.provider, error))
+                        }
+                        Err(_) => Err(BotsError::Agent(format!(
+                            "it did not answer within {}s",
+                            PROBE_LIMIT.as_secs()
+                        ))),
+                    }
+                } else {
+                    Err(not_offered(&choice))
+                };
+                let options = context::session_options(&running.options);
+                let healthy = !offered || synced.is_ok();
+                {
+                    let mut live = self.live();
+                    let live = &mut *live;
+                    match live.bots.get_mut(&bot) {
+                        Some(state)
+                            if healthy
+                                && state.generation == generation
+                                && state.agent.is_none()
+                                && state.turn.is_none() =>
+                        {
+                            state.options = Some(options.clone());
+                            state.agent = Some(running);
+                        }
+                        _ => {
+                            live.keys.remove(&running.key);
+                        }
+                    }
+                }
+                synced?;
+                options
+            }
+            stale => {
+                let cached = {
+                    let mut live = self.live();
+                    let live = &mut *live;
+                    if let Some((running, _)) = stale {
+                        live.keys.remove(&running.key);
+                    }
+                    live.bots.get_mut(&bot).and_then(|state| {
+                        if state.turn.is_none() {
+                            state.options = None;
+                        }
+                        state.options.clone()
+                    })
+                };
+                let current = match &cached {
+                    Some(options) => options.clone(),
+                    None => self.probed_options(&spec).await?,
+                };
+                if !choice.offered(&current) {
+                    return Err(not_offered(&choice));
+                }
+                choice.apply(&mut spec);
+                match cached {
+                    Some(options) => options,
+                    None => self.probed_options(&spec).await?,
+                }
+            }
+        };
+        match &choice {
+            Choice::Model(model) => self.store.set_model(bot, model)?,
+            Choice::Effort(effort) => self.store.set_effort(bot, effort)?,
+        }
+        Ok(BotsResponse::SessionOptions(context::chosen(
+            options, &spec,
+        )))
     }
 
     async fn start(&self, bot: &Bot) -> Result<Running, ReplyError> {
@@ -2452,18 +2724,12 @@ impl<H: Host> Shared<H> {
             .and_then(Value::as_str)
             .ok_or_else(|| ReplyError::Fatal("the agent returned no session".to_owned()))?
             .to_owned();
-        if let Some(effort) = &bot.spec.effort
-            && let Some((method, params)) = context::effort_choice(&session, &session_id, effort)
-        {
-            agent
-                .request(method, params)
-                .await
-                .map_err(|error| self.classify_agent_failure(&spec.id, error))?;
-        }
         {
             self.live().keys.insert(key.clone(), bot.id);
         }
         Ok(Running {
+            bot: bot.id,
+            options: session,
             agent,
             updates,
             session: session_id,
@@ -4062,6 +4328,16 @@ fn validate_message_input(
     Ok(())
 }
 
+fn not_offered(choice: &Choice) -> BotsError {
+    BotsError::Refused(format!("the agent does not offer {}", choice.id()))
+}
+
+fn absorb_pending(running: &mut Running) {
+    while let Ok(update) = running.updates.try_recv() {
+        context::absorb_update(&mut running.options, &update);
+    }
+}
+
 fn prepare_spec(spec: &mut BotSpec) -> Result<(), BotsError> {
     crate::store::normalize_legacy_defaults(spec);
     spec.workspace = spec
@@ -4348,7 +4624,6 @@ mod tests {
             compaction: false,
             cli: None,
             aliases: Vec::new(),
-            efforts: Vec::new(),
         }
     }
 
@@ -4738,6 +5013,7 @@ mod tests {
                 color: "#ff6a1a".to_owned(),
             },
             provider: "demo".to_owned(),
+            model: None,
             effort: None,
             soul: String::new(),
             instructions: String::new(),

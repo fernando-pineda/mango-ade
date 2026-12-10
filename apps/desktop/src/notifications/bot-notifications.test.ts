@@ -71,6 +71,7 @@ function makeBot(id: number, name: string): Bot {
       name,
       avatar: { shape: "circle", color: "#ff6a1a" },
       provider: "demo",
+      model: null,
       effort: null,
       soul: "",
       instructions: "",

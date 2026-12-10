@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
-use mango_protocol::bots::Effort;
 use serde::Deserialize;
 use serde_json::Value;
 use toml::Table;
@@ -60,8 +59,6 @@ pub(crate) struct ProviderSpec {
     pub enabled: bool,
     #[serde(default)]
     pub compaction: bool,
-    #[serde(default)]
-    pub efforts: Vec<Effort>,
 }
 
 fn enabled_by_default() -> bool {
@@ -439,7 +436,6 @@ mod tests {
             restricted: false,
             enabled: true,
             compaction: false,
-            efforts: Vec::new(),
         }
     }
 

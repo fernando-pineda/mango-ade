@@ -39,6 +39,7 @@ const HOST_BOT: Bot = {
     name: "Helper",
     avatar: { shape: "circle", color: "#ff6a1a" },
     provider: "demo",
+    model: null,
     effort: null,
     soul: "",
     instructions: "",
@@ -47,7 +48,7 @@ const HOST_BOT: Bot = {
 }
 
 const DEMO_PROVIDERS = [
-  { id: "demo", label: "Demo", status: { state: "ready" as const }, efforts: [] },
+  { id: "demo", label: "Demo", status: { state: "ready" as const } },
 ]
 
 function hostSnapshot(status: PlaceSnapshot["status"]): PlaceSnapshot {

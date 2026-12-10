@@ -256,6 +256,7 @@ enabled = true
                     color: "#22c55e".to_owned(),
                 },
                 provider: "fake-retry".to_owned(),
+                model: None,
                 effort: None,
                 soul: String::new(),
                 instructions: String::new(),

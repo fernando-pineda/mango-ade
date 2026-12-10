@@ -6,6 +6,7 @@ import { botSubtitle, useBotPanels, useBotViewed } from "@/bots/bot-panels"
 import { chatAvatarState, ChatTranscript, useBotChat, useChatActions } from "@/bots/chat"
 import { isChatBusy } from "@/bots/chat-store"
 import { useBotDraft } from "@/bots/drafts"
+import { BotModelMenu } from "@/bots/model-menu"
 import { BotHeaderMenu } from "@/bots/header-menu"
 import type { ListedBot, Provider } from "@/bots/ipc"
 import { botsStore, loadProviders, shownBotStore } from "@/bots/store"
@@ -59,6 +60,7 @@ function LoadedBotPane({
         disabled={offline}
         placeholder={offline ? "Offline — waiting to reconnect" : `Ask ${bot.spec.name}`}
         status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
+        tools={offline ? null : <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />}
         value={draft}
         onStop={stop}
         onSubmit={submit}

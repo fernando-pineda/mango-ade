@@ -21,6 +21,7 @@ function bot(id: number, name: string): Bot {
       name,
       avatar: { shape: "circle", color: "#ff6a1a" },
       provider: "demo",
+      model: null,
       effort: null,
       soul: "",
       instructions: "",
@@ -80,7 +81,7 @@ describe("mobile drawer multi-host", () => {
           "host",
           {
             bots: [{ bot: bot(1, "VPS Bot"), replying: false }],
-            providers: [{ id: "demo", label: "Demo", status: { state: "ready" }, efforts: [] }],
+            providers: [{ id: "demo", label: "Demo", status: { state: "ready" } }],
             error: null,
             providersError: null,
           },
@@ -89,7 +90,7 @@ describe("mobile drawer multi-host", () => {
           "mac",
           {
             bots: [{ bot: bot(2, "Mac Bot"), replying: false }],
-            providers: [{ id: "demo", label: "Demo", status: { state: "ready" }, efforts: [] }],
+            providers: [{ id: "demo", label: "Demo", status: { state: "ready" } }],
             error: null,
             providersError: null,
           },

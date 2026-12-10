@@ -83,6 +83,16 @@ struct Agent {
     key: String,
 }
 
+const MODELS: [(&str, &str); 3] = [
+    ("fake-small", "Fake small"),
+    ("fake-large", "Fake large"),
+    ("fake-plain", "Fake plain"),
+];
+
+fn model_list() -> bool {
+    std::env::var_os("FAKE_ACP_MODEL_LIST").is_some()
+}
+
 fn send(message: Value) {
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{message}").unwrap();
@@ -90,6 +100,45 @@ fn send(message: Value) {
 }
 
 impl Agent {
+    fn config_options(&self) -> Value {
+        let mut options = Vec::new();
+        if !model_list() {
+            options.push(json!({
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": self.model,
+                "options": MODELS
+                    .iter()
+                    .map(|(id, name)| json!({ "value": id, "name": name }))
+                    .collect::<Vec<_>>(),
+            }));
+        }
+        let efforts: &[(&str, &str)] = match self.model.as_str() {
+            Some("fake-plain") => &[],
+            Some("fake-large") => &[
+                ("low", "Low"),
+                ("medium", "Medium"),
+                ("high", "High"),
+                ("max", "Max"),
+            ],
+            _ => &[("low", "Low"), ("medium", "Medium"), ("high", "High")],
+        };
+        if !efforts.is_empty() {
+            options.push(json!({
+                "id": "thought_level",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": self.effort,
+                "options": efforts
+                    .iter()
+                    .map(|(id, name)| json!({ "value": id, "name": name }))
+                    .collect::<Vec<_>>(),
+            }));
+        }
+        Value::Array(options)
+    }
+
     fn mango(&self) -> &str {
         self.server["command"].as_str().unwrap()
     }
@@ -557,63 +606,39 @@ fn main() {
                     agent.tools = Some(Tools::start(server));
                     agent.server = server.clone();
                 }
-                json!({
+                let mut session = json!({
                     "sessionId": agent.session,
-                    "configOptions": [
-                        {
-                            "id": "model",
-                            "category": "model",
-                            "type": "select",
-                            "currentValue": agent.model,
-                            "options": [
-                                { "value": "fake-small", "name": "Fake small" },
-                                { "value": "fake-large", "name": "Fake large" },
-                            ],
-                        },
-                        {
-                            "id": "thought_level",
-                            "category": "thought_level",
-                            "type": "select",
-                            "currentValue": agent.effort,
-                            "options": [
-                                { "value": "low", "name": "Low" },
-                                { "value": "medium", "name": "Medium" },
-                                { "value": "high", "name": "High" },
-                            ],
-                        },
-                    ],
-                })
+                    "configOptions": agent.config_options(),
+                });
+                if model_list() {
+                    session["models"] = json!({
+                        "currentModelId": agent.model,
+                        "availableModels": MODELS
+                            .iter()
+                            .map(|(id, name)| json!({ "modelId": id, "name": name }))
+                            .collect::<Vec<_>>(),
+                    });
+                }
+                session
             }
             "session/set_config_option" => {
                 match params["configId"].as_str() {
                     Some("thought_level") => agent.effort = params["value"].clone(),
                     _ => agent.model = params["value"].clone(),
                 }
-                json!({
-                    "configOptions": [
-                        {
-                            "id": "model",
-                            "category": "model",
-                            "type": "select",
-                            "currentValue": agent.model,
-                            "options": [
-                                { "value": "fake-small", "name": "Fake small" },
-                                { "value": "fake-large", "name": "Fake large" },
-                            ],
-                        },
-                        {
-                            "id": "thought_level",
-                            "category": "thought_level",
-                            "type": "select",
-                            "currentValue": agent.effort,
-                            "options": [
-                                { "value": "low", "name": "Low" },
-                                { "value": "medium", "name": "Medium" },
-                                { "value": "high", "name": "High" },
-                            ],
-                        },
-                    ],
-                })
+                json!({ "configOptions": agent.config_options() })
+            }
+            "session/set_model" => {
+                agent.model = params["modelId"].clone();
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": agent.session,
+                        "update": { "sessionUpdate": "config_option_update", "configOptions": agent.config_options() },
+                    },
+                }));
+                json!({})
             }
             "session/prompt" => {
                 let blocks = params["prompt"].as_array().cloned().unwrap_or_default();

@@ -6,10 +6,10 @@ use mango_client::ClientError;
 use mango_protocol::RequestError;
 use mango_protocol::bots::{
     Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
-    BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, Effort, ListedBot, MediaKind,
-    MediaSource, Metric, Outcome, Part, Provider, ProviderStatus, Role, Schedule, ScheduledTask,
-    ScheduledTaskSpec, ScrollDirection, TaskRunStatus, Tone, UiComponent, UiMedia, WorkTask,
-    WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
+    BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, ListedBot, MediaKind, MediaSource,
+    Metric, Outcome, Part, Provider, ProviderStatus, Role, Schedule, ScheduledTask,
+    ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone, UiComponent, UiMedia,
+    WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde::{Deserialize, Serialize};
@@ -228,7 +228,6 @@ pub struct ProviderDto {
     id: String,
     label: String,
     status: ProviderStatusDto,
-    efforts: Vec<Effort>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -289,7 +288,6 @@ impl From<Provider> for ProviderDto {
             id: provider.id,
             label: provider.label,
             status,
-            efforts: provider.efforts,
         }
     }
 }
@@ -1055,6 +1053,20 @@ pub async fn history(connector: &Connector, bot: u64) -> Result<HistoryDto, Comm
 pub async fn memory(connector: &Connector, bot: u64) -> Result<Vec<String>, CommandError> {
     match request(connector, BotsRequest::Memory(BotId(bot))).await? {
         BotsResponse::Memory(memory) => Ok(memory),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn session_options(
+    connector: &Connector,
+    place: &PlaceId,
+    body: BotsRequest,
+) -> Result<SessionOptions, CommandError> {
+    match request(connector, body)
+        .await
+        .map_err(needs_update(place, "choose the agent model"))?
+    {
+        BotsResponse::SessionOptions(options) => Ok(options),
         _ => Err(CommandError::Unexpected),
     }
 }

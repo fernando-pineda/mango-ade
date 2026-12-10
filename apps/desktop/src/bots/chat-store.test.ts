@@ -147,7 +147,7 @@ describe("bot chat store", () => {
   })
 
   it("does not silence an owner reply when a report lands while the agent is already replying", () => {
-    botsStore.set(new Map([["host", { bots: [{ bot: { id: 1, spec: { name: "A", avatar: { shape: "star", color: "#fff" }, provider: "demo", effort: null, soul: "", instructions: "", extra_args: "" } }, replying: true }], providers: null, error: null, providersError: null }]]))
+    botsStore.set(new Map([["host", { bots: [{ bot: { id: 1, spec: { name: "A", avatar: { shape: "star", color: "#fff" }, provider: "demo", model: null, effort: null, soul: "", instructions: "", extra_args: "" } }, replying: true }], providers: null, error: null, providersError: null }]]))
     receiveReport({ place: "host", bot: 1, message: { role: "system", parts: [{ type: "text", text: "done" }], sentAtMs: 11, kind: "agent-report" } })
     expect(takeSilentTurn("host", 1)).toBe(false)
   })

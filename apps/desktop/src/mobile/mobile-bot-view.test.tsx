@@ -512,6 +512,7 @@ const TEST_BOT: Bot = {
     name: "Ops Assistant",
     avatar: { shape: "circle", color: "#f59e0b" },
     provider: "anthropic",
+    model: null,
     effort: null,
     soul: "",
     instructions: "",
@@ -547,7 +548,7 @@ describe("MobileBotView header actions menu", () => {
           {
             bots: [{ bot: TEST_BOT, replying: false }],
             providers: [
-              { id: "anthropic", label: "Claude", status: { state: "ready" }, efforts: [] },
+              { id: "anthropic", label: "Claude", status: { state: "ready" } },
             ],
             error: null,
             providersError: null,
@@ -572,7 +573,7 @@ describe("MobileBotView header actions menu", () => {
     })
     vi.mocked(refreshBot).mockResolvedValue(undefined)
     vi.mocked(botProviders).mockResolvedValue([
-      { id: "anthropic", label: "Claude", status: { state: "ready" }, efforts: [] },
+      { id: "anthropic", label: "Claude", status: { state: "ready" } },
     ])
   })
 

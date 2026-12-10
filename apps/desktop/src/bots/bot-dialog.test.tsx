@@ -9,10 +9,6 @@ const READY_PROVIDERS: readonly Provider[] = [
     id: "demo",
     label: "Demo Provider",
     status: { state: "ready" },
-    efforts: [
-      { id: "low", name: "Low" },
-      { id: "high", name: "High" },
-    ],
   },
 ]
 
@@ -31,6 +27,7 @@ function bot(spec: Partial<Bot["spec"]> = {}): Bot {
       name: "ReleaseBot",
       avatar: { shape: "mug", color: "#ff6a1a" },
       provider: "demo",
+      model: "demo-large",
       effort: "high",
       soul: "Direct and calm.",
       instructions: "Manage release checklists and delegate builds to agents.",
@@ -45,7 +42,6 @@ const FIELDS: BotFormFields = {
   shape: "mug",
   color: "#ff6a1a",
   provider: "demo",
-  effort: null,
   soul: "Cheerful.",
   workspace: "",
   extraArgs: "",
@@ -60,15 +56,14 @@ function input(html: string, name: string) {
 }
 
 describe("BotForm", () => {
-  it("offers the name, look, provider, effort, project folder, soul and additional parameters", () => {
-    const html = render(null)
+  it("offers the name, look, provider, project folder, soul and additional parameters, leaving model and effort to the composer", () => {
+    const html = render(bot())
 
-    expect(html).toContain("Create agent")
-    for (const label of ["Name", "Provider", "Effort", "Project folder", "Soul", "Additional parameters"]) {
+    for (const label of ["Name", "Provider", "Project folder", "Soul", "Additional parameters"]) {
       expect(html).toContain(label)
     }
-    expect(html).toContain('data-bot-field="effort"')
-    for (const removed of ["Model", "Instructions", "Memory", "Trust worker folders", "Prompts this bot may answer", "Turn reminder"]) {
+    expect(html).not.toContain('data-bot-field="effort"')
+    for (const removed of ["Effort", "Model", "Instructions", "Memory", "Trust worker folders", "Prompts this bot may answer", "Turn reminder"]) {
       expect(html).not.toContain(removed)
     }
     for (const field of ["effort", "instructions", "memory", "turn_reminder"]) {
@@ -143,6 +138,7 @@ describe("botSpecFromForm", () => {
       name: "Pip",
       avatar: { shape: "mug", color: "#ff6a1a" },
       provider: "demo",
+      model: null,
       effort: null,
       soul: "Cheerful.",
       instructions: "",
@@ -155,30 +151,25 @@ describe("botSpecFromForm", () => {
     expect(botSpecFromForm(null, { ...FIELDS, extraArgs: "   " }).extra_args).toBe("")
   })
 
-  it("keeps the stored instructions of an edited bot and saves the chosen effort and parameters", () => {
+  it("keeps the stored instructions, model and effort of an edited bot and saves its parameters", () => {
     const existing = bot({ extra_args: "--model old" })
-    const spec = botSpecFromForm(existing, { ...FIELDS, effort: "low", extraArgs: "--model glm-5", workspace: "/srv/repos/mango" })
+    const spec = botSpecFromForm(existing, { ...FIELDS, extraArgs: "--model glm-5", workspace: "/srv/repos/mango" })
 
     expect(spec.instructions).toBe("Manage release checklists and delegate builds to agents.")
-    expect(spec.effort).toBe("low")
+    expect(spec.model).toBe("demo-large")
+    expect(spec.effort).toBe("high")
     expect(spec.extra_args).toBe("--model glm-5")
     expect(spec.workspace).toBe("/srv/repos/mango")
   })
 
-  it("saves the provider default effort as null", () => {
-    expect(botSpecFromForm(bot(), { ...FIELDS, provider: "other" }).effort).toBeNull()
+  it("drops the model and effort when the provider changes", () => {
+    const spec = botSpecFromForm(bot(), { ...FIELDS, provider: "other" })
+    expect(spec.model).toBeNull()
+    expect(spec.effort).toBeNull()
   })
 })
 
 describe("provider choices", () => {
-  it("hides the effort selector when the provider advertises no efforts", () => {
-    const html = renderToStaticMarkup(
-      <BotForm editing={null} place="host" providers={[{ id: "plain", label: "Plain", status: { state: "ready" }, efforts: [] }]} onSaved={noop} />,
-    )
-    expect(html).toContain("Provider")
-    expect(html).not.toContain('data-bot-field="effort"')
-  })
-
   it("explains why a provider cannot be picked", () => {
     expect(providerReason({ state: "ready" })).toBeNull()
     expect(providerReason({ state: "needs-login", logins: [{ name: "demo", description: "Sign in", command: ["demo", "login"] }] })).toBe(
