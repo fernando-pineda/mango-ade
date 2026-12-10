@@ -2,6 +2,22 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.2.0 (2026-12-10)
+
+### Features
+
+- **bots**: persistent agent chats sync live across devices through the daemon `Watch` stream (owner messages, settled replies, turn start and end, and queue state, with a snapshot for new watchers) (#213)
+- **bots**: messages sent while an agent replies are queued in order and run after the turn; Steer cancels the turn in flight and sends the message next, and each queued message can be steered or removed, on desktop and mobile (Bots protocol 16) (#213)
+- **bots**: every chat starts a fresh session after a Mango update or a change to the daemon-owned instructions, marked with a compaction notice; visible history stays (#213)
+- **desktop**: agent chat attachments show as BoardUI `composer-attachments` tiles with thumbnails and file-type tiles, and tool calls show as BoardUI `web-search` and `task-list` trails with a "Show input and output" disclosure (#214)
+- **mobile**: iOS compresses oversized videos (such as screen recordings over 12 MiB) on the device before sending them to an agent, through the new `tauri-plugin-mango-media` plugin; clips that cannot fit are refused before encoding (#212)
+- **desktop**: agent replies render GitHub-flavored Markdown (inline code, bold, lists, links, fenced code and tables) while they stream (#211)
+
+### Fixes
+
+- **mobile**: the chat no longer leaves a void above the header when the keyboard moves, never pans sideways on long URLs, code or tool output, and no longer snaps back to the bottom while the owner scrolls up (#211)
+- **desktop**: `serde_json` builds on every target, so the iOS app compiles again (#212, supersedes #210)
+
 ## v2.1.0 (2026-12-10)
 
 ### Features
