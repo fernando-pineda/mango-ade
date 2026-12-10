@@ -1,9 +1,10 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { canonicalAdapter } from "../adapters/registry.ts";
+import { canonicalAdapter, loadAdapters } from "../adapters/registry.ts";
+import { xdgConfig } from "../adapters/shared.ts";
 import { formatInboxMessages, pendingInbox } from "../core/inbox.ts";
-import { readJson } from "../core/paths.ts";
-import type { Context, Tool } from "../core/tools.ts";
+import { configDir, readJson, tilde } from "../core/paths.ts";
+import type { Check, Context, Tool } from "../core/tools.ts";
 
 export type ProviderProfile = {
   launch: string;
@@ -28,6 +29,75 @@ const FALLBACK_PROFILE: ProviderProfile = {
   },
   advisor: "default",
 };
+
+export type RosterLevel = { when?: string; worker?: string; reviewer?: string; subagents?: string };
+
+export type UserRoster = {
+  levels?: Record<string, RosterLevel>;
+  advisor?: string;
+  subagent?: string;
+  rules?: string[];
+};
+
+export const WORKER_RANK = ["claude", "codex", "opencode", "antigravity", "gemini", "cursor", "vibe"];
+
+const LEVEL_WHEN: Record<string, string> = {
+  Low: "one obvious change in one place",
+  Medium: "several files or a behavior change with a clear plan",
+  Large: "design decisions, security, data, infrastructure or anything hard to revert",
+};
+
+export const rosterFile = () => join(configDir(), "orchestration.json");
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const isText = (value: unknown) => value === undefined || typeof value === "string";
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function rosterProblem(roster: unknown): string | null {
+  if (!isObject(roster)) return "expected a JSON object";
+  if (roster.levels !== undefined && !isObject(roster.levels)) return "levels must be an object keyed by level name";
+  for (const [level, entry] of Object.entries(roster.levels ?? {})) {
+    if (!isObject(entry)) return `levels.${level} must be an object`;
+    const bad = ["when", "worker", "reviewer", "subagents"].find((key) => !isText(entry[key]));
+    if (bad) return `levels.${level}.${bad} must be a string`;
+  }
+  const badText = ["advisor", "subagent"].find((key) => !isText(roster[key]));
+  if (badText) return `${badText} must be a string`;
+  if (roster.rules !== undefined && !(Array.isArray(roster.rules) && roster.rules.every((rule) => typeof rule === "string"))) return "rules must be an array of strings";
+  return null;
+}
+
+export function userRoster(): UserRoster | null {
+  const file = rosterFile();
+  if (!existsSync(file)) return null;
+  const roster = JSON.parse(readFileSync(file, "utf8"));
+  const problem = rosterProblem(roster);
+  if (problem) throw new Error(problem);
+  return roster;
+}
+
+function mangoDisabled(): Set<string> {
+  const file = join(xdgConfig(), "mango", "providers.toml");
+  if (!existsSync(file)) return new Set();
+  try {
+    const parsed = Bun.TOML.parse(readFileSync(file, "utf8")) as { provider?: { id?: string; enabled?: boolean }[] };
+    return new Set((parsed.provider ?? []).filter((entry) => entry.enabled === false && entry.id).map((entry) => canonicalAdapter(entry.id!)));
+  } catch {
+    return new Set();
+  }
+}
+
+export async function availableProviders(): Promise<string[]> {
+  const profiles = listProviders();
+  const disabled = mangoDisabled();
+  const installed = new Set((await loadAdapters()).filter((adapter) => adapter.detect()).map((adapter) => adapter.id));
+  return [...WORKER_RANK, ...profiles.filter((id) => !WORKER_RANK.includes(id))].filter((id) => profiles.includes(id) && installed.has(id) && !disabled.has(id));
+}
+
+export async function workerProvider(harness?: string): Promise<{ id: string; profile: ProviderProfile }> {
+  const [best] = await availableProviders();
+  return resolveProvider(best ?? harness);
+}
 
 export function listProviders(): string[] {
   if (!existsSync(PROVIDERS_DIR)) return [];
@@ -61,34 +131,103 @@ const KNOWLEDGE =
 const report = () =>
   process.env.MANGO_BOT ? `\`mango report "$MANGO_BOT" "<message>"\` with the exact report requested` : `\`mango status done\` and \`mango send "$MANGO_PARENT" ...\` with the exact report requested`;
 
-function workerSession(role: string, table: ProviderProfile): string {
+const COORDINATE = "Triage fast and delegate immediately so you stay fast. Launch one Mango worker session per task, not separate sessions for plan, build and review, because each handoff loses context; parallelize independent tasks in separate git worktrees (never overlap files).";
+const ADVISOR_WHEN = "only when a design decision is unclear or after a second failed review";
+const COORDINATOR_TAIL = [
+  "- Brief = goal, owned files, off-limits files, verification, and deliverable (inside a git repo: opened PR with Conventional Commits <= 72 chars, real `Evidence` + `Checks` tables, zero Claude attribution, unless told otherwise).",
+  "- Review & verify: inspect the worker's PR diff, checks, and evidence yourself. If fixes are needed, send `file:line: reason` findings back to the same worker session. Do not merge PRs unless the user explicitly asks; leave verified PRs open with URL, checks and evidence. Do not block the conversation waiting for background workers.",
+  "- Hygiene: stale worktrees, builds, branches and processes pile up and break later tasks, so before reporting done (once a PR is opened or merged), remove all leftovers you and workers created and nobody uses: finished worktrees, build outputs (`target/`, `dist/`, `node_modules/`), caches, temp/scratch files, merged or abandoned branches (local and remote), and background/test processes or stopped containers. Check `git worktree list`, `git branch -a`, and processes; state in one line what you removed. Keep uncommitted/unpushed work, another session's files, secrets, memories and data.",
+];
+
+function triage(levels: string[], when: (level: string) => string | undefined): string[] {
+  const defined = levels.map((level) => [level, when(level)]).filter(([, text]) => text).map(([level, text]) => `${level}: ${text}.`);
+  return [
+    `mango-orchestration: classify every task before working and make the first line of your reply \`Triage: <${levels.join("|")}>, <reason>\`.`,
+    `- ${[...defined, "A question or read-only lookup is not a task; answer it yourself."].join(" ")}`,
+  ];
+}
+
+function workerSession(role: string, delegation: string, extra: string[] = []): string {
   return [
     `mango-orchestration: you are the single-session ${role} for this task, in your own git worktree. Own it end to end: recon, plan, code, checks and evidence, scaling the effort to the task.`,
-    `- Delegation: native subagents (\`invoke_subagent\` on \`${table.subagent}\`) are optional helpers for recon, checks or review; use one when it saves time. Do not spawn nested \`mango session new\` sessions or external CLI models: workers are leaves, and nested sessions escape the orchestrator's cleanup.`,
+    `- Delegation: native subagents${delegation} are optional helpers for recon, checks or review; use one when it saves time. Do not spawn nested \`mango session new\` sessions or external CLI models: workers are leaves, and nested sessions escape the orchestrator's cleanup.`,
     "- Review: review the full diff once before you open the PR and fix what it finds; one pass catches most defects without repeating the cost.",
     "- Deliverable: inside a git repo (unless the brief says otherwise), open a PR with Conventional Commits (subject <= 72 chars), no Claude attribution (it leaks tooling into history), and a brief body carrying real `Evidence` tables (UI before/after screenshots via `--attach` or backend request/output) and exact `Checks`. Do not merge PRs: the owner decides when they land.",
+    ...extra,
     KNOWLEDGE,
     `- Hygiene & reporting: leftovers cost the next session time and disk, so before reporting, stop every process you started, delete scratch/temp files and build/cache leftovers you created (keep committed/pushed work), then report via ${report()}.`,
   ].join("\n");
 }
 
-function session({ harness, model, role }: Context): string {
-  const { profile: table } = resolveProvider(harness);
+const rosterSource = () => `user-defined in \`${tilde(rosterFile())}\`, replacing the built-in provider defaults`;
+
+function levelLine(level: string, { worker, reviewer, subagents }: RosterLevel, withWorker: boolean): string {
+  const parts = [withWorker && worker && `worker \`${worker}\``, reviewer && `reviewer ${reviewer}`, subagents && `subagents ${subagents}`].filter(Boolean);
+  return `${level}: ${parts.join("; ") || "no roster entry"}`;
+}
+
+function userSession(roster: UserRoster, role: string | undefined, model: string): string {
+  const levels = roster.levels ?? {};
+  const names = Object.keys(levels).length ? Object.keys(levels) : Object.keys(LEVEL_WHEN);
+  const rules = (roster.rules ?? []).map((rule) => `- ${rule}`);
+  if (role) {
+    const byLevel = Object.entries(levels).filter(([, entry]) => entry.reviewer || entry.subagents);
+    const rosterLine = byLevel.length ? [`- Roster by level (${rosterSource()}): ${byLevel.map(([level, entry]) => levelLine(level, entry, false)).join(". ")}.`] : [];
+    return workerSession(role, roster.subagent ? ` (${roster.subagent})` : "", [...rosterLine, ...rules]);
+  }
+  return [
+    ...triage(names, (level) => levels[level]?.when ?? LEVEL_WHEN[level]),
+    `- You coordinate (your model is ${model}). ${COORDINATE}`,
+    ...(Object.keys(levels).length
+      ? [
+          "- Inside Mango (`MANGO_SESSION` set), launch each task's single worker with the command of its level below, collect via `mango inbox --wait`, send follow-up fixes to the same worker via `mango send`, and close finished sessions.",
+          `- Roster (${rosterSource()}):`,
+          ...Object.entries(levels).map(([level, entry]) => `  - ${levelLine(level, entry, true)}.`),
+        ]
+      : []),
+    ...(roster.advisor ? [`- Advisor: ${roster.advisor} (${ADVISOR_WHEN}).`] : []),
+    ...rules,
+    ...COORDINATOR_TAIL,
+  ].join("\n");
+}
+
+function rosterError(error: unknown): string {
+  return `mango-orchestration: cannot read ${tilde(rosterFile())}: ${errorText(error)}. Fix the file (\`mango-tools --doctor\` checks it); no orchestration roster applies until then.`;
+}
+
+async function session({ harness, model, role }: Context): Promise<string> {
   const activeRole = effectiveRole(role);
-  if (activeRole) return workerSession(activeRole, table);
+  let roster: UserRoster | null;
+  try {
+    roster = userRoster();
+  } catch (error) {
+    return rosterError(error);
+  }
+  if (roster) return userSession(roster, activeRole, model);
+  const { profile: own } = resolveProvider(harness);
+  if (activeRole) return workerSession(activeRole, ` (\`invoke_subagent\` on \`${own.subagent}\`)`);
+  const { id: workerId, profile: table } = await workerProvider(harness);
   const perWorker = Object.entries(table.levels).map(([level, models]) => `${level} ${models.worker}`).join(", ");
   const launch = (pick: string) => table.launch.replace("{role}", pick).replace("{model}", "<model>");
   const worktreeLaunch = table.worktreeLaunch.replace("{model}", "<model>");
   return [
-    "mango-orchestration: classify every task before working and make the first line of your reply `Triage: <Low|Medium|Large>, <reason>`.",
-    "- Low: one obvious change in one place. Medium: several files or a behavior change with a clear plan. Large: design decisions, security, data, infrastructure or anything hard to revert. A question or read-only lookup is not a task; answer it yourself.",
-    `- You coordinate (your model is ${model}; default ${table.default}). Triage fast and delegate immediately so you stay fast. Launch one Mango worker session per task, not separate sessions for plan, build and review, because each handoff loses context; parallelize independent tasks in separate git worktrees (never overlap files).`,
+    ...triage(Object.keys(LEVEL_WHEN), (level) => LEVEL_WHEN[level]),
+    `- You coordinate (your model is ${model}; default ${own.default}). ${COORDINATE}`,
     `- Inside Mango (\`MANGO_SESSION\` set), launch each task's single worker with \`${worktreeLaunch}\`, collect via \`mango inbox --wait\`, send follow-up fixes to the same worker via \`mango send\`, and close finished sessions. Outside Mango, launch with \`${launch("worker")}\` (report in \`response\` JSON).`,
-    `- Worker model by level: ${perWorker}. Advisor: ${table.advisor} (only when a design decision is unclear or after a second failed review). Workers handle recon, planning, coding, one diff review, checks and the PR inside that one session, with native subagents (\`${table.subagent}\`) only as optional helpers.`,
-    "- Brief = goal, owned files, off-limits files, verification, and deliverable (inside a git repo: opened PR with Conventional Commits <= 72 chars, real `Evidence` + `Checks` tables, zero Claude attribution, unless told otherwise).",
-    "- Review & verify: inspect the worker's PR diff, checks, and evidence yourself. If fixes are needed, send `file:line: reason` findings back to the same worker session. Do not merge PRs unless the user explicitly asks; leave verified PRs open with URL, checks and evidence. Do not block the conversation waiting for background workers.",
-    "- Hygiene: stale worktrees, builds, branches and processes pile up and break later tasks, so before reporting done (once a PR is opened or merged), remove all leftovers you and workers created and nobody uses: finished worktrees, build outputs (`target/`, `dist/`, `node_modules/`), caches, temp/scratch files, merged or abandoned branches (local and remote), and background/test processes or stopped containers. Check `git worktree list`, `git branch -a`, and processes; state in one line what you removed. Keep uncommitted/unpushed work, another session's files, secrets, memories and data.",
+    `- Workers run on ${workerId}, the best provider available in Mango on this machine. Worker model by level: ${perWorker}. Advisor: ${table.advisor} (${ADVISOR_WHEN}). Workers handle recon, planning, coding, one diff review, checks and the PR inside that one session, with native subagents (\`${table.subagent}\`) only as optional helpers.`,
+    ...COORDINATOR_TAIL,
   ].join("\n");
+}
+
+function checks(): Check[] {
+  const label = "orchestration roster";
+  try {
+    const roster = userRoster();
+    if (!roster) return [{ state: "ok", label, detail: "built-in defaults, workers on the best provider available in Mango" }];
+    return [{ state: "ok", label, detail: `${tilde(rosterFile())} (levels: ${Object.keys(roster.levels ?? {}).join(", ") || "none"})` }];
+  } catch (error) {
+    return [{ state: "fail", label, detail: `${tilde(rosterFile())}: ${errorText(error)}` }];
+  }
 }
 
 function reminder({ role }: Context): string {
@@ -113,6 +252,7 @@ function after(ctx: Context): string | null {
 export default {
   name: "mango-orchestration",
   description: "Fast triage with one single-session worktree worker per task and strict hygiene.",
+  checks,
   session,
   reminder,
   after,

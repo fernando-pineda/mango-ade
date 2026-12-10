@@ -50,7 +50,7 @@ export async function handle(event: Event): Promise<Result> {
   const result: Result = {};
 
   if (event.type === "session") {
-    const rules = each((tool, ctx) => tool.session && clip(tool.session(ctx), SESSION_CHARS)).join("\n\n");
+    const rules = (await Promise.all(each((tool, ctx) => tool.session?.(ctx)))).map((text) => clip(text, SESSION_CHARS)).filter(Boolean).join("\n\n");
     const briefParts = each((tool, ctx) => {
       const brief = tool.brief?.(ctx);
       return typeof brief === "string" && brief ? clipLines(brief, BRIEF_CHARS) : undefined;

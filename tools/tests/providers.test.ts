@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { checkPrerequisites, formatPrerequisitesError } from "../bin.js";
 import { requirements } from "../core/doctor.ts";
 import type { Tool } from "../core/tools.ts";
-import orchestration, { listProviders, resolveProvider } from "../mango-orchestration/tool.ts";
+import orchestration, { availableProviders, listProviders, resolveProvider } from "../mango-orchestration/tool.ts";
 
 const TOOLS_ROOT = join(import.meta.dir, "..");
 const NODE_BIN = Bun.which("node");
@@ -268,8 +268,9 @@ describe("orchestration provider profiles and doctor", () => {
     expect(resolveProvider("unknown-cli").id).toBe("antigravity");
   });
 
-  test("generates coordinator session prompt using active harness profile", () => {
-    const text = orchestration.session!({
+  test("generates coordinator session prompt using active harness profile", async () => {
+    createFakeBin("codex");
+    const text = await orchestration.session!({
       harness: "codex",
       cwd: tempDir,
       model: "gpt-5.4",
@@ -280,10 +281,10 @@ describe("orchestration provider profiles and doctor", () => {
     expect(text).toContain("gpt-5.4");
   });
 
-  test("worker sessions are told to read and save memory and wiki, and bot workers report to their bot", () => {
+  test("worker sessions are told to read and save memory and wiki, and bot workers report to their bot", async () => {
     const ctx = { harness: "claude", cwd: tempDir, model: "m", role: undefined, mine: {} };
     process.env.MANGO_PARENT = "155";
-    const child = orchestration.session!(ctx);
+    const child = await orchestration.session!(ctx);
     for (const expected of ["mango-mem for <path>", "mango-wiki for <path>", "mango-mem set", "mango-wiki set", 'mango send "$MANGO_PARENT"']) expect(child).toContain(expected);
     expect(orchestration.reminder!(ctx)).toContain("save decisions to mango-mem and this task's E2E outcome and lessons to mango-wiki");
     expect(child).toContain("optional helpers");
@@ -291,12 +292,12 @@ describe("orchestration provider profiles and doctor", () => {
     expect(child).not.toMatch(/\b(NEVER|ONLY|HYGIENE)\b/);
     delete process.env.MANGO_PARENT;
     process.env.MANGO_BOT = "7";
-    const botWorker = orchestration.session!(ctx);
+    const botWorker = await orchestration.session!(ctx);
     expect(botWorker).toContain('mango report "$MANGO_BOT"');
     expect(botWorker).toContain("mango-wiki set");
     expect(botWorker).not.toContain("Triage:");
     delete process.env.MANGO_BOT;
-    const coordinator = orchestration.session!(ctx);
+    const coordinator = await orchestration.session!(ctx);
     expect(coordinator).toContain("Triage:");
     expect(coordinator).not.toMatch(/\b(NEVER|ONLY|HYGIENE)\b/);
   });
@@ -311,6 +312,180 @@ describe("orchestration provider profiles and doctor", () => {
     expect(oneChecks.find((c) => c.label === "claude")?.state).toBe("ok");
     expect(oneChecks.find((c) => c.label === "codex")?.state).toBe("warn");
     expect(oneChecks.some((c) => c.state === "fail")).toBe(false);
+  });
+});
+
+describe("orchestration worker auto-selection", () => {
+  const coordinator = (harness: string) => orchestration.session!({ harness, cwd: tempDir, model: "m", role: undefined, mine: {} }) as Promise<string>;
+
+  test("only antigravity installed keeps antigravity workers", async () => {
+    createFakeBin("agy");
+    expect(await availableProviders()).toEqual(["antigravity"]);
+    const text = await coordinator("antigravity");
+    expect(text).toContain("Workers run on antigravity");
+    expect(text).toContain("-- agy --model");
+  });
+
+  test("antigravity and claude installed send workers to claude even from an antigravity coordinator", async () => {
+    createFakeBin("agy");
+    createFakeBin("claude");
+    expect(await availableProviders()).toEqual(["claude", "antigravity"]);
+    const text = await coordinator("antigravity");
+    expect(text).toContain("Workers run on claude");
+    expect(text).toContain("--provider claude-code");
+    expect(text).toContain("default gemini-4-neon-high");
+    expect(text).not.toContain("-- agy --model");
+    expect(text).not.toContain("Low gemini-4-hydrogen-high");
+  });
+
+  test("codex only picks codex workers for any coordinator harness", async () => {
+    createFakeBin("codex");
+    expect(await availableProviders()).toEqual(["codex"]);
+    for (const harness of ["antigravity", "claude"]) expect(await coordinator(harness)).toContain("Workers run on codex");
+  });
+
+  test("no provider installed falls back to the coordinator's own profile", async () => {
+    expect(await availableProviders()).toEqual([]);
+    expect(await coordinator("claude")).toContain("Workers run on claude");
+    expect(await coordinator("unknown-cli")).toContain("Workers run on antigravity");
+  });
+
+  test("providers disabled in Mango's providers.toml are skipped", async () => {
+    createFakeBin("agy");
+    createFakeBin("claude");
+    mkdirSync(join(tempDir, ".config", "mango"), { recursive: true });
+    writeFileSync(join(tempDir, ".config", "mango", "providers.toml"), '[[provider]]\nid = "claude-code"\nenabled = false\n\n[[provider]]\nid = "antigravity"\nenabled = true\n');
+    expect(await availableProviders()).toEqual(["antigravity"]);
+    expect(await coordinator("claude")).toContain("Workers run on antigravity");
+  });
+
+  test("a malformed Mango providers.toml is ignored like the daemon does", async () => {
+    createFakeBin("claude");
+    mkdirSync(join(tempDir, ".config", "mango"), { recursive: true });
+    writeFileSync(join(tempDir, ".config", "mango", "providers.toml"), "[[provider\n");
+    expect(await availableProviders()).toEqual(["claude"]);
+  });
+});
+
+describe("orchestration user roster override", () => {
+  const rosterPath = () => join(tempDir, ".config", "mango-tools", "orchestration.json");
+  const writeRoster = (value: unknown) => {
+    mkdirSync(dirname(rosterPath()), { recursive: true });
+    writeFileSync(rosterPath(), typeof value === "string" ? value : JSON.stringify(value));
+  };
+  const roster = {
+    levels: {
+      Low: { worker: "mango session new --name <task> --cwd <worktree> -- mycli --profile cheap", reviewer: "reviewer-cheap", subagents: "none" },
+      Large: { when: "design or risky work", worker: "mango session new --name <task> --cwd <worktree> -- mycli --profile strong", reviewer: "reviewer-strong" },
+      Cyber: { when: "security work at any size", worker: "mango session new --name <task> --cwd <worktree> -- mycli --profile cyber", reviewer: "reviewer-cyber" },
+    },
+    advisor: "my-advisor",
+    subagent: "the helpers named in your roster",
+    rules: ["Custom rule: never use the legacy CLI."],
+  };
+  const builtIn = /agy|gemini-4|claude-sonnet-5-5|claude-opus-5-5|gpt-5\.4|Workers run on|invoke_subagent/;
+  const ctx = (harness: string) => ({ harness, cwd: tempDir, model: "m", role: undefined, mine: {} });
+
+  beforeEach(() => {
+    for (const bin of ["agy", "claude", "codex"]) createFakeBin(bin);
+    writeRoster(roster);
+  });
+
+  for (const harness of ["antigravity", "claude"]) {
+    test(`${harness} coordinator emits only the user's roster`, async () => {
+      const text = (await orchestration.session!(ctx(harness))) as string;
+      expect(text).toContain("Triage: <Low|Large|Cyber>");
+      expect(text).toContain("Low: one obvious change in one place.");
+      expect(text).toContain("Cyber: security work at any size.");
+      expect(text).toContain("worker `mango session new --name <task> --cwd <worktree> -- mycli --profile cyber`; reviewer reviewer-cyber");
+      expect(text).toContain("Advisor: my-advisor");
+      expect(text).toContain("- Custom rule: never use the legacy CLI.");
+      expect(text).toContain("~/.config/mango-tools/orchestration.json");
+      expect(text).not.toMatch(builtIn);
+    });
+
+    test(`${harness} orchestrator and bot workers get the user's roster without launch commands`, async () => {
+      for (const [key, value] of [["MANGO_PARENT", "155"], ["MANGO_BOT", "7"]]) {
+        process.env[key] = value;
+        let text: string;
+        try {
+          text = (await orchestration.session!(ctx(harness))) as string;
+        } finally {
+          delete process.env[key];
+        }
+        expect(text).toContain("single-session worker");
+        expect(text).toContain("native subagents (the helpers named in your roster)");
+        expect(text).toContain("Cyber: reviewer reviewer-cyber");
+        expect(text).toContain("- Custom rule: never use the legacy CLI.");
+        expect(text).not.toContain("mycli --profile");
+        expect(text).not.toContain("Triage:");
+        expect(text).not.toMatch(builtIn);
+      }
+    });
+  }
+
+  test("a roster with only rules keeps the default levels and drops built-in models", async () => {
+    writeRoster({ rules: ["Only my rule."] });
+    const text = (await orchestration.session!(ctx("antigravity"))) as string;
+    expect(text).toContain("Triage: <Low|Medium|Large>");
+    expect(text).toContain("- Only my rule.");
+    expect(text).not.toContain("Roster (");
+    expect(text).not.toMatch(builtIn);
+  });
+
+  test("an invalid roster file is reported by the session and fails the doctor check", async () => {
+    writeRoster("{ not json");
+    const text = (await orchestration.session!(ctx("claude"))) as string;
+    expect(text).toStartWith("mango-orchestration: cannot read ~/.config/mango-tools/orchestration.json");
+    expect(text).not.toMatch(builtIn);
+    expect(orchestration.checks!()[0].state).toBe("fail");
+    writeRoster(roster);
+    expect(orchestration.checks!()[0]).toMatchObject({ state: "ok", detail: "~/.config/mango-tools/orchestration.json (levels: Low, Large, Cyber)" });
+  });
+
+  for (const [bad, problem] of [
+    [[1, 2], "expected a JSON object"],
+    [{ rules: "x" }, "rules must be an array of strings"],
+    [{ rules: [1] }, "rules must be an array of strings"],
+    [{ levels: "abc" }, "levels must be an object keyed by level name"],
+    [{ levels: [1, 2] }, "levels must be an object keyed by level name"],
+    [{ levels: { Low: null } }, "levels.Low must be an object"],
+    [{ levels: { Low: "str" } }, "levels.Low must be an object"],
+    [{ levels: { Low: { when: 7 } } }, "levels.Low.when must be a string"],
+    [{ advisor: 3 }, "advisor must be a string"],
+  ] as const) {
+    test(`a roster shaped like ${JSON.stringify(bad)} is reported, never thrown`, async () => {
+      writeRoster(bad);
+      for (const env of [{}, { MANGO_PARENT: "155" }]) {
+        Object.assign(process.env, env);
+        let text: string;
+        try {
+          text = (await orchestration.session!(ctx("claude"))) as string;
+        } finally {
+          clearMangoEnv();
+        }
+        expect(text).toBe(`mango-orchestration: cannot read ~/.config/mango-tools/orchestration.json: ${problem}. Fix the file (\`mango-tools --doctor\` checks it); no orchestration roster applies until then.`);
+      }
+      expect(orchestration.checks!()[0]).toMatchObject({ state: "fail", detail: `~/.config/mango-tools/orchestration.json: ${problem}` });
+    });
+  }
+
+  test("the session hook dispatch delivers the awaited roster text", async () => {
+    mkdirSync(join(tempDir, ".config", "mango-tools"), { recursive: true });
+    writeFileSync(join(tempDir, ".config", "mango-tools", "tools.json"), JSON.stringify({ "mango-orchestration": "on" }));
+    const script = join(tempDir, "session.ts");
+    writeFileSync(
+      script,
+      `import { handle } from ${JSON.stringify(join(TOOLS_ROOT, "core", "dispatch.ts"))};\n` +
+        `console.log(JSON.stringify(await handle({ type: "session", harness: "antigravity", conversation: "roster", cwd: ${JSON.stringify(tempDir)}, model: "m" })));\n`,
+    );
+    const run = spawnSync(Bun.which("bun")!, [script], { env: { ...process.env }, encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    const result = JSON.parse(run.stdout);
+    expect(existsSync(join(tempDir, ".local", "state", "mango-tools", "conversations", "roster.json"))).toBe(true);
+    expect(result.message).toStartWith("mango-orchestration: classify every task");
+    expect(result.message).toContain("mycli --profile cyber");
+    expect(result.message).not.toMatch(builtIn);
   });
 });
 
