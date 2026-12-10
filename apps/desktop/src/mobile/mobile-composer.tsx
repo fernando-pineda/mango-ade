@@ -2,6 +2,7 @@ import { RiAddLine } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { useState, type ReactNode } from "react"
 
+import { ComposerAttachmentTiles } from "@/bots/composer-attachments"
 import {
   PromptInput,
   PromptInputAttachButton,
@@ -47,6 +48,7 @@ export function MobileComposer({
   commands = [],
   initialHistory = [],
   tools = null,
+  attachmentTiles = false,
   onSubmit,
   onStop,
   onTouchKey,
@@ -65,6 +67,7 @@ export function MobileComposer({
   commands?: readonly PromptInputCommand[]
   initialHistory?: readonly string[]
   tools?: ReactNode
+  attachmentTiles?: boolean
   onSubmit: (message: PromptInputMessage) => void | Promise<void>
   onStop?: () => void
   onTouchKey?: (key: TouchKey) => void
@@ -165,7 +168,7 @@ export function MobileComposer({
         onValueChange={onValueChange}
       >
         <PromptInputBody>
-          <PromptInputAttachments />
+          {attachmentTiles ? <ComposerAttachmentTiles /> : <PromptInputAttachments />}
           <PromptInputTextarea
             aria-label={placeholder}
             className="px-3.5 pt-2.5 pb-1"

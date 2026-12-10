@@ -56,6 +56,7 @@ function LoadedBotPane({
       <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
       <ChatTranscript bot={bot} chat={chat} place={place} />
       <MobileComposer
+        attachmentTiles
         busy={busy}
         disabled={offline}
         placeholder={offline ? "Offline — waiting to reconnect" : `Ask ${bot.spec.name}`}
