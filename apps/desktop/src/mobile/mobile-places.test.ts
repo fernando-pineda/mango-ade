@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { PlaceSnapshot, Session, Settings } from "@/lib/ipc"
 import { isMobileMode } from "@/lib/platform"
@@ -7,14 +7,17 @@ import type { SessionEntry, SessionKey } from "@/state/places"
 
 import {
   agentFamily,
-  encodeTerminalPrompt,
+  encodeTerminalPaste,
   encodeTouchKey,
+  enqueueTerminalSend,
   needsHostSetup,
   offlineBannerMessage,
   primaryRemotePlace,
+  PROMPT_SETTLE_MS,
   remotePlaces,
   remoteSessions,
   resolveActiveMobileSession,
+  submitTerminalPrompt,
   TOUCH_KEYS,
 } from "./mobile-places"
 
@@ -157,11 +160,82 @@ describe("mobile session resolution and terminal input encoding", () => {
   })
 
   it("encodes terminal prompts and touch control sequences", () => {
-    expect([...encodeTerminalPrompt("git status")]).toEqual([...new TextEncoder().encode("git status\r")])
-    expect([...encodeTerminalPrompt("line1\nline2")]).toEqual([...new TextEncoder().encode("line1\rline2\r")])
+    expect([...encodeTerminalPaste("git status", false)]).toEqual([...new TextEncoder().encode("git status")])
+    expect([...encodeTerminalPaste("line1\nline2", false)]).toEqual([...new TextEncoder().encode("line1\rline2")])
+    expect([...encodeTerminalPaste("line1\nline2", true)]).toEqual([
+      ...new TextEncoder().encode("\x1b[200~line1\rline2\x1b[201~"),
+    ])
     const ctrlC = TOUCH_KEYS.find((key) => key.id === "ctrl-c")
     expect(ctrlC).toBeDefined()
     expect([...encodeTouchKey(ctrlC?.sequence ?? "")]).toEqual([3])
+  })
+})
+
+describe("submitTerminalPrompt", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("sends the text first and Enter alone after the settle delay", async () => {
+    const sent: string[] = []
+    const send = (bytes: Uint8Array) => {
+      sent.push(new TextDecoder().decode(bytes))
+      return Promise.resolve()
+    }
+    const done = submitTerminalPrompt(send, "ship it", true)
+    await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_MS - 1)
+    expect(sent).toEqual(["\x1b[200~ship it\x1b[201~"])
+    await vi.advanceTimersByTimeAsync(1)
+    await done
+    expect(sent).toEqual(["\x1b[200~ship it\x1b[201~", "\r"])
+  })
+
+  it("sends a plain shell prompt unbracketed followed by Enter alone", async () => {
+    const sent: string[] = []
+    const send = (bytes: Uint8Array) => {
+      sent.push(new TextDecoder().decode(bytes))
+      return Promise.resolve()
+    }
+    const done = submitTerminalPrompt(send, "git status", false)
+    await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_MS)
+    await done
+    expect(sent).toEqual(["git status", "\r"])
+  })
+
+  it("keeps overlapping sends of one session in order", async () => {
+    const sent: string[] = []
+    const send = (bytes: Uint8Array) => {
+      sent.push(new TextDecoder().decode(bytes))
+      return Promise.resolve()
+    }
+    const first = enqueueTerminalSend("host:1", () => submitTerminalPrompt(send, "one", false))
+    const second = enqueueTerminalSend("host:1", () => submitTerminalPrompt(send, "two", false))
+    const key = enqueueTerminalSend("host:1", () => send(encodeTouchKey("\x03")))
+    await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_MS * 2)
+    await Promise.all([first, second, key])
+    expect(sent).toEqual(["one", "\r", "two", "\r", "\x03"])
+  })
+
+  it("keeps the queue alive after a failed send", async () => {
+    const failing = enqueueTerminalSend("host:2", () => Promise.reject(new Error("offline")))
+    await expect(failing).rejects.toThrow("offline")
+    const sent: string[] = []
+    await enqueueTerminalSend("host:2", () => {
+      sent.push("next")
+      return Promise.resolve()
+    })
+    expect(sent).toEqual(["next"])
+  })
+
+  it("does not send Enter when the text write fails", async () => {
+    const send = vi.fn().mockRejectedValue(new Error("offline"))
+    await expect(submitTerminalPrompt(send, "ship it", false)).rejects.toThrow("offline")
+    await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_MS * 2)
+    expect(send).toHaveBeenCalledTimes(1)
   })
 })
 

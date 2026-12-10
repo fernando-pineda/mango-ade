@@ -492,6 +492,10 @@ export function disposeTerminal(key: SessionKey) {
   conditions.set(remaining)
 }
 
+export function bracketedPasteEnabled(key: SessionKey): boolean {
+  return warm.get(key)?.term.modes.bracketedPasteMode ?? false
+}
+
 export function pasteDropped(key: SessionKey, paths: string[]) {
   warm.get(key)?.pasteDropped(paths)
 }
