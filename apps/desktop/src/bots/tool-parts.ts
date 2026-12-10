@@ -20,7 +20,7 @@ import type { TaskListChip, TaskListStep, TaskListTask } from "@/components/appl
 import type { WebSearchBrand, WebSearchSource, WebSearchStep } from "@/components/application/web-search/web-search"
 import { SOCIAL_PROVIDERS } from "@/components/base/social-button/social-providers"
 
-import type { ActionDto, OutcomeDto } from "./ipc"
+import type { ActionDto, OutcomeDto, PartDto } from "./ipc"
 
 export type ToolState = "running" | "done" | "failed" | "interrupted"
 export type WebToolKind = "search" | "fetch"
@@ -422,4 +422,60 @@ export function taskRevealed(task: TaskListTask): number {
 
 export function webSearchRevealed(steps: readonly WebSearchStep[]): number {
   return steps.reduce((total, step) => total + (step.sources !== undefined && step.sources.length > 0 ? 2 : 1), 0)
+}
+
+export type StackPart = Extract<PartDto, { type: "tool" | "reasoning" }>
+export type PartGroup = { type: "part"; index: number; part: PartDto } | { type: "stack"; index: number; parts: StackPart[] }
+
+function isStackPart(part: PartDto): part is StackPart {
+  return part.type === "tool" || part.type === "reasoning"
+}
+
+function closeRun(run: StackPart[], index: number): PartGroup[] {
+  const [first] = run
+  if (first === undefined) return []
+  return run.length === 1 ? [{ type: "part", index, part: first }] : [{ type: "stack", index, parts: run }]
+}
+
+export function groupParts(parts: readonly PartDto[]): PartGroup[] {
+  const groups: PartGroup[] = []
+  let run: StackPart[] = []
+  let runStart = 0
+  parts.forEach((part, index) => {
+    if (isStackPart(part)) {
+      if (run.length === 0) runStart = index
+      run.push(part)
+      return
+    }
+    groups.push(...closeRun(run, runStart), { type: "part", index, part })
+    run = []
+  })
+  groups.push(...closeRun(run, runStart))
+  return groups
+}
+
+export function runningTitle(action: ActionDto): string {
+  switch (webToolKind(action)) {
+    case "search":
+      return "Searching the web"
+    case "fetch":
+      return "Fetching a page"
+    case null:
+      return taskTitles(action).running
+  }
+}
+
+export type StackSummary = { label: string; running: boolean; failed: number }
+
+export function stackSummary(parts: readonly StackPart[], live: boolean): StackSummary {
+  const tools = parts.flatMap((part) => (part.type === "tool" ? [part] : []))
+  const failed = tools.filter((part) => toolState(part.outcome, false) === "failed").length
+  const active = live ? parts.at(-1) : undefined
+  const settled = tools.filter((part) => part.outcome !== null).length
+  const progress = tools.length === 0 ? "" : ` · ${String(settled)}/${String(tools.length)}`
+  if (active?.type === "reasoning") return { label: `Thinking${progress}`, running: true, failed }
+  if (active?.type === "tool" && active.outcome === null) return { label: `${runningTitle(active.action)}${progress}`, running: true, failed }
+  if (tools.length === 0) return { label: "Thought", running: false, failed }
+  const count = plural(tools.length, "tool")
+  return { label: parts.some((part) => part.type === "reasoning") ? `Thought · ${count}` : `Ran ${count}`, running: false, failed }
 }

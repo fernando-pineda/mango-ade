@@ -103,11 +103,11 @@ export function useChatActions(place: PlaceId, bot: number) {
   }
 }
 
-function MessageItem({ place, bot, message }: { place: PlaceId; bot: number; message: MessageDto }) {
+function MessageItem({ place, bot, message, messageKey }: { place: PlaceId; bot: number; message: MessageDto; messageKey: string }) {
   const owner = { place, bot }
   if (message.kind !== undefined || message.role === "system") return <ChatEventNotice message={message} />
   if (message.role === "user") return <UserParts owner={owner} parts={message.parts} />
-  return <AssistantParts live={false} owner={owner} parts={message.parts} />
+  return <AssistantParts live={false} messageKey={messageKey} owner={owner} parts={message.parts} />
 }
 
 const MESSAGE_ESTIMATE_PX = 96
@@ -156,7 +156,7 @@ function VirtualMessages({ place, bot, messages, scrollElement }: { place: Place
             data-index={virtual.index}
             style={{ transform: `translateY(${String(virtual.start - TRANSCRIPT_TOP_PADDING_PX)}px)` }}
           >
-            <MessageItem bot={bot} message={message} place={place} />
+            <MessageItem bot={bot} message={message} messageKey={String(virtual.key)} place={place} />
           </div>
         )
       })}
@@ -194,7 +194,7 @@ export function ChatTranscript({ place, bot, chat }: { place: PlaceId; bot: Bot;
         {chat.live === null ? null : chat.live.length === 0 ? (
           <AgentThinking className="px-1" label={`${bot.spec.name} is thinking`} variant="wave" />
         ) : (
-          <AssistantParts live owner={{ place, bot: bot.id }} parts={chat.live} />
+          <AssistantParts live messageKey="live" owner={{ place, bot: bot.id }} parts={chat.live} />
         )}
         {chat.error === null ? null : (
           <NoticeCard

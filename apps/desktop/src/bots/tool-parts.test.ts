@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest"
 
-import type { ActionDto, OutcomeDto } from "./ipc"
+import type { ActionDto, OutcomeDto, PartDto } from "./ipc"
 import {
   brandOf,
+  groupParts,
   parseWebSources,
+  runningTitle,
+  stackSummary,
+  type StackPart,
   taskRevealed,
   taskView,
   toolState,
@@ -176,5 +180,93 @@ describe("toolState", () => {
     expect(toolState(null, false)).toBe("interrupted")
     expect(toolState({ type: "failed", reason: "x" }, false)).toBe("failed")
     expect(toolState(text("x"), true)).toBe("done")
+  })
+})
+
+const tool = (callId: number, outcome: OutcomeDto | null = text("ok"), action: ActionDto = call("bash", { command: "ls" })): Extract<PartDto, { type: "tool" }> => ({ type: "tool", call: callId, action, outcome })
+const thought = (value = "hm"): Extract<PartDto, { type: "reasoning" }> => ({ type: "reasoning", text: value })
+const said: PartDto = { type: "text", text: "done" }
+const shape = (parts: readonly PartDto[]) => groupParts(parts).map((group) => (group.type === "stack" ? `stack@${String(group.index)}x${String(group.parts.length)}` : `${group.part.type}@${String(group.index)}`))
+
+describe("groupParts", () => {
+  it("keeps an isolated tool or thought as a plain part", () => {
+    expect(shape([tool(1)])).toEqual(["tool@0"])
+    expect(shape([thought()])).toEqual(["reasoning@0"])
+    expect(shape([thought(), said, tool(1)])).toEqual(["reasoning@0", "text@1", "tool@2"])
+  })
+
+  it("stacks two or more consecutive tools and thoughts, mixed or not", () => {
+    expect(shape([tool(1), tool(2)])).toEqual(["stack@0x2"])
+    expect(shape([thought(), tool(1), tool(2), thought()])).toEqual(["stack@0x4"])
+    expect(shape([thought(), tool(1)])).toEqual(["stack@0x2"])
+  })
+
+  it("splits runs on text, ui, image, video and file parts and keeps their order", () => {
+    const ui: PartDto = { type: "ui", component: { kind: "callout", tone: "success", title: "t", body: "b" } }
+    const image: PartDto = { type: "image", mimeType: "image/png", data: "AA==" }
+    const file: PartDto = { type: "file", attachmentId: "", mimeType: "text/plain", name: "a.txt", size: 1 }
+    const video: PartDto = { type: "video", attachmentId: "", mimeType: "video/mp4", size: 1 }
+    expect(shape([tool(1), tool(2), said, tool(3), tool(4), tool(5), ui, tool(6), image, thought(), file, video, thought(), thought()])).toEqual([
+      "stack@0x2",
+      "text@2",
+      "stack@3x3",
+      "ui@6",
+      "tool@7",
+      "image@8",
+      "reasoning@9",
+      "file@10",
+      "video@11",
+      "stack@12x2",
+    ])
+  })
+
+  it("returns nothing for no parts", () => {
+    expect(groupParts([])).toEqual([])
+  })
+})
+
+describe("stackSummary", () => {
+  const stack = (...parts: StackPart[]) => parts
+
+  it("counts finished tools with a singular and plural noun", () => {
+    expect(stackSummary(stack(tool(1), tool(2)), false)).toEqual({ label: "Ran 2 tools", running: false, failed: 0 })
+    expect(stackSummary(stack(...Array.from({ length: 24 }, (_, index) => tool(index))), false).label).toBe("Ran 24 tools")
+  })
+
+  it("leads with Thought when thoughts are part of the run", () => {
+    expect(stackSummary(stack(thought(), tool(1)), false).label).toBe("Thought · 1 tool")
+    expect(stackSummary(stack(tool(1), thought(), tool(2), tool(3)), false).label).toBe("Thought · 3 tools")
+    expect(stackSummary(stack(thought(), thought()), false).label).toBe("Thought")
+  })
+
+  it("shows the active tool with progress while it runs", () => {
+    const running = stackSummary(stack(tool(1), tool(2), tool(3, null)), true)
+    expect(running).toEqual({ label: "Running bash · 2/3", running: true, failed: 0 })
+    expect(stackSummary(stack(tool(1), tool(2, null, { name: "web_search", query: "q", max_results: 3 })), true).label).toBe("Searching the web · 1/2")
+    expect(stackSummary(stack(tool(1), tool(2, null, call("web_fetch_exa", { url: "https://a.dev" }))), true).label).toBe("Fetching a page · 1/2")
+  })
+
+  it("shows thinking while the live run ends on a thought", () => {
+    expect(stackSummary(stack(tool(1), thought()), true)).toEqual({ label: "Thinking · 1/1", running: true, failed: 0 })
+    expect(stackSummary(stack(thought(), thought()), true).label).toBe("Thinking")
+  })
+
+  it("settles once the last live tool has its outcome, and ignores a dead call that never finished", () => {
+    expect(stackSummary(stack(tool(1), tool(2)), true).running).toBe(false)
+    expect(stackSummary(stack(tool(1), tool(2, null)), false)).toEqual({ label: "Ran 2 tools", running: false, failed: 0 })
+  })
+
+  it("counts failed tools", () => {
+    const failed: OutcomeDto = { type: "failed", reason: "boom" }
+    expect(stackSummary(stack(tool(1, failed), tool(2), tool(3, failed)), false)).toEqual({ label: "Ran 3 tools", running: false, failed: 2 })
+  })
+})
+
+describe("runningTitle", () => {
+  it("names web tools by what they do and everything else by its task title", () => {
+    expect(runningTitle(call("web_search_exa", { query: "q" }))).toBe("Searching the web")
+    expect(runningTitle({ name: "web_fetch", url: "https://a.dev" })).toBe("Fetching a page")
+    expect(runningTitle(call("read_file", {}))).toBe("Running read_file")
+    expect(runningTitle({ name: "prompt_agent", agent: 4, text: "go" })).toBe("Prompting worker 4")
   })
 })

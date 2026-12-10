@@ -60,14 +60,14 @@ export function AgentMessage({ role, text, streaming = false, at }: AgentMessage
  * snaps. Evenness of the text itself comes from the server, which releases
  * whole words on a steady tick (see `smoothStream` in the route).
  */
-export function StreamedText({ text }: { text: string }) {
+export function StreamedText({ text, animate = true }: { text: string; animate?: boolean }) {
   const reduceMotion = useReducedMotion();
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
 
   return (
     <div className="flex min-w-0 max-w-full flex-col gap-3">
       {blocks.map((block, index) => (
-        <Block key={index} markdown={block} animate={!reduceMotion} />
+        <Block key={index} markdown={block} animate={animate && !reduceMotion} />
       ))}
     </div>
   );

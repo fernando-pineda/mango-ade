@@ -92,6 +92,12 @@ export interface TaskListProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /**
+   * Plays the entrance reveal on mount. Pass false for rows that are already
+   * settled, such as history, so they render at their final height on the
+   * first frame. Default true.
+   */
+  animate?: boolean;
+  /**
    * The indicator that sits at the tail of the log while it is still running,
    * so it always ends on the thing being worked on rather than on the last
    * thing finished. Pass a label to change it, or `false` to drop it.
@@ -237,6 +243,8 @@ function TaskSection({
     collapseOnComplete === "all" ? revealed >= total : collapseOnComplete && done;
   const open = controlledOpen ?? manualOpen ?? !collapsed;
   const label = done ? task.title : (task.runningTitle ?? task.title);
+  const [rendered, setRendered] = useState(open);
+  if (open && !rendered) setRendered(true);
 
   return (
     <TaskHeaderRow reduce={reduce}>
@@ -247,7 +255,7 @@ function TaskSection({
           onOpenChange?.(!open);
         }}
         aria-expanded={open}
-        className="group flex w-full cursor-pointer items-center gap-2 rounded-md py-0.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+        className="group flex w-fit max-w-full cursor-pointer items-center gap-2 rounded-md py-0.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
       >
         {Icon ? (
           <Icon
@@ -259,7 +267,7 @@ function TaskSection({
         ) : null}
         <span
           className={cx(
-            "min-w-0 flex-1 text-body-medium",
+            "min-w-0 text-body-medium",
             failed ? "text-text-destructive" : "text-text-secondary",
           )}
         >
@@ -277,11 +285,15 @@ function TaskSection({
       {/* Collapse is animated on this element directly rather than through
           AnimatePresence: a presence context propagates `initial: false` to
           every descendant, which silently cancels the blur-in on each step row
-          as it mounts. Omitting `initial` here also means the wrapper renders
-          at its target on mount and only animates when `open` changes. */}
+          as it mounts. `initial={false}` here makes the wrapper render at its
+          target on mount and only animate when `open` changes. */}
       <motion.div
         inert={!open}
+        initial={false}
         animate={{ height: open ? "auto" : 0, opacity: open ? 1 : 0 }}
+        onAnimationComplete={() => {
+          if (!open) setRendered(false);
+        }}
         transition={{
           height: { duration: 0.3, ease: SOFT_EASE },
           opacity: { duration: 0.22, ease: "easeOut" },
@@ -290,26 +302,28 @@ function TaskSection({
       >
         {/* ml-2 puts the trunk under the centre of the header's 16px icon, so
             the guide reads as descending from the task itself. */}
-        <ul aria-live="polite" className="mt-0.5 ms-2 flex flex-col">
-          {task.steps.map((step, stepIndex) => {
-            const unit = headIndex + 1 + stepIndex;
-            if (revealed <= unit) return null;
-            // Last *revealed* step, not last in the data: the guide ends on the
-            // newest branch and extends as the log grows.
-            const lastShown =
-              stepIndex === Math.min(revealed - headIndex - 2, task.steps.length - 1);
-            return (
-              <StepRow
-                key={`${step.label}-${stepIndex}`}
-                step={step}
-                active={!reduce && revealed === unit + 1 && revealed < total}
-                first={stepIndex === 0}
-                last={lastShown}
-                reduce={reduce}
-              />
-            );
-          })}
-        </ul>
+        {rendered ? (
+          <ul aria-live="polite" className="mt-0.5 ms-2 flex flex-col">
+            {task.steps.map((step, stepIndex) => {
+              const unit = headIndex + 1 + stepIndex;
+              if (revealed <= unit) return null;
+              // Last *revealed* step, not last in the data: the guide ends on the
+              // newest branch and extends as the log grows.
+              const lastShown =
+                stepIndex === Math.min(revealed - headIndex - 2, task.steps.length - 1);
+              return (
+                <StepRow
+                  key={`${step.label}-${stepIndex}`}
+                  step={step}
+                  active={!reduce && revealed === unit + 1 && revealed < total}
+                  first={stepIndex === 0}
+                  last={lastShown}
+                  reduce={reduce}
+                />
+              );
+            })}
+          </ul>
+        ) : null}
       </motion.div>
     </TaskHeaderRow>
   );
@@ -326,11 +340,12 @@ export function TaskList({
   collapseOnComplete = false,
   open,
   onOpenChange,
+  animate = true,
   working = "Working",
   onComplete,
   className,
 }: TaskListProps) {
-  const reduce = useLogMotion();
+  const reduce = useLogMotion() || !animate;
 
   // Each task contributes a header unit and one unit per step, so a single
   // counter can walk the whole log and the header always lands a tick ahead of

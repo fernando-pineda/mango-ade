@@ -48,7 +48,7 @@ function openSource(href: string) {
 
 const openToolsStore = createStore<ReadonlySet<string>>(new Set())
 
-function setToolOpen(key: string, open: boolean) {
+export function setToolOpen(key: string, open: boolean) {
   const next = new Set(openToolsStore.get())
   if (open) next.add(key)
   else next.delete(key)
@@ -57,12 +57,25 @@ function setToolOpen(key: string, open: boolean) {
 
 type Disclosure = { open: boolean; onOpenChange: (open: boolean) => void }
 
-function ToolTrail({ action, outcome, live, open, onOpenChange }: { action: ActionDto; outcome: OutcomeDto | null; live: boolean } & Disclosure) {
+export type Owner = { place: PlaceId; bot: number }
+
+export function useDisclosure(key: string): Disclosure {
+  const open = openToolsStore.use((expanded) => expanded.has(key))
+  return {
+    open,
+    onOpenChange: (next) => {
+      setToolOpen(key, next)
+    },
+  }
+}
+
+function ToolTrail({ action, outcome, live, animate, open, onOpenChange }: { action: ActionDto; outcome: OutcomeDto | null; live: boolean; animate: boolean } & Disclosure) {
   const search = useMemo(() => webSearchView(action, outcome, live), [action, outcome, live])
   const task = useMemo(() => taskView(action, outcome, live), [action, outcome, live])
   if (search !== null) {
     return (
       <WebSearch
+        animate={animate}
         live={search.live}
         open={open}
         revealed={webSearchRevealed(search.steps)}
@@ -73,18 +86,14 @@ function ToolTrail({ action, outcome, live, open, onOpenChange }: { action: Acti
       />
     )
   }
-  return <TaskList open={open} revealed={taskRevealed(task)} tasks={[task]} working={false} onOpenChange={onOpenChange} />
+  return <TaskList animate={animate} open={open} revealed={taskRevealed(task)} tasks={[task]} working={false} onOpenChange={onOpenChange} />
 }
 
-export function ToolRow({ owner, part, live }: { owner: { place: PlaceId; bot: number }; part: Extract<PartDto, { type: "tool" }>; live: boolean }) {
-  const key = `${owner.place}:${String(owner.bot)}:${String(part.call)}`
-  const open = openToolsStore.use((expanded) => expanded.has(key))
-  const onOpenChange = (next: boolean) => {
-    setToolOpen(key, next)
-  }
+export function ToolRow({ owner, part, live, animate = live }: { owner: Owner; part: Extract<PartDto, { type: "tool" }>; live: boolean; animate?: boolean }) {
+  const { open, onOpenChange } = useDisclosure(`${owner.place}:${String(owner.bot)}:${String(part.call)}`)
   return (
     <div className="flex max-w-full min-w-0 flex-col gap-1 overflow-hidden" data-tool={part.action.name} data-tool-state={toolState(part.outcome, live)}>
-      <ToolTrail action={part.action} live={live} open={open} outcome={part.outcome} onOpenChange={onOpenChange} />
+      <ToolTrail action={part.action} animate={animate} live={live} open={open} outcome={part.outcome} onOpenChange={onOpenChange} />
       {open ? <ToolDetails action={part.action} outcome={part.outcome} /> : null}
     </div>
   )
