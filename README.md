@@ -20,9 +20,12 @@ Mango is a native Agentic Development Environment built with Tauri 2 and Rust fo
 ## What Mango Includes
 
 - **Warm instant-switch terminals**: xterm.js panes backed by persistent PTY session holders that survive app restarts, network drops, and host reconnects, with mobile and desktop viewer presence handoff.
+- **BoardUI design system**: the whole desktop and iOS UI is built on BoardUI semantic tokens with dark, light, and system themes, an orange accent, and animated `agent-avatar` silhouettes whose expression follows the agent state; avatars stored by earlier versions keep rendering.
 - **Multi-host Bots & Agent tree sidebar**: Connect multiple remote Linux and macOS hosts over Tailscale QUIC (including optional desktop Tailscale remote access so macOS and Linux machines can be monitored simultaneously from Mobile), with Bots listed above Agents, a responsive pinned bots grid, `Waiting` / `Working` / `Done` / `Idle` status sections (keeping parent agents in `Working` while descendants work), unseen activity indicators, host CPU/RAM/disk metrics, and OS + in-app toast notifications (and iOS push) only when a bot answers the owner or fails to, never for worker reports or waiting alerts.
+- **Tasks Kanban board**: an `Agents` | `Tasks` tab row in the sidebar and mobile drawer opens a persistent board (`backlog` / `in_progress` / `review` / `done`) with priority, owning agent, assigned worker, agent filter, search, pointer drag, and the scheduled tasks of every agent in one view; agents manage their own tasks through `task_list`, `task_create`, `task_update` and `task_delete` MCP tools, and clicking a live worker jumps to its terminal.
+- **Subscription usage**: Settings shows per-provider usage readings, including the built-in Vibe plan allowance provider that reads the monthly budget from the Mistral billing API with the `mistral-api-key` vault entry.
 - **Multi-provider CLI support**: Discover installed coding agent CLIs (`antigravity`, `claude`, `codex`, `opencode`, `cursor`, `gemini`, `vibe`) with `mango providers` and launch sessions via `mango session new --provider <id>`.
-- **Per-agent isolated Browser & Computer Use display**: Dedicated Xvfb + Chromium + xdotool display per agent on Linux (and headless Chrome on macOS) with live streaming, reliable `@`/AltGr keyboard, focus, and clipboard paste handling, and owner takeover handoff in the desktop app.
+- **Per-agent isolated Browser & Computer Use display**: Dedicated Xvfb + Chromium + xdotool display per agent on Linux (and headless Chrome on macOS) with live streaming, reliable `@`/AltGr keyboard, focus, and clipboard paste handling, and owner takeover handoff in the desktop app. Desktop persistent agents also get a floating browser mini-window: a live read-only feed while the agent browser runs, a static miniature when it is off.
 - **Persistent agents**: Persistent agents per host (bots in the code), each a terminal running a coding-agent CLI (Antigravity, Claude Code, Codex, Mistral Vibe) through a per-CLI spawn profile, with its soul, instructions and memory loaded at spawn and Mango's tools injected as a `mango` MCP server: worker sessions it creates and controls (`create_agent`, `prompt_agent`, `send_keys`, always on, for its own workers' trust, permission and login prompts), knowledge tools, memory, a display and browser, scheduled tasks and cross-machine bot messaging over Tailscale QUIC (`mango bots list` / `mango bots send`), all pasted straight into the bot terminal along with worker `mango report` updates. The model is picked inside the CLI, never by Mango; files go to the owner over Taildrop. Each bot can carry additional command line arguments (for example `--model glm-5`) appended to its CLI launch. `mango bots refresh <id>` restarts the terminal.
 - **Built-in encrypted Vault**: Store credentials once on the host and let agents inject them via environment variables (`mango secret run`) or direct display typing (`mango secret fill`) without ever reading secret values.
 - **Open files from terminal output**: Cmd+click a path (tap it on iOS) to stream the file from its host over the tailnet and open it on this device; URLs open in the system browser.
@@ -38,7 +41,7 @@ Agent tree across remote Linux (`dev-server`) and local macOS (`MacBook Pro`), s
 
 ### Mango iOS Companion
 
-Mobile agent terminal with quick composer bar and slide-out drawer for switching agents, Bots, Vault, and Settings over Tailscale. The app reopens on the last agent and offers a Reconnect action when a host connection drops.
+Mobile agent terminal with quick composer bar and slide-out drawer for switching agents, Bots, Vault, and Settings over Tailscale. The app reopens on the last agent and offers a Reconnect action when a host connection drops. The terminal always fits its slot, and the composer Send pastes the text and executes it in Ink-style TUIs.
 
 ![Mango iOS companion UI showing agent terminal and slide-out navigation drawer](docs/assets/mango-ios.png)
 
@@ -263,7 +266,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v1.10.2** (create_agent resolves the requested program through provider ids and aliases, so claude-code launches the claude binary, and unknown programs are refused before the session is created with a clear "not on the login shell PATH" error instead of a failed holder launch). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v2.0.0** (desktop rebuilt on the BoardUI design system with dark/light/system themes and animated `agent-avatar` silhouettes, a persistent Tasks Kanban board with `Agents` | `Tasks` sidebar tabs, scheduled tasks and agent `task_*` MCP tools, a floating agent browser mini-window, the Vibe plan allowance in subscription usage, and mobile terminal fit and Send fixes). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

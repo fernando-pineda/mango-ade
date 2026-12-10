@@ -2,6 +2,21 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.0.0 (2026-12-09)
+
+### Features
+
+- **desktop**: the app is rebuilt on the BoardUI design system: semantic light and dark tokens with a system theme option, an orange accent, BoardUI Button, Input, Chip, Dialog and Menu primitives across the sidebar, dialogs, menus, settings and mobile, and vendored BoardUI component sources instead of the old hand-rolled styles (#203)
+- **desktop**: agent avatars are now BoardUI `agent-avatar` canvases: nine silhouettes and nine colors in the New and Edit agent dialog with a live preview, expressions that follow the agent state and a hop-and-turn animation on entering working; legacy stored shapes and colors keep rendering through a deterministic mapping (#205)
+- **tasks**: a persistent Tasks Kanban board: work tasks in `backlog` / `in_progress` / `review` / `done` with priority, owning agent and assigned worker, an `Agents` | `Tasks` tab row in the sidebar and mobile drawer, an agent filter, search, pointer drag plus a keyboard "Move to" menu, and the scheduled tasks of every agent (enable switch, Run now, Edit, Delete, New) in one view; agents get `task_list`, `task_create`, `task_update` and `task_delete` MCP tools scoped to their own tasks and workers, and clicking a live worker jumps to its terminal (#204)
+- **desktop**: persistent agents get a floating browser mini-window anchored top-right of the agent body: it shows the live read-only browser feed while the agent browser display is running and a static miniature when it is off, and clicking it opens the screen dialog; the View screen header button and Actions item are removed (#202)
+- **usage**: subscription usage shows the Vibe plan monthly allowance read from the Mistral billing budget API with the `mistral-api-key` vault entry, reset times more than 7 days away show an absolute date, and the unused `mistral` kind is removed (#188)
+
+### Fixes
+
+- **bots**: the built-in agent prompt now tells agents they can use the owner's mango vault themselves (`mango secret ls`, `mango secret run`) before asking for credentials, and describes direct browser use instead of bare tool names (#191)
+- **mobile**: the terminal fits its slot again after returning to the app (the initial fit now measures the xterm slot instead of the padded container), and the composer Send pastes the text (bracketed when supported) and sends Enter as its own chunk 300 ms later, so Ink-style TUIs execute it instead of leaving it in the input line (#193)
+
 ## v1.12.0 (2026-12-08)
 
 ### Features
