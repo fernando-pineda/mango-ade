@@ -2,6 +2,13 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.2.2 (2026-12-10)
+
+### Fixes
+
+- **bots**: each run of two or more consecutive tool calls and thoughts in an agent reply collapses into one `ToolStack` row on desktop and mobile, with settled/total progress while running, a failed count, and rows that expand in place; a single tool call or thought keeps its own row (#220)
+- **bots**: collapsed tool rows mount at their settled height, so switching agents no longer bounces the row height or the transcript scroll height, and historical replies render without replaying the blur entrance (#220)
+
 ## v2.2.1 (2026-12-10)
 
 ### Fixes
