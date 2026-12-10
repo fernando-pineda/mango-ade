@@ -13,7 +13,8 @@ use mango_bots::{
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
-    Avatar, BotEvent, BotId, BotSpec, Bots, BotsRequest, BotsResponse, Computer,
+    Avatar, BotEvent, BotId, BotSettings, BotSpec, Bots, BotsRequest, BotsResponse, ChatMessage,
+    Computer, Part, Role,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, PeerNode, UserId};
@@ -255,6 +256,32 @@ impl TestNode {
             .unwrap()
     }
 
+    async fn shown(&self, bot: BotId) -> Vec<String> {
+        let BotsResponse::History { messages, .. } = self
+            .client()
+            .await
+            .request::<Bots>(BotsRequest::History(bot))
+            .await
+            .unwrap()
+        else {
+            panic!("expected History response");
+        };
+        messages.iter().map(shown).collect()
+    }
+
+    async fn set_composable_ui(&self, composable_ui: bool) {
+        let response = self
+            .client()
+            .await
+            .request::<Bots>(BotsRequest::SetSettings(BotSettings { composable_ui }))
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, BotsResponse::Settings(_)),
+            "{response:?}"
+        );
+    }
+
     async fn is_replying(&self, bot: BotId) -> bool {
         let BotsResponse::Bots(listed) = self
             .client()
@@ -330,6 +357,25 @@ async fn turn_at(socket: &Path, bot: BotId, text: &str) -> Vec<BotEvent> {
     events
 }
 
+fn shown(message: &ChatMessage) -> String {
+    let role = match message.role {
+        Role::User => "user",
+        Role::Bot => "bot",
+        Role::Compaction => "compaction",
+        Role::PeerBot { .. } => "peer",
+        _ => "other",
+    };
+    let text: String = message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    format!("{role}: {text}")
+}
+
 fn said(events: &[BotEvent]) -> String {
     events
         .iter()
@@ -365,8 +411,19 @@ async fn only_a_completed_compaction_starts_a_fresh_session() {
 
     node.turn_with(bot, "compact-completed", "five").await;
     assert_eq!(node.sessions(), 1);
+    let readable = node.shown(bot).await;
+    assert_eq!(readable.len(), 10, "{readable:?}");
+    assert_eq!(readable[8..], ["user: five", "bot: ok"]);
     node.turn(bot, "six").await;
     assert_eq!(node.sessions(), 2);
+    let cleared = node.shown(bot).await;
+    assert_eq!(cleared.len(), 3, "{cleared:?}");
+    assert!(
+        cleared[0].starts_with("compaction: Conversation compacted: ")
+            && cleared[0].contains("five"),
+        "{cleared:?}"
+    );
+    assert_eq!(cleared[1..], ["user: six", "bot: ok"]);
     let fresh = node.first_prompt(1);
     assert!(fresh.contains("bot id: 1"), "{fresh}");
     assert!(fresh.contains("five") && fresh.contains("six"), "{fresh}");
@@ -396,6 +453,13 @@ async fn providers_without_a_compaction_hook_refresh_after_the_turn_limit() {
         seen.push(node.sessions());
     }
     assert_eq!(seen, [1, 1, 2, 2, 3]);
+    let shown = node.shown(bot).await;
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert!(
+        shown[0].starts_with("compaction: Fresh session: ") && shown[0].contains("turn 4"),
+        "{shown:?}"
+    );
+    assert_eq!(shown[1..], ["user: turn 5", "bot: ok"]);
     node.stop().await;
 }
 
@@ -431,6 +495,7 @@ async fn a_manual_refresh_never_cuts_a_running_turn_and_keeps_the_workers() {
     ));
     let bot = node.create_bot().await;
     assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
+    assert!(node.shown(bot).await.is_empty());
     node.turn(bot, "one").await;
     assert_eq!(node.sessions(), 1);
     assert!(node.first_prompt(0).contains(WORKER));
@@ -450,9 +515,20 @@ async fn a_manual_refresh_never_cuts_a_running_turn_and_keeps_the_workers() {
     assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
     assert_eq!(said(&running.await.unwrap()), "ok");
     assert_eq!(node.sessions(), 1);
+    assert_eq!(
+        node.shown(bot).await,
+        ["user: one", "bot: ok", "user: two", "bot: ok"]
+    );
 
     node.turn(bot, "three").await;
     assert_eq!(node.sessions(), 2);
+    let cleared = node.shown(bot).await;
+    assert_eq!(cleared.len(), 3, "{cleared:?}");
+    assert!(
+        cleared[0].starts_with("compaction: Fresh session: ") && cleared[0].contains("two"),
+        "{cleared:?}"
+    );
+    assert_eq!(cleared[1..], ["user: three", "bot: ok"]);
     let fresh = node.first_prompt(1);
     assert!(
         fresh.contains(WORKER) && fresh.contains("bot id: 1"),
@@ -460,9 +536,105 @@ async fn a_manual_refresh_never_cuts_a_running_turn_and_keeps_the_workers() {
     );
 
     assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
+    let idle = node.shown(bot).await;
+    assert_eq!(idle.len(), 1, "{idle:?}");
+    assert!(
+        idle[0].starts_with("compaction: Fresh session: ") && idle[0].contains("three"),
+        "{idle:?}"
+    );
+    assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
+    assert_eq!(node.shown(bot).await, idle);
     node.turn(bot, "four").await;
     assert_eq!(node.sessions(), 3);
+    assert_eq!(node.shown(bot).await[1..], ["user: four", "bot: ok"]);
+    assert!(node.first_prompt(2).contains("<mango-wake-up>"));
     assert_eq!(node.closed.load(Ordering::Relaxed), 0);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn a_report_that_lands_during_a_refreshed_turn_stays_visible_after_the_boundary() {
+    let node = TestNode::start("report", true, OFF).await;
+    let bot = node.create_bot().await;
+    node.turn(bot, "one").await;
+    std::fs::write(node.dir.join("mode"), "slow").unwrap();
+    let running = tokio::spawn({
+        let socket = node.socket.clone();
+        async move { turn_at(&socket, bot, "two").await }
+    });
+    for _ in 0..200 {
+        if node.is_replying(bot).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(node.is_replying(bot).await);
+    assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
+    let delivered = node
+        .client()
+        .await
+        .request::<Bots>(BotsRequest::ReceivePeerMessage {
+            bot,
+            from_place: "vps".to_owned(),
+            from_bot: BotId(7),
+            from_name: "Kinal".to_owned(),
+            from_avatar: None,
+            message: "ping".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(delivered, BotsResponse::Accepted), "{delivered:?}");
+    running.await.unwrap();
+    for _ in 0..500 {
+        if !node.is_replying(bot).await && node.shown(bot).await.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let shown = node.shown(bot).await;
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert!(
+        shown[0].starts_with("compaction: Fresh session: "),
+        "{shown:?}"
+    );
+    assert_eq!(shown[1..], ["peer: ping", "bot: ok"]);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn changing_settings_restarts_the_session_without_clearing_the_chat() {
+    let node = TestNode::start("settings", true, OFF).await;
+    let bot = node.create_bot().await;
+    node.turn(bot, "one").await;
+    node.set_composable_ui(false).await;
+    assert_eq!(node.shown(bot).await, ["user: one", "bot: ok"]);
+    std::fs::write(node.dir.join("mode"), "slow").unwrap();
+    let running = tokio::spawn({
+        let socket = node.socket.clone();
+        async move { turn_at(&socket, bot, "two").await }
+    });
+    for _ in 0..200 {
+        if node.is_replying(bot).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(node.is_replying(bot).await);
+    node.set_composable_ui(true).await;
+    running.await.unwrap();
+    node.turn(bot, "three").await;
+    assert_eq!(node.sessions(), 3);
+    assert_eq!(
+        node.shown(bot).await,
+        [
+            "user: one",
+            "bot: ok",
+            "user: two",
+            "bot: ok",
+            "user: three",
+            "bot: ok"
+        ]
+    );
     node.stop().await;
 }
 

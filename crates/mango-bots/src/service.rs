@@ -400,6 +400,23 @@ struct Live {
     waiting_alerts: HashMap<(BotId, SessionId), (String, Instant)>,
 }
 
+#[derive(Clone, Copy)]
+enum Boundary {
+    Idle,
+    Compacted,
+    Fresh,
+}
+
+impl Boundary {
+    fn summary(self, previous: Option<&ChatMessage>, messages: &[ChatMessage]) -> String {
+        match self {
+            Self::Idle => context::compaction_summary(previous, messages),
+            Self::Compacted => context::compacted_summary(previous, messages),
+            Self::Fresh => context::fresh_session_summary(previous, messages),
+        }
+    }
+}
+
 #[derive(Default)]
 struct BotState {
     agent: Option<Running>,
@@ -407,6 +424,7 @@ struct BotState {
     idle: u64,
     unseen_reports: Vec<ChatMessage>,
     refresh: bool,
+    pending_boundary: Option<Boundary>,
     wake_up: bool,
     pending_tasks: VecDeque<u64>,
     options: Option<SessionOptions>,
@@ -1290,7 +1308,7 @@ impl<H: Host> Shared<H> {
 
     fn history(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
-        let messages = self.store.history(bot, HISTORY)?;
+        let messages = self.store.visible_history(bot, HISTORY)?;
         let live = self.live();
         let state = live.bots.get(&bot);
         let replying = state
@@ -1453,6 +1471,13 @@ impl<H: Host> Shared<H> {
         let bot = bot_record.id;
         let wake_turn = {
             let mut live = self.live();
+            if live
+                .bots
+                .get(&bot)
+                .is_some_and(|state| state.turn.is_none())
+            {
+                self.apply_pending_boundary(&mut live, bot);
+            }
             self.store.add_message(bot, &entry)?;
             let state = live.bots.entry(bot).or_default();
             state.unseen_reports.push(entry.clone());
@@ -1643,12 +1668,91 @@ impl<H: Host> Shared<H> {
     fn set_settings(&self, settings: &BotSettings) -> Result<BotsResponse, BotsError> {
         self.store.set_settings(settings)?;
         for bot in self.store.bots()? {
-            self.refresh(bot.id)?;
+            self.refresh_runtime(bot.id)?;
         }
         Ok(BotsResponse::Settings(settings.clone()))
     }
 
     fn refresh(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let mut live = self.live();
+        let live = &mut *live;
+        let state = live.bots.entry(bot).or_default();
+        state.generation += 1;
+        if state.turn.is_some() {
+            state.refresh = true;
+            state.pending_boundary = Some(Boundary::Fresh);
+        } else {
+            state.pending_boundary = None;
+            if let Some(running) = state.agent.take() {
+                live.keys.remove(&running.key);
+            }
+            self.begin_session(live, bot, Boundary::Fresh);
+        }
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn store_boundary(
+        &self,
+        bot: BotId,
+        boundary: Boundary,
+        min_messages: usize,
+    ) -> Option<ChatMessage> {
+        let (previous, uncompacted) = self.store.uncompacted(bot).ok()?;
+        if uncompacted.len() < min_messages {
+            return None;
+        }
+        let entry = ChatMessage {
+            role: Role::Compaction,
+            parts: vec![Part::Text(
+                boundary.summary(previous.as_ref(), &uncompacted),
+            )],
+            sent_at_ms: now_ms(),
+        };
+        if let Err(error) = self.store.add_message(bot, &entry) {
+            eprintln!("bots cannot store compaction for bot {}: {error:?}", bot.0);
+            return None;
+        }
+        Some(entry)
+    }
+
+    fn begin_session(&self, live: &mut Live, bot: BotId, boundary: Boundary) -> bool {
+        let Some(message) = self.store_boundary(bot, boundary, 1) else {
+            return false;
+        };
+        if let Some(state) = live.bots.get_mut(&bot) {
+            state.wake_up = true;
+        }
+        self.publish(BotEvent::Report { bot, message });
+        true
+    }
+
+    fn apply_pending_boundary(&self, live: &mut Live, bot: BotId) {
+        if let Some(boundary) = live
+            .bots
+            .get_mut(&bot)
+            .and_then(|state| state.pending_boundary.take())
+        {
+            if !self.begin_session(live, bot, boundary) {
+                return;
+            }
+            let unseen = live
+                .bots
+                .get(&bot)
+                .map(|state| state.unseen_reports.clone())
+                .unwrap_or_default();
+            for message in unseen {
+                match self.store.add_message(bot, &message) {
+                    Ok(()) => self.publish(BotEvent::Report { bot, message }),
+                    Err(error) => {
+                        eprintln!("bots cannot store a report of bot {}: {error:?}", bot.0);
+                    }
+                }
+            }
+        }
+    }
+
+    fn refresh_runtime(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
         let mut live = self.live();
         let live = &mut *live;
@@ -1948,6 +2052,7 @@ impl<H: Host> Shared<H> {
 
     async fn run_turn(self: Arc<Self>, mut bot: Bot, mut input: TurnInput, mut turn: Arc<Turn>) {
         loop {
+            self.apply_pending_boundary(&mut self.live(), bot.id);
             let recent = self.store.history(bot.id, context::RECENT_MESSAGES);
             if let TurnInput::Task(task) = &input {
                 self.begin_task(task);
@@ -2313,22 +2418,11 @@ impl<H: Host> Shared<H> {
             if !still_idle {
                 return;
             }
-            let Ok((previous, uncompacted)) = self.store.uncompacted(bot) else {
+            let Some(entry) =
+                self.store_boundary(bot, Boundary::Idle, self.config.compact_min_messages)
+            else {
                 return;
             };
-            if uncompacted.len() < self.config.compact_min_messages {
-                return;
-            }
-            let summary = context::compaction_summary(previous.as_ref(), &uncompacted);
-            let entry = ChatMessage {
-                role: Role::Compaction,
-                parts: vec![Part::Text(summary)],
-                sent_at_ms: now_ms(),
-            };
-            if let Err(error) = self.store.add_message(bot, &entry) {
-                eprintln!("bots cannot store compaction for bot {}: {error:?}", bot.0);
-                return;
-            }
             let mut dropped_key = None;
             if let Some(state) = live.bots.get_mut(&bot) {
                 state.idle += 1;
@@ -2524,12 +2618,19 @@ impl<H: Host> Shared<H> {
             Ok(()) if !turn.discard.load(Ordering::Relaxed) && !running.agent.is_stopped() => {
                 running.turns += 1;
                 let mut live = self.live();
+                let due = self.fallback_due(&running);
                 let refresh = live.bots.get_mut(&bot.id).is_some_and(|state| {
                     state.wake_up &= !priming;
-                    state.refresh |= turn.compacted.load(Ordering::Relaxed);
+                    if turn.compacted.load(Ordering::Relaxed) {
+                        state.refresh = true;
+                        state.pending_boundary.get_or_insert(Boundary::Compacted);
+                    }
+                    if due {
+                        state.pending_boundary.get_or_insert(Boundary::Fresh);
+                    }
                     state.refresh
                 });
-                if refresh || self.fallback_due(&running) {
+                if refresh || due {
                     live.keys.remove(&running.key);
                 } else if live.keys.contains_key(&running.key) {
                     live.bots.entry(bot.id).or_default().agent = Some(running);
@@ -2942,6 +3043,7 @@ impl<H: Host> Shared<H> {
             .map_err(|error| ReplyError::Fatal(describe(&error)))?;
         if let Some(state) = self.live().bots.get_mut(&bot.id) {
             state.refresh = false;
+            state.pending_boundary = None;
         }
         let settings = self
             .store

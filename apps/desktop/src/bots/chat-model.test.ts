@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { appendMessage, applyChunk, compactionSummary, outgoingFrom, previewLine } from "./chat-model"
+import { appendMessage, applyChunk, compactionSummary, outgoingFrom, previewLine, sinceLatestCompaction, withCompaction } from "./chat-model"
 import type { ChunkDto, MessageDto, PartDto } from "./ipc"
 
 function run(chunks: readonly ChunkDto[]): PartDto[] {
@@ -64,6 +64,32 @@ describe("chat helpers", () => {
       headline: "Fresh session after the Mango 2.2.0 update",
       summary: "Owner: ship it",
     })
+  })
+
+  it("splits the headline of a fresh session and a compacted conversation", () => {
+    expect(compactionSummary("Fresh session: Owner: one; Bot: two")).toEqual({ headline: "Fresh session", summary: "Owner: one; Bot: two" })
+    expect(compactionSummary("Conversation compacted: Owner: one")).toEqual({ headline: "Conversation compacted", summary: "Owner: one" })
+    expect(compactionSummary("Fresh session")).toEqual({ headline: "Fresh session", summary: "" })
+  })
+
+  it("keeps only the messages from the latest compaction on", () => {
+    const text = (sentAtMs: number): MessageDto => ({ role: "user", parts: [{ type: "text", text: String(sentAtMs) }], sentAtMs })
+    const notice = (sentAtMs: number): MessageDto => ({ role: "system", parts: [{ type: "text", text: "Fresh session: x" }], sentAtMs, kind: "compaction" })
+    expect(sinceLatestCompaction([])).toEqual([])
+    expect(sinceLatestCompaction([text(1), text(2)])).toEqual([text(1), text(2)])
+    expect(sinceLatestCompaction([text(1), notice(2), text(3), notice(4), text(5)])).toEqual([notice(4), text(5)])
+    expect(sinceLatestCompaction([text(1), notice(2)])).toEqual([notice(2)])
+  })
+
+  it("starts over at a compaction notice, keeps a pending message and ignores a notice it already shows", () => {
+    const notice: MessageDto = { role: "system", parts: [{ type: "text", text: "Fresh session: x" }], sentAtMs: 5, kind: "compaction" }
+    const old: MessageDto = { role: "assistant", parts: [{ type: "text", text: "old" }], sentAtMs: 1 }
+    const pending: MessageDto = { role: "user", parts: [{ type: "text", text: "new" }], sentAtMs: 6 }
+    expect(withCompaction([old, pending], notice)).toEqual([notice])
+    expect(withCompaction([old, pending], notice, pending)).toEqual([notice, pending])
+    expect(withCompaction([old], notice, pending)).toEqual([notice])
+    const shown = [notice, pending]
+    expect(withCompaction(shown, { ...notice }, pending)).toEqual(shown)
   })
 
   it("flattens whitespace for one-line previews", () => {

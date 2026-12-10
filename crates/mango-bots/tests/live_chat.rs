@@ -403,7 +403,8 @@ async fn a_mango_update_starts_every_chat_on_a_fresh_session_once() {
 
     let daemon = open(&dir).await;
     let (stored, _) = history(&daemon, bot).await;
-    let boundary = stored.last().unwrap();
+    assert_eq!(stored.len(), 1);
+    let boundary = &stored[0];
     assert_eq!(boundary.role, Role::Compaction);
     let Part::Text(summary) = &boundary.parts[0] else {
         panic!("expected a text boundary, got {boundary:?}");
@@ -452,15 +453,19 @@ async fn a_mango_update_starts_every_chat_on_a_fresh_session_once() {
         .into_iter()
         .map(|message| message.role)
         .collect();
-    assert_eq!(
-        roles
-            .iter()
-            .filter(|role| **role == Role::Compaction)
-            .count(),
-        2
-    );
-    assert_eq!(roles.last(), Some(&Role::Compaction));
+    assert_eq!(roles, [Role::Compaction]);
     daemon.stop().await;
+    let database = rusqlite::Connection::open(dir.join("bots").join("bots.sqlite3")).unwrap();
+    let stored: Vec<i64> = database
+        .prepare("SELECT role FROM messages WHERE bot = ?1 ORDER BY id")
+        .unwrap()
+        .query_map([bot.0], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(stored.iter().filter(|role| **role == 3).count(), 2);
+    assert!(stored.len() > 2, "{stored:?}");
+    drop(database);
     let _ = std::fs::remove_dir_all(dir);
 }
 

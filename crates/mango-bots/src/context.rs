@@ -222,7 +222,7 @@ pub(crate) fn system_prompt_mode(initialized: &Value) -> Option<&'static str> {
 }
 
 const WAKE_UP: &str = "You just woke up in a fresh session: your previous session was closed \
-after idle auto-compaction or a Mango update. Before you answer, re-read your memories: \
+after a compaction, a refresh or a Mango update. Before you answer, re-read your memories: \
 call knowledge_for on your project folder (or the absolute paths this turn is about) and \
 knowledge_search for the topic at hand, and use your saved memory and the summary and live \
 workers below. Your workers kept running; manage them, do not start them again.";
@@ -315,6 +315,20 @@ pub(crate) fn compaction_summary(
         previous,
         messages,
     )
+}
+
+pub(crate) fn compacted_summary(
+    previous: Option<&ChatMessage>,
+    messages: &[ChatMessage],
+) -> String {
+    summary("Conversation compacted".to_owned(), previous, messages)
+}
+
+pub(crate) fn fresh_session_summary(
+    previous: Option<&ChatMessage>,
+    messages: &[ChatMessage],
+) -> String {
+    summary("Fresh session".to_owned(), previous, messages)
 }
 
 pub(crate) fn update_summary(
