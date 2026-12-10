@@ -15,7 +15,7 @@ import {
   type Settings,
 } from "@/lib/ipc"
 
-export type Icon = React.ComponentType<{ size: number }>
+export type Icon = React.JSXElementConstructor<{ size: number }>
 
 const usageItemsSchema = v.array(
   v.object({ label: v.string(), text: v.string(), percent: v.optional(v.number()), detail: v.optional(v.string()) }),

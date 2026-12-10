@@ -25,12 +25,14 @@ import { IS_MAC } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
 import { placesStore, sessionKey, type SessionKey } from "@/state/places"
+import { schemeStore } from "@/state/theme"
 
 import { createOsc52Handler, createTerminalCopyController, defaultClientClipboard } from "./clipboard"
 import { linkAt, linksForLine, parseFileUri, readLogicalLine, resolvePath, type FoundLink, type TappedLink } from "./links"
 import { linkHint, type LinkHint } from "./link-hint"
 import { gridFor, type Box, type Grid } from "./pane-grid"
 import { runPaste } from "./paste"
+import { terminalOptions } from "./terminal-theme"
 
 export type Condition = "attaching" | "live" | "lost" | "ended" | "taken-over"
 
@@ -57,13 +59,6 @@ export type WarmTerminal = {
   dispose: () => void
 }
 
-const THEME = {
-  background: "#1c1c1c",
-  foreground: "#e6e6e6",
-  cursor: "#f2a33a",
-  selectionBackground: "#f2a33a55",
-}
-
 const encoder = new TextEncoder()
 
 const WEBGL = IS_MAC
@@ -77,6 +72,11 @@ const HOLDER_ANSWERED_QUERIES = [
 ]
 
 const warm = new Map<SessionKey, WarmTerminal>()
+
+schemeStore.subscribe(() => {
+  const options = terminalOptions()
+  for (const { term } of warm.values()) Object.assign(term.options, options)
+})
 
 export const conditions = createStore<ReadonlyMap<SessionKey, Condition>>(new Map())
 
@@ -234,7 +234,7 @@ function open(
     fontSize: 13,
     scrollback: 5000,
     cursorBlink: false,
-    theme: THEME,
+    ...terminalOptions(),
   })
   term.open(host)
   const hint = linkHint(term)

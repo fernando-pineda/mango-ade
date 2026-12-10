@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Modal, ModalBody, ModalHeader } from "@/components/base/modal/modal"
 import { sessionTimeline, type PlaceId, type TimelineEntry } from "@/lib/ipc"
 import { useDocumentVisible } from "@/lib/visibility"
 import { timelineStore } from "@/notifications/targets"
@@ -83,16 +83,16 @@ function TimelineList({ entry }: { entry: SessionEntry }) {
     if (pinnedToEnd.current && entries.length > 0) virtualizer.scrollToIndex(entries.length - 1, { align: "end" })
   }, [entries.length, virtualizer])
 
-  if (loaded === null) return <p className="text-muted-foreground">Loading…</p>
+  if (loaded === null) return <p className="text-text-secondary">Loading…</p>
 
   return (
     <div className="flex flex-col gap-2">
       {loaded.error !== null ? (
-        <p className="break-words text-destructive" role="alert">
+        <p className="break-words text-text-destructive" role="alert">
           {loaded.error}
         </p>
       ) : null}
-      {entries.length === 0 ? <p className="text-muted-foreground">Nothing recorded yet.</p> : null}
+      {entries.length === 0 ? <p className="text-text-secondary">Nothing recorded yet.</p> : null}
       <div
         ref={scroller}
         className="max-h-[min(60vh,calc(var(--mobile-vv-height,100vh)-8rem))] overflow-y-auto"
@@ -109,18 +109,18 @@ function TimelineList({ entry }: { entry: SessionEntry }) {
               <li
                 key={virtual.key}
                 ref={virtualizer.measureElement}
-                className="absolute inset-x-0 top-0 flex flex-col gap-1 border-b border-border/50 py-2.5 sm:grid sm:grid-cols-[6.5rem_5rem_1fr] sm:gap-x-3 sm:py-2"
+                className="absolute inset-x-0 top-0 flex flex-col gap-1 border-b border-separator-border py-2.5 sm:grid sm:grid-cols-[6.5rem_5rem_1fr] sm:gap-x-3 sm:py-2"
                 data-index={virtual.index}
                 data-timeline-kind={row.kind}
                 style={{ transform: `translateY(${String(virtual.start)}px)` }}
               >
-                <div className="flex items-center gap-2 text-[11px] text-muted-foreground sm:contents sm:text-[13px]">
+                <div className="flex items-center gap-2 text-caption-1-regular text-text-tertiary sm:contents sm:text-body-2-regular">
                   <time className="whitespace-nowrap tabular-nums" dateTime={new Date(row.atMs).toISOString()}>
                     {new Date(row.atMs).toLocaleTimeString()}
                   </time>
                   <span>{KIND_LABEL[row.kind]}</span>
                 </div>
-                <span className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{describe(row, name)}</span>
+                <span className="min-w-0 whitespace-pre-wrap break-words text-text-primary [overflow-wrap:anywhere]">{describe(row, name)}</span>
               </li>
             )
           })}
@@ -135,20 +135,21 @@ export function TimelineDialog() {
   const entry = placesStore.use((state) => (target === null ? undefined : state.sessions.get(target)))
 
   return (
-    <Dialog
-      open={entry !== undefined}
+    <Modal
+      isOpen={entry !== undefined}
+      size="xl"
       onOpenChange={(open) => {
         if (!open) timelineStore.set(null)
       }}
     >
-      <DialogContent className="w-[720px] p-5" data-dialog="timeline">
-        {entry === undefined ? null : (
-          <>
-            <DialogTitle className="mb-3 text-[15px] font-medium break-words">Timeline of {entry.session.name}</DialogTitle>
+      {entry === undefined ? null : (
+        <div className="flex min-h-0 flex-col gap-2" data-dialog="timeline">
+          <ModalHeader title={`Timeline of ${entry.session.name}`} />
+          <ModalBody>
             <TimelineList key={entry.key} entry={entry} />
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+          </ModalBody>
+        </div>
+      )}
+    </Modal>
   )
 }

@@ -1,16 +1,15 @@
+import { RiGlobalLine, RiPencilLine } from "@remixicon/react"
 import { useState } from "react"
 
-import { GlobeIcon } from "@/components/animate-ui/icons/globe"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PencilIcon } from "@/components/animate-ui/icons/pencil"
 import { MangoLogo } from "@/components/brand/mango-logo"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
+import { Chip } from "@/components/base/badges/chip"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
+import { Input } from "@/components/base/input/input"
 import { keepPlaces, shownBotStore } from "@/bots/store"
 import { saveHost, type PlaceSnapshot, type Settings } from "@/lib/ipc"
 import { placeDot, placeText } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import { pruneGone } from "@/state/workspace"
 import { disposeGone } from "@/terminal/warm-terminals"
 
@@ -55,25 +54,25 @@ export function MobileHostSetup({
   }
 
   return (
-    <div className="mobile-scroll flex min-h-0 flex-1 flex-col items-center overflow-y-auto bg-black px-5 py-8" data-screen="mobile-host-setup">
-      <div className="my-auto w-full max-w-sm rounded-3xl border border-white/[0.11] bg-[#111114] p-6 shadow-2xl">
+    <div className="mobile-scroll flex min-h-0 flex-1 flex-col items-center overflow-y-auto bg-background-full px-5 py-8" data-screen="mobile-host-setup">
+      <div className="my-auto w-full max-w-sm rounded-3xl border border-separator-border bg-background-secondary-default p-6 shadow-card">
         <div className="mb-5 flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-2xl bg-white/[0.08]">
-            <MangoLogo className="size-6 text-white" />
+          <div className="flex size-10 items-center justify-center rounded-2xl bg-background-tertiary-default">
+            <MangoLogo className="size-6" />
           </div>
           <div className="min-w-0 flex-1">
-            <h1 className="text-[18px] font-semibold tracking-tight text-white">Connect to Host</h1>
-            <p className="text-[12px] text-white/55">Mango on iOS connects directly to your Host over Tailscale.</p>
+            <h1 className="text-title-3-semibold text-text-primary">Connect to Host</h1>
+            <p className="text-body-2-regular text-text-secondary">Mango on iOS connects directly to your Host over Tailscale.</p>
           </div>
         </div>
 
         {host ? (
-          <div className="mb-4 flex items-center justify-between rounded-xl border border-white/[0.08] bg-black/50 px-3 py-2">
-            <span className="truncate text-[13px] font-medium text-white">{host.label}</span>
-            <Badge className="border-white/[0.12] bg-white/[0.04] text-white/85" variant="outline">
-              <span className={cn("size-1.5 rounded-full", placeDot(host))} />
+          <div className="mb-4 flex items-center justify-between rounded-xl bg-background-tertiary-default px-3 py-2">
+            <span className="truncate text-body-medium text-text-primary">{host.label}</span>
+            <Chip className="gap-1.5" color="gray" variant="caption">
+              <span className={cx("size-1.5 rounded-full", placeDot(host))} />
               {placeText(host)}
-            </Badge>
+            </Chip>
           </div>
         ) : null}
 
@@ -85,56 +84,42 @@ export function MobileHostSetup({
             void submit()
           }}
         >
-          <label className="flex flex-col gap-1.5">
-            <span className="flex items-center gap-1.5 text-[12px] font-medium text-white/65">
-              <GlobeIcon size={13} />
-              Tailscale IP or address
-            </span>
-            <Input
-              autoCapitalize="none"
-              autoCorrect="off"
-              inputMode="url"
-              name="address"
-              placeholder="100.64.0.7 or 100.64.0.7:62646"
-              value={address}
-              onChange={(event) => {
-                setAddress(event.target.value)
-              }}
-            />
-          </label>
-
-          <label className="flex flex-col gap-1.5">
-            <span className="flex items-center gap-1.5 text-[12px] font-medium text-white/65">
-              <PencilIcon size={13} />
-              Host label
-            </span>
-            <Input
-              autoCapitalize="none"
-              autoCorrect="off"
-              name="name"
-              placeholder="vps"
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value)
-              }}
-            />
-          </label>
+          <Input
+            autoCapitalize="none"
+            autoCorrect="off"
+            inputMode="url"
+            label="Tailscale IP or address"
+            leadingIcon={RiGlobalLine}
+            name="address"
+            placeholder="100.64.0.7 or 100.64.0.7:62646"
+            value={address}
+            onChange={setAddress}
+          />
+          <Input
+            autoCapitalize="none"
+            autoCorrect="off"
+            label="Host label"
+            leadingIcon={RiPencilLine}
+            name="name"
+            placeholder="vps"
+            value={name}
+            onChange={setName}
+          />
 
           {settings?.hostError ? (
-            <p className="text-[12px] break-words text-red-400" role="alert">
+            <p className="text-body-2-regular break-words text-text-destructive" role="alert">
               {settings.hostError}
             </p>
           ) : null}
 
           {feedback ? (
-            <p className={cn("text-[12px] break-words", feedback.ok ? "text-emerald-400" : "text-red-400")} role="status">
+            <p className={cx("text-body-2-regular break-words", feedback.ok ? "text-state-success-text" : "text-text-destructive")} role="status">
               {feedback.text}
             </p>
           ) : null}
 
           <div className="mt-1 flex justify-end">
-            <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
-              {busy ? <LoaderIcon animate loop size={13} /> : null}
+            <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit" leadingIcon={busy ? PendingGlyph : undefined}>
               {busy ? "Connecting…" : "Save & Connect"}
             </Button>
           </div>

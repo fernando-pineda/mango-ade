@@ -1,15 +1,15 @@
+import { RiTerminalBoxLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
 import { newAgent, newBotWorker } from "@/actions"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { PlaceSwitch } from "@/components/place-switch"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
+import { Input } from "@/components/base/input/input"
+import { Modal, ModalBody, ModalFooter, ModalHeader, useModalClose } from "@/components/base/modal/modal"
 import { agentProviders, type AgentProvider, type PlaceId, type ProviderAuthStatus } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import { ProgramIcon } from "@/sidebar/programs"
 import type { SessionKind } from "@/state/new-session"
 import { placesStore } from "@/state/places"
@@ -17,6 +17,11 @@ import { placesStore } from "@/state/places"
 import { DirectoryField, usePlaceHome } from "./directory-field"
 
 const CUSTOM_PROVIDER = "__custom__"
+
+const TILE =
+  "flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-start text-body-2-regular outline-none transition-colors focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+const TILE_ACTIVE = "border-foreground-icon-secondary bg-background-tertiary-default text-text-primary hover:bg-background-tertiary-default"
+const TILE_IDLE = "border-separator-border bg-background-full text-text-primary hover:bg-background-secondary-hover"
 
 export type AuthBadge = {
   label: string
@@ -29,26 +34,26 @@ export function authBadge(status: ProviderAuthStatus): AuthBadge {
     case "signed_in":
       return {
         label: "Signed in",
-        dotClass: "bg-emerald-500",
-        textClass: "text-emerald-600 dark:text-emerald-400",
+        dotClass: "bg-lime-500",
+        textClass: "text-state-success-text",
       }
     case "signed_out":
       return {
         label: "Sign in needed",
-        dotClass: "bg-amber-500",
-        textClass: "text-amber-600 dark:text-amber-400",
+        dotClass: "bg-yellow-500",
+        textClass: "text-status-yellow-text",
       }
     case "unknown":
       return {
         label: "Installed",
-        dotClass: "bg-sky-500",
-        textClass: "text-muted-foreground",
+        dotClass: "bg-blue-500",
+        textClass: "text-text-secondary",
       }
     case "not_installed":
       return {
         label: "Not installed",
-        dotClass: "bg-muted-foreground/40",
-        textClass: "text-muted-foreground/70",
+        dotClass: "bg-foreground-icon-tertiary/40",
+        textClass: "text-text-tertiary",
       }
   }
 }
@@ -94,14 +99,12 @@ export function ProviderPicker({
   selectedId,
   onSelectProvider,
   onSelectCustom,
-  darkSurface = false,
 }: {
   providers: readonly AgentProvider[]
   loading: boolean
   selectedId: string
   onSelectProvider: (provider: AgentProvider) => void
   onSelectCustom: () => void
-  darkSurface?: boolean
 }) {
   const [hintProvider, setHintProvider] = useState<AgentProvider | null>(null)
   const selectedProvider = providers.find((item) => item.id === selectedId) ?? null
@@ -115,32 +118,18 @@ export function ProviderPicker({
   return (
     <div className="flex flex-col gap-1.5" data-slot="provider-picker">
       <div className="flex items-center justify-between">
-        <span className={cn("text-[12px]", darkSurface ? "text-white/60" : "text-muted-foreground")}>Provider</span>
-        {loading ? (
-          <span className={cn("text-[11px]", darkSurface ? "text-white/40" : "text-muted-foreground/70")}>
-            Detecting…
-          </span>
-        ) : null}
+        <span className="text-body-medium text-text-primary">Provider</span>
+        {loading ? <span className="text-caption-1-regular text-text-tertiary">Detecting…</span> : null}
       </div>
-      <div className={cn("grid grid-cols-1 gap-1.5 sm:grid-cols-2", darkSurface && "max-h-56 overflow-y-auto pr-0.5")}>
+      <div className="grid max-h-56 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
         {providers.map((provider) => {
           const active = selectedId === provider.id
           const badge = authBadge(provider.authStatus)
           return (
-            <Button
+            <button
               key={provider.id}
               aria-pressed={active}
-              className={cn(
-                "h-auto w-full justify-between gap-2 px-2.5 py-2 text-left text-[12px] font-normal",
-                provider.installed ? "cursor-pointer" : "opacity-55",
-                active
-                  ? darkSurface
-                    ? "border-white/40 bg-white/12 text-white hover:bg-white/15 hover:text-white"
-                    : "border-foreground/30 bg-accent text-foreground hover:bg-accent"
-                  : darkSurface
-                    ? "border-white/10 bg-white/[0.03] text-white/85 hover:border-white/20 hover:bg-white/[0.06] hover:text-white"
-                    : "border-border/70 bg-background hover:border-border hover:bg-accent/50",
-              )}
+              className={cx(TILE, provider.installed ? "cursor-pointer" : "opacity-55", active ? TILE_ACTIVE : TILE_IDLE)}
               data-auth-status={provider.authStatus}
               data-provider-id={provider.id}
               title={
@@ -151,7 +140,6 @@ export function ProviderPicker({
                     : "Not installed"
               }
               type="button"
-              variant="outline"
               onClick={() => {
                 if (!provider.installed) {
                   setHintProvider(provider)
@@ -165,30 +153,20 @@ export function ProviderPicker({
                 <span className="shrink-0">
                   <ProgramIcon program={provider.program} size={14} />
                 </span>
-                <span className="truncate font-medium">{provider.label}</span>
+                <span className="truncate">{provider.label}</span>
               </span>
-              <span className={cn("flex shrink-0 items-center gap-1 text-[10px]", badge.textClass)}>
-                <span className={cn("size-1.5 rounded-full", badge.dotClass)} />
+              <span className={cx("flex shrink-0 items-center gap-1 text-caption-2-medium", badge.textClass)}>
+                <span className={cx("size-1.5 rounded-full", badge.dotClass)} />
                 <span>{badge.label}</span>
               </span>
-            </Button>
+            </button>
           )
         })}
-        <Button
+        <button
           aria-pressed={selectedId === CUSTOM_PROVIDER}
-          className={cn(
-            "h-auto w-full cursor-pointer justify-between gap-2 px-2.5 py-2 text-left text-[12px] font-normal",
-            selectedId === CUSTOM_PROVIDER
-              ? darkSurface
-                ? "border-white/40 bg-white/12 text-white hover:bg-white/15 hover:text-white"
-                : "border-foreground/30 bg-accent text-foreground hover:bg-accent"
-              : darkSurface
-                ? "border-white/10 bg-white/[0.03] text-white/85 hover:border-white/20 hover:bg-white/[0.06] hover:text-white"
-                : "border-border/70 bg-background hover:border-border hover:bg-accent/50",
-          )}
+          className={cx(TILE, "cursor-pointer", selectedId === CUSTOM_PROVIDER ? TILE_ACTIVE : TILE_IDLE)}
           data-provider-id="custom"
           type="button"
-          variant="outline"
           onClick={() => {
             setHintProvider(null)
             onSelectCustom()
@@ -196,27 +174,18 @@ export function ProviderPicker({
         >
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="shrink-0">
-              <TerminalIcon size={14} />
+              <RiTerminalBoxLine size={14} />
             </span>
-            <span className="truncate font-medium">Custom command</span>
+            <span className="truncate">Custom command</span>
           </span>
-        </Button>
+        </button>
       </div>
       {activeHint !== null ? (
-        <p className={cn("text-[11px]", darkSurface ? "text-amber-300/90" : "text-muted-foreground")} role="status">
+        <p className="text-caption-1-regular text-text-secondary" role="status">
           {activeHint}
         </p>
       ) : null}
     </div>
-  )
-}
-
-function FieldLabel({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className="text-[12px] text-muted-foreground">{label}</span>
-      {children}
-    </label>
   )
 }
 
@@ -246,6 +215,7 @@ function NewAgentForm({ kind, onDone, worker }: { kind: SessionKind; onDone: () 
   const [line, setLine] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const close = useModalClose()
   const home = usePlaceHome(place)
   const { providers, loading } = useAgentProviders(kind === "agent" ? place : undefined)
   const request = sessionRequest(kind, name, line)
@@ -270,81 +240,84 @@ function NewAgentForm({ kind, onDone, worker }: { kind: SessionKind; onDone: () 
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex min-h-0 flex-col"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
       }}
     >
-      <FieldLabel label="Name">
-        <Input autoFocus name="name" placeholder={kind === "terminal" ? TERMINAL_NAME : "refactor-auth"} value={name} onChange={(event) => { setName(event.target.value) }} />
-      </FieldLabel>
-      <div className="flex flex-col gap-1.5">
-        <span className="text-[12px] text-muted-foreground">Place</span>
-        {worker ? (
-          <span className="text-[13px]" data-worker-place={worker.place}>
-            {places.find((snapshot) => snapshot.place === worker.place)?.label ?? worker.place}
-          </span>
-        ) : places.length === 0 ? (
-          <span className="text-muted-foreground">No place configured.</span>
-        ) : (
-          <PlaceSwitch
-            places={places}
-            value={place}
-            onValueChange={(next) => {
-              setPlace(next)
-              setCwd("")
-              setSelectedProvider(CUSTOM_PROVIDER)
-            }}
-          />
-        )}
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <span className="text-[12px] text-muted-foreground">Directory</span>
-        {place === undefined ? (
-          <Input disabled placeholder="Home directory" />
-        ) : (
-          <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
-        )}
-      </div>
-      {kind === "terminal" ? null : (
-        <>
-          <ProviderPicker
-            loading={loading}
-            providers={providers}
-            selectedId={selectedProvider}
-            onSelectCustom={() => {
-              setSelectedProvider(CUSTOM_PROVIDER)
-              setLine("")
-            }}
-            onSelectProvider={(provider) => {
-              setSelectedProvider(provider.id)
-              setLine(provider.defaultCommand.join(" "))
-            }}
-          />
-          <FieldLabel label="Command">
+      <ModalBody className="flex flex-col gap-4">
+        <Input autoFocus label="Name" name="name" placeholder={kind === "terminal" ? TERMINAL_NAME : "refactor-auth"} value={name} onChange={setName} />
+        <div className="flex flex-col gap-1.5">
+          <span className="text-body-medium text-text-primary">Place</span>
+          {worker ? (
+            <span className="text-body-regular text-text-primary" data-worker-place={worker.place}>
+              {places.find((snapshot) => snapshot.place === worker.place)?.label ?? worker.place}
+            </span>
+          ) : places.length === 0 ? (
+            <span className="text-text-secondary">No place configured.</span>
+          ) : (
+            <PlaceSwitch
+              places={places}
+              value={place}
+              onValueChange={(next) => {
+                setPlace(next)
+                setCwd("")
+                setSelectedProvider(CUSTOM_PROVIDER)
+              }}
+            />
+          )}
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-body-medium text-text-primary">Directory</span>
+          {place === undefined ? (
+            <Input aria-label="Directory" isDisabled placeholder="Home directory" />
+          ) : (
+            <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
+          )}
+        </div>
+        {kind === "terminal" ? null : (
+          <>
+            <ProviderPicker
+              loading={loading}
+              providers={providers}
+              selectedId={selectedProvider}
+              onSelectCustom={() => {
+                setSelectedProvider(CUSTOM_PROVIDER)
+                setLine("")
+              }}
+              onSelectProvider={(provider) => {
+                setSelectedProvider(provider.id)
+                setLine(provider.defaultCommand.join(" "))
+              }}
+            />
             <Input
+              label="Command"
               name="command"
               placeholder="Login shell"
               value={line}
-              onChange={(event) => {
-                const next = event.target.value
+              onChange={(next) => {
                 setLine(next)
                 const matched = providers.find((item) => item.installed && item.defaultCommand.join(" ") === next.trim())
                 setSelectedProvider(matched ? matched.id : CUSTOM_PROVIDER)
               }}
             />
-          </FieldLabel>
-        </>
-      )}
-      {error !== null ? <p className="text-destructive" role="alert">{error}</p> : null}
-      <div className="flex justify-end gap-2">
-        <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
-        <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
-          {busy ? <LoaderIcon animate loop size={13} /> : null}
+          </>
+        )}
+        {error !== null ? (
+          <p className="text-text-destructive" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </ModalBody>
+      <ModalFooter>
+        <Button variant="secondary" onClick={close}>
+          Cancel
+        </Button>
+        <Button aria-busy={busy || undefined} disabled={!ready || busy} leadingIcon={busy ? PendingGlyph : undefined} type="submit">
           {busy ? "Starting…" : kind === "terminal" ? "Start terminal" : "Start agent"}
         </Button>
-      </div>
+      </ModalFooter>
     </form>
   )
 }
@@ -361,20 +334,16 @@ export function NewAgentDialog({
   worker?: WorkerTarget | null
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[460px] p-5">
-        <DialogTitle className="mb-4 text-[15px] font-medium">
-          {sessionTitle(kind, worker !== null)}
-        </DialogTitle>
-        <NewAgentForm
-          key={worker ? `${worker.place}:${String(worker.bot)}` : `new-${kind}`}
-          kind={worker ? "agent" : kind}
-          worker={worker}
-          onDone={() => {
-            onOpenChange(false)
-          }}
-        />
-      </DialogContent>
-    </Dialog>
+    <Modal isOpen={open} size="md" onOpenChange={onOpenChange}>
+      <ModalHeader title={sessionTitle(kind, worker !== null)} />
+      <NewAgentForm
+        key={worker ? `${worker.place}:${String(worker.bot)}` : `new-${kind}`}
+        kind={worker ? "agent" : kind}
+        worker={worker}
+        onDone={() => {
+          onOpenChange(false)
+        }}
+      />
+    </Modal>
   )
 }

@@ -16,13 +16,13 @@ import { ConnectionBanner } from "@/shell/connection-banner"
 import { ZoomToast } from "@/shell/zoom-toast"
 import { installShortcuts } from "@/install-shortcuts"
 import { AgentsSidebar } from "@/sidebar/agents-sidebar"
-import { viewStore } from "@/state/view"
+import { closeSettings, viewStore, workspaceViewStore } from "@/state/view"
 import { ShownTab, useShownTab } from "@/tabs/shown-tab"
 import { AgentTabStrip } from "@/tabs/tab-strip"
 import { TerminalArea } from "@/terminal/terminal-area"
 import { TimelineDialog } from "@/timeline/timeline-dialog"
 import { VaultScreen } from "@/vault/vault-screen"
-import { SettingsScreen } from "@/settings/settings-screen"
+import { SettingsModal } from "@/settings/settings-modal"
 
 const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default: module.BotView })))
 
@@ -30,7 +30,8 @@ function DesktopApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const newSession = useNewSession()
   const workerRequest = botWorkerStore.use((current) => current)
-  const view = viewStore.use((current) => current)
+  const settingsOpen = viewStore.use((current) => current === "settings")
+  const view = workspaceViewStore.use((current) => current)
   const shownTab = useShownTab()
 
   useEffect(
@@ -42,9 +43,9 @@ function DesktopApp() {
   )
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full gap-3 bg-background-full p-3" data-tauri-drag-region>
       <AgentsSidebar />
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-3xl border border-separator-border bg-background-secondary-default">
         <DaemonStartupBanner />
         <div className="min-h-0 flex-1">
           <div className={view === "terminals" ? "flex h-full flex-col" : "hidden"}>
@@ -62,12 +63,12 @@ function DesktopApp() {
             </Suspense>
           ) : null}
           {view === "vault" ? <VaultScreen /> : null}
-          {view === "settings" ? <SettingsScreen /> : null}
         </div>
         <ModsFooter />
       </main>
       <ConnectionBanner />
       <ZoomToast />
+      <SettingsModal open={settingsOpen} onClose={closeSettings} />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       <NewAgentDialog
         kind={newSession.kind}

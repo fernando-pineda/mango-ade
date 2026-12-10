@@ -1,16 +1,7 @@
+import { RiAlertLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Button } from "@/components/ui/button"
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemMedia,
-  ItemTitle,
-} from "@/components/ui/item"
+import { NoticeCard } from "@/components/notice-card"
 import {
   loadLocalDaemonIssue,
   onLocalDaemonIssue,
@@ -36,47 +27,29 @@ export function DaemonStartupNotice({
       : "Local daemon failed to start"
 
   return (
-    <div className="px-4 pt-3">
-      <Item
-        className="items-start border-destructive/40 bg-destructive/10 text-foreground"
+    <div className="px-3 pt-3">
+      <NoticeCard
         data-daemon-startup-banner={issue.kind}
-        role="alert"
-        variant="outline"
-      >
-        <ItemMedia className="text-destructive" variant="icon">
-          <TriangleAlertIcon aria-hidden size={16} />
-        </ItemMedia>
-        <ItemContent className="min-w-0 gap-1">
-          <ItemTitle className="w-full line-clamp-none font-semibold text-foreground">
-            {title}
-          </ItemTitle>
-          <ItemDescription className="line-clamp-none text-foreground/85">
+        description={
+          <>
             {issue.kind === "appTranslocated" ? (
               <>
                 {"Move Mango.app to /Applications or ~/Applications and relaunch it so the local daemon can start. "}
-                <span className="font-mono text-xs text-muted-foreground">{`Path: ${issue.path}`}</span>
+                <span className="font-mono text-body-2-regular text-text-secondary">{`Path: ${issue.path}`}</span>
               </>
             ) : (
               issue.message
             )}
-          </ItemDescription>
-          <p className="font-mono text-xs text-muted-foreground break-all">{`Log: ${logPath}`}</p>
-        </ItemContent>
-        {onDismiss ? (
-          <ItemActions className="-mt-1 -mr-1 shrink-0">
-            <Button
-              aria-label="Dismiss daemon startup warning"
-              className="rounded-full text-muted-foreground hover:text-foreground"
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-              onClick={onDismiss}
-            >
-              <XIcon aria-hidden size={14} />
-            </Button>
-          </ItemActions>
-        ) : null}
-      </Item>
+            <span className="mt-1 block font-mono text-body-2-regular break-all text-text-tertiary">{`Log: ${logPath}`}</span>
+          </>
+        }
+        dismissLabel="Dismiss daemon startup warning"
+        icon={RiAlertLine}
+        role="alert"
+        title={title}
+        tone="error"
+        onDismiss={onDismiss}
+      />
     </div>
   )
 }

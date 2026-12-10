@@ -1,7 +1,7 @@
 import { useState, type Ref } from "react"
 
 import { renameTo } from "@/actions"
-import { Input } from "@/components/ui/input"
+import { Input } from "@/components/base/input/input"
 import { report } from "@/lib/report"
 import type { SessionEntry } from "@/state/places"
 
@@ -30,21 +30,22 @@ export function RenameField({ entry, ref, onDone }: { entry: SessionEntry; ref: 
   return (
     <Input
       ref={ref}
-      aria-invalid={invalid || undefined}
       aria-label="Session name"
-      className="h-6 min-w-0 flex-1 px-2 py-0 text-[13px] md:text-[13px]"
+      className="min-w-0 flex-1"
       data-rename={entry.key}
+      fieldClassName="h-6 py-0"
+      isInvalid={invalid}
+      size="small"
       value={name}
       onBlur={onDone}
-      onChange={(event) => {
-        setName(event.target.value)
+      onChange={(value) => {
+        setName(value)
         setInvalid(false)
       }}
       onFocus={(event) => {
         event.currentTarget.select()
       }}
       onKeyDown={(event) => {
-        event.stopPropagation()
         if (event.key === "Enter" && !saving) void save()
         if (event.key === "Escape") onDone()
       }}

@@ -7,7 +7,6 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }))
 
-import { Dialog } from "@/components/ui/dialog"
 
 import { BotHeaderActions } from "./bot-view"
 import {
@@ -37,25 +36,23 @@ const SAMPLE_TASK: ScheduledTask = {
 
 function renderBody(tasks: readonly ScheduledTask[], editing = false, form?: React.ReactNode) {
   return renderToStaticMarkup(
-    <Dialog open>
-      <TasksDialogBody
-        actionError={null}
-        botName="OpsBot"
-        busyTaskIds={new Set()}
-        editing={editing}
-        form={form}
-        loadError={null}
-        loaded
-        loading={false}
-        tasks={tasks}
-        onDeleteTask={noop}
-        onEditTask={noop}
-        onRefresh={noop}
-        onRunTask={noop}
-        onStartCreate={noop}
-        onToggleTask={noop}
-      />
-    </Dialog>,
+    <TasksDialogBody
+      actionError={null}
+      botName="OpsBot"
+      busyTaskIds={new Set()}
+      editing={editing}
+      form={form}
+      loadError={null}
+      loaded
+      loading={false}
+      tasks={tasks}
+      onDeleteTask={noop}
+      onEditTask={noop}
+      onRefresh={noop}
+      onRunTask={noop}
+      onStartCreate={noop}
+      onToggleTask={noop}
+    />,
   )
 }
 
@@ -123,7 +120,7 @@ describe("TasksDialogBody", () => {
   it("disables run while a task is queued", () => {
     const html = renderBody([{ ...SAMPLE_TASK, lastStatus: "queued" }])
     expect(html).toContain("Queued")
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Run<\/button>/)
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(?:<[^>]+>)*Run(?:<\/[^>]+>)*<\/button>/)
   })
 
   it("renders the empty state without a Composio gate", () => {

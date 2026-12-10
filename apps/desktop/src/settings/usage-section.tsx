@@ -1,16 +1,15 @@
+import { RiDashboard3Line, RiRefreshLine } from "@remixicon/react"
 import { useEffect, useState, type ReactNode } from "react"
 
-import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
 import { PlaceSwitch } from "@/components/place-switch"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
+import { Input } from "@/components/base/input/input"
+import { Switch } from "@/components/base/switch/switch"
 import { saveUsageCommand, saveUsageShown, type PlaceId } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { report } from "@/lib/report"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import { forgetReading, readingsStore, type Reading } from "@/mods/bundled/subscription-usage/footer"
 import { KINDS, type Kind } from "@/mods/bundled/subscription-usage/providers"
 import { checkAgain, setupStore, statusOf, type UsageSettings } from "@/mods/bundled/subscription-usage/setup"
@@ -43,7 +42,7 @@ function shownLine(hidden: boolean, place: PlaceId, reading: Reading | undefined
 function Status({ line, children }: { line: Line; children?: ReactNode }) {
   return (
     <span className="flex flex-col gap-0.5">
-      <span className={cn(line.tone === "error" ? "text-destructive" : "text-muted-foreground")}>{line.text}</span>
+      <span className={cx(line.tone === "error" ? "text-text-destructive" : "text-text-secondary")}>{line.text}</span>
       {children}
     </span>
   )
@@ -68,9 +67,9 @@ function ShownSwitch({ id, name, settings, disabled, toggle }: { id: string; nam
   return (
     <Switch
       aria-label={`Show ${name}`}
-      checked={!disabled && !settings.hidden.includes(id)}
-      disabled={disabled}
-      onCheckedChange={(checked) => {
+      isSelected={!disabled && !settings.hidden.includes(id)}
+      isDisabled={disabled}
+      onChange={(checked) => {
         toggle(id, checked)
       }}
     />
@@ -97,7 +96,7 @@ function KnownRow({ id, kind, toggle }: { id: string; kind: Kind; toggle: (id: s
     )
   }
   if (kind.standard === undefined) {
-    return row({ text: "Needs a command", tone: "muted" }, <ShownSwitch disabled id={id} name={kind.name} settings={settings} toggle={toggle} />, <span className="text-muted-foreground">{MISTRAL_HINT}</span>)
+    return row({ text: "Needs a command", tone: "muted" }, <ShownSwitch disabled id={id} name={kind.name} settings={settings} toggle={toggle} />, <span className="text-text-secondary">{MISTRAL_HINT}</span>)
   }
   const status = statusOf(kind.standard, scans)
   const off = <ShownSwitch disabled id={id} name={kind.name} settings={settings} toggle={toggle} />
@@ -111,9 +110,8 @@ function KnownRow({ id, kind, toggle }: { id: string; kind: Kind; toggle: (id: s
         { text: `add the vault entry ${status.entry} on ${label(status.place)}`, tone: "muted" },
         <Button
           data-usage-vault={status.entry}
-          size="sm"
-          type="button"
-          variant="outline"
+          variant="secondary"
+          size="small"
           onClick={() => {
             vaultRequestStore.set({ place: status.place, name: status.entry })
             viewStore.set("vault")
@@ -132,9 +130,8 @@ function KnownRow({ id, kind, toggle }: { id: string; kind: Kind; toggle: (id: s
 function RemoveCommand({ id }: { id: string }) {
   return (
     <Button
-      size="sm"
-      type="button"
-      variant="destructive"
+      variant="danger"
+      size="small"
       onClick={() => {
         forgetReading(id)
         saveUsageCommand(id, null).catch(report)
@@ -152,7 +149,7 @@ function CustomRow({ id, name, place, removable, toggle }: { id: string; name: s
   const label = useLabels()
   const line = shownLine(settings.hidden.includes(id), source ?? place, reading, label)
   return (
-    <SettingsRow data-usage-row={id} detail={<Status line={line} />} icon={<GaugeIcon size={16} />} title={name}>
+    <SettingsRow data-usage-row={id} detail={<Status line={line} />} icon={<RiDashboard3Line size={16} />} title={name}>
       <span className="flex items-center gap-3">
         {removable ? <RemoveCommand id={id} /> : null}
         <ShownSwitch id={id} name={name} settings={settings} toggle={toggle} />
@@ -182,7 +179,7 @@ function AddCommandRow() {
   return (
     <SettingsRow
       data-usage-add=""
-      detail={<span className={cn(problem ?? error ? "text-destructive" : "text-muted-foreground")}>{problem ?? error ?? 'One shell line that prints {"items": [{"label", "text", "percent", "detail"}]}.'}</span>}
+      detail={<span className={cx(problem ?? error ? "text-text-destructive" : "text-text-secondary")}>{problem ?? error ?? 'One shell line that prints {"items": [{"label", "text", "percent", "detail"}]}.'}</span>}
       footer={
         <form
           className="flex w-full flex-wrap items-center gap-2"
@@ -201,15 +198,15 @@ function AddCommandRow() {
             )
           }}
         >
-          <Input aria-label="Name" className="w-28 shrink-0" name="usage-name" placeholder="Name" value={name} onChange={(event) => { setName(event.target.value) }} />
+          <Input aria-label="Name" className="w-28 shrink-0" name="usage-name" placeholder="Name" value={name} onChange={(value) => { setName(value) }} />
           <PlaceSwitch places={places} value={place} onValueChange={setChosen} />
-          <Input aria-label="Command" className="min-w-48 flex-1" name="usage-command" placeholder="my-usage --json" spellCheck={false} value={command} onChange={(event) => { setCommand(event.target.value) }} />
-          <Button disabled={!ready} type="submit">
+          <Input aria-label="Command" className="min-w-48 flex-1" name="usage-command" placeholder="my-usage --json" spellCheck="false" value={command} onChange={(value) => { setCommand(value) }} />
+          <Button disabled={!ready} type="submit" size="small">
             Add
           </Button>
         </form>
       }
-      icon={<GaugeIcon size={16} />}
+      icon={<RiDashboard3Line size={16} />}
       title="Add a command"
     />
   )
@@ -235,30 +232,29 @@ export function UsageSection() {
   return (
     <div className="max-w-2xl" data-usage-section="">
       <SectionTitle detail="Subscription usage shown in the footer. Providers found on a machine show without setup." title="Usage" />
-      {[modError, error].flatMap((problem) => (problem === null ? [] : [<p key={problem} className="mb-4 break-words text-destructive">{problem}</p>]))}
+      {[modError, error].flatMap((problem) => (problem === null ? [] : [<p key={problem} className="mb-4 break-words text-text-destructive">{problem}</p>]))}
       <SettingsGroup title="Machines">
         <SettingsRow
           detail={
             unchecked.length > 0 ? (
-              <span className="text-destructive">{unchecked.join(" ")}</span>
+              <span className="text-text-destructive">{unchecked.join(" ")}</span>
             ) : (
               "Looks for the programs and vault entries on each connected machine."
             )
           }
-          icon={<RefreshCwIcon size={16} />}
+          icon={<RiRefreshLine size={16} />}
           title="Check again"
         >
           <Button
             aria-busy={checking || undefined}
             disabled={checking}
-            size="sm"
-            type="button"
+            size="small"
+            leadingIcon={checking ? PendingGlyph : undefined}
             onClick={() => {
               readingsStore.set(new Map())
               void checkAgain()
             }}
           >
-            {checking ? <LoaderIcon animate loop size={13} /> : null}
             {checking ? "Checking…" : "Check again"}
           </Button>
         </SettingsRow>

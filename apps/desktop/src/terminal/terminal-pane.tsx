@@ -1,9 +1,9 @@
+import { RiErrorWarningLine, RiUpload2Line } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
-import { UploadIcon } from "@/components/animate-ui/icons/upload"
-import { HaloPolishedNotification } from "@/components/ui/halo-notification"
-import { HaloProgress } from "@/components/ui/halo-progress"
+import { ProgressBar } from "@/components/base/progress/progress"
+import { NoticeCard } from "@/components/notice-card"
 import { formatSize } from "./format-size"
 import { takeoverSession, type PlaceId } from "@/lib/ipc"
 import { report } from "@/lib/report"
@@ -22,32 +22,33 @@ function PasteStatus({ state }: { state: PasteState | undefined }) {
           <motion.div
             key="uploading"
             animate={{ opacity: 1, y: 0 }}
-            className="flex w-96 max-w-full items-center gap-3 rounded-lg border border-border/80 bg-popover/90 px-3 py-2 shadow-lg backdrop-blur-md"
+            className="flex w-96 max-w-full items-center gap-3 rounded-2xl border border-border-button-default bg-background-primary-default px-3 py-2.5 shadow-dropdown"
             exit={{ opacity: 0, y: 12 }}
             initial={{ opacity: 0, y: 12 }}
             role="status"
           >
-            <UploadIcon className="shrink-0 text-muted-foreground" size={14} />
+            <RiUpload2Line className="shrink-0 text-text-secondary" size={14} />
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className="flex min-w-0 items-baseline gap-2">
                 <span className="min-w-0 flex-1 truncate">{state.progress.name}</span>
-                <span className="shrink-0 text-[12px] text-muted-foreground tabular-nums">
+                <span className="shrink-0 text-body-2-regular text-text-secondary tabular-nums">
                   {formatSize(state.progress.sent)} of {formatSize(state.progress.total)}
                 </span>
               </div>
-              <HaloProgress aria-label={`Uploading ${state.progress.name}`} max={Math.max(state.progress.total, 1)} value={state.progress.sent} />
+              <ProgressBar aria-label={`Uploading ${state.progress.name}`} maxValue={Math.max(state.progress.total, 1)} size="sm" value={state.progress.sent} />
             </div>
           </motion.div>
         ) : state?.kind === "failed" ? (
-          <HaloPolishedNotification
+          <motion.div
             key="failed"
-            className="w-96 max-w-full [&_p]:wrap-anywhere"
-            description={state.reason}
-            messageKey={String(state.token)}
-            politeness="alert"
-            rimVariant="destructive"
-            title="Paste failed"
-          />
+            animate={{ opacity: 1, y: 0 }}
+            className="w-96 max-w-full"
+            exit={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 12 }}
+            role="alert"
+          >
+            <NoticeCard className="[&_div]:wrap-anywhere" description={state.reason} icon={RiErrorWarningLine} title="Paste failed" tone="error" />
+          </motion.div>
         ) : null}
       </AnimatePresence>
     </div>
@@ -125,10 +126,10 @@ export function TerminalPane({
   }
 
   return (
-    <div className="relative size-full bg-[#1c1c1c]" style={{ padding: PANE_PADDING_PX }}>
+    <div className="relative size-full bg-terminal-background" style={{ padding: PANE_PADDING_PX }}>
       <div ref={slot} className="size-full" />
       {(condition === "lost" && placeStatus !== "updating") || condition === "ended" ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/60 text-muted-foreground">
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background-full/60 text-text-secondary">
           {condition === "lost" ? "Reconnecting" : "Session ended"}
         </div>
       ) : null}

@@ -418,6 +418,10 @@ const harness = vi.hoisted(() => {
       return this.documentElement.querySelector(selector)
     }
 
+    getElementById(id: string): FakeElement | null {
+      return this.documentElement.querySelectorAll("*").find((element) => element.getAttribute("id") === id) ?? null
+    }
+
     querySelectorAll(selector: string): FakeElement[] {
       return this.documentElement.querySelectorAll(selector)
     }
@@ -459,7 +463,9 @@ const harness = vi.hoisted(() => {
 
   const win = {
     location: { search: "" },
+    innerWidth: 390,
     innerHeight: 844,
+    screen: { width: 390, height: 844 },
     visualViewport: {
       height: 844,
       offsetTop: 0,
@@ -496,6 +502,8 @@ const harness = vi.hoisted(() => {
   vi.stubGlobal("HTMLElement", FakeElement)
   vi.stubGlobal("Node", FakeNode)
   vi.stubGlobal("SVGElement", FakeElement)
+  vi.stubGlobal("HTMLInputElement", FakeElement)
+  vi.stubGlobal("HTMLTextAreaElement", FakeElement)
   vi.stubGlobal("getComputedStyle", getComputedStyle)
   vi.stubGlobal("IntersectionObserver", noopObserver)
   vi.stubGlobal("ResizeObserver", noopObserver)
@@ -514,7 +522,6 @@ const harness = vi.hoisted(() => {
 })
 
 
-import { Dialog } from "@/components/ui/dialog"
 import type { PlaceSnapshot, Settings } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 
@@ -679,8 +686,8 @@ describe("MachinesSection multi-host", () => {
         await flush()
       })
       await vi.waitFor(() => {
-        const toggle = harness.container.querySelector('[role="switch"]')
-        expect(toggle?.getAttribute("aria-checked")).toBe("true")
+        const toggle = harness.container.querySelector('[role="switch"]') as { checked?: boolean } | null
+        expect(toggle?.checked).toBe(true)
       })
       expect(mocks.localTailscaleAddress.mock.calls.length).toBeGreaterThan(addressCalls)
     } finally {
@@ -793,15 +800,13 @@ describe("MachinesSection multi-host", () => {
     try {
       const toggle = harness.container.querySelector('[aria-label="Remote access over Tailscale"]')
       expect(toggle).not.toBeNull()
-      const checkbox = harness.doc
-        .querySelectorAll("input")
-        .find((el) => el.getAttribute("aria-hidden") === "true")
+      const checkbox = harness.doc.querySelectorAll("input").find((el) => el.getAttribute("role") === "switch")
       expect(checkbox).toBeDefined()
       await act(async () => {
         if (checkbox) {
           const onChange = reactProps(checkbox)?.onChange
           if (!onChange) throw new Error("missing switch onChange")
-          onChange({ target: checkbox, currentTarget: { checked: true }, nativeEvent: {} })
+          onChange({ target: { checked: true }, currentTarget: { checked: true }, nativeEvent: {}, stopPropagation: () => {} })
         }
         await flush()
       })
@@ -821,19 +826,12 @@ describe("MachinesSection multi-host", () => {
 })
 
 describe("Vault EntryForm inputs", () => {
-  it("renders InputGroup password toggle and shadcn Textarea", () => {
-    const html = renderToStaticMarkup(
-      <Dialog open>
-        <EntryForm editing={null} initialName="" place="local" onSaved={() => {}} />
-      </Dialog>,
-    )
+  it("renders the password field with its show toggle and the note textarea", () => {
+    const html = renderToStaticMarkup(<EntryForm editing={null} initialName="" place="local" onSaved={() => {}} />)
 
-    expect(html).toContain('data-slot="input"')
-    expect(html).toContain('data-slot="input-group"')
-    expect(html).toContain('data-align="inline-end"')
+    expect(html).toContain('name="password"')
+    expect(html).toContain('type="password"')
     expect(html).toContain('aria-label="Show password"')
-    expect(html).toContain('data-slot="textarea"')
-    expect(html).not.toContain("halo-input")
-    expect(html).not.toContain("animated-textarea")
+    expect(html).toMatch(/<textarea[^>]*name="note"/)
   })
 })

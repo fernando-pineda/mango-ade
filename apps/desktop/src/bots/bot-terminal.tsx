@@ -1,8 +1,8 @@
+import { RiTerminalBoxLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { Button } from "@/components/ui/button"
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Button } from "@/components/base/buttons/button"
+import { EmptyState } from "@/components/empty-state"
 import type { PlaceId } from "@/lib/ipc"
 import { useDocumentVisible } from "@/lib/visibility"
 import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
@@ -82,18 +82,16 @@ export function BotTerminalStart({ place, bot, disabled = false }: { place: Plac
   const [starting, setStarting] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   return (
-    <Empty className="h-full" data-bot-terminal="none">
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
-          <TerminalIcon size={20} />
-        </EmptyMedia>
-        <EmptyTitle>No terminal yet</EmptyTitle>
-        <EmptyDescription>{failure ?? `Start ${bot.spec.name}'s terminal to work with it.`}</EmptyDescription>
-      </EmptyHeader>
+    <EmptyState
+      className="h-full"
+      data-bot-terminal="none"
+      description={failure ?? `Start ${bot.spec.name}'s terminal to work with it.`}
+      icon={RiTerminalBoxLine}
+      title="No terminal yet"
+    >
       <Button
         aria-busy={starting || undefined}
         disabled={disabled || starting}
-        type="button"
         onClick={() => {
           setStarting(true)
           setFailure(null)
@@ -108,6 +106,6 @@ export function BotTerminalStart({ place, bot, disabled = false }: { place: Plac
       >
         {starting ? "Starting…" : "Start terminal"}
       </Button>
-    </Empty>
+    </EmptyState>
   )
 }

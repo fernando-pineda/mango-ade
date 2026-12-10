@@ -18,7 +18,7 @@ export type LinkHint = {
 const CLICK = IS_MAC ? "⌘-click" : "Ctrl+click"
 const GAP = 2
 const HINT_CLASS =
-  "xterm-hover pointer-events-none absolute z-10 flex max-w-[min(32rem,90%)] items-center gap-2 rounded-md bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10"
+  "xterm-hover pointer-events-none absolute z-10 flex max-w-[min(32rem,90%)] items-center gap-2 rounded-md bg-background-primary-default px-2 py-1 text-xs text-text-primary shadow-md ring-1 ring-border-button-default"
 
 export function linkHint(term: LinkHintTerminal): LinkHint {
   const screen = term.element?.querySelector(".xterm-screen")
@@ -30,7 +30,7 @@ export function linkHint(term: LinkHintTerminal): LinkHint {
   const action = document.createElement("span")
   action.className = "min-w-0 wrap-anywhere"
   const click = document.createElement("span")
-  click.className = "shrink-0 whitespace-nowrap text-muted-foreground"
+  click.className = "shrink-0 whitespace-nowrap text-text-secondary"
   click.textContent = CLICK
   hint.append(action, click)
   screen.append(hint)

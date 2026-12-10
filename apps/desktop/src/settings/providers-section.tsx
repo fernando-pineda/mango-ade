@@ -1,21 +1,16 @@
+import { RiAlertLine, RiCheckLine, RiFileCopyLine, RiRefreshLine, RiRobot2Line, RiTerminalBoxLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
 import { newAgent } from "@/actions"
 import type { Provider } from "@/bots/ipc"
 import { botsStore, checkProviders, loadProviders, setProviderEnabled } from "@/bots/store"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { CheckIcon } from "@/components/animate-ui/icons/check"
-import { CopyIcon } from "@/components/animate-ui/icons/copy"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
+import { Switch } from "@/components/base/switch/switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import { placesStore } from "@/state/places"
 import { vaultRequestStore, viewStore } from "@/state/view"
 
@@ -31,30 +26,30 @@ function firstLine(text: string): string {
 function CommandLine({ place, name, command }: { place: PlaceId; name: string; command: string }) {
   return (
     <span className="flex items-center gap-1" data-provider-command="">
-      <code className="min-w-0 flex-1 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground" title={command}>
+      <code className="min-w-0 flex-1 truncate rounded bg-background-tertiary-default px-1.5 py-0.5 font-mono text-[11px] text-text-primary" title={command}>
         {command}
       </code>
       <button
         aria-label="Copy the command"
-        className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        className="rounded p-1 text-text-secondary transition-colors hover:bg-background-tertiary-default hover:text-text-primary"
         title="Copy"
         type="button"
         onClick={() => {
           void navigator.clipboard.writeText(command)
         }}
       >
-        <CopyIcon animateOnHover size={12} />
+        <RiFileCopyLine size={12} />
       </button>
       <button
         aria-label="Run the command in a new terminal"
-        className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        className="rounded p-1 text-text-secondary transition-colors hover:bg-background-tertiary-default hover:text-text-primary"
         title="Run in a new terminal"
         type="button"
         onClick={() => {
           void newAgent(place, name, null, command)
         }}
       >
-        <TerminalIcon animateOnHover size={12} />
+        <RiTerminalBoxLine size={12} />
       </button>
     </span>
   )
@@ -92,9 +87,9 @@ function Extra({ place, provider }: { place: PlaceId; provider: Provider }) {
 }
 
 function statusIcon(status: Provider["status"]) {
-  if (status.state === "ready") return <CheckIcon size={16} />
-  if (status.state === "turned-off") return <BotIcon size={16} />
-  return <TriangleAlertIcon size={16} />
+  if (status.state === "ready") return <RiCheckLine size={16} />
+  if (status.state === "turned-off") return <RiRobot2Line size={16} />
+  return <RiAlertLine size={16} />
 }
 
 function ProviderRow({
@@ -123,7 +118,7 @@ function ProviderRow({
       data-provider-state={status.state}
       detail={
         <span className="flex flex-col gap-0.5">
-          <span className={cn(line.tone === "error" ? "text-destructive" : "text-muted-foreground")}>{line.text}</span>
+          <span className={cx(line.tone === "error" ? "text-text-destructive" : "text-text-secondary")}>{line.text}</span>
           <Extra place={place} provider={provider} />
         </span>
       }
@@ -134,9 +129,8 @@ function ProviderRow({
         {status.state === "needs-vault-entry" ? (
           <Button
             data-provider-vault={status.entry}
-            size="sm"
-            type="button"
-            variant="outline"
+            variant="secondary"
+            size="small"
             onClick={() => {
               vaultRequestStore.set({ place, name: status.entry })
               viewStore.set("vault")
@@ -147,8 +141,8 @@ function ProviderRow({
         ) : null}
         <Switch
           aria-label={`Turn on ${provider.label}`}
-          checked={status.state !== "turned-off"}
-          onCheckedChange={(checked) => {
+          isSelected={status.state !== "turned-off"}
+          onChange={(checked) => {
             if (checked) {
               onConfirm({
                 title: `Turn on ${provider.label}?`,
@@ -173,12 +167,12 @@ function PlaceProviders({ snapshot, onConfirm }: { snapshot: PlaceSnapshot; onCo
   const error = failure ?? loaded?.providersError ?? null
   return (
     <SettingsGroup data-providers={snapshot.place} title={snapshot.label}>
-      {providers === null && error === null ? <p className="py-2.5 text-muted-foreground">Checking…</p> : null}
+      {providers === null && error === null ? <p className="py-2.5 text-text-secondary">Checking…</p> : null}
       {(providers ?? []).map((provider) => (
         <ProviderRow key={provider.id} provider={provider} snapshot={snapshot} onConfirm={onConfirm} onFailure={setFailure} />
       ))}
       {error === null ? null : (
-        <p className="py-2 break-words text-destructive" role="alert">
+        <p className="py-2 break-words text-text-destructive" role="alert">
           {error}
         </p>
       )}
@@ -200,12 +194,12 @@ export function ProvidersSection() {
     <div className="max-w-2xl" data-settings="providers">
       <SectionTitle detail="The agent programs persistent agents run on. Each machine is checked for the program, its login and its vault entries." title="Providers" />
       <SettingsGroup title="Machines">
-        <SettingsRow detail="Looks for each provider again on every connected machine." icon={<RefreshCwIcon size={16} />} title="Check again">
+        <SettingsRow detail="Looks for each provider again on every connected machine." icon={<RiRefreshLine size={16} />} title="Check again">
           <Button
             aria-busy={checking || undefined}
             disabled={checking}
-            size="sm"
-            type="button"
+            size="small"
+            leadingIcon={checking ? PendingGlyph : undefined}
             onClick={() => {
               setChecking(true)
               void Promise.allSettled(connected.map((snapshot) => checkProviders(snapshot.place))).finally(() => {
@@ -213,12 +207,11 @@ export function ProvidersSection() {
               })
             }}
           >
-            {checking ? <LoaderIcon animate loop size={13} /> : null}
             {checking ? "Checking…" : "Check again"}
           </Button>
         </SettingsRow>
       </SettingsGroup>
-      {connected.length === 0 ? <p className="text-muted-foreground">No machine is connected.</p> : null}
+      {connected.length === 0 ? <p className="text-text-secondary">No machine is connected.</p> : null}
       {connected.map((snapshot) => (
         <PlaceProviders
           key={snapshot.place}

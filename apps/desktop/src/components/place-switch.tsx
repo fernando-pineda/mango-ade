@@ -1,4 +1,4 @@
-import { HaloSegmented } from "@/components/ui/halo-segmented"
+import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { placeChoices } from "@/lib/place-status"
 
@@ -12,14 +12,20 @@ export function PlaceSwitch({
   onValueChange: (place: PlaceId) => void
 }) {
   return (
-    <HaloSegmented
+    <SegmentedControl
+      aria-label="Place"
       className="shrink-0"
-      items={placeChoices(places)}
-      value={value ?? ""}
-      onValueChange={(next) => {
-        const picked = places.find((snapshot) => snapshot.place === next)
+      selectedKeys={value === undefined ? [] : [value]}
+      onSelectionChange={(keys) => {
+        const picked = places.find((snapshot) => keys.has(snapshot.place))
         if (picked) onValueChange(picked.place)
       }}
-    />
+    >
+      {placeChoices(places).map((choice) => (
+        <SegmentedControlItem key={choice.value} id={choice.value} isDisabled={choice.disabled}>
+          {choice.label}
+        </SegmentedControlItem>
+      ))}
+    </SegmentedControl>
   )
 }

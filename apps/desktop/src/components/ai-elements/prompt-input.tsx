@@ -1,3 +1,5 @@
+import { RiArrowUpLine, RiAttachment2, RiCheckboxCircleLine, RiCloseLine, RiFileTextLine, RiPlayLine, RiSlashCommands2, RiStopFill } from "@remixicon/react"
+import { SpinnerGlyph } from "@/components/base/spinner/spinner"
 import { AnimatePresence, motion } from "motion/react"
 import {
   createContext,
@@ -19,17 +21,8 @@ import {
   type RefObject,
 } from "react"
 
-import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
-import { CircleCheckIcon } from "@/components/animate-ui/icons/circle-check"
-import { FileTextIcon } from "@/components/animate-ui/icons/file-text"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PaperclipIcon } from "@/components/animate-ui/icons/paperclip"
-import { PlayIcon } from "@/components/animate-ui/icons/play"
-import { SlashIcon } from "@/components/animate-ui/icons/slash"
-import { SquareIcon } from "@/components/animate-ui/icons/square"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Button } from "@/components/ui/button"
-import { cn } from "@/lib/utils"
+import { Button } from "@/components/base/buttons/button"
+import { cx } from "@/utils/cx"
 
 import {
   attachmentCompressionNoticeStore,
@@ -521,19 +514,19 @@ export function PromptInput({
         <PromptInputSlashMenu />
         <form
           ref={formRef}
-          className={cn(
+          className={cx(
             "relative flex w-full flex-col overflow-hidden transition-colors",
             variant === "mobile"
-              ? "rounded-[24px] border border-white/[0.13] bg-[#141417] shadow-[0_8px_28px_rgba(0,0,0,0.65)] focus-within:border-white/[0.24]"
+              ? "rounded-[24px] border border-separator-border bg-background-primary-default shadow-dropdown focus-within:border-border-button-hover"
               : variant === "pill"
-                ? "rounded-[28px] border border-white/[0.1] bg-[#1e1f22] shadow-[0_4px_24px_rgba(0,0,0,0.35)] focus-within:border-white/[0.18]"
-                : "rounded-xl border border-input bg-card/85 shadow-sm focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
+                ? "rounded-[28px] border border-separator-border bg-background-primary-default shadow-card focus-within:border-border-button-hover"
+                : "rounded-xl border border-border-button-default bg-background-primary-default/85 shadow-sm focus-within:border-border-focus-ring focus-within:ring-2 focus-within:ring-border-focus-ring",
             isDragging &&
               (variant === "mobile"
-                ? "border-primary/80 bg-[#1a1915]"
+                ? "border-accent-500/80 bg-background-tertiary-default"
                 : variant === "pill"
-                  ? "border-primary/80 bg-[#252420] ring-2 ring-primary/30"
-                  : "border-primary bg-primary/[0.06] ring-2 ring-primary/35"),
+                  ? "border-accent-500/80 bg-background-tertiary-default ring-2 ring-accent-500/30"
+                  : "border-accent-500 bg-accent-500/[0.06] ring-2 ring-accent-500/35"),
             disabled && "opacity-60",
             className,
           )}
@@ -562,13 +555,13 @@ export function PromptInput({
               <motion.div
                 key="drop-overlay"
                 animate={{ opacity: 1 }}
-                className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-[inherit] bg-background/90 text-xs font-medium text-primary backdrop-blur-xs"
+                className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-[inherit] bg-background-full/90 text-xs font-medium text-accent-600 backdrop-blur-xs"
                 data-slot="prompt-input-dropzone"
                 exit={{ opacity: 0 }}
                 initial={{ opacity: 0 }}
                 transition={{ duration: 0.14 }}
               >
-                <PaperclipIcon size={15} />
+                <RiAttachment2 size={15} />
                 <span>Drop files to attach</span>
               </motion.div>
             ) : null}
@@ -590,13 +583,13 @@ export function PromptInputCompressionNotice() {
           key="compression-notice"
           animate={{ opacity: 1, y: 0 }}
           aria-live="polite"
-          className={cn(
+          className={cx(
             "mb-2 flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-xs shadow-sm",
             variant === "mobile"
-              ? "border-emerald-400/25 bg-[#151c19]/95 text-emerald-100"
+              ? "border-separator-border bg-background-primary-default text-state-success-text"
               : variant === "pill"
-                ? "rounded-2xl border-emerald-500/25 bg-[#1d2622]/95 text-emerald-100"
-                : "border-emerald-500/30 bg-emerald-500/10 text-foreground",
+                ? "rounded-2xl border-separator-border bg-background-primary-default text-state-success-text"
+                : "border-emerald-500/30 bg-emerald-500/10 text-text-primary",
           )}
           data-slot="prompt-input-compression-notice"
           exit={{ opacity: 0, y: 4 }}
@@ -605,12 +598,9 @@ export function PromptInputCompressionNotice() {
           transition={CHIP_TRANSITION}
         >
           <div className="flex min-w-0 flex-1 items-start gap-2">
-            <CircleCheckIcon
+            <RiCheckboxCircleLine
               aria-hidden
-              className={cn(
-                "mt-0.5 shrink-0",
-                variant === "default" ? "text-emerald-600 dark:text-emerald-400" : "text-emerald-400",
-              )}
+              className="mt-0.5 shrink-0 text-state-success-text"
               size={14}
             />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -623,18 +613,18 @@ export function PromptInputCompressionNotice() {
           </div>
           <button
             aria-label="Dismiss compression notice"
-            className={cn(
+            className={cx(
               "flex size-5 shrink-0 items-center justify-center rounded-md transition-colors",
               variant === "default"
-                ? "text-muted-foreground hover:bg-accent hover:text-foreground"
-                : "text-white/60 hover:bg-white/[0.1] hover:text-white",
+                ? "text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
+                : "text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary",
             )}
             type="button"
             onClick={() => {
               dismissAttachmentCompressionNotice()
             }}
           >
-            <XIcon aria-hidden size={12} />
+            <RiCloseLine aria-hidden size={12} />
           </button>
         </motion.div>
       ) : null}
@@ -659,13 +649,13 @@ function PromptInputSlashMenu() {
         <motion.div
           key="slash-menu"
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          className={cn(
+          className={cx(
             "absolute right-0 bottom-full left-0 z-30 mb-2 overflow-hidden rounded-xl border p-1.5 shadow-2xl backdrop-blur-md",
             variant === "mobile"
-              ? "border-white/[0.12] bg-[#121215]/95 text-white"
+              ? "border-separator-border bg-background-primary-default text-text-primary"
               : variant === "pill"
-                ? "rounded-2xl border-white/[0.1] bg-[#25262a]/98 text-popover-foreground"
-                : "border-border bg-popover/95 text-popover-foreground",
+                ? "rounded-2xl border-separator-border bg-background-primary-default text-text-primary"
+                : "border-separator-border bg-background-primary-default/95 text-text-primary",
           )}
           data-slot="prompt-input-slash-menu"
           exit={{ opacity: 0, y: 8, scale: 0.98 }}
@@ -674,8 +664,8 @@ function PromptInputSlashMenu() {
           role="listbox"
           transition={MENU_SPRING}
         >
-          <div className="mb-1 flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
-            <SlashIcon size={10} />
+          <div className="mb-1 flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-medium tracking-wide text-text-secondary uppercase">
+            <RiSlashCommands2 size={10} />
             <span>Commands</span>
           </div>
           <div className="max-h-48 overflow-y-auto">
@@ -685,15 +675,15 @@ function PromptInputSlashMenu() {
                 <button
                   key={command.id}
                   aria-selected={active}
-                  className={cn(
+                  className={cx(
                     "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
                     active
                       ? variant === "mobile"
-                        ? "bg-white/[0.12] text-white"
-                        : "bg-accent text-accent-foreground"
+                        ? "bg-background-tertiary-default text-text-primary"
+                        : "bg-background-tertiary-default text-text-primary"
                       : variant === "mobile"
-                        ? "text-white/80 hover:bg-white/[0.06]"
-                        : "text-foreground/85 hover:bg-accent/50",
+                        ? "text-text-primary hover:bg-background-secondary-hover"
+                        : "text-text-primary hover:bg-background-tertiary-default/50",
                   )}
                   data-active={active ? "true" : undefined}
                   data-slash-command={command.name}
@@ -707,8 +697,8 @@ function PromptInputSlashMenu() {
                     setActiveCommandIndex(index)
                   }}
                 >
-                  <span className="font-mono text-[12px] font-medium text-primary">/{command.name}</span>
-                  <span className="truncate text-[11px] text-muted-foreground">{command.description}</span>
+                  <span className="font-mono text-[12px] font-medium text-accent-600">/{command.name}</span>
+                  <span className="truncate text-[11px] text-text-secondary">{command.description}</span>
                 </button>
               )
             })}
@@ -720,7 +710,7 @@ function PromptInputSlashMenu() {
 }
 
 export function PromptInputBody({ className, ...props }: ComponentProps<"div">) {
-  return <div className={cn("flex min-w-0 flex-1 flex-col", className)} data-slot="prompt-input-body" {...props} />
+  return <div className={cx("flex min-w-0 flex-1 flex-col", className)} data-slot="prompt-input-body" {...props} />
 }
 
 export type PromptInputAttachmentsProps = Omit<ComponentProps<"div">, "children"> & {
@@ -746,7 +736,7 @@ export function PromptInputAttachments({
           transition={CHIP_TRANSITION}
         >
           <div
-            className={cn(
+            className={cx(
               "flex flex-wrap items-center gap-1.5 px-3 pt-2.5 pb-1",
               variant === "mobile" && "px-3 pt-2.5 pb-0.5",
               className,
@@ -791,11 +781,11 @@ function PromptInputAttachment({ data, className }: PromptInputAttachmentProps) 
   return (
     <motion.div
       animate={{ opacity: 1, scale: 1 }}
-      className={cn(
+      className={cx(
         "group/attachment flex max-w-60 items-center gap-1.5 rounded-lg border px-2 py-1 text-xs",
         variant === "mobile"
-          ? "border-white/[0.12] bg-white/[0.06] text-white/90"
-          : "border-border bg-muted/70 text-foreground",
+          ? "border-separator-border bg-background-tertiary-default text-text-primary"
+          : "border-separator-border bg-background-tertiary-default/70 text-text-primary",
         className,
       )}
       data-attachment-kind={kind}
@@ -813,7 +803,7 @@ function PromptInputAttachment({ data, className }: PromptInputAttachmentProps) 
         />
       ) : isVideo ? (
         data.url.length > 0 ? (
-          <span className="relative flex size-7 shrink-0 items-center justify-center overflow-hidden rounded bg-black/70">
+          <span className="relative flex size-7 shrink-0 items-center justify-center overflow-hidden rounded bg-background-tertiary-default">
             <video
               aria-hidden="true"
               className="size-full object-cover"
@@ -823,30 +813,30 @@ function PromptInputAttachment({ data, className }: PromptInputAttachmentProps) 
               src={data.url}
             />
             <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30 text-white">
-              <PlayIcon size={10} />
+              <RiPlayLine size={10} />
             </span>
           </span>
         ) : (
-          <span className="flex size-5 shrink-0 items-center justify-center rounded bg-black/40 text-muted-foreground">
-            <PlayIcon size={10} />
+          <span className="flex size-5 shrink-0 items-center justify-center rounded bg-background-tertiary-default text-text-secondary">
+            <RiPlayLine size={10} />
           </span>
         )
       ) : (
-        <FileTextIcon className="shrink-0 text-muted-foreground" size={13} />
+        <RiFileTextLine className="shrink-0 text-text-secondary" size={13} />
       )}
       <span className="min-w-0 truncate font-medium" title={data.name}>
         {data.name}
       </span>
-      <span className="shrink-0 text-[10px] text-muted-foreground">
+      <span className="shrink-0 text-[10px] text-text-secondary">
         {formatAttachmentSize(data.size)}
       </span>
       <button
         aria-label={`Remove ${data.name}`}
-        className={cn(
+        className={cx(
           "flex size-4 shrink-0 items-center justify-center rounded-sm transition-colors",
           variant === "mobile"
-            ? "text-white/55 hover:bg-white/[0.12] hover:text-white"
-            : "text-muted-foreground hover:bg-accent hover:text-foreground",
+            ? "text-text-tertiary hover:bg-background-tertiary-default hover:text-text-primary"
+            : "text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary",
         )}
         data-remove-attachment={data.name}
         type="button"
@@ -854,7 +844,7 @@ function PromptInputAttachment({ data, className }: PromptInputAttachmentProps) 
           removeFile(data.id)
         }}
       >
-        <XIcon size={11} />
+        <RiCloseLine size={11} />
       </button>
     </motion.div>
   )
@@ -988,13 +978,13 @@ export function PromptInputTextarea({
       aria-autocomplete={slashOpen ? "list" : undefined}
       aria-controls={slashOpen ? menuId : undefined}
       aria-expanded={slashOpen ? true : undefined}
-      className={cn(
+      className={cx(
         "block w-full shrink-0 resize-none overflow-y-auto bg-transparent outline-none select-text disabled:cursor-not-allowed disabled:opacity-45",
         variant === "mobile"
-          ? "max-h-32 min-h-9 py-2 text-[15px] leading-5 text-white placeholder:text-white/40"
+          ? "max-h-32 min-h-9 py-2 text-[15px] leading-5 text-text-primary placeholder:text-text-tertiary"
           : variant === "pill"
-            ? "max-h-48 min-h-9 px-2 py-1.5 text-[14px] leading-6 text-foreground placeholder:text-muted-foreground"
-            : "max-h-48 min-h-12 px-3.5 pt-3 pb-1.5 text-[13.5px] leading-5 text-foreground placeholder:text-muted-foreground",
+            ? "max-h-48 min-h-9 px-2 py-1.5 text-[14px] leading-6 text-text-primary placeholder:text-text-secondary"
+            : "max-h-48 min-h-12 px-3.5 pt-3 pb-1.5 text-[13.5px] leading-5 text-text-primary placeholder:text-text-secondary",
         className,
       )}
       data-slot="prompt-input-textarea"
@@ -1017,7 +1007,7 @@ export function PromptInputToolbar({ className, children }: { className?: string
   return (
     <motion.div
       animate={{ opacity: 1, y: 0 }}
-      className={cn(
+      className={cx(
         "flex items-center justify-between gap-2",
         variant === "mobile" ? "px-2 pb-1.5" : variant === "pill" ? "gap-1.5 p-0" : "px-2.5 pt-1 pb-2.5",
         className,
@@ -1034,7 +1024,7 @@ export function PromptInputToolbar({ className, children }: { className?: string
 export function PromptInputTools({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
-      className={cn("flex min-w-0 items-center gap-1.5", className)}
+      className={cx("flex min-w-0 items-center gap-1.5", className)}
       data-slot="prompt-input-tools"
       {...props}
     />
@@ -1047,17 +1037,17 @@ export type PromptInputButtonProps = ComponentProps<typeof Button> & {
 
 export function PromptInputButton({
   className,
-  variant = "ghost",
-  size = "icon-sm",
+  variant = "quiet",
+  size = "small",
   type = "button",
   active = false,
   ...props
 }: PromptInputButtonProps) {
   return (
     <Button
-      className={cn(
-        "shrink-0 rounded-lg text-muted-foreground transition-colors hover:text-foreground",
-        active && "bg-accent text-foreground",
+      className={cx(
+        "size-8 shrink-0 p-0 text-text-secondary transition-colors hover:text-text-primary",
+        active && "bg-background-tertiary-default text-text-primary",
         className,
       )}
       data-active={active ? "true" : undefined}
@@ -1073,7 +1063,7 @@ export function PromptInputButton({
 export function PromptInputAttachButton({
   className,
   icon,
-  size = "icon-sm",
+  size = "small",
   ...props
 }: Omit<PromptInputButtonProps, "onClick"> & { icon?: ReactNode }) {
   const { openFileDialog, disabled, files } = usePromptInputContext()
@@ -1089,14 +1079,14 @@ export function PromptInputAttachButton({
       onClick={openFileDialog}
       {...props}
     >
-      {icon ?? <PaperclipIcon animateOnHover size={14} />}
+      {icon ?? <RiAttachment2 size={14} />}
     </PromptInputButton>
   )
 }
 
 export function PromptInputSlashButton({
   className,
-  size = "icon-sm",
+  size = "small",
   ...props
 }: Omit<PromptInputButtonProps, "onClick">) {
   const { commands, disabled, slashOpen, setText, textareaRef } = usePromptInputContext()
@@ -1121,7 +1111,7 @@ export function PromptInputSlashButton({
       }}
       {...props}
     >
-      <SlashIcon animateOnHover size={14} />
+      <RiSlashCommands2 size={14} />
     </PromptInputButton>
   )
 }
@@ -1133,7 +1123,7 @@ export type PromptInputQueueButtonProps = Omit<ComponentProps<typeof Button>, "t
 export function PromptInputQueueButton({
   className,
   queueLabel = "Queue",
-  size = "sm",
+  size = "small",
   variant = "secondary",
   onClick,
   ...props
@@ -1144,27 +1134,26 @@ export function PromptInputQueueButton({
   return (
     <Button
       aria-label={queueLabel}
-      className={cn(
+      className={cx(
         "shrink-0 transition-all duration-150 active:scale-95",
         layoutVariant === "mobile"
-          ? "h-9 gap-1 rounded-full bg-white px-3 text-xs font-medium text-black hover:bg-white/90"
+          ? "h-9 gap-1 rounded-full bg-foreground-full px-3 text-body-2-medium text-background-full hover:bg-foreground-full/90"
           : layoutVariant === "pill"
-            ? "h-8 gap-1.5 rounded-full px-3 text-xs font-medium"
-            : "h-7 gap-1 rounded-lg px-2.5 text-xs font-medium",
+            ? "gap-1.5 rounded-full px-3"
+            : "gap-1 px-2.5",
         className,
       )}
       data-composer-queue=""
       data-slot="prompt-input-queue"
-      size={layoutVariant === "mobile" ? "sm" : size}
-      type="button"
-      variant={layoutVariant === "mobile" ? "ghost" : variant}
+      leadingIcon={RiArrowUpLine}
+      size={layoutVariant === "mobile" ? "medium" : size}
+      variant={layoutVariant === "mobile" ? "quiet" : variant}
       onClick={(event) => {
         onClick?.(event)
         if (!event.defaultPrevented) submit()
       }}
       {...props}
     >
-      <ArrowUpIcon animateOnHover size={layoutVariant === "mobile" ? 14 : 12} />
       <span>{queueLabel}</span>
     </Button>
   )
@@ -1214,8 +1203,8 @@ export function PromptInputSubmit({
   sendLabel = "Send",
   disabled: disabledProp,
   onClick,
-  size = "icon-sm",
-  variant = "default",
+  size = "small",
+  variant = "primary",
   children,
   ...props
 }: PromptInputSubmitProps) {
@@ -1233,21 +1222,22 @@ export function PromptInputSubmit({
     <Button
       aria-busy={status === "submitted" ? true : undefined}
       aria-label={showStop ? stopLabel : sendLabel}
-      className={cn(
-        "shrink-0 transition-all duration-150 active:scale-95",
+      className={cx(
+        "shrink-0 p-0 transition-all duration-150 active:scale-95",
+        layoutVariant === "mobile" || layoutVariant === "pill" ? "size-9" : "size-8",
         layoutVariant === "mobile"
           ? showStop
-            ? "size-9 rounded-full bg-red-500 text-white hover:bg-red-500/90"
+            ? "rounded-full bg-button-danger text-text-white hover:bg-button-danger/90"
             : canSubmit
-              ? "size-9 rounded-full bg-white text-black hover:bg-white/90"
-              : "size-9 rounded-full bg-white/[0.1] text-white/30"
+              ? "rounded-full bg-foreground-full text-background-full hover:bg-foreground-full/90"
+              : "rounded-full bg-background-tertiary-default text-text-tertiary"
           : layoutVariant === "pill"
             ? showStop
-              ? "size-9 rounded-full bg-white/[0.14] text-foreground hover:bg-destructive hover:text-white"
-              : "size-9 rounded-full bg-foreground text-background hover:bg-foreground/90"
+              ? "rounded-full bg-background-tertiary-default text-text-primary hover:bg-button-danger hover:text-text-white"
+              : "rounded-full bg-foreground-full text-background-full hover:bg-foreground-full/90"
             : showStop
-              ? "rounded-lg bg-destructive text-white hover:bg-destructive/90"
-              : "rounded-lg",
+              ? "bg-button-danger text-text-white hover:bg-button-danger/90"
+              : "",
         className,
       )}
       data-composer-send={showStop ? undefined : ""}
@@ -1255,9 +1245,9 @@ export function PromptInputSubmit({
       data-slot="prompt-input-submit"
       data-status={status}
       disabled={isDisabled}
-      size={layoutVariant === "mobile" || layoutVariant === "pill" ? "icon-lg" : size}
+      size={layoutVariant === "mobile" || layoutVariant === "pill" ? "medium" : size}
       type={showStop ? "button" : "submit"}
-      variant={layoutVariant === "mobile" || layoutVariant === "pill" ? "ghost" : variant}
+      variant={layoutVariant === "mobile" || layoutVariant === "pill" ? "quiet" : variant}
       {...props}
       onClick={composeSubmitClick(showStop, onStop, onClick)}
     >
@@ -1272,11 +1262,11 @@ export function PromptInputSubmit({
             transition={BUTTON_MORPH_TRANSITION}
           >
             {status === "submitted" ? (
-              <LoaderIcon animate loop size={layoutVariant === "mobile" || layoutVariant === "pill" ? 16 : 14} />
+              <SpinnerGlyph className="text-current" size="sm" />
             ) : showStop ? (
-              <SquareIcon size={layoutVariant === "mobile" || layoutVariant === "pill" ? 13 : 12} />
+              <RiStopFill size={layoutVariant === "mobile" || layoutVariant === "pill" ? 13 : 12} />
             ) : (
-              <ArrowUpIcon animateOnHover size={layoutVariant === "mobile" || layoutVariant === "pill" ? 17 : 14} />
+              <RiArrowUpLine size={layoutVariant === "mobile" || layoutVariant === "pill" ? 17 : 14} />
             )}
           </motion.span>
         </AnimatePresence>

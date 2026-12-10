@@ -1,8 +1,8 @@
+import { RiDashboard3Line } from "@remixicon/react"
 import * as v from "valibot"
 
 import type { Icon, UsageItem } from "../../api"
 
-import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
 
 import { ClaudeMark, GeminiMark } from "../program-icons/marks"
 import { FalMark, MistralMark, ZaiMark } from "./marks"
@@ -325,7 +325,7 @@ export const KINDS: Readonly<Record<string, Kind>> = {
   },
   daytona: {
     name: "Daytona",
-    icon: GaugeIcon,
+    icon: RiDashboard3Line,
     standard: {
       command: ["mango", "secret", "run", "--env", "DAYTONA_KEY=daytona", "--", ...sh(DAYTONA_SCRIPT)],
       programs: ["curl"],
@@ -345,4 +345,4 @@ export const KINDS: Readonly<Record<string, Kind>> = {
   },
 }
 
-export const GENERIC: Omit<Kind, "name"> = { icon: GaugeIcon, parse: parseGeneric }
+export const GENERIC: Omit<Kind, "name"> = { icon: RiDashboard3Line, parse: parseGeneric }

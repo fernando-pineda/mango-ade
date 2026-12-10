@@ -1,7 +1,7 @@
+import { RiAddLine } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { useState, type ReactNode } from "react"
 
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
 import {
   PromptInput,
   PromptInputAttachButton,
@@ -18,7 +18,7 @@ import {
   type PromptInputMessage,
   type PromptInputStatus,
 } from "@/components/ai-elements/prompt-input"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 
 import { TOUCH_KEYS, type TouchKey } from "./mobile-places"
 import { useKeyboardInset } from "./mobile-viewport"
@@ -87,20 +87,20 @@ export function MobileComposer({
         <motion.div
           key="composer-sheet"
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          className="absolute right-0 bottom-full left-0 z-20 mb-2 overflow-hidden rounded-2xl border border-white/[0.11] bg-[#121215]/95 p-3 shadow-2xl backdrop-blur-md"
+          className="absolute right-0 bottom-full left-0 z-20 mb-2 overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default p-3 shadow-dropdown"
           data-slot="mobile-composer-sheet"
           exit={{ opacity: 0, y: 10, scale: 0.98 }}
           initial={{ opacity: 0, y: 10, scale: 0.98 }}
           transition={{ type: "spring", stiffness: 460, damping: 36 }}
         >
           {showTouchKeys && onTouchKey ? (
-            <div className={cn(actions.length > 0 && "mb-3 border-b border-white/[0.08] pb-3")}>
-              <p className="mb-2 px-0.5 text-[11px] font-medium tracking-wide text-white/45 uppercase">Terminal keys</p>
+            <div className={cx(actions.length > 0 && "mb-3 border-b border-separator-border pb-3")}>
+              <p className="mb-2 px-0.5 text-caption-2-medium tracking-wide text-text-tertiary uppercase">Terminal keys</p>
               <div className="grid grid-cols-6 gap-1.5">
                 {TOUCH_KEYS.map((item) => (
                   <button
                     key={item.id}
-                    className="flex h-9 items-center justify-center rounded-xl border border-white/[0.09] bg-white/[0.05] text-[12px] font-medium text-white/90 transition-colors active:bg-white/[0.16]"
+                    className="flex h-9 items-center justify-center rounded-xl border border-separator-border bg-background-tertiary-default text-caption-1-medium text-text-primary transition-colors active:bg-background-tertiary-hover"
                     data-touch-key={item.id}
                     type="button"
                     onClick={() => {
@@ -118,9 +118,9 @@ export function MobileComposer({
               {actions.map((action) => (
                 <button
                   key={action.id}
-                  className={cn(
-                    "flex h-9 items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 text-[13px] font-medium transition-colors active:bg-white/[0.12] disabled:pointer-events-none disabled:opacity-40",
-                    action.destructive ? "text-red-400" : "text-white/90",
+                  className={cx(
+                    "flex h-9 items-center gap-2 rounded-xl border border-separator-border bg-background-tertiary-default px-3 text-body-2-medium transition-colors active:bg-background-tertiary-hover disabled:pointer-events-none disabled:opacity-40",
+                    action.destructive ? "text-text-destructive" : "text-text-primary",
                   )}
                   data-composer-action={action.id}
                   disabled={action.disabled}
@@ -143,7 +143,7 @@ export function MobileComposer({
 
   return (
     <div
-      className="relative shrink-0 bg-black px-3 pt-2"
+      className="relative shrink-0 bg-background-full px-3 pt-2"
       data-slot="mobile-composer"
       style={{ paddingBottom }}
     >
@@ -179,26 +179,26 @@ export function MobileComposer({
                 active={sheetOpen}
                 aria-expanded={sheetOpen}
                 aria-label={sheetOpen ? "Close quick actions" : "Open quick actions"}
-                className={cn(
-                  "size-8 rounded-full text-white/80 hover:bg-white/[0.08] hover:text-white active:scale-95",
-                  sheetOpen && "rotate-45 bg-white/[0.14] text-white",
+                className={cx(
+                  "size-8 rounded-full text-text-primary hover:bg-background-tertiary-default hover:text-text-primary active:scale-95",
+                  sheetOpen && "rotate-45 bg-background-tertiary-default text-text-primary",
                 )}
                 data-composer-toggle
-                size="icon"
+                size="small"
                 onClick={() => {
                   setSheetOpen((open) => !open)
                 }}
               >
-                <PlusIcon size={17} />
+                <RiAddLine size={17} />
               </PromptInputButton>
             ) : null}
             <PromptInputAttachButton
-              className="size-8 rounded-full text-white/75 hover:bg-white/[0.08] hover:text-white"
-              size="icon"
+              className="size-8 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
+              size="small"
             />
             <PromptInputSlashButton
-              className="size-8 rounded-full text-white/75 hover:bg-white/[0.08] hover:text-white"
-              size="icon"
+              className="size-8 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
+              size="small"
             />
           </PromptInputTools>
           <div className="flex shrink-0 items-center gap-1.5">

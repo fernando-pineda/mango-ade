@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react"
 
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Button } from "@/components/base/buttons/button"
+import { Modal, ModalBody, ModalFooter, ModalHeader, useModalClose } from "@/components/base/modal/modal"
+import { PendingGlyph } from "@/components/pending-glyph"
 
 export type Confirmation = {
   title: string
@@ -11,15 +11,8 @@ export type Confirmation = {
   run: () => Promise<void>
 }
 
-function ConfirmBody({
-  confirmation,
-  children,
-  onDone,
-}: {
-  confirmation: Confirmation
-  children?: ReactNode
-  onDone: () => void
-}) {
+function ConfirmBody({ confirmation, children }: { confirmation: Confirmation; children?: ReactNode }) {
+  const close = useModalClose()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -28,7 +21,7 @@ function ConfirmBody({
     setError(null)
     try {
       await confirmation.run()
-      onDone()
+      close()
     } catch (failure) {
       setError(String(failure))
       setBusy(false)
@@ -36,26 +29,35 @@ function ConfirmBody({
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <p className="break-words text-muted-foreground">{confirmation.detail}</p>
-      {children}
-      {error !== null ? <p className="break-words text-destructive" role="alert">{error}</p> : null}
-      <div className="flex justify-end gap-2">
-        <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
+    <>
+      <ModalHeader description={confirmation.detail} showCloseButton={false} title={confirmation.title} />
+      {children !== undefined || error !== null ? (
+        <ModalBody className="flex flex-col gap-3">
+          {children}
+          {error !== null ? (
+            <p className="break-words text-text-destructive" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </ModalBody>
+      ) : null}
+      <ModalFooter>
+        <Button disabled={busy} variant="secondary" onClick={close}>
+          Cancel
+        </Button>
         <Button
           aria-busy={busy || undefined}
           autoFocus
           disabled={busy}
-          type="button"
+          leadingIcon={busy ? PendingGlyph : undefined}
           onClick={() => {
             void confirm()
           }}
         >
-          {busy ? <LoaderIcon animate loop size={13} /> : null}
           {busy ? "Working…" : confirmation.action}
         </Button>
-      </div>
-    </div>
+      </ModalFooter>
+    </>
   )
 }
 
@@ -71,22 +73,8 @@ export function ConfirmDialog({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[380px] p-5">
-        {confirmation === null ? null : (
-          <>
-            <DialogTitle className="mb-3 text-[15px] font-medium break-words">{confirmation.title}</DialogTitle>
-            <ConfirmBody
-              confirmation={confirmation}
-              onDone={() => {
-                onOpenChange(false)
-              }}
-            >
-              {children}
-            </ConfirmBody>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+    <Modal isOpen={open} size="sm" onOpenChange={onOpenChange}>
+      {confirmation === null ? null : <ConfirmBody confirmation={confirmation}>{children}</ConfirmBody>}
+    </Modal>
   )
 }

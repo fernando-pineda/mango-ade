@@ -365,6 +365,10 @@ const harness = vi.hoisted(() => {
       return this.documentElement.querySelector(selector)
     }
 
+    getElementById(id: string): FakeElement | null {
+      return this.documentElement.querySelectorAll("*").find((element) => element.getAttribute("id") === id) ?? null
+    }
+
     querySelectorAll(selector: string): FakeElement[] {
       return this.documentElement.querySelectorAll(selector)
     }
@@ -405,6 +409,8 @@ const harness = vi.hoisted(() => {
   const FakeTouchEvent = function TouchEvent() {}
 
   const win = {
+    innerWidth: 390,
+    screen: { width: 390, height: 844 },
     document: doc,
     location: { search: "" },
     HTMLElement: FakeElement,
@@ -435,6 +441,8 @@ const harness = vi.hoisted(() => {
   vi.stubGlobal("HTMLElement", FakeElement)
   vi.stubGlobal("Node", FakeNode)
   vi.stubGlobal("SVGElement", FakeElement)
+  vi.stubGlobal("HTMLInputElement", FakeElement)
+  vi.stubGlobal("HTMLTextAreaElement", FakeElement)
   vi.stubGlobal("getComputedStyle", getComputedStyle)
   vi.stubGlobal("IntersectionObserver", noopObserver)
   vi.stubGlobal("ResizeObserver", noopObserver)
@@ -455,7 +463,7 @@ const harness = vi.hoisted(() => {
 import { SectionHeader } from "@/sidebar/section-header"
 import { workspaceStore } from "@/state/workspace"
 import { AgentTabStrip } from "@/tabs/tab-strip"
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
+import { DropdownMenuItem } from "@/components/base/dropdown-menu/dropdown-menu"
 import { botEditorStore } from "@/bots/store"
 import { newSessionStore, useNewSession } from "@/state/new-session"
 

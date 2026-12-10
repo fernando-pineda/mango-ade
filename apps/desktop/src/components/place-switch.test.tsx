@@ -17,6 +17,6 @@ describe("PlaceSwitch multi-host", () => {
     expect(html).toContain("vps")
     expect(html).toContain("Mac")
     expect(html).toContain("this mac")
-    expect(html).toMatch(/aria-pressed="true"[^>]*>[^<]*Mac|Mac[^<]*<\/[^>]*aria-pressed="true"/)
+    expect(html).toMatch(/aria-checked="true"[^>]*>[^<]*Mac/)
   })
 })

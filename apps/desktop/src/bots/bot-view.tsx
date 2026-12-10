@@ -1,8 +1,7 @@
+import { RiFullscreenLine, RiRobot2Line } from "@remixicon/react"
 import { useEffect, useRef } from "react"
 
-import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { MaximizeIcon } from "@/components/animate-ui/icons/maximize"
-import { Button } from "@/components/ui/button"
+import { Button } from "@/components/base/buttons/button"
 import type { PlaceId } from "@/lib/ipc"
 import { useBox } from "@/terminal/terminal-area"
 import { TerminalPane } from "@/terminal/terminal-pane"
@@ -15,9 +14,7 @@ import { botsStore, loadProviders, shownBotStore } from "./store"
 export function BotHeaderActions(handlers: BotHeaderMenuHandlers) {
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      <Button aria-label="View screen" size="icon-sm" title="View screen" type="button" variant="ghost" onClick={handlers.onOpenScreen}>
-        <MaximizeIcon animateOnHover size={14} />
-      </Button>
+      <Button aria-label="View screen" title="View screen" variant="quiet" size="small" iconOnly leadingIcon={RiFullscreenLine} onClick={handlers.onOpenScreen} />
       <BotHeaderMenu {...handlers} />
     </div>
   )
@@ -44,7 +41,7 @@ function BotPane({ place, listed, providers }: { place: PlaceId; listed: ListedB
         <BotStatusAvatar avatar={bot.spec.avatar} size={40} state={terminal?.session.state ?? "idle"} />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{bot.spec.name}</p>
-          <p className="truncate text-[12px] text-muted-foreground">{botSubtitle(bot, providers)}</p>
+          <p className="truncate text-[12px] text-text-secondary">{botSubtitle(bot, providers)}</p>
         </div>
         <BotHeaderActions {...handlers} />
       </div>
@@ -72,8 +69,8 @@ export function BotView() {
   return (
     <section className="flex h-full flex-col" data-screen="bots">
       {shown === null || listedBot === undefined ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-muted-foreground">
-          <BotIcon animate loop size={32} />
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-text-secondary">
+          <RiRobot2Line size={32} />
           <p>Choose an agent in the sidebar, or add one with +.</p>
         </div>
       ) : (

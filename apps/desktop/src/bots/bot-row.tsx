@@ -1,8 +1,8 @@
+import { RiArrowRightSLine } from "@remixicon/react"
 import { useEffect, useMemo } from "react"
 
-import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
-import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/base/context-menu/context-menu"
+import { Collapsible, CollapsibleTrigger } from "@/components/base/collapsible/collapsible"
 import type { PlaceId, PlaceSnapshot, Session } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { useDocumentVisible } from "@/lib/visibility"
@@ -213,11 +213,11 @@ export function BotRow({
         <TreeLines guides={[]} open={hasWorkers && !collapsed} />
         <BotStatusAvatar avatar={bot.spec.avatar} size={AVATAR} state={avatarState} stillWhenIdle />
         <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
-        <span className="shrink-0 text-[11px] text-muted-foreground">{entry.placeLabel}</span>
+        <span className="shrink-0 text-[11px] text-text-secondary">{entry.placeLabel}</span>
         {hasWorkers ? (
           <CollapsibleTrigger
             aria-label={collapsed ? "Expand workers" : "Collapse workers"}
-            className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors duration-100 hover:bg-accent hover:text-foreground data-panel-open:[&_svg]:rotate-90 [&_svg]:transition-transform [&_svg]:duration-150 motion-reduce:[&_svg]:transition-none"
+            className="flex size-4 shrink-0 items-center justify-center rounded text-text-secondary transition-colors duration-100 hover:bg-background-tertiary-default hover:text-text-primary data-panel-open:[&_svg]:rotate-90 [&_svg]:transition-transform [&_svg]:duration-150 motion-reduce:[&_svg]:transition-none"
             onClick={(event) => {
               event.stopPropagation()
             }}
@@ -225,7 +225,7 @@ export function BotRow({
               event.stopPropagation()
             }}
           >
-            <ChevronRightIcon size={12} />
+            <RiArrowRightSLine size={12} />
           </CollapsibleTrigger>
         ) : null}
         <StateIndicator state={botRollupIndicator(entry, workers)} />

@@ -1,6 +1,7 @@
-import { AnimatePresence } from "motion/react"
+import { RiErrorWarningLine, RiWifiOffLine } from "@remixicon/react"
+import { AnimatePresence, motion } from "motion/react"
 
-import { HaloPolishedNotification } from "@/components/ui/halo-notification"
+import { NoticeCard } from "@/components/notice-card"
 import { isLocalPlace, type PlaceSnapshot } from "@/lib/ipc"
 import { BotNotificationToasts } from "@/notifications/bot-toast"
 import { CompatibilityNoticeCard } from "@/shell/compatibility-notice-card"
@@ -41,23 +42,29 @@ export function ConnectionBanner() {
 
   return (
     <>
-      <BotNotificationToasts className="fixed top-16 right-4 z-30 w-96" />
-      <div className="pointer-events-none fixed right-4 bottom-4 z-30 flex w-96 flex-col gap-2">
+      <BotNotificationToasts className="fixed end-6 top-6 z-30 w-96" />
+      <div className="pointer-events-none fixed end-6 bottom-6 z-30 flex w-96 flex-col gap-2">
         <AnimatePresence initial={false}>
           {compatibilityNotices.map((notice) => (
             <CompatibilityNoticeCard key={notice.key} notice={notice} />
           ))}
           {shown.map((item) => (
-            <HaloPolishedNotification
+            <motion.div
               key={item.place}
+              animate={{ opacity: 1, y: 0 }}
               className="pointer-events-auto"
               data-banner={item.place}
-              description={item.description}
-              messageKey={`${item.kind}:${item.title}`}
-              politeness={item.kind === "lost" ? "status" : "alert"}
-              rimVariant={item.kind === "lost" || item.kind === "unreachable" ? "default" : "destructive"}
-              title={item.title}
-            />
+              exit={{ opacity: 0, y: 12 }}
+              initial={{ opacity: 0, y: 12 }}
+              role={item.kind === "lost" ? "status" : "alert"}
+            >
+              <NoticeCard
+                description={item.description}
+                icon={item.kind === "lost" || item.kind === "unreachable" ? RiWifiOffLine : RiErrorWarningLine}
+                title={item.title}
+                tone={item.kind === "lost" || item.kind === "unreachable" ? "warning" : "error"}
+              />
+            </motion.div>
           ))}
         </AnimatePresence>
         <UpdateToast />

@@ -1,9 +1,8 @@
-import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { RefreshCwIcon } from "@/components/animate-ui/icons/refresh-cw"
+import { RiDownloadCloud2Line, RiRefreshLine } from "@remixicon/react"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { PlaceIcon } from "@/components/place-icon"
-import { Button } from "@/components/ui/button"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
 import { isLocalPlace, type Settings } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
@@ -59,7 +58,7 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
       <SettingsGroup title="Versions">
         <SettingsRow
           detail={
-            appInstall.kind === "error" ? <span className="text-destructive">{appInstall.message}</span> : undefined
+            appInstall.kind === "error" ? <span className="text-text-destructive">{appInstall.message}</span> : undefined
           }
           icon={<MangoLogo className="size-4" />}
           title="App"
@@ -71,16 +70,11 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
             <Button
               disabled={appBusyLabel !== null}
               size="xs"
-              type="button"
+              leadingIcon={appBusyLabel !== null ? PendingGlyph : RiDownloadCloud2Line}
               onClick={() => {
                 void startAppUpdate(appTag)
               }}
             >
-              {appBusyLabel !== null ? (
-                <LoaderIcon animate loop size={12} />
-              ) : (
-                <CloudDownloadIcon aria-hidden data-icon="inline-start" size={12} />
-              )}
               {appBusyLabel ?? "Install and relaunch"}
             </Button>
           ) : null}
@@ -102,7 +96,7 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
             daemonState?.kind === "unsupported" ? (
               "Update this daemon once manually to enable one-click updates."
             ) : daemonState?.kind === "error" ? (
-              <span className="text-destructive">{daemonState.message}</span>
+              <span className="text-text-destructive">{daemonState.message}</span>
             ) : macLocalOlder ? (
               "Updates automatically with the Mango app."
             ) : undefined
@@ -114,8 +108,7 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
               title={`${snapshot.label} daemon`}
             >
               {updating ? (
-                <Button disabled data-version={snapshot.place} size="xs" type="button">
-                  <LoaderIcon animate loop size={12} />
+                <Button disabled data-version={snapshot.place} size="xs" leadingIcon={PendingGlyph}>
                   Updating…
                 </Button>
               ) : (
@@ -126,7 +119,6 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
                   {connected && daemonTarget ? (
                     <Button
                       size="xs"
-                      type="button"
                       onClick={() => {
                         void startDaemonUpdate(snapshot.place, daemonTarget)
                       }}
@@ -144,26 +136,25 @@ export function UpdatesSection({ settings, hideAppUpdate = false }: { settings: 
         <SettingsRow
           detail={
             check ? (
-              <span className={check.kind === "error" ? "text-destructive" : undefined} data-update-check={check.kind}>
+              <span className={check.kind === "error" ? "text-text-destructive" : undefined} data-update-check={check.kind}>
                 {checkText(check, settings.appVersion)}
               </span>
             ) : (
               "Compares this app with the latest GitHub release."
             )
           }
-          icon={<RefreshCwIcon size={16} />}
+          icon={<RiRefreshLine size={16} />}
           title="Check for updates"
         >
           <Button
             aria-busy={busy || undefined}
             disabled={busy}
             size="xs"
-            type="button"
+            leadingIcon={busy ? PendingGlyph : undefined}
             onClick={() => {
               checkForUpdates().catch(report)
             }}
           >
-            {busy ? <LoaderIcon animate loop size={12} /> : null}
             {busy ? "Checking…" : "Check"}
           </Button>
         </SettingsRow>

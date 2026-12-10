@@ -1,8 +1,8 @@
+import { RiSmartphoneLine } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
-import { SmartphoneIcon } from "@/components/animate-ui/icons/smartphone"
-import { Button } from "@/components/ui/button"
+import { Button } from "@/components/base/buttons/button"
 import { sendInput, type PlaceId } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { placesStore, sessionKey } from "@/state/places"
@@ -11,13 +11,6 @@ import { conditions, disposeTerminal, showTerminal, type WarmTerminal } from "@/
 import { useMobileForeground } from "./mobile-lifecycle"
 import { createMobileFitScheduler, type MobileFitScheduler } from "./mobile-terminal-fit"
 import { attachMobileTerminalTouch, type MouseEncoding } from "./mobile-terminal-touch"
-
-const MOBILE_TERMINAL_THEME = {
-  background: "#000000",
-  foreground: "#f2f2f2",
-  cursor: "#f2a33a",
-  selectionBackground: "#f2a33a55",
-}
 
 const MOBILE_FONT_SIZE = 12
 
@@ -69,7 +62,6 @@ export function MobileTerminal({
     if (conditions.get().get(key) === "taken-over") return
 
     const terminal = showTerminal(slot, place, session, { mobile: true })
-    terminal.term.options.theme = MOBILE_TERMINAL_THEME
     terminal.term.options.fontSize = MOBILE_FONT_SIZE
     shownRef.current = terminal
 
@@ -157,12 +149,12 @@ export function MobileTerminal({
   return (
     <div
       ref={containerRef}
-      className="mobile-terminal-surface relative min-h-0 flex-1 overflow-hidden bg-black px-2 py-1.5"
+      className="mobile-terminal-surface relative min-h-0 flex-1 overflow-hidden bg-terminal-background px-2 py-1.5"
       data-mobile-terminal={key}
     >
       <div ref={slotRef} className="size-full" />
       {(condition === "lost" && placeStatus !== "updating") || condition === "ended" ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/75 text-[14px] text-white/60">
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-terminal-background/75 text-body-regular text-text-secondary">
           {condition === "lost" ? "Reconnecting…" : "Session ended"}
         </div>
       ) : null}
@@ -171,21 +163,21 @@ export function MobileTerminal({
           <motion.div
             key="taken-over"
             animate={{ opacity: 1 }}
-            className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 p-5 backdrop-blur-sm"
+            className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 p-5 backdrop-blur-sm"
             data-mobile-taken-over="true"
             exit={{ opacity: 0 }}
             initial={{ opacity: 0 }}
             transition={{ duration: 0.16, ease: "easeOut" }}
           >
-            <div className="flex w-full max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/10 bg-[#111114] p-5 text-center shadow-2xl">
-              <div className="flex size-10 items-center justify-center rounded-xl bg-primary/15 text-primary ring-1 ring-primary/30">
-                <SmartphoneIcon size={18} />
+            <div className="flex w-full max-w-xs flex-col items-center gap-3 rounded-3xl border border-separator-border bg-background-full p-5 text-center shadow-xs">
+              <div className="flex size-10 items-center justify-center rounded-xl bg-accent-500/15 text-accent-600 ring-1 ring-accent-500/30">
+                <RiSmartphoneLine size={18} />
               </div>
               <div className="space-y-1">
-                <p className="text-[15px] font-medium text-white">Switched to desktop</p>
-                <p className="text-[13px] text-white/60">This session is now active on your desktop.</p>
+                <p className="text-headline-medium text-text-primary">Switched to desktop</p>
+                <p className="text-body-2-regular text-text-secondary">This session is now active on your desktop.</p>
               </div>
-              <Button className="mt-1 w-full rounded-xl" onClick={resumeOnMobile}>
+              <Button className="mt-1 w-full rounded-xl" size="small" onClick={resumeOnMobile}>
                 Resume on mobile
               </Button>
             </div>

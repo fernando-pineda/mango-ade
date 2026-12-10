@@ -1,6 +1,5 @@
-import { BlocksIcon } from "@/components/animate-ui/icons/blocks"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { Badge } from "@/components/ui/badge"
+import { RiAlertLine, RiApps2Line } from "@remixicon/react"
+import { Chip } from "@/components/base/badges/chip"
 import type { LoadedMod } from "@/mods/loader"
 import { modsStore } from "@/mods/store"
 
@@ -20,13 +19,21 @@ function ModRow({ mod }: { mod: LoadedMod }) {
       detail={
         <>
           {mod.location}
-          {mod.error === null ? null : <span className="block text-destructive">{mod.error}</span>}
+          {mod.error === null ? null : <span className="block text-text-destructive">{mod.error}</span>}
         </>
       }
-      icon={<BlocksIcon size={16} />}
+      icon={<RiApps2Line size={16} />}
       title={mod.name}
     >
-      {mod.error === null ? <Badge variant="secondary">Loaded</Badge> : <Badge variant="destructive">Failed</Badge>}
+      {mod.error === null ? (
+        <Chip color="lime" variant="caption">
+          Loaded
+        </Chip>
+      ) : (
+        <Chip color="rose" variant="caption">
+          Failed
+        </Chip>
+      )}
     </SettingsRow>
   )
 }
@@ -38,8 +45,8 @@ export function ModsList({ mods, configError }: { mods: readonly LoadedMod[]; co
         <SettingsGroup title="Configuration">
           <SettingsRow
             data-mods-config-error=""
-            detail={<span className="text-destructive">{configError}</span>}
-            icon={<TriangleAlertIcon size={16} />}
+            detail={<span className="text-text-destructive">{configError}</span>}
+            icon={<RiAlertLine size={16} />}
             title="Could not read the mods"
           />
         </SettingsGroup>

@@ -1,8 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
-import { Dialog } from "@/components/ui/dialog"
-
 import { BotForm, botSpecFromForm, type BotFormFields } from "./bot-dialog"
 import type { Bot, Provider } from "./ipc"
 
@@ -22,9 +20,7 @@ const noop = () => {}
 
 function render(editing: Bot | null) {
   return renderToStaticMarkup(
-    <Dialog open>
-      <BotForm editing={editing} place="host" providers={READY_PROVIDERS} onSaved={noop} />
-    </Dialog>,
+    <BotForm editing={editing} place="host" providers={READY_PROVIDERS} onSaved={noop} />,
   )
 }
 

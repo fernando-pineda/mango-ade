@@ -1,3 +1,4 @@
+import { RiRobot2Line } from "@remixicon/react"
 import { useEffect } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
@@ -5,7 +6,6 @@ import { botSubtitle, BotTerminalStart, useBotPanels, useBotTerminal, useBotView
 import { BotHeaderMenu } from "@/bots/header-menu"
 import type { ListedBot, Provider } from "@/bots/ipc"
 import { botsStore, loadProviders, shownBotStore } from "@/bots/store"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
 import type { PlaceId } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { placesStore } from "@/state/places"
@@ -41,7 +41,7 @@ function LoadedBotPane({
   useBotViewed(place, bot.id, listed.terminal)
   const state = terminal?.session.state ?? "idle"
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-black" data-bot-state={state} data-screen="mobile-bot">
+    <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-bot-state={state} data-screen="mobile-bot">
       <MobileHeader
         leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} stillWhenIdle />}
         subtitle={botSubtitle(bot, providers)}
@@ -98,12 +98,12 @@ export function MobileBotView({
 
   if (shown === null || activeListedBot === null) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-bot-empty">
+      <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-screen="mobile-bot-empty">
         <MobileHeader title="Agents" onOpenDrawer={onOpenDrawer} />
         <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-white/50">
-          <BotIcon size={28} />
-          <p className="text-[14px]">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-text-secondary">
+          <RiRobot2Line size={28} />
+          <p className="text-body-regular">
             {restoring ? "Opening your agent…" : "Select an agent from the drawer to open its terminal."}
           </p>
         </div>

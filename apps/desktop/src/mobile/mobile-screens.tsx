@@ -1,24 +1,15 @@
+import { RiAddLine, RiCpuLine, RiDashboard3Line, RiDownloadCloud2Line, RiNotification3Line, RiPaletteLine, RiSearchLine, RiSparkling2Line, RiStackLine } from "@remixicon/react"
 import { useMemo, useState } from "react"
 
 import { newAgent, newBotWorker } from "@/actions"
-import { BellIcon } from "@/components/animate-ui/icons/bell"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
-import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
-import { GaugeIcon } from "@/components/animate-ui/icons/gauge"
-import { LayersIcon } from "@/components/animate-ui/icons/layers"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { SearchIcon } from "@/components/animate-ui/icons/search"
-import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
 import { PlaceSwitch } from "@/components/place-switch"
 import { ConfirmDialog, type Confirmation } from "@/dialogs/confirm-dialog"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
 import { ProviderPicker, sessionRequest, sessionTitle, TERMINAL_NAME, useAgentProviders } from "@/dialogs/new-agent-dialog"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
+import { Input } from "@/components/base/input/input"
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/base/modal/modal"
 import {
   copyPassword,
   copyVaultEntry,
@@ -32,9 +23,9 @@ import {
 import { useNetworkOnline } from "@/lib/network"
 import { isConnected, placeText } from "@/lib/place-status"
 import { report } from "@/lib/report"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import type { Icon } from "@/mods/api"
-import { AgentsSection } from "@/settings/agents-section"
+import { AppearanceSection } from "@/settings/appearance-section"
 import { MachinesSection } from "@/settings/machines-section"
 import { NotificationsSection } from "@/settings/notifications-section"
 import { ProvidersSection } from "@/settings/providers-section"
@@ -135,98 +126,95 @@ export function MobileNewAgentDialog({
     }
   }
 
+  const close = (next: boolean) => {
+    if (!next) reset()
+    onOpenChange(next)
+  }
+
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) reset()
-        onOpenChange(next)
-      }}
-    >
-      <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-3xl border-white/[0.11] bg-[#111114] p-5 text-white">
-        <DialogTitle className="mb-4 text-[16px] font-semibold">
-          {sessionTitle(kind, worker !== null)}
-          {place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}
-        </DialogTitle>
-        {worker ? null : <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />}
-        <form
-          className="flex flex-col gap-3.5"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void submit()
-          }}
-        >
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-white/60">Name</span>
-            <Input
-              autoFocus
-              name="name"
-              placeholder={kind === "terminal" ? TERMINAL_NAME : "refactor-auth"}
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value)
-              }}
-            />
-          </label>
+    <Modal isOpen={open} size="sm" onOpenChange={close}>
+      <ModalHeader
+        title={`${sessionTitle(kind, worker !== null)}${place === null ? "" : ` on ${remotes.find((snapshot) => snapshot.place === place)?.label ?? place}`}`}
+      >
+        {worker ? null : (
+          <div className="mt-2">
+            <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
+          </div>
+        )}
+      </ModalHeader>
+      <form
+        className="flex min-h-0 flex-col"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void submit()
+        }}
+      >
+        <ModalBody className="flex flex-col gap-3.5">
+          <Input
+            autoFocus
+            label="Name"
+            name="name"
+            placeholder={kind === "terminal" ? TERMINAL_NAME : "refactor-auth"}
+            value={name}
+            onChange={setName}
+          />
           <div className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-white/60">Directory</span>
+            <span className="text-body-medium text-text-primary">Directory</span>
             {place === null ? (
-              <p className="text-[12px] text-white/50">No machine is connected.</p>
+              <p className="text-body-2-regular text-text-tertiary">No machine is connected.</p>
             ) : (
               <DirectoryField home={home} place={place} value={cwd} onValueChange={setCwd} />
             )}
           </div>
           {kind === "terminal" ? null : (
             <>
-            <ProviderPicker
-              darkSurface
-              loading={loading}
-              providers={providers}
-              selectedId={selectedProvider}
-              onSelectCustom={() => {
-                setSelectedProvider("__custom__")
-                setLine("")
-              }}
-              onSelectProvider={(provider) => {
-                setSelectedProvider(provider.id)
-                setLine(provider.defaultCommand.join(" "))
-              }}
-            />
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[12px] text-white/60">Command</span>
+              <ProviderPicker
+                loading={loading}
+                providers={providers}
+                selectedId={selectedProvider}
+                onSelectCustom={() => {
+                  setSelectedProvider("__custom__")
+                  setLine("")
+                }}
+                onSelectProvider={(provider) => {
+                  setSelectedProvider(provider.id)
+                  setLine(provider.defaultCommand.join(" "))
+                }}
+              />
               <Input
+                label="Command"
                 name="command"
                 placeholder="Login shell"
                 value={line}
-                onChange={(event) => {
-                  const next = event.target.value
+                onChange={(next) => {
                   setLine(next)
                   const matched = providers.find((item) => item.installed && item.defaultCommand.join(" ") === next.trim())
                   setSelectedProvider(matched ? matched.id : "__custom__")
                 }}
               />
-            </label>
             </>
           )}
           {error ? (
-            <p className="text-[12px] text-red-400" role="alert">
+            <p className="text-body-2-regular text-text-destructive" role="alert">
               {error}
             </p>
           ) : null}
-          <div className="mt-1 flex justify-end gap-2">
-            <DialogClose
-              render={<Button className="text-white/70 hover:bg-white/10 hover:text-white" type="button" variant="ghost" />}
-            >
-              Cancel
-            </DialogClose>
-            <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
-              {busy ? <LoaderIcon animate loop size={13} /> : null}
-              {busy ? "Starting…" : kind === "terminal" ? "Start terminal" : "Start agent"}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
+        </ModalBody>
+        <ModalFooter>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              close(false)
+            }}
+          >
+            Cancel
+          </Button>
+          <Button aria-busy={busy || undefined} disabled={!ready || busy} leadingIcon={busy ? PendingGlyph : undefined} type="submit">
+            {busy ? "Starting…" : kind === "terminal" ? "Start terminal" : "Start agent"}
+          </Button>
+        </ModalFooter>
+      </form>
+    </Modal>
   )
 }
 
@@ -329,7 +317,7 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   }
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-vault">
+    <section className="flex min-h-0 flex-1 flex-col bg-background-full" data-screen="mobile-vault">
       <MobileHeader
         subtitle={snapshot?.label ?? "Machines"}
         title="Vault"
@@ -337,13 +325,13 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
           connected ? (
             <button
               aria-label="Add vault entry"
-              className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
+              className="flex size-9 items-center justify-center rounded-xl text-foreground-icon-secondary active:bg-background-tertiary-default"
               type="button"
               onClick={() => {
                 setEditor({ open: true, entry: null })
               }}
             >
-              <PlusIcon size={18} />
+              <RiAddLine size={18} />
             </button>
           ) : null
         }
@@ -357,42 +345,30 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
       </div>
 
       {!connected || place === null ? (
-        <p className="p-4 text-white/50">
+        <p className="p-4 text-body-regular text-text-tertiary">
           {!online
-            ? "Offline — connect to view Vault."
+            ? "Offline. Connect to view Vault."
             : snapshot
               ? `${snapshot.label} is ${placeText(snapshot)}.`
               : "Connect a machine to view Vault."}
         </p>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-3 p-3.5">
-          <InputGroup>
-            <InputGroupAddon align="inline-start">
-              <SearchIcon className="text-white/40" size={14} />
-            </InputGroupAddon>
-            <InputGroupInput
-              aria-label="Search entries"
-              placeholder="Search entries"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value)
-              }}
-            />
-          </InputGroup>
+          <Input aria-label="Search entries" leadingIcon={RiSearchLine} placeholder="Search entries" value={query} onChange={setQuery} />
 
           {notice ? (
-            <p className={cn("text-[12px] break-words", notice.tone === "error" ? "text-red-400" : "text-white/60")} role="status">
+            <p className={cx("text-body-2-regular break-words", notice.tone === "error" ? "text-text-destructive" : "text-text-secondary")} role="status">
               {notice.text}
             </p>
           ) : null}
 
           <div className="min-h-0 flex-1">
             {loaded === null ? (
-              <p className="p-2 text-white/50">Loading…</p>
+              <p className="p-2 text-text-tertiary">Loading…</p>
             ) : loaded.error ? (
-              <p className="p-2 text-red-400">{loaded.error}</p>
+              <p className="p-2 text-text-destructive">{loaded.error}</p>
             ) : entries.length === 0 ? (
-              <p className="p-2 text-white/50">{query.trim() === "" ? "No entries in Vault." : "No matching entries."}</p>
+              <p className="p-2 text-text-tertiary">{query.trim() === "" ? "No entries in Vault." : "No matching entries."}</p>
             ) : (
               <EntryList actions={actions} entries={entries} revealed={revealed} targets={targets} />
             )}
@@ -428,21 +404,21 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   )
 }
 
-type MobileSettingsTab = "machines" | "skill" | "agents" | "providers" | "notifications" | "updates" | "usage"
+type MobileSettingsTab = "machines" | "skill" | "appearance" | "providers" | "notifications" | "updates" | "usage"
 
 const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon }[] = [
-  { id: "machines", label: "Machines", icon: CircuitBoardIcon },
-  { id: "skill", label: "Skill", icon: SparklesIcon },
-  { id: "agents", label: "Agents", icon: BotIcon },
-  { id: "providers", label: "Providers", icon: LayersIcon },
-  { id: "notifications", label: "Alerts", icon: BellIcon },
-  { id: "updates", label: "Updates", icon: CloudDownloadIcon },
-  { id: "usage", label: "Usage", icon: GaugeIcon },
+  { id: "machines", label: "Machines", icon: RiCpuLine },
+  { id: "skill", label: "Skill", icon: RiSparkling2Line },
+  { id: "appearance", label: "Appearance", icon: RiPaletteLine },
+  { id: "providers", label: "Providers", icon: RiStackLine },
+  { id: "notifications", label: "Alerts", icon: RiNotification3Line },
+  { id: "updates", label: "Updates", icon: RiDownloadCloud2Line },
+  { id: "usage", label: "Usage", icon: RiDashboard3Line },
 ]
 
 function mobileTabForSection(section: SettingsSection): MobileSettingsTab {
   switch (section) {
-    case "agents":
+    case "appearance":
     case "providers":
     case "notifications":
     case "updates":
@@ -473,20 +449,20 @@ export function MobileSettingsScreen({
     remotes.length === 0 ? "No machines" : `${String(connectedCount)} of ${String(remotes.length)} connected`
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-settings">
+    <section className="flex min-h-0 flex-1 flex-col bg-background-full" data-screen="mobile-settings">
       <MobileHeader subtitle={subtitle} title="Settings" onOpenDrawer={onOpenDrawer} />
 
-      <div className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/[0.08] px-3 py-2.5">
+      <div className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-separator-border px-3 py-2.5">
         {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
           const active = tab === id
           return (
             <button
               key={id}
-              className={cn(
-                "flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-medium transition-colors",
+              className={cx(
+                "flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-body-2-medium transition-colors",
                 active
-                  ? "border-white/[0.2] bg-white/[0.12] text-white"
-                  : "border-white/[0.08] bg-white/[0.03] text-white/55 active:bg-white/[0.08]",
+                  ? "border-border-button-hover bg-background-tertiary-default text-text-primary"
+                  : "border-separator-border bg-background-secondary-default text-text-secondary active:bg-background-tertiary-default",
               )}
               data-mobile-settings-tab={id}
               type="button"
@@ -507,16 +483,16 @@ export function MobileSettingsScreen({
 
       {tab === "machines" ? (
         <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
-          {settings === null ? <p className="text-white/50">Loading…</p> : <MachinesSection settings={settings} onSaved={onSaved} />}
+          {settings === null ? <p className="text-text-tertiary">Loading…</p> : <MachinesSection settings={settings} onSaved={onSaved} />}
         </div>
       ) : (
         <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
           {settings === null ? (
-            <p className="text-white/50">Loading…</p>
+            <p className="text-text-tertiary">Loading…</p>
           ) : tab === "skill" ? (
             <SkillSection settings={settings} onSaved={onSaved} />
-          ) : tab === "agents" ? (
-            <AgentsSection />
+          ) : tab === "appearance" ? (
+            <AppearanceSection />
           ) : tab === "providers" ? (
             <ProvidersSection />
           ) : tab === "notifications" ? (

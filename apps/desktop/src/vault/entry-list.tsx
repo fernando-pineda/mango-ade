@@ -1,20 +1,14 @@
+import { RiCheckLine, RiDeleteBinLine, RiEyeLine, RiEyeOffLine, RiFileCopyLine, RiPencilLine, RiSendPlaneLine } from "@remixicon/react"
 import { useRef, useState, type ReactNode } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { AnimatePresence, motion } from "motion/react"
 
-import { CheckIcon } from "@/components/animate-ui/icons/check"
-import { CopyIcon } from "@/components/animate-ui/icons/copy"
-import { EyeIcon } from "@/components/animate-ui/icons/eye"
-import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
-import { PencilIcon } from "@/components/animate-ui/icons/pencil"
-import { SendIcon } from "@/components/animate-ui/icons/send"
-import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+} from "@/components/base/dropdown-menu/dropdown-menu"
 import type { PlaceId, VaultEntry } from "@/lib/ipc"
 
 const ROW_HEIGHT = 52
@@ -45,7 +39,7 @@ function RowAction({
   return (
     <button
       aria-label={label}
-      className="flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+      className="flex size-7 items-center justify-center rounded-lg text-foreground-icon-secondary transition-colors hover:bg-background-tertiary-default hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
       disabled={disabled}
       title={label}
       type="button"
@@ -80,7 +74,7 @@ function CopyPasswordAction({ name, copy }: { name: string; copy: EntryActions["
           initial={{ opacity: 0, scale: 0.6 }}
           transition={{ duration: 0.12 }}
         >
-          {copied ? <CheckIcon className="text-emerald-400" size={14} /> : <CopyIcon animateOnHover size={14} />}
+          {copied ? <RiCheckLine className="text-state-success-text" size={14} /> : <RiFileCopyLine size={14} />}
         </motion.span>
       </AnimatePresence>
     </RowAction>
@@ -91,7 +85,7 @@ function CopyToOtherAction({ name, targets, copy }: { name: string; targets: rea
   if (targets.length === 0) {
     return (
       <RowAction disabled label="No other machine is connected" onClick={() => {}}>
-        <SendIcon size={14} />
+        <RiSendPlaneLine size={14} />
       </RowAction>
     )
   }
@@ -104,7 +98,7 @@ function CopyToOtherAction({ name, targets, copy }: { name: string; targets: rea
           copy(name, target.place)
         }}
       >
-        <SendIcon size={14} />
+        <RiSendPlaneLine size={14} />
       </RowAction>
     ))
   }
@@ -112,10 +106,10 @@ function CopyToOtherAction({ name, targets, copy }: { name: string; targets: rea
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label="Copy to another machine"
-        className="flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        className="flex size-7 items-center justify-center rounded-lg text-foreground-icon-secondary transition-colors hover:bg-background-tertiary-default hover:text-text-primary"
         title="Copy to another machine"
       >
-        <SendIcon size={14} />
+        <RiSendPlaneLine size={14} />
       </DropdownMenuTrigger>
       <DropdownMenuContent>
         {targets.map((target) => (
@@ -145,17 +139,17 @@ function EntryRow({
   actions: EntryActions
 }) {
   return (
-    <div className="group flex h-full items-center gap-3 rounded-md px-3 hover:bg-accent/40" data-entry={entry.name}>
+    <div className="group flex h-full items-center gap-3 rounded-xl px-3 hover:bg-background-secondary-hover" data-entry={entry.name}>
       <div className="flex w-56 min-w-0 shrink-0 flex-col">
-        <span className="truncate font-medium" title={entry.name}>{entry.name}</span>
-        <span className="truncate text-[12px] text-muted-foreground" title={entry.user}>{entry.user}</span>
+        <span className="truncate text-body-medium text-text-primary" title={entry.name}>{entry.name}</span>
+        <span className="truncate text-body-2-regular text-text-secondary" title={entry.user}>{entry.user}</span>
       </div>
-      <div className="w-44 min-w-0 shrink-0 font-mono text-[12px]">
+      <div className="w-44 min-w-0 shrink-0 font-mono text-body-2-regular">
         <AnimatePresence initial={false} mode="wait">
           <motion.span
             key={password === undefined ? "masked" : "shown"}
             animate={{ opacity: 1 }}
-            className={password === undefined ? "block truncate text-muted-foreground" : "block truncate select-text"}
+            className={password === undefined ? "block truncate text-text-secondary" : "block truncate select-text"}
             data-password={password === undefined ? "masked" : "shown"}
             exit={{ opacity: 0 }}
             initial={{ opacity: 0 }}
@@ -166,7 +160,7 @@ function EntryRow({
           </motion.span>
         </AnimatePresence>
       </div>
-      <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground" title={entry.note}>{entry.note}</span>
+      <span className="min-w-0 flex-1 truncate text-body-2-regular text-text-secondary" title={entry.note}>{entry.note}</span>
       <div className="flex shrink-0 items-center gap-0.5">
         <RowAction
           label={password === undefined ? "Show password" : "Hide password"}
@@ -174,7 +168,7 @@ function EntryRow({
             actions.toggleReveal(entry.name)
           }}
         >
-          {password === undefined ? <EyeIcon animateOnHover size={14} /> : <EyeOffIcon animateOnHover size={14} />}
+          {password === undefined ? <RiEyeLine size={14} /> : <RiEyeOffLine size={14} />}
         </RowAction>
         <CopyPasswordAction copy={actions.copyPassword} name={entry.name} />
         <RowAction
@@ -183,7 +177,7 @@ function EntryRow({
             actions.edit(entry)
           }}
         >
-          <PencilIcon animateOnHover size={14} />
+          <RiPencilLine size={14} />
         </RowAction>
         <CopyToOtherAction copy={actions.copyToOther} name={entry.name} targets={targets} />
         <RowAction
@@ -192,7 +186,7 @@ function EntryRow({
             actions.remove(entry.name)
           }}
         >
-          <Trash2Icon animateOnHover size={14} />
+          <RiDeleteBinLine size={14} />
         </RowAction>
       </div>
     </div>

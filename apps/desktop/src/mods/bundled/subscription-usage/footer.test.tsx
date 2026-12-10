@@ -64,11 +64,11 @@ describe("usage footer", () => {
     }
     const html = renderToStaticMarkup(<ProviderCard provider={provider} reading={reading} />)
     expect(html).toContain("grid-cols-[minmax(0,1fr)_auto]")
-    expect(html).toContain('<dt class="text-foreground">Gemini, 5-hour</dt><dd class="text-right whitespace-nowrap tabular-nums text-foreground">69%</dd>')
-    expect(html).toContain('<dt class="text-foreground">Gemini, Weekly</dt><dd class="text-right whitespace-nowrap tabular-nums text-amber-400">70%</dd>')
-    expect(html).toContain('<dt class="text-foreground">Claude &amp; GPT, 5-hour</dt><dd class="text-right whitespace-nowrap tabular-nums text-destructive">90%</dd>')
-    expect(html).toContain('<dt class="text-foreground">Balance</dt><dd class="text-right whitespace-nowrap tabular-nums text-foreground">$1.20</dd>')
-    expect(html).toContain('<dt class="text-muted-foreground">Updated</dt>')
+    expect(html).toContain('<dt class="text-text-primary">Gemini, 5-hour</dt><dd class="text-end whitespace-nowrap tabular-nums text-text-primary">69%</dd>')
+    expect(html).toContain('<dt class="text-text-primary">Gemini, Weekly</dt><dd class="text-end whitespace-nowrap tabular-nums text-status-yellow-text">70%</dd>')
+    expect(html).toContain('<dt class="text-text-primary">Claude &amp; GPT, 5-hour</dt><dd class="text-end whitespace-nowrap tabular-nums text-text-destructive">90%</dd>')
+    expect(html).toContain('<dt class="text-text-primary">Balance</dt><dd class="text-end whitespace-nowrap tabular-nums text-text-primary">$1.20</dd>')
+    expect(html).toContain('<dt class="text-text-secondary">Updated</dt>')
   })
 
   it("hides a provider whose latest read ended in an error, keeps reading and ok ones", () => {
@@ -84,7 +84,7 @@ describe("usage footer", () => {
     expect(html).toContain("$12.81")
     expect(html).toContain('aria-label="Daytona"')
     expect(html).not.toContain('aria-label="Claude"')
-    expect(html).not.toContain("text-destructive")
+    expect(html).not.toContain("text-text-destructive")
   })
 
   it("renders Reading state when no reading exists yet", () => {

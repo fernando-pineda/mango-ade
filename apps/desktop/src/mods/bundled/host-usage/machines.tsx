@@ -1,14 +1,12 @@
+import { RiCpuLine, RiHardDrive2Line, RiStackLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
-import { CircuitBoardIcon } from "@/components/animate-ui/icons/circuit-board"
-import { Disc3Icon } from "@/components/animate-ui/icons/disc-3"
-import { LayersIcon } from "@/components/animate-ui/icons/layers"
 import { Detail } from "@/components/detail"
 import { PlaceIcon } from "@/components/place-icon"
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/base/hover-card/hover-card"
 import type { HostDetails, HostStats, PlaceSnapshot } from "@/lib/ipc"
 import { placeAddress, placeDot, placeText } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 
 import type { ModApi } from "../../api"
 
@@ -51,9 +49,9 @@ function Value({ icon, label, percent, load }: { icon: React.ReactNode; label: s
     <span aria-label={label} className="flex items-center gap-1" data-level={load >= HOT ? "hot" : load >= WARM ? "warm" : "calm"}>
       {icon}
       <span
-        className={cn(
+        className={cx(
           "transition-colors duration-300",
-          load >= HOT ? "text-destructive" : load >= WARM ? "text-amber-400" : "text-foreground",
+          load >= HOT ? "text-text-destructive" : load >= WARM ? "text-status-yellow-text" : "text-text-primary",
         )}
       >
         {percent}%
@@ -103,15 +101,15 @@ function MachineCard({ snapshot, card }: { snapshot: PlaceSnapshot; card: Card |
   const details = card?.details ?? null
   const version = snapshot.status.kind === "connected" ? snapshot.status.daemonVersion : null
   return (
-    <div className="flex flex-col gap-2 text-[12px]" data-machine-card={snapshot.place}>
+    <div className="flex flex-col gap-2 text-caption-1-regular" data-machine-card={snapshot.place}>
       <div className="flex items-center justify-between gap-2">
         <span className="truncate font-medium">{details?.hostname ?? snapshot.label}</span>
-        <span className="flex items-center gap-1.5 text-muted-foreground">
-          <span className={cn("size-1.5 rounded-full", placeDot(snapshot))} />
+        <span className="flex items-center gap-1.5 text-text-secondary">
+          <span className={cx("size-1.5 rounded-full", placeDot(snapshot))} />
           {placeText(snapshot)}
         </span>
       </div>
-      {card?.error ? <p className="text-destructive">{card.error}</p> : null}
+      {card?.error ? <p className="text-text-destructive">{card.error}</p> : null}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
         {details ? (
           <>
@@ -140,30 +138,30 @@ function MachineRow({ snapshot, mango }: { snapshot: PlaceSnapshot; mango: ModAp
     <HoverCard open={open} onOpenChange={setOpen}>
       <HoverCardTrigger
         render={<div />}
-        className="flex h-7 cursor-default items-center gap-2 rounded-md px-2 text-[11px] text-muted-foreground tabular-nums transition-colors duration-100 hover:bg-accent/60"
+        className="flex h-7 cursor-default items-center gap-2 rounded-lg px-2 text-caption-1-regular text-text-secondary tabular-nums transition-colors duration-100 hover:bg-background-secondary-hover"
         data-place={snapshot.place}
         data-status={snapshot.status.kind}
       >
-        <span className="relative flex shrink-0 text-muted-foreground">
+        <span className="relative flex shrink-0 text-text-secondary">
           <PlaceIcon place={snapshot.place} size={14} />
           <span
-            className={cn("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-sidebar", placeDot(snapshot))}
+            className={cx("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-background-secondary-default", placeDot(snapshot))}
           />
         </span>
-        <span className="min-w-0 truncate text-foreground">{snapshot.label}</span>
+        <span className="min-w-0 truncate text-text-primary">{snapshot.label}</span>
         <span className="ml-auto flex items-center gap-1.5" data-host-stats={stats ? "" : undefined}>
           {stats ? (
             <>
               <Value
-                icon={<CircuitBoardIcon size={12} />}
+                icon={<RiCpuLine size={12} />}
                 label="CPU"
                 load={stats.cpuPercent / 100}
                 percent={stats.cpuPercent}
               />
               <span>·</span>
-              <Value icon={<LayersIcon size={12} />} label="RAM" load={stats.ramPercent / 100} percent={stats.ramPercent} />
+              <Value icon={<RiStackLine size={12} />} label="RAM" load={stats.ramPercent / 100} percent={stats.ramPercent} />
               <span>·</span>
-              <Value icon={<Disc3Icon size={12} />} label="Disk" load={stats.diskPercent / 100} percent={stats.diskPercent} />
+              <Value icon={<RiHardDrive2Line size={12} />} label="Disk" load={stats.diskPercent / 100} percent={stats.diskPercent} />
             </>
           ) : (
             placeText(snapshot)
