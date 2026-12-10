@@ -2,6 +2,14 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.2.1 (2026-12-10)
+
+### Fixes
+
+- **bots**: Claude Code agents leave `auto` permission mode after `session/new` (`bypassPermissions` for unrestricted agents, `default` for restricted ones), so gateways that lack Anthropic's safety classifier, such as `api.z.ai`, no longer refuse every action (#216)
+- **bots**: a compaction or fresh session clears the earlier messages from the chat on desktop and mobile; the compaction notice and later messages stay, and a manual Refresh shows a fresh-session notice right away (#217)
+- **desktop**: long agent chats are virtualized so only the visible rows stay in the DOM, tool calls start collapsed to one line with their input and output on demand, and the composer drops the Queue and Steer buttons (the Send arrow queues while an agent replies, Steer stays on queued messages) (#218)
+
 ## v2.2.0 (2026-12-10)
 
 ### Features
