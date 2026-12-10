@@ -12,6 +12,9 @@ const RECENT_BYTES: usize = 8 * 1024;
 const COMPACTION_SUMMARY_BYTES: usize = 4096;
 const COMPACTION_SNIPPET_CHARS: usize = 240;
 const COMPACTION_EARLIER_CHARS: usize = 480;
+const MODE_AUTO: &str = "auto";
+const MODE_DEFAULT: &str = "default";
+const MODE_BYPASS: &str = "bypassPermissions";
 
 pub(crate) const VOICE_RULES: &[&str] = &[
     "- In replies to the owner, use a warm, plain and human voice, like a friendly teammate.",
@@ -649,6 +652,26 @@ fn effort_option(session: &Value) -> Option<&Value> {
     )
 }
 
+fn mode_option(session: &Value) -> Option<&Value> {
+    config_option(session, &["mode"])
+}
+
+fn offered_modes(session: &Value) -> (Option<String>, Vec<String>) {
+    if let Some(option) = mode_option(session) {
+        let mut offered = Vec::new();
+        collect_choices(&option["options"], &mut offered, |id, _, _| id);
+        return (option["currentValue"].as_str().map(str::to_owned), offered);
+    }
+    let modes = &session["modes"];
+    let offered = modes["availableModes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|mode| mode["id"].as_str().map(str::to_owned))
+        .collect();
+    (modes["currentModeId"].as_str().map(str::to_owned), offered)
+}
+
 fn collect_choices<T>(
     options: &Value,
     into: &mut Vec<T>,
@@ -705,6 +728,37 @@ pub(crate) fn effort_choice(
     ))
 }
 
+pub(crate) fn permission_mode_choice(
+    session: &Value,
+    session_id: &str,
+    restricted: bool,
+) -> Option<(&'static str, Value)> {
+    let (current, offered) = offered_modes(session);
+    let offers = |mode: &str| offered.iter().any(|id| id == mode);
+    let target = if restricted {
+        MODE_DEFAULT
+    } else if offers(MODE_BYPASS) {
+        MODE_BYPASS
+    } else if current.as_deref() == Some(MODE_AUTO) {
+        MODE_DEFAULT
+    } else {
+        return None;
+    };
+    if !offers(target) || current.as_deref() == Some(target) {
+        return None;
+    }
+    Some(match mode_option(session) {
+        Some(option) => (
+            "session/set_config_option",
+            json!({ "sessionId": session_id, "configId": option["id"], "value": target }),
+        ),
+        None => (
+            "session/set_mode",
+            json!({ "sessionId": session_id, "modeId": target }),
+        ),
+    })
+}
+
 pub(crate) fn record_choice(session: &mut Value, method: &str, params: &Value, reply: &Value) {
     if reply["configOptions"].is_array() {
         session["configOptions"] = reply["configOptions"].clone();
@@ -719,6 +773,9 @@ pub(crate) fn record_choice(session: &mut Value, method: &str, params: &Value, r
     }
     if method == "session/set_model" {
         session["models"]["currentModelId"] = params["modelId"].clone();
+    }
+    if method == "session/set_mode" {
+        session["modes"]["currentModeId"] = params["modeId"].clone();
     }
 }
 
@@ -848,6 +905,160 @@ mod tests {
                 json!({ "sessionId": "s", "modelId": "b" }),
             ))
         );
+    }
+
+    fn mode_session(current: &str, offered: &[&str]) -> Value {
+        json!({ "configOptions": [
+            { "id": "mode", "category": "mode", "currentValue": current, "options": offered
+                .iter()
+                .map(|id| json!({ "value": id, "name": id }))
+                .collect::<Vec<_>>() },
+        ]})
+    }
+
+    fn modes_session(current: &str, offered: &[&str]) -> Value {
+        json!({ "modes": {
+            "currentModeId": current,
+            "availableModes": offered.iter().map(|id| json!({ "id": id, "name": id })).collect::<Vec<_>>(),
+        }})
+    }
+
+    const CLAUDE_MODES: [&str; 5] = [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions",
+    ];
+    const ROOT_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
+
+    fn set_config(value: &str) -> Option<(&'static str, Value)> {
+        Some((
+            "session/set_config_option",
+            json!({ "sessionId": "s", "configId": "mode", "value": value }),
+        ))
+    }
+
+    fn set_mode(mode: &str) -> Option<(&'static str, Value)> {
+        Some((
+            "session/set_mode",
+            json!({ "sessionId": "s", "modeId": mode }),
+        ))
+    }
+
+    #[test]
+    fn an_unrestricted_bot_bypasses_permissions_when_the_session_offers_it() {
+        assert_eq!(
+            permission_mode_choice(&mode_session("auto", &CLAUDE_MODES), "s", false),
+            set_config("bypassPermissions")
+        );
+        assert_eq!(
+            permission_mode_choice(&mode_session("acceptEdits", &CLAUDE_MODES), "s", false),
+            set_config("bypassPermissions")
+        );
+        assert_eq!(
+            permission_mode_choice(&modes_session("auto", &CLAUDE_MODES), "s", false),
+            set_mode("bypassPermissions")
+        );
+    }
+
+    #[test]
+    fn an_unrestricted_bot_falls_back_from_auto_to_default_without_bypass() {
+        assert_eq!(
+            permission_mode_choice(&mode_session("auto", &ROOT_MODES), "s", false),
+            set_config("default")
+        );
+        assert_eq!(
+            permission_mode_choice(&modes_session("auto", &ROOT_MODES), "s", false),
+            set_mode("default")
+        );
+        assert_eq!(
+            permission_mode_choice(&mode_session("acceptEdits", &ROOT_MODES), "s", false),
+            None
+        );
+        assert_eq!(
+            permission_mode_choice(&mode_session("auto", &["auto", "plan"]), "s", false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_restricted_bot_never_bypasses_and_always_returns_to_default() {
+        for current in ["auto", "acceptEdits", "plan", "bypassPermissions"] {
+            assert_eq!(
+                permission_mode_choice(&mode_session(current, &CLAUDE_MODES), "s", true),
+                set_config("default"),
+                "{current}"
+            );
+        }
+        assert_eq!(
+            permission_mode_choice(&modes_session("auto", &CLAUDE_MODES), "s", true),
+            set_mode("default")
+        );
+        assert_eq!(
+            permission_mode_choice(&mode_session("auto", &["auto", "plan"]), "s", true),
+            None
+        );
+    }
+
+    #[test]
+    fn a_session_already_in_the_wanted_mode_or_without_modes_is_left_alone() {
+        for restricted in [false, true] {
+            assert_eq!(
+                permission_mode_choice(&json!({ "sessionId": "s" }), "s", restricted),
+                None
+            );
+            assert_eq!(
+                permission_mode_choice(
+                    &json!({ "configOptions": [], "modes": {} }),
+                    "s",
+                    restricted
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            permission_mode_choice(
+                &mode_session("bypassPermissions", &CLAUDE_MODES),
+                "s",
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            permission_mode_choice(&mode_session("default", &CLAUDE_MODES), "s", true),
+            None
+        );
+    }
+
+    #[test]
+    fn the_mode_choice_keeps_the_session_mode_current() {
+        let mut session = modes_session("auto", &ROOT_MODES);
+        record_choice(
+            &mut session,
+            "session/set_mode",
+            &json!({ "modeId": "default" }),
+            &json!({}),
+        );
+        assert_eq!(session["modes"]["currentModeId"], "default");
+        assert_eq!(permission_mode_choice(&session, "s", true), None);
+
+        let mut session = mode_session("auto", &ROOT_MODES);
+        record_choice(
+            &mut session,
+            "session/set_config_option",
+            &json!({ "configId": "mode", "value": "default" }),
+            &json!({}),
+        );
+        assert_eq!(permission_mode_choice(&session, "s", true), None);
+    }
+
+    #[test]
+    fn modes_are_neither_models_nor_efforts() {
+        let session = mode_session("auto", &CLAUDE_MODES);
+        assert_eq!(session_options(&session), SessionOptions::default());
+        assert!(model_choice(&session, "s", "auto").is_none());
+        assert!(effort_choice(&session, "s", "auto").is_none());
     }
 
     #[test]

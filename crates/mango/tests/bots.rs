@@ -3582,6 +3582,205 @@ fn read_captured_events(path: &Path) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn write_mode_acp_agent(dir: &Path) -> PathBuf {
+    let path = dir.join("acp_mode.py");
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys
+
+log_path = os.environ["MODE_LOG"]
+shape = os.environ["MODE_SHAPE"]
+current = os.environ.get("MODE_CURRENT", "auto")
+offered = os.environ.get("MODE_OFFERED", "").split(",")
+session_id = "mode-session"
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def record(method, params):
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"method": method, "params": params}) + "\n")
+
+def config_options():
+    return [{
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": current,
+        "options": [{"value": mode, "name": mode} for mode in offered],
+    }]
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params", {})
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        record(method, {})
+        result = {"sessionId": session_id}
+        if shape == "config":
+            result["configOptions"] = config_options()
+        elif shape == "modes":
+            result["modes"] = {
+                "currentModeId": current,
+                "availableModes": [{"id": mode, "name": mode} for mode in offered],
+            }
+    elif method in ("session/set_config_option", "session/set_mode"):
+        record(method, params)
+        if os.environ.get("MODE_REJECT"):
+            send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "Mode is not available in this session"}})
+            continue
+        current = params.get("value") or params.get("modeId")
+        result = {"configOptions": config_options()} if shape == "config" else {}
+    elif method == "session/prompt":
+        record(method, {})
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": session_id,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "ok"},
+                },
+            },
+        })
+        result = {"stopReason": "end_turn"}
+    else:
+        continue
+    if msg_id is not None:
+        send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+"#;
+    executable(&path, script);
+    path
+}
+
+struct ModeScenario {
+    id: &'static str,
+    restricted: bool,
+    shape: &'static str,
+    current: &'static str,
+    offered: &'static str,
+    reject: bool,
+}
+
+const CLAUDE_MODES: &str = "default,acceptEdits,plan,auto,bypassPermissions";
+const ROOT_MODES: &str = "default,acceptEdits,plan,auto";
+
+fn mode_provider(script: &Path, log_dir: &Path, scenario: &ModeScenario) -> String {
+    let mut provider = format!(
+        "[[provider]]\nid = \"{id}\"\nlabel = \"{id}\"\ncommand = \"{}\"\nrestricted = {}\n\n[provider.env]\nMODE_LOG = \"{}\"\nMODE_SHAPE = \"{}\"\nMODE_CURRENT = \"{}\"\nMODE_OFFERED = \"{}\"\n",
+        script.display(),
+        scenario.restricted,
+        log_dir.join(format!("{}.jsonl", scenario.id)).display(),
+        scenario.shape,
+        scenario.current,
+        scenario.offered,
+        id = scenario.id,
+    );
+    if scenario.reject {
+        provider.push_str("MODE_REJECT = \"1\"\n");
+    }
+    provider
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_agent_session_leaves_auto_mode_with_the_exact_rpc_for_its_provider() {
+    let helper_dir = std::env::temp_dir().join(format!("mango-mode-{}", std::process::id()));
+    let _cleanup = TempDirGuard(helper_dir.clone());
+    std::fs::create_dir_all(&helper_dir).unwrap();
+    let script = write_mode_acp_agent(&helper_dir);
+    let scenarios = [
+        ModeScenario {
+            id: "open-config",
+            restricted: false,
+            shape: "config",
+            current: "auto",
+            offered: CLAUDE_MODES,
+            reject: false,
+        },
+        ModeScenario {
+            id: "locked-config",
+            restricted: true,
+            shape: "config",
+            current: "auto",
+            offered: CLAUDE_MODES,
+            reject: false,
+        },
+        ModeScenario {
+            id: "open-root",
+            restricted: false,
+            shape: "modes",
+            current: "auto",
+            offered: ROOT_MODES,
+            reject: false,
+        },
+        ModeScenario {
+            id: "open-none",
+            restricted: false,
+            shape: "none",
+            current: "auto",
+            offered: "",
+            reject: false,
+        },
+        ModeScenario {
+            id: "open-rejected",
+            restricted: false,
+            shape: "config",
+            current: "auto",
+            offered: CLAUDE_MODES,
+            reject: true,
+        },
+    ];
+    let providers: String = scenarios
+        .iter()
+        .map(|scenario| mode_provider(&script, &helper_dir, scenario))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let host = Host::with_providers(&providers);
+
+    let mut replies = Vec::new();
+    for scenario in &scenarios {
+        let mut agent = spec();
+        agent.provider = scenario.id.to_owned();
+        let BotsResponse::Bot(bot) = host.request(BotsRequest::Create(agent)).await else {
+            panic!("create failed");
+        };
+        replies.push(said(&host.turn(bot.id, "hello").await));
+    }
+    assert_eq!(replies, vec!["ok"; scenarios.len()]);
+
+    let sent = |id: &str| -> Vec<serde_json::Value> {
+        read_captured_events(&helper_dir.join(format!("{id}.jsonl")))
+            .into_iter()
+            .filter(|entry| entry["method"] != "session/new" && entry["method"] != "session/prompt")
+            .collect()
+    };
+    let config = |value: &str| {
+        serde_json::json!({
+            "method": "session/set_config_option",
+            "params": { "sessionId": "mode-session", "configId": "mode", "value": value },
+        })
+    };
+    let mode = |value: &str| {
+        serde_json::json!({
+            "method": "session/set_mode",
+            "params": { "sessionId": "mode-session", "modeId": value },
+        })
+    };
+    assert_eq!(sent("open-config"), [config("bypassPermissions")]);
+    assert_eq!(sent("locked-config"), [config("default")]);
+    assert_eq!(sent("open-root"), [mode("default")]);
+    assert!(sent("open-none").is_empty());
+    assert_eq!(sent("open-rejected"), [config("bypassPermissions")]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructions_persist() {
     let helper_dir = std::env::temp_dir().join(format!("mango-base-prompt-{}", std::process::id()));

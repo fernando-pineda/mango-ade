@@ -3005,7 +3005,7 @@ impl<H: Host> Shared<H> {
         if let Some(meta) = spec.session_meta(spec.restricted) {
             params["_meta"] = meta;
         }
-        let session = agent
+        let mut session = agent
             .request("session/new", params)
             .await
             .map_err(|error| self.classify_agent_failure(&spec.id, error))?;
@@ -3014,6 +3014,17 @@ impl<H: Host> Shared<H> {
             .and_then(Value::as_str)
             .ok_or_else(|| ReplyError::Fatal("the agent returned no session".to_owned()))?
             .to_owned();
+        if let Some((method, params)) =
+            context::permission_mode_choice(&session, &session_id, spec.restricted)
+        {
+            match agent.request(method, params.clone()).await {
+                Ok(reply) => context::record_choice(&mut session, method, &params, &reply),
+                Err(error) => eprintln!(
+                    "bots cannot set the permission mode of bot {}: {error}",
+                    bot.id.0
+                ),
+            }
+        }
         {
             self.live().keys.insert(key.clone(), bot.id);
         }
