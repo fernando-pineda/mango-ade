@@ -51,6 +51,26 @@ describe("MobileComposer floating overlay sheet", () => {
     expect(terminal).not.toContain("data-composer-send")
   })
 
+  it("gives the textarea its own full-width row above the toolbar that carries the model menu and send", () => {
+    const html = renderToStaticMarkup(
+      <MobileComposer
+        placeholder="Ask Ops Assistant"
+        tools={<span data-model-menu="" />}
+        value="a long multi line message"
+        onSubmit={() => {}}
+      />,
+    )
+    const textarea = html.indexOf('data-slot="prompt-input-textarea"')
+    const toolbar = html.indexOf('data-slot="prompt-input-toolbar"')
+    expect(textarea).toBeGreaterThan(-1)
+    expect(textarea).toBeLessThan(toolbar)
+    expect(html.indexOf("data-model-menu")).toBeGreaterThan(toolbar)
+    expect(html.indexOf("data-composer-send")).toBeGreaterThan(toolbar)
+    const textareaTag = html.slice(html.lastIndexOf("<textarea", textarea), html.indexOf(">", textarea))
+    expect(textareaTag).toContain("w-full")
+    expect(html.slice(0, toolbar)).not.toContain("data-composer-send")
+  })
+
   it("omits the quick-actions plus toggle when neither touch keys nor actions are provided", () => {
     const html = renderToStaticMarkup(
       <MobileComposer

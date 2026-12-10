@@ -16,7 +16,7 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-vi.mock("./model-menu", () => ({ BotModelMenu: () => null }))
+vi.mock("./model-menu", () => ({ BotModelMenu: () => <span data-model-menu="" /> }))
 
 import { DesktopComposer, QueuedMessages } from "./chat"
 import { EMPTY_CHAT, type BotChatState } from "./chat-store"
@@ -82,5 +82,31 @@ describe("desktop composer queue and steer", () => {
     expect(idle).toContain("data-composer-send")
     expect(idle).not.toContain("data-composer-stop")
     expect(idle).not.toContain("data-chat-queue")
+  })
+
+  it("lays out two rows: the textarea spans the full width above a toolbar with attach on the left and model menu plus send on the right", () => {
+    const html = composer({ ...EMPTY_CHAT, status: "idle" })
+    const textarea = html.indexOf('data-slot="prompt-input-textarea"')
+    const toolbar = html.indexOf('data-slot="prompt-input-toolbar"')
+    const attach = html.indexOf("data-prompt-attach")
+    const model = html.indexOf("data-model-menu")
+    const send = html.indexOf("data-composer-send")
+    expect(textarea).toBeGreaterThan(-1)
+    expect(textarea).toBeLessThan(toolbar)
+    expect(toolbar).toBeLessThan(attach)
+    expect(attach).toBeLessThan(model)
+    expect(model).toBeLessThan(send)
+    const textareaTag = html.slice(html.lastIndexOf("<textarea", textarea), html.indexOf(">", textarea))
+    expect(textareaTag).toContain("w-full")
+    const body = html.slice(html.lastIndexOf('<div class="', html.indexOf('data-slot="prompt-input-body"')), toolbar)
+    expect(body).not.toContain("data-prompt-attach")
+    expect(body).not.toContain("data-model-menu")
+    expect(body).not.toContain("data-composer-send")
+    expect(html.match(/data-slot="prompt-input-toolbar"/g)).toHaveLength(1)
+  })
+
+  it("renders the attachment tiles row before the textarea row", () => {
+    const html = composer({ ...EMPTY_CHAT, status: "idle" })
+    expect(html.indexOf("data-chat-composer")).toBeLessThan(html.indexOf('data-slot="prompt-input-textarea"'))
   })
 })
