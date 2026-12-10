@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { Bot } from "@/components/animate-ui/icons/bot"
 import { Key } from "@/components/animate-ui/icons/key"
+import { Layers } from "@/components/animate-ui/icons/layers"
 import { Terminal } from "@/components/animate-ui/icons/terminal"
 import { SmartphoneIcon } from "@/components/icons/brand-icons"
 import { PhoneFrame } from "@/components/ui/device-frames"
@@ -24,17 +24,16 @@ interface ChipItem {
 const CHIPS: readonly ChipItem[] = [
   { label: "iOS App", tab: "ios", tone: "sky", icon: <SmartphoneIcon className="size-2.5" /> },
   { label: "Terminals", tab: "agents", tone: "orange", icon: <Terminal size={11} /> },
-  { label: "ACP Bots", tab: "bots", tone: "violet", icon: <Bot size={11} /> },
-  { label: "Files & Keys", tab: "ios", tone: "fuchsia", icon: <Key size={11} /> },
+  { label: "Tasks", tab: "tasks", tone: "violet", icon: <Layers size={11} /> },
+  { label: "Vault", tab: "ios", tone: "fuchsia", icon: <Key size={11} /> },
 ]
 
 const SCREEN_SHORT_LABELS: Record<string, string> = {
   "ios-terminal": "Live Terminal",
-  "ios-drawer": "Agent Drawer",
-  "ios-bot": "ACP Bot Chat",
-  "ios-files": "Remote Files",
-  "ios-keys": "Terminal Keys",
-  "ios-auth": "Quick Reply",
+  "ios-tasks": "Tasks Board",
+  "ios-drawer": "Agents Drawer",
+  "ios-agent": "Agent",
+  "ios-tasks-light": "Light Theme",
 }
 
 interface FeatureSecurityProps {
@@ -96,7 +95,7 @@ export function FeatureSecurity({
         </h2>
 
         <p className="mt-4 text-base leading-relaxed text-muted-foreground text-pretty">
-          Vault secrets inject without touching agent context, while the native Mango iOS app gives you live terminals, agent trees, ACP bots, and remote files over Tailscale QUIC.
+          Vault secrets inject without touching agent context, while the native Mango iOS app gives you live terminals, the Tasks board, your agents, and instant handoff over Tailscale QUIC.
         </p>
 
         <div className="mt-6 flex flex-wrap gap-1.5">

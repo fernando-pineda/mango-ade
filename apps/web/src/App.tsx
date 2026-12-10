@@ -2,11 +2,11 @@ import { useCallback, useState } from "react"
 import { MotionConfig } from "motion/react"
 import { CtaSection } from "@/components/sections/cta-section"
 import { FaqSection } from "@/components/sections/faq-section"
-import { FeatureDisplays } from "@/components/sections/feature-displays"
+import { FeatureAgents, FeatureBrowser, FeatureTasks } from "@/components/sections/feature-sections"
 import { FeatureSecurity } from "@/components/sections/feature-security"
-import { FeatureWorkspace } from "@/components/sections/feature-workspace"
 import { HeroSection } from "@/components/sections/hero-section"
 import { LogoStrip } from "@/components/sections/logo-strip"
+import { MeetMangoSection } from "@/components/sections/meet-mango-section"
 import { SiteFooter } from "@/components/sections/site-footer"
 import { SiteHeader } from "@/components/sections/site-header"
 import { ScreenshotLightbox } from "@/components/ui/device-frames"
@@ -76,12 +76,17 @@ export function App() {
               onSelectTab={setActiveTab}
               onInspect={handleInspectScreenshots}
             />
+            <MeetMangoSection />
             <LogoStrip />
-            <FeatureWorkspace
+            <FeatureAgents
               onInspectTab={handleInspectTab}
               onInspect={handleInspectScreenshots}
             />
-            <FeatureDisplays
+            <FeatureTasks
+              onInspectTab={handleInspectTab}
+              onInspect={handleInspectScreenshots}
+            />
+            <FeatureBrowser
               onInspectTab={handleInspectTab}
               onInspect={handleInspectScreenshots}
             />

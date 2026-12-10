@@ -5,8 +5,9 @@ import { DOCS_URL, GITHUB_URL } from "@/data/homepage"
 import { cn } from "@/lib/cn"
 
 const NAV_ITEMS = [
-  { label: "Workspace", href: "#workspace", external: false },
-  { label: "Displays", href: "#displays", external: false },
+  { label: "Meet Mango", href: "#meet-mango", external: false },
+  { label: "Agents", href: "#workspace", external: false },
+  { label: "Tasks", href: "#tasks", external: false },
   { label: "Vault & iOS", href: "#companion", external: false },
   { label: "Docs", href: DOCS_URL, external: true },
 ] as const

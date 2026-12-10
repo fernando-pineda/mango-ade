@@ -1,72 +1,54 @@
 import { useState, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { Layers } from "@/components/animate-ui/icons/layers"
-import { Terminal } from "@/components/animate-ui/icons/terminal"
-import { SmartphoneIcon } from "@/components/icons/brand-icons"
 import { DesktopFrame } from "@/components/ui/device-frames"
 import { FeatureBadge } from "@/components/ui/feature-badge"
 import { PillLink } from "@/components/ui/pill-button"
-import {
-  DESKTOP_SCREENSHOTS,
-  type BadgeTone,
-  type HeroTabId,
-  type ScreenshotAsset,
-} from "@/data/homepage"
+import type { BadgeTone, HeroTabId, ScreenshotAsset } from "@/data/homepage"
 import { cn } from "@/lib/cn"
 
-interface ChipItem {
+export interface ShowcaseChip {
   readonly label: string
   readonly tab: HeroTabId
   readonly tone: BadgeTone
   readonly icon: ReactNode
 }
 
-const CHIPS: readonly ChipItem[] = [
-  { label: "Split Panes", tab: "agents", tone: "orange", icon: <Terminal size={11} /> },
-  { label: "Workers Tree", tab: "workers", tone: "amber", icon: <Layers size={11} /> },
-  { label: "iOS App", tab: "ios", tone: "sky", icon: <SmartphoneIcon className="size-2.5" /> },
-]
-
-interface WorkspaceView {
+export interface ShowcaseView {
   readonly id: string
   readonly label: string
   readonly asset: ScreenshotAsset
 }
 
-const DEFAULT_WORKSPACE_VIEW: WorkspaceView = {
-  id: "workers",
-  label: "Bot-spawned Workers",
-  asset: DESKTOP_SCREENSHOTS.workers,
-}
-
-const WORKSPACE_VIEWS: readonly WorkspaceView[] = [
-  DEFAULT_WORKSPACE_VIEW,
-  {
-    id: "release",
-    label: "Checks & QUIC Stream",
-    asset: DESKTOP_SCREENSHOTS.release,
-  },
-]
-
-const WORKSPACE_GALLERY = WORKSPACE_VIEWS.map((view) => view.asset)
-
-interface FeatureWorkspaceProps {
+export interface FeatureShowcaseProps {
+  readonly id: string
+  readonly heading: string
+  readonly body: string
+  readonly ctaLabel: string
+  readonly chips: readonly ShowcaseChip[]
+  readonly views: readonly [ShowcaseView, ...ShowcaseView[]]
   readonly onInspectTab: (tab: HeroTabId) => void
   readonly onInspect: (items: readonly ScreenshotAsset[], index?: number) => void
 }
 
-export function FeatureWorkspace({
+export function FeatureShowcase({
+  id,
+  heading,
+  body,
+  ctaLabel,
+  chips,
+  views,
   onInspectTab,
   onInspect,
-}: FeatureWorkspaceProps) {
-  const [selectedId, setSelectedId] = useState(DEFAULT_WORKSPACE_VIEW.id)
-  const activeIndex = WORKSPACE_VIEWS.findIndex((v) => v.id === selectedId)
-  const activeView = WORKSPACE_VIEWS[activeIndex] ?? DEFAULT_WORKSPACE_VIEW
+}: FeatureShowcaseProps) {
+  const [selectedId, setSelectedId] = useState(views[0].id)
+  const activeIndex = Math.max(0, views.findIndex((view) => view.id === selectedId))
+  const activeView = views[activeIndex] ?? views[0]
+  const headingId = id + "-heading"
 
   return (
     <section
-      id="workspace"
-      aria-labelledby="workspace-heading"
+      id={id}
+      aria-labelledby={headingId}
       className="mx-auto grid w-full max-w-7xl items-center gap-10 px-5 py-16 sm:px-8 sm:py-24 lg:grid-cols-[1fr_2fr] lg:gap-16"
     >
       <motion.div
@@ -77,7 +59,7 @@ export function FeatureWorkspace({
         className="max-w-sm"
       >
         <ul className="mb-5 flex list-none flex-wrap gap-x-4 gap-y-2">
-          {CHIPS.map((chip) => (
+          {chips.map((chip) => (
             <li key={chip.label}>
               <button
                 type="button"
@@ -97,19 +79,17 @@ export function FeatureWorkspace({
         </ul>
 
         <h2
-          id="workspace-heading"
+          id={headingId}
           className="font-display text-3xl leading-[1.12] font-[450] tracking-tight text-balance sm:text-4xl"
         >
-          One workspace across Mac and VPS
+          {heading}
         </h2>
 
-        <p className="mt-4 text-base leading-relaxed text-muted-foreground text-pretty">
-          Watch local and remote agents share one live sidebar, isolated git worktrees, and persistent PTY holders that reconnect cleanly after every restart.
-        </p>
+        <p className="mt-4 text-base leading-relaxed text-muted-foreground text-pretty">{body}</p>
 
         <div className="mt-7">
           <PillLink href="#workspace-demo" variant="primary" size="md" className="px-5">
-            Explore Workspace
+            {ctaLabel}
           </PillLink>
         </div>
       </motion.div>
@@ -124,7 +104,7 @@ export function FeatureWorkspace({
         <div className="rounded-2xl bg-card p-3 shadow-(--custom-shadow) ring-1 ring-border/60 sm:p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              {WORKSPACE_VIEWS.map((view) => {
+              {views.map((view) => {
                 const active = view.id === activeView.id
                 return (
                   <button
@@ -161,15 +141,16 @@ export function FeatureWorkspace({
               <DesktopFrame
                 asset={activeView.asset}
                 onInspect={() => {
-                  onInspect(WORKSPACE_GALLERY, Math.max(0, activeIndex))
+                  onInspect(
+                    views.map((view) => view.asset),
+                    activeIndex,
+                  )
                 }}
               />
             </motion.div>
           </AnimatePresence>
 
-          <p className="mt-3 px-1 text-xs text-muted-foreground">
-            {activeView.asset.caption}
-          </p>
+          <p className="mt-3 px-1 text-xs text-muted-foreground">{activeView.asset.caption}</p>
         </div>
       </motion.div>
     </section>

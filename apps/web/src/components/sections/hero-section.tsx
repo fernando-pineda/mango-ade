@@ -1,4 +1,5 @@
 import { motion } from "motion/react"
+import { PlayIcon } from "@/components/icons/brand-icons"
 import { HeroWorkspaceDemo } from "@/components/sections/hero-workspace-demo"
 import { CopyInstallButton, PillLink } from "@/components/ui/pill-button"
 import { RELEASES_URL, type HeroTabId, type ScreenshotAsset } from "@/data/homepage"
@@ -33,7 +34,7 @@ export function HeroSection({
             transition={{ duration: 0.5, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
             className="mt-6 max-w-md text-lg text-muted-foreground text-pretty"
           >
-            Native macOS, Linux VPS, and iOS workspace for terminal agents, isolated displays, bots, and secrets.
+            Mango 2.0 brings persistent coding agents, live terminals, a Tasks Kanban, and agent browsers to your Mac, VPS, and iPhone.
           </motion.p>
 
           <motion.div
@@ -45,6 +46,10 @@ export function HeroSection({
             <CopyInstallButton />
             <PillLink href={RELEASES_URL} variant="secondary" size="md" external>
               Download macOS
+            </PillLink>
+            <PillLink href="#meet-mango" variant="ghost" size="md">
+              <PlayIcon className="size-3.5" />
+              Watch Meet Mango
             </PillLink>
           </motion.div>
         </div>
