@@ -16,8 +16,8 @@ export function computeVisualViewportMetrics(
 ): VisualViewportMetrics {
   if (!viewport) return { top: 0, height: innerHeight, keyboardInset: 0 }
   const height = Math.max(0, Math.round(viewport.height))
-  const top = Math.max(0, Math.round(viewport.offsetTop))
   const keyboardInset = Math.max(0, Math.round(innerHeight - viewport.height))
+  const top = Math.min(Math.max(0, Math.round(viewport.offsetTop)), keyboardInset)
   return { top, height, keyboardInset }
 }
 
@@ -47,35 +47,42 @@ export function useKeyboardInset(): number {
   return inset
 }
 
+export function lockMobileViewport(win: Window, root: HTMLElement): () => void {
+  root.dataset.mobileShell = "true"
+  let frame = 0
+
+  const apply = () => {
+    frame = 0
+    if (win.scrollY !== 0 || win.scrollX !== 0) win.scrollTo(0, 0)
+    const { top, height } = computeVisualViewportMetrics(win.visualViewport, win.innerHeight)
+    root.style.setProperty("--mobile-vv-top", `${String(top)}px`)
+    if (height > 0) root.style.setProperty("--mobile-vv-height", `${String(height)}px`)
+  }
+  const schedule = () => {
+    if (frame === 0) frame = win.requestAnimationFrame(apply)
+  }
+
+  apply()
+  const viewport = win.visualViewport
+  viewport?.addEventListener("resize", schedule)
+  viewport?.addEventListener("scroll", schedule)
+  win.addEventListener("resize", schedule)
+  win.addEventListener("scroll", schedule)
+
+  return () => {
+    viewport?.removeEventListener("resize", schedule)
+    viewport?.removeEventListener("scroll", schedule)
+    win.removeEventListener("resize", schedule)
+    win.removeEventListener("scroll", schedule)
+    if (frame !== 0) win.cancelAnimationFrame(frame)
+    delete root.dataset.mobileShell
+    root.style.removeProperty("--mobile-vv-top")
+    root.style.removeProperty("--mobile-vv-height")
+  }
+}
+
 export function useMobileViewportLock(): void {
-  useEffect(() => {
-    const root = document.documentElement
-    root.dataset.mobileShell = "true"
-
-    const sync = () => {
-      if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0)
-      const { top, height } = readWindowViewportMetrics()
-      root.style.setProperty("--mobile-vv-top", `${String(top)}px`)
-      if (height > 0) root.style.setProperty("--mobile-vv-height", `${String(height)}px`)
-    }
-
-    sync()
-    const viewport = window.visualViewport
-    viewport?.addEventListener("resize", sync)
-    viewport?.addEventListener("scroll", sync)
-    window.addEventListener("resize", sync)
-    window.addEventListener("scroll", sync)
-
-    return () => {
-      viewport?.removeEventListener("resize", sync)
-      viewport?.removeEventListener("scroll", sync)
-      window.removeEventListener("resize", sync)
-      window.removeEventListener("scroll", sync)
-      delete root.dataset.mobileShell
-      root.style.removeProperty("--mobile-vv-top")
-      root.style.removeProperty("--mobile-vv-height")
-    }
-  }, [])
+  useEffect(() => lockMobileViewport(window, document.documentElement), [])
 }
 
 export function useLeftEdgeSwipe(enabled: boolean, onOpen: () => void) {
