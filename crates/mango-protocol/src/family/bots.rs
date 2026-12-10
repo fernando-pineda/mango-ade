@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::session::{SessionId, SessionInfo};
 use super::{Family, FamilyId, NoEvent, bytes_or_base64};
@@ -413,6 +413,125 @@ pub struct ScheduledTask {
     pub last_output: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WorkTaskStatus {
+    Backlog,
+    InProgress,
+    Review,
+    Done,
+}
+
+impl WorkTaskStatus {
+    pub const ALL: [Self; 4] = [Self::Backlog, Self::InProgress, Self::Review, Self::Done];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Backlog => "backlog",
+            Self::InProgress => "in_progress",
+            Self::Review => "review",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value.trim())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WorkTaskPriority {
+    Low,
+    Medium,
+    High,
+}
+
+impl WorkTaskPriority {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|priority| priority.as_str() == value.trim())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTaskSpec {
+    pub title: String,
+    pub description: String,
+    pub status: WorkTaskStatus,
+    pub priority: WorkTaskPriority,
+    pub bot: Option<BotId>,
+    pub worker: Option<SessionId>,
+    pub worker_name: Option<String>,
+}
+
+pub fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTaskPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<WorkTaskStatus>,
+    pub priority: Option<WorkTaskPriority>,
+    pub bot: Option<Option<BotId>>,
+    pub worker: Option<Option<SessionId>>,
+    pub worker_name: Option<Option<String>>,
+}
+
+impl WorkTaskPatch {
+    pub fn apply(self, mut spec: WorkTaskSpec) -> WorkTaskSpec {
+        if let Some(title) = self.title {
+            spec.title = title;
+        }
+        if let Some(description) = self.description {
+            spec.description = description;
+        }
+        if let Some(status) = self.status {
+            spec.status = status;
+        }
+        if let Some(priority) = self.priority {
+            spec.priority = priority;
+        }
+        if let Some(bot) = self.bot {
+            spec.bot = bot;
+        }
+        if let Some(worker) = self.worker {
+            spec.worker = worker;
+            spec.worker_name = None;
+        }
+        if let Some(worker_name) = self.worker_name {
+            spec.worker_name = worker_name;
+        }
+        spec
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTask {
+    pub id: u64,
+    pub spec: WorkTaskSpec,
+    pub position: i64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Text(String),
@@ -488,6 +607,18 @@ pub enum BotsRequest {
     },
     Refresh(BotId),
     Terminal(BotId),
+    ListWorkTasks,
+    CreateWorkTask(WorkTaskSpec),
+    UpdateWorkTask {
+        task: u64,
+        patch: WorkTaskPatch,
+    },
+    MoveWorkTask {
+        task: u64,
+        status: WorkTaskStatus,
+        index: u32,
+    },
+    DeleteWorkTask(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -510,6 +641,8 @@ pub enum BotsResponse {
     },
     Worker(SessionInfo),
     Terminal(SessionInfo),
+    WorkTasks(Vec<WorkTask>),
+    WorkTask(WorkTask),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -702,5 +835,118 @@ mod tests {
         assert_eq!(encoded[0], 15);
         let decoded: Action = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded, close_agent);
+    }
+
+    #[test]
+    fn work_task_requests_and_responses_are_appended_after_the_existing_ones() {
+        assert_eq!(
+            postcard::to_stdvec(&BotsRequest::Terminal(BotId(1))).unwrap()[0],
+            22
+        );
+        let spec = WorkTaskSpec {
+            title: "Ship the board".to_owned(),
+            description: "Kanban".to_owned(),
+            status: WorkTaskStatus::Review,
+            priority: WorkTaskPriority::High,
+            bot: Some(BotId(2)),
+            worker: Some(SessionId(9)),
+            worker_name: Some("builder".to_owned()),
+        };
+        let requests = [
+            (BotsRequest::ListWorkTasks, 23),
+            (BotsRequest::CreateWorkTask(spec.clone()), 24),
+            (
+                BotsRequest::UpdateWorkTask {
+                    task: 1,
+                    patch: WorkTaskPatch {
+                        title: Some("Renamed".to_owned()),
+                        worker: Some(None),
+                        ..WorkTaskPatch::default()
+                    },
+                },
+                25,
+            ),
+            (
+                BotsRequest::MoveWorkTask {
+                    task: 1,
+                    status: WorkTaskStatus::Done,
+                    index: 0,
+                },
+                26,
+            ),
+            (BotsRequest::DeleteWorkTask(1), 27),
+        ];
+        for (request, index) in requests {
+            let encoded = postcard::to_stdvec(&request).unwrap();
+            assert_eq!(encoded[0], index, "{request:?}");
+            let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
+            assert_eq!(decoded, request);
+        }
+        assert_eq!(
+            postcard::to_stdvec(&BotsResponse::Accepted).unwrap(),
+            vec![3]
+        );
+        let task = WorkTask {
+            id: 1,
+            spec,
+            position: 3,
+            created_at_ms: 10,
+            updated_at_ms: 20,
+        };
+        for (response, index) in [
+            (BotsResponse::WorkTasks(vec![task.clone()]), 14),
+            (BotsResponse::WorkTask(task), 15),
+        ] {
+            let encoded = postcard::to_stdvec(&response).unwrap();
+            assert_eq!(encoded[0], index);
+            let decoded: BotsResponse = postcard::from_bytes(&encoded).unwrap();
+            assert_eq!(decoded, response);
+        }
+    }
+
+    #[test]
+    fn a_patch_changes_only_its_fields_and_a_new_worker_drops_the_old_name() {
+        let spec = WorkTaskSpec {
+            title: "Board".to_owned(),
+            description: "columns".to_owned(),
+            status: WorkTaskStatus::InProgress,
+            priority: WorkTaskPriority::Low,
+            bot: Some(BotId(1)),
+            worker: Some(SessionId(4)),
+            worker_name: Some("old".to_owned()),
+        };
+        let titled = WorkTaskPatch {
+            title: Some("Kanban".to_owned()),
+            ..WorkTaskPatch::default()
+        }
+        .apply(spec.clone());
+        assert_eq!(
+            titled,
+            WorkTaskSpec {
+                title: "Kanban".to_owned(),
+                ..spec.clone()
+            }
+        );
+        let unassigned = WorkTaskPatch {
+            worker: Some(None),
+            bot: Some(None),
+            ..WorkTaskPatch::default()
+        }
+        .apply(spec);
+        assert_eq!(
+            (unassigned.worker, unassigned.worker_name, unassigned.bot),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn work_task_status_and_priority_names_round_trip() {
+        for status in WorkTaskStatus::ALL {
+            assert_eq!(WorkTaskStatus::parse(status.as_str()), Some(status));
+        }
+        for priority in WorkTaskPriority::ALL {
+            assert_eq!(WorkTaskPriority::parse(priority.as_str()), Some(priority));
+        }
+        assert_eq!(WorkTaskStatus::parse("doing"), None);
     }
 }

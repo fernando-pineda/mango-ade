@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mango_protocol::bots::{
     Avatar, Bot, BotId, BotSpec, BotsError, ChatMessage, Role, Schedule, ScheduledTask,
-    ScheduledTaskSpec, TaskRunStatus,
+    ScheduledTaskSpec, TaskRunStatus, WorkTask, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
 };
 
 use crate::schedule;
@@ -56,6 +56,20 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     last_output TEXT
 );
 CREATE INDEX IF NOT EXISTS scheduled_tasks_by_bot ON scheduled_tasks (bot, id);
+CREATE TABLE IF NOT EXISTS work_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    priority TEXT NOT NULL,
+    bot INTEGER REFERENCES bots (id) ON DELETE SET NULL,
+    worker_session INTEGER,
+    worker_name TEXT,
+    position INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_tasks_by_status ON work_tasks (status, position);
 DROP TABLE IF EXISTS delegations;
 DROP TABLE IF EXISTS automated_tasks;
 DROP TABLE IF EXISTS composio_connections;
@@ -87,6 +101,7 @@ const BOT_COLUMNS: &str =
     "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args";
 const TASK_COLUMNS: &str =
     "id, bot, name, prompt, schedule, enabled, anchor_ms, last_run_ms, last_status, last_output";
+const WORK_TASK_COLUMNS: &str = "id, title, description, status, priority, bot, worker_session, worker_name, position, created_at_ms, updated_at_ms";
 
 pub(crate) struct Store(Mutex<Connection>);
 
@@ -487,6 +502,182 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn work_tasks(&self, bot: Option<BotId>) -> Result<Vec<WorkTask>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT {WORK_TASK_COLUMNS} FROM work_tasks
+                 WHERE ?1 IS NULL OR bot = ?1
+                 ORDER BY position, id"
+            ))
+            .map_err(storage)?;
+        let rows = statement
+            .query_map([bot.map(|bot| bot.0)], work_task_row)
+            .map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn work_task(&self, id: u64) -> Result<WorkTask, BotsError> {
+        self.connection()
+            .query_row(
+                &format!("SELECT {WORK_TASK_COLUMNS} FROM work_tasks WHERE id = ?1"),
+                [id],
+                work_task_row,
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or_else(|| BotsError::Refused(format!("there is no task {id}")))
+    }
+
+    pub(crate) fn work_task_count(&self, bot: Option<BotId>) -> Result<usize, BotsError> {
+        self.connection()
+            .query_row(
+                "SELECT COUNT(*) FROM work_tasks WHERE ?1 IS NULL OR bot = ?1",
+                [bot.map(|bot| bot.0)],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+    }
+
+    pub(crate) fn create_work_task(
+        &self,
+        spec: &WorkTaskSpec,
+        now_ms: u64,
+    ) -> Result<WorkTask, BotsError> {
+        let id = {
+            let connection = self.connection();
+            connection
+                .execute(
+                    "INSERT INTO work_tasks (title, description, status, priority, bot, worker_session, worker_name, position, created_at_ms, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                             (SELECT COALESCE(MAX(position) + 1, 0) FROM work_tasks WHERE status = ?3),
+                             ?8, ?8)",
+                    params![
+                        spec.title,
+                        spec.description,
+                        spec.status.as_str(),
+                        spec.priority.as_str(),
+                        spec.bot.map(|bot| bot.0),
+                        spec.worker.map(|worker| worker.0),
+                        spec.worker_name,
+                        now_ms,
+                    ],
+                )
+                .map_err(storage)?;
+            u64::try_from(connection.last_insert_rowid()).map_err(storage)?
+        };
+        self.work_task(id)
+    }
+
+    pub(crate) fn update_work_task(
+        &self,
+        id: u64,
+        spec: &WorkTaskSpec,
+        now_ms: u64,
+    ) -> Result<WorkTask, BotsError> {
+        let changed = self
+            .connection()
+            .execute(
+                "UPDATE work_tasks
+                 SET position = CASE WHEN status = ?4 THEN position
+                         ELSE (SELECT COALESCE(MAX(position) + 1, 0) FROM work_tasks WHERE status = ?4) END,
+                     title = ?2, description = ?3, status = ?4, priority = ?5, bot = ?6,
+                     worker_session = ?7, worker_name = ?8, updated_at_ms = ?9
+                 WHERE id = ?1",
+                params![
+                    id,
+                    spec.title,
+                    spec.description,
+                    spec.status.as_str(),
+                    spec.priority.as_str(),
+                    spec.bot.map(|bot| bot.0),
+                    spec.worker.map(|worker| worker.0),
+                    spec.worker_name,
+                    now_ms,
+                ],
+            )
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::Refused(format!("there is no task {id}")));
+        }
+        self.work_task(id)
+    }
+
+    pub(crate) fn move_work_task(
+        &self,
+        id: u64,
+        status: WorkTaskStatus,
+        index: u32,
+        now_ms: u64,
+    ) -> Result<WorkTask, BotsError> {
+        {
+            let mut connection = self.connection();
+            let transaction = connection.transaction().map_err(storage)?;
+            let exists = transaction
+                .query_row("SELECT 1 FROM work_tasks WHERE id = ?1", [id], |_| Ok(()))
+                .optional()
+                .map_err(storage)?;
+            if exists.is_none() {
+                return Err(BotsError::Refused(format!("there is no task {id}")));
+            }
+            let mut column: Vec<u64> = {
+                let mut statement = transaction
+                    .prepare(
+                        "SELECT id FROM work_tasks WHERE status = ?1 AND id != ?2 ORDER BY position, id",
+                    )
+                    .map_err(storage)?;
+                statement
+                    .query_map(params![status.as_str(), id], |row| row.get(0))
+                    .map_err(storage)?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(storage)?
+            };
+            let at = usize::try_from(index).map_or(column.len(), |index| index.min(column.len()));
+            column.insert(at, id);
+            transaction
+                .execute(
+                    "UPDATE work_tasks SET status = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![id, status.as_str(), now_ms],
+                )
+                .map_err(storage)?;
+            for (position, task) in column.iter().enumerate() {
+                transaction
+                    .execute(
+                        "UPDATE work_tasks SET position = ?2 WHERE id = ?1",
+                        params![task, i64::try_from(position).map_err(storage)?],
+                    )
+                    .map_err(storage)?;
+            }
+            transaction.commit().map_err(storage)?;
+        }
+        self.work_task(id)
+    }
+
+    pub(crate) fn prune_done_work_task(&self, bot: Option<BotId>) -> Result<bool, BotsError> {
+        let removed = self
+            .connection()
+            .execute(
+                "DELETE FROM work_tasks WHERE id = (
+                     SELECT id FROM work_tasks WHERE status = ?1 AND (?2 IS NULL OR bot = ?2)
+                     ORDER BY updated_at_ms, id LIMIT 1
+                 )",
+                params![WorkTaskStatus::Done.as_str(), bot.map(|bot| bot.0)],
+            )
+            .map_err(storage)?;
+        Ok(removed > 0)
+    }
+
+    pub(crate) fn delete_work_task(&self, id: u64) -> Result<(), BotsError> {
+        let changed = self
+            .connection()
+            .execute("DELETE FROM work_tasks WHERE id = ?1", [id])
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::Refused(format!("there is no task {id}")));
+        }
+        Ok(())
+    }
+
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -803,6 +994,33 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<(ScheduledTask, u64)> {
     ))
 }
 
+fn work_task_row(row: &Row<'_>) -> rusqlite::Result<WorkTask> {
+    let text_error = |column: usize, value: String| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            format!("unknown value {value}").into(),
+        )
+    };
+    let status: String = row.get(3)?;
+    let priority: String = row.get(4)?;
+    Ok(WorkTask {
+        id: row.get(0)?,
+        spec: WorkTaskSpec {
+            title: row.get(1)?,
+            description: row.get(2)?,
+            status: WorkTaskStatus::parse(&status).ok_or_else(|| text_error(3, status))?,
+            priority: WorkTaskPriority::parse(&priority).ok_or_else(|| text_error(4, priority))?,
+            bot: row.get::<_, Option<u64>>(5)?.map(BotId),
+            worker: row.get::<_, Option<u64>>(6)?.map(SessionId),
+            worker_name: row.get(7)?,
+        },
+        position: row.get(8)?,
+        created_at_ms: row.get(9)?,
+        updated_at_ms: row.get(10)?,
+    })
+}
+
 fn storage(error: impl std::fmt::Display) -> BotsError {
     eprintln!("bots storage failed: {error}");
     BotsError::Storage(error.to_string())
@@ -1066,6 +1284,131 @@ mod tests {
             )
             .unwrap();
         assert_eq!(orphans, 0);
+    }
+
+    fn work_spec(title: &str, status: WorkTaskStatus, bot: Option<BotId>) -> WorkTaskSpec {
+        WorkTaskSpec {
+            title: title.to_owned(),
+            description: String::new(),
+            status,
+            priority: WorkTaskPriority::Medium,
+            bot,
+            worker: None,
+            worker_name: None,
+        }
+    }
+
+    fn titles(store: &Store, status: WorkTaskStatus) -> Vec<String> {
+        store
+            .work_tasks(None)
+            .unwrap()
+            .into_iter()
+            .filter(|task| task.spec.status == status)
+            .map(|task| task.spec.title)
+            .collect()
+    }
+
+    #[test]
+    fn work_tasks_append_to_their_column_and_moves_renumber_it() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let a = store
+            .create_work_task(&work_spec("a", WorkTaskStatus::Backlog, None), 1)
+            .unwrap();
+        let b = store
+            .create_work_task(&work_spec("b", WorkTaskStatus::Backlog, None), 2)
+            .unwrap();
+        let c = store
+            .create_work_task(&work_spec("c", WorkTaskStatus::Review, None), 3)
+            .unwrap();
+        assert_eq!((a.position, b.position, c.position), (0, 1, 0));
+        assert_eq!((b.created_at_ms, b.updated_at_ms), (2, 2));
+
+        let moved = store
+            .move_work_task(c.id, WorkTaskStatus::Backlog, 1, 9)
+            .unwrap();
+        assert_eq!(moved.spec.status, WorkTaskStatus::Backlog);
+        assert_eq!((moved.position, moved.updated_at_ms), (1, 9));
+        assert_eq!(titles(&store, WorkTaskStatus::Backlog), ["a", "c", "b"]);
+        assert!(titles(&store, WorkTaskStatus::Review).is_empty());
+
+        store
+            .move_work_task(a.id, WorkTaskStatus::Backlog, 99, 10)
+            .unwrap();
+        assert_eq!(titles(&store, WorkTaskStatus::Backlog), ["c", "b", "a"]);
+
+        let mut done = store.work_task(b.id).unwrap().spec;
+        done.status = WorkTaskStatus::Done;
+        done.worker = Some(SessionId(7));
+        done.worker_name = Some("builder".to_owned());
+        let updated = store.update_work_task(b.id, &done, 11).unwrap();
+        assert_eq!(updated.spec, done);
+        assert_eq!(updated.position, 0);
+        assert_eq!(titles(&store, WorkTaskStatus::Backlog), ["c", "a"]);
+
+        store.delete_work_task(a.id).unwrap();
+        assert!(matches!(
+            store.delete_work_task(a.id),
+            Err(BotsError::Refused(_))
+        ));
+        assert!(matches!(
+            store.move_work_task(a.id, WorkTaskStatus::Done, 0, 12),
+            Err(BotsError::Refused(_))
+        ));
+        assert_eq!(store.work_task_count(None).unwrap(), 2);
+        assert!(!store.prune_done_work_task(Some(BotId(5))).unwrap());
+        assert!(store.prune_done_work_task(None).unwrap());
+        assert_eq!(titles(&store, WorkTaskStatus::Done), Vec::<String>::new());
+        assert!(!store.prune_done_work_task(None).unwrap());
+        assert_eq!(store.work_task_count(None).unwrap(), 1);
+    }
+
+    #[test]
+    fn deleting_a_bot_keeps_its_work_tasks_without_an_owner() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let kept = store.create(spec("kept")).unwrap();
+        let gone = store.create(spec("gone")).unwrap();
+        for (title, bot) in [("mine", kept.id), ("orphan", gone.id)] {
+            store
+                .create_work_task(&work_spec(title, WorkTaskStatus::InProgress, Some(bot)), 1)
+                .unwrap();
+        }
+
+        store.delete(gone.id).unwrap();
+
+        let tasks = store.work_tasks(None).unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[1].spec.title, "orphan");
+        assert_eq!(tasks[1].spec.bot, None);
+        let owned = store.work_tasks(Some(kept.id)).unwrap();
+        assert_eq!(owned.len(), 1);
+        assert_eq!(owned[0].spec.title, "mine");
+    }
+
+    #[test]
+    fn a_database_from_before_work_tasks_gets_the_table() {
+        let dir = std::env::temp_dir().join(format!(
+            "mango-bots-store-work-tasks-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE bots (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, shape TEXT NOT NULL, color TEXT NOT NULL, provider TEXT NOT NULL, soul TEXT NOT NULL, instructions TEXT NOT NULL);",
+                )
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(store.work_tasks(None).unwrap().is_empty());
+        let created = store
+            .create_work_task(&work_spec("first", WorkTaskStatus::Backlog, None), 5)
+            .unwrap();
+        assert_eq!(store.work_task(created.id).unwrap(), created);
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

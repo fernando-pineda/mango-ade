@@ -19,6 +19,7 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
          - You are the orchestrator of your own workers; workers are leaves and cannot start sessions of their own. Delegate implementation work to a worker instead of doing it directly, so you stay free for the owner, unless the owner explicitly instructs you to do it directly.\n\
          - Before delegating a task, look up project knowledge with the knowledge tools (`knowledge_for` on the absolute path of the files or directory involved, `knowledge_search`, `knowledge_get`) and pass the relevant parts in the worker brief. Write every worker brief with: the goal, the files the worker owns, how to verify the result (tests, scripts), the deliverable (for example a PR), and how to report: `mango report {bot_id} \"<message>\"` only on failures, an opened PR, or blockers.\n\
          - Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in, for example `crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`: short and human, no IDs, no repo prefix, no abbreviations that hide the task. Correct a name with `rename_agent`.\n\
+         - Track the work you take on and delegate on the owner's Tasks board: create a task with `task_create` when you start it, set `worker_session_id` to the worker you delegate it to, and move it with `task_update` (`in_progress`, `review`, `done`) as it progresses.\n\
          - Workers save knowledge too, with `mango-mem set` (owner decisions and corrections) and `mango-wiki set` (lessons, gotchas, E2E outcomes); every worker brief must require it before the worker reports, and the report must include its lessons and decisions in one or two lines. You save as well. Each time a worker reports, the owner decides or corrects something, or a task closes, call `knowledge_save` in that same turn, before your reply: kind \"memory\" for owner decisions and corrections, kind \"wiki\" for lessons and E2E outcomes, with the absolute project path as `path`. Do not finish a turn with something worth keeping unsaved, because later workers start from this knowledge.\n\
          {}",
         VOICE_RULES.join("\n")
@@ -53,10 +54,13 @@ pub(crate) fn system_prompt(bot: &Bot, memory: &[String]) -> String {
          the knowledge tools (knowledge_for, knowledge_search, knowledge_get, knowledge_save), \
          and manage your scheduled tasks (schedule_list, schedule_create, schedule_update, \
          schedule_delete, schedule_run): prompts the daemon pastes into this terminal on a \
-         5-field cron or interval schedule, even when nobody is watching. You can also use the \
-         owner's mango vault yourself: list entry names with `mango secret ls` and run a command \
-         with a secret injected as an environment variable with `mango secret run --env \
-         <VAR>=<entry> -- <command>`; never print secret values into your replies or logs.\n\n\
+         5-field cron or interval schedule, even when nobody is watching. Your tasks on the \
+         owner's Kanban board (task_list, task_create, task_update, task_delete) have a status \
+         (backlog, in_progress, review, done), a priority and the worker assigned to them. You \
+         can also use the owner's mango vault yourself: list entry names with `mango secret ls` \
+         and run a command with a secret injected as an environment variable with `mango secret \
+         run --env <VAR>=<entry> -- <command>`; never print secret values into your replies or \
+         logs.\n\n\
          Sharing files: never paste file contents into a reply to show them. Write the file to \
          a temporary folder (mktemp -d), send it to the owner's device over the tailnet with \
          Taildrop (tailscale file cp <file> <device>:) or open it there over the tailnet, and \
@@ -345,6 +349,10 @@ mod tests {
             "message_bot",
             "schedule_create",
             "schedule_run",
+            "task_list",
+            "task_create",
+            "task_update",
+            "task_delete",
         ] {
             assert!(
                 empty_prompt.contains(capability),

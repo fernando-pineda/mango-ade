@@ -14,6 +14,7 @@ import { newSessionStore, useNewSession } from "@/state/new-session"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { openSession, workspaceStore } from "@/state/workspace"
+import { TaskDialog } from "@/tasks/task-dialog"
 import { TimelineDialog } from "@/timeline/timeline-dialog"
 
 import { MobileAgentView } from "./mobile-agent-view"
@@ -30,6 +31,7 @@ import {
 } from "./mobile-places"
 import { subscribeNetworkRecovery } from "./mobile-reconnect"
 import { MobileNewAgentDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
+import { MobileTasksView } from "./mobile-tasks-view"
 import { useStartupBotRestore } from "./mobile-startup"
 import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
 
@@ -122,6 +124,8 @@ export function MobileApp() {
         <Suspense fallback={<div className="flex-1 bg-background-full" />}>
           <MobileBotView resizePaused={terminalCovered} restoring={restoring} onOpenDrawer={openDrawer} />
         </Suspense>
+      ) : view === "tasks" ? (
+        <MobileTasksView places={remotes} onOpenDrawer={openDrawer} onSelectSession={selectSession} />
       ) : view === "vault" ? (
         <MobileVaultScreen onOpenDrawer={openDrawer} />
       ) : (
@@ -150,6 +154,7 @@ export function MobileApp() {
       />
       <CloseDialog />
       <BotDialogs />
+      <TaskDialog />
       <MobileCompatibilityNotice places={remotes} />
       <BotNotificationToasts className="mobile-safe-top fixed inset-x-3 top-2 z-40" />
       <QuickReplyDialog />

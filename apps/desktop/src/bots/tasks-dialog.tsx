@@ -38,7 +38,7 @@ function StatusDot({ className }: { className: string }) {
   return <span className={`size-1.5 shrink-0 rounded-full ${className}`} />
 }
 
-function TaskStatus({ status }: { status: TaskRunStatus }) {
+export function TaskStatus({ status }: { status: TaskRunStatus }) {
   switch (status) {
     case "succeeded":
       return (

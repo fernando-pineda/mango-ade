@@ -10,7 +10,7 @@ use std::time::Duration;
 use mango_client::Client;
 use mango_protocol::bots::{
     Avatar, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Provider, ProviderStatus,
-    Schedule,
+    Schedule, WorkTaskPriority, WorkTaskStatus,
 };
 use mango_protocol::session::{
     Session, SessionId, SessionKey, SessionRequest, SessionResponse, SplitDirection,
@@ -1052,7 +1052,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host).await;
     assert_eq!(
         host.say(bot, "list-tools").await,
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,task_list,task_create,task_update,task_delete"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -1724,6 +1724,47 @@ async fn a_bot_schedules_its_own_tasks_through_mcp() {
     assert!(listed.contains("Digest"), "{listed}");
     let refused = host
         .say(bot, "tool schedule_update {\"id\":1,\"every_seconds\":5}")
+        .await;
+    assert!(failed_tool(&refused).is_some(), "{refused:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_tracks_its_work_on_the_tasks_board_through_mcp() {
+    let host = Host::start();
+    let bot = create(&host).await;
+    let created = host
+        .say(
+            bot,
+            "tool task_create {\"title\":\"Ship the board\",\"priority\":\"high\"}",
+        )
+        .await;
+    assert!(created.contains("Ship the board"), "{created}");
+    let BotsResponse::WorkTasks(tasks) = host.request(BotsRequest::ListWorkTasks).await else {
+        panic!("expected WorkTasks");
+    };
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].spec.bot, Some(bot));
+    assert_eq!(tasks[0].spec.priority, WorkTaskPriority::High);
+
+    let moved = host
+        .say(
+            bot,
+            &format!(
+                "tool task_update {{\"id\":{},\"status\":\"in_progress\",\"worker_session_id\":null}}",
+                tasks[0].id
+            ),
+        )
+        .await;
+    assert!(moved.contains("in_progress"), "{moved}");
+    let BotsResponse::WorkTasks(tasks) = host.request(BotsRequest::ListWorkTasks).await else {
+        panic!("expected WorkTasks");
+    };
+    assert_eq!(tasks[0].spec.status, WorkTaskStatus::InProgress);
+    let refused = host
+        .say(
+            bot,
+            "tool task_update {\"id\":1,\"worker_session_id\":424242}",
+        )
         .await;
     assert!(failed_tool(&refused).is_some(), "{refused:?}");
 }
