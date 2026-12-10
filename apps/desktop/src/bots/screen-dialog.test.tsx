@@ -11,14 +11,23 @@ type OpenChange = (open: boolean, details: { reason: string; cancel: () => void 
 
 const dialog = vi.hoisted(() => ({ onOpenChange: null as OpenChange | null }))
 
-vi.mock("@/components/ui/dialog", () => ({
-  Dialog: ({ children, onOpenChange }: { children: ReactNode; onOpenChange: OpenChange }) => {
-    dialog.onOpenChange = onOpenChange
-    return <div>{children}</div>
-  },
-  DialogContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogTitle: ({ children }: { children: ReactNode }) => <h2>{children}</h2>,
-}))
+vi.mock("@base-ui/react/dialog", () => {
+  const Pass = ({ children }: { children?: ReactNode }) => <div>{children}</div>
+  return {
+    Dialog: {
+      Root: ({ children, onOpenChange }: { children: ReactNode; onOpenChange: OpenChange }) => {
+        dialog.onOpenChange = onOpenChange
+        return <div>{children}</div>
+      },
+      Portal: Pass,
+      Backdrop: Pass,
+      Viewport: Pass,
+      Popup: Pass,
+      Title: ({ children }: { children: ReactNode }) => <h2>{children}</h2>,
+      Description: Pass,
+    },
+  }
+})
 
 vi.mock("@/display/display-viewer", () => ({
   DisplayViewer: ({ target }: { target: unknown }) => <output>{JSON.stringify(target)}</output>,

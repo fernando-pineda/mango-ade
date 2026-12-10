@@ -221,6 +221,16 @@ const harness = vi.hoisted(() => {
       node.nodeType = 8
       return node
     }
+
+    getElementById(id: string): FakeElement | null {
+      const found: FakeElement[] = []
+      const walk = (node: FakeNode) => {
+        if (node instanceof FakeElement && node.getAttribute("id") === id) found.push(node)
+        for (const child of node.childNodes) walk(child)
+      }
+      walk(this.documentElement)
+      return found[0] ?? null
+    }
   }
 
   const FakeIFrame = function HTMLIFrameElement() {}
@@ -228,6 +238,9 @@ const harness = vi.hoisted(() => {
 
   class FakeWindow {
     document: FakeDocument
+    innerWidth = 1280
+    innerHeight = 800
+    screen = { width: 1280, height: 800 }
     listeners = new Map<string, Set<{ fn: Listener; capture: boolean }>>()
     HTMLElement = FakeElement
     HTMLCanvasElement = FakeElement

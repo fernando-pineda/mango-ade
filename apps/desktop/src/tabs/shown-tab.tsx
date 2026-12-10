@@ -50,7 +50,7 @@ function TerminalTab({ entry }: { entry: SessionEntry }) {
   return (
     <div
       ref={area}
-      className="relative size-full border-transparent data-[file-hover=true]:border-primary"
+      className="relative size-full border-transparent data-[file-hover=true]:border-accent-500"
       data-file-hover={dropSession === entry.key}
       data-tab-terminal-session={entry.key}
       style={{ borderWidth: PANE_BORDER_PX }}
@@ -73,7 +73,7 @@ export function ShownTab() {
   const tab = useShownTab()
   const entry = placesStore.use((state) => (tab ? state.sessions.get(tab.session) : undefined))
   if (!tab) return null
-  if (!entry) return <div className="flex size-full items-center justify-center text-muted-foreground">Waiting for session</div>
+  if (!entry) return <div className="flex size-full items-center justify-center text-text-secondary">Waiting for session</div>
   if (tab.kind === "browser") {
     const id = tabId(tab)
     return (

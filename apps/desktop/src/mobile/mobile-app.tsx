@@ -103,7 +103,7 @@ export function MobileApp() {
   const onboarding = needsHostSetup(places, settings) && view === "terminals"
 
   return (
-    <div className="mobile-surface relative flex h-full w-full flex-col overflow-hidden bg-black text-white" data-mobile-app>
+    <div className="mobile-surface relative flex h-full w-full flex-col overflow-hidden bg-background-full text-text-primary" data-mobile-app>
       {onboarding ? (
         <MobileHostSetup host={host} settings={settings} onSaved={reloadSettings} />
       ) : view === "terminals" ? (
@@ -119,7 +119,7 @@ export function MobileApp() {
           onSelectSession={selectSession}
         />
       ) : view === "bots" ? (
-        <Suspense fallback={<div className="flex-1 bg-black" />}>
+        <Suspense fallback={<div className="flex-1 bg-background-full" />}>
           <MobileBotView resizePaused={terminalCovered} restoring={restoring} onOpenDrawer={openDrawer} />
         </Suspense>
       ) : view === "vault" ? (

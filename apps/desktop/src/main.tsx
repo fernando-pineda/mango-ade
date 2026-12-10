@@ -13,6 +13,7 @@ import { startNotifications } from "@/notifications/notifications"
 import { startAppZoom } from "@/shell/app-zoom"
 import { watchFullscreen } from "@/shell/fullscreen"
 import { placeOf, placesStore, startPlaces, type SessionKey } from "@/state/places"
+import { startTheme } from "@/state/theme"
 import { pruneGone } from "@/state/workspace"
 import { disposeGone } from "@/terminal/warm-terminals"
 
@@ -22,6 +23,8 @@ function isGone(key: SessionKey): boolean {
   const snapshot = places.find((known) => known.place === place)
   return snapshot?.status.kind === "connected" && !sessions.has(key)
 }
+
+startTheme()
 
 const root = document.getElementById("root")
 if (!root) throw new Error("index.html has no #root")

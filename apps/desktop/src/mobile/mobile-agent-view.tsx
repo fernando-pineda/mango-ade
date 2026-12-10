@@ -1,15 +1,12 @@
+import { RiAddLine, RiDeleteBinLine, RiSparkling2Line, RiTerminalBoxLine } from "@remixicon/react"
 import { useMemo } from "react"
 
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { Trash2Icon } from "@/components/animate-ui/icons/trash-2"
-import { Button } from "@/components/ui/button"
+import { Button } from "@/components/base/buttons/button"
 import { NewSessionMenu } from "@/dialogs/new-session-menu"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { isConnected, placeText } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import { timelineStore } from "@/notifications/targets"
 import { indicatorState } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
@@ -57,7 +54,7 @@ export function MobileAgentView({
 
   if (active === null) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-agent-empty">
+      <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-screen="mobile-agent-empty">
         <MobileHeader
           subtitle={
             anyConnected
@@ -73,11 +70,11 @@ export function MobileAgentView({
                 trigger={
                   <button
                     aria-label="New session"
-                    className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1]"
+                    className="flex size-9 items-center justify-center rounded-xl text-text-secondary active:bg-background-tertiary-default"
                     type="button"
                   />
                 }
-                triggerContent={<PlusIcon size={18} />}
+                triggerContent={<RiAddLine size={18} />}
               />
             ) : null
           }
@@ -87,14 +84,14 @@ export function MobileAgentView({
         <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
 
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-          <div className="flex size-14 items-center justify-center rounded-2xl border border-white/[0.1] bg-[#111114] text-white/70">
-            <TerminalIcon size={24} />
+          <div className="flex size-14 items-center justify-center rounded-2xl bg-background-tertiary-default text-foreground-icon-secondary">
+            <RiTerminalBoxLine size={24} />
           </div>
           <div className="max-w-xs space-y-1">
-            <p className="text-[16px] font-medium text-white">
+            <p className="text-headline-medium text-text-primary">
               {anyOnline ? "No active agents" : primary ? `Connecting to ${primary.label}` : "No machines configured"}
             </p>
-            <p className="text-[13px] text-white/50">
+            <p className="text-body-2-regular text-text-secondary">
               {anyOnline
                 ? "Start an agent on a machine or open the drawer to switch views."
                 : primary
@@ -105,7 +102,7 @@ export function MobileAgentView({
           {anyOnline ? (
             <div className="flex gap-2">
               <Button
-                type="button"
+                size="small"
                 onClick={() => {
                   newSessionStore.set("agent")
                 }}
@@ -113,8 +110,8 @@ export function MobileAgentView({
                 Start agent
               </Button>
               <Button
-                type="button"
-                variant="outline"
+                variant="secondary"
+                size="small"
                 onClick={() => {
                   newSessionStore.set("terminal")
                 }}
@@ -123,7 +120,7 @@ export function MobileAgentView({
               </Button>
             </div>
           ) : (
-            <Button type="button" onClick={onOpenSettings}>
+            <Button size="small" onClick={onOpenSettings}>
               Machine settings
             </Button>
           )}
@@ -136,7 +133,7 @@ export function MobileAgentView({
     {
       id: "timeline",
       label: "Timeline",
-      icon: <SparklesIcon size={14} />,
+      icon: <RiSparkling2Line size={14} />,
       onSelect: () => {
         timelineStore.set(active.key)
       },
@@ -144,7 +141,7 @@ export function MobileAgentView({
     {
       id: "new-agent",
       label: "New agent",
-      icon: <SparklesIcon size={14} />,
+      icon: <RiSparkling2Line size={14} />,
       disabled: offline,
       onSelect: () => {
         newSessionStore.set("agent")
@@ -153,7 +150,7 @@ export function MobileAgentView({
     {
       id: "new-terminal",
       label: "New terminal",
-      icon: <TerminalIcon size={14} />,
+      icon: <RiTerminalBoxLine size={14} />,
       disabled: offline,
       onSelect: () => {
         newSessionStore.set("terminal")
@@ -162,7 +159,7 @@ export function MobileAgentView({
     {
       id: "close-session",
       label: "Close session",
-      icon: <Trash2Icon size={14} />,
+      icon: <RiDeleteBinLine size={14} />,
       destructive: true,
       disabled: offline,
       onSelect: () => {
@@ -172,7 +169,7 @@ export function MobileAgentView({
   ]
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-black" data-screen="mobile-agent">
+    <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-screen="mobile-agent">
       <MobileHeader
         leadingExtra={<StateIndicator state={indicatorState(active, active.session.lastActivityMs > (seen[active.key] ?? 0))} />}
         subtitle={active.session.statusText ?? `${active.placeLabel} · ${active.session.cwd}`}
@@ -183,11 +180,11 @@ export function MobileAgentView({
             trigger={
               <button
                 aria-label="New session"
-                className="flex size-9 items-center justify-center rounded-xl text-white/75 active:bg-white/[0.1] disabled:pointer-events-none disabled:opacity-40"
+                className="flex size-9 items-center justify-center rounded-xl text-text-secondary active:bg-background-tertiary-default disabled:pointer-events-none disabled:opacity-40"
                 type="button"
               />
             }
-            triggerContent={<PlusIcon size={18} />}
+            triggerContent={<RiAddLine size={18} />}
           />
         }
         onOpenDrawer={onOpenDrawer}
@@ -197,7 +194,7 @@ export function MobileAgentView({
 
       {family.length > 1 ? (
         <div
-          className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/[0.08] bg-[#070709] px-3 py-2"
+          className="mobile-scroll flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-separator-border bg-background-full px-3 py-2"
           data-slot="mobile-family-strip"
         >
           {family.map((member) => {
@@ -205,11 +202,11 @@ export function MobileAgentView({
             return (
               <button
                 key={member.key}
-                className={cn(
-                  "flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors",
+                className={cx(
+                  "flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-caption-1-medium transition-colors",
                   current
-                    ? "border-white/[0.2] bg-white/[0.12] text-white"
-                    : "border-white/[0.07] bg-white/[0.03] text-white/55 active:bg-white/[0.08]",
+                    ? "border-border-button-hover bg-background-tertiary-default text-text-primary"
+                    : "border-separator-border bg-background-secondary-default text-text-secondary active:bg-background-tertiary-default",
                 )}
                 data-mobile-tab={member.key}
                 type="button"

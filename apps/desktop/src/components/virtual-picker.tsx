@@ -1,8 +1,8 @@
+import { RiSearchLine } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useRef, type ReactNode } from "react"
 
-import { SearchIcon } from "@/components/animate-ui/icons/search"
-import { Combobox, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox"
+import { Combobox, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/base/combobox/combobox"
 
 const ITEM_HEIGHT = 32
 
@@ -64,7 +64,7 @@ export function VirtualPicker<T>({
         <ComboboxInput
           autoFocus
           aria-label={label}
-          leadingSlot={<SearchIcon className="text-muted-foreground" size={14} />}
+          leadingSlot={<RiSearchLine className="text-text-secondary" size={14} />}
           placeholder={placeholder}
         />
         <ComboboxEmpty>{empty}</ComboboxEmpty>

@@ -1,11 +1,10 @@
+import { RiDownloadCloud2Line } from "@remixicon/react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { useEffect } from "react"
 
-import { CloudDownloadIcon } from "@/components/animate-ui/icons/cloud-download"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Button } from "@/components/ui/button"
-import { Item, ItemActions, ItemContent, ItemDescription, ItemFooter, ItemTitle } from "@/components/ui/item"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
+import { NoticeCard } from "@/components/notice-card"
 import { IS_MOBILE } from "@/lib/platform"
 import {
   availableUpdateTag,
@@ -71,57 +70,32 @@ export function UpdateToast() {
           role="status"
           transition={{ duration: reduceMotion ? 0.12 : 0.2, ease: "easeOut" }}
         >
-          <Item
-            className="items-start gap-3 rounded-2xl border-border/90 bg-card/90 p-4 shadow-[0_1px_0_rgba(255,255,255,0.1)_inset,0_1px_2px_rgba(0,0,0,0.04),0_4px_14px_rgba(0,0,0,0.05)] backdrop-blur-xl backdrop-saturate-150 dark:border-border dark:shadow-[0_1px_0_rgba(255,255,255,0.06)_inset,0_1px_2px_rgba(0,0,0,0.35),0_4px_20px_rgba(0,0,0,0.35)]"
-            variant="outline"
-          >
-            <ItemContent className="min-w-0 gap-1">
-              <ItemTitle className="w-full font-semibold text-foreground leading-snug">
-                {`Mango ${tag} is available`}
-              </ItemTitle>
-              <ItemDescription
-                className={
-                  appInstall.kind === "error"
-                    ? "line-clamp-none leading-relaxed text-destructive"
-                    : "line-clamp-none leading-relaxed"
-                }
-              >
+          <NoticeCard
+            description={
+              <span className={appInstall.kind === "error" ? "text-text-destructive" : undefined}>
                 {installDescription(appInstall, versionLabel)}
-              </ItemDescription>
-            </ItemContent>
-            <ItemActions className="-mt-1 -mr-1 shrink-0">
-              <Button
-                aria-label="Dismiss update notification"
-                className="rounded-full text-muted-foreground hover:text-foreground"
-                disabled={busy}
-                size="icon-xs"
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  dismissUpdate(tag)
-                }}
-              >
-                <XIcon aria-hidden size={14} />
-              </Button>
-            </ItemActions>
-            <ItemFooter className="justify-start gap-2 pt-1">
-              <Button
-                disabled={busy}
-                size="xs"
-                type="button"
-                onClick={() => {
-                  void startAppUpdate(tag)
-                }}
-              >
-                {busy ? (
-                  <LoaderIcon animate loop size={12} />
-                ) : (
-                  <CloudDownloadIcon aria-hidden data-icon="inline-start" size={12} />
-                )}
-                {appInstall.kind === "busy" ? PHASE_LABEL[appInstall.phase] : "Install and relaunch"}
-              </Button>
-            </ItemFooter>
-          </Item>
+              </span>
+            }
+            dismissDisabled={busy}
+            dismissLabel="Dismiss update notification"
+            icon={RiDownloadCloud2Line}
+            title={`Mango ${tag} is available`}
+            tone="information"
+            onDismiss={() => {
+              dismissUpdate(tag)
+            }}
+          >
+            <Button
+              disabled={busy}
+              leadingIcon={busy ? PendingGlyph : RiDownloadCloud2Line}
+              size="small"
+              onClick={() => {
+                void startAppUpdate(tag)
+              }}
+            >
+              {appInstall.kind === "busy" ? PHASE_LABEL[appInstall.phase] : "Install and relaunch"}
+            </Button>
+          </NoticeCard>
         </motion.div>
       ) : null}
     </AnimatePresence>

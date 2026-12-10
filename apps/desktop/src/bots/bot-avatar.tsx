@@ -3,7 +3,7 @@ import { examples, getExample, type AvatarState } from "open-bot-avatar"
 import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom"
 import { fluffy } from "open-bot-avatar/materials/fluffy"
 
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import { useDocumentVisible } from "@/lib/visibility"
 import type { IndicatorState } from "@/sidebar/state-indicator"
 
@@ -61,7 +61,7 @@ export function BotAvatar({
     }
   }, [avatar.shape, avatar.color, state, effectiveStill])
 
-  return <div ref={host} aria-hidden className={cn("shrink-0", className)} style={{ width: size, height: size }} />
+  return <div ref={host} aria-hidden className={cx("shrink-0", className)} style={{ width: size, height: size }} />
 }
 
 export function isBotActiveAvatarState(state: AvatarState): boolean {
@@ -93,7 +93,7 @@ export function BotStatusAvatar({
 
   return (
     <span
-      className={cn("relative inline-flex shrink-0 items-center justify-center rounded-full", className)}
+      className={cx("relative inline-flex shrink-0 items-center justify-center rounded-full", className)}
       data-bot-avatar-state={state}
     >
       {active ? (

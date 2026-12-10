@@ -1,15 +1,10 @@
+import { RiAddLine, RiAlertLine, RiCheckLine, RiCloseLine, RiDownload2Line, RiFolderLine } from "@remixicon/react"
 import { useCallback, useEffect, useState } from "react"
 
-import { CheckIcon } from "@/components/animate-ui/icons/check"
-import { DownloadIcon } from "@/components/animate-ui/icons/download"
-import { FolderIcon } from "@/components/animate-ui/icons/folder"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { XIcon } from "@/components/animate-ui/icons/x"
 import { PlaceIcon } from "@/components/place-icon"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
+import { Input } from "@/components/base/input/input"
 import { installSkill, saveSkillFolders, skillStatus, type PlaceSnapshot, type Settings, type SkillCopy } from "@/lib/ipc"
 import { placeText } from "@/lib/place-status"
 import { placesStore } from "@/state/places"
@@ -62,8 +57,8 @@ function MachineSkill({ snapshot, folders }: { snapshot: PlaceSnapshot; folders:
       )}
       {status?.error ? (
         <SettingsRow
-          detail={<span className="text-destructive">{status.error}</span>}
-          icon={<TriangleAlertIcon size={16} />}
+          detail={<span className="text-text-destructive">{status.error}</span>}
+          icon={<RiAlertLine size={16} />}
           title="Could not read the skill"
         />
       ) : null}
@@ -73,27 +68,22 @@ function MachineSkill({ snapshot, folders }: { snapshot: PlaceSnapshot; folders:
               key={copy.folder}
               data-skill-folder={copy.folder}
               data-skill-state={copy.state}
-              detail={<span className={copy.state === "current" ? "text-emerald-400" : "text-amber-400"}>{STATE_TEXT[copy.state]}</span>}
-              icon={<FolderIcon size={16} />}
-              title={<span className="font-mono text-[12px]">{copy.path}</span>}
+              detail={<span className={copy.state === "current" ? "text-state-success-text" : "text-status-yellow-text"}>{STATE_TEXT[copy.state]}</span>}
+              icon={<RiFolderLine size={16} />}
+              title={<span className="font-mono text-caption-1-regular">{copy.path}</span>}
             >
               {copy.state === "current" ? (
-                <CheckIcon className="text-emerald-400" size={16} />
+                <RiCheckLine className="text-state-success-text" size={16} />
               ) : (
                 <Button
                   aria-busy={busy === copy.folder || undefined}
                   disabled={busy === copy.folder}
-                  size="sm"
-                  type="button"
+                  size="small"
+                  leadingIcon={busy === copy.folder ? PendingGlyph : RiDownload2Line}
                   onClick={() => {
                     install(copy.folder)
                   }}
                 >
-                  {busy === copy.folder ? (
-                    <LoaderIcon animate loop size={13} />
-                  ) : (
-                    <DownloadIcon animateOnHover data-icon="inline-start" size={14} />
-                  )}
                   {busy === copy.folder ? "Writing…" : copy.state === "missing" ? "Install" : "Update"}
                 </Button>
               )}
@@ -122,29 +112,29 @@ function FolderList({ folders, onSaved }: { folders: readonly string[]; onSaved:
   return (
     <SettingsGroup data-skill-folders title="Target folders">
       {folders.map((folder) => (
-        <SettingsRow key={folder} icon={<FolderIcon size={16} />} title={<span className="font-mono text-[12px]">{folder}</span>}>
+        <SettingsRow key={folder} icon={<RiFolderLine size={16} />} title={<span className="font-mono text-caption-1-regular">{folder}</span>}>
           <button
             aria-label={`Remove ${folder}`}
-            className="flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+            className="flex size-6 items-center justify-center rounded text-text-secondary transition-colors hover:bg-background-tertiary-default hover:text-text-primary disabled:opacity-40"
             disabled={folders.length === 1}
             type="button"
             onClick={() => {
               save(folders.filter((known) => known !== folder))
             }}
           >
-            <XIcon animateOnHover size={12} />
+            <RiCloseLine size={12} />
           </button>
         </SettingsRow>
       ))}
       <SettingsRow
         detail={
           error ? (
-            <span className="text-destructive">{error}</span>
+            <span className="text-text-destructive">{error}</span>
           ) : (
             "Each agent tool reads skills from its own folder. Paths start with ~/ or /."
           )
         }
-        icon={<PlusIcon size={16} />}
+        icon={<RiAddLine size={16} />}
         title="Add a folder"
       >
         <form
@@ -159,11 +149,11 @@ function FolderList({ folders, onSaved }: { folders: readonly string[]; onSaved:
             name="folder"
             placeholder="~/.agents/skills/mango"
             value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value)
+            onChange={(value) => {
+              setDraft(value)
             }}
           />
-          <Button disabled={draft.trim() === ""} type="submit">
+          <Button disabled={draft.trim() === ""} type="submit" size="small">
             Add
           </Button>
         </form>

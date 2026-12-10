@@ -1,8 +1,8 @@
+import { RiTerminalBoxLine } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react"
 import { flushSync } from "react-dom"
 
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
 import { dividers, panes, rects } from "@/layout/tree"
 import { PALETTE_SHORTCUT } from "@/shortcuts"
 import { useFileDrop } from "./use-file-drop"
@@ -21,8 +21,8 @@ const PANE_MOTION = { duration: 0.16, ease: "easeOut" } as const
 
 function EmptyState() {
   return (
-    <div className="flex size-full flex-col items-center justify-center gap-2 text-muted-foreground">
-      <TerminalIcon size={28} />
+    <div className="flex size-full flex-col items-center justify-center gap-2 text-text-secondary">
+      <RiTerminalBoxLine size={28} />
       <p>Open an agent from the sidebar, or press {PALETTE_SHORTCUT}.</p>
     </div>
   )
@@ -99,7 +99,7 @@ function PaneArea({ active, agent }: { active: string; agent: AgentLayout }) {
           <motion.div
             key={agent.zoomed === pane.id ? `${pane.id}:zoomed` : pane.id}
             animate={{ opacity: 1 }}
-            className="absolute border-transparent data-[file-hover=true]:border-primary data-[focused=true]:border-primary/50"
+            className="absolute border-transparent data-[file-hover=true]:border-accent-500 data-[focused=true]:border-accent-500/50"
             data-file-hover={dropSession === pane.session}
             data-focused={focused && !lastPane}
             data-pane={pane.id}
@@ -134,7 +134,7 @@ function PaneArea({ active, agent }: { active: string; agent: AgentLayout }) {
                   session={entry.session.id}
                 />
               ) : (
-                <div className="flex size-full items-center justify-center text-muted-foreground">Waiting for session</div>
+                <div className="flex size-full items-center justify-center text-text-secondary">Waiting for session</div>
               )}
             </PaneMenu>
             {dragging ? <PaneDropZone paneId={pane.id} /> : null}

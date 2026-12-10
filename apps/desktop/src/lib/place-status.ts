@@ -23,13 +23,13 @@ export function placeDot(snapshot: PlaceSnapshot): string {
     case "connecting":
     case "updating":
     case "lost":
-      return "bg-primary"
+      return "bg-accent-500"
     case "unreachable":
-      return "bg-muted-foreground"
+      return "bg-foreground-icon-tertiary"
     case "mismatch":
     case "unsupported":
     case "invalid":
-      return "bg-destructive"
+      return "bg-red-500"
   }
 }
 

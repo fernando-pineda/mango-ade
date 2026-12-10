@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 
 import { splitFocused } from "@/actions"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/base/context-menu/context-menu"
 import { report } from "@/lib/report"
 import { timelineStore } from "@/notifications/targets"
 import { hasDisplay, type SessionKey } from "@/state/places"

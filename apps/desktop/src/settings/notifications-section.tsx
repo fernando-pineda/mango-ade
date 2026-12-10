@@ -1,10 +1,9 @@
+import { RiAlertLine, RiNotification3Line } from "@remixicon/react"
 import { useState } from "react"
 
-import { BellIcon } from "@/components/animate-ui/icons/bell"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { TriangleAlertIcon } from "@/components/animate-ui/icons/triangle-alert"
-import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
+import { Switch } from "@/components/base/switch/switch"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import {
@@ -28,7 +27,7 @@ function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boo
           : "Allow notifications for Mango in system settings.",
       action: "Check again",
       loadingText: "Checking…",
-      icon: <TriangleAlertIcon className="text-amber-400" size={16} />,
+      icon: <RiAlertLine className="text-status-yellow-text" size={16} />,
     }
   }
   if (permission === "default") {
@@ -37,7 +36,7 @@ function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boo
       detail: "Allow notifications so Mango can alert you when an agent waits or finishes.",
       action: "Allow",
       loadingText: "Requesting…",
-      icon: <BellIcon size={16} />,
+      icon: <RiNotification3Line size={16} />,
     }
   }
   return null
@@ -59,24 +58,26 @@ export function NotificationsSection() {
       })
   }
 
+  const toggle = (checked: boolean) => {
+    notificationsEnabledStore.set(checked)
+    if (checked && permission !== "granted") syncPermission(permission === "denied" ? "refresh" : "request")
+  }
+
   return (
     <div className="max-w-2xl">
       <SectionTitle detail="A system notification when an agent you are not looking at waits for you or finishes." title="Notifications" />
       <SettingsGroup title="System notifications">
         <SettingsRow
+          className="cursor-pointer"
           detail="On by default, kept in this app."
-          icon={<BellIcon size={16} />}
-          render={<label />}
+          icon={<RiNotification3Line size={16} />}
           title="Notify when an agent waits or finishes"
+          onClick={(event) => {
+            if (event.target instanceof Element && event.target.closest("[data-setting]")) return
+            toggle(!enabled)
+          }}
         >
-          <Switch
-            checked={enabled}
-            data-setting="notifications"
-            onCheckedChange={(checked) => {
-              notificationsEnabledStore.set(checked)
-              if (checked && permission !== "granted") syncPermission(permission === "denied" ? "refresh" : "request")
-            }}
-          />
+          <Switch data-setting="notifications" isSelected={enabled} onChange={toggle} />
         </SettingsRow>
         {notice === null ? null : (
           <SettingsRow
@@ -88,13 +89,12 @@ export function NotificationsSection() {
             <Button
               aria-busy={requesting || undefined}
               disabled={requesting}
-              size="sm"
-              type="button"
+              size="small"
+              leadingIcon={requesting ? PendingGlyph : undefined}
               onClick={() => {
                 syncPermission(permission === "denied" ? "refresh" : "request")
               }}
             >
-              {requesting ? <LoaderIcon animate loop size={13} /> : null}
               {requesting ? notice.loadingText : notice.action}
             </Button>
           </SettingsRow>

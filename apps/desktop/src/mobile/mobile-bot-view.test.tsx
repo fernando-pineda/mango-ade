@@ -418,6 +418,8 @@ const harness = vi.hoisted(() => {
   const FakeTouchEvent = function TouchEvent() {}
 
   const win = {
+    innerWidth: 390,
+    screen: { width: 390, height: 844 },
     location: { search: "" },
     innerHeight: 844,
     visualViewport: {

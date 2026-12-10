@@ -1,5 +1,5 @@
 import type { Direction } from "@/layout/tree"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 
 const EDGES: readonly { edge: Direction; className: string }[] = [
   { edge: "left", className: "inset-y-0 left-0 w-1/4" },
@@ -14,7 +14,7 @@ export function PaneDropZone({ paneId }: { paneId: string }) {
       {EDGES.map(({ edge, className }) => (
         <div
           key={edge}
-          className={cn("absolute rounded-sm transition-colors hover:bg-primary/25", className)}
+          className={cx("absolute rounded-sm transition-colors hover:bg-accent-500/25", className)}
           data-drop-edge={edge}
           data-drop-pane={paneId}
         />

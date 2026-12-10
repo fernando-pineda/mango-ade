@@ -1,14 +1,13 @@
-import type { ComponentType, ReactElement, ReactNode } from "react"
+import { RiSparkling2Line, RiTerminalBoxLine, type RemixiconComponentType } from "@remixicon/react"
+import type { ReactElement, ReactNode } from "react"
 
-import { SparklesIcon } from "@/components/animate-ui/icons/sparkles"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { cn } from "@/lib/utils"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/base/dropdown-menu/dropdown-menu"
+import { cx } from "@/utils/cx"
 import { newSessionStore, type SessionKind } from "@/state/new-session"
 
-const KINDS: readonly { kind: SessionKind; label: string; icon: ComponentType<{ className?: string; size?: number }> }[] = [
-  { kind: "agent", label: "New agent", icon: SparklesIcon },
-  { kind: "terminal", label: "New terminal", icon: TerminalIcon },
+const KINDS: readonly { kind: SessionKind; label: string; icon: RemixiconComponentType }[] = [
+  { kind: "agent", label: "New agent", icon: RiSparkling2Line },
+  { kind: "terminal", label: "New terminal", icon: RiTerminalBoxLine },
 ]
 
 export function NewSessionMenuItem({
@@ -35,7 +34,7 @@ export function NewSessionMenuItem({
         newSessionStore.set(kind)
       }}
     >
-      <Icon className="text-muted-foreground" size={14} />
+      <Icon className="text-text-secondary" size={14} />
       {entry.label}
     </DropdownMenuItem>
   )
@@ -65,7 +64,7 @@ export function NewSessionMenu({
       <DropdownMenuTrigger disabled={disabled} render={trigger}>
         {triggerContent}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align={align} className={cn("min-w-44", contentClassName)} data-new-session-menu="" sideOffset={6}>
+      <DropdownMenuContent align={align} className={cx("min-w-44", contentClassName)} data-new-session-menu="" sideOffset={6}>
         {KINDS.map((entry) => (
           <NewSessionMenuItem key={entry.kind} className={itemClassName} kind={entry.kind} onSelect={onSelect} />
         ))}

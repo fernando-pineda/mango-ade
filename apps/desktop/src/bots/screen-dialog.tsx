@@ -1,4 +1,4 @@
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Modal, ModalHeader } from "@/components/base/modal/modal"
 import { DisplayViewer } from "@/display/display-viewer"
 import type { PlaceId } from "@/lib/ipc"
 import { controlStore } from "@/state/display-control"
@@ -16,20 +16,13 @@ export function ScreenDialog({
   bot: Bot
   onOpenChange: (open: boolean) => void
 }) {
+  const controlling = controlStore.use((value) => value)
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next, details) => {
-        if (details.reason === "escape-key" && controlStore.get()) details.cancel()
-        else onOpenChange(next)
-      }}
-    >
-      <DialogContent className="w-[860px] p-5">
-        <DialogTitle className="mb-3 text-[15px] font-medium">{bot.spec.name}&apos;s screen</DialogTitle>
-        <div className="h-[min(70vh,600px)] overflow-hidden rounded-lg border">
-          <DisplayViewer browser={false} target={{ kind: "bot", place, bot: bot.id }} />
-        </div>
-      </DialogContent>
-    </Dialog>
+    <Modal isKeyboardDismissDisabled={controlling} isOpen={open} size="xl" onOpenChange={onOpenChange}>
+      <ModalHeader title={`${bot.spec.name}'s screen`} />
+      <div className="mx-4 mb-0 h-[min(70vh,600px)] overflow-hidden rounded-2xl border border-separator-border">
+        <DisplayViewer browser={false} target={{ kind: "bot", place, bot: bot.id }} />
+      </div>
+    </Modal>
   )
 }

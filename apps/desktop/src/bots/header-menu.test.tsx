@@ -406,6 +406,8 @@ const harness = vi.hoisted(() => {
   const FakeTouchEvent = function TouchEvent() {}
 
   const win = {
+    innerWidth: 390,
+    screen: { width: 390, height: 844 },
     document: doc,
     location: { search: "" },
     HTMLElement: FakeElement,
@@ -453,7 +455,7 @@ const harness = vi.hoisted(() => {
   return { doc, container }
 })
 
-import { DropdownMenu } from "@/components/ui/dropdown-menu"
+import { DropdownMenu } from "@/components/base/dropdown-menu/dropdown-menu"
 
 import { BotHeaderActions } from "./bot-view"
 import { BotHeaderMenu, BotHeaderMenuItems } from "./header-menu"
@@ -520,7 +522,7 @@ describe("BotHeaderMenu", () => {
     expect(html).toContain('data-bot-action="delete-bot"')
     expect(html).toContain("Delete agent")
     expect(html).toContain('data-variant="destructive"')
-    expect(html).toContain("data-[variant=destructive]:text-destructive")
+    expect(html).toContain("data-[variant=destructive]:text-text-destructive")
   })
 
   it("opens on trigger click, closes cleanly on item select, and invokes each action handler", () => {

@@ -1,9 +1,9 @@
 import { useState } from "react"
 
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Button } from "@/components/base/buttons/button"
+import { PendingGlyph } from "@/components/pending-glyph"
+import { Input } from "@/components/base/input/input"
+import { Modal, ModalBody, ModalFooter, ModalHeader, useModalClose } from "@/components/base/modal/modal"
 import { sendInput } from "@/lib/ipc"
 import { placesStore, type SessionEntry } from "@/state/places"
 
@@ -15,6 +15,7 @@ function ReplyForm({ entry, onDone }: { entry: SessionEntry; onDone: () => void 
   const [text, setText] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const close = useModalClose()
   const running = entry.session.running
   const ready = running && text.trim() !== "" && !busy
 
@@ -34,40 +35,41 @@ function ReplyForm({ entry, onDone }: { entry: SessionEntry; onDone: () => void 
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex min-h-0 flex-col"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
       }}
     >
-      {entry.session.statusText !== null ? (
-        <p className="break-words text-muted-foreground" data-reply-status>
-          {entry.session.statusText}
-        </p>
-      ) : null}
-      <Input
-        autoFocus
-        aria-label="Reply"
-        disabled={!running}
-        name="reply"
-        placeholder={running ? "Type a reply" : "This agent has ended"}
-        value={text}
-        onChange={(event) => {
-          setText(event.target.value)
-        }}
-      />
-      {error !== null ? (
-        <p className="break-words text-destructive" role="alert">
-          {error}
-        </p>
-      ) : null}
-      <div className="flex justify-end gap-2">
-        <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
-        <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
-          {busy ? <LoaderIcon animate loop size={13} /> : null}
+      <ModalBody className="flex flex-col gap-3">
+        {entry.session.statusText !== null ? (
+          <p className="break-words text-text-secondary" data-reply-status>
+            {entry.session.statusText}
+          </p>
+        ) : null}
+        <Input
+          autoFocus
+          aria-label="Reply"
+          isDisabled={!running}
+          name="reply"
+          placeholder={running ? "Type a reply" : "This agent has ended"}
+          value={text}
+          onChange={setText}
+        />
+        {error !== null ? (
+          <p className="break-words text-text-destructive" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </ModalBody>
+      <ModalFooter>
+        <Button variant="secondary" onClick={close}>
+          Cancel
+        </Button>
+        <Button aria-busy={busy || undefined} disabled={!ready || busy} leadingIcon={busy ? PendingGlyph : undefined} type="submit">
           {busy ? "Sending…" : "Send"}
         </Button>
-      </div>
+      </ModalFooter>
     </form>
   )
 }
@@ -80,20 +82,19 @@ export function QuickReplyDialog() {
   }
 
   return (
-    <Dialog
-      open={entry !== undefined}
+    <Modal
+      isOpen={entry !== undefined}
+      size="sm"
       onOpenChange={(open) => {
         if (!open) close()
       }}
     >
-      <DialogContent className="w-[420px] p-5" data-dialog="quick-reply">
-        {entry === undefined ? null : (
-          <>
-            <DialogTitle className="mb-3 text-[15px] font-medium break-words">Reply to {entry.session.name}</DialogTitle>
-            <ReplyForm key={entry.key} entry={entry} onDone={close} />
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+      {entry === undefined ? null : (
+        <div className="flex min-h-0 flex-col gap-2" data-dialog="quick-reply">
+          <ModalHeader title={`Reply to ${entry.session.name}`} />
+          <ReplyForm key={entry.key} entry={entry} onDone={close} />
+        </div>
+      )}
+    </Modal>
   )
 }

@@ -1,10 +1,6 @@
+import { RiArrowRightSLine, RiArrowUpLine, RiExpandUpDownLine, RiFolderLine, RiSearchLine } from "@remixicon/react"
 import { useEffect, useRef, useState } from "react"
 
-import { ArrowUpIcon } from "@/components/animate-ui/icons/arrow-up"
-import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
-import { ChevronUpDownIcon } from "@/components/animate-ui/icons/chevron-up-down"
-import { FolderIcon } from "@/components/animate-ui/icons/folder"
-import { SearchIcon } from "@/components/animate-ui/icons/search"
 import {
   Combobox,
   ComboboxContent,
@@ -13,7 +9,7 @@ import {
   ComboboxList,
   ComboboxSearch,
   ComboboxTrigger,
-} from "@/components/ui/combobox"
+} from "@/components/base/combobox/combobox"
 import { homeDir, listFolders, type PlaceId } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { recentDirs } from "@/state/recent-dirs"
@@ -127,12 +123,12 @@ export function DirectoryField({
 
   const row = (entry: Entry, canOpen: boolean) => (
     <ComboboxItem key={entry.key} className="h-8" data-path={entry.path} value={entry}>
-      <FolderIcon className="shrink-0 text-muted-foreground" size={14} />
+      <RiFolderLine className="shrink-0 text-text-secondary" size={14} />
       <span className="min-w-0 flex-1 truncate">{entry.name}</span>
       {canOpen ? (
         <button
           aria-label={`Open ${entry.name}`}
-          className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground"
+          className="flex size-6 shrink-0 items-center justify-center rounded text-text-secondary transition-colors hover:bg-background-full/60 hover:text-text-primary"
           tabIndex={-1}
           type="button"
           onClick={(event) => {
@@ -141,7 +137,7 @@ export function DirectoryField({
           }}
           onMouseDown={keepFocus}
         >
-          <ChevronRightIcon size={14} />
+          <RiArrowRightSLine size={14} />
         </button>
       ) : null}
     </ComboboxItem>
@@ -175,14 +171,14 @@ export function DirectoryField({
     >
       <div ref={anchor}>
         <ComboboxTrigger data-directory={value}>
-          <FolderIcon className="shrink-0 text-muted-foreground" size={15} />
+          <RiFolderLine className="shrink-0 text-text-secondary" size={15} />
           <span className="min-w-0 flex-1 truncate">{value === "" ? emptyLabel : withTilde(value, home)}</span>
-          <ChevronUpDownIcon className="shrink-0 text-muted-foreground" size={14} />
+          <RiExpandUpDownLine className="shrink-0 text-text-secondary" size={14} />
         </ComboboxTrigger>
       </div>
       <ComboboxContent anchor={anchor}>
         <div className="flex items-center gap-2 border-b px-3">
-          <SearchIcon className="shrink-0 text-muted-foreground" size={14} />
+          <RiSearchLine className="shrink-0 text-text-secondary" size={14} />
           <ComboboxSearch
             autoComplete="off"
             placeholder="Search folders…"
@@ -201,23 +197,23 @@ export function DirectoryField({
             }}
           />
         </div>
-        <div className="flex h-8 items-center gap-1 border-b pr-1 pl-2 text-[12px] text-muted-foreground">
+        <div className="flex h-8 items-center gap-1 border-b pr-1 pl-2 text-[12px] text-text-secondary">
           <button
             aria-label="Parent folder"
-            className="flex size-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+            className="flex size-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-background-tertiary-default hover:text-text-primary disabled:opacity-40"
             disabled={dir === null || dir === "/"}
             tabIndex={-1}
             type="button"
             onClick={up}
             onMouseDown={keepFocus}
           >
-            <ArrowUpIcon size={14} />
+            <RiArrowUpLine size={14} />
           </button>
           <span className="min-w-0 flex-1 truncate" data-slot="directory-current">
             {dir === null ? "Loading…" : withTilde(dir, home)}
           </span>
           <button
-            className="shrink-0 rounded px-2 py-1 transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+            className="shrink-0 rounded px-2 py-1 transition-colors hover:bg-background-tertiary-default hover:text-text-primary disabled:opacity-40"
             disabled={dir === null}
             tabIndex={-1}
             type="button"
@@ -231,10 +227,10 @@ export function DirectoryField({
         </div>
         <ComboboxEmpty>{shown === null ? "Loading…" : (shown.error ?? "No folders.")}</ComboboxEmpty>
         <ComboboxList className="max-h-64">
-          {recent.length > 0 ? <div className="px-2 pt-1.5 pb-1 text-[11px] text-muted-foreground">Recent</div> : null}
+          {recent.length > 0 ? <div className="px-2 pt-1.5 pb-1 text-[11px] text-text-secondary">Recent</div> : null}
           {recent.map((entry) => row(entry, false))}
           {recent.length > 0 && folders.length > 0 ? (
-            <div className="px-2 pt-2 pb-1 text-[11px] text-muted-foreground">Folders</div>
+            <div className="px-2 pt-2 pb-1 text-[11px] text-text-secondary">Folders</div>
           ) : null}
           {folders.map((entry) => row(entry, true))}
         </ComboboxList>

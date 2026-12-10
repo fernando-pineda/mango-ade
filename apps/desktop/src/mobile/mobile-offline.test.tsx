@@ -172,6 +172,8 @@ function createDomHarness() {
   const getComputedStyle = () => ({ overflowY: "auto" })
 
   const win = {
+    innerWidth: 390,
+    screen: { width: 390, height: 844 },
     innerHeight: 844,
     visualViewport: {
       height: 844,
@@ -448,7 +450,9 @@ describe("mobile offline resilience", () => {
     shownBotStore.set({ place: "host", bot: HOST_BOT.id })
 
     const root = createRoot(harness.container)
-    const startButton = () => harness.find((el) => el.tagName === "BUTTON" && el.textContent.includes("Start terminal"))
+    const textOf = (node: StubEl): string =>
+      node.nodeType === 3 ? (node.nodeValue ?? "") : node.childNodes.length === 0 ? node.textContent : node.childNodes.map(textOf).join("")
+    const startButton = () => harness.find((el) => el.tagName === "BUTTON" && textOf(el).includes("Start terminal"))
     const setHost = async (status: PlaceSnapshot["status"]) => {
       await act(async () => {
         placesStore.set({ places: [hostSnapshot(status)], sessions: new Map(), displays: new Set() })

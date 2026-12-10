@@ -1,15 +1,15 @@
+import { RiCloseLine, RiDeleteBinLine } from "@remixicon/react"
+import { SpinnerGlyph } from "@/components/base/spinner/spinner"
 import { useCallback, useEffect, useState } from "react"
 
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { XIcon } from "@/components/animate-ui/icons/x"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Switch } from "@/components/ui/switch"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Textarea } from "@/components/ui/textarea"
+import { Chip } from "@/components/base/badges/chip"
+import { Button } from "@/components/base/buttons/button"
+import { Input } from "@/components/base/input/input"
+import { Modal, useModalClose } from "@/components/base/modal/modal"
+import { Select, SelectItem } from "@/components/base/select/select"
+import { Switch } from "@/components/base/switch/switch"
+import { Textarea } from "@/components/base/textarea/textarea"
+import { PendingGlyph } from "@/components/pending-glyph"
 import type { PlaceId } from "@/lib/ipc"
 
 import type { Bot } from "./ipc"
@@ -35,44 +35,44 @@ const PENDING_POLL_MS = 2000
 const IDLE_POLL_MS = 15000
 
 function StatusDot({ className }: { className: string }) {
-  return <span className={`size-1.5 rounded-full ${className}`} />
+  return <span className={`size-1.5 shrink-0 rounded-full ${className}`} />
 }
 
 function TaskStatus({ status }: { status: TaskRunStatus }) {
   switch (status) {
     case "succeeded":
       return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-foreground">
-          <StatusDot className="bg-emerald-500" />
+        <span className="inline-flex items-center gap-1.5 text-body-2-regular text-text-primary">
+          <StatusDot className="bg-lime-500" />
           Completed
         </span>
       )
     case "failed":
       return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-destructive">
-          <StatusDot className="bg-destructive" />
+        <span className="inline-flex items-center gap-1.5 text-body-2-regular text-text-destructive">
+          <StatusDot className="bg-red-500" />
           Failed
         </span>
       )
     case "skipped":
       return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-amber-500">
-          <StatusDot className="bg-amber-500" />
+        <span className="inline-flex items-center gap-1.5 text-body-2-regular text-status-yellow-text">
+          <StatusDot className="bg-yellow-500" />
           Skipped
         </span>
       )
     case "running":
     case "queued":
       return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <LoaderIcon animate loop size={11} />
+        <span className="inline-flex items-center gap-1.5 text-body-2-regular text-text-secondary">
+          <SpinnerGlyph className="text-current" size="xs" />
           {status === "running" ? "Running" : "Queued"}
         </span>
       )
     case "idle":
       return (
-        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <StatusDot className="bg-muted-foreground/40" />
+        <span className="inline-flex items-center gap-1.5 text-body-2-regular text-text-secondary">
+          <StatusDot className="bg-foreground-icon-tertiary/40" />
           Idle
         </span>
       )
@@ -132,95 +132,69 @@ export function TaskForm({
 
   return (
     <form
-      className="flex flex-col gap-3 rounded-lg border border-border bg-muted/20 p-3.5"
+      className="flex flex-col gap-3 rounded-2xl bg-background-secondary-default p-3.5"
       data-slot="task-form"
       onSubmit={handleSubmit}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">
+        <span className="text-body-medium text-text-primary">
           {task === undefined ? "New scheduled task" : `Edit ${task.name}`}
         </span>
-        <Button size="xs" type="button" variant="ghost" onClick={onCancel}>
+        <Button variant="quiet" size="xs" onClick={onCancel}>
           Cancel
         </Button>
       </div>
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">Name</span>
-          <Input
-            className="h-8 text-xs"
-            placeholder="Morning digest"
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value)
-            }}
-          />
-        </label>
-
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">Schedule</span>
-          <Select
-            value={choice}
-            onValueChange={(next) => {
-              if (typeof next === "string") setChoice(next)
-            }}
-          >
-            <SelectTrigger className="h-8 w-full text-xs">
-              <SelectValue>{SCHEDULE_CHOICES.find((item) => item.value === choice)?.label ?? formatSchedule(scheduleFromChoice(choice, expression))}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {SCHEDULE_CHOICES.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </label>
+        <Input label="Name" placeholder="Morning digest" size="small" value={name} onChange={setName} />
+        <Select
+          label="Schedule"
+          renderValue={SCHEDULE_CHOICES.find((item) => item.value === choice)?.label ?? formatSchedule(scheduleFromChoice(choice, expression))}
+          size="sm"
+          value={choice}
+          onChange={(next) => {
+            if (typeof next === "string") setChoice(next)
+          }}
+        >
+          {SCHEDULE_CHOICES.map((item) => (
+            <SelectItem key={item.value} id={item.value}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </Select>
       </div>
 
       {choice === CUSTOM_CRON ? (
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">Cron (minute hour day month weekday, local time)</span>
-          <Input
-            className="h-8 font-mono text-xs"
-            placeholder="0 9 * * 1-5"
-            value={expression}
-            onChange={(event) => {
-              setExpression(event.target.value)
-            }}
-          />
-        </label>
+        <Input
+          fieldClassName="font-mono"
+          label="Cron (minute hour day month weekday, local time)"
+          placeholder="0 9 * * 1-5"
+          size="small"
+          value={expression}
+          onChange={setExpression}
+        />
       ) : null}
 
-      <label className="flex flex-col gap-1">
-        <span className="text-[11px] text-muted-foreground">Prompt</span>
-        <Textarea
-          className="min-h-20 text-xs"
-          placeholder="Summarize my unread email and the open pull requests that need me."
-          rows={3}
-          value={prompt}
-          onChange={(event) => {
-            setPrompt(event.target.value)
-          }}
-        />
-      </label>
+      <Textarea
+        label="Prompt"
+        placeholder="Summarize my unread email and the open pull requests that need me."
+        rows={3}
+        value={prompt}
+        onChange={setPrompt}
+      />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Switch checked={enabled} onCheckedChange={setEnabled} />
+        <Switch isSelected={enabled} size="sm" onChange={setEnabled}>
           Enabled
-        </label>
+        </Switch>
 
-        <Button disabled={submitting} size="sm" type="submit">
-          {submitting ? <LoaderIcon animate loop size={12} /> : null}
+        <Button disabled={submitting} type="submit" size="small" leadingIcon={submitting ? PendingGlyph : undefined}>
           {task === undefined ? "Create task" : "Save task"}
         </Button>
       </div>
 
       {error !== null ? (
-        <p className="text-xs text-destructive" role="alert">
+        <p className="text-body-2-regular text-text-destructive" role="alert">
           {error}
         </p>
       ) : null}
@@ -266,40 +240,34 @@ export function TasksDialogBody({
   onDeleteTask: (task: ScheduledTask) => void
   form?: React.ReactNode
 }) {
+  const close = useModalClose()
   return (
     <>
-      <div className="flex items-center justify-between gap-3 border-b border-border px-3.5 py-3 sm:px-5 sm:py-3.5">
+      <div className="flex items-center justify-between gap-3 px-4 pb-2">
         <div className="flex min-w-0 items-center gap-2">
-          <DialogTitle className="truncate text-sm font-semibold text-foreground">Scheduled tasks</DialogTitle>
-          <Badge className="font-normal" variant="secondary">
+          <h2 className="truncate text-body-medium text-text-primary">Scheduled tasks</h2>
+          <Chip color="neutral" variant="caption">
             {botName}
-          </Badge>
+          </Chip>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
           {!editing ? (
-            <Button size="xs" type="button" onClick={onStartCreate}>
+            <Button size="xs" onClick={onStartCreate}>
               New task
             </Button>
           ) : null}
-          <Button disabled={loading} size="xs" type="button" variant="ghost" onClick={onRefresh}>
-            {loading ? <LoaderIcon animate loop size={12} /> : null}
+          <Button disabled={loading} variant="quiet" size="xs" leadingIcon={loading ? PendingGlyph : undefined} onClick={onRefresh}>
             Refresh
           </Button>
-          <DialogClose
-            render={
-              <Button aria-label="Close" size="icon-sm" type="button" variant="ghost">
-                <XIcon size={14} />
-              </Button>
-            }
-          />
+          <Button aria-label="Close" iconOnly leadingIcon={RiCloseLine} size="xs" variant="quiet" onClick={close} />
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3 sm:px-5">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-1">
         {loadError !== null || actionError !== null ? (
           <p
-            className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            className="rounded-xl bg-notification-error-background px-3 py-2 text-body-2-regular text-notification-error-foreground"
             role="alert"
           >
             {actionError ?? loadError}
@@ -309,45 +277,45 @@ export function TasksDialogBody({
         {editing ? form : null}
 
         {!loaded && loadError === null ? (
-          <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
-            <LoaderIcon animate loop size={13} />
+          <div className="flex items-center justify-center gap-2 py-12 text-body-2-regular text-text-secondary">
+            <SpinnerGlyph className="text-current" size="xs" />
             Loading scheduled tasks...
           </div>
         ) : (
-          <div className="overflow-hidden rounded-lg border border-border">
-            <Table className="table-fixed" data-slot="tasks-table">
-              <TableHeader>
-                <TableRow className="bg-muted/30 hover:bg-muted/30">
-                  <TableHead className="w-[46%] sm:w-[40%]">Task</TableHead>
-                  <TableHead className="hidden md:table-cell md:w-[18%]">Schedule</TableHead>
-                  <TableHead className="w-[22%] sm:w-[14%]">Status</TableHead>
-                  <TableHead className="w-[32%] text-right sm:w-[28%]">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+          <div className="overflow-hidden rounded-2xl border border-separator-border">
+            <table className="bui-table bui-table-sm table-fixed" data-slot="tasks-table">
+              <thead>
+                <tr>
+                  <th className="w-[46%] sm:w-[40%]">Task</th>
+                  <th className="hidden md:table-cell md:w-[18%]">Schedule</th>
+                  <th className="w-[22%] sm:w-[14%]">Status</th>
+                  <th className="w-[32%] text-end sm:w-[28%]">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
                 {tasks.length === 0 ? (
-                  <TableRow className="hover:bg-transparent">
-                    <TableCell className="py-10 text-center text-xs whitespace-normal text-muted-foreground" colSpan={4}>
+                  <tr>
+                    <td className="py-10 text-center whitespace-normal text-text-secondary" colSpan={4}>
                       No scheduled tasks yet. Create one to have the agent run a prompt on a schedule or on demand.
-                    </TableCell>
-                  </TableRow>
+                    </td>
+                  </tr>
                 ) : (
                   tasks.map((task) => {
                     const busy = busyTaskIds.has(task.id)
                     return (
-                      <TableRow key={task.id} data-task-id={String(task.id)}>
-                        <TableCell className="whitespace-normal">
+                      <tr key={task.id} data-task-id={String(task.id)}>
+                        <td className="whitespace-normal">
                           <div className="flex min-w-0 flex-col gap-1">
-                            <span className="truncate text-xs font-medium text-foreground">{task.name}</span>
-                            <p className="line-clamp-2 text-[11px] text-muted-foreground" title={task.prompt}>
+                            <span className="truncate text-body-2-medium text-text-primary">{task.name}</span>
+                            <p className="line-clamp-2 text-caption-1-regular text-text-secondary" title={task.prompt}>
                               {task.prompt}
                             </p>
-                            <span className="truncate text-[11px] text-muted-foreground md:hidden">
+                            <span className="truncate text-caption-1-regular text-text-secondary md:hidden">
                               {formatSchedule(task.schedule)} · {nextRunLabel(task)}
                             </span>
                             {task.lastOutput !== null && task.lastOutput.trim() !== "" ? (
                               <p
-                                className="line-clamp-2 font-mono text-[11px] text-muted-foreground/80"
+                                className="line-clamp-2 font-mono text-caption-1-regular text-text-tertiary"
                                 data-slot="task-output"
                                 title={task.lastOutput}
                               >
@@ -355,33 +323,33 @@ export function TasksDialogBody({
                               </p>
                             ) : null}
                           </div>
-                        </TableCell>
-                        <TableCell className="hidden md:table-cell">
+                        </td>
+                        <td className="hidden md:table-cell">
                           <div className="flex min-w-0 flex-col">
-                            <span className="truncate text-xs text-foreground" title={formatSchedule(task.schedule)}>
+                            <span className="truncate text-body-2-regular text-text-primary" title={formatSchedule(task.schedule)}>
                               {formatSchedule(task.schedule)}
                             </span>
-                            <span className="truncate text-[11px] text-muted-foreground">{nextRunLabel(task)}</span>
+                            <span className="truncate text-caption-1-regular text-text-secondary">{nextRunLabel(task)}</span>
                           </div>
-                        </TableCell>
-                        <TableCell>
+                        </td>
+                        <td>
                           <TaskStatus status={task.lastStatus} />
-                        </TableCell>
-                        <TableCell className="text-right">
+                        </td>
+                        <td className="text-end">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1">
                             <Switch
                               aria-label={`Enable ${task.name}`}
-                              checked={task.enabled}
-                              disabled={busy}
-                              onCheckedChange={(checked) => {
+                              size="sm"
+                              isSelected={task.enabled}
+                              isDisabled={busy}
+                              onChange={(checked) => {
                                 onToggleTask(task, checked)
                               }}
                             />
                             <Button
                               disabled={busy || isPending(task)}
+                              variant="secondary"
                               size="xs"
-                              type="button"
-                              variant="outline"
                               onClick={() => {
                                 onRunTask(task)
                               }}
@@ -391,9 +359,8 @@ export function TasksDialogBody({
                             <Button
                               aria-label={`Edit ${task.name}`}
                               disabled={busy}
+                              variant="quiet"
                               size="xs"
-                              type="button"
-                              variant="ghost"
                               onClick={() => {
                                 onEditTask(task)
                               }}
@@ -402,25 +369,24 @@ export function TasksDialogBody({
                             </Button>
                             <Button
                               aria-label={`Delete ${task.name}`}
-                              className="px-1.5 text-muted-foreground hover:text-destructive"
+                              className="text-text-secondary hover:text-text-destructive"
                               disabled={busy}
+                              iconOnly
+                              leadingIcon={RiDeleteBinLine}
                               size="xs"
-                              type="button"
-                              variant="ghost"
+                              variant="quiet"
                               onClick={() => {
                                 onDeleteTask(task)
                               }}
-                            >
-                              ×
-                            </Button>
+                            />
                           </div>
-                        </TableCell>
-                      </TableRow>
+                        </td>
+                      </tr>
                     )
                   })
                 )}
-              </TableBody>
-            </Table>
+              </tbody>
+            </table>
           </div>
         )}
       </div>
@@ -526,11 +492,8 @@ export function TasksDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="flex max-h-[88vh] w-[calc(100%-1.5rem)] max-w-3xl flex-col overflow-hidden p-0"
-        data-tasks-dialog=""
-      >
+    <Modal aria-label="Scheduled tasks" className="max-h-[88vh]" isOpen={open} size="xl" onOpenChange={onOpenChange}>
+      <div className="flex min-h-0 flex-1 flex-col gap-2" data-tasks-dialog="">
         <TasksDialogBody
           actionError={actionError}
           botName={bot.spec.name}
@@ -580,7 +543,7 @@ export function TasksDialog({
             withBusy(task, "update", botUpdateTask(place, bot.id, task.id, { ...taskSpec(task), enabled }), replaceTask)
           }}
         />
-      </DialogContent>
-    </Dialog>
+      </div>
+    </Modal>
   )
 }

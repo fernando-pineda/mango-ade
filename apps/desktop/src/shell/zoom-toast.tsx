@@ -1,6 +1,5 @@
-import { AnimatePresence } from "motion/react"
+import { AnimatePresence, motion } from "motion/react"
 
-import { HaloPolishedNotification } from "@/components/ui/halo-notification"
 import { createStore } from "@/lib/store"
 
 const VISIBLE_MS = 1200
@@ -20,10 +19,19 @@ export function showZoom(percent: number) {
 export function ZoomToast() {
   const percent = shownZoom.use((value) => value)
   return (
-    <div className="pointer-events-none fixed bottom-6 left-1/2 z-40 w-36 -translate-x-1/2">
+    <div className="pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2">
       <AnimatePresence initial={false}>
         {percent === null ? null : (
-          <HaloPolishedNotification key="zoom" messageKey={String(percent)} title={`Zoom ${String(percent)}%`} />
+          <motion.div
+            key="zoom"
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            className="rounded-full border border-border-button-default bg-background-primary-default px-3 py-1.5 text-body-2-medium text-text-primary tabular-nums shadow-dropdown"
+            exit={{ opacity: 0, y: 8, scale: 0.96 }}
+            initial={{ opacity: 0, y: 8, scale: 0.96 }}
+            role="status"
+          >
+            {`Zoom ${String(percent)}%`}
+          </motion.div>
         )}
       </AnimatePresence>
     </div>

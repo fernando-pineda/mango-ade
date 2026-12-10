@@ -1,3 +1,4 @@
+import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiKey2Line, RiSettings3Line, RiTerminalBoxLine } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 
@@ -20,21 +21,15 @@ import {
   shownBotStore,
   usableProviders,
 } from "@/bots/store"
-import { ChevronRightIcon } from "@/components/animate-ui/icons/chevron-right"
-import { KeyIcon } from "@/components/animate-ui/icons/key"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { SettingsIcon } from "@/components/animate-ui/icons/settings"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { XIcon } from "@/components/animate-ui/icons/x"
 import { MangoLogo } from "@/components/brand/mango-logo"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/base/dropdown-menu/dropdown-menu"
 import { NewSessionMenu } from "@/dialogs/new-session-menu"
 import { age } from "@/lib/age"
 import { useNow } from "@/lib/clock"
 import type { PlaceSnapshot, Session } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { isConnected, placeDot, placeText } from "@/lib/place-status"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import type { Icon } from "@/mods/api"
 import { useDocumentVisible } from "@/lib/visibility"
 import { ProgramIcon } from "@/sidebar/programs"
@@ -71,13 +66,13 @@ function DrawerTreeLines({ guides, open }: { guides: readonly boolean[]; open: b
           <Fragment key={level}>
             {own ? (
               <span
-                className="pointer-events-none absolute top-0 h-1/2 rounded-bl-md border-b border-l border-white/[0.13]"
+                className="pointer-events-none absolute top-0 h-1/2 rounded-bl-md border-b border-l border-separator-border"
                 style={{ left: lineX(level), width: ROW_START + depth * INDENT - lineX(level) - 3 }}
               />
             ) : null}
             {continues ? (
               <span
-                className={cn("pointer-events-none absolute bottom-0 border-l border-white/[0.13]", own ? "top-1/2" : "top-0")}
+                className={cx("pointer-events-none absolute bottom-0 border-l border-separator-border", own ? "top-1/2" : "top-0")}
                 style={{ left: lineX(level) }}
               />
             ) : null}
@@ -86,7 +81,7 @@ function DrawerTreeLines({ guides, open }: { guides: readonly boolean[]; open: b
       })}
       {open ? (
         <span
-          className="pointer-events-none absolute bottom-0 border-l border-white/[0.13]"
+          className="pointer-events-none absolute bottom-0 border-l border-separator-border"
           style={{ left: lineX(depth), top: `calc(50% + ${String(ICON / 2 + 2)}px)` }}
         />
       ) : null}
@@ -116,9 +111,9 @@ function DrawerSessionRow({
   const depth = guides.length
   return (
     <div
-      className={cn(
-        "relative flex h-10 items-center gap-2.5 rounded-xl pr-2.5 text-[14px] transition-colors active:bg-white/[0.1]",
-        selected ? "bg-white/[0.1] text-white" : "text-white/90 hover:bg-white/[0.05]",
+      className={cx(
+        "relative flex h-10 items-center gap-2.5 rounded-xl pr-2.5 text-body-regular transition-colors active:bg-background-tertiary-default",
+        selected ? "bg-background-tertiary-default text-text-primary" : "text-text-primary hover:bg-background-secondary-hover",
       )}
       data-mobile-session={entry.key}
       role="button"
@@ -135,16 +130,16 @@ function DrawerSessionRow({
       }}
     >
       <DrawerTreeLines guides={guides} open={hasChildren && !collapsed} />
-      <span className="flex shrink-0 items-center justify-center text-white/60" data-program={entry.session.program ?? ""}>
+      <span className="flex shrink-0 items-center justify-center text-text-secondary" data-program={entry.session.program ?? ""}>
         <ProgramIcon program={entry.session.program} size={ICON} />
       </span>
       <span className="min-w-0 flex-1 truncate font-normal">{entry.session.name}</span>
-      {depth === 0 ? <span className="shrink-0 text-[12px] text-white/45">{entry.placeLabel}</span> : null}
+      {depth === 0 ? <span className="shrink-0 text-caption-1-regular text-text-tertiary">{entry.placeLabel}</span> : null}
       {hasChildren ? (
         <button
           aria-label={collapsed ? "Expand workers" : "Collapse workers"}
-          className={cn(
-            "flex size-6 shrink-0 items-center justify-center rounded-md text-white/45 transition-transform duration-150 active:bg-white/[0.1]",
+          className={cx(
+            "flex size-6 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-transform duration-150 active:bg-background-tertiary-default",
             !collapsed && "rotate-90",
           )}
           type="button"
@@ -153,10 +148,10 @@ function DrawerSessionRow({
             toggleCollapsed(entry.key)
           }}
         >
-          <ChevronRightIcon size={13} />
+          <RiArrowRightSLine size={13} />
         </button>
       ) : null}
-      <span className="w-7 shrink-0 text-right text-[12px] text-white/45 tabular-nums">
+      <span className="w-7 shrink-0 text-right text-caption-1-regular text-text-tertiary tabular-nums">
         {age(entry.session.lastActivityMs, now)}
       </span>
       <StateIndicator state={indicatorState(entry, unseen)} />
@@ -192,9 +187,9 @@ function DrawerBotRow({
   }
   return (
     <div
-      className={cn(
-        "relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-[14px] transition-colors active:bg-white/[0.1]",
-        selected ? "bg-white/[0.1] text-white" : "text-white/90 hover:bg-white/[0.05]",
+      className={cx(
+        "relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-body-regular transition-colors active:bg-background-tertiary-default",
+        selected ? "bg-background-tertiary-default text-text-primary" : "text-text-primary hover:bg-background-secondary-hover",
       )}
       data-bot-state={rollup}
       data-mobile-bot={entry.key}
@@ -212,12 +207,12 @@ function DrawerBotRow({
       <DrawerTreeLines guides={[]} open={hasWorkers && !collapsed} />
       <BotStatusAvatar avatar={bot.spec.avatar} size={20} state={avatarState} stillWhenIdle />
       <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
-      <span className="shrink-0 text-[12px] text-white/45">{entry.placeLabel}</span>
+      <span className="shrink-0 text-caption-1-regular text-text-tertiary">{entry.placeLabel}</span>
       {hasWorkers ? (
         <button
           aria-label={collapsed ? "Expand workers" : "Collapse workers"}
-          className={cn(
-            "flex size-6 shrink-0 items-center justify-center rounded-md text-white/45 transition-transform duration-150 active:bg-white/[0.1]",
+          className={cx(
+            "flex size-6 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-transform duration-150 active:bg-background-tertiary-default",
             !collapsed && "rotate-90",
           )}
           type="button"
@@ -226,19 +221,19 @@ function DrawerBotRow({
             onToggleCollapse()
           }}
         >
-          <ChevronRightIcon size={13} />
+          <RiArrowRightSLine size={13} />
         </button>
       ) : null}
       <StateIndicator state={botRollupIndicator(entry, workers)} />
       <DropdownMenu>
         <DropdownMenuTrigger
           aria-label={`${bot.spec.name} actions`}
-          className="flex size-7 shrink-0 items-center justify-center rounded-md text-white/45 active:bg-white/[0.1]"
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-tertiary active:bg-background-tertiary-default"
           onClick={(event) => {
             event.stopPropagation()
           }}
         >
-          <SettingsIcon size={14} />
+          <RiSettings3Line size={14} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-44">
           {botMenuActions(place, bot, pinned).map((action) => (
@@ -260,8 +255,8 @@ function DrawerBotRow({
 }
 
 const FOOTER_ITEMS: readonly { id: Extract<View, "vault" | "settings">; label: string; icon: Icon }[] = [
-  { id: "vault", label: "Vault", icon: KeyIcon },
-  { id: "settings", label: "Settings", icon: SettingsIcon },
+  { id: "vault", label: "Vault", icon: RiKey2Line },
+  { id: "settings", label: "Settings", icon: RiSettings3Line },
 ]
 
 function useRemoteBotsRefresh(remotes: readonly PlaceSnapshot[], hostConfigured: boolean, fast: boolean) {
@@ -428,7 +423,7 @@ function MobileDrawerContent({
             ref={panelRef}
             key="drawer-panel"
             animate={{ x: dragState.offset }}
-            className="mobile-safe-top mobile-safe-bottom relative z-10 flex h-full w-[min(84vw,312px)] flex-col border-r border-white/[0.09] bg-[#08080a] text-white shadow-[12px_0_40px_rgba(0,0,0,0.85)]"
+            className="mobile-safe-top mobile-safe-bottom relative z-10 flex h-full w-[min(84vw,312px)] flex-col border-r border-separator-border bg-background-secondary-default text-text-primary shadow-sidebar"
             data-mobile-drawer-panel
             exit={{ x: -DRAWER_WIDTH, transition: DRAWER_SPRING }}
             initial={{ x: -DRAWER_WIDTH }}
@@ -436,26 +431,26 @@ function MobileDrawerContent({
           >
             <div className="flex min-h-13 shrink-0 items-center justify-between gap-2 px-4 py-2">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-                <MangoLogo className="size-6 shrink-0 text-white" />
-                <span className="text-[17px] font-semibold tracking-tight text-white">Mango</span>
+                <MangoLogo className="size-6 shrink-0" />
+                <span className="text-title-3-semibold text-text-primary">Mango</span>
                 {remotes.map((snapshot) => (
                   <span
                     key={snapshot.place}
-                    className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] text-white/60"
+                    className="flex items-center gap-1.5 rounded-full border border-separator-border bg-background-tertiary-default px-2 py-0.5 text-caption-2-regular text-text-secondary"
                     data-mobile-place={snapshot.place}
                   >
-                    <span className={cn("size-1.5 rounded-full", placeDot(snapshot))} />
+                    <span className={cx("size-1.5 rounded-full", placeDot(snapshot))} />
                     {snapshot.label}
                   </span>
                 ))}
               </div>
               <button
                 aria-label="Close drawer"
-                className="flex size-8 items-center justify-center rounded-lg text-white/55 transition-colors active:bg-white/[0.1] active:text-white"
+                className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary"
                 type="button"
                 onClick={onClose}
               >
-                <XIcon size={16} />
+                <RiCloseLine size={16} />
               </button>
             </div>
 
@@ -463,24 +458,24 @@ function MobileDrawerContent({
 
             <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3">
               <div className="flex h-10 items-center justify-between px-2">
-                <span className="text-[14px] font-medium text-white">Agents</span>
+                <span className="text-body-medium text-text-primary">Agents</span>
                 <div className="flex items-center gap-0.5">
                   <NewSessionMenu
                     disabled={!anyOnline}
                     trigger={
                       <button
                         aria-label="New session"
-                        className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
+                        className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
                         data-mobile-new-agent
                         type="button"
                       />
                     }
-                    triggerContent={<TerminalIcon size={15} />}
+                    triggerContent={<RiTerminalBoxLine size={15} />}
                     onSelect={onClose}
                   />
                   <button
                     aria-label="New persistent agent"
-                    className="flex size-8 items-center justify-center rounded-lg text-white/60 transition-colors active:bg-white/[0.1] active:text-white disabled:opacity-35"
+                    className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
                     data-mobile-new-bot
                     disabled={!anyOnline}
                     type="button"
@@ -492,14 +487,14 @@ function MobileDrawerContent({
                       onClose()
                     }}
                   >
-                    <PlusIcon size={16} />
+                    <RiAddLine size={16} />
                   </button>
                 </div>
               </div>
 
               <div className="flex flex-col gap-0.5" data-section="mobile-agents">
                 {rows.length === 0 ? (
-                  <p className="px-2.5 py-2 text-[13px] text-white/45">
+                  <p className="px-2.5 py-2 text-body-2-regular text-text-tertiary">
                     {remotes.length === 0
                       ? "Configure a machine to see agents."
                       : anyOnline
@@ -513,10 +508,10 @@ function MobileDrawerContent({
                     row.kind === "section" ? (
                       <div
                         key={`section:${row.section}`}
-                        className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 text-[13px] text-white/45 first:mt-0.5"
+                        className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 text-body-2-regular text-text-tertiary first:mt-0.5"
                       >
                         <span>{row.title}</span>
-                        <span className="tabular-nums text-white/35">{row.count}</span>
+                        <span className="tabular-nums text-text-tertiary">{row.count}</span>
                       </div>
                     ) : row.kind === "bot" ? (
                       <DrawerBotRow
@@ -561,7 +556,7 @@ function MobileDrawerContent({
                   return error == null
                     ? []
                     : [
-                        <p key={snapshot.place} className="px-2.5 py-1 text-[12px] break-words text-red-400" role="alert">
+                        <p key={snapshot.place} className="px-2.5 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
                           {snapshot.label}: {error}
                         </p>,
                       ]
@@ -569,7 +564,7 @@ function MobileDrawerContent({
               </div>
             </div>
 
-            <nav aria-label="Primary sections" className="shrink-0 border-t border-white/[0.08] px-2 pt-2 pb-1">
+            <nav aria-label="Primary sections" className="shrink-0 border-t border-separator-border px-2 pt-2 pb-1">
               <div className="grid grid-cols-2 gap-1">
                 {FOOTER_ITEMS.map(({ id, label, icon: Icon }) => {
                   const active = view === id
@@ -577,9 +572,9 @@ function MobileDrawerContent({
                     <button
                       key={id}
                       aria-current={active ? "page" : undefined}
-                      className={cn(
-                        "flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-medium transition-colors active:bg-white/[0.1]",
-                        active ? "bg-white/[0.1] text-white" : "text-white/55 hover:text-white",
+                      className={cx(
+                        "flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-caption-2-medium transition-colors active:bg-background-tertiary-default",
+                        active ? "bg-background-tertiary-default text-text-primary" : "text-text-secondary hover:text-text-primary",
                       )}
                       data-mobile-nav={id}
                       type="button"

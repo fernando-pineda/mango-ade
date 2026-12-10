@@ -34,7 +34,7 @@ describe("place choices", () => {
       status: { kind: "updating", targetVersion: null },
       sessions: [],
     }
-    expect(placeDot(targeted)).toBe("bg-primary")
+    expect(placeDot(targeted)).toBe("bg-accent-500")
     expect(placeText(targeted)).toBe("updating to 1.5.0")
     expect(placeText(untargeted)).toBe("updating")
     expect(placeChoices([targeted])).toEqual([{ value: "host", label: "vps · updating to 1.5.0", disabled: true }])

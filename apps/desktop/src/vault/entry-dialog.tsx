@@ -1,23 +1,12 @@
+import { RiEyeLine, RiEyeOffLine } from "@remixicon/react"
 import { useState } from "react"
 
-import { EyeIcon } from "@/components/animate-ui/icons/eye"
-import { EyeOffIcon } from "@/components/animate-ui/icons/eye-off"
-import { LoaderIcon } from "@/components/animate-ui/icons/loader"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
-import { Textarea } from "@/components/ui/textarea"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Button } from "@/components/base/buttons/button"
+import { Input } from "@/components/base/input/input"
+import { Modal, ModalBody, ModalFooter, ModalHeader, useModalClose } from "@/components/base/modal/modal"
+import { Textarea } from "@/components/base/textarea/textarea"
+import { PendingGlyph } from "@/components/pending-glyph"
 import { addVaultEntry, updateVaultEntry, type PlaceId, type VaultEntry } from "@/lib/ipc"
-
-function FieldLabel({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className="text-[12px] text-muted-foreground">{label}</span>
-      {children}
-    </label>
-  )
-}
 
 function save(place: PlaceId, editing: VaultEntry | null, fields: VaultEntry, password: string): Promise<void> {
   if (editing === null) return addVaultEntry(place, { ...fields, password })
@@ -42,6 +31,7 @@ export function EntryForm({
   const [passwordShown, setPasswordShown] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const close = useModalClose()
   const ready = name.trim() !== "" && (editing !== null || password !== "") && !busy
 
   const submit = async () => {
@@ -59,53 +49,52 @@ export function EntryForm({
 
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex min-h-0 flex-col"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
       }}
     >
-      <FieldLabel label="Name">
-        <Input autoFocus name="name" placeholder="github" value={name} onChange={(event) => { setName(event.target.value) }} />
-      </FieldLabel>
-      <FieldLabel label="User">
-        <Input autoComplete="off" name="user" placeholder="octocat" value={user} onChange={(event) => { setUser(event.target.value) }} />
-      </FieldLabel>
-      <FieldLabel label="Password">
-        <InputGroup>
-          <InputGroupInput
-            autoComplete="new-password"
-            name="password"
-            placeholder={editing === null ? "" : "Unchanged"}
-            spellCheck={false}
-            type={passwordShown ? "text" : "password"}
-            value={password}
-            onChange={(event) => { setPassword(event.target.value) }}
-          />
-          <InputGroupAddon align="inline-end">
-            <InputGroupButton
+      <ModalBody className="flex flex-col gap-3">
+        <Input autoFocus label="Name" name="name" placeholder="github" value={name} onChange={setName} />
+        <Input autoComplete="off" label="User" name="user" placeholder="octocat" value={user} onChange={setUser} />
+        <Input
+          autoComplete="new-password"
+          label="Password"
+          name="password"
+          placeholder={editing === null ? "" : "Unchanged"}
+          spellCheck="false"
+          trailingAddon={
+            <Button
               aria-label={passwordShown ? "Hide password" : "Show password"}
-              size="icon-xs"
+              iconOnly
+              leadingIcon={passwordShown ? RiEyeOffLine : RiEyeLine}
+              size="xs"
+              variant="quiet"
               onClick={() => {
                 setPasswordShown((shown) => !shown)
               }}
-            >
-              {passwordShown ? <EyeOffIcon animateOnHover size={14} /> : <EyeIcon animateOnHover size={14} />}
-            </InputGroupButton>
-          </InputGroupAddon>
-        </InputGroup>
-      </FieldLabel>
-      <FieldLabel label="Note">
-        <Textarea name="note" rows={3} value={note} onChange={(event) => { setNote(event.target.value) }} />
-      </FieldLabel>
-      {error !== null ? <p className="break-words text-destructive" role="alert">{error}</p> : null}
-      <div className="flex justify-end gap-2">
-        <DialogClose className="rounded-full px-4 text-muted-foreground transition-colors hover:text-foreground">Cancel</DialogClose>
-        <Button aria-busy={busy || undefined} disabled={!ready || busy} type="submit">
-          {busy ? <LoaderIcon animate loop size={13} /> : null}
+            />
+          }
+          type={passwordShown ? "text" : "password"}
+          value={password}
+          onChange={setPassword}
+        />
+        <Textarea label="Note" name="note" rows={3} value={note} onChange={setNote} />
+        {error !== null ? (
+          <p className="break-words text-text-destructive" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </ModalBody>
+      <ModalFooter>
+        <Button variant="secondary" onClick={close}>
+          Cancel
+        </Button>
+        <Button aria-busy={busy || undefined} disabled={!ready || busy} leadingIcon={busy ? PendingGlyph : undefined} type="submit">
           {busy ? "Saving…" : "Save"}
         </Button>
-      </div>
+      </ModalFooter>
     </form>
   )
 }
@@ -128,13 +117,9 @@ export function EntryDialog({
   onSaved: (name: string) => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[420px] p-5">
-        <DialogTitle className="mb-4 text-[15px] font-medium">
-          {editing === null ? `New entry in ${placeLabel}` : `Edit ${editing.name}`}
-        </DialogTitle>
-        <EntryForm editing={editing} initialName={initialName} place={place} onSaved={onSaved} />
-      </DialogContent>
-    </Dialog>
+    <Modal isOpen={open} size="sm" onOpenChange={onOpenChange}>
+      <ModalHeader title={editing === null ? `New entry in ${placeLabel}` : `Edit ${editing.name}`} />
+      <EntryForm editing={editing} initialName={initialName} place={place} onSaved={onSaved} />
+    </Modal>
   )
 }

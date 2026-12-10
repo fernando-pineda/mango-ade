@@ -1,7 +1,7 @@
 import { useRef } from "react"
 
 import { clampRatio, type Divider } from "@/layout/tree"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import { resizeSplit } from "@/state/workspace"
 
 export function percent(value: number): string {
@@ -30,8 +30,8 @@ export function SplitHandle({ divider }: { divider: Divider }) {
     <div
       ref={handle}
       data-split={splitId}
-      className={cn(
-        "absolute z-20 -translate-x-1/2 -translate-y-0 touch-none bg-transparent hover:bg-primary/40",
+      className={cx(
+        "absolute z-20 -translate-x-1/2 -translate-y-0 touch-none bg-transparent hover:bg-accent-500/40",
         row ? "w-1.5 cursor-col-resize" : "h-1.5 -translate-x-0 -translate-y-1/2 cursor-row-resize",
       )}
       style={position}

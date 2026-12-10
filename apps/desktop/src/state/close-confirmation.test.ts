@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 async function startApp() {
   vi.resetModules()
@@ -35,10 +35,6 @@ async function startApp() {
 }
 
 describe("close confirmation", () => {
-  beforeEach(() => {
-    localStorage.removeItem("mango.confirm-close.v1")
-  })
-
   it("asks before closing by default and names how many sessions close", async () => {
     const app = await startApp()
     app.requestClose("host:4")
@@ -48,31 +44,17 @@ describe("close confirmation", () => {
     expect(app.closeRequestStore.get()).toEqual({ key: "host:5", name: "worker", sessions: 1 })
   })
 
-  it("keeps asking when the confirmed close fails, even with Don't show again", async () => {
+  it("keeps asking after a confirmed close fails", async () => {
     const app = await startApp()
-    await expect(app.confirmClose("host:4", true)).rejects.toThrow()
-    expect(app.confirmCloseStore.get()).toBe(true)
-
-    const restarted = await startApp()
-    expect(restarted.confirmCloseStore.get()).toBe(true)
-  })
-
-  it("opens no dialog when the confirmation is off", async () => {
-    const app = await startApp()
-    app.confirmCloseStore.set(false)
+    await expect(app.confirmClose("host:4")).rejects.toThrow()
     app.requestClose("host:4")
-    expect(app.closeRequestStore.get()).toBeNull()
+    expect(app.closeRequestStore.get()).toMatchObject({ key: "host:4" })
   })
 
-  it("keeps the Settings switch across restarts", async () => {
-    const first = await startApp()
-    first.confirmCloseStore.set(false)
-    const second = await startApp()
-    expect(second.confirmCloseStore.get()).toBe(false)
-
-    second.confirmCloseStore.set(true)
-    const third = await startApp()
-    third.requestClose("host:4")
-    expect(third.closeRequestStore.get()).toMatchObject({ key: "host:4" })
+  it("asks again after a restart even when an old don't-ask preference is stored", async () => {
+    localStorage.setItem("mango.confirm-close.v1", "false")
+    const app = await startApp()
+    app.requestClose("host:4")
+    expect(app.closeRequestStore.get()).toMatchObject({ key: "host:4" })
   })
 })

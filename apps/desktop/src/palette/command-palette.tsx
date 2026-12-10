@@ -1,9 +1,8 @@
+import { RiAddLine, RiTerminalBoxLine } from "@remixicon/react"
 import { useMemo, useState } from "react"
 
 import { newSessionIn } from "@/actions"
-import { PlusIcon } from "@/components/animate-ui/icons/plus"
-import { TerminalIcon } from "@/components/animate-ui/icons/terminal"
-import { Dialog, DialogContent } from "@/components/ui/dialog"
+import { Modal } from "@/components/base/modal/modal"
 import { VirtualPicker } from "@/components/virtual-picker"
 import { report } from "@/lib/report"
 import { newSessionStore, type SessionKind } from "@/state/new-session"
@@ -66,13 +65,13 @@ function PaletteList({ onClose }: { onClose: () => void }) {
       onQueryChange={setQuery}
     >
       {(item) => {
-        const Icon = item.kind === "session" ? TerminalIcon : PlusIcon
+        const Icon = item.kind === "session" ? RiTerminalBoxLine : RiAddLine
         return (
           <>
-            <Icon className="shrink-0 text-muted-foreground" size={14} />
+            <Icon className="shrink-0 text-text-secondary" size={14} />
             <span className="min-w-0 flex-1 truncate">{item.label}</span>
             {item.kind === "session" ? (
-              <span className="truncate text-[11px] text-muted-foreground">
+              <span className="truncate text-caption-1-regular text-text-tertiary">
                 {item.entry.placeLabel} · {item.entry.session.cwd}
               </span>
             ) : null}
@@ -91,14 +90,12 @@ export function CommandPalette({
   onOpenChange: (open: boolean) => void
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-label="Command palette" className="top-[15%] w-[560px] translate-y-0 p-2">
-        <PaletteList
-          onClose={() => {
-            onOpenChange(false)
-          }}
-        />
-      </DialogContent>
-    </Dialog>
+    <Modal align="top" aria-label="Command palette" className="px-2 py-2" isOpen={open} size="lg" onOpenChange={onOpenChange}>
+      <PaletteList
+        onClose={() => {
+          onOpenChange(false)
+        }}
+      />
+    </Modal>
   )
 }

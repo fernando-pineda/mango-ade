@@ -1,3 +1,4 @@
+import { RiKey2Line, RiRobot2Line, RiSettings3Line } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useEffect, useMemo, useRef, useState } from "react"
 import * as v from "valibot"
@@ -5,16 +6,13 @@ import * as v from "valibot"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import { BotRow, useBotEntries, useBotsRefresh } from "@/bots/bot-row"
 import { botEditorStore, botKey, botsStore, loadProviders, shownBotStore, usableProviders } from "@/bots/store"
-import { BotIcon } from "@/components/animate-ui/icons/bot"
-import { KeyIcon } from "@/components/animate-ui/icons/key"
-import { SettingsIcon } from "@/components/animate-ui/icons/settings"
 import { MangoLogo } from "@/components/brand/mango-logo"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/base/context-menu/context-menu"
+import { DropdownMenuItem } from "@/components/base/dropdown-menu/dropdown-menu"
 import { useNow } from "@/lib/clock"
 import { isConnected } from "@/lib/place-status"
 import { IS_MAC } from "@/lib/platform"
-import { cn } from "@/lib/utils"
+import { cx } from "@/utils/cx"
 import { ModsMachines } from "@/mods/machines"
 import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
@@ -66,7 +64,7 @@ function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; 
   const active = viewStore.use((current) => current === view)
   return (
     <button
-      className={cn(rowClass(active, false), "px-2 text-left hover:text-foreground", active ? "text-foreground" : "text-muted-foreground")}
+      className={cx(rowClass(active, false), "px-2 text-start", active ? "text-text-primary" : "text-text-secondary hover:text-text-primary")}
       data-nav={view}
       style={{ height: ROW_HEIGHT }}
       type="button"
@@ -142,19 +140,19 @@ export function AgentsSidebar() {
     providerLists.every((providers) => providers != null && usableProviders(providers).length === 0)
 
   return (
-    <aside className="flex h-full w-72 shrink-0 flex-col border-r bg-sidebar">
+    <aside className="flex h-full w-[260px] shrink-0 flex-col overflow-hidden rounded-3xl border border-separator-border bg-background-secondary-default shadow-sidebar">
       <div
-        className={cn(
+        className={cx(
           "flex shrink-0 items-center gap-2 pr-3",
           IS_MAC
-            ? "h-[calc(40px/var(--app-zoom,1))] pl-[calc(84px/var(--app-zoom,1))] transition-[padding] duration-200 in-data-fullscreen:pl-3 motion-reduce:transition-none"
-            : "h-10 pl-3",
+            ? "h-[calc(44px/var(--app-zoom,1))] pl-[calc(72px/var(--app-zoom,1))] transition-[padding] duration-200 in-data-fullscreen:pl-3.5 motion-reduce:transition-none"
+            : "h-11 pl-3.5",
         )}
         data-brand="mango"
         data-tauri-drag-region
       >
         <MangoLogo className="pointer-events-none h-5 w-auto" />
-        <span className="pointer-events-none text-[15px] font-semibold">Mango</span>
+        <span className="pointer-events-none text-headline-semibold text-text-primary">Mango</span>
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
         <SectionHeader
@@ -166,7 +164,7 @@ export function AgentsSidebar() {
                 botEditorStore.set({ place: null, bot: null })
               }}
             >
-              <BotIcon className="text-muted-foreground" size={14} />
+              <RiRobot2Line className="text-foreground-icon-secondary" size={16} />
               New persistent agent
             </DropdownMenuItem>
           }
@@ -174,14 +172,14 @@ export function AgentsSidebar() {
         />
         <div
           ref={scroller}
-          className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-1"
+          className="min-h-0 flex-1 overflow-y-auto px-[7px] pb-1"
           data-agents-list=""
         >
           {rows.length === 0 ? (
             noReadyProvider ? (
               <NoReadyProvider className="px-2 py-1.5" />
             ) : (
-              <p className="px-2 py-3 text-muted-foreground">No agents yet.</p>
+              <p className="px-2 py-3 text-body-2-regular text-text-secondary">No agents yet.</p>
             )
           ) : null}
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
@@ -197,11 +195,11 @@ export function AgentsSidebar() {
                 >
                   {row.kind === "section" ? (
                     <div
-                      className="flex h-full items-end gap-1.5 px-2 pb-1 text-[12px] text-muted-foreground"
+                      className="flex h-full items-end gap-1.5 px-2 pb-1 text-caption-1-medium text-text-secondary"
                       data-section={row.section}
                     >
                       <span>{row.title}</span>
-                      <span className="text-muted-foreground/70 tabular-nums">{row.count}</span>
+                      <span className="text-text-tertiary tabular-nums">{row.count}</span>
                     </div>
                   ) : row.kind === "bot" ? (
                     <BotRow
@@ -290,15 +288,15 @@ export function AgentsSidebar() {
             })}
           </div>
           {errors.map((error) => (
-            <p key={error} className="px-2 py-1 text-[12px] break-words text-destructive" role="alert">
+            <p key={error} className="px-2 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
               {error}
             </p>
           ))}
         </div>
       </div>
-      <footer className="flex shrink-0 flex-col border-t px-1.5 py-1.5" style={{ gap: ROW_GAP }}>
-        <NavItem icon={<KeyIcon animateOnHover size={14} />} label="Vault" view="vault" />
-        <NavItem icon={<SettingsIcon animateOnHover size={14} />} label="Settings" view="settings" />
+      <footer className="flex shrink-0 flex-col border-t border-separator-border p-[7px]" style={{ gap: ROW_GAP }}>
+        <NavItem icon={<RiKey2Line className="text-foreground-icon-secondary" size={16} />} label="Vault" view="vault" />
+        <NavItem icon={<RiSettings3Line className="text-foreground-icon-secondary" size={16} />} label="Settings" view="settings" />
         <ModsMachines places={places} />
       </footer>
     </aside>

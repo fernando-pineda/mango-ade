@@ -28,7 +28,7 @@ function render(state: UpdatesState): string {
 }
 
 function buttonCount(html: string): number {
-  return html.match(/data-slot="button"/g)?.length ?? 0
+  return html.match(/<button\b/g)?.length ?? 0
 }
 
 describe("UpdateToast", () => {
@@ -78,7 +78,7 @@ describe("UpdateToast", () => {
     })
 
     expect(html).toContain("Checksum mismatch.")
-    expect(html).toContain("text-destructive")
+    expect(html).toContain("text-text-destructive")
     expect(html).toContain("Install and relaunch")
     expect(html).not.toContain("Downloading…")
     expect(buttonCount(html)).toBe(2)

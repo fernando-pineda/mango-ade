@@ -82,7 +82,7 @@ describe("ProviderPicker and auth badges", () => {
       />,
     )
     expect(html).toContain('data-slot="provider-picker"')
-    expect(html).toContain('data-slot="button"')
+    expect(html).toMatch(/<button[^>]*data-provider-id="codex"/)
     expect(html).toContain("Claude Code")
     expect(html).toContain("Signed in")
     expect(html).toContain("Codex")

@@ -1,10 +1,14 @@
-import { Item, ItemActions, ItemContent, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item"
+import type { ComponentProps, ReactNode } from "react"
 
-export function SettingsGroup({ title, children, ...props }: React.ComponentProps<"div"> & { title: string }) {
+import { cx } from "@/utils/cx"
+
+export function SettingsGroup({ title, children, className, ...props }: ComponentProps<"div"> & { title: string }) {
   return (
-    <div className="mb-6 flex flex-col gap-1" {...props}>
-      <h3 className="text-[12px] font-medium text-muted-foreground">{title}</h3>
-      <ItemGroup className="gap-0">{children}</ItemGroup>
+    <div className={cx("mb-6 flex flex-col gap-2", className)} {...props}>
+      <h3 className="px-3 text-body-2-medium text-text-secondary">{title}</h3>
+      <div className="flex w-full flex-col rounded-2xl bg-background-secondary-default ps-3" role="list">
+        {children}
+      </div>
     </div>
   )
 }
@@ -15,22 +19,30 @@ export function SettingsRow({
   detail,
   footer,
   children,
+  className,
   ...props
-}: Omit<React.ComponentProps<typeof Item>, "title" | "className"> & {
-  icon: React.ReactNode
-  title: React.ReactNode
-  detail?: React.ReactNode
-  footer?: React.ReactNode
+}: Omit<ComponentProps<"div">, "title"> & {
+  icon: ReactNode
+  title: ReactNode
+  detail?: ReactNode
+  footer?: ReactNode
 }) {
   return (
-    <Item className="gap-x-3 gap-y-2 rounded-none border-0 border-b border-border/60 px-0 py-2.5 last:border-b-0" {...props}>
-      <ItemMedia className="text-muted-foreground">{icon}</ItemMedia>
-      <ItemContent className="min-w-40 gap-0.5">
-        <ItemTitle className="block w-full truncate text-[13px] font-normal">{title}</ItemTitle>
-        {detail ? <ItemDescription className="line-clamp-none text-[12px] break-words">{detail}</ItemDescription> : null}
-      </ItemContent>
-      {children ? <ItemActions className="ml-auto shrink-0">{children}</ItemActions> : null}
-      {footer ? <ItemFooter className="pl-7">{footer}</ItemFooter> : null}
-    </Item>
+    <div
+      className={cx(
+        "flex min-h-[52px] w-full flex-wrap items-center gap-x-3 gap-y-2 border-b border-separator-border py-2.5 pe-3 last:border-b-0",
+        className,
+      )}
+      role="listitem"
+      {...props}
+    >
+      <span className="flex size-5 shrink-0 items-center justify-center self-start pt-0.5 text-foreground-icon-secondary">{icon}</span>
+      <div className="flex min-w-40 flex-1 flex-col gap-0.5">
+        <div className="truncate text-body-regular text-text-primary">{title}</div>
+        {detail ? <div className="text-body-2-regular break-words text-text-secondary">{detail}</div> : null}
+      </div>
+      {children ? <div className="ms-auto flex shrink-0 items-center gap-2">{children}</div> : null}
+      {footer ? <div className="flex basis-full items-center justify-between gap-2 ps-8">{footer}</div> : null}
+    </div>
   )
 }
