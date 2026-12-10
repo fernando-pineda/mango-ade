@@ -4,7 +4,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
     Action, Bots, BotsError, BotsRequest, BotsResponse, Computer, Key, MAX_SENT_KEYS, MediaKind,
-    MediaSource, Metric, Outcome, ScrollDirection, Tone, UiComponent, UiMedia, present,
+    MediaSource, Metric, Outcome, ScrollDirection, Tone, UiChartKind, UiComponent, UiMedia,
+    UiNumber, UiOption, UiPlace, UiQuestion, UiSelect, UiSeries, UiSky, UiWeather,
+    UiWeatherCondition, UiWeatherDay, UiWeatherHour, present,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -216,7 +218,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "render_ui",
-            description: "Show the owner a composable UI component in the chat, rendered with the app's design system: image (a screenshot or evidence picture), carousel (several images or videos), video, metrics (a row of stat cards), table or callout (a status notice). Media src is an absolute local file path on this machine or an http(s) URL; local files are copied into the chat so the owner sees them on every device. Use it instead of pasting file paths whenever you present visual evidence or structured results.",
+            description: "Show the owner a Generative UI card in the chat, rendered with the app's design system. One card per call, by kind: image (a screenshot or evidence picture), carousel (several images or videos), video, metrics (stat cards), table, chart (area: trends over labels; bar: per-label comparison, a second series draws as a line; ranked: one series as a sorted breakdown), progress (multi-step task status), callout (a status notice), weather (a forecast card), places_map (places on a map) or questionnaire (questions the owner answers in the card; their answers come back as a chat message). Media src and place photos are absolute local file paths on this machine or http(s) URLs; local files are copied into the chat so the owner sees them on every device.",
             input_schema: || {
                 let media = json!({
                     "type": "object",
@@ -230,9 +232,94 @@ pub fn tools() -> Vec<Tool> {
                     "required": ["src"],
                     "additionalProperties": false,
                 });
+                let series = json!({
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "chart: one value per label in each series.",
+                    "items": {
+                        "type": "object",
+                        "properties": { "label": { "type": "string" }, "values": { "type": "array", "items": { "type": "number" } } },
+                        "required": ["label", "values"],
+                        "additionalProperties": false,
+                    },
+                });
+                let forecast = json!({
+                    "type": "object",
+                    "description": "weather: temperatures in °C, wind in km/h, precipitation and humidity in %.",
+                    "properties": {
+                        "sky": { "type": "string", "enum": ["sunny", "cloudy", "rain", "snow", "storm", "fog"] },
+                        "place": { "type": "string" },
+                        "time": { "type": "string", "description": "When the reading was taken, such as Monday 15:32." },
+                        "temperature": { "type": "number" },
+                        "summary": { "type": "string", "description": "A few words, such as Mostly sunny." },
+                        "high": { "type": "number" },
+                        "low": { "type": "number" },
+                        "precipitation": { "type": "integer", "minimum": 0, "maximum": 100 },
+                        "humidity": { "type": "integer", "minimum": 0, "maximum": 100 },
+                        "wind": { "type": "number" },
+                        "days": { "type": "array", "minItems": 1, "maxItems": 7, "items": {
+                            "type": "object",
+                            "properties": { "day": { "type": "string", "description": "Short name, such as Mon." }, "name": { "type": "string" }, "condition": { "type": "string", "enum": ["sunny", "partly-cloudy", "cloudy", "rain", "storm", "snow", "fog"] }, "high": { "type": "number" }, "low": { "type": "number" } },
+                            "required": ["day", "condition", "high", "low"],
+                            "additionalProperties": false,
+                        } },
+                        "hours": { "type": "array", "minItems": 2, "description": "Today's readings, such as every 3 hours from 0 to 24.", "items": {
+                            "type": "object",
+                            "properties": { "hour": { "type": "integer", "minimum": 0, "maximum": 24 }, "temperature": { "type": "number" }, "precipitation": { "type": "integer", "minimum": 0, "maximum": 100 }, "wind": { "type": "number" } },
+                            "required": ["hour", "temperature"],
+                            "additionalProperties": false,
+                        } },
+                    },
+                    "required": ["sky", "place", "time", "temperature", "summary", "high", "low", "days", "hours"],
+                    "additionalProperties": false,
+                });
+                let places = json!({
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "places_map: the places to pin.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string" },
+                            "lat": { "type": "number" },
+                            "lng": { "type": "number" },
+                            "address": { "type": "string" },
+                            "category": { "type": "string" },
+                            "rating": { "type": "number", "minimum": 0, "maximum": 5 },
+                            "description": { "type": "string" },
+                            "url": { "type": "string" },
+                            "photo": { "type": "string", "description": "Absolute local file path or http(s) URL." },
+                        },
+                        "required": ["name", "lat", "lng"],
+                        "additionalProperties": false,
+                    },
+                });
+                let questions = json!({
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "description": "questionnaire: one question per step.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "question": { "type": "string" },
+                            "select": { "type": "string", "enum": ["single", "multiple"], "description": "Defaults to single." },
+                            "options": { "type": "array", "items": {
+                                "type": "object",
+                                "properties": { "value": { "type": "string" }, "label": { "type": "string" }, "description": { "type": "string" } },
+                                "required": ["label"],
+                                "additionalProperties": false,
+                            } },
+                            "other": { "type": "boolean", "description": "Adds a free-text Other row." },
+                        },
+                        "required": ["question", "options"],
+                        "additionalProperties": false,
+                    },
+                });
                 object(
                     json!({
-                        "kind": { "type": "string", "enum": ["image", "carousel", "video", "metrics", "table", "callout"] },
+                        "kind": { "type": "string", "enum": ["image", "carousel", "video", "metrics", "table", "chart", "progress", "callout", "weather", "places_map", "questionnaire"] },
                         "title": { "type": "string", "description": "Optional heading (required for callout)." },
                         "src": { "type": "string", "minLength": 1, "description": "image and video: absolute local file path or http(s) URL." },
                         "alt": { "type": "string", "description": "image and video: short description of the media." },
@@ -258,6 +345,14 @@ pub fn tools() -> Vec<Tool> {
                         "rows": { "type": "array", "items": { "type": "array", "items": { "type": ["string", "number", "boolean", "null"] } }, "description": "table: rows of cells, one per column." },
                         "tone": { "type": "string", "enum": ["info", "success", "warning", "danger"], "description": "callout: severity." },
                         "body": { "type": "string", "description": "callout: the notice text." },
+                        "chart": { "type": "string", "enum": ["area", "bar", "ranked"], "description": "chart: area (up to 6 series), bar (1 or 2 series) or ranked (1 series)." },
+                        "labels": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "chart: x axis labels or ranked row names." },
+                        "series": series,
+                        "steps": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "progress: ordered step labels." },
+                        "completed": { "type": "integer", "minimum": 0, "description": "progress: how many steps are done." },
+                        "forecast": forecast,
+                        "places": places,
+                        "questions": questions,
                     }),
                     &["kind"],
                 )
@@ -813,6 +908,119 @@ struct MetricArg {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SkyArg {
+    Sunny,
+    Cloudy,
+    Rain,
+    Snow,
+    Storm,
+    Fog,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ConditionArg {
+    Sunny,
+    PartlyCloudy,
+    Cloudy,
+    Rain,
+    Storm,
+    Snow,
+    Fog,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DayArg {
+    day: String,
+    name: Option<String>,
+    condition: ConditionArg,
+    high: f64,
+    low: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HourArg {
+    hour: u8,
+    temperature: f64,
+    precipitation: Option<u8>,
+    wind: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForecastArg {
+    sky: SkyArg,
+    place: String,
+    time: String,
+    temperature: f64,
+    summary: String,
+    high: f64,
+    low: f64,
+    precipitation: Option<u8>,
+    humidity: Option<u8>,
+    wind: Option<f64>,
+    days: Vec<DayArg>,
+    hours: Vec<HourArg>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceArg {
+    name: String,
+    lat: f64,
+    lng: f64,
+    address: Option<String>,
+    category: Option<String>,
+    rating: Option<f64>,
+    description: Option<String>,
+    url: Option<String>,
+    photo: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SelectArg {
+    Single,
+    Multiple,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OptionArg {
+    value: Option<String>,
+    label: String,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionArg {
+    id: Option<String>,
+    question: String,
+    select: Option<SelectArg>,
+    options: Vec<OptionArg>,
+    other: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ChartArg {
+    Area,
+    Bar,
+    Ranked,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeriesArg {
+    label: String,
+    values: Vec<f64>,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum RenderUi {
     Image {
@@ -846,6 +1054,101 @@ enum RenderUi {
         title: String,
         body: String,
     },
+    Weather {
+        forecast: ForecastArg,
+    },
+    #[serde(rename = "places_map")]
+    PlacesMap {
+        title: Option<String>,
+        places: Vec<PlaceArg>,
+    },
+    Questionnaire {
+        title: Option<String>,
+        questions: Vec<QuestionArg>,
+    },
+    Chart {
+        chart: ChartArg,
+        title: Option<String>,
+        labels: Vec<String>,
+        series: Vec<SeriesArg>,
+    },
+    Progress {
+        title: Option<String>,
+        steps: Vec<String>,
+        completed: Option<u32>,
+    },
+}
+
+fn weather(forecast: ForecastArg) -> UiWeather {
+    UiWeather {
+        sky: match forecast.sky {
+            SkyArg::Sunny => UiSky::Sunny,
+            SkyArg::Cloudy => UiSky::Cloudy,
+            SkyArg::Rain => UiSky::Rain,
+            SkyArg::Snow => UiSky::Snow,
+            SkyArg::Storm => UiSky::Storm,
+            SkyArg::Fog => UiSky::Fog,
+        },
+        place: forecast.place,
+        time: forecast.time,
+        temperature: UiNumber(forecast.temperature),
+        summary: forecast.summary,
+        high: UiNumber(forecast.high),
+        low: UiNumber(forecast.low),
+        precipitation: forecast.precipitation.unwrap_or_default(),
+        humidity: forecast.humidity.unwrap_or_default(),
+        wind: UiNumber(forecast.wind.unwrap_or_default()),
+        days: forecast
+            .days
+            .into_iter()
+            .map(|day| UiWeatherDay {
+                name: day.name.unwrap_or_else(|| day.day.clone()),
+                day: day.day,
+                condition: match day.condition {
+                    ConditionArg::Sunny => UiWeatherCondition::Sunny,
+                    ConditionArg::PartlyCloudy => UiWeatherCondition::PartlyCloudy,
+                    ConditionArg::Cloudy => UiWeatherCondition::Cloudy,
+                    ConditionArg::Rain => UiWeatherCondition::Rain,
+                    ConditionArg::Storm => UiWeatherCondition::Storm,
+                    ConditionArg::Snow => UiWeatherCondition::Snow,
+                    ConditionArg::Fog => UiWeatherCondition::Fog,
+                },
+                high: UiNumber(day.high),
+                low: UiNumber(day.low),
+            })
+            .collect(),
+        hours: forecast
+            .hours
+            .into_iter()
+            .map(|hour| UiWeatherHour {
+                hour: hour.hour,
+                temperature: UiNumber(hour.temperature),
+                precipitation: hour.precipitation.unwrap_or_default(),
+                wind: UiNumber(hour.wind.unwrap_or_default()),
+            })
+            .collect(),
+    }
+}
+
+fn question(index: usize, question: QuestionArg) -> UiQuestion {
+    UiQuestion {
+        id: question.id.unwrap_or_else(|| format!("q{}", index + 1)),
+        question: question.question,
+        select: match question.select {
+            Some(SelectArg::Multiple) => UiSelect::Multiple,
+            Some(SelectArg::Single) | None => UiSelect::Single,
+        },
+        options: question
+            .options
+            .into_iter()
+            .map(|option| UiOption {
+                value: option.value.unwrap_or_else(|| option.label.clone()),
+                label: option.label,
+                description: option.description,
+            })
+            .collect(),
+        other: question.other.unwrap_or_default(),
+    }
 }
 
 fn media_source(src: String) -> MediaSource {
@@ -941,6 +1244,64 @@ fn render_ui(input: RenderUi) -> Result<Action, CommandError> {
             tone: tone.into(),
             title,
             body,
+        },
+        RenderUi::Weather { forecast } => UiComponent::Weather {
+            forecast: weather(forecast),
+        },
+        RenderUi::PlacesMap { title, places } => UiComponent::PlacesMap {
+            title,
+            places: places
+                .into_iter()
+                .map(|place| UiPlace {
+                    name: place.name,
+                    lat: UiNumber(place.lat),
+                    lng: UiNumber(place.lng),
+                    address: place.address,
+                    category: place.category,
+                    rating: place.rating.map(UiNumber),
+                    description: place.description,
+                    url: place.url,
+                    photo: place.photo.map(media_source),
+                })
+                .collect(),
+        },
+        RenderUi::Questionnaire { title, questions } => UiComponent::Questionnaire {
+            title,
+            questions: questions
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| question(index, item))
+                .collect(),
+        },
+        RenderUi::Chart {
+            chart,
+            title,
+            labels,
+            series,
+        } => UiComponent::Chart {
+            chart: match chart {
+                ChartArg::Area => UiChartKind::Area,
+                ChartArg::Bar => UiChartKind::Bar,
+                ChartArg::Ranked => UiChartKind::Ranked,
+            },
+            title,
+            labels,
+            series: series
+                .into_iter()
+                .map(|item| UiSeries {
+                    label: item.label,
+                    values: item.values.into_iter().map(UiNumber).collect(),
+                })
+                .collect(),
+        },
+        RenderUi::Progress {
+            title,
+            steps,
+            completed,
+        } => UiComponent::Progress {
+            title,
+            steps,
+            completed: completed.unwrap_or_default(),
         },
     }))
 }
@@ -1192,6 +1553,79 @@ mod tests {
         assert_eq!(
             forward(json!({ "id": 3, "worker_session_id": 8, "position": 0 })),
             json!({ "id": 3, "worker_session_id": 8, "position": 0 })
+        );
+    }
+
+    #[test]
+    fn render_ui_parses_the_generative_ui_kinds_with_their_defaults() {
+        let parse = |input: Value| {
+            let Action::RenderUi(component) =
+                render_ui(serde_json::from_value(input).unwrap()).unwrap()
+            else {
+                panic!("expected render_ui");
+            };
+            component
+        };
+        let UiComponent::PlacesMap { places, .. } = parse(json!({
+            "kind": "places_map",
+            "places": [{ "name": "Cafe", "lat": 59.9, "lng": 10.7, "photo": "/tmp/cafe.jpg" }],
+        })) else {
+            panic!("expected a map");
+        };
+        assert_eq!(
+            places[0].photo,
+            Some(MediaSource::Path("/tmp/cafe.jpg".to_owned()))
+        );
+        assert_eq!(places[0].lat, UiNumber(59.9));
+
+        let UiComponent::Questionnaire { questions, .. } = parse(json!({
+            "kind": "questionnaire",
+            "questions": [{ "question": "Which?", "options": [{ "label": "API" }], "other": true }],
+        })) else {
+            panic!("expected a questionnaire");
+        };
+        assert_eq!(questions[0].id, "q1");
+        assert_eq!(questions[0].select, UiSelect::Single);
+        assert_eq!(questions[0].options[0].value, "API");
+        assert!(questions[0].other);
+
+        let UiComponent::Weather { forecast } = parse(json!({
+            "kind": "weather",
+            "forecast": {
+                "sky": "rain", "place": "Oslo", "time": "Mon 9:00", "temperature": 3.5,
+                "summary": "Drizzle", "high": 5, "low": 1,
+                "days": [{ "day": "Mon", "condition": "partly-cloudy", "high": 5, "low": 1 }],
+                "hours": [{ "hour": 0, "temperature": 2 }, { "hour": 24, "temperature": 3 }],
+            },
+        })) else {
+            panic!("expected weather");
+        };
+        assert_eq!(forecast.sky, UiSky::Rain);
+        assert_eq!(forecast.days[0].name, "Mon");
+        assert_eq!(forecast.days[0].condition, UiWeatherCondition::PartlyCloudy);
+
+        assert_eq!(
+            parse(json!({
+                "kind": "chart", "chart": "ranked", "labels": ["a", "b"],
+                "series": [{ "label": "Hits", "values": [3, 1.5] }],
+            })),
+            UiComponent::Chart {
+                chart: UiChartKind::Ranked,
+                title: None,
+                labels: vec!["a".to_owned(), "b".to_owned()],
+                series: vec![UiSeries {
+                    label: "Hits".to_owned(),
+                    values: vec![UiNumber(3.0), UiNumber(1.5)],
+                }],
+            }
+        );
+        assert_eq!(
+            parse(json!({ "kind": "progress", "steps": ["Build", "Ship"] })),
+            UiComponent::Progress {
+                title: None,
+                steps: vec!["Build".to_owned(), "Ship".to_owned()],
+                completed: 0,
+            }
         );
     }
 }

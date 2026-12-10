@@ -8,7 +8,8 @@ use mango_protocol::bots::{
     Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
     BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, ListedBot, MediaKind, MediaSource,
     Metric, Outcome, Part, Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask,
-    ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone, UiComponent, UiMedia,
+    ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone, UiChartKind,
+    UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather, UiWeatherCondition,
     WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
@@ -145,7 +146,82 @@ pub struct MetricDto {
     tone: Option<&'static str>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WeatherDayDto {
+    day: String,
+    name: String,
+    condition: &'static str,
+    high: f64,
+    low: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WeatherHourDto {
+    hour: u8,
+    temperature: f64,
+    precipitation: u8,
+    wind: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WeatherDto {
+    sky: &'static str,
+    place: String,
+    time: String,
+    temperature: f64,
+    summary: String,
+    high: f64,
+    low: f64,
+    precipitation: u8,
+    humidity: u8,
+    wind: f64,
+    days: Vec<WeatherDayDto>,
+    hours: Vec<WeatherHourDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlaceDto {
+    name: String,
+    lat: f64,
+    lng: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rating: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    photo: Option<MediaSourceDto>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuestionOptionDto {
+    value: String,
+    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuestionDto {
+    id: String,
+    question: String,
+    select: &'static str,
+    options: Vec<QuestionOptionDto>,
+    other: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SeriesDto {
+    label: String,
+    values: Vec<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum UiComponentDto {
     Image {
@@ -176,6 +252,33 @@ pub enum UiComponentDto {
         tone: &'static str,
         title: String,
         body: String,
+    },
+    Weather {
+        forecast: WeatherDto,
+    },
+    #[serde(rename = "places_map")]
+    PlacesMap {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        places: Vec<PlaceDto>,
+    },
+    Questionnaire {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        questions: Vec<QuestionDto>,
+    },
+    Chart {
+        chart: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        labels: Vec<String>,
+        series: Vec<SeriesDto>,
+    },
+    Progress {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        steps: Vec<String>,
+        completed: u32,
     },
 }
 
@@ -653,13 +756,13 @@ impl HistoryDto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotSettingsDto {
-    composable_ui_enabled: bool,
+    generative_ui_enabled: bool,
 }
 
 impl From<BotSettings> for BotSettingsDto {
     fn from(settings: BotSettings) -> Self {
         Self {
-            composable_ui_enabled: settings.composable_ui,
+            generative_ui_enabled: settings.generative_ui,
         }
     }
 }
@@ -667,7 +770,7 @@ impl From<BotSettings> for BotSettingsDto {
 impl From<BotSettingsDto> for BotSettings {
     fn from(settings: BotSettingsDto) -> Self {
         Self {
-            composable_ui: settings.composable_ui_enabled,
+            generative_ui: settings.generative_ui_enabled,
         }
     }
 }
@@ -826,6 +929,98 @@ impl From<Metric> for MetricDto {
     }
 }
 
+impl From<UiWeather> for WeatherDto {
+    fn from(forecast: UiWeather) -> Self {
+        Self {
+            sky: match forecast.sky {
+                UiSky::Sunny => "sunny",
+                UiSky::Cloudy => "cloudy",
+                UiSky::Rain => "rain",
+                UiSky::Snow => "snow",
+                UiSky::Storm => "storm",
+                UiSky::Fog => "fog",
+            },
+            place: forecast.place,
+            time: forecast.time,
+            temperature: forecast.temperature.0,
+            summary: forecast.summary,
+            high: forecast.high.0,
+            low: forecast.low.0,
+            precipitation: forecast.precipitation,
+            humidity: forecast.humidity,
+            wind: forecast.wind.0,
+            days: forecast
+                .days
+                .into_iter()
+                .map(|day| WeatherDayDto {
+                    day: day.day,
+                    name: day.name,
+                    condition: match day.condition {
+                        UiWeatherCondition::Sunny => "sunny",
+                        UiWeatherCondition::PartlyCloudy => "partly-cloudy",
+                        UiWeatherCondition::Cloudy => "cloudy",
+                        UiWeatherCondition::Rain => "rain",
+                        UiWeatherCondition::Storm => "storm",
+                        UiWeatherCondition::Snow => "snow",
+                        UiWeatherCondition::Fog => "fog",
+                    },
+                    high: day.high.0,
+                    low: day.low.0,
+                })
+                .collect(),
+            hours: forecast
+                .hours
+                .into_iter()
+                .map(|hour| WeatherHourDto {
+                    hour: hour.hour,
+                    temperature: hour.temperature.0,
+                    precipitation: hour.precipitation,
+                    wind: hour.wind.0,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<UiPlace> for PlaceDto {
+    fn from(place: UiPlace) -> Self {
+        Self {
+            name: place.name,
+            lat: place.lat.0,
+            lng: place.lng.0,
+            address: place.address,
+            category: place.category,
+            rating: place.rating.map(|rating| rating.0),
+            description: place.description,
+            url: place.url,
+            photo: place.photo.map(Into::into),
+        }
+    }
+}
+
+impl From<UiQuestion> for QuestionDto {
+    fn from(question: UiQuestion) -> Self {
+        Self {
+            id: question.id,
+            question: question.question,
+            select: match question.select {
+                UiSelect::Single => "single",
+                UiSelect::Multiple => "multiple",
+            },
+            options: question
+                .options
+                .into_iter()
+                .map(|option| QuestionOptionDto {
+                    value: option.value,
+                    label: option.label,
+                    description: option.description,
+                })
+                .collect(),
+            other: question.other,
+        }
+    }
+}
+
 impl From<UiComponent> for UiComponentDto {
     fn from(component: UiComponent) -> Self {
         match component {
@@ -861,6 +1056,47 @@ impl From<UiComponent> for UiComponentDto {
                 tone: tone(level),
                 title,
                 body,
+            },
+            UiComponent::Weather { forecast } => Self::Weather {
+                forecast: forecast.into(),
+            },
+            UiComponent::PlacesMap { title, places } => Self::PlacesMap {
+                title,
+                places: places.into_iter().map(Into::into).collect(),
+            },
+            UiComponent::Questionnaire { title, questions } => Self::Questionnaire {
+                title,
+                questions: questions.into_iter().map(Into::into).collect(),
+            },
+            UiComponent::Chart {
+                chart,
+                title,
+                labels,
+                series,
+            } => Self::Chart {
+                chart: match chart {
+                    UiChartKind::Area => "area",
+                    UiChartKind::Bar => "bar",
+                    UiChartKind::Ranked => "ranked",
+                },
+                title,
+                labels,
+                series: series
+                    .into_iter()
+                    .map(|item| SeriesDto {
+                        label: item.label,
+                        values: item.values.into_iter().map(|value| value.0).collect(),
+                    })
+                    .collect(),
+            },
+            UiComponent::Progress {
+                title,
+                steps,
+                completed,
+            } => Self::Progress {
+                title,
+                steps,
+                completed,
             },
         }
     }
@@ -1580,7 +1816,118 @@ fn describe(error: BotsError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use mango_protocol::bots::{UiNumber, UiOption, UiSeries, UiWeatherDay, UiWeatherHour};
+
     use super::*;
+
+    #[test]
+    fn generative_ui_components_reach_the_frontend_in_its_names() {
+        let json =
+            |component: UiComponent| serde_json::to_value(UiComponentDto::from(component)).unwrap();
+        assert_eq!(
+            json(UiComponent::Weather {
+                forecast: UiWeather {
+                    sky: UiSky::Storm,
+                    place: "Oslo".to_owned(),
+                    time: "Mon 9:00".to_owned(),
+                    temperature: UiNumber(3.5),
+                    summary: "Storm".to_owned(),
+                    high: UiNumber(5.0),
+                    low: UiNumber(1.0),
+                    precipitation: 90,
+                    humidity: 80,
+                    wind: UiNumber(30.0),
+                    days: vec![UiWeatherDay {
+                        day: "Mon".to_owned(),
+                        name: "Monday".to_owned(),
+                        condition: UiWeatherCondition::PartlyCloudy,
+                        high: UiNumber(5.0),
+                        low: UiNumber(1.0),
+                    }],
+                    hours: vec![UiWeatherHour {
+                        hour: 3,
+                        temperature: UiNumber(2.5),
+                        precipitation: 40,
+                        wind: UiNumber(20.0),
+                    }],
+                },
+            }),
+            serde_json::json!({"kind": "weather", "forecast": {
+                "sky": "storm", "place": "Oslo", "time": "Mon 9:00", "temperature": 3.5, "summary": "Storm",
+                "high": 5.0, "low": 1.0, "precipitation": 90, "humidity": 80, "wind": 30.0,
+                "days": [{"day": "Mon", "name": "Monday", "condition": "partly-cloudy", "high": 5.0, "low": 1.0}],
+                "hours": [{"hour": 3, "temperature": 2.5, "precipitation": 40, "wind": 20.0}],
+            }})
+        );
+        assert_eq!(
+            json(UiComponent::PlacesMap {
+                title: None,
+                places: vec![UiPlace {
+                    name: "Cafe".to_owned(),
+                    lat: UiNumber(59.9),
+                    lng: UiNumber(10.7),
+                    address: None,
+                    category: Some("Cafe".to_owned()),
+                    rating: Some(UiNumber(4.5)),
+                    description: None,
+                    url: None,
+                    photo: Some(MediaSource::Attachment {
+                        id: "1-0-cafe.jpg".to_owned(),
+                        mime_type: "image/jpeg".to_owned(),
+                        size: 4,
+                    }),
+                }],
+            }),
+            serde_json::json!({"kind": "places_map", "places": [{
+                "name": "Cafe", "lat": 59.9, "lng": 10.7, "category": "Cafe", "rating": 4.5,
+                "photo": {"type": "attachment", "id": "1-0-cafe.jpg", "mimeType": "image/jpeg", "size": 4},
+            }]})
+        );
+        assert_eq!(
+            json(UiComponent::Questionnaire {
+                title: Some("Plan".to_owned()),
+                questions: vec![UiQuestion {
+                    id: "q1".to_owned(),
+                    question: "Which?".to_owned(),
+                    select: UiSelect::Multiple,
+                    options: vec![UiOption {
+                        value: "api".to_owned(),
+                        label: "API".to_owned(),
+                        description: None,
+                    }],
+                    other: true,
+                }],
+            }),
+            serde_json::json!({"kind": "questionnaire", "title": "Plan", "questions": [{
+                "id": "q1", "question": "Which?", "select": "multiple",
+                "options": [{"value": "api", "label": "API"}], "other": true,
+            }]})
+        );
+        assert_eq!(
+            json(UiComponent::Chart {
+                chart: UiChartKind::Bar,
+                title: None,
+                labels: vec!["Mon".to_owned()],
+                series: vec![UiSeries {
+                    label: "Builds".to_owned(),
+                    values: vec![UiNumber(2.0)],
+                }],
+            }),
+            serde_json::json!({"kind": "chart", "chart": "bar", "labels": ["Mon"], "series": [{"label": "Builds", "values": [2.0]}]})
+        );
+        assert_eq!(
+            json(UiComponent::Progress {
+                title: None,
+                steps: vec!["Build".to_owned()],
+                completed: 1,
+            }),
+            serde_json::json!({"kind": "progress", "steps": ["Build"], "completed": 1})
+        );
+        assert_eq!(
+            serde_json::to_value(BotSettingsDto::from(BotSettings::default())).unwrap(),
+            serde_json::json!({"generativeUiEnabled": true})
+        );
+    }
 
     #[test]
     fn work_task_inputs_and_dtos_use_the_frontend_names() {

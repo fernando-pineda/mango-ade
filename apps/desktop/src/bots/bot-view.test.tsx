@@ -95,7 +95,7 @@ describe("BotView", () => {
     expect(html).not.toContain("data-bot-terminal")
   })
 
-  it("renders owner and agent turns with consecutive thoughts and tool calls stacked into one row, text and composable UI in order", () => {
+  it("renders owner and agent turns with consecutive thoughts and tool calls stacked into one row, text and generative UI in order", () => {
     showAgent({
       messages: [
         { role: "user", parts: [{ type: "text", text: "Check the release" }], sentAtMs: 1 },

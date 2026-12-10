@@ -49,21 +49,24 @@ the login is interactive and only they can complete it. Workspace trust prompts 
 launch in the owner's own folders are accepted for you. Never act on sessions you did not \
 create.";
 
-pub(crate) const COMPOSABLE_UI_RULE: &str = "Composable chat UI (required): whenever you present \
-evidence images, screenshots, carousels, videos, metrics, structured comparisons or any other \
-visual result in the chat, show it with the render_ui tool so the owner sees it as a design-system \
-component: image for one picture or screenshot, carousel for several, video for recordings, \
-metrics for stat cards, table for structured comparisons and callout for a status notice. Never \
-paste bare file paths or raw markdown tables instead. Pass local media as absolute file paths on \
-this machine (they are copied into the chat for every device) or http(s) URLs, and keep your \
-text reply short around the component.";
+pub(crate) const GENERATIVE_UI_RULE: &str = "Generative UI (required): whenever you present \
+evidence, structured results or anything visual in the chat, show it with the render_ui tool so the \
+owner sees a design-system card instead of bare file paths, links or markdown tables. One component \
+per call, by kind: image (one picture or screenshot), carousel (several images or videos), video \
+(a recording), metrics (stat cards), table (structured rows), chart (area for trends over labels, \
+bar for per-label comparisons, ranked for a sorted breakdown), progress (multi-step task status), \
+callout (a status notice), weather (a forecast: now, the week and today's hours), places_map \
+(places on a map with name, lat, lng and optional photo) and questionnaire (questions for the \
+owner; their answers come back to you as a chat message, so wait for them instead of guessing). \
+Pass local media as absolute file paths on this machine (they are copied into the chat for every \
+device) or http(s) URLs, and keep your text reply short around the component.";
 
 const FILE_SHARING: &str = "Sharing files: never paste file contents into a reply to show them. \
 Write the file to a temporary folder (mktemp -d), send it to the owner's device over the tailnet \
 with Taildrop (tailscale file cp <file> <device>:) or open it there over the tailnet, and tell the \
 owner its name.";
 
-pub(crate) fn system_prompt(bot: &Bot, private: &Path, composable_ui: bool) -> String {
+pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> String {
     let spec = &bot.spec;
     let mut prompt = format!(
         "{}\n\n\
@@ -80,7 +83,7 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, composable_ui: bool) -> S
          across this machine and connected peer machines (bots, message_bot), keep a memory \
          (remember, forget), drive your own browser display directly (open pages with \
          browser_open, interact with them through computer, capture them with screenshot), show \
-         composable UI components in the chat (render_ui), use the knowledge tools \
+         generative UI components in the chat (render_ui), use the knowledge tools \
          (knowledge_for, knowledge_search, knowledge_get, knowledge_save), and manage your \
          scheduled tasks (schedule_list, schedule_create, schedule_update, schedule_delete, \
          schedule_run): prompts the daemon runs as your own turns on a 5-field cron or interval \
@@ -112,8 +115,8 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, composable_ui: bool) -> S
         bot.id.0,
         PROMPT_POLICY
     );
-    if composable_ui {
-        write!(prompt, "\n\n{COMPOSABLE_UI_RULE}").ok();
+    if generative_ui {
+        write!(prompt, "\n\n{GENERATIVE_UI_RULE}").ok();
     }
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
@@ -486,6 +489,11 @@ fn ui_label(component: &UiComponent) -> String {
         UiComponent::Metrics { title, .. } => ("metrics", title.as_deref()),
         UiComponent::Table { title, .. } => ("table", title.as_deref()),
         UiComponent::Callout { title, .. } => ("callout", Some(title.as_str())),
+        UiComponent::Weather { forecast } => ("weather", Some(forecast.place.as_str())),
+        UiComponent::PlacesMap { title, .. } => ("places_map", title.as_deref()),
+        UiComponent::Questionnaire { title, .. } => ("questionnaire", title.as_deref()),
+        UiComponent::Chart { title, .. } => ("chart", title.as_deref()),
+        UiComponent::Progress { title, .. } => ("progress", title.as_deref()),
     };
     match title.map(str::trim).filter(|title| !title.is_empty()) {
         Some(title) => format!("[shown {kind}: {}]", sanitize_display_name(title)),
@@ -1540,14 +1548,14 @@ mod tests {
     }
 
     #[test]
-    fn the_composable_ui_rule_follows_the_setting() {
+    fn the_generative_ui_rule_follows_the_setting() {
         let bot = ops_bot("");
         let on = system_prompt(&bot, Path::new("/state/7"), true);
-        assert!(on.contains(COMPOSABLE_UI_RULE), "{on}");
+        assert!(on.contains(GENERATIVE_UI_RULE), "{on}");
         assert!(on.contains("render_ui"));
         let off = system_prompt(&bot, Path::new("/state/7"), false);
-        assert!(!off.contains(COMPOSABLE_UI_RULE));
-        assert!(!off.contains("Composable chat UI (required)"));
+        assert!(!off.contains(GENERATIVE_UI_RULE));
+        assert!(!off.contains("Generative UI (required)"));
     }
 
     #[test]

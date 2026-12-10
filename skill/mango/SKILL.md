@@ -116,11 +116,11 @@ Ask the owner to sign in interactively (OAuth, 2FA, CAPTCHA, or no vault secret)
 3. Tell the owner the page is open in your session's browser tab, ask them to switch to your browser tab and click **Take control** to sign in, and run `mango status waiting "Waiting for login on <site>"`.
 4. Wait for the owner to confirm they signed in; do not loop or repeatedly prompt them before they respond.
 
-## Composable chat UI (bots)
+## Generative UI (bots)
 
-When **Composable chat UI** is checked in the desktop app's Settings (on by default), this rule is mandatory for every Mango bot: whenever you present evidence images, screenshots, carousels, videos, metrics, structured comparisons or any other visual result in the chat, call the `render_ui` MCP tool instead of pasting file paths, raw markdown tables or links. Keep the text reply short around the component. When the setting is off, the rule is dropped from the bot's system prompt and plain text replies are fine.
+When **Generative UI** is on for a machine in the desktop app's Settings > Generative UI (on by default), this rule is mandatory for every Mango bot on it: whenever you present evidence, structured results or anything visual in the chat, call the `render_ui` MCP tool instead of pasting file paths, raw markdown tables or links. Keep the text reply short around the card. When the setting is off, the rule is dropped from the bot's system prompt and plain text replies are fine.
 
-`render_ui` takes one component per call. `kind` is one of `image`, `carousel`, `video`, `metrics`, `table` or `callout`:
+`render_ui` takes one card per call, rendered with BoardUI components:
 
 | kind | fields |
 |---|---|
@@ -129,17 +129,23 @@ When **Composable chat UI** is checked in the desktop app's Settings (on by defa
 | `video` | `src` (required), `poster`, `alt`, `title`, `caption` |
 | `metrics` | `items` (required): `{ label, value, delta, tone }`; `title` |
 | `table` | `columns` and `rows` (required, every row as wide as `columns`); `title` |
+| `chart` | `chart` (`area` up to 6 series, `bar` 1 or 2 series with the second drawn as a line, `ranked` 1 series), `labels` and `series` `[{ label, values }]` (one value per label) required; `title` |
+| `progress` | `steps` (required), `completed` (steps done), `title` |
 | `callout` | `title` and `body` (required), `tone` |
+| `weather` | `forecast` (required): `sky`, `place`, `time`, `temperature`, `summary`, `high`, `low`, `days` (1 to 7 `{ day, condition, high, low }`), `hours` (2 or more `{ hour, temperature, precipitation, wind }`), optional `precipitation`, `humidity`, `wind`; °C, km/h and % |
+| `places_map` | `places` (required): `{ name, lat, lng, address, category, rating, description, url, photo }`; `title` |
+| `questionnaire` | `questions` (required, 1 to 10): `{ id, question, select: "single" \| "multiple", options: [{ value, label, description }], other }`; `title` |
 
-`tone` is `neutral`, `info`, `success`, `warning` or `danger`. Media `src` is an absolute local file path on the bot's machine or an http(s) URL. Local images (png, jpeg, gif, webp, svg) and videos (mp4, webm, mov, mkv, ogv) up to 12 MiB are copied into the chat, so the owner sees them on every device. A component holds at most 24 items and 128 KiB.
+`tone` is `neutral`, `info`, `success`, `warning` or `danger`. `sky` is `sunny`, `cloudy`, `rain`, `snow`, `storm` or `fog`; a day's `condition` also allows `partly-cloudy`. Media `src` and place `photo` are absolute local file paths on the bot's machine or http(s) URLs. Local images (png, jpeg, gif, webp, svg) and videos (mp4, webm, mov, mkv, ogv) up to 12 MiB are copied into the chat, so the owner sees them on every device. A card holds at most 24 items and 128 KiB. When the owner completes a questionnaire, their answers arrive as their next chat message: wait for it instead of guessing.
 
 ```
 render_ui {"kind":"image","src":"/tmp/shots/settings-after.png","alt":"Settings page after the fix","caption":"Dark mode"}
 render_ui {"kind":"carousel","title":"Before and after","items":[{"src":"/tmp/shots/before.png","alt":"Before"},{"src":"/tmp/shots/after.png","alt":"After"}]}
-render_ui {"kind":"video","src":"/tmp/shots/flow.webm","alt":"Checkout flow","poster":"/tmp/shots/flow.png"}
 render_ui {"kind":"metrics","title":"CI","items":[{"label":"Tests","value":"412","tone":"success"},{"label":"Duration","value":"3m 10s","delta":"-40%","tone":"info"}]}
-render_ui {"kind":"table","title":"Providers","columns":["Provider","Status"],"rows":[["claude","ready"],["codex","needs login"]]}
+render_ui {"kind":"chart","chart":"bar","title":"Build minutes","labels":["Mon","Tue","Wed"],"series":[{"label":"Minutes","values":[12,9,7]}]}
+render_ui {"kind":"progress","title":"Release","steps":["Build","Test","Ship"],"completed":1}
 render_ui {"kind":"callout","tone":"warning","title":"Deploy paused","body":"Staging is red; I am waiting for the fix before production."}
+render_ui {"kind":"questionnaire","questions":[{"id":"scope","question":"Which parts should change?","select":"multiple","options":[{"label":"API"},{"label":"UI"}],"other":true}]}
 ```
 
 ## Exit codes

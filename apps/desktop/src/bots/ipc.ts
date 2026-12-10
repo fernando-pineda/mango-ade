@@ -120,6 +120,69 @@ const uiComponentSchema = v.variant("kind", [
     rows: v.array(v.array(v.string())),
   }),
   v.object({ kind: v.literal("callout"), tone: toneSchema, title: v.string(), body: v.string() }),
+  v.object({
+    kind: v.literal("weather"),
+    forecast: v.object({
+      sky: v.picklist(["sunny", "cloudy", "rain", "snow", "storm", "fog"]),
+      place: v.string(),
+      time: v.string(),
+      temperature: v.number(),
+      summary: v.string(),
+      high: v.number(),
+      low: v.number(),
+      precipitation: v.number(),
+      humidity: v.number(),
+      wind: v.number(),
+      days: v.array(
+        v.object({
+          day: v.string(),
+          name: v.string(),
+          condition: v.picklist(["sunny", "partly-cloudy", "cloudy", "rain", "storm", "snow", "fog"]),
+          high: v.number(),
+          low: v.number(),
+        }),
+      ),
+      hours: v.array(v.object({ hour: v.number(), temperature: v.number(), precipitation: v.number(), wind: v.number() })),
+    }),
+  }),
+  v.object({
+    kind: v.literal("places_map"),
+    title: v.optional(v.string()),
+    places: v.array(
+      v.object({
+        name: v.string(),
+        lat: v.number(),
+        lng: v.number(),
+        address: v.optional(v.string()),
+        category: v.optional(v.string()),
+        rating: v.optional(v.number()),
+        description: v.optional(v.string()),
+        url: v.optional(v.string()),
+        photo: v.optional(mediaSourceSchema),
+      }),
+    ),
+  }),
+  v.object({
+    kind: v.literal("questionnaire"),
+    title: v.optional(v.string()),
+    questions: v.array(
+      v.object({
+        id: v.string(),
+        question: v.string(),
+        select: v.picklist(["single", "multiple"]),
+        options: v.array(v.object({ value: v.string(), label: v.string(), description: v.optional(v.string()) })),
+        other: v.boolean(),
+      }),
+    ),
+  }),
+  v.object({
+    kind: v.literal("chart"),
+    chart: v.picklist(["area", "bar", "ranked"]),
+    title: v.optional(v.string()),
+    labels: v.array(v.string()),
+    series: v.array(v.object({ label: v.string(), values: v.array(v.number()) })),
+  }),
+  v.object({ kind: v.literal("progress"), title: v.optional(v.string()), steps: v.array(v.string()), completed: v.number() }),
 ])
 
 const chunkSchema = v.variant("type", [
@@ -175,7 +238,7 @@ const historySchema = v.object({
 
 const attachmentSchema = v.object({ mimeType: v.string(), dataBase64: v.string() })
 
-const settingsSchema = v.object({ composableUiEnabled: v.boolean() })
+const settingsSchema = v.object({ generativeUiEnabled: v.boolean() })
 
 const reportSchema = v.object({ place: placeIdSchema, bot: v.number(), message: messageSchema })
 

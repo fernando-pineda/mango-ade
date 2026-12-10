@@ -99,7 +99,7 @@ pub(crate) fn normalize_legacy_defaults(spec: &mut BotSpec) {
     }
 }
 
-const COMPOSABLE_UI_KEY: &str = "composable_ui_enabled";
+const GENERATIVE_UI_KEY: &str = "composable_ui_enabled";
 const MANGO_VERSION_KEY: &str = "mango_version";
 const MANGO_INSTRUCTIONS_KEY: &str = "mango_instructions_digest";
 
@@ -274,17 +274,17 @@ impl Store {
     }
 
     pub(crate) fn settings(&self) -> Result<BotSettings, BotsError> {
-        let composable_ui = meta_value(&self.connection(), COMPOSABLE_UI_KEY)?;
+        let generative_ui = meta_value(&self.connection(), GENERATIVE_UI_KEY)?;
         Ok(BotSettings {
-            composable_ui: composable_ui.is_none_or(|value| value != "0"),
+            generative_ui: generative_ui.is_none_or(|value| value != "0"),
         })
     }
 
     pub(crate) fn set_settings(&self, settings: &BotSettings) -> Result<(), BotsError> {
         set_meta(
             &self.connection(),
-            COMPOSABLE_UI_KEY,
-            if settings.composable_ui { "1" } else { "0" },
+            GENERATIVE_UI_KEY,
+            if settings.generative_ui { "1" } else { "0" },
         )
     }
 
@@ -1920,27 +1920,27 @@ mod tests {
     }
 
     #[test]
-    fn composable_ui_defaults_on_and_the_choice_persists() {
+    fn generative_ui_defaults_on_and_the_choice_persists() {
         let dir = std::env::temp_dir().join(format!("mango-bots-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("bots.sqlite3");
         let store = Store::open(&path).unwrap();
-        assert!(store.settings().unwrap().composable_ui);
+        assert!(store.settings().unwrap().generative_ui);
         store
             .set_settings(&BotSettings {
-                composable_ui: false,
+                generative_ui: false,
             })
             .unwrap();
         drop(store);
         let reopened = Store::open(&path).unwrap();
-        assert!(!reopened.settings().unwrap().composable_ui);
+        assert!(!reopened.settings().unwrap().generative_ui);
         reopened
             .set_settings(&BotSettings {
-                composable_ui: true,
+                generative_ui: true,
             })
             .unwrap();
-        assert!(reopened.settings().unwrap().composable_ui);
+        assert!(reopened.settings().unwrap().generative_ui);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
