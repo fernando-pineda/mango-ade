@@ -16,7 +16,7 @@ type Standard = {
 export type Kind = {
   name: string
   icon: Icon
-  standard?: Standard
+  standard: Standard
   parse: (stdout: string) => UsageItem[]
 }
 
@@ -45,6 +45,10 @@ const DAYTONA_SCRIPT = `printf 'sandboxes '; printf 'header = "Authorization: Be
 
 const ZAI_SCRIPT = `printf 'header = "Authorization: %s"\\n' "$ZAI_KEY" | curl -sS -m 15 -K - "https://api.z.ai/api/monitor/usage/quota/limit"`
 
+const VIBE_SCRIPT = `printf 'header = "Authorization: Bearer %s"\\n' "$MISTRAL_KEY" | curl -sS -m 15 -K - "https://api.mistral.ai/v1/billing/budget"`
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+
 const resetSchema = v.nullish(v.union([v.number(), v.string()]))
 
 function reading<T>(schema: v.GenericSchema<string, T>, text: string, what: string): T {
@@ -58,7 +62,9 @@ const jsonOf = <S extends v.GenericSchema>(schema: S) => v.pipe(v.string(), v.pa
 function resets(at: v.InferOutput<typeof resetSchema>): string | undefined {
   const ms = typeof at === "number" ? at * 1000 : typeof at === "string" ? Date.parse(at) : Number.NaN
   if (!Number.isFinite(ms) || ms <= 0) return undefined
-  return `resets ${new Date(ms).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
+  const when = new Date(ms)
+  if (ms - Date.now() > WEEK_MS) return `resets ${when.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })}`
+  return `resets ${when.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
 }
 
 function percentItem(label: string, long: string, percent: number, resetsAt?: v.InferOutput<typeof resetSchema>): UsageItem {
@@ -187,15 +193,26 @@ export function parseAntigravity(stdout: string): UsageItem[] {
   })
 }
 
-const mistralReplySchema = jsonOf(v.object({ spend: v.object({ today: v.number(), week: v.number(), month: v.number() }) }))
+const vibeReplySchema = jsonOf(
+  v.object({
+    detail: v.nullish(v.string()),
+    vibe_budget: v.nullish(
+      v.object({
+        usage_percentage: v.number(),
+        initial_budget: v.nullish(v.number()),
+        currency: v.nullish(v.string()),
+        reset_at: resetSchema,
+        payg_enabled: v.nullish(v.boolean()),
+      }),
+    ),
+  }),
+)
 
-export function parseMistral(stdout: string): UsageItem[] {
-  const { spend } = reading(mistralReplySchema, stdout, "the Mistral spend command")
-  return [
-    { label: "day", text: money(spend.today), detail: "Today" },
-    { label: "7d", text: money(spend.week), detail: "Last 7 days" },
-    { label: "mo", text: money(spend.month), detail: "This month" },
-  ]
+export function parseVibe(stdout: string): UsageItem[] {
+  const { detail, vibe_budget: budget } = reading(vibeReplySchema, stdout, "the Mistral billing API")
+  if (detail != null) throw new Error(detail)
+  if (budget == null || (budget.initial_budget ?? 0) <= 0) throw new Error("no Vibe plan in the Mistral billing API reply")
+  return [percentItem("vibe", "Vibe plan", budget.usage_percentage, budget.reset_at)]
 }
 
 const falReplySchema = jsonOf(
@@ -316,7 +333,16 @@ export const KINDS: Readonly<Record<string, Kind>> = {
     standard: { command: sh(ANTIGRAVITY_SCRIPT), programs: ["agy"] },
     parse: parseAntigravity,
   },
-  mistral: { name: "Mistral", icon: MistralMark, parse: parseMistral },
+  vibe: {
+    name: "Vibe",
+    icon: MistralMark,
+    standard: {
+      command: ["mango", "secret", "run", "--env", "MISTRAL_KEY=mistral-api-key", "--", ...sh(VIBE_SCRIPT)],
+      programs: ["vibe"],
+      vault: "mistral-api-key",
+    },
+    parse: parseVibe,
+  },
   fal: {
     name: "fal",
     icon: FalMark,
@@ -345,4 +371,4 @@ export const KINDS: Readonly<Record<string, Kind>> = {
   },
 }
 
-export const GENERIC: Omit<Kind, "name"> = { icon: RiDashboard3Line, parse: parseGeneric }
+export const GENERIC: Omit<Kind, "name" | "standard"> = { icon: RiDashboard3Line, parse: parseGeneric }
