@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest"
 import type { ActionDto, OutcomeDto, PartDto } from "./ipc"
 import { ToolRow } from "./tool-row"
 
+const owner = { place: "host" as const, bot: 1 }
+
 const html = (action: ActionDto, outcome: OutcomeDto | null, live = false) =>
-  renderToStaticMarkup(<ToolRow live={live} part={{ type: "tool", call: 1, action, outcome } satisfies Extract<PartDto, { type: "tool" }>} />)
+  renderToStaticMarkup(<ToolRow live={live} owner={owner} part={{ type: "tool", call: 1, action, outcome } satisfies Extract<PartDto, { type: "tool" }>} />)
 
 describe("ToolRow", () => {
   it("routes web search calls to the research trail with every source linked", () => {
@@ -18,9 +20,11 @@ describe("ToolRow", () => {
     expect(out).toContain("Searched the web for")
     expect(out).toContain("boardui task list")
     expect(out).toContain("1 result")
-    expect(out).toContain("Sources")
-    expect(out).toContain("Task list")
-    expect(out).toContain("Show input and output")
+    expect(out).toContain('aria-expanded="false"')
+    expect(out).not.toContain("Sources")
+    expect(out).not.toContain("boardui.com")
+    expect(out).not.toContain("data-tool-details")
+    expect(out).not.toContain("Show input and output")
   })
 
   it("shimmers a live search and keeps a live task title running", () => {
@@ -43,6 +47,17 @@ describe("ToolRow", () => {
     expect(out).not.toContain("agent-progress-loading-text")
   })
 
+  it("starts every call collapsed, running or finished, with no input and output behind it", () => {
+    const finished = html({ name: "prompt_agent", agent: 4, text: "run tests" }, { type: "text", text: "queued" })
+    const running = html({ name: "prompt_agent", agent: 4, text: "run tests" }, null, true)
+    for (const out of [finished, running]) {
+      expect(out).toContain('aria-expanded="false"')
+      expect(out).not.toContain('aria-expanded="true"')
+      expect(out).toContain('inert=""')
+      expect(out).not.toContain("data-tool-details")
+    }
+  })
+
   it("marks a failed call with the error tone and reason", () => {
     const out = html({ name: "wait_agent", agent: 9, seconds: 5 }, { type: "failed", reason: "worker is gone" })
     expect(out).toContain('data-tool-state="failed"')
@@ -57,17 +72,12 @@ describe("ToolRow", () => {
     expect(out).toContain("min-w-0")
   })
 
-  it("hides collapsed source links from keyboard and assistive tech", () => {
+  it("keeps source links out of the page until the search is expanded", () => {
     const out = html(
       { name: "tool_call", tool: "web_search_exa", input: JSON.stringify({ query: "q" }) },
       { type: "text", text: "Title: A\nURL: https://a.dev/x" },
     )
-    expect(out).toContain('aria-hidden="true"')
-    expect(out).toContain('tabindex="-1"')
-    expect(out).toContain('href="https://a.dev/x"')
-  })
-
-  it("shows nothing to expand for a bare running call", () => {
-    expect(html({ name: "agents" }, null, true)).not.toContain("data-tool-details")
+    expect(out).toContain('aria-label="Show details"')
+    expect(out).not.toContain("https://a.dev/x")
   })
 })

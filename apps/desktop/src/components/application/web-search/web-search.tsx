@@ -108,6 +108,9 @@ export interface WebSearchProps {
   live?: boolean;
   /** Opens a source link in the host. Without it the link navigates on its own. */
   onOpenSource?: (href: string) => void;
+  /** Folds the trail down to its first step; that step then toggles the rest. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   /** Fires once, after the last step lands. */
   onComplete?: () => void;
   className?: string;
@@ -458,6 +461,7 @@ function StepRow({
   first,
   last,
   showSources,
+  toggle,
   reduce,
   onOpenSource,
 }: {
@@ -466,6 +470,7 @@ function StepRow({
   first: boolean;
   last: boolean;
   showSources: boolean;
+  toggle?: { open: boolean; onToggle: () => void };
   reduce: boolean;
   onOpenSource?: (href: string) => void;
 }) {
@@ -475,7 +480,30 @@ function StepRow({
        padding was set for. Two pixels back closes that up. */
     <LogRow first={first} last={last} reduce={reduce} className="ps-[14px]">
       <div className="py-1">
-        <StepContent step={step} active={active} />
+        {toggle ? (
+          <div className="relative flex items-start gap-1">
+            <div className="min-w-0 flex-1">
+              <StepContent step={step} active={active} />
+            </div>
+            <button
+              type="button"
+              aria-expanded={toggle.open}
+              aria-label={toggle.open ? "Hide details" : "Show details"}
+              className="group mt-0.5 flex shrink-0 cursor-pointer items-center rounded-md outline-none after:absolute after:inset-0 after:content-[''] focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              onClick={toggle.onToggle}
+            >
+              <RiArrowDownSLine
+                aria-hidden
+                className={cx(
+                  "size-4 text-foreground-icon-tertiary transition-transform duration-300 ease group-hover:text-foreground-icon-secondary",
+                  toggle.open ? "rotate-180" : "rotate-0",
+                )}
+              />
+            </button>
+          </div>
+        ) : (
+          <StepContent step={step} active={active} />
+        )}
         {step.sources?.length && showSources ? (
           /* The bridge carries the trunk up to this row's glyph, so the sources
              descend from the step that found them rather than starting in
@@ -555,6 +583,8 @@ export function WebSearch({
   working = "Working",
   live = false,
   onOpenSource,
+  open = true,
+  onOpenChange,
   onComplete,
   className,
 }: WebSearchProps) {
@@ -622,7 +652,8 @@ export function WebSearch({
   const trail = head ? steps.slice(1) : steps;
   const offset = head ? 1 : 0;
 
-  const shownSteps = trail.filter((_, i) => revealed > unitOf(i + offset, "step"));
+  const folded = onOpenChange !== undefined && !open;
+  const shownSteps = trail.filter((_, i) => revealed > unitOf(i + offset, "step")).slice(0, folded ? 1 : undefined);
   const lastShownIndex = shownSteps.length - 1;
   const busy = working !== false && revealed > 0 && revealed < total;
 
@@ -631,7 +662,7 @@ export function WebSearch({
       {trail.map((step, index) => {
         const stepIndex = index + offset;
         const unit = unitOf(stepIndex, "step");
-        if (revealed <= unit) return null;
+        if (revealed <= unit || (folded && index > 0)) return null;
         const sourcesUnit = unitOf(stepIndex, "sources");
         return (
           <StepRow
@@ -641,7 +672,8 @@ export function WebSearch({
             active={!reduce && index === lastShownIndex && (live || revealed < total)}
             first={index === 0}
             last={index === lastShownIndex}
-            showSources={sourcesUnit === -1 ? false : revealed > sourcesUnit}
+            showSources={!folded && sourcesUnit !== -1 && revealed > sourcesUnit}
+            toggle={index === 0 && onOpenChange ? { open, onToggle: () => onOpenChange(!open) } : undefined}
             onOpenSource={onOpenSource}
             reduce={reduce}
           />

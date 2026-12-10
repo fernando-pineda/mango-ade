@@ -1,5 +1,6 @@
 import { RiAddLine, RiCloseLine, RiErrorWarningLine, RiSteering2Line, RiTimeLine } from "@remixicon/react"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useVirtualizer } from "@tanstack/react-virtual"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 
 import { AgentThinking } from "@/components/application/agent-thinking/agent-thinking"
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
@@ -8,8 +9,6 @@ import {
   PromptInput,
   PromptInputAttachButton,
   PromptInputBody,
-  PromptInputQueueButton,
-  PromptInputSteerButton,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputToolbar,
@@ -70,7 +69,7 @@ export function useBotChat(place: PlaceId, bot: number, replying: boolean): BotC
 
 export function useChatActions(place: PlaceId, bot: number) {
   return {
-    submit: async ({ text, files, intent }: PromptInputMessage) => {
+    submit: async ({ text, files }: PromptInputMessage) => {
       const prepared = await prepareBotMessagePayload(text, files)
       if ("error" in prepared) {
         showChatError(place, bot, prepared.error)
@@ -81,8 +80,7 @@ export function useChatActions(place: PlaceId, bot: number) {
       setBotDraft(place, bot, "")
       const outgoing = outgoingFrom(prepared.text, prepared.files)
       try {
-        if (intent === "steer") await queueChat(place, bot, outgoing, true)
-        else if (intent === "queue" || queuesNext(place, bot)) await queueChat(place, bot, outgoing, false)
+        if (queuesNext(place, bot)) await queueChat(place, bot, outgoing, false)
         else await sendChat(place, bot, outgoing)
       } catch {
         setBotDraft(place, bot, draft)
@@ -112,8 +110,13 @@ function MessageItem({ place, bot, message }: { place: PlaceId; bot: number; mes
   return <AssistantParts live={false} owner={owner} parts={message.parts} />
 }
 
-function useStickToBottom(content: unknown) {
-  const [element, setElement] = useState<HTMLDivElement | null>(null)
+const MESSAGE_ESTIMATE_PX = 96
+const MESSAGE_GAP_PX = 24
+const MESSAGE_OVERSCAN = 6
+const TRANSCRIPT_TOP_PADDING_PX = 24
+const INITIAL_VIEWPORT_PX = 800
+
+function useStickToBottom(element: HTMLDivElement | null, content: unknown) {
   const tracker = useRef<StickTracker | null>(null)
   useLayoutEffect(() => {
     if (element === null) return
@@ -126,11 +129,44 @@ function useStickToBottom(content: unknown) {
   useLayoutEffect(() => {
     tracker.current?.pin()
   }, [element, content])
-  return setElement
+}
+
+function VirtualMessages({ place, bot, messages, scrollElement }: { place: PlaceId; bot: number; messages: readonly MessageDto[]; scrollElement: HTMLDivElement | null }) {
+  const itemKey = useCallback((index: number) => `${String(messages[index]?.sentAtMs)}-${String(index)}`, [messages])
+  const virtualizer = useVirtualizer({
+    count: messages.length,
+    estimateSize: () => MESSAGE_ESTIMATE_PX,
+    gap: MESSAGE_GAP_PX,
+    getItemKey: itemKey,
+    getScrollElement: () => scrollElement,
+    initialRect: { width: 0, height: INITIAL_VIEWPORT_PX },
+    overscan: MESSAGE_OVERSCAN,
+    scrollMargin: TRANSCRIPT_TOP_PADDING_PX,
+  })
+  return (
+    <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+      {virtualizer.getVirtualItems().map((virtual) => {
+        const message = messages[virtual.index]
+        if (message === undefined) return null
+        return (
+          <div
+            key={virtual.key}
+            ref={virtualizer.measureElement}
+            className="absolute inset-x-0 top-0"
+            data-index={virtual.index}
+            style={{ transform: `translateY(${String(virtual.start - TRANSCRIPT_TOP_PADDING_PX)}px)` }}
+          >
+            <MessageItem bot={bot} message={message} place={place} />
+          </div>
+        )
+      })}
+    </div>
+  )
 }
 
 export function ChatTranscript({ place, bot, chat }: { place: PlaceId; bot: Bot; chat: BotChatState }) {
-  const viewport = useStickToBottom(chat)
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
+  useStickToBottom(viewport, chat)
   const busy = isChatBusy(chat)
   const empty = chat.messages.length === 0 && chat.live === null && chat.error === null
   if (chat.status === "loading" && chat.messages.length === 0) {
@@ -152,11 +188,9 @@ export function ChatTranscript({ place, bot, chat }: { place: PlaceId; bot: Bot;
     )
   }
   return (
-    <ScrollSurface className="flex-1" contentClassName="px-4" fadeBottom label={`Conversation with ${bot.spec.name}`} scrollRef={viewport} surface="secondary">
+    <ScrollSurface className="flex-1" contentClassName="px-4" fadeBottom label={`Conversation with ${bot.spec.name}`} scrollRef={setViewport} surface="secondary">
       <div aria-busy={busy} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 py-6 select-text" data-chat="messages">
-        {chat.messages.map((message, index) => (
-          <MessageItem key={`${String(message.sentAtMs)}-${String(index)}`} bot={bot.id} message={message} place={place} />
-        ))}
+        {chat.messages.length === 0 ? null : <VirtualMessages bot={bot.id} messages={chat.messages} place={place} scrollElement={viewport} />}
         {chat.live === null ? null : chat.live.length === 0 ? (
           <AgentThinking className="px-1" label={`${bot.spec.name} is thinking`} variant="wave" />
         ) : (
@@ -268,8 +302,6 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
           <PromptInputToolbar className="shrink-0">
             <PromptInputTools className="gap-1">
               <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />
-              <PromptInputSteerButton />
-              <PromptInputQueueButton />
               <PromptInputSubmit
                 busy={busy}
                 sendLabel="Send message"

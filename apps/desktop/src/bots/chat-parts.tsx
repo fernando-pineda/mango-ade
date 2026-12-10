@@ -63,7 +63,7 @@ export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; l
     case "reasoning":
       return <ReasoningBlock live={live} text={part.text} />
     case "tool":
-      return <ToolRow live={live} part={part} />
+      return <ToolRow live={live} owner={owner} part={part} />
     case "image":
       return <img alt={part.name ?? "Image"} className="max-h-72 max-w-full rounded-xl object-contain" data-part="image" src={`data:${part.mimeType};base64,${part.data}`} />
     case "video":

@@ -88,6 +88,9 @@ export interface TaskListProps {
    * collapses them together as one motion. Default false.
    */
   collapseOnComplete?: boolean | "all";
+  /** Holds every task open or closed from outside; the header still reports each toggle. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   /**
    * The indicator that sits at the tail of the log while it is still running,
    * so it always ends on the thing being worked on rather than on the last
@@ -206,6 +209,8 @@ function TaskSection({
   revealed,
   total,
   collapseOnComplete,
+  open: controlledOpen,
+  onOpenChange,
   reduce,
 }: {
   task: TaskListTask;
@@ -214,6 +219,8 @@ function TaskSection({
   revealed: number;
   total: number;
   collapseOnComplete: boolean | "all";
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   reduce: boolean;
 }) {
   // null until the reader touches it, so `collapseOnComplete` stays in charge
@@ -228,14 +235,17 @@ function TaskSection({
   // one at a time while later tasks are still arriving.
   const collapsed =
     collapseOnComplete === "all" ? revealed >= total : collapseOnComplete && done;
-  const open = manualOpen ?? !collapsed;
+  const open = controlledOpen ?? manualOpen ?? !collapsed;
   const label = done ? task.title : (task.runningTitle ?? task.title);
 
   return (
     <TaskHeaderRow reduce={reduce}>
       <button
         type="button"
-        onClick={() => setManualOpen(!open)}
+        onClick={() => {
+          setManualOpen(!open);
+          onOpenChange?.(!open);
+        }}
         aria-expanded={open}
         className="group flex w-full cursor-pointer items-center gap-2 rounded-md py-0.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
       >
@@ -270,6 +280,7 @@ function TaskSection({
           as it mounts. Omitting `initial` here also means the wrapper renders
           at its target on mount and only animates when `open` changes. */}
       <motion.div
+        inert={!open}
         animate={{ height: open ? "auto" : 0, opacity: open ? 1 : 0 }}
         transition={{
           height: { duration: 0.3, ease: SOFT_EASE },
@@ -313,6 +324,8 @@ export function TaskList({
   startDelay = 320,
   revealed: controlledRevealed,
   collapseOnComplete = false,
+  open,
+  onOpenChange,
   working = "Working",
   onComplete,
   className,
@@ -360,6 +373,8 @@ export function TaskList({
             revealed={revealed}
             total={total}
             collapseOnComplete={collapseOnComplete}
+            open={open}
+            onOpenChange={onOpenChange}
             reduce={reduce}
           />
         ),
