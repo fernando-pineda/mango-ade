@@ -3,7 +3,7 @@ import { useEffect } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { botSubtitle, useBotPanels, useBotViewed } from "@/bots/bot-panels"
-import { chatAvatarState, ChatTranscript, useBotChat, useChatActions } from "@/bots/chat"
+import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatActions } from "@/bots/chat"
 import { isChatBusy } from "@/bots/chat-store"
 import { useBotDraft } from "@/bots/drafts"
 import { BotModelMenu } from "@/bots/model-menu"
@@ -39,7 +39,7 @@ function LoadedBotPane({
   const { bot } = listed
   const chat = useBotChat(place, bot.id, listed.replying)
   const draft = useBotDraft(place, bot.id)
-  const { submit, stop, setDraft } = useChatActions(place, bot.id)
+  const { submit, stop, setDraft, unqueue, steerQueued } = useChatActions(place, bot.id)
   const { handlers, dialogs } = useBotPanels(place, bot)
   useBotViewed(place, bot.id)
   const state = chatAvatarState(chat)
@@ -57,6 +57,8 @@ function LoadedBotPane({
       <ChatTranscript bot={bot} chat={chat} place={place} />
       <MobileComposer
         attachmentTiles
+        allowSubmitWhileBusy
+        above={<QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />}
         busy={busy}
         disabled={offline}
         placeholder={offline ? "Offline — waiting to reconnect" : `Ask ${bot.spec.name}`}

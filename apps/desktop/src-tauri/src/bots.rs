@@ -7,7 +7,7 @@ use mango_protocol::RequestError;
 use mango_protocol::bots::{
     Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
     BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, ListedBot, MediaKind, MediaSource,
-    Metric, Outcome, Part, Provider, ProviderStatus, Role, Schedule, ScheduledTask,
+    Metric, Outcome, Part, Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask,
     ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone, UiComponent, UiMedia,
     WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
@@ -562,12 +562,77 @@ pub struct MessageDto {
     kind: Option<&'static str>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BotReportDto {
-    pub place: PlaceId,
-    pub bot: u64,
-    pub message: MessageDto,
+pub struct QueuedMessageDto {
+    id: u64,
+    text: String,
+    attachments: Vec<String>,
+    queued_at_ms: u64,
+}
+
+impl From<QueuedMessage> for QueuedMessageDto {
+    fn from(queued: QueuedMessage) -> Self {
+        Self {
+            id: queued.id,
+            text: queued.text,
+            attachments: queued.attachments,
+            queued_at_ms: queued.queued_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum BotReportDto {
+    Report {
+        place: PlaceId,
+        bot: u64,
+        message: MessageDto,
+    },
+    Message {
+        place: PlaceId,
+        bot: u64,
+        message: MessageDto,
+    },
+    Turn {
+        place: PlaceId,
+        bot: u64,
+        replying: bool,
+    },
+    Queue {
+        place: PlaceId,
+        bot: u64,
+        queue: Vec<QueuedMessageDto>,
+    },
+}
+
+impl BotReportDto {
+    fn from_event(place: PlaceId, event: BotEvent) -> Option<Self> {
+        Some(match event {
+            BotEvent::Report { bot, message } => Self::Report {
+                place,
+                bot: bot.0,
+                message: message.into(),
+            },
+            BotEvent::Message { bot, message } => Self::Message {
+                place,
+                bot: bot.0,
+                message: message.into(),
+            },
+            BotEvent::Turn { bot, replying } => Self::Turn {
+                place,
+                bot: bot.0,
+                replying,
+            },
+            BotEvent::Queue { bot, queue } => Self::Queue {
+                place,
+                bot: bot.0,
+                queue: queue.into_iter().map(QueuedMessageDto::from).collect(),
+            },
+            _ => return None,
+        })
+    }
 }
 
 pub type PublishBotReport = Arc<dyn Fn(&BotReportDto) + Send + Sync>;
@@ -576,6 +641,7 @@ pub type PublishBotReport = Arc<dyn Fn(&BotReportDto) + Send + Sync>;
 pub struct HistoryDto {
     messages: Vec<MessageDto>,
     replying: Option<Vec<PartDto>>,
+    queue: Vec<QueuedMessageDto>,
 }
 
 impl HistoryDto {
@@ -817,7 +883,10 @@ fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
         },
         BotEvent::Finished => ChunkDto::Finished,
         BotEvent::Failed(message) => ChunkDto::Failed { message },
-        BotEvent::Report { .. } => return None,
+        BotEvent::Report { .. }
+        | BotEvent::Message { .. }
+        | BotEvent::Turn { .. }
+        | BotEvent::Queue { .. } => return None,
     })
 }
 
@@ -1042,9 +1111,14 @@ pub async fn save(
 
 pub async fn history(connector: &Connector, bot: u64) -> Result<HistoryDto, CommandError> {
     match request(connector, BotsRequest::History(BotId(bot))).await? {
-        BotsResponse::History { messages, replying } => Ok(HistoryDto {
+        BotsResponse::History {
+            messages,
+            replying,
+            queue,
+        } => Ok(HistoryDto {
             messages: messages.into_iter().map(MessageDto::from).collect(),
             replying: replying.map(|parts| parts.into_iter().map(PartDto::from).collect()),
+            queue: queue.into_iter().map(QueuedMessageDto::from).collect(),
         }),
         _ => Err(CommandError::Unexpected),
     }
@@ -1139,32 +1213,53 @@ pub struct Outgoing {
     pub files: Vec<MediaAttachmentInput>,
 }
 
+struct Decoded {
+    text: String,
+    images: Vec<BotImage>,
+    videos: Vec<BotVideo>,
+    files: Vec<BotFile>,
+}
+
+impl Outgoing {
+    fn decode(self) -> Result<Decoded, CommandError> {
+        Ok(Decoded {
+            text: self.text,
+            images: decode_attachments(self.images, "image", |mime_type, name, data| BotImage {
+                mime_type,
+                name,
+                data,
+            })?,
+            videos: decode_attachments(self.videos, "video", |mime_type, name, data| BotVideo {
+                mime_type,
+                name,
+                data,
+            })?,
+            files: decode_attachments(self.files, "file", |mime_type, name, data| BotFile {
+                mime_type,
+                name,
+                data,
+            })?,
+        })
+    }
+}
+
 pub async fn send(
     connector: &Connector,
     bot: u64,
     outgoing: Outgoing,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
-    let images = decode_attachments(outgoing.images, "image", |mime_type, name, data| BotImage {
-        mime_type,
-        name,
-        data,
-    })?;
-    let videos = decode_attachments(outgoing.videos, "video", |mime_type, name, data| BotVideo {
-        mime_type,
-        name,
-        data,
-    })?;
-    let files = decode_attachments(outgoing.files, "file", |mime_type, name, data| BotFile {
-        mime_type,
-        name,
-        data,
-    })?;
+    let Decoded {
+        text,
+        images,
+        videos,
+        files,
+    } = outgoing.decode()?;
     let mut client = connector.connect().await?;
     let (response, events) = client
         .request_stream::<Bots>(BotsRequest::Send {
             bot: BotId(bot),
-            text: outgoing.text,
+            text,
             images,
             videos,
             files,
@@ -1172,6 +1267,39 @@ pub async fn send(
         .await?;
     refuse(response)?;
     forward_chunks(events, chunks).await
+}
+
+pub async fn enqueue(
+    connector: &Connector,
+    bot: u64,
+    outgoing: Outgoing,
+    steer: bool,
+) -> Result<(), CommandError> {
+    let Decoded {
+        text,
+        images,
+        videos,
+        files,
+    } = outgoing.decode()?;
+    let bot = BotId(bot);
+    let body = if steer {
+        BotsRequest::Steer {
+            bot,
+            text,
+            images,
+            videos,
+            files,
+        }
+    } else {
+        BotsRequest::Queue {
+            bot,
+            text,
+            images,
+            videos,
+            files,
+        }
+    };
+    accepted(connector, body).await
 }
 
 pub async fn subscribe(
@@ -1303,12 +1431,10 @@ async fn follow_reports(
     backoff.reset();
     loop {
         match events.next().await {
-            Some(Ok(BotEvent::Report { bot, message })) => publish(&BotReportDto {
-                place: place.clone(),
-                bot: bot.0,
-                message: message.into(),
-            }),
-            Some(Ok(_)) => return ClientError::UnexpectedFrame,
+            Some(Ok(event)) => match BotReportDto::from_event(place.clone(), event) {
+                Some(report) => publish(&report),
+                None => return ClientError::UnexpectedFrame,
+            },
             Some(Err(error)) => return error,
             None => return ClientError::Closed,
         }
@@ -1502,6 +1628,54 @@ mod tests {
                 "updatedAtMs": 6,
             })
         );
+    }
+
+    #[test]
+    fn live_chat_events_reach_the_frontend_tagged_by_type() {
+        let place = PlaceId::local();
+        let turn = BotReportDto::from_event(
+            place.clone(),
+            BotEvent::Turn {
+                bot: BotId(2),
+                replying: true,
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(turn).unwrap(),
+            serde_json::json!({"type": "turn", "place": "local", "bot": 2, "replying": true})
+        );
+        let queue = BotReportDto::from_event(
+            place.clone(),
+            BotEvent::Queue {
+                bot: BotId(2),
+                queue: vec![QueuedMessage {
+                    id: 7,
+                    text: "next".to_owned(),
+                    attachments: vec!["a.png".to_owned()],
+                    queued_at_ms: 9,
+                }],
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(queue).unwrap(),
+            serde_json::json!({"type": "queue", "place": "local", "bot": 2, "queue": [{"id": 7, "text": "next", "attachments": ["a.png"], "queuedAtMs": 9}]})
+        );
+        let message = BotReportDto::from_event(
+            place.clone(),
+            BotEvent::Message {
+                bot: BotId(2),
+                message: ChatMessage {
+                    role: Role::User,
+                    parts: vec![Part::Text("hi".to_owned())],
+                    sent_at_ms: 3,
+                },
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(message).unwrap(),
+            serde_json::json!({"type": "message", "place": "local", "bot": 2, "message": {"role": "user", "parts": [{"type": "text", "text": "hi"}], "sentAtMs": 3}})
+        );
+        assert!(BotReportDto::from_event(place, BotEvent::Finished).is_none());
     }
 
     #[test]

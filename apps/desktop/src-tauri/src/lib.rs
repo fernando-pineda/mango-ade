@@ -68,6 +68,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_mango_push::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_mango_open::init())
+        .plugin(tauri_plugin_mango_media::init())
         .setup(|app| {
             #[cfg(target_os = "ios")]
             config::set_config_dir(app.path().app_config_dir()?);
@@ -224,6 +225,9 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::bot_history,
             commands::bot_attachment,
             commands::send_to_bot,
+            commands::queue_bot_message,
+            commands::unqueue_bot_message,
+            commands::steer_queued_bot_message,
             commands::subscribe_bot,
             commands::stop_bot,
             commands::refresh_bot,

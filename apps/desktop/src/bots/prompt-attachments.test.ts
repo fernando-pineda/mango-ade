@@ -101,7 +101,7 @@ describe("prompt-attachments video & compression support", () => {
     const compressedBytes = new Uint8Array(Math.round(9.4 * MIB))
     compressedBytes.fill(5)
 
-    const compressor = vi.fn<AttachmentCompressor>((file, maxBytes, kind) => {
+    const compressor = vi.fn<AttachmentCompressor>((file, _bytes, maxBytes, kind) => {
       expect(kind).toBe("video")
       expect(maxBytes).toBe(12 * MIB)
       return Promise.resolve({
@@ -129,12 +129,61 @@ describe("prompt-attachments video & compression support", () => {
     expect(result.text).toContain("[Video metadata: clip.mp4 (1920x1080, 0:42, original 50.0 MB, attached 9.4 MB)]")
   })
 
+  it("reads an oversized video once and hands those same bytes to every compression pass", async () => {
+    const source = new Uint8Array(13 * MIB)
+    source.fill(4)
+    const video = makeAttachment("ScreenRecording.mov", source, "video/quicktime", "v1")
+    const image = makeAttachment("shot.png", new Uint8Array(6 * MIB), "image/png", "i1")
+    const readVideo = vi.spyOn(video.file, "arrayBuffer")
+    const received: Uint8Array[] = []
+    const compressor = vi.fn<AttachmentCompressor>((file, bytes, maxBytes) => {
+      received.push(bytes)
+      const output = new Uint8Array(file.name === "ScreenRecording.mov" ? Math.min(maxBytes, 10 * MIB) : maxBytes)
+      return Promise.resolve({
+        ok: true,
+        compressed: true,
+        bytes: output,
+        mimeType: file.name === "ScreenRecording.mov" ? "video/mp4" : "image/webp",
+        name: file.name,
+        originalBytes: bytes.byteLength,
+        compressedBytes: output.byteLength,
+      })
+    })
+
+    const result = await prepareBotMessagePayload("", [video, image], { compressor })
+
+    expect("error" in result).toBe(false)
+    expect(readVideo).toHaveBeenCalledTimes(1)
+    const videoCalls = compressor.mock.calls.filter(([file]) => file.name === "ScreenRecording.mov")
+    expect(videoCalls.length).toBeGreaterThanOrEqual(2)
+    for (const [, bytes] of videoCalls) {
+      expect(bytes).toBe(videoCalls[0]?.[1])
+      expect(bytes.byteLength).toBe(13 * MIB)
+    }
+    expect(received.every((bytes) => bytes.byteLength > 0)).toBe(true)
+  })
+
+  it("refuses a video source too large to compress before reading it", async () => {
+    const video = makeAttachment("long.mov", new Uint8Array([1]), "video/quicktime", "v1")
+    Object.defineProperty(video.file, "size", { value: 600 * MIB })
+    const readVideo = vi.spyOn(video.file, "arrayBuffer")
+    const compressor = vi.fn<AttachmentCompressor>()
+
+    const result = await prepareBotMessagePayload("", [video], { compressor })
+
+    expect(result).toEqual({
+      error: 'Video "long.mov" is 600 MB, too large to compress (limit 512 MB). Trim or re-export a shorter clip.',
+    })
+    expect(readVideo).not.toHaveBeenCalled()
+    expect(compressor).not.toHaveBeenCalled()
+  })
+
   it("compresses a 10 MB image under 8 MB and returns a transparent notice", async () => {
     const oversizedImage = makeAttachment("shot.png", new Uint8Array(10 * MIB), "image/png", "i1")
     const compressedBytes = new Uint8Array(Math.round(3.5 * MIB))
     compressedBytes.fill(3)
 
-    const compressor = vi.fn<AttachmentCompressor>((file, maxBytes, kind) => {
+    const compressor = vi.fn<AttachmentCompressor>((file, _bytes, maxBytes, kind) => {
       expect(kind).toBe("image")
       expect(maxBytes).toBe(8 * MIB)
       return Promise.resolve({
@@ -164,7 +213,7 @@ describe("prompt-attachments video & compression support", () => {
     const img2 = makeAttachment("b.png", new Uint8Array(6 * MIB), "image/png", "i2")
     const img3 = makeAttachment("c.png", new Uint8Array(6 * MIB), "image/png", "i3")
 
-    const compressor = vi.fn<AttachmentCompressor>((file, maxBytes) => {
+    const compressor = vi.fn<AttachmentCompressor>((file, _bytes, maxBytes) => {
       const target = Math.min(file.size, maxBytes)
       const bytes = new Uint8Array(target)
       return Promise.resolve({

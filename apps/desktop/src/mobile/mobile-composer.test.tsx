@@ -21,6 +21,25 @@ describe("MobileComposer floating overlay sheet", () => {
     expect(html).toContain("bottom-full")
   })
 
+  it("offers steer and queue beside stop while busy and renders content above the input", () => {
+    const html = renderToStaticMarkup(
+      <MobileComposer
+        allowSubmitWhileBusy
+        busy
+        above={<div data-testid="queued" />}
+        placeholder="Ask Ops Assistant"
+        status="streaming"
+        value="Use staging"
+        onStop={() => {}}
+        onSubmit={() => {}}
+      />,
+    )
+    expect(html).toContain("data-composer-steer")
+    expect(html).toContain("data-composer-queue")
+    expect(html).toContain("data-composer-stop")
+    expect(html.indexOf('data-testid="queued"')).toBeLessThan(html.indexOf('data-slot="prompt-input-root"'))
+  })
+
   it("omits the quick-actions plus toggle when neither touch keys nor actions are provided", () => {
     const html = renderToStaticMarkup(
       <MobileComposer

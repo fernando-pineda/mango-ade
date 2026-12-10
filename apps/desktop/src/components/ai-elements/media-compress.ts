@@ -32,7 +32,11 @@ export type CompressionFailure = {
 
 export type CompressionOutcome = CompressionSuccess | CompressionFailure
 
-export type NativeInvokeFn = (command: string, args: Record<string, unknown>) => Promise<unknown>
+export type NativeInvokeFn = (
+  command: string,
+  body: Uint8Array,
+  options: { headers: Record<string, string> },
+) => Promise<unknown>
 
 export type ClientImageCompressResult = {
   bytes: Uint8Array
@@ -106,34 +110,17 @@ function asPositiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-function parseBytes(value: unknown): Uint8Array | null {
-  if (value instanceof Uint8Array) return value
-  if (value instanceof ArrayBuffer) return new Uint8Array(value)
-  if (Array.isArray(value)) {
-    const items: readonly unknown[] = value
-    const out = new Uint8Array(items.length)
-    for (let i = 0; i < items.length; i += 1) {
-      const entry = items[i]
-      if (typeof entry !== "number" || !Number.isInteger(entry) || entry < 0 || entry > 255) return null
-      out[i] = entry
-    }
-    return out
-  }
-  return null
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
 }
 
 function parseMetadata(record: Record<string, unknown>): MediaMetadata | undefined {
-  const nested =
-    typeof record.metadata === "object" && record.metadata !== null && !Array.isArray(record.metadata)
-      ? (record.metadata as Record<string, unknown>)
-      : record
-  const durationSeconds =
-    asPositiveNumber(nested.durationSeconds) ??
-    asPositiveNumber(nested.duration) ??
-    asPositiveNumber(record.durationSeconds) ??
-    asPositiveNumber(record.duration)
-  const width = asPositiveNumber(nested.width) ?? asPositiveNumber(record.width)
-  const height = asPositiveNumber(nested.height) ?? asPositiveNumber(record.height)
+  const metadata = asRecord(record.metadata)
+  const media = asRecord(metadata?.video) ?? asRecord(metadata?.image)
+  if (media === undefined) return undefined
+  const durationSeconds = asPositiveNumber(media.durationSecs)
+  const width = asPositiveNumber(media.width)
+  const height = asPositiveNumber(media.height)
   if (durationSeconds === undefined && width === undefined && height === undefined) return undefined
   return {
     ...(durationSeconds !== undefined ? { durationSeconds } : {}),
@@ -163,18 +150,29 @@ type ParsedNativeResponse = {
   metadata?: MediaMetadata
 }
 
+const FRAME_HEADER_LENGTH_BYTES = 4
+
+function decodeCompressionFrame(raw: unknown): { header: Record<string, unknown>; bytes: Uint8Array } | null {
+  if (!(raw instanceof ArrayBuffer) || raw.byteLength < FRAME_HEADER_LENGTH_BYTES) return null
+  const headerLength = new DataView(raw).getUint32(0)
+  const bytesOffset = FRAME_HEADER_LENGTH_BYTES + headerLength
+  if (bytesOffset > raw.byteLength) return null
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(new Uint8Array(raw, FRAME_HEADER_LENGTH_BYTES, headerLength)))
+  const header = asRecord(parsed)
+  return header === undefined ? null : { header, bytes: new Uint8Array(raw, bytesOffset) }
+}
+
 function parseNativeCompressionResponse(
   raw: unknown,
   fallbackName: string,
   fallbackMimeType: string,
 ): ParsedNativeResponse | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null
-  const record = raw as Record<string, unknown>
-  const bytes = parseBytes(record.bytes)
-  if (bytes === null || bytes.byteLength === 0) return null
-  const mimeType = typeof record.mimeType === "string" && record.mimeType.length > 0 ? record.mimeType : fallbackMimeType
-  const name = typeof record.name === "string" && record.name.length > 0 ? record.name : fallbackName
-  const metadata = parseMetadata(record)
+  const frame = decodeCompressionFrame(raw)
+  if (frame === null || frame.bytes.byteLength === 0) return null
+  const { header, bytes } = frame
+  const mimeType = typeof header.mimeType === "string" && header.mimeType.length > 0 ? header.mimeType : fallbackMimeType
+  const name = typeof header.name === "string" && header.name.length > 0 ? header.name : fallbackName
+  const metadata = parseMetadata(header)
   return {
     bytes,
     mimeType,
@@ -401,6 +399,7 @@ function formatVideoTooLargeError(
   maxBytes: number,
   resultingBytes?: number,
   metadata?: MediaMetadata,
+  nativeError?: string,
 ): string {
   const limitLabel = formatAttachmentSize(maxBytes)
   const metaText = formatMediaMetadata(metadata)
@@ -409,16 +408,19 @@ function formatVideoTooLargeError(
     return `Video "${name}" is still ${formatAttachmentSize(resultingBytes)} after compression (from ${formatAttachmentSize(originalBytes)}${metaSuffix}), exceeding the ${limitLabel} limit. Trim or re-export a shorter or lower-resolution clip.`
   }
   const actualDetails = metaText === null ? formatAttachmentSize(originalBytes) : `${formatAttachmentSize(originalBytes)} (${metaText})`
+  if (nativeError !== undefined) {
+    return `Video "${name}" is ${actualDetails}, which exceeds the ${limitLabel} limit and could not be compressed (${nativeError}). Trim or re-export a shorter or lower-resolution clip.`
+  }
   return `Video "${name}" is ${actualDetails}, which exceeds the ${limitLabel} limit. Automatic video compression is unavailable on this platform; trim or re-export a shorter or lower-resolution clip.`
 }
 
 export async function compressAttachment(
   file: PromptInputAttachmentFile,
+  originalBytes: Uint8Array,
   maxBytes: number,
   kind: MediaAttachmentKind,
   options?: CompressAttachmentOptions,
 ): Promise<CompressionOutcome> {
-  const originalBytes = new Uint8Array(await file.file.arrayBuffer())
   if (originalBytes.byteLength <= maxBytes) {
     return {
       ok: true,
@@ -433,22 +435,32 @@ export async function compressAttachment(
 
   let nativeAttemptedResultBytes: number | undefined
   let nativeMetadata: MediaMetadata | undefined
+  let nativeError: string | undefined
 
   const invokeCommand =
     options?.invokeCommand !== undefined
       ? options.invokeCommand
       : hasTauriInternals()
-        ? (command: string, args: Record<string, unknown>) => invoke(command, args)
+        ? ((command, body, invokeOptions) => invoke(command, body, invokeOptions)) satisfies NativeInvokeFn
         : null
 
   if (invokeCommand !== null) {
-    const raw = await invokeCommand("compress_attachment", {
-      name: file.name,
-      mimeType: file.mediaType,
-      bytes: originalBytes,
-      maxBytes,
-    }).catch(() => null)
-    const parsed = raw === null ? null : parseNativeCompressionResponse(raw, file.name, file.mediaType)
+    const parsed = await invokeCommand("compress_attachment", originalBytes, {
+      headers: {
+        "mango-name": encodeURIComponent(file.name),
+        "mango-mime-type": file.mediaType,
+        "mango-max-bytes": String(maxBytes),
+      },
+    })
+      .then((raw) => {
+        const response = parseNativeCompressionResponse(raw, file.name, file.mediaType)
+        if (response === null) throw new Error("the compression result was malformed")
+        return response
+      })
+      .catch((error: unknown) => {
+        nativeError = error instanceof Error ? error.message : String(error)
+        return null
+      })
     if (parsed !== null) {
       nativeMetadata = parsed.metadata
       if (parsed.bytes.byteLength <= maxBytes) {
@@ -512,7 +524,14 @@ export async function compressAttachment(
   const mergedMetadata = mergeMetadata(nativeMetadata, clientMetadata)
   return {
     ok: false,
-    error: formatVideoTooLargeError(file.name, originalBytes.byteLength, maxBytes, nativeAttemptedResultBytes, mergedMetadata),
+    error: formatVideoTooLargeError(
+      file.name,
+      originalBytes.byteLength,
+      maxBytes,
+      nativeAttemptedResultBytes,
+      mergedMetadata,
+      nativeError,
+    ),
     originalBytes: originalBytes.byteLength,
     ...(nativeAttemptedResultBytes !== undefined ? { resultingBytes: nativeAttemptedResultBytes } : {}),
     ...(mergedMetadata !== undefined ? { metadata: mergedMetadata } : {}),

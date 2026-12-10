@@ -11,7 +11,7 @@ use mango_vault::{Entry, EntryChange, EntrySummary};
 use serde::Serialize;
 #[cfg(not(target_os = "ios"))]
 use tauri::WebviewWindow;
-use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -922,6 +922,69 @@ pub async fn send_to_bot(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn queue_bot_message(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    text: String,
+    images: Option<Vec<bots::MediaAttachmentInput>>,
+    videos: Option<Vec<bots::MediaAttachmentInput>>,
+    files: Option<Vec<bots::MediaAttachmentInput>>,
+    steer: bool,
+) -> Result<(), CommandError> {
+    bots::enqueue(
+        &places.connector(place.clone())?,
+        bot,
+        bots::Outgoing {
+            text,
+            images: images.unwrap_or_default(),
+            videos: videos.unwrap_or_default(),
+            files: files.unwrap_or_default(),
+        },
+        steer,
+    )
+    .await
+    .map_err(bots::needs_update(&place, "queue or steer messages"))
+}
+
+#[tauri::command]
+pub async fn unqueue_bot_message(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    id: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place.clone())?,
+        BotsRequest::Unqueue {
+            bot: BotId(bot),
+            id,
+        },
+    )
+    .await
+    .map_err(bots::needs_update(&place, "queue or steer messages"))
+}
+
+#[tauri::command]
+pub async fn steer_queued_bot_message(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    id: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place.clone())?,
+        BotsRequest::SteerQueued {
+            bot: BotId(bot),
+            id,
+        },
+    )
+    .await
+    .map_err(bots::needs_update(&place, "queue or steer messages"))
+}
+
+#[tauri::command]
 pub async fn subscribe_bot(
     places: State<'_, Places>,
     keep_alive: State<'_, KeepAlive>,
@@ -1203,12 +1266,18 @@ pub async fn push_status(
 
 #[tauri::command]
 pub async fn compress_attachment(
-    name: Option<String>,
-    mime_type: String,
-    bytes: Vec<u8>,
-    max_bytes: Option<usize>,
-) -> Result<media::CompressedAttachmentDto, CommandError> {
-    media::compress_attachment(name, mime_type, bytes, max_bytes).await
+    #[cfg_attr(desktop, allow(unused_variables))] app: AppHandle,
+    request: Request<'_>,
+) -> Result<Response, CommandError> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(CommandError::BadInput("body must be raw bytes"));
+    };
+    let attachment = media::AttachmentRequest::from_headers(request.headers())?;
+    #[cfg(desktop)]
+    let compressed = media::compress_attachment(attachment, bytes).await?;
+    #[cfg(mobile)]
+    let compressed = media::compress_attachment(&app, attachment, bytes).await?;
+    compressed.into_frame().map(Response::new)
 }
 
 #[tauri::command]

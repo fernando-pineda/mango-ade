@@ -49,11 +49,11 @@ export function appendMessage(messages: readonly MessageDto[], message: MessageD
 export function withNewerEvents(history: readonly MessageDto[], previous: readonly MessageDto[]): MessageDto[] {
   const latest = history.at(-1)?.sentAtMs ?? 0
   return previous
-    .filter((message) => message.kind !== undefined && message.sentAtMs > latest)
+    .filter((message) => message.sentAtMs > latest)
     .reduce<MessageDto[]>((messages, message) => appendMessage(messages, message), [...history])
 }
 
-export const COMPACTION_HEADLINE = /^(Compacted \d+ messages? after inactivity)[.:]?\s*/
+export const COMPACTION_HEADLINE = /^(Compacted \d+ messages? after inactivity|Fresh session after the Mango \S+ update)[.:]?\s*/
 
 export function compactionSummary(text: string): { headline: string; summary: string } {
   const match = COMPACTION_HEADLINE.exec(text)

@@ -1,4 +1,4 @@
-import { RiArrowUpLine, RiAttachment2, RiCheckboxCircleLine, RiCloseLine, RiFileTextLine, RiPlayLine, RiSlashCommands2, RiStopFill } from "@remixicon/react"
+import { RiArrowUpLine, RiAttachment2, RiCheckboxCircleLine, RiCloseLine, RiFileTextLine, RiPlayLine, RiSlashCommands2, RiSteering2Line, RiStopFill } from "@remixicon/react"
 import { SpinnerGlyph } from "@/components/base/spinner/spinner"
 import { AnimatePresence, motion } from "motion/react"
 import {
@@ -46,9 +46,12 @@ export type PromptInputCommand = {
   onSelect?: () => void
 }
 
+export type PromptInputIntent = "queue" | "steer"
+
 export type PromptInputMessage = {
   text: string
   files: PromptInputAttachmentFile[]
+  intent?: PromptInputIntent
 }
 
 const MAX_HISTORY_ITEMS = 50
@@ -114,7 +117,7 @@ type PromptInputContextValue = {
   removeFile: (id: string) => void
   clearFiles: () => void
   openFileDialog: () => void
-  submit: () => void
+  submit: (intent?: PromptInputIntent) => void
   disabled: boolean
   busy: boolean
   canSubmit: boolean
@@ -304,7 +307,7 @@ export function PromptInput({
 
   const canSubmit = !disabled && (!busy || allowSubmitWhileBusy) && (text.trim().length > 0 || files.length > 0)
 
-  const submit = useCallback(() => {
+  const submit = useCallback((intent?: PromptInputIntent) => {
     if (disabled || (busy && !allowSubmitWhileBusy)) return
     const trimmed = text.trim()
     if (trimmed.length === 0 && files.length === 0) return
@@ -324,7 +327,7 @@ export function PromptInput({
     onValueChange?.("")
     setFiles([])
     restoreFocus()
-    void Promise.resolve(onSubmit({ text: trimmed, files: outgoingFiles })).finally(() => {
+    void Promise.resolve(onSubmit({ text: trimmed, files: outgoingFiles, ...(intent === undefined ? {} : { intent }) })).finally(() => {
       for (const item of outgoingFiles) revokeAttachmentUrl(item)
     })
   }, [allowSubmitWhileBusy, busy, disabled, files, isControlled, onSubmit, onValueChange, restoreFocus, text])
@@ -1137,7 +1140,7 @@ export function PromptInputQueueButton({
       className={cx(
         "shrink-0 transition-all duration-150 active:scale-95",
         layoutVariant === "mobile"
-          ? "h-9 gap-1 rounded-full bg-foreground-full px-3 text-body-2-medium text-background-full hover:bg-foreground-full/90"
+          ? "h-9 gap-1 rounded-full px-3 text-body-2-medium"
           : layoutVariant === "pill"
             ? "gap-1.5 rounded-full px-3"
             : "gap-1 px-2.5",
@@ -1147,14 +1150,57 @@ export function PromptInputQueueButton({
       data-slot="prompt-input-queue"
       leadingIcon={RiArrowUpLine}
       size={layoutVariant === "mobile" ? "medium" : size}
-      variant={layoutVariant === "mobile" ? "quiet" : variant}
+      variant={layoutVariant === "mobile" ? "primary" : variant}
       onClick={(event) => {
         onClick?.(event)
-        if (!event.defaultPrevented) submit()
+        if (!event.defaultPrevented) submit("queue")
       }}
       {...props}
     >
       <span>{queueLabel}</span>
+    </Button>
+  )
+}
+
+export type PromptInputSteerButtonProps = Omit<ComponentProps<typeof Button>, "type"> & {
+  steerLabel?: string
+}
+
+export function PromptInputSteerButton({
+  className,
+  steerLabel = "Steer",
+  size = "small",
+  onClick,
+  ...props
+}: PromptInputSteerButtonProps) {
+  const { busy, canSubmit, disabled, submit, variant: layoutVariant } = usePromptInputContext()
+  if (!busy || !canSubmit || disabled) return null
+
+  return (
+    <Button
+      aria-label={steerLabel}
+      className={cx(
+        "shrink-0 transition-all duration-150 active:scale-95",
+        layoutVariant === "mobile"
+          ? "h-9 gap-1 rounded-full px-3 text-body-2-medium"
+          : layoutVariant === "pill"
+            ? "gap-1.5 rounded-full px-3"
+            : "gap-1 px-2.5",
+        className,
+      )}
+      data-composer-steer=""
+      data-slot="prompt-input-steer"
+      leadingIcon={RiSteering2Line}
+      size={layoutVariant === "mobile" ? "medium" : size}
+      title="Stop the current reply and send this now"
+      variant="secondary"
+      onClick={(event) => {
+        onClick?.(event)
+        if (!event.defaultPrevented) submit("steer")
+      }}
+      {...props}
+    >
+      <span>{steerLabel}</span>
     </Button>
   )
 }

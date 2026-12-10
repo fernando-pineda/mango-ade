@@ -18,7 +18,7 @@ const THINKING_TONE: CSSProperties & { "--bui-agent-thinking-tone": string } = {
 export function ReasoningBlock({ text, live }: { text: string; live: boolean }) {
   const [open, setOpen] = useState(false)
   return (
-    <div className="flex min-w-0 flex-col" data-part="reasoning">
+    <div className="flex max-w-full min-w-0 flex-col" data-part="reasoning">
       <button
         aria-expanded={open}
         className="flex w-fit items-center gap-1.5 rounded-md text-caption-1-medium text-text-tertiary outline-none transition-colors hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-border-focus-ring"
@@ -34,7 +34,7 @@ export function ReasoningBlock({ text, live }: { text: string; live: boolean }) 
         <RiArrowRightSLine aria-hidden className={cx("size-3.5 transition-transform", open && "rotate-90")} />
       </button>
       {open ? (
-        <p className="mt-1 border-s-2 border-separator-border ps-3 whitespace-pre-wrap break-words text-body-2-regular text-text-secondary">{text}</p>
+        <p className="mt-1 border-s-2 border-separator-border ps-3 whitespace-pre-wrap text-body-2-regular text-text-secondary [overflow-wrap:anywhere]">{text}</p>
       ) : null}
     </div>
   )
@@ -42,7 +42,7 @@ export function ReasoningBlock({ text, live }: { text: string; live: boolean }) 
 
 function AttachmentChip({ name, mimeType, size }: { name: string | undefined; mimeType: string; size: number }) {
   return (
-    <span className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-separator-border bg-background-primary-default px-2 py-1 text-caption-1-medium text-text-secondary" data-part="file">
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-separator-border bg-background-primary-default px-2 py-1 text-caption-1-medium text-text-secondary" data-part="file">
       <RiFileTextLine aria-hidden className="size-3.5 shrink-0" />
       <span className="truncate text-text-primary">{name ?? mimeType}</span>
       {size > 0 ? <span className="shrink-0 text-text-tertiary">{formatAttachmentSize(size)}</span> : null}
@@ -77,7 +77,7 @@ export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; l
 
 export function AssistantParts({ owner, parts, live }: { owner: Owner; parts: readonly PartDto[]; live: boolean }) {
   return (
-    <div className="flex min-w-0 flex-col gap-3 px-1" data-message="assistant">
+    <div className="flex max-w-full min-w-0 flex-col gap-3 overflow-x-hidden px-1" data-message="assistant">
       {parts.map((part, index) => (
         <PartView key={`${part.type}-${String(index)}`} live={live && index === parts.length - 1} owner={owner} part={part} />
       ))}
@@ -89,16 +89,16 @@ export function UserParts({ owner, parts }: { owner: Owner; parts: readonly Part
   const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
   const media = parts.filter((part) => part.type !== "text")
   return (
-    <div className="ms-auto flex max-w-[80%] flex-col items-end gap-2" data-message="user">
+    <div className="ms-auto flex max-w-[80%] min-w-0 flex-col items-end gap-2" data-message="user">
       {media.length === 0 ? null : (
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="flex max-w-full min-w-0 flex-wrap justify-end gap-2">
           {media.map((part, index) => (
             <PartView key={`${part.type}-${String(index)}`} live={false} owner={owner} part={part} />
           ))}
         </div>
       )}
       {text === "" ? null : (
-        <p className="w-fit rounded-2xl bg-background-primary-default px-3 py-[11px] text-start text-body-regular break-words whitespace-pre-wrap text-text-primary shadow-card">{text}</p>
+        <p className="w-fit max-w-full rounded-2xl bg-background-primary-default px-3 py-[11px] text-start text-body-regular whitespace-pre-wrap text-text-primary shadow-card [overflow-wrap:anywhere]">{text}</p>
       )}
     </div>
   )

@@ -26,8 +26,8 @@ export function ScrollSurface({ children, className, contentClassName, surface =
     return () => { resize.disconnect(); content.disconnect(); cancelAnimationFrame(frame); };
   }, [fadeBottom, updateFade]);
   const mask = "linear-gradient(to bottom, black, transparent)";
-  return (<div className={cx("relative min-h-0", className)}>
-    <div ref={viewportRef} data-chat-id={chatId} aria-label={label} tabIndex={label ? 0 : undefined} onScroll={updateFade} className={cx("h-full overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring [scrollbar-width:none]", contentClassName)}>{children}</div>
+  return (<div className={cx("relative min-h-0 min-w-0", className)}>
+    <div ref={viewportRef} data-chat-id={chatId} aria-label={label} tabIndex={label ? 0 : undefined} onScroll={updateFade} className={cx("h-full touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring [scrollbar-width:none]", contentClassName)}>{children}</div>
     <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 z-10">
       <div className="absolute inset-x-0 top-0 h-6 backdrop-blur-[1px]" style={{ opacity: fade, maskImage: mask }} />
       <div className="absolute inset-x-0 top-0 h-4 backdrop-blur-[4px]" style={{ opacity: fade, maskImage: mask }} />

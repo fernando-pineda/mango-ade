@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   subscribeBot: vi.fn(),
   stopBot: vi.fn(),
   refreshBot: vi.fn(),
+  queueBotMessage: vi.fn(),
+  unqueueBotMessage: vi.fn(),
+  steerQueuedBotMessage: vi.fn(),
 }))
 
 vi.mock("./ipc", () => ({
@@ -17,13 +20,13 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-import { attachChat, chatsStore, loadChat, receiveReport, sendChat, takeSilentTurn } from "./chat-store"
-import { botsStore } from "./store"
+import { attachChat, chatsStore, loadChat, queueChat, receiveReport, sendChat, steerQueuedChat, takeSilentTurn, unqueueChat } from "./chat-store"
+import { botActivityStore, botsStore } from "./store"
 import type { ChunkDto, HistoryDto } from "./ipc"
 
 type OnChunk = (chunk: ChunkDto) => void
 
-const EMPTY: HistoryDto = { messages: [], replying: null }
+const EMPTY: HistoryDto = { messages: [], replying: null, queue: [] }
 
 function chat() {
   return chatsStore.get().get("host:1")
@@ -31,6 +34,10 @@ function chat() {
 
 async function flush() {
   for (let i = 0; i < 8; i += 1) await Promise.resolve()
+}
+
+function listedReplying(replying: boolean) {
+  botsStore.set(new Map([["host", { bots: [{ bot: { id: 1, spec: { name: "A", avatar: { shape: "star", color: "#fff" }, provider: "demo", model: null, effort: null, soul: "", instructions: "", extra_args: "" } }, replying }], providers: null, error: null, providersError: null }]]))
 }
 
 describe("bot chat store", () => {
@@ -66,6 +73,7 @@ describe("bot chat store", () => {
         { role: "assistant", parts: [{ type: "text", text: "Hello" }], sentAtMs: 2 },
       ],
       replying: null,
+      queue: [],
     }
     mocks.botHistory.mockResolvedValue(stored)
     emit({ type: "finished" })
@@ -89,7 +97,7 @@ describe("bot chat store", () => {
       onChunk({ type: "text", delta: "Half" })
       return Promise.reject(new Error("the daemon closed the reply"))
     })
-    mocks.botHistory.mockResolvedValue({ messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 1 }], replying: null })
+    mocks.botHistory.mockResolvedValue({ messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 1 }], replying: null, queue: [] })
     await loadChat("host", 1)
     await sendChat("host", 1, { text: "Hi", images: [], videos: [], files: [] })
     await flush()
@@ -102,7 +110,7 @@ describe("bot chat store", () => {
     mocks.botHistory.mockReturnValue(new Promise<HistoryDto>((done) => { resolve = done }))
     const loading = loadChat("host", 1)
     receiveReport({ place: "host", bot: 1, message: { role: "system", parts: [{ type: "text", text: "late" }], sentAtMs: 50, kind: "agent-report" } })
-    resolve({ messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 10 }], replying: null })
+    resolve({ messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 10 }], replying: null, queue: [] })
     await loading
     expect(chat()?.messages.map((message) => message.sentAtMs)).toEqual([10, 50])
   })
@@ -150,5 +158,100 @@ describe("bot chat store", () => {
     botsStore.set(new Map([["host", { bots: [{ bot: { id: 1, spec: { name: "A", avatar: { shape: "star", color: "#fff" }, provider: "demo", model: null, effort: null, soul: "", instructions: "", extra_args: "" } }, replying: true }], providers: null, error: null, providersError: null }]]))
     receiveReport({ place: "host", bot: 1, message: { role: "system", parts: [{ type: "text", text: "done" }], sentAtMs: 11, kind: "agent-report" } })
     expect(takeSilentTurn("host", 1)).toBe(false)
+  })
+
+  it("replaces its own optimistic message with the synced copy instead of showing it twice", async () => {
+    mocks.sendToBot.mockImplementation(() => new Promise(() => {}))
+    await loadChat("host", 1)
+    void sendChat("host", 1, { text: "Ship it", images: [], videos: [], files: [] })
+    const synced = { role: "user" as const, parts: [{ type: "text" as const, text: "Ship it" }], sentAtMs: 42 }
+    receiveReport({ type: "message", place: "host", bot: 1, message: synced })
+    expect(chat()?.messages).toEqual([synced])
+    receiveReport({ type: "message", place: "host", bot: 1, message: { role: "assistant", parts: [{ type: "text", text: "On it" }], sentAtMs: 43 } })
+    expect(chat()?.messages).toEqual([synced])
+  })
+
+  it("shows messages another device sent and the reply it got while this chat is idle", async () => {
+    await loadChat("host", 1)
+    const asked = { role: "user" as const, parts: [{ type: "text" as const, text: "From the phone" }], sentAtMs: 5 }
+    const answered = { role: "assistant" as const, parts: [{ type: "text" as const, text: "Done" }], sentAtMs: 6 }
+    receiveReport({ type: "message", place: "host", bot: 1, message: asked })
+    receiveReport({ type: "message", place: "host", bot: 1, message: answered })
+    receiveReport({ type: "message", place: "host", bot: 1, message: answered })
+    expect(chat()?.messages).toEqual([asked, answered])
+    receiveReport({ type: "message", place: "host", bot: 2, message: asked })
+    expect(chatsStore.get().has("host:2")).toBe(false)
+  })
+
+  it("follows turn starts and ends from any device and records the finished turn as activity", () => {
+    listedReplying(false)
+    botActivityStore.set({})
+    receiveReport({ type: "turn", place: "host", bot: 1, replying: true })
+    expect(botsStore.get().get("host")?.bots[0]?.replying).toBe(true)
+    receiveReport({ type: "turn", place: "host", bot: 1, replying: false })
+    expect(botsStore.get().get("host")?.bots[0]?.replying).toBe(false)
+    expect(botActivityStore.get()["host:1"]).toBeGreaterThan(0)
+  })
+
+  it("keeps the queue from the history and from live queue updates", async () => {
+    const waiting = { id: 3, text: "after this", attachments: [], queuedAtMs: 1 }
+    mocks.botHistory.mockResolvedValue({ ...EMPTY, queue: [waiting] })
+    await loadChat("host", 1)
+    expect(chat()?.queue).toEqual([waiting])
+    receiveReport({ type: "queue", place: "host", bot: 1, queue: [] })
+    expect(chat()?.queue).toEqual([])
+  })
+
+  it("loads the stored owner message when it attaches to a reply another device started", async () => {
+    await loadChat("host", 1)
+    mocks.subscribeBot.mockResolvedValue(true)
+    const asked = { role: "user" as const, parts: [{ type: "text" as const, text: "From the desktop" }], sentAtMs: 7 }
+    mocks.botHistory.mockResolvedValue({ messages: [asked], replying: [], queue: [] })
+    await attachChat("host", 1)
+    expect(chat()).toMatchObject({ status: "streaming", messages: [asked] })
+  })
+
+  it("queues, steers, removes and promotes messages through the daemon and reports failures", async () => {
+    const outgoing = { text: "next", images: [], videos: [], files: [] }
+    mocks.queueBotMessage.mockResolvedValue(undefined)
+    await queueChat("host", 1, outgoing, false)
+    await queueChat("host", 1, outgoing, true)
+    expect(mocks.queueBotMessage.mock.calls).toEqual([
+      ["host", 1, outgoing, false],
+      ["host", 1, outgoing, true],
+    ])
+    await unqueueChat("host", 1, 4)
+    await steerQueuedChat("host", 1, 5)
+    expect(mocks.unqueueBotMessage).toHaveBeenCalledWith("host", 1, 4)
+    expect(mocks.steerQueuedBotMessage).toHaveBeenCalledWith("host", 1, 5)
+
+    await loadChat("host", 1)
+    mocks.queueBotMessage.mockRejectedValue("offline")
+    await expect(queueChat("host", 1, outgoing, true)).rejects.toBe("offline")
+    expect(chat()?.error).toBe("Could not steer: offline")
+  })
+
+  it("keeps a synced message that lands while an older history snapshot is still loading", async () => {
+    let resolve: (history: HistoryDto) => void = () => {}
+    mocks.botHistory.mockReturnValue(new Promise<HistoryDto>((done) => { resolve = done }))
+    const loading = loadChat("host", 1)
+    const synced = { role: "user" as const, parts: [{ type: "text" as const, text: "From the desktop" }], sentAtMs: 20 }
+    receiveReport({ type: "message", place: "host", bot: 1, message: synced })
+    resolve({ messages: [{ role: "assistant", parts: [{ type: "text", text: "Earlier" }], sentAtMs: 10 }], replying: null, queue: [] })
+    await loading
+    expect(chat()?.messages.map((message) => message.sentAtMs)).toEqual([10, 20])
+  })
+
+  it("keeps streaming when only the history reload after attaching fails", async () => {
+    await loadChat("host", 1)
+    let emit: OnChunk = () => {}
+    mocks.subscribeBot.mockImplementation((_place: string, _bot: number, onChunk: OnChunk) => {
+      emit = onChunk
+      return Promise.resolve(true)
+    })
+    mocks.botHistory.mockRejectedValue("offline")
+    await attachChat("host", 1)
+    emit({ type: "text", delta: "still here" })
+    expect(chat()).toMatchObject({ status: "streaming", live: [{ type: "text", text: "still here" }], error: "Could not load the conversation: offline" })
   })
 })

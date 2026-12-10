@@ -165,13 +165,25 @@ const messageSchema = v.object({
   kind: v.optional(v.picklist(["agent-report", "compaction", "scheduled-task", "bot-message"])),
 })
 
-const historySchema = v.object({ messages: v.array(messageSchema), replying: v.nullable(v.array(partSchema)) })
+const queuedSchema = v.object({ id: v.number(), text: v.string(), attachments: v.array(v.string()), queuedAtMs: v.number() })
+
+const historySchema = v.object({
+  messages: v.array(messageSchema),
+  replying: v.nullable(v.array(partSchema)),
+  queue: v.array(queuedSchema),
+})
 
 const attachmentSchema = v.object({ mimeType: v.string(), dataBase64: v.string() })
 
 const settingsSchema = v.object({ composableUiEnabled: v.boolean() })
 
 const reportSchema = v.object({ place: placeIdSchema, bot: v.number(), message: messageSchema })
+
+const liveSchema = v.variant("type", [
+  v.object({ type: v.literal("message"), place: placeIdSchema, bot: v.number(), message: messageSchema }),
+  v.object({ type: v.literal("turn"), place: placeIdSchema, bot: v.number(), replying: v.boolean() }),
+  v.object({ type: v.literal("queue"), place: placeIdSchema, bot: v.number(), queue: v.array(queuedSchema) }),
+])
 
 export type Avatar = v.InferOutput<typeof avatarSchema>
 export type BotSpec = v.InferOutput<typeof specSchema>
@@ -190,10 +202,12 @@ export type UiComponent = v.InferOutput<typeof uiComponentSchema>
 export type ChunkDto = v.InferOutput<typeof chunkSchema>
 export type PartDto = v.InferOutput<typeof partSchema>
 export type MessageDto = v.InferOutput<typeof messageSchema>
+export type QueuedDto = v.InferOutput<typeof queuedSchema>
 export type HistoryDto = v.InferOutput<typeof historySchema>
 export type AttachmentDto = v.InferOutput<typeof attachmentSchema>
 export type BotSettings = v.InferOutput<typeof settingsSchema>
 export type BotReport = v.InferOutput<typeof reportSchema>
+export type BotLiveEvent = v.InferOutput<typeof liveSchema>
 export type MediaInput = { mimeType: string; name?: string; dataBase64: string }
 export type Outgoing = { text: string; images: MediaInput[]; videos: MediaInput[]; files: MediaInput[] }
 
@@ -257,6 +271,18 @@ export async function sendToBot(
   await invoke("send_to_bot", { place, bot, ...outgoing, chunks: chunkChannel(onChunk) })
 }
 
+export async function queueBotMessage(place: PlaceId, bot: number, outgoing: Outgoing, steer: boolean): Promise<void> {
+  await invoke("queue_bot_message", { place, bot, ...outgoing, steer })
+}
+
+export async function unqueueBotMessage(place: PlaceId, bot: number, id: number): Promise<void> {
+  await invoke("unqueue_bot_message", { place, bot, id })
+}
+
+export async function steerQueuedBotMessage(place: PlaceId, bot: number, id: number): Promise<void> {
+  await invoke("steer_queued_bot_message", { place, bot, id })
+}
+
 export async function subscribeBot(place: PlaceId, bot: number, onChunk: (chunk: ChunkDto) => void): Promise<boolean> {
   return v.parse(v.boolean(), await invoke("subscribe_bot", { place, bot, chunks: chunkChannel(onChunk) }))
 }
@@ -293,8 +319,13 @@ export async function setBotSettings(place: PlaceId, settings: BotSettings): Pro
   return v.parse(settingsSchema, await invoke("set_bot_settings", { place, settings }))
 }
 
-export function onBotReport(handler: (report: BotReport) => void): Promise<UnlistenFn> {
+export function onBotReport(handler: (report: BotReport | BotLiveEvent) => void): Promise<UnlistenFn> {
   return listen("bot-report", (event) => {
+    const live = v.safeParse(liveSchema, event.payload)
+    if (live.success) {
+      handler(live.output)
+      return
+    }
     const parsed = v.safeParse(reportSchema, event.payload)
     if (parsed.success) handler(parsed.output)
   })

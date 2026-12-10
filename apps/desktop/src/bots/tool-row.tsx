@@ -15,7 +15,7 @@ function OutcomeBody({ outcome }: { outcome: OutcomeDto }) {
     return <img alt="Tool result" className="max-h-80 w-full rounded-lg object-contain" src={`data:image/png;base64,${outcome.data}`} />
   }
   return (
-    <pre className={cx("max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-caption-1-regular", outcome.type === "failed" ? "text-text-destructive" : "text-text-secondary")}>
+    <pre className={cx("max-h-80 overflow-auto font-mono text-caption-1-regular whitespace-pre-wrap [overflow-wrap:anywhere]", outcome.type === "failed" ? "text-text-destructive" : "text-text-secondary")}>
       {outcome.type === "failed" ? outcome.reason : outcome.text}
     </pre>
   )
@@ -43,7 +43,7 @@ function ToolDetails({ action, outcome }: { action: ActionDto; outcome: OutcomeD
           {input === "" ? null : (
             <div className="flex min-w-0 flex-col gap-1">
               <span className="text-caption-2-medium text-text-tertiary">Input</span>
-              <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-caption-1-regular text-text-primary">{input}</pre>
+              <pre className="max-h-60 overflow-auto font-mono text-caption-1-regular whitespace-pre-wrap text-text-primary [overflow-wrap:anywhere]">{input}</pre>
             </div>
           )}
           {outcome === null ? null : (
@@ -73,7 +73,7 @@ function ToolTrail({ action, outcome, live }: { action: ActionDto; outcome: Outc
 
 export function ToolRow({ part, live }: { part: Extract<PartDto, { type: "tool" }>; live: boolean }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1" data-tool={part.action.name} data-tool-state={toolState(part.outcome, live)}>
+    <div className="flex max-w-full min-w-0 flex-col gap-1 overflow-hidden" data-tool={part.action.name} data-tool-state={toolState(part.outcome, live)}>
       <ToolTrail action={part.action} live={live} outcome={part.outcome} />
       <ToolDetails action={part.action} outcome={part.outcome} />
     </div>
