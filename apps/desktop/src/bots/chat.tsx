@@ -47,8 +47,7 @@ import { getBotDraft, setBotDraft, useBotDraft } from "./drafts"
 import { stopBot, type Bot, type MessageDto, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
 import { botKey } from "./store"
-
-const STICK_DISTANCE_PX = 96
+import { trackStickToBottom, type StickTracker } from "./stick-to-bottom"
 
 export function chatAvatarState(chat: BotChatState): AvatarState {
   if (!isChatBusy(chat)) return "idle"
@@ -115,25 +114,17 @@ function MessageItem({ place, bot, message }: { place: PlaceId; bot: number; mes
 
 function useStickToBottom(content: unknown) {
   const [element, setElement] = useState<HTMLDivElement | null>(null)
-  const stick = useRef(true)
-  useEffect(() => {
-    const content = element?.firstElementChild
-    if (element == null || content == null) return
-    const onScroll = () => {
-      stick.current = element.scrollHeight - element.clientHeight - element.scrollTop < STICK_DISTANCE_PX
-    }
-    const resize = new ResizeObserver(() => {
-      if (stick.current) element.scrollTo({ top: element.scrollHeight })
-    })
-    resize.observe(content)
-    element.addEventListener("scroll", onScroll, { passive: true })
+  const tracker = useRef<StickTracker | null>(null)
+  useLayoutEffect(() => {
+    if (element === null) return
+    tracker.current = trackStickToBottom(element)
     return () => {
-      resize.disconnect()
-      element.removeEventListener("scroll", onScroll)
+      tracker.current?.dispose()
+      tracker.current = null
     }
   }, [element])
   useLayoutEffect(() => {
-    if (element !== null && stick.current) element.scrollTo({ top: element.scrollHeight })
+    tracker.current?.pin()
   }, [element, content])
   return setElement
 }
@@ -162,7 +153,7 @@ export function ChatTranscript({ place, bot, chat }: { place: PlaceId; bot: Bot;
   }
   return (
     <ScrollSurface className="flex-1" contentClassName="px-4" fadeBottom label={`Conversation with ${bot.spec.name}`} scrollRef={viewport} surface="secondary">
-      <div aria-busy={busy} className="mx-auto flex w-full max-w-3xl flex-col gap-6 py-6 select-text" data-chat="messages">
+      <div aria-busy={busy} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 py-6 select-text" data-chat="messages">
         {chat.messages.map((message, index) => (
           <MessageItem key={`${String(message.sentAtMs)}-${String(index)}`} bot={bot.id} message={message} place={place} />
         ))}

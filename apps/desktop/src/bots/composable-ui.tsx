@@ -39,7 +39,7 @@ const NOTICE_TONES: Record<Tone, { tone: NoticeTone; icon: RemixiconComponentTyp
 
 function Frame({ kind, title, caption, children }: { kind?: UiComponent["kind"]; title?: string; caption?: string; children: ReactNode }) {
   return (
-    <figure className="flex min-w-0 flex-col gap-2" data-ui={kind}>
+    <figure className="flex max-w-full min-w-0 flex-col gap-2" data-ui={kind}>
       {title === undefined ? null : <figcaption className="text-body-2-medium text-text-primary">{title}</figcaption>}
       <div className="overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-card">{children}</div>
       {caption === undefined ? null : <p className="text-caption-1-regular text-text-secondary">{caption}</p>}
@@ -121,7 +121,7 @@ function Metrics({ title, items }: Extract<UiComponent, { kind: "metrics" }>) {
           <div key={`${item.label}-${String(index)}`} className="flex min-w-0 flex-col gap-0.5 rounded-2xl bg-background-secondary-default p-3" data-metric={item.label}>
             <p className="truncate text-body-2-medium text-text-secondary">{item.label}</p>
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-title-3-medium whitespace-nowrap text-text-primary tabular-nums">{item.value}</p>
+              <p className="min-w-0 text-title-3-medium text-text-primary tabular-nums [overflow-wrap:anywhere]">{item.value}</p>
               {item.delta === undefined ? null : (
                 <Chip color={CHIP_TONES[item.tone ?? "neutral"]} variant="caption">
                   {item.delta}
@@ -139,7 +139,7 @@ function DataTable({ title, columns, rows }: Extract<UiComponent, { kind: "table
   return (
     <section className="flex min-w-0 flex-col gap-2" data-ui="table">
       {title === undefined ? null : <h3 className="text-body-2-medium text-text-primary">{title}</h3>}
-      <div className="overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default">
+      <div className="max-w-full overflow-x-auto rounded-2xl border border-separator-border bg-background-primary-default">
         <Table aria-label={title ?? "Table"} size="sm">
           <TableHeader>
             {columns.map((column, index) => (
@@ -170,7 +170,7 @@ function Callout({ tone, title, body }: Extract<UiComponent, { kind: "callout" }
       className="shadow-card"
       data-ui="callout"
       data-ui-tone={tone}
-      description={<span className="whitespace-pre-wrap">{body}</span>}
+      description={<span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{body}</span>}
       icon={look.icon}
       title={title}
       tone={look.tone}

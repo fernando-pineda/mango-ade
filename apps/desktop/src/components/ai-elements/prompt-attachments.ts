@@ -30,6 +30,7 @@ export type AttachmentCompressionNotice = {
 
 export type AttachmentCompressor = (
   file: PromptInputAttachmentFile,
+  bytes: Uint8Array,
   maxBytes: number,
   kind: "image" | "video",
 ) => Promise<CompressionOutcome>
@@ -48,6 +49,7 @@ const MAX_BOT_VIDEO_BYTES = 12 * 1024 * 1024
 const MAX_BOT_DOCUMENTS_PER_MESSAGE = 8
 const MAX_BOT_DOCUMENT_BYTES = 12 * 1024 * 1024
 const MAX_BOT_TOTAL_ATTACHMENT_BYTES = 12 * 1024 * 1024
+const MAX_VIDEO_SOURCE_BYTES = 512 * 1024 * 1024
 
 export const attachmentCompressionNoticeStore = createStore<readonly AttachmentCompressionNotice[]>([])
 
@@ -288,6 +290,7 @@ type PreparedMediaEntry = {
   item: PromptInputAttachmentFile
   mimeType: string
   name: string
+  source: Uint8Array
   bytes: Uint8Array
   originalBytes: number
   individualMaxBytes: number
@@ -378,6 +381,7 @@ export async function prepareBotMessagePayload(
       item,
       mimeType,
       name: item.name,
+      source: bytes,
       bytes,
       originalBytes: bytes.byteLength,
       individualMaxBytes: MAX_BOT_IMAGE_BYTES,
@@ -386,6 +390,11 @@ export async function prepareBotMessagePayload(
   }
 
   for (const { item, mimeType } of videoItems) {
+    if (item.file.size > MAX_VIDEO_SOURCE_BYTES) {
+      return {
+        error: `Video "${item.name}" is ${formatAttachmentSize(item.file.size)}, too large to compress (limit ${formatAttachmentSize(MAX_VIDEO_SOURCE_BYTES)}). Trim or re-export a shorter clip.`,
+      }
+    }
     const bytes = new Uint8Array(await item.file.arrayBuffer())
     if (bytes.byteLength === 0) {
       return { error: `Attached video "${item.name}" is empty.` }
@@ -395,6 +404,7 @@ export async function prepareBotMessagePayload(
       item,
       mimeType,
       name: item.name,
+      source: bytes,
       bytes,
       originalBytes: bytes.byteLength,
       individualMaxBytes: MAX_BOT_VIDEO_BYTES,
@@ -409,6 +419,7 @@ export async function prepareBotMessagePayload(
 
     const outcome = await runCompressor(
       { ...entry.item, mediaType: entry.mimeType },
+      entry.source,
       entry.individualMaxBytes,
       entry.kind,
     )
@@ -459,6 +470,7 @@ export async function prepareBotMessagePayload(
       budgetTried.add(index)
       const outcome = await runCompressor(
         { ...entry.item, mediaType: entry.mimeType },
+        entry.source,
         targetBytes,
         entry.kind,
       )
@@ -499,6 +511,7 @@ export async function prepareBotMessagePayload(
 
         const outcome = await runCompressor(
           { ...entry.item, mediaType: entry.mimeType },
+          entry.source,
           targetBytes,
           entry.kind,
         )

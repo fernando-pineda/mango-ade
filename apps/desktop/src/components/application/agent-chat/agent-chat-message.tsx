@@ -4,6 +4,8 @@ import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { cx } from "@/utils/cx";
 
+import { MarkdownBlock, splitMarkdownBlocks } from "./markdown-block";
+
 /**
  * One turn in the transcript.
  *
@@ -45,7 +47,7 @@ export function AgentMessage({ role, text, streaming = false, at }: AgentMessage
 }
 
 /**
- * Paragraphs, each softening in once as it first appears.
+ * Markdown blocks, each softening in once as it first appears.
  *
  * The animation deliberately lives at the line level rather than the word
  * level. Animating words looks worse in practice: a token arrives as a
@@ -58,14 +60,14 @@ export function AgentMessage({ role, text, streaming = false, at }: AgentMessage
  * snaps. Evenness of the text itself comes from the server, which releases
  * whole words on a steady tick (see `smoothStream` in the route).
  */
-export function StreamedText({ text, paragraphs = false }: { text: string; paragraphs?: boolean }) {
+export function StreamedText({ text }: { text: string }) {
   const reduceMotion = useReducedMotion();
-  const lines = useMemo(() => text.split(paragraphs ? /\n\s*\n/ : "\n").filter((line) => line.trim() !== ""), [text, paragraphs]);
+  const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
 
   return (
-    <div className="flex flex-col gap-3">
-      {lines.map((line, index) => (
-        <Line key={index} text={line} animate={!reduceMotion} />
+    <div className="flex min-w-0 max-w-full flex-col gap-3">
+      {blocks.map((block, index) => (
+        <Block key={index} markdown={block} animate={!reduceMotion} />
       ))}
     </div>
   );
@@ -90,16 +92,16 @@ const LINE_TRANSITION = { duration: 0.42, ease: [0.22, 0.61, 0.36, 1] } as const
  * memo matters here: without it every paragraph re-renders on each token of
  * the reply, which is wasted work for the lines that are already finished.
  */
-const Line = memo(function Line({ text, animate }: { text: string; animate: boolean }) {
+const Block = memo(function Block({ markdown, animate }: { markdown: string; animate: boolean }) {
   return (
-    <motion.p
+    <motion.div
       initial={animate ? LINE_HIDDEN : false}
       animate={LINE_SHOWN}
       transition={LINE_TRANSITION}
-      className="text-body-regular break-words text-text-primary"
+      className="flex min-w-0 max-w-full flex-col gap-3"
     >
-      {text}
-    </motion.p>
+      <MarkdownBlock markdown={markdown} />
+    </motion.div>
   );
 });
 

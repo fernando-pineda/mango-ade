@@ -11,7 +11,7 @@ use mango_vault::{Entry, EntryChange, EntrySummary};
 use serde::Serialize;
 #[cfg(not(target_os = "ios"))]
 use tauri::WebviewWindow;
-use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -1266,12 +1266,18 @@ pub async fn push_status(
 
 #[tauri::command]
 pub async fn compress_attachment(
-    name: Option<String>,
-    mime_type: String,
-    bytes: Vec<u8>,
-    max_bytes: Option<usize>,
-) -> Result<media::CompressedAttachmentDto, CommandError> {
-    media::compress_attachment(name, mime_type, bytes, max_bytes).await
+    #[cfg_attr(desktop, allow(unused_variables))] app: AppHandle,
+    request: Request<'_>,
+) -> Result<Response, CommandError> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(CommandError::BadInput("body must be raw bytes"));
+    };
+    let attachment = media::AttachmentRequest::from_headers(request.headers())?;
+    #[cfg(desktop)]
+    let compressed = media::compress_attachment(attachment, bytes).await?;
+    #[cfg(mobile)]
+    let compressed = media::compress_attachment(&app, attachment, bytes).await?;
+    compressed.into_frame().map(Response::new)
 }
 
 #[tauri::command]
