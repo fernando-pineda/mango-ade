@@ -1,0 +1,121 @@
+import { RiAddLine } from "@remixicon/react"
+import type { PlaceSnapshot } from "@/lib/ipc"
+import { createStore } from "@/lib/store"
+import { placesStore, type SessionEntry } from "@/state/places"
+import { COLUMNS, liveWorker, moveIndex, ownerOf } from "@/tasks/board"
+import type { WorkTaskStatus } from "@/tasks/ipc"
+import { ScheduledTasksPanel } from "@/tasks/scheduled-tasks-panel"
+import { moveTask, openTaskEditor } from "@/tasks/store"
+import { TaskCard } from "@/tasks/task-card"
+import { useTaskBoard } from "@/tasks/use-task-board"
+import { cx } from "@/utils/cx"
+
+import { MobileHeader } from "./mobile-header"
+
+export type MobileTasksTab = WorkTaskStatus | "scheduled"
+
+export const mobileTasksTabStore = createStore<MobileTasksTab>("backlog")
+
+export function MobileTasksView({
+  places,
+  onOpenDrawer,
+  onSelectSession,
+}: {
+  places: readonly PlaceSnapshot[]
+  onOpenDrawer: () => void
+  onSelectSession: (entry: SessionEntry) => void
+}) {
+  const tab = mobileTasksTabStore.use((current) => current)
+  const sessions = placesStore.use((state) => state.sessions)
+  const board = useTaskBoard(places, true)
+  const { place } = board
+  const pills: { id: MobileTasksTab; label: string; count: number }[] = [
+    ...COLUMNS.map((column) => ({ id: column.status, label: column.label, count: board.columns[column.status].length })),
+    { id: "scheduled", label: "Scheduled", count: board.scheduled.length },
+  ]
+  const cards = tab === "scheduled" ? [] : board.columns[tab]
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-mobile-tasks="">
+      <MobileHeader
+        subtitle={board.snapshot?.label ?? null}
+        title="Tasks"
+        trailing={
+          place === null || tab === "scheduled" ? null : (
+            <button
+              aria-label="New task"
+              className="flex size-9 items-center justify-center rounded-xl text-text-primary transition-colors active:bg-background-tertiary-default"
+              data-mobile-new-task=""
+              type="button"
+              onClick={() => {
+                openTaskEditor(place, null, tab)
+              }}
+            >
+              <RiAddLine size={20} />
+            </button>
+          )
+        }
+        onOpenDrawer={onOpenDrawer}
+      />
+      <div aria-label="Task columns" className="mobile-scroll flex shrink-0 gap-1.5 overflow-x-auto px-3 py-2.5" role="group">
+        {pills.map((pill) => {
+          const selected = pill.id === tab
+          return (
+            <button
+              key={pill.id}
+              aria-pressed={selected}
+              className={cx(
+                "flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-body-2-medium transition-colors",
+                selected
+                  ? "border-border-button-active bg-background-tertiary-default text-text-primary"
+                  : "border-separator-border text-text-secondary active:bg-background-tertiary-default",
+              )}
+              data-mobile-task-tab={pill.id}
+              type="button"
+              onClick={() => {
+                mobileTasksTabStore.set(pill.id)
+              }}
+            >
+              {pill.label}
+              <span className="text-caption-1-regular text-text-tertiary tabular-nums">{pill.count}</span>
+            </button>
+          )
+        })}
+      </div>
+      <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-3 pb-6">
+        {place === null ? (
+          <p className="px-1 py-6 text-center text-body-2-regular text-text-secondary">Connect a machine to see its Tasks board.</p>
+        ) : tab === "scheduled" ? (
+          <ScheduledTasksPanel compact bots={board.bots} error={board.scheduledError} place={place} tasks={board.scheduled} />
+        ) : (
+          <div className="flex flex-col gap-2">
+            {board.actionError === null && board.error === null ? null : (
+              <p className="rounded-xl bg-notification-error-background px-3 py-2 text-body-2-regular text-notification-error-foreground" role="alert">
+                {board.actionError ?? board.error}
+              </p>
+            )}
+            {cards.length === 0 ? (
+              <p className="px-1 py-10 text-center text-body-2-regular text-text-tertiary">No tasks in this column.</p>
+            ) : (
+              cards.map((task) => (
+                <TaskCard
+                  key={task.id}
+                  owner={ownerOf(task, board.bots)}
+                  task={task}
+                  worker={liveWorker(place, task, sessions)}
+                  onMove={(status) => {
+                    void moveTask(place, task.id, status, moveIndex(board.tasks, task.id, status, null))
+                  }}
+                  onOpen={(opened) => {
+                    openTaskEditor(place, opened)
+                  }}
+                  onOpenWorker={onSelectSession}
+                />
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

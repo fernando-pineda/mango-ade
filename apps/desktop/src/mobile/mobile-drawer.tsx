@@ -35,15 +35,19 @@ import { useDocumentVisible } from "@/lib/visibility"
 import { ProgramIcon } from "@/sidebar/programs"
 import { botRollupIndicator, botRollupSection, botRowKey, sidebarRows, visibleSessionRowKey, type BotEntry } from "@/sidebar/rows"
 import { indicatorState } from "@/sidebar/session-row"
+import { SidebarTabs, sidebarPanelId, sidebarTabId } from "@/sidebar/sidebar-tabs"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
+import { TasksSidebar } from "@/tasks/tasks-sidebar"
+import { useTaskBoard } from "@/tasks/use-task-board"
 
 import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
 import { MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
 import { useReconnectablePlaces } from "./mobile-reconnect"
+import { mobileTasksTabStore } from "./mobile-tasks-view"
 
 const DRAWER_WIDTH = 312
 const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
@@ -156,6 +160,25 @@ function DrawerSessionRow({
       </span>
       <StateIndicator state={indicatorState(entry, unseen)} />
     </div>
+  )
+}
+
+function DrawerTasks({ places, onClose }: { places: readonly PlaceSnapshot[]; onClose: () => void }) {
+  const board = useTaskBoard(places, false)
+  return (
+    <TasksSidebar
+      agent={board.filter.agent}
+      bots={board.bots}
+      counts={board.counts}
+      place={board.place}
+      places={places}
+      scheduled={board.scheduled}
+      onPick={onClose}
+      onShowScheduled={() => {
+        mobileTasksTabStore.set("scheduled")
+        onClose()
+      }}
+    />
   )
 }
 
@@ -454,115 +477,130 @@ function MobileDrawerContent({
               </button>
             </div>
 
+            <div className="shrink-0 px-2 pb-2">
+              <SidebarTabs />
+            </div>
+
             <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
 
-            <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3">
-              <div className="flex h-10 items-center justify-between px-2">
-                <span className="text-body-medium text-text-primary">Agents</span>
-                <div className="flex items-center gap-0.5">
-                  <NewSessionMenu
-                    disabled={!anyOnline}
-                    trigger={
-                      <button
-                        aria-label="New session"
-                        className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
-                        data-mobile-new-agent
-                        type="button"
-                      />
-                    }
-                    triggerContent={<RiTerminalBoxLine size={15} />}
-                    onSelect={onClose}
-                  />
-                  <button
-                    aria-label="New persistent agent"
-                    className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
-                    data-mobile-new-bot
-                    disabled={!anyOnline}
-                    type="button"
-                    onClick={() => {
-                      botEditorStore.set({
-                        place: connected.length === 1 ? (connected[0]?.place ?? null) : null,
-                        bot: null,
-                      })
-                      onClose()
-                    }}
-                  >
-                    <RiAddLine size={16} />
-                  </button>
+            {view === "tasks" ? (
+              <div aria-labelledby={sidebarTabId("tasks")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("tasks")} role="tabpanel">
+                <DrawerTasks places={remotes} onClose={onClose} />
+              </div>
+            ) : (
+              <div
+                aria-labelledby={sidebarTabId("agents")}
+                className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3"
+                id={sidebarPanelId("agents")}
+                role="tabpanel"
+              >
+                <div className="flex h-10 items-center justify-between px-2">
+                  <span className="text-body-medium text-text-primary">Agents</span>
+                  <div className="flex items-center gap-0.5">
+                    <NewSessionMenu
+                      disabled={!anyOnline}
+                      trigger={
+                        <button
+                          aria-label="New session"
+                          className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
+                          data-mobile-new-agent
+                          type="button"
+                        />
+                      }
+                      triggerContent={<RiTerminalBoxLine size={15} />}
+                      onSelect={onClose}
+                    />
+                    <button
+                      aria-label="New persistent agent"
+                      className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
+                      data-mobile-new-bot
+                      disabled={!anyOnline}
+                      type="button"
+                      onClick={() => {
+                        botEditorStore.set({
+                          place: connected.length === 1 ? (connected[0]?.place ?? null) : null,
+                          bot: null,
+                        })
+                        onClose()
+                      }}
+                    >
+                      <RiAddLine size={16} />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-0.5" data-section="mobile-agents">
+                  {rows.length === 0 ? (
+                    <p className="px-2.5 py-2 text-body-2-regular text-text-tertiary">
+                      {remotes.length === 0
+                        ? "Configure a machine to see agents."
+                        : anyOnline
+                          ? "No active agents."
+                          : primary
+                            ? `${primary.label} is ${placeText(primary)}.`
+                            : "No machines configured."}
+                    </p>
+                  ) : (
+                    rows.map((row) =>
+                      row.kind === "section" ? (
+                        <div
+                          key={`section:${row.section}`}
+                          className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 text-body-2-regular text-text-tertiary first:mt-0.5"
+                        >
+                          <span>{row.title}</span>
+                          <span className="tabular-nums text-text-tertiary">{row.count}</span>
+                        </div>
+                      ) : row.kind === "bot" ? (
+                        <DrawerBotRow
+                          key={row.rowKey}
+                          collapsed={row.collapsed}
+                          entry={row.entry}
+                          hasWorkers={row.hasChildren}
+                          pinned={pinnedBots.includes(row.entry.key)}
+                          selected={selectedRow === row.rowKey}
+                          workers={row.workerKeys.flatMap((workerKey) => {
+                            const worker = filteredSessions.get(workerKey)
+                            return worker ? [worker.session] : []
+                          })}
+                          onClose={onClose}
+                          onToggleCollapse={() => {
+                            toggleCollapsed(row.rowKey)
+                          }}
+                        />
+                      ) : (
+                        <DrawerSessionRow
+                          key={row.entry.key}
+                          collapsed={row.collapsed}
+                          entry={row.entry}
+                          guides={row.guides}
+                          hasChildren={row.hasChildren}
+                          now={now}
+                          selected={selectedRow === row.entry.key}
+                          unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
+                          onSelect={(entry) => {
+                            onSelectSession(entry)
+                            onClose()
+                          }}
+                        />
+                      ),
+                    )
+                  )}
+                  {noReadyProvider && botEntries.length === 0 && rows.length === 0 ? (
+                    <NoReadyProvider className="px-2.5 py-1.5" />
+                  ) : null}
+                  {remotes.flatMap((snapshot) => {
+                    const error = botsByPlace.get(snapshot.place)?.error
+                    return error == null
+                      ? []
+                      : [
+                          <p key={snapshot.place} className="px-2.5 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
+                            {snapshot.label}: {error}
+                          </p>,
+                        ]
+                  })}
                 </div>
               </div>
-
-              <div className="flex flex-col gap-0.5" data-section="mobile-agents">
-                {rows.length === 0 ? (
-                  <p className="px-2.5 py-2 text-body-2-regular text-text-tertiary">
-                    {remotes.length === 0
-                      ? "Configure a machine to see agents."
-                      : anyOnline
-                        ? "No active agents."
-                        : primary
-                          ? `${primary.label} is ${placeText(primary)}.`
-                          : "No machines configured."}
-                  </p>
-                ) : (
-                  rows.map((row) =>
-                    row.kind === "section" ? (
-                      <div
-                        key={`section:${row.section}`}
-                        className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 text-body-2-regular text-text-tertiary first:mt-0.5"
-                      >
-                        <span>{row.title}</span>
-                        <span className="tabular-nums text-text-tertiary">{row.count}</span>
-                      </div>
-                    ) : row.kind === "bot" ? (
-                      <DrawerBotRow
-                        key={row.rowKey}
-                        collapsed={row.collapsed}
-                        entry={row.entry}
-                        hasWorkers={row.hasChildren}
-                        pinned={pinnedBots.includes(row.entry.key)}
-                        selected={selectedRow === row.rowKey}
-                        workers={row.workerKeys.flatMap((workerKey) => {
-                          const worker = filteredSessions.get(workerKey)
-                          return worker ? [worker.session] : []
-                        })}
-                        onClose={onClose}
-                        onToggleCollapse={() => {
-                          toggleCollapsed(row.rowKey)
-                        }}
-                      />
-                    ) : (
-                      <DrawerSessionRow
-                        key={row.entry.key}
-                        collapsed={row.collapsed}
-                        entry={row.entry}
-                        guides={row.guides}
-                        hasChildren={row.hasChildren}
-                        now={now}
-                        selected={selectedRow === row.entry.key}
-                        unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
-                        onSelect={(entry) => {
-                          onSelectSession(entry)
-                          onClose()
-                        }}
-                      />
-                    ),
-                  )
-                )}
-                {noReadyProvider && botEntries.length === 0 && rows.length === 0 ? (
-                  <NoReadyProvider className="px-2.5 py-1.5" />
-                ) : null}
-                {remotes.flatMap((snapshot) => {
-                  const error = botsByPlace.get(snapshot.place)?.error
-                  return error == null
-                    ? []
-                    : [
-                        <p key={snapshot.place} className="px-2.5 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
-                          {snapshot.label}: {error}
-                        </p>,
-                      ]
-                })}
-              </div>
-            </div>
+            )}
 
             <nav aria-label="Primary sections" className="shrink-0 border-t border-separator-border px-2 pt-2 pb-1">
               <div className="grid grid-cols-2 gap-1">
@@ -622,7 +660,7 @@ export function MobileDrawer({
       remotes.some((snapshot) => snapshot.place === target.place) && storeSessions.get(key)?.session.state === "working",
   )
 
-  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || anyWorking)
+  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || view === "tasks" || anyWorking)
 
   return (
     <AnimatePresence initial={false}>

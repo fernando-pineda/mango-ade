@@ -1,9 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mango_client::ClientError;
 use mango_display::family::OwnerInput;
-use mango_protocol::RequestError;
 use mango_protocol::bots::{Bot, BotId, BotSpec, BotsRequest, ListedBot};
 use mango_protocol::session::{
     AgentProviderInfo, ProviderAuthStatus, ProviderTransport, Session, SessionId, SessionInfo,
@@ -77,12 +75,7 @@ pub async fn create_bot_worker(
 ) -> Result<SessionDto, CommandError> {
     let info = bots::create_worker(&places.connector(place.clone())?, bot, name, cwd, command)
         .await
-        .map_err(|error| match error {
-            CommandError::Client(ClientError::Failure(RequestError::Malformed)) => {
-                CommandError::Refused(format!("Update the daemon on {place} to create workers."))
-            }
-            error => error,
-        })?;
+        .map_err(bots::needs_update(&place, "create workers"))?;
     Ok(bot_session(info, bot))
 }
 
@@ -938,6 +931,80 @@ pub async fn bot_run_task(
     task: u64,
 ) -> Result<bots::ScheduledTaskDto, CommandError> {
     bots::run_task(&places.connector(place)?, bot, task).await
+}
+
+#[tauri::command]
+pub async fn work_tasks(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<bots::WorkTaskDto>, CommandError> {
+    bots::work_tasks(&places.connector(place.clone())?, &place).await
+}
+
+#[tauri::command]
+pub async fn create_work_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    spec: bots::WorkTaskSpecInput,
+) -> Result<bots::WorkTaskDto, CommandError> {
+    bots::work_task(
+        &places.connector(place.clone())?,
+        &place,
+        BotsRequest::CreateWorkTask(spec.into()),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn update_work_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    task: u64,
+    patch: bots::WorkTaskPatchInput,
+) -> Result<bots::WorkTaskDto, CommandError> {
+    bots::work_task(
+        &places.connector(place.clone())?,
+        &place,
+        BotsRequest::UpdateWorkTask {
+            task,
+            patch: patch.into(),
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn move_work_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    task: u64,
+    status: bots::WorkTaskStatusDto,
+    index: u32,
+) -> Result<bots::WorkTaskDto, CommandError> {
+    bots::work_task(
+        &places.connector(place.clone())?,
+        &place,
+        BotsRequest::MoveWorkTask {
+            task,
+            status: status.into(),
+            index,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_work_task(
+    places: State<'_, Places>,
+    place: PlaceId,
+    task: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place.clone())?,
+        BotsRequest::DeleteWorkTask(task),
+    )
+    .await
+    .map_err(bots::needs_update(&place, "use the Tasks board"))
 }
 
 #[tauri::command]

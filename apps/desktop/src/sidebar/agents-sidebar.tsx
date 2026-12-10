@@ -19,10 +19,14 @@ import { draggedSession } from "@/state/drag"
 import { hasDisplay, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore, type View } from "@/state/view"
 import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
+import { TasksSidebar } from "@/tasks/tasks-sidebar"
+import { showScheduledSection } from "@/tasks/tasks-view"
+import { useTaskBoard } from "@/tasks/use-task-board"
 
 import { RenameField } from "./rename-field"
 import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows } from "./rows"
 import { SectionHeader } from "./section-header"
+import { SidebarTabs, sidebarPanelId, sidebarTab, sidebarTabId } from "./sidebar-tabs"
 import { ROW_GAP, ROW_HEIGHT, rowClass, SessionRow } from "./session-row"
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
@@ -78,7 +82,65 @@ function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; 
   )
 }
 
+function TasksPanel() {
+  const places = placesStore.use((state) => state.places)
+  const board = useTaskBoard(places, false)
+  return (
+    <TasksSidebar
+      agent={board.filter.agent}
+      bots={board.bots}
+      counts={board.counts}
+      place={board.place}
+      places={places}
+      scheduled={board.scheduled}
+      onShowScheduled={showScheduledSection}
+    />
+  )
+}
+
 export function AgentsSidebar() {
+  const tab = viewStore.use(sidebarTab)
+  return (
+    <aside className="flex h-full w-[260px] shrink-0 flex-col overflow-hidden rounded-3xl border border-separator-border bg-background-secondary-default shadow-sidebar">
+      <div
+        className={cx(
+          "flex shrink-0 items-center gap-2 pr-3",
+          IS_MAC
+            ? "h-[calc(44px/var(--app-zoom,1))] pl-[calc(72px/var(--app-zoom,1))] transition-[padding] duration-200 in-data-fullscreen:pl-3.5 motion-reduce:transition-none"
+            : "h-11 pl-3.5",
+        )}
+        data-brand="mango"
+        data-tauri-drag-region
+      >
+        <MangoLogo className="pointer-events-none h-5 w-auto" />
+        <span className="pointer-events-none text-headline-semibold text-text-primary">Mango</span>
+      </div>
+      <div className="shrink-0 px-[5px] pb-1.5">
+        <SidebarTabs />
+      </div>
+      <div
+        aria-labelledby={sidebarTabId(tab)}
+        className="flex min-h-0 flex-1 flex-col"
+        id={sidebarPanelId(tab)}
+        role="tabpanel"
+      >
+        {tab === "tasks" ? <TasksPanel /> : <AgentsPanel />}
+      </div>
+      <footer className="flex shrink-0 flex-col border-t border-separator-border p-[7px]" style={{ gap: ROW_GAP }}>
+        <NavItem icon={<RiKey2Line className="text-foreground-icon-secondary" size={16} />} label="Vault" view="vault" />
+        <NavItem icon={<RiSettings3Line className="text-foreground-icon-secondary" size={16} />} label="Settings" view="settings" />
+        <SidebarMachines />
+      </footer>
+    </aside>
+  )
+}
+
+function SidebarMachines() {
+  const places = placesStore.use((state) => state.places)
+  return <ModsMachines places={places} />
+}
+
+function AgentsPanel() {
   const { places, sessions } = placesStore.use((state) => state)
   const pinnedList = workspaceStore.use((workspace) => workspace.pinned)
   const pinnedBots = workspaceStore.use((workspace) => workspace.pinnedBots)
@@ -140,20 +202,6 @@ export function AgentsSidebar() {
     providerLists.every((providers) => providers != null && usableProviders(providers).length === 0)
 
   return (
-    <aside className="flex h-full w-[260px] shrink-0 flex-col overflow-hidden rounded-3xl border border-separator-border bg-background-secondary-default shadow-sidebar">
-      <div
-        className={cx(
-          "flex shrink-0 items-center gap-2 pr-3",
-          IS_MAC
-            ? "h-[calc(44px/var(--app-zoom,1))] pl-[calc(72px/var(--app-zoom,1))] transition-[padding] duration-200 in-data-fullscreen:pl-3.5 motion-reduce:transition-none"
-            : "h-11 pl-3.5",
-        )}
-        data-brand="mango"
-        data-tauri-drag-region
-      >
-        <MangoLogo className="pointer-events-none h-5 w-auto" />
-        <span className="pointer-events-none text-headline-semibold text-text-primary">Mango</span>
-      </div>
       <div className="flex min-h-0 flex-1 flex-col">
         <SectionHeader
           addLabel="New session"
@@ -294,11 +342,5 @@ export function AgentsSidebar() {
           ))}
         </div>
       </div>
-      <footer className="flex shrink-0 flex-col border-t border-separator-border p-[7px]" style={{ gap: ROW_GAP }}>
-        <NavItem icon={<RiKey2Line className="text-foreground-icon-secondary" size={16} />} label="Vault" view="vault" />
-        <NavItem icon={<RiSettings3Line className="text-foreground-icon-secondary" size={16} />} label="Settings" view="settings" />
-        <ModsMachines places={places} />
-      </footer>
-    </aside>
   )
 }
