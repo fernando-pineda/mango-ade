@@ -558,7 +558,7 @@ async fn models_and_efforts_come_from_the_agent_and_switch_live_and_across_fresh
     assert_eq!(back.effort.as_deref(), Some("max"));
 
     assert!(matches!(
-        host.request(BotsRequest::Refresh(bot)).await,
+        host.request(BotsRequest::Clear(bot)).await,
         BotsResponse::Accepted
     ));
     assert_eq!(

@@ -16,7 +16,7 @@ function button(html: string, label: string): string {
 
 function render(message: MessageDto, overrides: Partial<Parameters<typeof UserMessage>[0]> = {}): string {
   return renderToStaticMarkup(
-    <UserMessage editing={false} hasLater={false} message={message} offline={false} owner={owner} onCancel={() => {}} onEdit={() => {}} onSave={() => {}} {...overrides} />,
+    <UserMessage editable editing={false} hasLater={false} message={message} offline={false} owner={owner} onCancel={() => {}} onEdit={() => {}} onSave={() => {}} {...overrides} />,
   )
 }
 
@@ -36,6 +36,12 @@ describe("user message actions", () => {
     const html = render({ id: 5, role: "user", parts: [{ type: "file", mimeType: "text/plain", size: 1, attachmentId: "a.txt" }], sentAtMs: 1 })
     expect(html).not.toContain("Copy message")
     expect(html).toContain('aria-label="Edit message"')
+  })
+
+  it("disables edit for a message at or before the latest compaction, update or clear but keeps copy", () => {
+    const html = render(text("old"), { editable: false })
+    expect(button(html, "Edit message")).toContain('disabled=""')
+    expect(button(html, "Copy message")).not.toContain('disabled=""')
   })
 
   it("disables edit while the message is still optimistic or the device is offline", () => {

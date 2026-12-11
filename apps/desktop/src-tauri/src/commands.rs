@@ -1058,12 +1058,12 @@ pub async fn stop_bot(
 }
 
 #[tauri::command]
-pub async fn refresh_bot(
+pub async fn clear_bot(
     places: State<'_, Places>,
     place: PlaceId,
     bot: u64,
 ) -> Result<(), CommandError> {
-    bots::accepted(&places.connector(place)?, BotsRequest::Refresh(BotId(bot))).await
+    bots::accepted(&places.connector(place)?, BotsRequest::Clear(BotId(bot))).await
 }
 
 #[tauri::command]

@@ -62,6 +62,7 @@ pub(crate) struct ProviderSpec {
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
     #[serde(default)]
+    #[allow(dead_code)]
     pub compaction: bool,
 }
 

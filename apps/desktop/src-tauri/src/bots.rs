@@ -1211,6 +1211,7 @@ impl From<ChatMessage> for MessageDto {
                 Some("agent-report"),
             ),
             Role::Compaction => ("system", None, None, Some("compaction")),
+            Role::Clear => ("system", None, None, Some("clear")),
             Role::Task { task, name } => (
                 "system",
                 Some(AgentOriginDto {

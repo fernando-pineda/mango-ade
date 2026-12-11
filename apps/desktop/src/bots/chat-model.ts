@@ -70,13 +70,33 @@ export function hasMedia(message: Pick<MessageDto, "parts">): boolean {
   return message.parts.some((part) => part.type !== "text")
 }
 
-export function sinceLatestCompaction(messages: readonly MessageDto[]): MessageDto[] {
-  return messages.slice(Math.max(messages.findLastIndex((message) => message.kind === "compaction"), 0))
+export const KEPT_BEFORE_COMPACTION = 10
+
+function isBoundary(message: Pick<MessageDto, "kind">): boolean {
+  return message.kind === "compaction" || message.kind === "clear"
 }
 
-export function withCompaction(messages: readonly MessageDto[], notice: MessageDto, pending?: MessageDto): MessageDto[] {
+export function latestBoundaryIndex(messages: readonly Pick<MessageDto, "kind">[]): number {
+  return messages.findLastIndex(isBoundary)
+}
+
+function keptBeforeCompaction(messages: readonly MessageDto[]): MessageDto[] {
+  const clear = messages.findLastIndex((message) => message.kind === "clear")
+  return messages.slice(clear + 1).slice(-KEPT_BEFORE_COMPACTION)
+}
+
+export function sinceLatestBoundary(messages: readonly MessageDto[]): MessageDto[] {
+  const boundary = latestBoundaryIndex(messages)
+  if (boundary < 0) return [...messages]
+  if (messages[boundary]?.kind === "clear") return messages.slice(boundary)
+  return [...keptBeforeCompaction(messages.slice(0, boundary)), ...messages.slice(boundary)]
+}
+
+export function withBoundary(messages: readonly MessageDto[], notice: MessageDto, pending?: MessageDto): MessageDto[] {
   if (messages.some((existing) => sameMessage(existing, notice))) return [...messages]
-  return pending !== undefined && messages.includes(pending) ? [notice, pending] : [notice]
+  const sending = pending !== undefined && messages.includes(pending) ? [pending] : []
+  const kept = notice.kind === "clear" ? [] : keptBeforeCompaction(messages.filter((message) => message !== pending))
+  return [...kept, notice, ...sending]
 }
 
 export const COMPACTION_HEADLINE =

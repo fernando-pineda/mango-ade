@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/bots/ipc", () => ({
   botHistory: vi.fn(),
-  refreshBot: vi.fn(),
+  clearBot: vi.fn(),
   sendToBot: vi.fn(),
   stopBot: vi.fn(),
   subscribeBot: vi.fn(),

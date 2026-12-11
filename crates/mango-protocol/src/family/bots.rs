@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 17;
+    const VERSION: u16 = 18;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -134,6 +134,7 @@ pub enum Role {
         task: u64,
         name: String,
     },
+    Clear,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -973,6 +974,7 @@ pub enum BotsRequest {
         message_id: u64,
         text: String,
     },
+    Clear(BotId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1096,6 +1098,7 @@ mod tests {
         );
         assert_eq!(postcard::to_stdvec(&Role::User).unwrap(), vec![0]);
         assert_eq!(postcard::to_stdvec(&Role::Compaction).unwrap(), vec![3]);
+        assert_eq!(postcard::to_stdvec(&Role::Clear).unwrap(), vec![6]);
         assert_eq!(
             postcard::to_stdvec(&Role::Task {
                 task: 1,
@@ -1546,6 +1549,13 @@ mod tests {
         let encoded = postcard::to_stdvec(&edit).unwrap();
         assert_eq!(encoded[0], 41);
         assert_eq!(postcard::from_bytes::<BotsRequest>(&encoded).unwrap(), edit);
+        let clear = BotsRequest::Clear(BotId(1));
+        let encoded = postcard::to_stdvec(&clear).unwrap();
+        assert_eq!(encoded[0], 42);
+        assert_eq!(
+            postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
+            clear
+        );
         let history = BotsResponse::History {
             messages: Vec::new(),
             replying: None,

@@ -485,7 +485,7 @@ vi.mock("@/bots/ipc", () => ({
   queueBotMessage: vi.fn(),
   steerQueuedBotMessage: vi.fn(),
   unqueueBotMessage: vi.fn(),
-  refreshBot: vi.fn(),
+  clearBot: vi.fn(),
   sendToBot: vi.fn(),
   stopBot: vi.fn(),
   subscribeBot: vi.fn(),
@@ -515,7 +515,7 @@ import {
   botProviders,
   editBotMessage,
   queueBotMessage,
-  refreshBot,
+  clearBot,
   steerQueuedBotMessage,
   subscribeBot,
   unqueueBotMessage,
@@ -593,7 +593,7 @@ describe("MobileBotView header actions menu", () => {
       replying: null,
       queue: [],
     })
-    vi.mocked(refreshBot).mockResolvedValue(undefined)
+    vi.mocked(clearBot).mockResolvedValue(undefined)
     vi.mocked(botProviders).mockResolvedValue([
       { id: "anthropic", label: "Claude", status: { state: "ready" } },
     ])
@@ -633,7 +633,7 @@ describe("MobileBotView header actions menu", () => {
       expect([...harness.doc.querySelectorAll("[data-bot-action]")].map((item) => item.getAttribute("data-bot-action"))).toEqual([
         "scheduled-tasks",
         "view-screen",
-        "refresh-session",
+        "clear-session",
         "edit-bot",
         "delete-bot",
       ])
@@ -653,9 +653,9 @@ describe("MobileBotView header actions menu", () => {
 
       openMenu()
       act(() => {
-        harness.doc.querySelector('[data-bot-action="refresh-session"]')?.click()
+        harness.doc.querySelector('[data-bot-action="clear-session"]')?.click()
       })
-      expect(refreshBot).toHaveBeenCalledWith("host", TEST_BOT.id)
+      expect(clearBot).toHaveBeenCalledWith("host", TEST_BOT.id)
 
       openMenu()
       act(() => {

@@ -12,10 +12,10 @@ import { BotHeaderMenu, type BotHeaderMenuHandlers } from "./header-menu"
 import type { ListedBot, Provider } from "./ipc"
 import { botsStore, loadProviders, shownBotStore } from "./store"
 
-export function BotHeaderActions({ onOpenTasks, onRefreshSession, onEditBot, onDeleteBot }: Omit<BotHeaderMenuHandlers, "onOpenScreen">) {
+export function BotHeaderActions({ onOpenTasks, onClearSession, onEditBot, onDeleteBot }: Omit<BotHeaderMenuHandlers, "onOpenScreen">) {
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      <BotHeaderMenu onDeleteBot={onDeleteBot} onEditBot={onEditBot} onOpenTasks={onOpenTasks} onRefreshSession={onRefreshSession} />
+      <BotHeaderMenu onDeleteBot={onDeleteBot} onEditBot={onEditBot} onOpenTasks={onOpenTasks} onClearSession={onClearSession} />
     </div>
   )
 }
