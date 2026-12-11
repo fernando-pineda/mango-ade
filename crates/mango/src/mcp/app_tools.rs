@@ -3,7 +3,7 @@ use std::env;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::apps::{
-    AppDraft, AppFile, AppPatch, Apps, AppsRequest, AppsResponse, DEFAULT_ENTRY,
+    AppDraft, AppFile, AppManifest, AppPatch, Apps, AppsRequest, AppsResponse, DEFAULT_ENTRY,
 };
 use mango_protocol::bots::BotId;
 use serde::Deserialize;
@@ -18,14 +18,14 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "app_list",
-            description: "List the Mango Apps on this machine (slug, name, description, icon, entry, tags, creator, file count and size) as JSON. Mango Apps are self-contained web apps the owner opens from the Apps tab in Mango on desktop and mobile.",
+            description: "List the Mango Apps on this machine (slug, name, description, icon, entry, tags, creator, file count, size, background flag and backend status) as JSON. Mango Apps are self-contained web apps the owner opens from the Apps tab in Mango on desktop and mobile.",
             input_schema: || object(json!({}), &[]),
             annotations: READS,
             call: |arguments| Box::pin(respond(arguments, |_: NoArguments| list())),
         },
         Tool {
             name: "app_get",
-            description: "Inspect one Mango App: its manifest, its files (with contents unless contents is false; text as UTF-8, binary as base64) and optionally its saved storage keys and values.",
+            description: "Inspect one Mango App: its manifest, its files (with contents unless contents is false; text as UTF-8, binary as base64), the status and build and runtime logs of its Rust backend when it has one, and optionally its saved storage keys and values.",
             input_schema: || {
                 object(
                     json!({
@@ -41,7 +41,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_create",
-            description: "Create a Mango App: a self-contained web app (HTML, JS, CSS, SVG, JSON and assets, no build step, no external network) that runs in a sandboxed frame in the owner's Apps tab. Give html for a single-file app or files for a bundle with relative paths; the entry (default index.html) must be an HTML file. Inside the app, window.mango gives persistent storage (storage.get/set/delete/list, async, JSON values), app metadata, theme tokens and agent.send; style with the injected --mango-* CSS variables so the app matches Mango in light and dark mode.",
+            description: "Create a Mango App: a self-contained web app (HTML, JS, CSS, SVG, JSON and assets, no build step) that runs in a sandboxed frame in the owner's Apps tab. Give html for a single-file app or files for a bundle with relative paths; the entry (default index.html) must be an HTML file. Inside the app, window.mango gives persistent storage (storage.get/set/delete/list, async, JSON values), app metadata, theme tokens and agent.send; style with the injected --mango-* CSS variables so the app matches Mango in light and dark mode. The frame has no network: for internet, external APIs (AWS and others), local or tailnet services or data that refreshes on its own, add a Rust crate under backend/ (backend/Cargo.toml with exactly one binary and backend/src/main.rs). Mango builds it with cargo on this machine after every backend/ change and runs it in its own process group with MANGO_APP_DATA_DIR (writable), MANGO_APP_SLUG and MANGO_APP_DIR set. It speaks NDJSON over stdio: each stdin line is {\"id\":n,\"method\":\"name\",\"params\":value} and it must answer on stdout with {\"id\":n,\"ok\":true,\"result\":value} or {\"id\":n,\"ok\":false,\"error\":\"message\"}; a stdout line {\"event\":\"name\",\"data\":value} pushes an event to the open app. Write logs to stderr, never to stdout, and exit when stdin closes. The frontend calls it with await mango.backend.call(method, params), listens with mango.backend.onEvent((event, data) => ...) and reads mango.backend.status() or onStatus(callback). Set background to true for a backend that polls or refreshes on timers; otherwise it starts on the first call and stops after 5 idle minutes.",
             input_schema: || {
                 object(
                     json!({
@@ -53,6 +53,7 @@ pub fn tools() -> Vec<Tool> {
                         "tags": { "type": "array", "items": { "type": "string" }, "maxItems": 16 },
                         "html": { "type": "string", "description": "Shortcut for a single-file app: the content of index.html." },
                         "files": files_schema(),
+                        "background": background_schema(),
                     }),
                     &["slug", "name"],
                 )
@@ -62,7 +63,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_update",
-            description: "Update a Mango App: change its metadata and add or replace files (patch), remove files, or replace the whole bundle with replace_files. The owner's open app reloads with the new version; its saved storage is kept.",
+            description: "Update a Mango App: change its metadata and add or replace files (patch), remove files, or replace the whole bundle with replace_files. The owner's open app reloads with the new version; its saved storage is kept. A change under backend/ rebuilds and restarts its Rust backend; frontend-only changes leave the running backend alone.",
             input_schema: || {
                 object(
                     json!({
@@ -76,12 +77,36 @@ pub fn tools() -> Vec<Tool> {
                         "files": files_schema(),
                         "remove": { "type": "array", "items": { "type": "string" }, "description": "Paths of files to delete." },
                         "replace_files": { "type": "boolean", "default": false, "description": "Drop every file not given in this call." },
+                        "background": background_schema(),
                     }),
                     &["slug"],
                 )
             },
             annotations: WRITES,
             call: |arguments| Box::pin(respond(arguments, update)),
+        },
+        Tool {
+            name: "app_backend_call",
+            description: "Call a method on a Mango App's Rust backend exactly as the app does with mango.backend.call, to test it. Waits for an in-flight build and starts the backend if needed; returns the JSON result.",
+            input_schema: || {
+                object(
+                    json!({
+                        "slug": slug_schema(),
+                        "method": { "type": "string", "minLength": 1 },
+                        "params": { "description": "Any JSON value, default {}." },
+                    }),
+                    &["slug", "method"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| Box::pin(respond(arguments, backend_call)),
+        },
+        Tool {
+            name: "app_backend_restart",
+            description: "Restart a Mango App's Rust backend, or build it again when its last build failed. Returns the backend status.",
+            input_schema: || object(json!({ "slug": slug_schema() }), &["slug"]),
+            annotations: WRITES,
+            call: |arguments| Box::pin(respond(arguments, backend_restart)),
         },
         Tool {
             name: "app_delete",
@@ -94,6 +119,10 @@ pub fn tools() -> Vec<Tool> {
             call: |arguments| Box::pin(respond(arguments, delete)),
         },
     ]
+}
+
+fn background_schema() -> Value {
+    json!({ "type": "boolean", "description": "Keep the Rust backend running all the time (started with Mango, restarted if it crashes) instead of on demand." })
 }
 
 fn slug_schema() -> Value {
@@ -140,6 +169,7 @@ struct CreateArguments {
     tags: Option<Vec<String>>,
     html: Option<String>,
     files: Option<Vec<FileArgument>>,
+    background: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -155,12 +185,21 @@ struct UpdateArguments {
     files: Option<Vec<FileArgument>>,
     remove: Option<Vec<String>>,
     replace_files: Option<bool>,
+    background: Option<bool>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SlugArguments {
     slug: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallArguments {
+    slug: String,
+    method: String,
+    params: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +275,7 @@ fn create_request(
             entry: arguments.entry,
             tags: arguments.tags.unwrap_or_default(),
             files: app_files(arguments.html, arguments.files)?,
+            background: arguments.background.unwrap_or(false),
         },
         created_by_bot: creator,
     })
@@ -253,6 +293,7 @@ fn update_request(arguments: UpdateArguments) -> Result<AppsRequest, CommandErro
             files: app_files(arguments.html, arguments.files)?,
             remove: arguments.remove.unwrap_or_default(),
             replace_files: arguments.replace_files.unwrap_or(false),
+            background: arguments.background,
         },
     })
 }
@@ -273,8 +314,44 @@ fn unexpected(response: &AppsResponse) -> CommandError {
 }
 
 async fn list() -> Result<Vec<Content>, CommandError> {
-    match request(AppsRequest::List).await? {
-        AppsResponse::Apps(apps) => Ok(json_text(&json!(apps))),
+    let apps = match request(AppsRequest::List).await? {
+        AppsResponse::Apps(apps) => apps,
+        other => return Err(unexpected(&other)),
+    };
+    let mut listed = Vec::with_capacity(apps.len());
+    for manifest in apps {
+        let mut entry = json!(manifest);
+        if manifest.has_backend {
+            entry["backend"] = backend_status(&manifest.slug).await?;
+        }
+        listed.push(entry);
+    }
+    Ok(json_text(&Value::Array(listed)))
+}
+
+async fn backend_status(slug: &str) -> Result<Value, CommandError> {
+    match request(AppsRequest::BackendStatus {
+        slug: slug.to_owned(),
+    })
+    .await?
+    {
+        AppsResponse::BackendStatus(status) => Ok(json!(status)),
+        other => Err(unexpected(&other)),
+    }
+}
+
+async fn backend(manifest: &AppManifest) -> Result<Value, CommandError> {
+    let status = backend_status(&manifest.slug).await?;
+    match request(AppsRequest::BackendLogs {
+        slug: manifest.slug.clone(),
+    })
+    .await?
+    {
+        AppsResponse::BackendLogs { build, runtime } => Ok(json!({
+            "status": status,
+            "build_log": build,
+            "runtime_log": runtime,
+        })),
         other => Err(unexpected(&other)),
     }
 }
@@ -310,6 +387,9 @@ async fn get(arguments: GetArguments) -> Result<Vec<Content>, CommandError> {
         })
         .collect();
     let mut app = json!({ "manifest": manifest, "files": files });
+    if manifest.has_backend {
+        app["backend"] = backend(&manifest).await?;
+    }
     if arguments.storage.unwrap_or(false) {
         match request(AppsRequest::KvList {
             slug: arguments.slug,
@@ -333,6 +413,31 @@ async fn create(arguments: CreateArguments) -> Result<Vec<Content>, CommandError
 async fn update(arguments: UpdateArguments) -> Result<Vec<Content>, CommandError> {
     match request(update_request(arguments)?).await? {
         AppsResponse::Manifest(manifest) => Ok(json_text(&json!(manifest))),
+        other => Err(unexpected(&other)),
+    }
+}
+
+async fn backend_call(arguments: CallArguments) -> Result<Vec<Content>, CommandError> {
+    let params = arguments.params.unwrap_or_else(|| json!({}));
+    match request(AppsRequest::BackendCall {
+        slug: arguments.slug,
+        method: arguments.method,
+        params: params.to_string(),
+    })
+    .await?
+    {
+        AppsResponse::BackendResult(result) => Ok(text(result)),
+        other => Err(unexpected(&other)),
+    }
+}
+
+async fn backend_restart(arguments: SlugArguments) -> Result<Vec<Content>, CommandError> {
+    match request(AppsRequest::BackendRestart {
+        slug: arguments.slug,
+    })
+    .await?
+    {
+        AppsResponse::BackendStatus(status) => Ok(json_text(&json!(status))),
         other => Err(unexpected(&other)),
     }
 }
@@ -377,6 +482,7 @@ mod tests {
         };
         assert_eq!(created_by_bot, Some(BotId(9)));
         assert_eq!(draft.entry, None);
+        assert!(!draft.background);
         assert_eq!(
             draft
                 .files
@@ -435,6 +541,7 @@ mod tests {
         assert_eq!(patch.tags, None);
         assert!(!patch.replace_files);
         assert_eq!(patch.remove, ["old.js"]);
+        assert_eq!(patch.background, None);
         assert_eq!(patch.files[0].path, "index.html");
     }
 
@@ -448,6 +555,8 @@ mod tests {
                 "app_get",
                 "app_create",
                 "app_update",
+                "app_backend_call",
+                "app_backend_restart",
                 "app_delete"
             ]
         );

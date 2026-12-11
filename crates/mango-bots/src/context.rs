@@ -72,7 +72,16 @@ and keep a single HTML document (the entry) with in-page or hash routing. \
 Inside the app, window.mango gives async persistent storage (await mango.storage.get(key), \
 set(key, value) with JSON values, delete(key), list()), mango.app (slug, name, theme), \
 mango.theme.onChange(callback) and mango.agent.send(text, { botId }), which asks the owner to \
-confirm before a message reaches an agent. Style with the injected CSS variables (--mango-bg, \
+confirm before a message reaches an agent. The frame has zero network access: for the internet, \
+APIs such as AWS, local or tailnet services, or data that refreshes without crons, add a Rust \
+crate under backend/ (backend/Cargo.toml with one binary and backend/src/main.rs). Mango builds \
+and runs it on this machine automatically after every backend/ change. It speaks NDJSON over \
+stdio: stdin lines {\"id\",\"method\",\"params\"} are answered on stdout with \
+{\"id\",\"ok\":true,\"result\"} or {\"id\",\"ok\":false,\"error\"}, and a stdout line \
+{\"event\",\"data\"} pushes an event; log to stderr and exit when stdin closes. The app calls it \
+with await mango.backend.call(method, params) and listens with mango.backend.onEvent((event, \
+data) => ...); set background to true for polling or timers. Test it with app_backend_call and \
+read its status and logs with app_get. Style with the injected CSS variables (--mango-bg, \
 --mango-surface, --mango-surface-2, --mango-text, --mango-text-muted, --mango-border, \
 --mango-accent, --mango-accent-text, --mango-danger, --mango-success, --mango-radius, \
 --mango-font, --mango-mono) so the app follows Mango's light and dark mode.";
@@ -1525,6 +1534,9 @@ mod tests {
             "app_create",
             "app_update",
             "window.mango",
+            "mango.backend.call",
+            "backend/Cargo.toml",
+            "app_backend_call",
             "--mango-accent",
         ] {
             assert!(

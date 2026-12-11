@@ -2687,6 +2687,7 @@ dependencies = [
  "mango-daemon",
  "mango-protocol",
  "mango-transport",
+ "ring",
  "rustix",
  "serde",
  "serde_json",

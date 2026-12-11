@@ -6,7 +6,9 @@ import { createStore } from "@/lib/store"
 import {
   createApp as createAppIpc,
   deleteApp as deleteAppIpc,
+  getBackendStatus,
   listApps,
+  restartBackend,
   unwatchApps,
   updateApp,
   watchApps,
@@ -14,6 +16,7 @@ import {
   type AppDraft,
   type AppPatch,
   type AppsEvent,
+  type BackendStatus,
 } from "./ipc"
 
 export type PlaceApps = { apps: readonly App[]; loaded: boolean; error: string | null; unsupported: boolean }
@@ -25,7 +28,9 @@ export type AppDialog =
   | { kind: "rename"; place: PlaceId; app: App }
   | { kind: "delete"; place: PlaceId; app: App }
 
-export type AppPanel = "code" | "storage" | null
+export type AppPanel = "code" | "storage" | "backend" | null
+
+export type BackendEventListener = (place: PlaceId, slug: string, event: string, data: string) => void
 
 const EMPTY: PlaceApps = { apps: [], loaded: false, error: null, unsupported: false }
 const RETRY_MS = [2000, 5000, 10_000, 30_000] as const
@@ -35,6 +40,51 @@ export const selectedAppStore = createStore<AppRef | null>(null)
 export const appsQueryStore = createStore("")
 export const appDialogStore = createStore<AppDialog | null>(null)
 export const appPanelStore = createStore<AppPanel>(null)
+export const backendStatusStore = createStore<ReadonlyMap<string, BackendStatus>>(new Map())
+
+const backendListeners = new Set<BackendEventListener>()
+
+export function backendKey(place: PlaceId, slug: string): string {
+  return `${place}/${slug}`
+}
+
+function setBackendStatus(place: PlaceId, slug: string, status: BackendStatus | null) {
+  const next = new Map(backendStatusStore.get())
+  const key = backendKey(place, slug)
+  const current = next.get(key)
+  if (status === null) next.delete(key)
+  else if (current !== undefined && current.updatedAtMs > status.updatedAtMs) return
+  else next.set(key, status)
+  backendStatusStore.set(next)
+}
+
+export function onBackendEvent(listener: BackendEventListener): () => void {
+  backendListeners.add(listener)
+  return () => {
+    backendListeners.delete(listener)
+  }
+}
+
+export async function loadBackendStatus(place: PlaceId, slug: string): Promise<BackendStatus> {
+  const status = await getBackendStatus(place, slug)
+  setBackendStatus(place, slug, status)
+  return status
+}
+
+function reloadBackendStatuses(place: PlaceId) {
+  for (const app of placeApps(place).apps) {
+    if (!app.hasBackend) continue
+    loadBackendStatus(place, app.slug).catch(() => {
+      setBackendStatus(place, app.slug, null)
+    })
+  }
+}
+
+export async function restartAppBackend(place: PlaceId, slug: string): Promise<BackendStatus> {
+  const status = await restartBackend(place, slug)
+  setBackendStatus(place, slug, status)
+  return status
+}
 
 const generations = new Map<PlaceId, number>()
 const inFlight = new Map<PlaceId, { changed: Map<string, App>; removed: Set<string> }>()
@@ -114,6 +164,7 @@ export function applyAppsEvent(place: PlaceId, event: AppsEvent) {
       seen?.removed.delete(event.app.slug)
       seen?.changed.set(event.app.slug, event.app)
       upsertApp(place, event.app)
+      if (!event.app.hasBackend) setBackendStatus(place, event.app.slug, null)
       return
     }
     case "removed": {
@@ -121,10 +172,19 @@ export function applyAppsEvent(place: PlaceId, event: AppsEvent) {
       seen?.changed.delete(event.slug)
       seen?.removed.add(event.slug)
       forget(place, event.slug)
+      setBackendStatus(place, event.slug, null)
       return
     }
+    case "backendStatus":
+      setBackendStatus(place, event.slug, event.status)
+      return
+    case "backendEvent":
+      for (const listener of backendListeners) listener(place, event.slug, event.event, event.data)
+      return
     case "resync":
-      void refreshApps(place)
+      void refreshApps(place).then(() => {
+        reloadBackendStatuses(place)
+      })
       return
     case "ended": {
       const entry = live.get(place)
@@ -158,6 +218,7 @@ async function connect(place: PlaceId) {
   }
   entry.watcher = watcher
   const listed = await refreshApps(place)
+  if (watcher !== null) reloadBackendStatuses(place)
   if (watcher !== null) entry.attempt = 0
   else if (!listed.unsupported) schedule(place)
 }

@@ -1,14 +1,24 @@
 import * as v from "valibot"
 
+import type { BackendStatus } from "./ipc"
 import type { FrameTheme } from "./theme-tokens"
 
-export const BRIDGE_LIMITS = { inFlight: 32, keyBytes: 256, valueBytes: 256 * 1024, textChars: 4000 } as const
+export const BRIDGE_LIMITS = {
+  inFlight: 32,
+  keyBytes: 256,
+  valueBytes: 256 * 1024,
+  textChars: 4000,
+  methodChars: 128,
+  paramsBytes: 1024 * 1024,
+} as const
 
 export type BridgeHandlers = {
   get: (key: string) => Promise<string | null>
   set: (key: string, value: string | null) => Promise<void>
   list: () => Promise<string[]>
   send: (text: string, botId: number | null) => Promise<void>
+  backendCall: (method: string, params: string) => Promise<string>
+  backendStatus: () => Promise<BackendStatus | null>
 }
 
 export type FrameEvent = { source: unknown; origin: string; data: unknown }
@@ -41,6 +51,17 @@ const callSchema = v.variant("method", [
       botId: v.nullable(v.pipe(v.number(), v.integer())),
     }),
   }),
+  v.object({
+    method: v.literal("backend.call"),
+    params: v.object({
+      method: v.pipe(v.string(), v.minLength(1), v.maxLength(BRIDGE_LIMITS.methodChars)),
+      params: v.pipe(
+        v.string(),
+        v.check((params) => new TextEncoder().encode(params).length <= BRIDGE_LIMITS.paramsBytes, "backend params too large"),
+      ),
+    }),
+  }),
+  v.object({ method: v.literal("backend.status"), params: v.object({}) }),
 ])
 
 const envelopeSchema = v.variant("type", [
@@ -158,6 +179,12 @@ export function createBridge({
       case "agent.send":
         settle(id, handlers.send(call.params.text, call.params.botId))
         return
+      case "backend.call":
+        settle(id, handlers.backendCall(call.params.method, call.params.params))
+        return
+      case "backend.status":
+        settle(id, handlers.backendStatus())
+        return
     }
   }
 
@@ -175,6 +202,12 @@ export function createBridge({
     },
     sendTheme(theme: FrameTheme) {
       post({ type: "theme", theme: theme.dark ? "dark" : "light", tokens: theme.tokens })
+    },
+    sendBackendEvent(event: string, data: string) {
+      post({ type: "backend-event", event, data })
+    },
+    sendBackendStatus(status: BackendStatus) {
+      post({ type: "backend-status", status })
     },
     dispose() {
       disposed = true

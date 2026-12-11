@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Args;
-use mango_apps::AppsService;
+use mango_apps::{AppsService, BackendEnv};
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, Runners, read_compact_after,
     read_max_workers, read_refresh,
@@ -131,7 +131,10 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
         .with(files.clone())?
         .with(HostService::with_run_path(run_path(sessions_for_run)))?
         .with(push.clone())?
-        .with(AppsService::open(&root.join("apps"))?)?
+        .with(AppsService::open_with_env(
+            &root.join("apps"),
+            LoginEnv(sessions.clone()),
+        )?)?
         .with(DesignService::open(&root.join("design")))?;
     let (services, displays) = if args.local && !cfg!(target_os = "macos") {
         let services = services.with(VaultService::new(vault_dir.clone(), NoDisplay, timeline))?;
@@ -206,6 +209,14 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
         })
     } else {
         Ok(DaemonOutcome::Done)
+    }
+}
+
+struct LoginEnv(SessionService);
+
+impl BackendEnv for LoginEnv {
+    fn env(&self) -> std::pin::Pin<Box<dyn Future<Output = Vec<(String, String)>> + Send + '_>> {
+        Box::pin(self.0.login_env())
     }
 }
 

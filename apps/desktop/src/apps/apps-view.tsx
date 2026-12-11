@@ -8,6 +8,7 @@ import {
   RiPencilLine,
   RiRefreshLine,
   RiRobot2Line,
+  RiServerLine,
 } from "@remixicon/react"
 import { useMemo, useState } from "react"
 
@@ -23,6 +24,7 @@ import { AgentSendDialog } from "./agent-send"
 import { AppDialogs } from "./app-dialogs"
 import { AppFrame } from "./app-frame"
 import { AppGlyph } from "./app-glyph"
+import { BackendBadge, BackendPanel, useBackendStatus } from "./backend-panel"
 import { CodePanel } from "./code-panel"
 import type { App } from "./ipc"
 import { StoragePanel } from "./storage-panel"
@@ -166,7 +168,8 @@ function AppsHome({ places, byPlace }: { places: readonly PlaceSnapshot[]; byPla
 function AppStage({ place, app, label }: { place: PlaceId; app: App; label: string }) {
   const panel = appPanelStore.use((current) => current)
   const [reload, setReload] = useState(0)
-  const toggle = (next: "code" | "storage") => {
+  const { status } = useBackendStatus(place, app)
+  const toggle = (next: "code" | "storage" | "backend") => {
     appPanelStore.set(panel === next ? null : next)
   }
   return (
@@ -178,6 +181,7 @@ function AppStage({ place, app, label }: { place: PlaceId; app: App; label: stri
           <Chip className="shrink-0" color="neutral" variant="caption">
             {label}
           </Chip>
+          {app.hasBackend ? <BackendBadge status={status} /> : null}
         </div>
         <Button
           iconOnly
@@ -202,6 +206,20 @@ function AppStage({ place, app, label }: { place: PlaceId; app: App; label: stri
         >
           Code
         </Button>
+        {app.hasBackend ? (
+          <Button
+            aria-pressed={panel === "backend"}
+            data-app-toggle="backend"
+            leadingIcon={RiServerLine}
+            size="small"
+            variant={panel === "backend" ? "primary" : "secondary"}
+            onClick={() => {
+              toggle("backend")
+            }}
+          >
+            Backend
+          </Button>
+        ) : null}
         <Button
           aria-pressed={panel === "storage"}
           data-app-toggle="storage"
@@ -240,6 +258,9 @@ function AppStage({ place, app, label }: { place: PlaceId; app: App; label: stri
         <AppFrame app={app} place={place} reload={reload} />
         {panel === "code" ? <CodePanel app={app} className="w-[min(46%,560px)] shrink-0 border-s border-separator-border" place={place} /> : null}
         {panel === "storage" ? <StoragePanel app={app} className="w-[min(40%,420px)] shrink-0 border-s border-separator-border" place={place} /> : null}
+        {panel === "backend" && app.hasBackend ? (
+          <BackendPanel app={app} className="w-[min(46%,560px)] shrink-0 border-s border-separator-border" place={place} />
+        ) : null}
       </div>
     </div>
   )

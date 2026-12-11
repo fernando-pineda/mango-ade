@@ -4,12 +4,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mango_daemon::{Caller, EventSink, Service};
-use mango_protocol::apps::{Apps, AppsError, AppsEvent, AppsRequest, AppsResponse};
+use mango_protocol::apps::{AppManifest, Apps, AppsError, AppsEvent, AppsRequest, AppsResponse};
 use tokio::sync::{RwLock, broadcast};
 
+use crate::backend::{BackendEnv, Backends, Files, InheritedEnv};
 use crate::store::{Store, validate_slug};
 
 const EVENT_BUFFER: usize = 64;
+const PUSH_BUFFER: usize = 256;
 
 #[derive(Debug, thiserror::Error)]
 #[error("cannot open the apps folder {path}: {source}")]
@@ -28,24 +30,69 @@ struct Shared {
     manifests: Mutex<BTreeMap<String, mango_protocol::apps::AppManifest>>,
     locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     events: broadcast::Sender<AppsEvent>,
+    pushes: broadcast::Sender<AppsEvent>,
+    backends: Backends,
 }
 
 impl AppsService {
     pub fn open(root: &Path) -> Result<Self, OpenError> {
+        Self::open_with_env(root, InheritedEnv)
+    }
+
+    pub fn open_with_env(root: &Path, env: impl BackendEnv) -> Result<Self, OpenError> {
         let failed = |source| OpenError {
             path: root.display().to_string(),
             source,
         };
         let store = Store::open(root).map_err(failed)?;
         let manifests = store.load_all().map_err(failed)?;
-        Ok(Self {
+        let events = broadcast::channel(EVENT_BUFFER).0;
+        let pushes = broadcast::channel(PUSH_BUFFER).0;
+        let backends = Backends::new(
+            root.to_owned(),
+            Box::new(env),
+            events.clone(),
+            pushes.clone(),
+        );
+        let resumed: Vec<AppManifest> = manifests
+            .values()
+            .filter(|manifest| manifest.has_backend)
+            .cloned()
+            .collect();
+        let service = Self {
             shared: Arc::new(Shared {
                 store,
                 manifests: Mutex::new(manifests),
                 locks: Mutex::new(HashMap::new()),
-                events: broadcast::channel(EVENT_BUFFER).0,
+                events,
+                pushes,
+                backends,
             }),
-        })
+        };
+        for manifest in resumed {
+            service.shared.backends.register(&manifest.slug);
+            let service = service.clone();
+            tokio::spawn(async move {
+                let slug = manifest.slug.clone();
+                let lock = service.shared.lock(&slug);
+                let _exclusive = lock.write().await;
+                let read = slug.clone();
+                match service
+                    .blocking(move |store| store.backend_files(&read))
+                    .await
+                {
+                    Ok(files) => {
+                        service
+                            .shared
+                            .backends
+                            .sync(&slug, manifest.background, files, true)
+                            .await;
+                    }
+                    Err(error) => eprintln!("cannot resume the backend of {slug}: {error}"),
+                }
+            });
+        }
+        Ok(service)
     }
 
     async fn respond(
@@ -98,23 +145,26 @@ impl AppsService {
                 draft,
                 created_by_bot,
             } => {
-                let manifest = self
-                    .write(&draft.slug.clone(), move |store| {
-                        store.create(draft, created_by_bot)
-                    })
-                    .await?;
-                Ok(self.changed(manifest))
+                self.commit(&draft.slug.clone(), move |store| {
+                    store.create(draft, created_by_bot)
+                })
+                .await
             }
             AppsRequest::Update { slug, patch } => {
-                let manifest = self
-                    .write(&slug.clone(), move |store| store.update(&slug, patch))
-                    .await?;
-                Ok(self.changed(manifest))
+                self.commit(&slug.clone(), move |store| store.update(&slug, patch))
+                    .await
             }
             AppsRequest::Delete { slug } => {
                 let removed = slug.clone();
-                self.write(&removed, move |store| store.delete(&slug))
-                    .await?;
+                validate_slug(&removed)?;
+                let lock = self.shared.lock(&removed);
+                let exclusive = lock.write().await;
+                if !self.shared.manifests().contains_key(&removed) {
+                    return Err(AppsError::UnknownApp(removed));
+                }
+                self.shared.backends.remove(&removed).await;
+                self.blocking(move |store| store.delete(&slug)).await?;
+                drop(exclusive);
                 self.shared.manifests().remove(&removed);
                 self.shared.locks().remove(&removed);
                 let _ = self
@@ -135,7 +185,85 @@ impl AppsService {
                 .write(&slug.clone(), move |store| store.kv_clear(&slug))
                 .await
                 .map(|()| AppsResponse::Stored),
+            AppsRequest::BackendStatus { slug } => {
+                self.with_backend(&slug)?;
+                Ok(AppsResponse::BackendStatus(
+                    self.shared.backends.status(&slug),
+                ))
+            }
+            AppsRequest::BackendLogs { slug } => {
+                self.with_backend(&slug)?;
+                let (build, runtime) = self.shared.backends.logs(&slug);
+                Ok(AppsResponse::BackendLogs { build, runtime })
+            }
+            AppsRequest::BackendCall {
+                slug,
+                method,
+                params,
+            } => {
+                self.with_backend(&slug)?;
+                self.shared
+                    .backends
+                    .call(&slug, method, params)
+                    .await
+                    .map(AppsResponse::BackendResult)
+            }
+            AppsRequest::BackendRestart { slug } => {
+                let manifest = self.with_backend(&slug)?;
+                let lock = self.shared.lock(&slug);
+                let _exclusive = lock.write().await;
+                let read = slug.clone();
+                let files = self
+                    .blocking(move |store| store.backend_files(&read))
+                    .await?;
+                self.shared
+                    .backends
+                    .restart(&slug, files, manifest.background)
+                    .await
+                    .map(AppsResponse::BackendStatus)
+            }
         }
+    }
+
+    fn with_backend(&self, slug: &str) -> Result<AppManifest, AppsError> {
+        validate_slug(slug)?;
+        let manifest = self
+            .shared
+            .manifests()
+            .get(slug)
+            .cloned()
+            .ok_or_else(|| AppsError::UnknownApp(slug.to_owned()))?;
+        if manifest.has_backend {
+            Ok(manifest)
+        } else {
+            Err(AppsError::NoBackend(slug.to_owned()))
+        }
+    }
+
+    async fn commit(
+        &self,
+        slug: &str,
+        work: impl FnOnce(&Store) -> Result<AppManifest, AppsError> + Send + 'static,
+    ) -> Result<AppsResponse, AppsError> {
+        validate_slug(slug)?;
+        let lock = self.shared.lock(slug);
+        let _exclusive = lock.write().await;
+        let (manifest, files) = self
+            .blocking(move |store| {
+                let manifest = work(store)?;
+                let files = if manifest.has_backend {
+                    store.backend_files(&manifest.slug)?
+                } else {
+                    Files::new()
+                };
+                Ok((manifest, files))
+            })
+            .await?;
+        self.shared
+            .backends
+            .sync(slug, manifest.background, files, false)
+            .await;
+        Ok(self.changed(manifest))
     }
 
     fn changed(&self, manifest: mango_protocol::apps::AppManifest) -> AppsResponse {
@@ -183,10 +311,20 @@ impl AppsService {
 
     fn watch(&self, events: EventSink<Apps>) -> AppsResponse {
         let mut receiver = self.shared.events.subscribe();
+        let mut pushes = self.shared.pushes.subscribe();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     () = events.closed() => break,
+                    pushed = pushes.recv() => match pushed {
+                        Ok(event) => {
+                            if events.send(event).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
                     received = receiver.recv() => match received {
                         Ok(event) => {
                             if events.send(event).await.is_err() {
@@ -272,6 +410,7 @@ mod tests {
                 entry: None,
                 tags: Vec::new(),
                 files: Vec::new(),
+                background: false,
             },
             created_by_bot,
         }

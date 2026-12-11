@@ -41,6 +41,12 @@ function boot(theme: "light" | "dark" = "light") {
     storage: { get: (key: string) => Promise<unknown>; set: (key: string, value: unknown) => Promise<void>; list: () => Promise<unknown> }
     agent: { send: (text: string, options?: { botId?: number }) => Promise<unknown> }
     theme: { current: string; onChange: (listener: (theme: string) => void) => () => void }
+    backend: {
+      call: (method: string, params?: unknown) => Promise<unknown>
+      status: () => Promise<unknown>
+      onEvent: (listener: (event: string, data: unknown) => void) => () => void
+      onStatus: (listener: (status: unknown) => void) => () => void
+    }
   }
   const deliver = (data: unknown, source: unknown = parent) => {
     for (const listener of listeners) listener({ source, data })
@@ -93,6 +99,36 @@ describe("frame runtime", () => {
     deliver({ mango: 1, token: "tok", type: "theme", theme: "light", tokens: {} })
     expect(seen).toEqual(["dark"])
     expect(mango.app.theme).toBe("light")
+  })
+
+  it("calls the backend with JSON params and parses its JSON result", async () => {
+    const { mango, posted, deliver } = boot()
+    const quotes = mango.backend.call("quotes", { symbol: "AAPL" })
+    expect(posted.at(-1)).toMatchObject({ type: "call", method: "backend.call", params: { method: "quotes", params: '{"symbol":"AAPL"}' } })
+    deliver({ mango: 1, token: "tok", type: "result", id: posted.at(-1)?.id, ok: true, value: '{"price":1}' })
+    await expect(quotes).resolves.toEqual({ price: 1 })
+    void mango.backend.call("ping")
+    expect(posted.at(-1)).toMatchObject({ method: "backend.call", params: { method: "ping", params: "{}" } })
+    const status = mango.backend.status()
+    expect(posted.at(-1)).toMatchObject({ method: "backend.status", params: {} })
+    deliver({ mango: 1, token: "tok", type: "result", id: posted.at(-1)?.id, ok: true, value: { state: "running" } })
+    await expect(status).resolves.toEqual({ state: "running" })
+  })
+
+  it("delivers backend events and status from the parent until listeners unsubscribe", () => {
+    const { mango, deliver } = boot()
+    const events: [string, unknown][] = []
+    const statuses: unknown[] = []
+    const stopEvents = mango.backend.onEvent((event, data) => events.push([event, data]))
+    mango.backend.onStatus((status) => statuses.push(status))
+    deliver({ mango: 1, token: "tok", type: "backend-event", event: "tick", data: '{"n":1}' })
+    deliver({ mango: 1, token: "nope", type: "backend-event", event: "tick", data: '{"n":2}' })
+    deliver({ mango: 1, token: "tok", type: "backend-event", event: "tick", data: '{"n":3}' }, {})
+    deliver({ mango: 1, token: "tok", type: "backend-status", status: { state: "building", error: null } })
+    stopEvents()
+    deliver({ mango: 1, token: "tok", type: "backend-event", event: "tick", data: '{"n":4}' })
+    expect(events).toEqual([["tick", { n: 1 }]])
+    expect(statuses).toEqual([{ state: "building", error: null }])
   })
 
   it("never contains a closing script tag so it can be inlined", () => {

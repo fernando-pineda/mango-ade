@@ -13,6 +13,7 @@ import { AppDialogs } from "./app-dialogs"
 import { AppFrame } from "./app-frame"
 import { AppGlyph } from "./app-glyph"
 import { AppsList, AppsSearch, NewAppButton } from "./apps-panel"
+import { BackendPanel } from "./backend-panel"
 import { askAgent, formatBytes, placeLabel, UnsupportedNotices } from "./apps-view"
 import type { App } from "./ipc"
 import { StoragePanel } from "./storage-panel"
@@ -43,6 +44,7 @@ function AppInfo({ place, app, label, open, onClose }: { place: PlaceId; app: Ap
             {app.fileCount} · {formatBytes(app.totalBytes)}
           </dd>
         </dl>
+        {app.hasBackend ? <BackendPanel app={app} className="h-80 shrink-0 overflow-hidden rounded-xl border border-separator-border" place={place} /> : null}
         <StoragePanel app={app} className="max-h-64 rounded-xl border border-separator-border" place={place} />
       </ModalBody>
       <ModalFooter>
