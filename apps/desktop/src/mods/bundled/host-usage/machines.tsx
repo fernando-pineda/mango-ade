@@ -1,9 +1,8 @@
-import { RiCpuLine, RiHardDrive2Line, RiStackLine } from "@remixicon/react"
+import { RiArrowDownSLine, RiCpuLine, RiHardDrive2Line, RiStackLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
 import { Detail } from "@/components/detail"
 import { PlaceIcon } from "@/components/place-icon"
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/base/hover-card/hover-card"
 import type { HostDetails, HostStats, PlaceSnapshot } from "@/lib/ipc"
 import { placeAddress, placeDot, placeText } from "@/lib/place-status"
 import { cx } from "@/utils/cx"
@@ -135,17 +134,19 @@ function MachineRow({ snapshot, mango }: { snapshot: PlaceSnapshot; mango: ModAp
   const [open, setOpen] = useState(false)
   const card = useCard(snapshot, open, mango)
   return (
-    <HoverCard open={open} onOpenChange={setOpen}>
-      <HoverCardTrigger
-        render={<div />}
-        className="flex h-7 cursor-default items-center gap-2 rounded-lg px-2 text-caption-1-regular text-text-secondary tabular-nums transition-colors duration-100 hover:bg-background-secondary-hover"
-        data-place={snapshot.place}
-        data-status={snapshot.status.kind}
+    <div data-place={snapshot.place} data-status={snapshot.status.kind}>
+      <button
+        aria-expanded={open}
+        className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-start text-caption-1-regular text-text-secondary tabular-nums transition-colors duration-100 hover:bg-background-secondary-hover pointer-coarse:h-11"
+        type="button"
+        onClick={() => {
+          setOpen((current) => !current)
+        }}
       >
         <span className="relative flex shrink-0 text-text-secondary">
           <PlaceIcon place={snapshot.place} size={14} />
           <span
-            className={cx("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-background-secondary-default", placeDot(snapshot))}
+            className={cx("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-background-primary-default", placeDot(snapshot))}
           />
         </span>
         <span className="min-w-0 truncate text-text-primary">{snapshot.label}</span>
@@ -167,20 +168,23 @@ function MachineRow({ snapshot, mango }: { snapshot: PlaceSnapshot; mango: ModAp
             placeText(snapshot)
           )}
         </span>
-      </HoverCardTrigger>
-      <HoverCardContent>
-        <MachineCard card={card} snapshot={snapshot} />
-      </HoverCardContent>
-    </HoverCard>
+        <RiArrowDownSLine className={cx("shrink-0 transition-transform duration-150", open && "rotate-180")} size={14} />
+      </button>
+      {open ? (
+        <div className="px-2 pt-1 pb-2">
+          <MachineCard card={card} snapshot={snapshot} />
+        </div>
+      ) : null}
+    </div>
   )
 }
 
 export function Machines({ places, mango }: { places: readonly PlaceSnapshot[]; mango: ModApi }) {
   return (
-    <>
+    <div className="flex flex-col gap-0.5" data-machines="">
       {places.map((snapshot) => (
         <MachineRow key={snapshot.place} mango={mango} snapshot={snapshot} />
       ))}
-    </>
+    </div>
   )
 }

@@ -1,4 +1,4 @@
-import { RiKey2Line, RiRobot2Line, RiSettings3Line } from "@remixicon/react"
+import { RiRobot2Line } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import * as v from "valibot"
@@ -17,7 +17,7 @@ import { ModsMachines } from "@/mods/machines"
 import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
 import { hasDisplay, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
-import { toggleView, viewStore, type View } from "@/state/view"
+import { toggleView, viewStore } from "@/state/view"
 import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
 import { TasksSidebar } from "@/tasks/tasks-sidebar"
 import { showScheduledSection } from "@/tasks/tasks-view"
@@ -27,7 +27,8 @@ import { RenameField } from "./rename-field"
 import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows } from "./rows"
 import { SectionHeader } from "./section-header"
 import { SidebarTabs, sidebarPanelId, sidebarTab, sidebarTabId } from "./sidebar-tabs"
-import { ROW_GAP, ROW_HEIGHT, rowClass, SessionRow } from "./session-row"
+import { ROW_GAP, ROW_HEIGHT, SessionRow } from "./session-row"
+import { SidebarFooterNav } from "./sidebar-footer"
 
 const AppsPanel = lazy(() => import("@/apps/apps-panel"))
 
@@ -66,24 +67,6 @@ function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
   window.addEventListener("pointermove", move)
   window.addEventListener("pointerup", up)
   window.addEventListener("pointercancel", up)
-}
-
-function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; view: View }) {
-  const active = viewStore.use((current) => current === view)
-  return (
-    <button
-      className={cx(rowClass(active, false), "px-2 text-start", active ? "text-text-primary" : "text-text-secondary hover:text-text-primary")}
-      data-nav={view}
-      style={{ height: ROW_HEIGHT }}
-      type="button"
-      onClick={() => {
-        toggleView(view)
-      }}
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
-  )
 }
 
 function TasksPanel() {
@@ -142,18 +125,24 @@ export function AgentsSidebar() {
           <AgentsPanel />
         )}
       </div>
-      <footer className="flex shrink-0 flex-col border-t border-separator-border p-[7px]" style={{ gap: ROW_GAP }}>
-        <NavItem icon={<RiKey2Line className="text-foreground-icon-secondary" size={16} />} label="Vault" view="vault" />
-        <NavItem icon={<RiSettings3Line className="text-foreground-icon-secondary" size={16} />} label="Settings" view="settings" />
-        <SidebarMachines />
+      <footer className="shrink-0 border-t border-separator-border p-[7px]">
+        <SidebarFooter />
       </footer>
     </aside>
   )
 }
 
-function SidebarMachines() {
+function SidebarFooter() {
   const places = placesStore.use((state) => state.places)
-  return <ModsMachines places={places} />
+  return (
+    <SidebarFooterNav
+      machines={<ModsMachines places={places} />}
+      places={places}
+      onSelect={(view) => {
+        toggleView(view)
+      }}
+    />
+  )
 }
 
 function AgentsPanel() {
