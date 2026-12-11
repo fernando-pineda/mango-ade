@@ -115,6 +115,14 @@ A project's settings (design_get_project) also carry designSystem and skills. de
 shows the Git repository linked to a project, its branch and changed files; syncing pages to .tsx, \
 committing, pushing and pull requests are the owner's buttons in the Design tab.";
 
+pub(crate) const AGENT_MENTIONS: &str = "Agent mentions: the owner's messages may tag another \
+bot as [@Name](agent:<place>:<id>), for example [@Mac](agent:macbook:3). The token names exactly \
+one bot, id <id> on the machine <place>, and the owner sees it as a chip with that bot's avatar. \
+When the owner asks you to message, ask or hand work to a mentioned bot, pass <place>:<id> (here \
+macbook:3) as the message_bot target exactly as written, never the name, so bots that share a \
+name on other machines are never confused. Only if message_bot finds no such bot, call bots and \
+pick the one with that id on the machine named <place>. Call the bot by its name in your replies.";
+
 const FILE_SHARING: &str = "Sharing files: never paste file contents into a reply to show them. \
 Write the file to a temporary folder (mktemp -d), send it to the owner's device over the tailnet \
 with Taildrop (tailscale file cp <file> <device>:) or open it there over the tailnet, and tell the \
@@ -175,6 +183,7 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
         write!(prompt, "\n\n{GENERATIVE_UI_RULE}").ok();
     }
     write!(prompt, "\n\n{DESIGN_RULE}").ok();
+    write!(prompt, "\n\n{AGENT_MENTIONS}").ok();
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
     }
@@ -1668,6 +1677,16 @@ mod tests {
         assert!(prompt.contains(DESIGN_RULE), "{prompt}");
         assert!(prompt.contains("design_mutate_nodes"));
         assert!(prompt.contains("You design in the owner's Design tab with the design_* tools."));
+    }
+
+    #[test]
+    fn every_bot_resolves_agent_mentions_to_the_exact_place_and_id() {
+        let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), false);
+        assert!(prompt.contains(AGENT_MENTIONS), "{prompt}");
+        assert!(prompt.contains("[@Name](agent:<place>:<id>)"));
+        assert!(prompt.contains(
+            "pass <place>:<id> (here macbook:3) as the message_bot target exactly as written"
+        ));
     }
 
     #[test]

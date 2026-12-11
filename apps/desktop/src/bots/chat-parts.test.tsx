@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("./ipc", () => ({ botAttachment: vi.fn() }))
-vi.mock("@/lib/ipc", () => ({ openUrl: vi.fn() }))
+vi.mock("@/lib/ipc", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/ipc")>()), openUrl: vi.fn() }))
 
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
 

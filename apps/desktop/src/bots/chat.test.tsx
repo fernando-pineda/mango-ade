@@ -84,9 +84,9 @@ describe("desktop composer queue and steer", () => {
     expect(idle).not.toContain("data-chat-queue")
   })
 
-  it("lays out two rows: the textarea spans the full width above a toolbar with attach on the left and model menu plus send on the right", () => {
+  it("lays out two rows: the mention field spans the full width above a toolbar with attach on the left and model menu plus send on the right", () => {
     const html = composer({ ...EMPTY_CHAT, status: "idle" })
-    const textarea = html.indexOf('data-slot="prompt-input-textarea"')
+    const textarea = html.indexOf('role="textbox"')
     const toolbar = html.indexOf('data-slot="prompt-input-toolbar"')
     const attach = html.indexOf("data-prompt-attach")
     const model = html.indexOf("data-model-menu")
@@ -96,8 +96,10 @@ describe("desktop composer queue and steer", () => {
     expect(toolbar).toBeLessThan(attach)
     expect(attach).toBeLessThan(model)
     expect(model).toBeLessThan(send)
-    const textareaTag = html.slice(html.lastIndexOf("<textarea", textarea), html.indexOf(">", textarea))
+    const textareaTag = html.slice(html.lastIndexOf("<div", textarea), html.indexOf(">", textarea))
     expect(textareaTag).toContain("w-full")
+    expect(textareaTag).toContain('contentEditable="true"')
+    expect(textareaTag).toContain('aria-placeholder="Ask Keeper"')
     const body = html.slice(html.lastIndexOf('<div class="', html.indexOf('data-slot="prompt-input-body"')), toolbar)
     expect(body).not.toContain("data-prompt-attach")
     expect(body).not.toContain("data-model-menu")
@@ -105,8 +107,8 @@ describe("desktop composer queue and steer", () => {
     expect(html.match(/data-slot="prompt-input-toolbar"/g)).toHaveLength(1)
   })
 
-  it("renders the attachment tiles row before the textarea row", () => {
+  it("renders the attachment tiles row before the mention field row", () => {
     const html = composer({ ...EMPTY_CHAT, status: "idle" })
-    expect(html.indexOf("data-chat-composer")).toBeLessThan(html.indexOf('data-slot="prompt-input-textarea"'))
+    expect(html.indexOf("data-chat-composer")).toBeLessThan(html.indexOf("data-agent-mention-input"))
   })
 })
