@@ -14,16 +14,18 @@ import { useDesignPlace, useDesignWatch } from "./session"
 import { designKey } from "./shortcuts"
 import { ErrorToast, ProjectsHome, useOpenFirstProject } from "./shell"
 import { designStore, openProject } from "./store"
+import { TokensPanel } from "./tokens-panel"
 import { ToolDock } from "./tool-dock"
 import { TopBar } from "./top-bar"
 import { VersionsPanel } from "./versions-panel"
 
-type LeftTab = "pages" | "library" | "assets"
+type LeftTab = "pages" | "library" | "assets" | "tokens"
 
 const LEFT_TABS: readonly { id: LeftTab; label: string }[] = [
   { id: "pages", label: "Pages" },
   { id: "library", label: "Library" },
   { id: "assets", label: "Assets" },
+  { id: "tokens", label: "Tokens" },
 ]
 
 function LeftPanel() {
@@ -35,7 +37,7 @@ function LeftPanel() {
           <button
             key={item.id}
             aria-selected={tab === item.id}
-            className={cx("cursor-pointer rounded-lg px-2.5 py-1 text-body-2-medium outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring", tab === item.id ? "bg-background-tertiary-default text-text-primary" : "text-text-secondary hover:text-text-primary")}
+            className={cx("cursor-pointer rounded-lg px-2 py-1 text-body-2-medium outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring", tab === item.id ? "bg-background-tertiary-default text-text-primary" : "text-text-secondary hover:text-text-primary")}
             data-design-left-tab={item.id}
             role="tab"
             type="button"
@@ -48,7 +50,7 @@ function LeftPanel() {
         ))}
       </div>
       <div className="flex min-h-0 basis-[44%] flex-col" role="tabpanel">
-        {tab === "pages" ? <PagesPanel /> : tab === "library" ? <LibraryPanel /> : <AssetsPanel />}
+        {tab === "pages" ? <PagesPanel /> : tab === "library" ? <LibraryPanel /> : tab === "assets" ? <AssetsPanel /> : <TokensPanel />}
       </div>
       <div className="flex h-9 shrink-0 items-center border-t border-separator-border px-3 text-caption-1-semibold text-text-primary">Layers</div>
       <div className="flex min-h-0 flex-1 flex-col">

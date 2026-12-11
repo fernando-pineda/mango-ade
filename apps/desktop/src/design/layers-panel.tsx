@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from "react"
 
 import { cx } from "@/utils/cx"
 
-import { RiCodeSSlashLine, RiFocus3Line, RiLayoutGridLine, RiLockLine, RiLockUnlockLine, RiRectangleLine, RiCheckboxBlankCircleLine, RiText } from "./icons"
+import { RiCodeSSlashLine, RiFocus3Line, RiLayoutGridLine, RiLockLine, RiLockUnlockLine, RiPenNibLine, RiRectangleLine, RiCheckboxBlankCircleLine, RiText } from "./icons"
 import { subtreeIds } from "./ops"
 import { layerDrop, type LayerDrop } from "./reorder"
 import { commit, designStore, select } from "./store"
@@ -24,6 +24,7 @@ export const KIND_ICONS: Record<NodeKind, RemixiconComponentType> = {
   code: RiCodeSSlashLine,
   instance: RiShapesLine,
   image: RiImageLine,
+  vector: RiPenNibLine,
 }
 
 function LayerName({ node, page, renaming, onDone }: { node: DesignNode; page: number; renaming: boolean; onDone: () => void }) {

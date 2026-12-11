@@ -3,9 +3,10 @@ import { editableTarget } from "./canvas"
 import { designStore, redo, select, setEditing, setTool, undo, type Tool } from "./store"
 import { fitAll } from "./tool-dock"
 import { absoluteRect, unionRect } from "./tree"
+import { vectorKey } from "./vector-editor"
 import { fitRect, zoomBy, zoomTo } from "./viewport"
 
-const TOOL_KEYS: Record<string, Tool> = { v: "select", f: "frame", r: "rect", o: "ellipse", t: "text", c: "code", h: "hand" }
+const TOOL_KEYS: Record<string, Tool> = { v: "select", f: "frame", r: "rect", o: "ellipse", t: "text", c: "code", p: "pen", h: "hand" }
 
 function fitSelection() {
   const { activePage, cache, selection } = designStore.get()
@@ -57,6 +58,7 @@ const ARROWS: Record<string, [number, number]> = { arrowleft: [-1, 0], arrowrigh
 export function designKey(event: KeyboardEvent): boolean {
   if (editableTarget(event.target) || document.querySelector("[data-slot=modal], [data-design-preview]") !== null) return false
   const key = event.key.toLowerCase()
+  if (!event.metaKey && !event.ctrlKey && vectorKey(event)) return true
   if (event.metaKey || event.ctrlKey) {
     const action = MOD_KEYS[key]
     if (action === undefined) return false

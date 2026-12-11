@@ -1,8 +1,7 @@
 import type { DesignNode, NodeOp, NodePatch } from "./types"
+import { nodeProblem } from "./validate"
 
 export class DesignOpError extends Error {}
-
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -62,6 +61,12 @@ export function subtreeIds(nodes: readonly DesignNode[], root: string): Set<stri
   return found
 }
 
+function validated(node: DesignNode): DesignNode {
+  const problem = nodeProblem(node)
+  if (problem !== null) throw new DesignOpError(problem)
+  return node
+}
+
 function insertAt(nodes: DesignNode[], node: DesignNode, index: number | null | undefined) {
   if (nodes.some((existing) => existing.id === node.id)) throw new DesignOpError(`node id ${node.id} is already used on this page`)
   if (node.parent !== null && !nodes.some((existing) => existing.id === node.parent)) throw new DesignOpError(`no node ${node.parent} on this page`)
@@ -72,6 +77,16 @@ function position(nodes: readonly DesignNode[], id: string): number {
   const at = nodes.findIndex((node) => node.id === id)
   if (at < 0) throw new DesignOpError(`no node ${id} on this page`)
   return at
+}
+
+function inversePatch(current: unknown, set: Record<string, unknown>): Record<string, unknown> {
+  const source = isObject(current) ? current : {}
+  const previous: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(set)) {
+    const before = source[key]
+    previous[key] = isObject(value) && isObject(before) ? inversePatch(before, value) : (before ?? null)
+  }
+  return previous
 }
 
 function patchedNode(node: DesignNode, set: NodePatch): DesignNode {
@@ -87,17 +102,15 @@ export function applyOps(source: readonly DesignNode[], ops: readonly NodeOp[]):
   for (const op of ops) {
     switch (op.op) {
       case "insert": {
-        insertAt(nodes, op.node, op.index)
+        insertAt(nodes, validated(op.node), op.index)
         inverse.unshift({ op: "delete", id: op.node.id })
         break
       }
       case "update": {
         const at = position(nodes, op.id)
         const current = nodes[at] as DesignNode
-        const previous: NodePatch = {}
-        for (const key of Object.keys(op.set)) previous[key] = (current as unknown as Record<string, Json>)[key] ?? null
-        nodes[at] = patchedNode(current, op.set)
-        inverse.unshift({ op: "update", id: op.id, set: previous })
+        nodes[at] = validated(patchedNode(current, op.set))
+        inverse.unshift({ op: "update", id: op.id, set: inversePatch(current, op.set) })
         break
       }
       case "delete": {

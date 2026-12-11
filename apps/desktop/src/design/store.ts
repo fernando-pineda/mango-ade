@@ -5,10 +5,11 @@ import { History } from "./history"
 import { newNodeId, newOrigin } from "./ids"
 import * as ipc from "./ipc"
 import { DesignOpError, applyOps, subtreeIds } from "./ops"
+import { applyTokenPatch, mergeTokenPatch, tokenPatch, type TokenPatch } from "./tokens"
 import { indexNodes, type PageIndex } from "./tree"
-import { BREAKPOINT_SIZES, type Asset, type Breakpoint, type CanvasTheme, type DesignNode, type LibraryItem, type NodeOp, type PageSummary, type Project, type Version } from "./types"
+import { BREAKPOINT_SIZES, type Asset, type Breakpoint, type CanvasTheme, type DesignNode, type DesignTokens, type LibraryItem, type NodeOp, type PageSummary, type Project, type ProjectSettings, type Version } from "./types"
 
-export type Tool = "select" | "frame" | "rect" | "ellipse" | "text" | "code" | "hand"
+export type Tool = "select" | "frame" | "rect" | "ellipse" | "text" | "code" | "pen" | "hand"
 
 export type PageEntry = { revision: number; nodes: DesignNode[]; index: PageIndex }
 
@@ -168,16 +169,46 @@ export async function renameProject(name: string) {
   }
 }
 
-export async function setCanvasTheme(theme: CanvasTheme) {
+type SettingsChange = { settings: Partial<Omit<ProjectSettings, "tokens">>; tokens: TokenPatch }
+type SettingsQueue = { pending: SettingsChange | null; chain: Promise<void> }
+
+const settingsQueues = new Map<string, SettingsQueue>()
+
+function patchSettings(change: SettingsChange): Promise<void> {
   const target = context()
   const project = designStore.get().project
-  if (target === null || project === null) return
-  applyProject({ ...project, settings: { ...project.settings, theme } })
-  try {
-    applyProject(await ipc.updateProject(target.place, target.project, { settings: { ...project.settings, theme } }))
-  } catch (error) {
-    reportError(error)
-  }
+  if (target === null || project === null) return Promise.resolve()
+  applyProject({ ...project, settings: { ...project.settings, ...change.settings, tokens: applyTokenPatch(project.settings.tokens, change.tokens) } })
+  const key = target.place + ":" + String(target.project)
+  const queue = settingsQueues.get(key) ?? { pending: null, chain: Promise.resolve() }
+  settingsQueues.set(key, queue)
+  const waiting = queue.pending !== null
+  queue.pending = queue.pending === null ? change : { settings: { ...queue.pending.settings, ...change.settings }, tokens: mergeTokenPatch(queue.pending.tokens, change.tokens) }
+  if (waiting) return queue.chain
+  const idle = () => queue.pending === null
+  queue.chain = queue.chain.then(async () => {
+    const next = queue.pending
+    queue.pending = null
+    if (next === null) return
+    try {
+      const saved = await ipc.updateProject(target.place, target.project, next)
+      if (idle() && designStore.get().project?.id === target.project) applyProject(saved)
+    } catch (error) {
+      reportError(error)
+      if (idle()) void openProject(target.project, true)
+    }
+  })
+  return queue.chain
+}
+
+export async function setCanvasTheme(theme: CanvasTheme) {
+  await patchSettings({ settings: { theme }, tokens: {} })
+}
+
+export async function setTokens(tokens: DesignTokens) {
+  const project = designStore.get().project
+  if (project === null) return
+  await patchSettings({ settings: {}, tokens: tokenPatch(project.settings.tokens, tokens) })
 }
 
 export async function removeProject(id: number) {

@@ -55,6 +55,17 @@ describe("node ops", () => {
     expect(applyOps(back.nodes, ops).nodes).toEqual(forward.nodes)
   })
 
+  it("undoes nested optional fields that did not exist before", () => {
+    const start = [node("a", null), node("r", "a")]
+    const ops: NodeOp[] = [{ op: "update", id: "r", set: { style: { corners: [1, 2, 3, 4], shadows: [{ x: 0, y: 2, blur: 4, spread: 0, color: "#000000", inset: false }] }, bindings: { radius: "md" } } }]
+    const forward = applyOps(start, ops)
+    const back = applyOps(forward.nodes, forward.inverse).nodes[1] as DesignNode
+    expect(back.style.corners ?? null).toBeNull()
+    expect(back.style.shadows ?? null).toBeNull()
+    expect(back.bindings ?? null).toBeNull()
+    expect(back.style.fill).toBeNull()
+  })
+
   it("keeps untouched nodes by reference so unchanged layers do not re-render", () => {
     const start = [node("a", null), node("r", "a"), node("s", "a")]
     const { nodes } = applyOps(start, [{ op: "update", id: "r", set: { x: 5 } }])

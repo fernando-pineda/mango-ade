@@ -9,11 +9,18 @@ import { NodeView } from "./node-view"
 import { DEFAULT_SIZES, newNode } from "./presets"
 import { snap, type Guide } from "./snap"
 import { SpatialGrid } from "./spatial"
+import { stopMotion } from "./motion-runtime"
 import { commit, designStore, ensurePages, select, setEditing, setTool, type PageEntry, type Tool } from "./store"
+import { tokenStyle } from "./tokens"
 import { absoluteRect, childrenOf, inAutoLayout, selectable, unionRect } from "./tree"
 import { breakpointLabel, type DesignNode, type PageSummary, type Rect } from "./types"
 import { breakpointSize } from "./presets"
 import { cameraStore, fitRect, moveCamera, previewStore, setViewportSize } from "./viewport"
+import { editPointerDown, editPointerMove, editPointerUp, enterVectorEdit, exitVectorEdit, finishPen, movePen, releasePen, startPen, vectorStore, VectorOverlay } from "./vector-editor"
+import { scaleVector } from "./vector-math"
+
+export const LOW_FX_ZOOM = 0.5
+const FX_RULE = "[data-design-world][data-low-fx] [data-fx]{filter:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;mix-blend-mode:normal!important}"
 
 export const MOUNT_BUDGET = 9000
 const DRAG_THRESHOLD = 3
@@ -37,11 +44,15 @@ type Gesture =
       offset: { x: number; y: number }
     }
   | { kind: "resize"; page: number; node: DesignNode; handle: Handle; origin: { x: number; y: number }; abs: Rect; element: HTMLElement | null; flex: boolean; next: Rect }
-  | { kind: "create"; page: number; tool: Exclude<Tool, "select" | "hand">; parent: DesignNode | null; parentAbs: Rect; origin: { x: number; y: number }; current: { x: number; y: number } }
+  | { kind: "create"; page: number; tool: Exclude<Tool, "select" | "hand" | "pen">; parent: DesignNode | null; parentAbs: Rect; origin: { x: number; y: number }; current: { x: number; y: number } }
+  | { kind: "pen" }
+  | { kind: "vector" }
 
 export function applyCameraStyle(world: HTMLElement, labels: HTMLElement, camera: Camera) {
   world.style.transform = `translate3d(${String(camera.x)}px, ${String(camera.y)}px, 0) scale(${String(camera.zoom)})`
   world.style.setProperty("--inv-zoom", String(1 / camera.zoom))
+  const low = camera.zoom < LOW_FX_ZOOM
+  if (low !== world.hasAttribute("data-low-fx")) world.toggleAttribute("data-low-fx", low)
   labels.style.setProperty("--zoom", String(camera.zoom))
   labels.style.setProperty("--cam-x", `${String(camera.x)}px`)
   labels.style.setProperty("--cam-y", `${String(camera.y)}px`)
@@ -98,7 +109,7 @@ const PageLayer = memo(function PageLayer({ summary, entry, live }: { summary: P
   return (
     <div className="absolute top-0 left-0" data-page-id={summary.id}>
       {childrenOf(entry.index, null).map((node) => (
-        <NodeView key={node.id} flexChild={false} index={entry.index} live={live} node={node} page={summary.id} />
+        <NodeView key={node.id} slot={null} index={entry.index} live={live} node={node} page={summary.id} />
       ))}
     </div>
   )
@@ -249,6 +260,8 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
   const tool = designStore.use((state) => state.tool)
   const theme = designStore.use((state) => state.project?.settings.theme ?? "light")
   const projectId = designStore.use((state) => state.project?.id ?? null)
+  const tokenSet = designStore.use((state) => state.project?.settings.tokens)
+  const tokens = useMemo(() => (tokenSet === undefined ? undefined : tokenStyle(tokenSet)), [tokenSet])
   const [culled, setCulled] = useState<Culled>({ full: [], placeholders: [] })
   const [draft, setDraft] = useState<Draft | null>(null)
   const [panning, setPanning] = useState(false)
@@ -333,6 +346,19 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
   useEffect(() => {
     live.current.schedule?.()
   }, [grid])
+
+  const selectionKey = selection.join(",")
+  useEffect(() => {
+    const edit = vectorStore.get().edit
+    if (edit !== null && (edit.page !== activePage || !designStore.get().selection.includes(edit.node))) exitVectorEdit()
+    stopMotion()
+  }, [activePage, selectionKey])
+
+  useEffect(() => stopMotion, [])
+
+  useEffect(() => {
+    if (tool !== "pen" && vectorStore.get().pen !== null) finishPen(false)
+  }, [tool])
 
   const fittedFor = useRef<number | null>(null)
   useEffect(() => {
@@ -444,6 +470,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     }
     if (event.button === 1 || (event.button === 0 && (tool === "hand" || state.space || readOnly))) {
       event.preventDefault()
+      stopMotion()
       event.currentTarget.setPointerCapture(event.pointerId)
       state.gesture = { kind: "pan", x: event.clientX, y: event.clientY, camera: cameraStore.get() }
       setPanning(true)
@@ -451,7 +478,12 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     }
     if (event.button !== 0) return
     event.currentTarget.setPointerCapture(event.pointerId)
+    stopMotion()
     const point = worldPoint(event.clientX, event.clientY)
+    if (editPointerDown(event.target, point)) {
+      state.gesture = { kind: "vector" }
+      return
+    }
     const handle = closestData(event.target, "data-handle")?.dataset.handle as Handle | undefined
     const store = designStore.get()
     if (handle !== undefined && store.activePage !== null) {
@@ -475,6 +507,11 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
         parent = current ?? null
       }
       const parentAbs = parent === null || entry === undefined ? { x: 0, y: 0, width: 0, height: 0 } : (absoluteRect(entry.index, parent.id) as Rect)
+      if (tool === "pen") {
+        startPen(page, parent, parentAbs, point)
+        state.gesture = { kind: "pen" }
+        return
+      }
       state.gesture = { kind: "create", page, tool, parent, parentAbs, origin: point, current: point }
       return
     }
@@ -517,7 +554,18 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       }
     }
     const gesture = state.gesture
-    if (gesture === null) return
+    if (gesture === null) {
+      if (tool === "pen" && vectorStore.get().pen !== null) movePen(worldPoint(event.clientX, event.clientY), event.altKey)
+      return
+    }
+    if (gesture.kind === "pen") {
+      movePen(worldPoint(event.clientX, event.clientY), event.altKey)
+      return
+    }
+    if (gesture.kind === "vector") {
+      editPointerMove(worldPoint(event.clientX, event.clientY), event.altKey)
+      return
+    }
     if (gesture.kind === "pan") {
       moveCamera({ ...gesture.camera, x: gesture.camera.x + event.clientX - gesture.x, y: gesture.camera.y + event.clientY - gesture.y })
       return
@@ -575,6 +623,14 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     if (gesture === null) return
     setDraft(null)
     if (gesture.kind === "pan") return
+    if (gesture.kind === "pen") {
+      releasePen()
+      return
+    }
+    if (gesture.kind === "vector") {
+      editPointerUp()
+      return
+    }
     if (gesture.kind === "marquee") {
       const entry = designStore.get().cache.get(gesture.page)
       if (entry === undefined) return
@@ -609,7 +665,8 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       }
       const { x, y, width, height } = gesture.next
       if (x === gesture.node.x && y === gesture.node.y && width === gesture.node.width && height === gesture.node.height) return
-      commit(gesture.page, [{ op: "update", id: gesture.node.id, set: gesture.flex ? { width, height } : { x, y, width, height } }])
+      const vector = gesture.node.vector == null ? {} : { vector: scaleVector(gesture.node.vector, width, height) }
+      commit(gesture.page, [{ op: "update", id: gesture.node.id, set: gesture.flex ? { width, height, ...vector } : { x, y, width, height, ...vector } }])
       return
     }
     const drawn = rectFromPoints(gesture.origin, gesture.current)
@@ -629,6 +686,10 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
 
   const onDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     if (readOnly) return
+    if (vectorStore.get().pen !== null) {
+      finishPen(false)
+      return
+    }
     const hit = document.elementFromPoint(event.clientX, event.clientY)
     const element = closestData(hit, "data-node-id")
     const page = pageAt(hit, worldPoint(event.clientX, event.clientY))
@@ -640,6 +701,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     if (node === undefined) return
     select([id], page)
     if (node.kind === "text" && !node.locked) setEditing(id)
+    if (node.kind === "vector" && !node.locked) enterVectorEdit(page, node)
   }
 
   const activeEntry = activePage === null ? undefined : cache.get(activePage)
@@ -658,18 +720,21 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       onPointerMove={onPointerMove}
       onPointerUp={finish}
     >
+      <style>{FX_RULE}</style>
       <div ref={worldRef} className={cx("absolute top-0 left-0 origin-top-left", theme === "dark" && "dark")} data-design-world="">
-        {culled.placeholders.map((id) => {
-          const summary = byId.get(id)
-          return summary === undefined ? null : <Placeholder key={id} entry={cache.get(id)} summary={summary} />
-        })}
-        {culled.full.map((id) => {
-          const summary = byId.get(id)
-          const entry = cache.get(id)
-          if (summary === undefined) return null
-          if (entry === undefined) return <Placeholder key={id} entry={undefined} summary={summary} />
-          return <PageLayer key={id} entry={entry} live summary={summary} />
-        })}
+        <div className="absolute top-0 left-0" data-design-tokens="" style={tokens}>
+          {culled.placeholders.map((id) => {
+            const summary = byId.get(id)
+            return summary === undefined ? null : <Placeholder key={id} entry={cache.get(id)} summary={summary} />
+          })}
+          {culled.full.map((id) => {
+            const summary = byId.get(id)
+            const entry = cache.get(id)
+            if (summary === undefined) return null
+            if (entry === undefined) return <Placeholder key={id} entry={undefined} summary={summary} />
+            return <PageLayer key={id} entry={entry} live summary={summary} />
+          })}
+        </div>
         {readOnly ? null : (
           <>
             <SelectionOverlay draft={draft} entry={activeEntry} page={activePage} selection={selection} single={single} worldRef={worldRef} />
@@ -689,6 +754,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
           if (entry === undefined) return <PlaceholderLabel key={id} summary={summary} />
           return <FrameLabels key={id} entry={entry} selection={id === activePage ? selection : EMPTY} summary={summary} />
         })}
+        {readOnly ? null : <VectorOverlay />}
       </div>
     </div>
   )

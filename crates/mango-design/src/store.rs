@@ -92,7 +92,7 @@ pub const KEEP_AUTO_VERSIONS: usize = 20;
 pub const KEEP_NAMED_VERSIONS: usize = 100;
 const MAX_PAGES_PER_READ: usize = 64;
 const READ_BUDGET_BYTES: usize = 8 * 1024 * 1024;
-const MAX_SETTINGS_BYTES: usize = 4096;
+const MAX_SETTINGS_BYTES: usize = 16_384;
 const MAX_DESCRIPTION: usize = 2000;
 const PAGE_GAP: f64 = 160.0;
 const ROW_WIDTH: f64 = 16_000.0;
@@ -146,11 +146,12 @@ pub(crate) fn encode_nodes(nodes: &[Node]) -> Result<String, DesignError> {
 fn settings(text: &str) -> Result<String, DesignError> {
     if text.len() > MAX_SETTINGS_BYTES {
         return Err(DesignError::Limit(
-            "project settings are larger than 4 KiB".to_owned(),
+            "project settings are larger than 16 KiB".to_owned(),
         ));
     }
     let parsed: ProjectSettings = serde_json::from_str(text)
         .map_err(|error| DesignError::Invalid(format!("settings: {error}")))?;
+    crate::ops::validate_tokens(&parsed.tokens)?;
     serde_json::to_string(&parsed).map_err(storage)
 }
 
@@ -197,6 +198,11 @@ pub(crate) fn starter_frame(id: &str, name: &str, breakpoint: Breakpoint) -> Nod
         code: None,
         component: None,
         asset: None,
+        grid_item: None,
+        bindings: None,
+        shader: None,
+        vector: None,
+        motion: None,
     }
 }
 

@@ -1141,5 +1141,1948 @@
         "id": "zz"
       }
     ]
+  },
+  {
+    "name": "grid layout with track lists, gaps and child spans",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "c1",
+        "parent": "a",
+        "name": "c1",
+        "kind": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "c2",
+        "parent": "a",
+        "name": "c2",
+        "kind": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "update",
+        "id": "a",
+        "set": {
+          "layout": {
+            "mode": "grid",
+            "direction": "row",
+            "gap": 8,
+            "padding": [
+              16,
+              16,
+              16,
+              16
+            ],
+            "align": "stretch",
+            "justify": "start",
+            "wrap": false,
+            "columns": "repeat(3, 1fr)",
+            "rows": "120px auto",
+            "autoFlow": "dense",
+            "rowGap": 12,
+            "columnGap": 8
+          }
+        }
+      },
+      {
+        "op": "update",
+        "id": "c1",
+        "set": {
+          "gridItem": {
+            "colSpan": 2,
+            "rowSpan": 1
+          }
+        }
+      }
+    ],
+    "expected": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": {
+          "mode": "grid",
+          "direction": "row",
+          "gap": 8,
+          "padding": [
+            16,
+            16,
+            16,
+            16
+          ],
+          "align": "stretch",
+          "justify": "start",
+          "wrap": false,
+          "columns": "repeat(3, 1fr)",
+          "rows": "120px auto",
+          "autoFlow": "dense",
+          "rowGap": 12,
+          "columnGap": 8
+        },
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "c1",
+        "parent": "a",
+        "name": "c1",
+        "kind": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null,
+        "gridItem": {
+          "colSpan": 2,
+          "rowSpan": 1
+        }
+      },
+      {
+        "id": "c2",
+        "parent": "a",
+        "name": "c2",
+        "kind": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ]
+  },
+  {
+    "name": "masonry layout with a column count",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "c1",
+        "parent": "a",
+        "name": "c1",
+        "kind": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "c2",
+        "parent": "a",
+        "name": "c2",
+        "kind": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "update",
+        "id": "a",
+        "set": {
+          "layout": {
+            "mode": "masonry",
+            "direction": "column",
+            "gap": 0,
+            "padding": [
+              8,
+              8,
+              8,
+              8
+            ],
+            "align": "start",
+            "justify": "start",
+            "wrap": false,
+            "columns": "3",
+            "columnGap": 12,
+            "rowGap": 16
+          }
+        }
+      }
+    ],
+    "expected": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": {
+          "mode": "masonry",
+          "direction": "column",
+          "gap": 0,
+          "padding": [
+            8,
+            8,
+            8,
+            8
+          ],
+          "align": "start",
+          "justify": "start",
+          "wrap": false,
+          "columns": "3",
+          "columnGap": 12,
+          "rowGap": 16
+        },
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "c1",
+        "parent": "a",
+        "name": "c1",
+        "kind": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "c2",
+        "parent": "a",
+        "name": "c2",
+        "kind": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ]
+  },
+  {
+    "name": "typography units, corner radii, shadows, effects and bindings",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "t",
+        "parent": "a",
+        "name": "t",
+        "kind": "text",
+        "x": 0,
+        "y": 0,
+        "width": 240,
+        "height": 32,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": {
+          "content": "Hi",
+          "fontSize": 16,
+          "fontWeight": 400,
+          "lineHeight": 1.4,
+          "align": "left"
+        },
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "update",
+        "id": "t",
+        "set": {
+          "style": {
+            "fill": "var(--color-ink)",
+            "corners": [
+              4,
+              8,
+              12,
+              16
+            ],
+            "shadows": [
+              {
+                "x": 0,
+                "y": 4,
+                "blur": 12,
+                "spread": 0,
+                "color": "rgb(0 0 0 / 0.2)",
+                "inset": false
+              },
+              {
+                "x": 0,
+                "y": 0,
+                "blur": 0,
+                "spread": 1,
+                "color": "#ff6b00",
+                "inset": true
+              }
+            ],
+            "blur": 2,
+            "backdropBlur": 8,
+            "blendMode": "color-dodge"
+          },
+          "text": {
+            "fontSize": 1.5,
+            "fontSizeUnit": "rem",
+            "lineHeight": 24,
+            "lineHeightUnit": "px",
+            "letterSpacing": 0.05,
+            "letterSpacingUnit": "em",
+            "fontFamily": "Inter, system-ui, sans-serif",
+            "fontWeight": 700,
+            "align": "justify",
+            "transform": "uppercase",
+            "decoration": "line-through"
+          },
+          "bindings": {
+            "fontSize": "title",
+            "radius": "md"
+          }
+        }
+      }
+    ],
+    "expected": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "t",
+        "parent": "a",
+        "name": "t",
+        "kind": "text",
+        "x": 0,
+        "y": 0,
+        "width": 240,
+        "height": 32,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "var(--color-ink)",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1,
+          "corners": [
+            4,
+            8,
+            12,
+            16
+          ],
+          "shadows": [
+            {
+              "x": 0,
+              "y": 4,
+              "blur": 12,
+              "spread": 0,
+              "color": "rgb(0 0 0 / 0.2)",
+              "inset": false
+            },
+            {
+              "x": 0,
+              "y": 0,
+              "blur": 0,
+              "spread": 1,
+              "color": "#ff6b00",
+              "inset": true
+            }
+          ],
+          "blur": 2,
+          "backdropBlur": 8,
+          "blendMode": "color-dodge"
+        },
+        "frame": null,
+        "layout": null,
+        "text": {
+          "content": "Hi",
+          "fontSize": 1.5,
+          "fontWeight": 700,
+          "lineHeight": 24,
+          "align": "justify",
+          "fontSizeUnit": "rem",
+          "lineHeightUnit": "px",
+          "letterSpacing": 0.05,
+          "letterSpacingUnit": "em",
+          "fontFamily": "Inter, system-ui, sans-serif",
+          "transform": "uppercase",
+          "decoration": "line-through"
+        },
+        "code": null,
+        "component": null,
+        "asset": null,
+        "bindings": {
+          "fontSize": "title",
+          "radius": "md"
+        }
+      }
+    ]
+  },
+  {
+    "name": "gradient fill replaces a color and null clears shadows",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "t",
+        "parent": "a",
+        "name": "t",
+        "kind": "text",
+        "x": 0,
+        "y": 0,
+        "width": 240,
+        "height": 32,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "var(--color-ink)",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1,
+          "corners": [
+            4,
+            8,
+            12,
+            16
+          ],
+          "shadows": [
+            {
+              "x": 0,
+              "y": 4,
+              "blur": 12,
+              "spread": 0,
+              "color": "rgb(0 0 0 / 0.2)",
+              "inset": false
+            },
+            {
+              "x": 0,
+              "y": 0,
+              "blur": 0,
+              "spread": 1,
+              "color": "#ff6b00",
+              "inset": true
+            }
+          ],
+          "blur": 2,
+          "backdropBlur": 8,
+          "blendMode": "color-dodge"
+        },
+        "frame": null,
+        "layout": null,
+        "text": {
+          "content": "Hi",
+          "fontSize": 1.5,
+          "fontWeight": 700,
+          "lineHeight": 24,
+          "align": "justify",
+          "fontSizeUnit": "rem",
+          "lineHeightUnit": "px",
+          "letterSpacing": 0.05,
+          "letterSpacingUnit": "em",
+          "fontFamily": "Inter, system-ui, sans-serif",
+          "transform": "uppercase",
+          "decoration": "line-through"
+        },
+        "code": null,
+        "component": null,
+        "asset": null,
+        "bindings": {
+          "fontSize": "title",
+          "radius": "md"
+        }
+      }
+    ],
+    "ops": [
+      {
+        "op": "update",
+        "id": "t",
+        "set": {
+          "style": {
+            "fill": "linear-gradient(135deg, #ff6b00 0%, #7c3aed 100%)",
+            "shadows": null
+          }
+        }
+      }
+    ],
+    "expected": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "t",
+        "parent": "a",
+        "name": "t",
+        "kind": "text",
+        "x": 0,
+        "y": 0,
+        "width": 240,
+        "height": 32,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "linear-gradient(135deg, #ff6b00 0%, #7c3aed 100%)",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1,
+          "corners": [
+            4,
+            8,
+            12,
+            16
+          ],
+          "shadows": null,
+          "blur": 2,
+          "backdropBlur": 8,
+          "blendMode": "color-dodge"
+        },
+        "frame": null,
+        "layout": null,
+        "text": {
+          "content": "Hi",
+          "fontSize": 1.5,
+          "fontWeight": 700,
+          "lineHeight": 24,
+          "align": "justify",
+          "fontSizeUnit": "rem",
+          "lineHeightUnit": "px",
+          "letterSpacing": 0.05,
+          "letterSpacingUnit": "em",
+          "fontFamily": "Inter, system-ui, sans-serif",
+          "transform": "uppercase",
+          "decoration": "line-through"
+        },
+        "code": null,
+        "component": null,
+        "asset": null,
+        "bindings": {
+          "fontSize": "title",
+          "radius": "md"
+        }
+      }
+    ]
+  },
+  {
+    "name": "vector paths, shaders and motion specs insert and merge",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "v",
+          "parent": "a",
+          "name": "v",
+          "kind": "vector",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": {
+              "color": "#111214",
+              "width": 2,
+              "style": "dashed"
+            },
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null,
+          "vector": {
+            "viewBox": {
+              "width": 100,
+              "height": 100
+            },
+            "paths": [
+              {
+                "id": "p1",
+                "closed": true,
+                "points": [
+                  {
+                    "x": 0,
+                    "y": 0,
+                    "pointType": "corner"
+                  },
+                  {
+                    "x": 100,
+                    "y": 0,
+                    "inHandle": {
+                      "x": 80,
+                      "y": -20
+                    },
+                    "outHandle": {
+                      "x": 120,
+                      "y": 20
+                    },
+                    "pointType": "symmetric"
+                  },
+                  {
+                    "x": 50,
+                    "y": 100,
+                    "pointType": "smooth"
+                  }
+                ]
+              }
+            ],
+            "fillRule": "evenodd",
+            "strokeLinecap": "round",
+            "strokeLinejoin": "round",
+            "strokeDasharray": "4 2"
+          },
+          "motion": {
+            "name": "Draw",
+            "preset": "svg_draw",
+            "trigger": "mount",
+            "durationMs": 1200,
+            "delayMs": 0,
+            "iterations": 1,
+            "direction": "normal",
+            "easing": "ease_in_out",
+            "overshoot": 0,
+            "svgDraw": [
+              0,
+              1
+            ],
+            "opacity": [
+              0,
+              1
+            ]
+          }
+        }
+      },
+      {
+        "op": "insert",
+        "node": {
+          "id": "s",
+          "parent": "a",
+          "name": "s",
+          "kind": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null,
+          "shader": {
+            "enabled": true,
+            "preset": "liquid_glass",
+            "refract": 60,
+            "depth": 40,
+            "chroma": 30,
+            "frost": 20,
+            "tint": "#ffffff",
+            "opacity": 0.9,
+            "speed": 1
+          }
+        }
+      },
+      {
+        "op": "update",
+        "id": "s",
+        "set": {
+          "shader": {
+            "preset": "custom",
+            "fragmentSource": "void main(){gl_FragColor=vec4(u_warp);}",
+            "uniforms": {
+              "warp": 0.5
+            }
+          },
+          "motion": {
+            "name": "Shimmer",
+            "preset": "glass_shimmer",
+            "trigger": "loop",
+            "durationMs": 2400,
+            "delayMs": 0,
+            "iterations": 0,
+            "direction": "alternate",
+            "easing": "spring",
+            "overshoot": 40,
+            "scale": [
+              1,
+              1.05
+            ],
+            "translateY": [
+              0,
+              -4
+            ],
+            "rotate": [
+              0,
+              2
+            ],
+            "blur": [
+              0,
+              0
+            ]
+          }
+        }
+      }
+    ],
+    "expected": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      },
+      {
+        "id": "v",
+        "parent": "a",
+        "name": "v",
+        "kind": "vector",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": {
+            "color": "#111214",
+            "width": 2,
+            "style": "dashed"
+          },
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null,
+        "vector": {
+          "viewBox": {
+            "width": 100,
+            "height": 100
+          },
+          "paths": [
+            {
+              "id": "p1",
+              "closed": true,
+              "points": [
+                {
+                  "x": 0,
+                  "y": 0,
+                  "pointType": "corner"
+                },
+                {
+                  "x": 100,
+                  "y": 0,
+                  "inHandle": {
+                    "x": 80,
+                    "y": -20
+                  },
+                  "outHandle": {
+                    "x": 120,
+                    "y": 20
+                  },
+                  "pointType": "symmetric"
+                },
+                {
+                  "x": 50,
+                  "y": 100,
+                  "pointType": "smooth"
+                }
+              ]
+            }
+          ],
+          "fillRule": "evenodd",
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round",
+          "strokeDasharray": "4 2"
+        },
+        "motion": {
+          "name": "Draw",
+          "preset": "svg_draw",
+          "trigger": "mount",
+          "durationMs": 1200,
+          "delayMs": 0,
+          "iterations": 1,
+          "direction": "normal",
+          "easing": "ease_in_out",
+          "overshoot": 0,
+          "svgDraw": [
+            0,
+            1
+          ],
+          "opacity": [
+            0,
+            1
+          ]
+        }
+      },
+      {
+        "id": "s",
+        "parent": "a",
+        "name": "s",
+        "kind": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 100,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": null,
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": null,
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null,
+        "shader": {
+          "enabled": true,
+          "preset": "custom",
+          "refract": 60,
+          "depth": 40,
+          "chroma": 30,
+          "frost": 20,
+          "tint": "#ffffff",
+          "opacity": 0.9,
+          "speed": 1,
+          "fragmentSource": "void main(){gl_FragColor=vec4(u_warp);}",
+          "uniforms": {
+            "warp": 0.5
+          }
+        },
+        "motion": {
+          "name": "Shimmer",
+          "preset": "glass_shimmer",
+          "trigger": "loop",
+          "durationMs": 2400,
+          "delayMs": 0,
+          "iterations": 0,
+          "direction": "alternate",
+          "easing": "spring",
+          "overshoot": 40,
+          "scale": [
+            1,
+            1.05
+          ],
+          "translateY": [
+            0,
+            -4
+          ],
+          "rotate": [
+            0,
+            2
+          ],
+          "blur": [
+            0,
+            0
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "name": "masonry columns out of range fail",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "update",
+        "id": "a",
+        "set": {
+          "layout": {
+            "mode": "masonry",
+            "direction": "column",
+            "gap": 0,
+            "padding": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "align": "start",
+            "justify": "start",
+            "wrap": false,
+            "columns": "20"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "svgDraw on a non-vector node fails",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "r",
+          "parent": "a",
+          "name": "r",
+          "kind": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null,
+          "motion": {
+            "name": "",
+            "preset": "svg_draw",
+            "trigger": "mount",
+            "durationMs": 800,
+            "delayMs": 0,
+            "iterations": 1,
+            "direction": "normal",
+            "easing": "ease",
+            "overshoot": 0,
+            "svgDraw": [
+              0,
+              1
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a vector node without paths fails",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "v",
+          "parent": "a",
+          "name": "v",
+          "kind": "vector",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null
+        }
+      }
+    ]
+  },
+  {
+    "name": "shader values out of range fail",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "s",
+          "parent": "a",
+          "name": "s",
+          "kind": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null,
+          "shader": {
+            "enabled": true,
+            "preset": "glass",
+            "refract": 150,
+            "depth": 50,
+            "chroma": 50,
+            "frost": 50,
+            "tint": "#ffffff",
+            "opacity": 1,
+            "speed": 1
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "custom shader source over the cap fails",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "s",
+          "parent": "a",
+          "name": "s",
+          "kind": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null,
+          "shader": {
+            "enabled": true,
+            "preset": "custom",
+            "refract": 50,
+            "depth": 50,
+            "chroma": 50,
+            "frost": 50,
+            "tint": "#ffffff",
+            "opacity": 1,
+            "speed": 1,
+            "fragmentSource": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "unknown binding keys fail",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "r",
+          "parent": "a",
+          "name": "r",
+          "kind": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null,
+          "bindings": {
+            "width": "space-4"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "gradients with urls fail",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "r",
+          "parent": "a",
+          "name": "r",
+          "kind": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": "linear-gradient(url(x), red)",
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null
+        }
+      }
+    ]
+  },
+  {
+    "name": "more than eight shadows fail",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "r",
+          "parent": "a",
+          "name": "r",
+          "kind": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1,
+            "shadows": [
+              {
+                "x": 0,
+                "y": 1,
+                "blur": 2,
+                "spread": 0,
+                "color": "#000000",
+                "inset": false
+              },
+              {
+                "x": 0,
+                "y": 1,
+                "blur": 2,
+                "spread": 0,
+                "color": "#000000",
+                "inset": false
+              },
+              {
+                "x": 0,
+                "y": 1,
+                "blur": 2,
+                "spread": 0,
+                "color": "#000000",
+                "inset": false
+              },
+              {
+                "x": 0,
+                "y": 1,
+                "blur": 2,
+                "spread": 0,
+                "color": "#000000",
+                "inset": false
+              },
+              {
+                "x": 0,
+                "y": 1,
+                "blur": 2,
+                "spread": 0,
+                "color": "#000000",
+                "inset": false
+              },
+              {
+                "x": 0,
+                "y": 1,
+                "blur": 2,
+                "spread": 0,
+                "color": "#000000",
+                "inset": false
+              },
+              {
+                "x": 0,
+                "y": 1,
+                "blur": 2,
+                "spread": 0,
+                "color": "#000000",
+                "inset": false
+              },
+              {
+                "x": 0,
+                "y": 1,
+                "blur": 2,
+                "spread": 0,
+                "color": "#000000",
+                "inset": false
+              },
+              {
+                "x": 0,
+                "y": 1,
+                "blur": 2,
+                "spread": 0,
+                "color": "#000000",
+                "inset": false
+              }
+            ]
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null
+        }
+      }
+    ]
+  },
+  {
+    "name": "motion durations below 50 ms fail",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "r",
+          "parent": "a",
+          "name": "r",
+          "kind": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": null,
+          "code": null,
+          "component": null,
+          "asset": null,
+          "motion": {
+            "name": "",
+            "preset": "fade_in",
+            "trigger": "mount",
+            "durationMs": 20,
+            "delayMs": 0,
+            "iterations": 1,
+            "direction": "normal",
+            "easing": "ease",
+            "overshoot": 0
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "pixel line heights below 1 fail",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "name": "a",
+        "kind": "frame",
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 900,
+        "visible": true,
+        "locked": false,
+        "style": {
+          "fill": "#ffffff",
+          "stroke": null,
+          "radius": 0,
+          "opacity": 1
+        },
+        "frame": {
+          "breakpoint": "desktop",
+          "clip": true
+        },
+        "layout": null,
+        "text": null,
+        "code": null,
+        "component": null,
+        "asset": null
+      }
+    ],
+    "ops": [
+      {
+        "op": "insert",
+        "node": {
+          "id": "t2",
+          "parent": "a",
+          "name": "t2",
+          "kind": "text",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100,
+          "visible": true,
+          "locked": false,
+          "style": {
+            "fill": null,
+            "stroke": null,
+            "radius": 0,
+            "opacity": 1
+          },
+          "frame": null,
+          "layout": null,
+          "text": {
+            "content": "x",
+            "fontSize": 16,
+            "fontWeight": 400,
+            "lineHeight": 0.5,
+            "lineHeightUnit": "px",
+            "align": "left"
+          },
+          "code": null,
+          "component": null,
+          "asset": null
+        }
+      }
+    ]
   }
 ]
