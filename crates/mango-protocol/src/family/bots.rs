@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 18;
+    const VERSION: u16 = 19;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -20,6 +20,8 @@ pub struct BotId(pub u64);
 pub struct Avatar {
     pub shape: String,
     pub color: String,
+    #[serde(default)]
+    pub eyes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1090,6 +1092,30 @@ mod tests {
     }
 
     #[test]
+    fn avatar_eyes_roundtrip_through_postcard() {
+        for eyes in [None, Some("wink".to_owned())] {
+            let spec = BotSpec {
+                name: "Pip".to_owned(),
+                avatar: Avatar {
+                    shape: "petal".to_owned(),
+                    color: "#ff6a1a".to_owned(),
+                    eyes: eyes.clone(),
+                },
+                provider: "demo".to_owned(),
+                model: None,
+                effort: None,
+                soul: String::new(),
+                instructions: String::new(),
+                workspace: None,
+                extra_args: String::new(),
+            };
+            let decoded: BotSpec =
+                postcard::from_bytes(&postcard::to_stdvec(&spec).unwrap()).unwrap();
+            assert_eq!(decoded, spec);
+        }
+    }
+
+    #[test]
     fn postcard_discriminants_stay_stable() {
         assert_eq!(postcard::to_stdvec(&BotsRequest::List).unwrap(), vec![0]);
         assert_eq!(
@@ -1155,6 +1181,7 @@ mod tests {
             from_avatar: Some(Avatar {
                 shape: "bolt".to_owned(),
                 color: "#22aa88".to_owned(),
+                eyes: None,
             }),
             message: "ping from mac".to_owned(),
         };
@@ -1228,6 +1255,7 @@ mod tests {
             avatar: Avatar {
                 shape: "mug".to_owned(),
                 color: "#ff6a1a".to_owned(),
+                eyes: None,
             },
             provider: "demo".to_owned(),
             model: Some("m1".to_owned()),
@@ -1443,6 +1471,7 @@ mod tests {
             avatar: Some(Avatar {
                 shape: "mug".to_owned(),
                 color: "#ff6a1a".to_owned(),
+                eyes: None,
             }),
         };
         let encoded = postcard::to_stdvec(&peer).unwrap();

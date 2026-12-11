@@ -1,6 +1,6 @@
 import { RiApps2Line, RiKanbanView2, RiRobot2Line, RiShapesLine, type RemixiconComponentType } from "@remixicon/react"
 
-import { viewStore, type View } from "@/state/view"
+import { agentsViewStore, viewStore, type View } from "@/state/view"
 import { cx } from "@/utils/cx"
 
 export type SidebarTab = "agents" | "tasks" | "apps" | "design"
@@ -30,8 +30,8 @@ export function sidebarTab(view: string): SidebarTab {
 }
 
 export function selectSidebarTab(tab: SidebarTab) {
-  if (sidebarTab(viewStore.get()) === tab) return
-  viewStore.set(TABS.find((entry) => entry.id === tab)?.view ?? "terminals")
+  const target = tab === "agents" ? agentsViewStore.get() : (TABS.find((entry) => entry.id === tab)?.view ?? "terminals")
+  viewStore.set(target)
 }
 
 export function thumbWidth(count: number): string {

@@ -22,10 +22,19 @@ export type WorkspaceView = Exclude<View, "settings">
 
 export const workspaceViewStore = createStore<WorkspaceView>("terminals")
 
+export type AgentsView = Extract<View, "terminals" | "bots">
+
+export const agentsViewStore = createStore<AgentsView>("terminals")
+
 viewStore.subscribe(() => {
   const view = viewStore.get()
   if (view !== "settings") workspaceViewStore.set(view)
+  if (view === "terminals" || view === "bots") agentsViewStore.set(view)
 })
+
+export function toggleView(target: View) {
+  viewStore.set(viewStore.get() === target ? agentsViewStore.get() : target)
+}
 
 export function closeSettings() {
   viewStore.set(workspaceViewStore.get())

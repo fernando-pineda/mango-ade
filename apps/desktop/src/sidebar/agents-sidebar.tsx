@@ -17,7 +17,7 @@ import { ModsMachines } from "@/mods/machines"
 import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
 import { hasDisplay, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
-import { viewStore } from "@/state/view"
+import { toggleView, viewStore } from "@/state/view"
 import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
 import { TasksSidebar } from "@/tasks/tasks-sidebar"
 import { showScheduledSection } from "@/tasks/tasks-view"
@@ -138,8 +138,8 @@ function SidebarFooter() {
     <SidebarFooterNav
       machines={<ModsMachines places={places} />}
       places={places}
-      onSelect={(view, active) => {
-        viewStore.set(active ? "terminals" : view)
+      onSelect={(view) => {
+        toggleView(view)
       }}
     />
   )

@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from "react"
+import { useId, useMemo, useState, type ReactNode } from "react"
 
+import { AgentCreator, AgentCreatorCard, AgentCreatorRow } from "@/components/application/agent-creator/agent-creator"
 import { Button } from "@/components/base/buttons/button"
 import { PendingGlyph } from "@/components/pending-glyph"
 import { Input } from "@/components/base/input/input"
@@ -11,16 +12,15 @@ import type { PlaceId } from "@/lib/ipc"
 import { cx } from "@/utils/cx"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
-import { AvatarPicker } from "./avatar-picker"
-import { DEFAULT_AVATAR } from "./avatar-model"
-import { BotAvatar } from "./bot-avatar"
-import { botEditorStore, usableProviders } from "./store"
+import { AVATAR_COLORS, DEFAULT_AVATAR, avatarConfig, avatarHex, resolveEyes } from "./avatar-model"
+import { botEditorStore, botSidebarStore, usableProviders } from "./store"
 import { saveBot, type Bot, type BotSpec, type Provider } from "./ipc"
 
 export type BotFormFields = {
   name: string
   shape: string
   color: string
+  eyes: string
   provider: string
   soul: string
   workspace: string
@@ -31,7 +31,7 @@ export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): Bot
   const kept = editing?.spec.provider === fields.provider ? editing.spec : null
   return {
     name: fields.name.trim(),
-    avatar: { shape: fields.shape, color: fields.color },
+    avatar: { shape: fields.shape, color: fields.color, eyes: fields.eyes },
     provider: fields.provider,
     model: kept?.model ?? null,
     effort: kept?.effort ?? null,
@@ -40,6 +40,19 @@ export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): Bot
     workspace: fields.workspace === "" ? null : fields.workspace,
     extra_args: fields.extraArgs.trim(),
   }
+}
+
+export function specChanged(saved: BotSpec, next: BotSpec): boolean {
+  return (
+    saved.name !== next.name ||
+    saved.avatar.shape !== next.avatar.shape ||
+    saved.avatar.color !== next.avatar.color ||
+    resolveEyes(saved.avatar.eyes) !== resolveEyes(next.avatar.eyes) ||
+    saved.provider !== next.provider ||
+    saved.soul !== next.soul ||
+    (saved.workspace ?? null) !== next.workspace ||
+    saved.extra_args !== next.extra_args
+  )
 }
 
 function FieldHint({ children }: { children: ReactNode }) {
@@ -59,6 +72,7 @@ export function NoReadyProvider({ className }: { className?: string }) {
 
 function manageProviders() {
   botEditorStore.set(null)
+  botSidebarStore.set(false)
   settingsSectionStore.set("providers")
   viewStore.set("settings")
 }
@@ -86,20 +100,34 @@ export function providerReason(status: Provider["status"]): string | null {
   }
 }
 
+function PanelBody({ className, children }: { className?: string; children: ReactNode }) {
+  return <div className={className}>{children}</div>
+}
+
+function PanelFooter({ children }: { children: ReactNode }) {
+  return <div className="mt-3 flex justify-end">{children}</div>
+}
+
 export function BotForm({
   place,
   editing,
   providers,
+  variant = "modal",
   onSaved,
 }: {
   place: PlaceId
   editing: Bot | null
   providers: readonly Provider[]
+  variant?: "modal" | "panel"
   onSaved: (bot: Bot) => void
 }) {
+  const panel = variant === "panel"
+  const Body = panel ? PanelBody : ModalBody
+  const Footer = panel ? PanelFooter : ModalFooter
   const [name, setName] = useState(editing?.spec.name ?? "")
   const [shape, setShape] = useState(editing?.spec.avatar.shape ?? DEFAULT_AVATAR.shape)
   const [color, setColor] = useState(editing?.spec.avatar.color ?? DEFAULT_AVATAR.color)
+  const [eyes, setEyes] = useState<string>(resolveEyes(editing?.spec.avatar.eyes))
   const [provider, setProvider] = useState(editing?.spec.provider ?? firstUsable(providers))
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
@@ -107,17 +135,22 @@ export function BotForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const close = useModalClose()
+  const id = useId()
+  const config = useMemo(() => avatarConfig({ shape, color, eyes }, "idle"), [shape, color, eyes])
   const home = usePlaceHome(place)
   const chosen = providers.find((candidate) => candidate.id === provider)
   const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
-  const ready = name.trim() !== "" && chosen?.status.state === "ready" && !busy
+  const spec = botSpecFromForm(editing, { name, shape, color, eyes, provider, soul, workspace, extraArgs })
+  const changed = editing === null || specChanged(editing.spec, spec)
+  const ready = name.trim() !== "" && chosen?.status.state === "ready" && changed && !busy
 
   const submit = async () => {
     if (!ready) return
     setBusy(true)
     setError(null)
     try {
-      onSaved(await saveBot(place, editing?.id ?? null, botSpecFromForm(editing, { name, shape, color, provider, soul, workspace, extraArgs })))
+      onSaved(await saveBot(place, editing?.id ?? null, spec))
+      if (panel) setBusy(false)
     } catch (failure) {
       setError(String(failure))
       setBusy(false)
@@ -132,82 +165,97 @@ export function BotForm({
         void submit()
       }}
     >
-      <ModalBody className="flex flex-col gap-4">
-        <div className="flex items-center gap-4">
-          <BotAvatar avatar={{ shape, color }} className="rounded-3xl bg-background-secondary-default" size={112} />
-          <div className="min-w-0 flex-1">
-            <Input autoFocus label="Name" name="name" placeholder="Pip" value={name} onChange={setName} />
-          </div>
-        </div>
-        <AvatarPicker color={color} shape={shape} onColorChange={setColor} onShapeChange={setShape} />
-        <div className="flex flex-col gap-1">
-          <Select
-            aria-label="Provider"
-            disabledKeys={listed.filter((option) => providerReason(option.status) !== null).map((option) => option.id)}
-            label="Provider"
-            placeholder="Choose a provider"
-            value={provider === "" ? null : provider}
-            onChange={(next) => {
-              if (typeof next !== "string") return
-              setProvider(next)
-            }}
-          >
-            {listed.map((option) => {
-              const reason = providerReason(option.status)
-              return (
-                <SelectItem key={option.id} id={option.id} textValue={option.label}>
-                  <span className="flex min-w-0 flex-col">
-                    <span>{option.label}</span>
-                    {reason === null ? null : <span className="text-body-2-regular text-text-secondary">{reason}</span>}
-                  </span>
-                </SelectItem>
-              )
-            })}
-          </Select>
-          <button className="w-fit text-body-2-medium text-text-secondary hover:text-text-primary" type="button" onClick={manageProviders}>
-            Manage providers
-          </button>
-        </div>
-        <div className="flex flex-col gap-1.5" data-bot-field="workspace">
-          <span className="text-body-medium text-text-primary">Project folder</span>
-          <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1">
-              <DirectoryField emptyLabel="No project folder" home={home} place={place} value={workspace} onValueChange={setWorkspace} />
+      <Body className="flex flex-col">
+        <AgentCreator
+          color={avatarHex(color)}
+          config={config}
+          label={name.trim() === "" ? "New agent" : name.trim()}
+          swatches={AVATAR_COLORS}
+          onColorChange={setColor}
+          onEyesChange={setEyes}
+          onShapeChange={setShape}
+        >
+          <AgentCreatorCard>
+            <AgentCreatorRow htmlFor={`${id}-name`} label="Name">
+              <Input autoFocus={!panel} id={`${id}-name`} name="name" placeholder="Pip" size="small" value={name} onChange={setName} />
+            </AgentCreatorRow>
+            <AgentCreatorRow label="Provider">
+              <div className="flex flex-col items-start gap-1">
+                <Select
+                  aria-label="Provider"
+                  className="w-full"
+                  disabledKeys={listed.filter((option) => providerReason(option.status) !== null).map((option) => option.id)}
+                  placeholder="Choose a provider"
+                  size="sm"
+                  value={provider === "" ? null : provider}
+                  onChange={(next) => {
+                    if (typeof next !== "string") return
+                    setProvider(next)
+                  }}
+                >
+                  {listed.map((option) => {
+                    const reason = providerReason(option.status)
+                    return (
+                      <SelectItem key={option.id} id={option.id} textValue={option.label}>
+                        <span className="flex min-w-0 flex-col">
+                          <span>{option.label}</span>
+                          {reason === null ? null : <span className="text-body-2-regular text-text-secondary">{reason}</span>}
+                        </span>
+                      </SelectItem>
+                    )
+                  })}
+                </Select>
+                <button className="w-fit text-body-2-medium text-text-secondary hover:text-text-primary" type="button" onClick={manageProviders}>
+                  Manage providers
+                </button>
+              </div>
+            </AgentCreatorRow>
+          </AgentCreatorCard>
+          <AgentCreatorCard className="flex flex-col gap-4 p-3">
+            <div className="flex flex-col gap-1.5" data-bot-field="workspace">
+              <span className="text-body-medium text-text-primary">Project folder</span>
+              <div className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <DirectoryField emptyLabel="No project folder" home={home} place={place} value={workspace} onValueChange={setWorkspace} />
+                </div>
+                {workspace === "" ? null : (
+                  <Button variant="quiet" size="small" onClick={() => { setWorkspace("") }}>
+                    Clear
+                  </Button>
+                )}
+              </div>
+              <FieldHint>The agent works here, and its memory, wiki and new workers default to this folder.</FieldHint>
             </div>
-            {workspace === "" ? null : (
-              <Button variant="quiet" size="small" onClick={() => { setWorkspace("") }}>
-                Clear
-              </Button>
-            )}
-          </div>
-          <FieldHint>The agent works here, and its memory, wiki and new workers default to this folder.</FieldHint>
-        </div>
-        <Textarea label="Soul" name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={setSoul} />
-        <Input
-          autoCapitalize="off"
-          autoCorrect="off"
-          hint="Extra arguments for the provider CLI, split like a shell line with quotes respected. They are added after the agent's own arguments."
-          label="Additional parameters"
-          name="extra_args"
-          placeholder="--model glm-5 --settings ./glm.json"
-          spellCheck="false"
-          value={extraArgs}
-          onChange={setExtraArgs}
-        />
-      </ModalBody>
+            <Textarea label="Soul" name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={setSoul} />
+            <Input
+              autoCapitalize="off"
+              autoCorrect="off"
+              hint="Extra arguments for the provider CLI, split like a shell line with quotes respected. They are added after the agent's own arguments."
+              label="Additional parameters"
+              name="extra_args"
+              placeholder="--model glm-5 --settings ./glm.json"
+              spellCheck="false"
+              value={extraArgs}
+              onChange={setExtraArgs}
+            />
+          </AgentCreatorCard>
+        </AgentCreator>
+      </Body>
       {error !== null ? (
-        <p className="break-words px-4 pt-2 text-text-destructive" role="alert">
+        <p className={cx("break-words pt-2 text-text-destructive", !panel && "px-4")} role="alert">
           {error}
         </p>
       ) : null}
-      <ModalFooter>
-        <Button variant="secondary" onClick={close}>
-          Cancel
-        </Button>
+      <Footer>
+        {panel ? null : (
+          <Button variant="secondary" onClick={close}>
+            Cancel
+          </Button>
+        )}
         <Button aria-busy={busy || undefined} disabled={!ready || busy} leadingIcon={busy ? PendingGlyph : undefined} type="submit">
           {busy ? "Saving…" : editing === null ? "Create agent" : "Save"}
         </Button>
-      </ModalFooter>
+      </Footer>
     </form>
   )
 }
@@ -231,8 +279,9 @@ export function BotDialog({
   onOpenChange: (open: boolean) => void
   onSaved: (bot: Bot) => void
 }) {
+  const showsForm = place !== undefined && providers !== null && (editing !== null || usableProviders(providers).length > 0)
   return (
-    <Modal className="max-h-[calc(100dvh-2rem)]" isOpen={open} size="md" onOpenChange={onOpenChange}>
+    <Modal className={cx("max-h-[calc(100dvh-2rem)]", showsForm && "max-sm:h-full")} isOpen={open} size="md" onOpenChange={onOpenChange}>
       <ModalHeader title={editing === null ? "New persistent agent" : `Edit ${editing.spec.name}`}>
         {placePicker}
       </ModalHeader>

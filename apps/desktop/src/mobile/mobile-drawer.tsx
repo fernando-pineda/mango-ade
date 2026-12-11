@@ -40,7 +40,7 @@ import { SidebarFooterNav } from "@/sidebar/sidebar-footer"
 import { SidebarTabs, sidebarPanelId, sidebarTabId } from "@/sidebar/sidebar-tabs"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
-import { viewStore } from "@/state/view"
+import { toggleView, viewStore } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 import { TasksSidebar } from "@/tasks/tasks-sidebar"
 import { useTaskBoard } from "@/tasks/use-task-board"
@@ -273,7 +273,7 @@ function DrawerBotRow({
               variant={action.destructive ? "destructive" : undefined}
               onClick={() => {
                 action.run()
-                if (action.id === "worker") onClose()
+                if (action.id === "worker" || action.id === "edit") onClose()
               }}
             >
               {action.label}
@@ -622,7 +622,8 @@ function MobileDrawerContent({
                 places={remotes}
                 touch
                 onSelect={(id) => {
-                  viewStore.set(id)
+                  if (id === "vault") toggleView(id)
+                  else viewStore.set(id)
                   onClose()
                 }}
               />

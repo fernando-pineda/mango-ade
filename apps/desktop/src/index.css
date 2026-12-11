@@ -65,6 +65,14 @@
   -webkit-overflow-scrolling: touch;
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 html[data-mobile-shell="true"],
 html[data-mobile-shell="true"] body,
 html[data-mobile-shell="true"] #root {

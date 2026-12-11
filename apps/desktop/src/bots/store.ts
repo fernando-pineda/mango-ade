@@ -366,6 +366,13 @@ export function showBot(place: PlaceId, bot: number) {
   markBotViewed(place, bot)
 }
 
+export const botSidebarStore = createStore(false)
+
+export function editBot(place: PlaceId, bot: number) {
+  showBot(place, bot)
+  botSidebarStore.set(true)
+}
+
 export function openBotTarget(
   places: readonly PlaceSnapshot[],
   target: string,

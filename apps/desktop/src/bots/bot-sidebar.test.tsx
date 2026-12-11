@@ -455,209 +455,148 @@ const harness = vi.hoisted(() => {
   return { doc, container }
 })
 
-import { DropdownMenu } from "@/components/base/dropdown-menu/dropdown-menu"
-
-import { BotHeaderActions } from "./bot-view"
-import { BotHeaderMenu, BotHeaderMenuItems } from "./header-menu"
+import type { Bot, Provider } from "./ipc"
+import { BotSidebarPanel, BotSidebarToggle } from "./bot-sidebar"
+import { botMenuActions } from "./bot-row"
+import { botSidebarStore, shownBotStore } from "./store"
+import { viewStore } from "@/state/view"
 
 const noop = () => {}
 
-describe("BotHeaderMenu", () => {
-  afterAll(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    vi.unstubAllGlobals()
+const BOT: Bot = {
+  id: 4,
+  spec: {
+    name: "ReleaseBot",
+    avatar: { shape: "star", color: "#2f7d6b" },
+    provider: "demo",
+    model: null,
+    effort: null,
+    soul: "Direct and calm.",
+    instructions: "",
+    workspace: null,
+    extra_args: "",
+  },
+}
+
+const PROVIDERS: readonly Provider[] = [{ id: "demo", label: "Demo Provider", status: { state: "ready" } }]
+
+function handlers() {
+  return { onOpenTasks: vi.fn(), onOpenScreen: vi.fn(), onClearSession: vi.fn(), onDeleteBot: vi.fn() }
+}
+
+afterAll(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  vi.unstubAllGlobals()
+})
+
+describe("BotSidebarToggle", () => {
+  it("replaces the Actions menu with a single accessible panel toggle", () => {
+    const closed = renderToStaticMarkup(<BotSidebarToggle open={false} onToggle={noop} />)
+    expect(closed).toContain('data-bot-actions-trigger=""')
+    expect(closed).toContain('aria-label="Agent panel"')
+    expect(closed).toContain('aria-expanded="false"')
+    expect(closed).not.toContain("Actions")
+    expect(closed).not.toContain('aria-haspopup="menu"')
+
+    expect(renderToStaticMarkup(<BotSidebarToggle open onToggle={noop} />)).toContain('aria-expanded="true"')
   })
+})
 
-  it("removes loose header action buttons and renders a single accessible menu trigger", () => {
-    const actionsHtml = renderToStaticMarkup(
-      <BotHeaderActions
-        onDeleteBot={noop}
-        onEditBot={noop}
-        onOpenTasks={noop}
-      />,
-    )
-
-    expect(actionsHtml).toContain('data-bot-actions-trigger=""')
-    expect(actionsHtml).toContain('aria-label="Agent actions"')
-    expect(actionsHtml).toContain('aria-expanded="false"')
-    expect(actionsHtml).toContain('aria-haspopup="menu"')
-    expect(actionsHtml).not.toContain('aria-label="View screen"')
-    expect(actionsHtml).not.toContain("data-connect-mcps")
-    expect(actionsHtml).not.toContain("data-automated-tasks")
-    expect(actionsHtml).not.toContain("Connect MCPs")
-    expect(actionsHtml).not.toContain("Local MCPs")
-    expect(actionsHtml).not.toContain("Scheduled tasks")
-    expect(actionsHtml).not.toContain("Automated tasks")
-    expect(actionsHtml).not.toContain('aria-label="Edit agent"')
-    expect(actionsHtml).not.toContain('aria-label="Delete agent"')
-  })
-
-  it("exposes Scheduled tasks, Edit agent, and destructive Delete agent when open", () => {
+describe("BotSidebarPanel", () => {
+  it("stacks agent editing, the browser and the actions with Delete agent last", () => {
     const html = renderToStaticMarkup(
-      <DropdownMenu open>
-        <BotHeaderMenuItems
-          onDeleteBot={noop}
-          onEditBot={noop}
-          onOpenTasks={noop}
-        />
-      </DropdownMenu>,
+      <BotSidebarPanel bot={BOT} canBrowse handlers={handlers()} place="host" providers={PROVIDERS} providersError={null} onClose={noop} />,
     )
 
-    expect(html).toContain("Agent actions")
-    expect(html).toContain('data-bot-action="scheduled-tasks"')
-    expect(html).toContain("Scheduled tasks")
-    expect(html).not.toContain('data-bot-action="view-screen"')
-    for (const removed of ["connect-mcps", "local-mcps", "refresh-session", "clear-session", "history"]) {
-      expect(html).not.toContain(`data-bot-action="${removed}"`)
+    const order = ["edit", "browser", "actions"].map((id) => html.indexOf(`data-bot-sidebar-section="${id}"`))
+    expect(order.every((index) => index >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+    for (const field of ["Name", "Provider", "Manage providers", "Project folder", "Soul", "Additional parameters", "Custom avatar color"]) {
+      expect(html).toContain(field)
     }
-    expect(html).not.toContain("Refresh session")
-    expect(html).not.toContain("History")
-    expect(html).not.toContain("MCPs")
-    expect(html).toContain('data-bot-action="edit-bot"')
-    expect(html).toContain("Edit agent")
-    expect(html).toContain("Name, provider, folder &amp; parameters")
-    expect(html).not.toContain("effort")
-    expect(html).not.toContain("instructions")
-    expect(html).toContain('data-bot-action="delete-bot"')
-    expect(html).toContain("Delete agent")
-    expect(html).toContain('data-variant="destructive"')
-    expect(html).toContain("data-[variant=destructive]:text-text-destructive")
-  })
-
-  it("offers Clear session instead of Refresh session when a handler is given", () => {
-    const html = renderToStaticMarkup(
-      <DropdownMenu open>
-        <BotHeaderMenuItems onClearSession={noop} onDeleteBot={noop} onEditBot={noop} onOpenTasks={noop} />
-      </DropdownMenu>,
-    )
-
+    expect(html).toContain(">Save<")
+    expect(html).not.toContain("Cancel")
+    expect(html).toContain('aria-label="Open agent browser"')
+    expect(html).toContain("Open full screen")
+    expect(html).toContain('data-bot-action="scheduled-tasks"')
     expect(html).toContain('data-bot-action="clear-session"')
-    expect(html).toContain("Clear session")
     expect(html).toContain("Fresh session after this reply with no earlier chat, workers kept")
-    expect(html).not.toContain("Refresh session")
-    expect(html).not.toContain('data-bot-action="refresh-session"')
+    expect(html.indexOf('data-bot-action="delete-bot"')).toBeGreaterThan(html.indexOf('data-bot-action="clear-session"'))
+    for (const absent of ["Voice", "Language", "Emotion", "Edit agent\u003c/span", "View screen"]) expect(html).not.toContain(absent)
   })
 
-  it("opens on trigger click, closes cleanly on item select, and invokes each action handler", () => {
-    const onOpenTasks = vi.fn()
-    const onEditBot = vi.fn()
-    const onDeleteBot = vi.fn()
-
-    const cases: Array<{ action: string; spy: ReturnType<typeof vi.fn> }> = [
-      { action: "scheduled-tasks", spy: onOpenTasks },
-      { action: "edit-bot", spy: onEditBot },
-      { action: "delete-bot", spy: onDeleteBot },
-    ]
-
-    const root = createRoot(harness.container as unknown as HTMLElement)
-    act(() => {
-      root.render(
-        <BotHeaderMenu
-          onDeleteBot={onDeleteBot}
-          onEditBot={onEditBot}
-          onOpenTasks={onOpenTasks}
-        />,
-      )
-    })
-
-    for (const entry of cases) {
-      const closedTrigger = harness.container.querySelector("[data-bot-actions-trigger]")
-      expect(closedTrigger).not.toBeNull()
-      expect(closedTrigger?.getAttribute("aria-expanded")).toBe("false")
-
-      act(() => {
-        closedTrigger?.click()
-      })
-
-      const openTrigger = harness.container.querySelector("[data-bot-actions-trigger]")
-      expect(openTrigger?.getAttribute("aria-expanded")).toBe("true")
-      const menu = harness.doc.querySelector("[data-bot-actions-menu]")
-      expect(menu).not.toBeNull()
-
-      const item = harness.doc.querySelector(`[data-bot-action="${entry.action}"]`)
-      expect(item).not.toBeNull()
-
-      act(() => {
-        item?.click()
-      })
-
-      expect(entry.spy).toHaveBeenCalledTimes(1)
-      expect(harness.container.querySelector("[data-bot-actions-trigger]")?.getAttribute("aria-expanded")).toBe("false")
-    }
-
-    act(() => {
-      root.unmount()
-    })
-  })
-
-  it("includes View screen in mobile mode when onOpenScreen is provided and respects disabled", () => {
+  it("keeps Save disabled until the agent changes", () => {
     const html = renderToStaticMarkup(
-      <DropdownMenu open>
-        <BotHeaderMenuItems
-          tone="mobile"
-          onDeleteBot={noop}
-          onEditBot={noop}
-          onOpenScreen={noop}
-          onOpenTasks={noop}
-        />
-      </DropdownMenu>,
+      <BotSidebarPanel bot={BOT} canBrowse handlers={handlers()} place="host" providers={PROVIDERS} providersError={null} onClose={noop} />,
     )
+    const save = html.split("<button").find((tag) => tag.includes(">Save<"))
+    expect(save).toBeDefined()
+    expect(save).toMatch(/\sdisabled=""/)
+  })
 
-    expect(html).toContain('data-bot-action="scheduled-tasks"')
-    expect(html).toContain('data-bot-action="view-screen"')
-    expect(html).toContain("View screen")
-    expect(html).toContain('data-bot-action="edit-bot"')
-    expect(html).toContain('data-bot-action="delete-bot"')
+  it("shows why providers could not load instead of loading forever", () => {
+    const html = renderToStaticMarkup(
+      <BotSidebarPanel bot={BOT} canBrowse handlers={handlers()} place="host" providers={null} providersError="daemon unreachable" onClose={noop} />,
+    )
+    expect(html).toContain('role="alert"')
+    expect(html).toContain("daemon unreachable")
+    expect(html).not.toContain("Loading…")
+  })
 
-    const onOpenScreen = vi.fn()
+  it("waits for providers before showing the form", () => {
+    const html = renderToStaticMarkup(
+      <BotSidebarPanel bot={BOT} canBrowse={false} handlers={handlers()} place="host" providers={null} providersError={null} onClose={noop} />,
+    )
+    expect(html).toContain("Loading…")
+    expect(html).not.toContain('name="extra_args"')
+  })
+
+  it("runs each action, opens the full screen browser, asks to delete and closes", () => {
+    const spies = handlers()
+    const onClose = vi.fn()
     const root = createRoot(harness.container as unknown as HTMLElement)
     act(() => {
-      root.render(
-        <BotHeaderMenu
-          tone="mobile"
-          onDeleteBot={noop}
-          onEditBot={noop}
-          onOpenScreen={onOpenScreen}
-          onOpenTasks={noop}
-        />,
-      )
+      root.render(<BotSidebarPanel bot={BOT} canBrowse={false} handlers={spies} place="host" providers={null} providersError={null} onClose={onClose} />)
     })
 
-    const trigger = harness.container.querySelector("[data-bot-actions-trigger]")
-    expect(trigger?.disabled).toBe(false)
+    const click = (selector: string) => {
+      const target = harness.container.querySelector(selector)
+      expect(target).not.toBeNull()
+      act(() => {
+        target?.click()
+      })
+    }
+    click('[data-bot-action="scheduled-tasks"]')
+    expect(spies.onOpenTasks).toHaveBeenCalledTimes(1)
+    click('[data-bot-action="clear-session"]')
+    expect(spies.onClearSession).toHaveBeenCalledTimes(1)
+    click('[aria-label="Open agent browser"]')
+    expect(spies.onOpenScreen).toHaveBeenCalledTimes(1)
+    const fullScreen = [...harness.container.querySelectorAll("button")].find((button) => button.textContent === "Open full screen")
     act(() => {
-      trigger?.click()
+      fullScreen?.click()
     })
-    const screenItem = harness.doc.querySelector('[data-bot-action="view-screen"]')
-    expect(screenItem).not.toBeNull()
-    act(() => {
-      screenItem?.click()
-    })
-    expect(onOpenScreen).toHaveBeenCalledTimes(1)
-    expect(harness.container.querySelector("[data-bot-actions-trigger]")?.getAttribute("aria-expanded")).toBe("false")
-
-    act(() => {
-      root.render(
-        <BotHeaderMenu
-          disabled
-          tone="mobile"
-          onDeleteBot={noop}
-          onEditBot={noop}
-          onOpenScreen={onOpenScreen}
-          onOpenTasks={noop}
-        />,
-      )
-    })
-
-    const disabledTrigger = harness.container.querySelector("[data-bot-actions-trigger]")
-    expect(disabledTrigger?.disabled).toBe(true)
-    act(() => {
-      disabledTrigger?.click()
-    })
-    expect(disabledTrigger?.getAttribute("aria-expanded")).toBe("false")
+    expect(spies.onOpenScreen).toHaveBeenCalledTimes(2)
+    click('[data-bot-action="delete-bot"]')
+    expect(spies.onDeleteBot).toHaveBeenCalledTimes(1)
+    click('[aria-label="Close agent panel"]')
+    expect(onClose).toHaveBeenCalledTimes(1)
 
     act(() => {
       root.unmount()
     })
+  })
+})
+
+describe("Edit agent", () => {
+  it("shows the agent and opens its panel instead of a modal", () => {
+    botSidebarStore.set(false)
+    botMenuActions("host", BOT, false)
+      .find((action) => action.id === "edit")
+      ?.run()
+    expect(shownBotStore.get()).toEqual({ place: "host", bot: BOT.id })
+    expect(viewStore.get()).toBe("bots")
+    expect(botSidebarStore.get()).toBe(true)
+    botSidebarStore.set(false)
   })
 })

@@ -1,7 +1,7 @@
 import { RiComputerLine, RiKey2Line, RiSettings3Line } from "@remixicon/react"
 import type { ReactNode } from "react"
 
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/base/popover/popover"
+import { MenuPopover, MenuPopoverContent, MenuPopoverTrigger } from "@/components/base/menu-popover/menu-popover"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { machinesDot } from "@/lib/place-status"
 import { viewStore, type View } from "@/state/view"
@@ -32,8 +32,8 @@ function buttonClass(active: boolean, touch: boolean): string {
 function MachinesButton({ places, machines, side, touch }: { places: readonly PlaceSnapshot[]; machines: ReactNode; side: "top" | "right"; touch: boolean }) {
   const dot = machinesDot(places)
   return (
-    <Popover>
-      <PopoverTrigger
+    <MenuPopover>
+      <MenuPopoverTrigger
         aria-label="Machines"
         className={(state) => buttonClass(state.open, touch)}
         data-footer-machines={dot ?? undefined}
@@ -45,11 +45,11 @@ function MachinesButton({ places, machines, side, touch }: { places: readonly Pl
           {dot ? <span className={cx("absolute -top-0.5 -right-1 size-2 rounded-full ring-2 ring-background-secondary-default", dot)} data-machines-dot="" /> : null}
         </span>
         {touch ? <span>Machines</span> : null}
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-80" side={side}>
+      </MenuPopoverTrigger>
+      <MenuPopoverContent align="end" className="w-80" side={side}>
         {machines}
-      </PopoverContent>
-    </Popover>
+      </MenuPopoverContent>
+    </MenuPopover>
   )
 }
 
@@ -62,7 +62,7 @@ export function SidebarFooterNav({
   places: readonly PlaceSnapshot[]
   machines: ReactNode
   touch?: boolean
-  onSelect: (view: FooterView, active: boolean) => void
+  onSelect: (view: FooterView) => void
 }) {
   const view = viewStore.use((current) => current)
   return (
@@ -80,7 +80,7 @@ export function SidebarFooterNav({
             title={label}
             type="button"
             onClick={() => {
-              onSelect(id, active)
+              onSelect(id)
             }}
           >
             <Icon size={touch ? 17 : 18} />

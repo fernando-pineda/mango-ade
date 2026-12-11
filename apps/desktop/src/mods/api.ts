@@ -18,7 +18,14 @@ import {
 export type Icon = React.JSXElementConstructor<{ size: number }>
 
 const usageItemsSchema = v.array(
-  v.object({ label: v.string(), text: v.string(), percent: v.optional(v.number()), detail: v.optional(v.string()) }),
+  v.object({
+    label: v.string(),
+    text: v.string(),
+    percent: v.optional(v.number()),
+    detail: v.optional(v.string()),
+    title: v.optional(v.string()),
+    resets: v.optional(v.string()),
+  }),
 )
 
 export type UsageItem = v.InferOutput<typeof usageItemsSchema>[number]
