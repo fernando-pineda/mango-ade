@@ -199,6 +199,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::paste_files,
             commands::design_request,
             commands::design_watch,
+            design::design_figma_fetch,
             commands::design_unwatch,
             commands::vault_entries,
             commands::vault_reveal,

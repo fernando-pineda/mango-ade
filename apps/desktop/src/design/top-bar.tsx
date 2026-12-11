@@ -6,8 +6,11 @@ import { Button } from "@/components/base/buttons/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/base/dropdown-menu/dropdown-menu"
 import { writeClipboardText } from "@/lib/ipc"
 
-import { RiArrowGoBackLine, RiArrowGoForwardLine, RiClipboardLine, RiDownloadLine, RiHistoryLine, RiShareBoxLine, RiUploadLine } from "./icons"
+import { RiArrowGoBackLine, RiArrowGoForwardLine, RiClipboardLine, RiCodeBoxLine, RiDownloadLine, RiFigmaLine, RiHistoryLine, RiImage2Line, RiShareBoxLine, RiShapeLine, RiUploadLine } from "./icons"
 import { ConfirmDialog, NameDialog } from "./dialogs"
+import { GitBar } from "./git-bar"
+import { exportStore } from "./signals"
+import { downloadText, slug } from "./files"
 import { createProject, designStore, exportProject, importProject, openProject, redo, removeProject, renameProject, reportError, setCanvasTheme, undo, type ProjectExport } from "./store"
 import { fitAll, ZoomLabel } from "./tool-dock"
 import { zoomBy, zoomTo } from "./viewport"
@@ -24,21 +27,6 @@ const exportSchema = v.object({
 
 export function parseExport(text: string): ProjectExport {
   return v.parse(exportSchema, JSON.parse(text))
-}
-
-function download(name: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }))
-  const link = document.createElement("a")
-  link.href = url
-  link.download = name
-  link.click()
-  setTimeout(() => {
-    URL.revokeObjectURL(url)
-  }, 1000)
-}
-
-function slug(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "design"
 }
 
 const BAR_BUTTON = "flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2 text-body-2-medium text-text-secondary outline-none hover:bg-background-tertiary-default hover:text-text-primary focus-visible:ring-2 focus-visible:ring-border-focus-ring"
@@ -58,7 +46,7 @@ export function TopBar({ versionsOpen, onToggleVersions }: { versionsOpen: boole
       if (data === null) return
       const text = JSON.stringify(data)
       if (copy) await writeClipboardText(text)
-      else download(`${slug(data.project.name)}.mango-design.json`, text)
+      else downloadText(`${slug(data.project.name)}.mango-design.json`, text, "application/json")
     } catch (error) {
       reportError(error)
     }
@@ -125,6 +113,7 @@ export function TopBar({ versionsOpen, onToggleVersions }: { versionsOpen: boole
       <Button aria-label="Undo" data-design-undo="" disabled={!canUndo} iconOnly leadingIcon={RiArrowGoBackLine} size="small" title="Undo (Ctrl Z)" variant="quiet" onClick={undo} />
       <Button aria-label="Redo" data-design-redo="" disabled={!canRedo} iconOnly leadingIcon={RiArrowGoForwardLine} size="small" title="Redo (Ctrl Shift Z)" variant="quiet" onClick={redo} />
       <div className="flex-1" />
+      <GitBar />
       <Button
         aria-pressed={versionsOpen}
         className={versionsOpen ? "bg-background-tertiary-default text-text-primary" : undefined}
@@ -155,6 +144,40 @@ export function TopBar({ versionsOpen, onToggleVersions }: { versionsOpen: boole
           <RiShareBoxLine aria-hidden size={16} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Export selection or page</DropdownMenuLabel>
+            <DropdownMenuItem data-export-menu="png" disabled={project === null} onClick={() => {
+              exportStore.set("png")
+            }}>
+              <RiImage2Line size={16} />
+              PNG
+            </DropdownMenuItem>
+            <DropdownMenuItem data-export-menu="svg" disabled={project === null} onClick={() => {
+              exportStore.set("svg")
+            }}>
+              <RiShapeLine size={16} />
+              SVG
+            </DropdownMenuItem>
+            <DropdownMenuItem data-export-menu="tsx" disabled={project === null} onClick={() => {
+              exportStore.set("tsx")
+            }}>
+              <RiCodeBoxLine size={16} />
+              React TSX
+            </DropdownMenuItem>
+            <DropdownMenuItem data-export-menu="figma" disabled={project === null} onClick={() => {
+              exportStore.set("figma")
+            }}>
+              <RiFigmaLine size={16} />
+              Copy for Figma
+            </DropdownMenuItem>
+            <DropdownMenuItem data-export-menu="figma-import" disabled={project === null} onClick={() => {
+              exportStore.set("figma-import")
+            }}>
+              <RiFigmaLine size={16} />
+              Import from Figma
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
           <DropdownMenuGroup>
             <DropdownMenuLabel>JSON (assets not included)</DropdownMenuLabel>
             <DropdownMenuItem

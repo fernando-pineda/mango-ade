@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,6 +10,7 @@ use crate::document::{Breakpoint, NodeOp};
 use crate::family::{
     AssetData, Design, DesignError, DesignEvent, DesignRequest, DesignResponse, NewPage, ProjectId,
 };
+use crate::repo::Repo;
 use crate::store::{self, Store};
 
 const EVENT_CAPACITY: usize = 256;
@@ -25,6 +26,8 @@ pub struct DesignService {
 
 struct State {
     store: Result<Store, DesignError>,
+    git: PathBuf,
+    gh: PathBuf,
     events: broadcast::Sender<DesignEvent>,
     agent_edited: Mutex<HashMap<ProjectId, bool>>,
 }
@@ -47,9 +50,118 @@ impl DesignService {
         Self {
             state: Arc::new(State {
                 store,
+                git: PathBuf::from("git"),
+                gh: PathBuf::from("gh"),
                 events,
                 agent_edited: Mutex::new(HashMap::new()),
             }),
+        }
+    }
+
+    pub fn with_gh(mut self, program: PathBuf) -> Self {
+        if let Some(state) = Arc::get_mut(&mut self.state) {
+            state.gh = program;
+        }
+        self
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&State) -> Result<T, DesignError> + Send + 'static,
+    ) -> Result<T, DesignError> {
+        let state = self.state.clone();
+        tokio::task::spawn_blocking(move || work(&state))
+            .await
+            .map_err(|error| DesignError::Storage(error.to_string()))?
+    }
+
+    async fn linked(&self, project: ProjectId) -> Result<Option<Repo>, DesignError> {
+        let link = self
+            .blocking(move |state| state.store()?.repo(project))
+            .await?;
+        link.map(|(path, dir)| Repo::open(&path, &dir, &self.state.git, &self.state.gh))
+            .transpose()
+    }
+
+    async fn repo(&self, project: ProjectId) -> Result<Repo, DesignError> {
+        self.linked(project).await?.ok_or_else(|| {
+            DesignError::Invalid("link a Git repository to this project first".to_owned())
+        })
+    }
+
+    async fn repo_status(
+        &self,
+        repo: &Repo,
+        project: ProjectId,
+    ) -> Result<DesignResponse, DesignError> {
+        let status = repo.status().await?;
+        self.state.emit(DesignEvent::RepoChanged(project));
+        Ok(DesignResponse::Repo(Some(status)))
+    }
+
+    async fn handle_repo(&self, request: DesignRequest) -> Result<DesignResponse, DesignError> {
+        match request {
+            DesignRequest::GetRepo(project) => match self.linked(project).await? {
+                Some(repo) => Ok(DesignResponse::Repo(Some(repo.status().await?))),
+                None => Ok(DesignResponse::Repo(None)),
+            },
+            DesignRequest::LinkRepo { project, path, dir } => {
+                let repo = Repo::link(&path, &dir, &self.state.git, &self.state.gh).await?;
+                let (root, folder) = (repo.root(), repo.dir());
+                self.blocking(move |state| state.store()?.link_repo(project, &root, &folder))
+                    .await?;
+                self.repo_status(&repo, project).await
+            }
+            DesignRequest::UnlinkRepo(project) => {
+                self.blocking(move |state| state.store()?.unlink_repo(project))
+                    .await?;
+                self.state.emit(DesignEvent::RepoChanged(project));
+                Ok(DesignResponse::Repo(None))
+            }
+            DesignRequest::ListRepoFiles(project) => Ok(DesignResponse::RepoFiles(
+                self.repo(project).await?.files().await?,
+            )),
+            DesignRequest::ReadRepoFile { project, path } => Ok(DesignResponse::RepoFile(
+                self.repo(project).await?.read(&path).await?,
+            )),
+            DesignRequest::WriteRepoFiles { project, files } => {
+                let repo = self.repo(project).await?;
+                repo.write(files).await?;
+                self.repo_status(&repo, project).await
+            }
+            DesignRequest::SwitchBranch {
+                project,
+                branch,
+                create,
+            } => {
+                let repo = self.repo(project).await?;
+                repo.switch(&branch, create).await?;
+                self.repo_status(&repo, project).await
+            }
+            DesignRequest::CommitRepo { project, message } => {
+                let repo = self.repo(project).await?;
+                repo.commit(&message).await?;
+                self.repo_status(&repo, project).await
+            }
+            DesignRequest::PushRepo(project) => {
+                let repo = self.repo(project).await?;
+                repo.push().await?;
+                self.repo_status(&repo, project).await
+            }
+            DesignRequest::CreatePullRequest {
+                project,
+                title,
+                body,
+                base,
+            } => {
+                let url = self
+                    .repo(project)
+                    .await?
+                    .pull_request(&title, &body, &base)
+                    .await?;
+                Ok(DesignResponse::PullRequest(url))
+            }
+            _ => Err(DesignError::Invalid("not a repository request".to_owned())),
         }
     }
 
@@ -82,6 +194,12 @@ impl Service for DesignService {
         if let DesignRequest::Watch(project) = request {
             return self.watch(project, events);
         }
+        if request.repo_project().is_some() {
+            return self
+                .handle_repo(request)
+                .await
+                .unwrap_or_else(DesignResponse::Error);
+        }
         let state = self.state.clone();
         match tokio::task::spawn_blocking(move || state.respond(request)).await {
             Ok(response) => response,
@@ -94,6 +212,9 @@ impl Service for DesignService {
             (Caller::Owner, _) => Ok(()),
             (_, DesignRequest::DeleteProject(_)) => {
                 Err("only the owner may delete a design project".to_owned())
+            }
+            (_, request) if request.owner_only() => {
+                Err("only the owner may change a linked repository".to_owned())
             }
             _ => Ok(()),
         }
@@ -294,6 +415,11 @@ impl State {
                 DesignResponse::Version(safety)
             }
             DesignRequest::Watch(_) => DesignResponse::Done,
+            _ => {
+                return Err(DesignError::Invalid(
+                    "repository requests are async".to_owned(),
+                ));
+            }
         })
     }
 

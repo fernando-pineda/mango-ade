@@ -9,14 +9,17 @@ import { ShaderSection } from "./shader-section"
 import { AppearanceSection, EffectsSection, FillSection, GridItemSection, LayoutModeSection, StrokeSection, TypographySection } from "./style-sections"
 import { VectorSection } from "./vector-section"
 import { KIND_ICONS } from "./layers-panel"
+import { exportStore } from "./signals"
 import { commit, designStore } from "./store"
 import { tokenStyle } from "./tokens"
 import { inAutoLayout } from "./tree"
 import { BREAKPOINTS, breakpointLabel, type DesignNode, type NodePatch } from "./types"
 
 const MotionInspector = lazy(() => import("./motion-inspector"))
+const AgentPanel = lazy(() => import("./agent-panel"))
 
-type InspectorTab = "style" | "motion"
+const INSPECTOR_TABS = ["style", "agent", "motion"] as const
+type InspectorTab = (typeof INSPECTOR_TABS)[number]
 
 function NodeInspector({ page, node, flex, gridChild }: { page: number; node: DesignNode; flex: boolean; gridChild: boolean }) {
   const set = (patch: NodePatch, key: string | null = null) => commit(page, [{ op: "update", id: node.id, set: patch }], key)
@@ -110,6 +113,23 @@ function NodeInspector({ page, node, flex, gridChild }: { page: number; node: De
           />
         </Section>
       ) : null}
+      <Section title="Export">
+        <div className="grid grid-cols-4 gap-1" data-inspector-export="">
+          {(["png", "svg", "tsx", "figma"] as const).map((format) => (
+            <button
+              key={format}
+              className="h-8 cursor-pointer rounded-lg bg-background-tertiary-default text-caption-1-medium text-text-secondary uppercase hover:text-text-primary"
+              data-inspector-export-format={format}
+              type="button"
+              onClick={() => {
+                exportStore.set(format)
+              }}
+            >
+              {format === "figma" ? "Figma" : format}
+            </button>
+          ))}
+        </div>
+      </Section>
     </>
   )
 }
@@ -124,9 +144,9 @@ export function Inspector() {
   const node = selection.length === 1 && entry !== undefined ? entry.index.byId.get(selection[0] ?? "") : undefined
   const parent = node?.parent == null || entry === undefined ? undefined : entry.index.byId.get(node.parent)
   return (
-    <aside className="flex w-[280px] shrink-0 flex-col overflow-hidden border-l border-separator-border bg-background-secondary-default" data-design-inspector="" style={tokens}>
+    <aside className={cx("flex shrink-0 flex-col overflow-hidden border-l border-separator-border bg-background-secondary-default", tab === "agent" ? "w-[360px]" : "w-[280px]")} data-design-inspector="" style={tokens}>
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-separator-border px-2" role="tablist" aria-label="Inspector">
-        {(["style", "motion"] as const).map((item) => (
+        {INSPECTOR_TABS.map((item, at) => (
           <button
             key={item}
             aria-controls={`inspector-${item}`}
@@ -143,7 +163,7 @@ export function Inspector() {
             onKeyDown={(event) => {
               if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
                 event.preventDefault()
-                const other = item === "style" ? "motion" : "style"
+                const other = INSPECTOR_TABS[(at + (event.key === "ArrowRight" ? 1 : INSPECTOR_TABS.length - 1)) % INSPECTOR_TABS.length] ?? "style"
                 setTab(other)
                 document.getElementById(`inspector-tab-${other}`)?.focus()
               }
@@ -153,8 +173,12 @@ export function Inspector() {
           </button>
         ))}
       </div>
-      <div aria-labelledby={`inspector-tab-${tab}`} className="min-h-0 flex-1 overflow-y-auto" id={`inspector-${tab}`} role="tabpanel">
-        {page !== null && entry !== undefined && node !== undefined ? (
+      <div aria-labelledby={`inspector-tab-${tab}`} className={cx("min-h-0 flex-1", tab === "agent" ? "flex flex-col" : "overflow-y-auto")} id={`inspector-${tab}`} role="tabpanel">
+        {tab === "agent" ? (
+          <Suspense fallback={null}>
+            <AgentPanel />
+          </Suspense>
+        ) : page !== null && entry !== undefined && node !== undefined ? (
           tab === "style" ? (
             <NodeInspector key={node.id} flex={inAutoLayout(entry.index, node)} gridChild={parent?.layout?.mode === "grid"} node={node} page={page} />
           ) : (

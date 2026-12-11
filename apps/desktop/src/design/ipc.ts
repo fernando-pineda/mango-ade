@@ -23,12 +23,14 @@ import {
   type PageSummary,
   type Project,
   type ProjectSettings,
+  type RepoFile,
+  type RepoStatus,
   type Version,
 } from "./types"
 
 const rectSchema = v.object({ x: v.number(), y: v.number(), width: v.number(), height: v.number() })
 
-const DEFAULT_SETTINGS: ProjectSettings = { breakpoint: "desktop", theme: "light", repo: null, tokens: DEFAULT_TOKENS }
+const DEFAULT_SETTINGS: ProjectSettings = { breakpoint: "desktop", theme: "light", repo: null, tokens: DEFAULT_TOKENS, designSystem: null, skills: { enabled: [], custom: [] } }
 
 function entries<T extends v.GenericSchema>(schema: T) {
   return v.pipe(
@@ -55,6 +57,14 @@ const settingsSchema = v.object({
   theme: v.optional(v.picklist(["light", "dark"]), "light"),
   repo: v.optional(v.nullable(v.object({ url: v.string(), branch: v.string() })), null),
   tokens: v.optional(tokensSchema, DEFAULT_TOKENS),
+  designSystem: v.optional(v.nullable(v.string()), null),
+  skills: v.optional(
+    v.object({
+      enabled: v.optional(v.array(v.string()), []),
+      custom: v.optional(v.array(v.object({ id: v.string(), name: v.string(), body: v.string() })), []),
+    }),
+    { enabled: [], custom: [] },
+  ),
 })
 
 const projectSchema = v.pipe(
@@ -239,6 +249,7 @@ export const designEventSchema = v.union([
   v.object({ versions_changed: v.number() }),
   v.object({ restored: v.number() }),
   v.literal("resync"),
+  v.object({ repo_changed: v.number() }),
 ])
 
 export type DesignEvent = v.InferOutput<typeof designEventSchema>
@@ -350,6 +361,67 @@ export async function createVersion(place: PlaceId, project: number, name: strin
 
 export async function restoreVersion(place: PlaceId, project: number, version: number): Promise<Version> {
   return field("version", versionSchema, await design(place, { restore_version: { project, version } }))
+}
+
+const repoStatusSchema = v.object({
+  path: v.string(),
+  dir: v.string(),
+  branch: v.string(),
+  branches: v.array(v.string()),
+  remoteBranches: v.array(v.string()),
+  remote: v.nullable(v.string()),
+  upstream: v.boolean(),
+  ahead: v.number(),
+  added: v.number(),
+  deleted: v.number(),
+  changes: v.array(v.object({ path: v.string(), status: v.string(), added: v.number(), deleted: v.number() })),
+})
+
+const repoSchema = v.nullable(repoStatusSchema)
+const repoFileSchema = v.object({ path: v.string(), text: v.string() })
+
+export async function getRepo(place: PlaceId, project: number): Promise<RepoStatus | null> {
+  return field("repo", repoSchema, await design(place, { get_repo: project }))
+}
+
+export async function linkRepo(place: PlaceId, project: number, path: string, dir: string): Promise<RepoStatus | null> {
+  return field("repo", repoSchema, await design(place, { link_repo: { project, path, dir } }))
+}
+
+export async function unlinkRepo(place: PlaceId, project: number): Promise<void> {
+  await design(place, { unlink_repo: project })
+}
+
+export async function listRepoFiles(place: PlaceId, project: number): Promise<string[]> {
+  return field("repo_files", v.array(v.string()), await design(place, { list_repo_files: project }))
+}
+
+export async function readRepoFile(place: PlaceId, project: number, path: string): Promise<RepoFile> {
+  return field("repo_file", repoFileSchema, await design(place, { read_repo_file: { project, path } }))
+}
+
+export async function writeRepoFiles(place: PlaceId, project: number, files: readonly RepoFile[]): Promise<RepoStatus | null> {
+  return field("repo", repoSchema, await design(place, { write_repo_files: { project, files } }))
+}
+
+export async function switchBranch(place: PlaceId, project: number, branch: string, create: boolean): Promise<RepoStatus | null> {
+  return field("repo", repoSchema, await design(place, { switch_branch: { project, branch, create } }))
+}
+
+export async function commitRepo(place: PlaceId, project: number, message: string): Promise<RepoStatus | null> {
+  return field("repo", repoSchema, await design(place, { commit_repo: { project, message } }))
+}
+
+export async function pushRepo(place: PlaceId, project: number): Promise<RepoStatus | null> {
+  return field("repo", repoSchema, await design(place, { push_repo: project }))
+}
+
+export async function createPullRequest(place: PlaceId, project: number, title: string, body: string, base: string): Promise<string> {
+  return field("pull_request", v.string(), await design(place, { create_pull_request: { project, title, body, base } }))
+}
+
+export async function fetchFigmaFile(file: string, nodes: string | null, token: string): Promise<unknown> {
+  return JSON.parse(v.parse(v.string(), await invoke("design_figma_fetch", { file, nodes, token }))) as unknown
 }
 
 export async function watchDesign(place: PlaceId, project: number | null, onMessage: (message: WatchMessage) => void): Promise<() => void> {

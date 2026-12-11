@@ -803,6 +803,7 @@ fn mcp_server_answers_the_protocol_and_every_tool_group() {
         "design_list_versions",
         "design_create_version",
         "design_restore_version",
+        "design_repo_status",
     ]);
     assert_eq!(names, expected);
 

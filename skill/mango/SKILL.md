@@ -196,6 +196,7 @@ Both MCP servers (`mango mcp` for sessions and the bot tools) expose the `design
 | `design_list_library`, `design_save_component` | reusable components; insert one as `{"kind":"instance","component":<id>}` |
 | `design_list_assets`, `design_add_asset` | PNG, JPEG, GIF, WebP or SVG images up to 12 MiB from an absolute path; show one as `{"kind":"image","asset":<id>}` |
 | `design_list_versions`, `design_create_version`, `design_restore_version` | versions of all pages and the library; a restore saves the current state first |
+| `design_repo_status` | the Git repository linked to a project (path, code folder, branch, branches, unpushed commits, changed files with `+N -M` line counts), or `null` |
 
 Nodes are a flat list in z-order; `parent` links build the layer tree. Top-level nodes use canvas coordinates, children are relative to their parent. A node is `{id, parent, name, kind, x, y, width, height, visible, locked, style: {fill, stroke: {color, width}, radius, opacity}}` plus the settings of its kind: `frame: {breakpoint, clip}` for frames, `layout: {direction: row|column, gap, padding: [t, r, b, l], align, justify, wrap}` for frames and groups that lay out their children, `text: {content, fontSize, fontWeight, lineHeight, align}`, `code: {language: html|jsx, source}` (HTML renders without scripts or network), `component` or `asset`. Colors are CSS colors or theme tokens such as `var(--color-background-primary-default)`, `var(--color-text-primary)` and `var(--color-accent-500)`; tokens follow the canvas Light/Dark preview.
 
@@ -208,6 +209,13 @@ Phase 2 node features (full format in the `design_mutate_nodes` schema):
 - `kind: "vector"` with `vector: {viewBox, paths: [{id, closed, points: [{x, y, inHandle, outHandle, pointType}]}], fillRule, strokeLinecap, strokeLinejoin, strokeDasharray}`.
 - `shader: {preset: glass|liquid_glass|aurora|mesh_gradient|grain|custom, refract, depth, chroma, frost, tint, opacity, speed, fragmentSource, uniforms}` (custom GLSL ES 1.00, one shared WebGL context, CSS fallback).
 - `motion: {preset, trigger: mount|hover|click|loop, durationMs, delayMs, iterations, direction, easing (incl. `bouncy`, `spring` with `overshoot`), opacity|scale|translateX|translateY|rotate|blur|svgDraw: [from, to]}`; the owner plays and scrubs it in the Motion tab.
+
+Phase 3 (Agent panel, Git and export):
+
+- The Design tab's inspector has an **Agent** tab that chats with a persistent agent. Every turn sent from there attaches `design-context.md`: project, active page, selected layers (ids, names, kinds, sizes), the active design system and the enabled skills. Act on that selection with `design_mutate_nodes`; the canvas updates live without moving the owner's camera.
+- Project settings carry `designSystem` (the preset id applied to the tokens) and `skills: {enabled: [ids], custom: [{id, name, body}]}`; follow enabled skills when you design.
+- The owner links a Git repository and a code folder per project, syncs pages to React + Tailwind `.tsx` files there, imports `.tsx`/`.jsx` pages, switches or creates branches, commits, pushes and opens pull requests from the Design top bar. Agents read the state with `design_repo_status`; repository writes are owner-only.
+- PNG, SVG, TSX and Figma (SVG + clipboard) export, and Figma paste or REST JSON import, run in the desktop app.
 
 `update` takes `set`, a JSON merge patch on the node (`null` clears a field); change the parent with `move`. Pass `expected_revision` to fail instead of overwriting edits made meanwhile. Edits appear live in the owner's open Design tab. The daemon saves automatic versions every 30 minutes of editing, before the first agent edit after the owner's, before page deletions and before restores. Only the owner deletes whole projects.
 

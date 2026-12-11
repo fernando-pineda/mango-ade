@@ -158,7 +158,26 @@ export type NodeOp =
 
 export type Rect = { x: number; y: number; width: number; height: number }
 
-export type ProjectSettings = { breakpoint: Breakpoint; theme: CanvasTheme; repo: { url: string; branch: string } | null; tokens: DesignTokens }
+export type CustomSkill = { id: string; name: string; body: string }
+export type Skills = { enabled: string[]; custom: CustomSkill[] }
+
+export type ProjectSettings = { breakpoint: Breakpoint; theme: CanvasTheme; repo: { url: string; branch: string } | null; tokens: DesignTokens; designSystem: string | null; skills: Skills }
+
+export type RepoChange = { path: string; status: string; added: number; deleted: number }
+export type RepoStatus = {
+  path: string
+  dir: string
+  branch: string
+  branches: string[]
+  remoteBranches: string[]
+  remote: string | null
+  upstream: boolean
+  ahead: number
+  added: number
+  deleted: number
+  changes: RepoChange[]
+}
+export type RepoFile = { path: string; text: string }
 
 export type Project = {
   id: number

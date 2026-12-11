@@ -139,6 +139,23 @@ export async function insertNodes(nodes: readonly DesignNode[]) {
   if (commit(page, ops)) select([root.id], page)
 }
 
+export async function insertForeign(nodes: readonly DesignNode[]) {
+  const page = await insertionPage()
+  if (page === null || nodes.length === 0) return
+  const fresh = remapIds(nodes)
+  const roots = fresh.filter((node) => node.parent === null)
+  const minX = Math.min(...roots.map((node) => node.x))
+  const minY = Math.min(...roots.map((node) => node.y))
+  const width = Math.max(...roots.map((node) => node.x + node.width)) - minX
+  const height = Math.max(...roots.map((node) => node.y + node.height)) - minY
+  const view = viewportSize()
+  const center = toWorld(cameraStore.get(), view.width / 2, view.height / 2)
+  const dx = Math.round(center.x - width / 2 - minX)
+  const dy = Math.round(center.y - height / 2 - minY)
+  const ops: NodeOp[] = fresh.map((node) => ({ op: "insert", node: node.parent === null ? { ...node, x: node.x + dx, y: node.y + dy } : node }))
+  if (commit(page, ops)) select(roots.map((node) => node.id), page)
+}
+
 export function insertStarter(build: () => DesignNode[]) {
   void insertNodes(build())
 }

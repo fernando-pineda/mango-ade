@@ -45,6 +45,30 @@ pub struct ProjectSettings {
     pub theme: CanvasTheme,
     pub repo: Option<RepoLink>,
     pub tokens: DesignTokens,
+    #[serde(rename = "designSystem", skip_serializing_if = "Option::is_none")]
+    pub design_system: Option<String>,
+    #[serde(skip_serializing_if = "Skills::is_empty")]
+    pub skills: Skills,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomSkill {
+    pub id: String,
+    pub name: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Skills {
+    pub enabled: Vec<String>,
+    pub custom: Vec<CustomSkill>,
+}
+
+impl Skills {
+    pub fn is_empty(&self) -> bool {
+        self.enabled.is_empty() && self.custom.is_empty()
+    }
 }
 
 impl Default for ProjectSettings {
@@ -54,6 +78,8 @@ impl Default for ProjectSettings {
             theme: CanvasTheme::Light,
             repo: None,
             tokens: DesignTokens::default(),
+            design_system: None,
+            skills: Skills::default(),
         }
     }
 }
@@ -841,5 +867,17 @@ mod tests {
         assert!(matches!(op, NodeOp::Update { ref id, .. } if id == "a"));
         let settings: ProjectSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings, ProjectSettings::default());
+    }
+
+    #[test]
+    fn design_system_and_skills_round_trip_and_stay_out_of_old_settings() {
+        let text = r#"{"designSystem":"shadcn-slate","skills":{"enabled":["accessibility","brand"],"custom":[{"id":"brand","name":"Brand","body":"Use orange"}]}}"#;
+        let settings: ProjectSettings = serde_json::from_str(text).unwrap();
+        assert_eq!(settings.design_system.as_deref(), Some("shadcn-slate"));
+        assert_eq!(settings.skills.custom[0].body, "Use orange");
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["skills"]["enabled"][1], "brand");
+        let plain = serde_json::to_value(ProjectSettings::default()).unwrap();
+        assert!(plain.get("designSystem").is_none() && plain.get("skills").is_none());
     }
 }

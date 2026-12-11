@@ -3,6 +3,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 
 import { cx } from "@/utils/cx"
 
+import { AgentEditOverlay } from "./agent-edit-overlay"
 import { cull, toWorld, visibleWorld, zoomAt, type Camera, type Culled } from "./camera"
 import { HANDLES, rectFromPoints, resize, round, type Handle } from "./geometry"
 import { NodeView } from "./node-view"
@@ -738,6 +739,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
         {readOnly ? null : (
           <>
             <SelectionOverlay draft={draft} entry={activeEntry} page={activePage} selection={selection} single={single} worldRef={worldRef} />
+            <AgentEditOverlay worldRef={worldRef} />
             <Guides draft={draft} />
           </>
         )}

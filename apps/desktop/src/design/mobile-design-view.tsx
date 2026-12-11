@@ -1,9 +1,11 @@
 import { RiFullscreenLine, RiPlayFill } from "@remixicon/react"
 import { useEffect } from "react"
 
-import { RiFilmLine, RiMenuLine } from "./icons"
+import { RiFilmLine, RiMenuLine, RiShareBoxLine } from "./icons"
 import { playPage } from "./motion-runtime"
 import { CanvasBoundary } from "./boundary"
+import { ExportHost } from "./export-host"
+import { exportStore } from "./signals"
 import { Canvas } from "./canvas"
 import { ErrorToast, ProjectsHome, useOpenFirstProject } from "./shell"
 import { openPage } from "./pages-panel"
@@ -96,6 +98,18 @@ export default function MobileDesignView({ onOpenDrawer }: { onOpenDrawer: () =>
             >
               <RiPlayFill aria-hidden size={18} />
             </button>
+            <button
+              aria-label="Export page"
+              className={ICON}
+              data-mobile-export=""
+              disabled={entry === undefined}
+              type="button"
+              onClick={() => {
+                exportStore.set("png")
+              }}
+            >
+              <RiShareBoxLine aria-hidden size={18} />
+            </button>
           </div>
         ) : null}
       </header>
@@ -114,6 +128,7 @@ export default function MobileDesignView({ onOpenDrawer }: { onOpenDrawer: () =>
         <ErrorToast />
       </div>
       <Preview />
+      <ExportHost />
     </div>
   )
 }

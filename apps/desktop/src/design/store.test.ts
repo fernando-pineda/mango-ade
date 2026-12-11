@@ -13,6 +13,7 @@ vi.mock("./ipc", async (importOriginal) => ({
 
 import * as ipc from "./ipc"
 import { commit, designStore, handleEvent, origin, redo, setPlace, undo, type DesignState } from "./store"
+import { agentEditStore, repoSignal } from "./signals"
 import { DEFAULT_TOKENS } from "./tokens"
 import { indexNodes } from "./tree"
 import type { DesignNode, PageSummary } from "./types"
@@ -32,7 +33,7 @@ function seed(nodes: DesignNode[], revision: number) {
   const state: DesignState = {
     place: "local",
     projects: [],
-    project: { id: 3, name: "P", description: "", settings: { breakpoint: "desktop", theme: "light", repo: null, tokens: DEFAULT_TOKENS }, settingsRaw: "{}", pageCount: 1, createdAtMs: 0, updatedAtMs: 0 },
+    project: { id: 3, name: "P", description: "", settings: { breakpoint: "desktop", theme: "light", repo: null, tokens: DEFAULT_TOKENS, designSystem: null, skills: { enabled: [], custom: [] } }, settingsRaw: "{}", pageCount: 1, createdAtMs: 0, updatedAtMs: 0 },
     pages: [summary(revision)],
     cache: new Map([[7, { revision, nodes, index: indexNodes(nodes) }]]),
     activePage: 7,
@@ -83,8 +84,18 @@ describe("design store", () => {
     handleEvent({ nodes_changed: { project: 3, page: summary(5), origin: "agent", ops: JSON.stringify([{ op: "update", id: "r", set: { x: 77 } }]) } })
     expect(xOf("r")).toBe(77)
     expect(designStore.get().cache.get(7)?.revision).toBe(5)
+    expect(agentEditStore.get()).toMatchObject({ page: 7, ids: ["r"] })
     handleEvent({ nodes_changed: { project: 3, page: summary(6), origin, ops: JSON.stringify([{ op: "update", id: "r", set: { x: 1 } }]) } })
     expect(xOf("r")).toBe(77)
+  })
+
+  it("bumps the repo signal only for the open project", () => {
+    seed([node("f", null)], 4)
+    const before = repoSignal.get()
+    handleEvent({ repo_changed: 99 })
+    expect(repoSignal.get()).toBe(before)
+    handleEvent({ repo_changed: 3 })
+    expect(repoSignal.get()).toBe(before + 1)
   })
 
   it("refetches instead of rendering a remote node the daemon sent incomplete", async () => {
