@@ -2,6 +2,16 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.3.2 (2026-12-11)
+
+### Features
+
+- **bots**: Clear session replaces Refresh session in the agent menu on desktop and mobile, and `mango bots clear <id>` replaces `mango bots refresh <id>` (removed); it starts a fresh ACP session with no summary and no earlier chat text, keeps the workers, wipes the chat view and works even with nothing new since the last compaction or update; an older client's Refresh does a clear (Bots protocol 18) (#236)
+
+### Fixes
+
+- **bots**: chats refresh with a summary only after a Mango update (the turn and time fallback refresh is gone, old `[bots] refresh_after_*` keys are ignored), the last 10 messages before a compaction or update stay visible, and user messages at or before the latest boundary can no longer be edited (#236)
+
 ## v2.3.1 (2026-12-11)
 
 ### Features

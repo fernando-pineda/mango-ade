@@ -270,7 +270,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v2.3.1** (per-app Rust backends for Mango Apps, built and run by the daemon, and Claude Code agents honoring their additional arguments such as `--settings`, `--model` and `--effort` through ACP session options; `@mango-ade/tools` stays 0.7.0). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v2.3.2** (Clear session replaces Refresh session for persistent agents, starting a clean session with no summary; chats refresh with a summary only after a Mango update and keep the last 10 messages before a compaction or update visible; `@mango-ade/tools` stays 0.7.0). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
