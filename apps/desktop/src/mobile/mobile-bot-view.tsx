@@ -54,7 +54,7 @@ function LoadedBotPane({
         onOpenDrawer={onOpenDrawer}
       />
       <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
-      <ChatTranscript bot={bot} chat={chat} place={place} />
+      <ChatTranscript bot={bot} chat={chat} offline={offline} place={place} />
       <MobileComposer
         attachmentTiles
         allowSubmitWhileBusy

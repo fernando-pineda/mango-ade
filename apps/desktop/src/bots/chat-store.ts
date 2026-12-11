@@ -1,9 +1,21 @@
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 
-import { appendMessage, applyChunk, INTERNAL_KINDS, isLastChunk, messageText, sinceLatestCompaction, withCompaction, withNewerEvents } from "./chat-model"
+import {
+  appendMessage,
+  applyChunk,
+  editedMessage,
+  INTERNAL_KINDS,
+  isLastChunk,
+  messageText,
+  rewindMessages,
+  sinceLatestCompaction,
+  withCompaction,
+  withNewerEvents,
+} from "./chat-model"
 import {
   botHistory,
+  editBotMessage,
   queueBotMessage,
   sendToBot,
   steerQueuedBotMessage,
@@ -168,17 +180,23 @@ export function userMessage(outgoing: Outgoing, sentAtMs: number): MessageDto {
   return { role: "user", parts, sentAtMs }
 }
 
-export async function sendChat(place: PlaceId, bot: number, outgoing: Outgoing): Promise<void> {
+type TurnStart = {
+  sent: MessageDto
+  messagesBefore: (messages: readonly MessageDto[]) => readonly MessageDto[]
+  request: (onChunk: (chunk: ChunkDto) => void) => Promise<void>
+  failure: string
+}
+
+async function startTurn(place: PlaceId, bot: number, { sent, messagesBefore, request, failure: label }: TurnStart): Promise<void> {
   const key = botKey(place, bot)
-  if (isChatBusy(chatOf(key))) throw new Error("the agent is still replying")
+  const before = chatOf(key)
   const generation = nextGeneration(key)
-  const sent = userMessage(outgoing, Date.now())
   silentTurns.delete(key)
   pendingSent.set(key, sent)
   markBotReplying(place, bot, true)
-  patch(key, (previous) => ({ ...previous, messages: [...previous.messages, sent], live: [], status: "sending", error: null }))
+  patch(key, (previous) => ({ ...previous, messages: [...messagesBefore(previous.messages), sent], live: [], status: "sending", error: null }))
   try {
-    await sendToBot(place, bot, outgoing, chunkHandler(place, bot, generation))
+    await request(chunkHandler(place, bot, generation))
   } catch (failure) {
     if (!current(key, generation)) throw failure
     if (chatOf(key).status === "streaming") {
@@ -190,13 +208,35 @@ export async function sendChat(place: PlaceId, bot: number, outgoing: Outgoing):
     markBotReplying(place, bot, false)
     patch(key, (previous) => ({
       ...previous,
-      messages: previous.messages.filter((message) => message !== sent),
+      messages: withNewerEvents(before.messages, previous.messages.filter((message) => message !== sent)),
       live: null,
       status: "idle",
-      error: `Could not send: ${String(failure)}`,
+      error: `${label}: ${String(failure)}`,
     }))
+    if (isChatBusy(before)) void attachChat(place, bot)
     throw failure
   }
+}
+
+export async function sendChat(place: PlaceId, bot: number, outgoing: Outgoing): Promise<void> {
+  if (isChatBusy(chatOf(botKey(place, bot)))) throw new Error("the agent is still replying")
+  await startTurn(place, bot, {
+    sent: userMessage(outgoing, Date.now()),
+    messagesBefore: (messages) => messages,
+    request: (onChunk) => sendToBot(place, bot, outgoing, onChunk),
+    failure: "Could not send",
+  })
+}
+
+export async function editChatMessage(place: PlaceId, bot: number, messageId: number, text: string): Promise<void> {
+  const original = chatOf(botKey(place, bot)).messages.find((message) => message.id === messageId)
+  if (original === undefined) throw new Error("that message is no longer in the chat")
+  await startTurn(place, bot, {
+    sent: editedMessage(original, text, Date.now()),
+    messagesBefore: (messages) => rewindMessages(messages, messageId),
+    request: (onChunk) => editBotMessage(place, bot, messageId, text, onChunk),
+    failure: "Could not edit",
+  })
 }
 
 export function showChatError(place: PlaceId, bot: number, error: string): void {
@@ -231,6 +271,18 @@ function receiveMessage(key: string, message: MessageDto): void {
   patch(key, (previous) => ({ ...previous, messages: appendMessage(previous.messages, message) }))
 }
 
+function receiveRewound(place: PlaceId, bot: number, fromId: number): void {
+  const key = botKey(place, bot)
+  const optimistic = pendingSent.get(key)
+  if (optimistic === undefined) nextGeneration(key)
+  patch(key, (previous) => ({
+    ...previous,
+    messages: rewindMessages(previous.messages, fromId, optimistic),
+    ...(optimistic === undefined ? { live: null, status: "idle" as const } : {}),
+  }))
+  if (optimistic === undefined) void loadChat(place, bot)
+}
+
 function receiveTurn(place: PlaceId, bot: number, replying: boolean): void {
   if (!replying && listedReplying(place, bot)) recordBotActivity(place, bot, Date.now())
   markBotReplying(place, bot, replying)
@@ -244,6 +296,7 @@ function receiveLive(event: BotLiveEvent): void {
   }
   if (!chatsStore.get().has(key)) return
   if (event.type === "message") receiveMessage(key, event.message)
+  else if (event.type === "rewound") receiveRewound(event.place, event.bot, event.fromId)
   else patch(key, (previous) => ({ ...previous, queue: event.queue }))
 }
 

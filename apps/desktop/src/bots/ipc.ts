@@ -218,6 +218,7 @@ const partSchema = v.variant("type", [
 ])
 
 const messageSchema = v.object({
+  id: v.optional(v.number()),
   role: v.picklist(["user", "assistant", "system"]),
   parts: v.array(partSchema),
   sentAtMs: v.number(),
@@ -246,6 +247,7 @@ const liveSchema = v.variant("type", [
   v.object({ type: v.literal("message"), place: placeIdSchema, bot: v.number(), message: messageSchema }),
   v.object({ type: v.literal("turn"), place: placeIdSchema, bot: v.number(), replying: v.boolean() }),
   v.object({ type: v.literal("queue"), place: placeIdSchema, bot: v.number(), queue: v.array(queuedSchema) }),
+  v.object({ type: v.literal("rewound"), place: placeIdSchema, bot: v.number(), fromId: v.number() }),
 ])
 
 export type Avatar = v.InferOutput<typeof avatarSchema>
@@ -332,6 +334,16 @@ export async function sendToBot(
   onChunk: (chunk: ChunkDto) => void,
 ): Promise<void> {
   await invoke("send_to_bot", { place, bot, ...outgoing, chunks: chunkChannel(onChunk) })
+}
+
+export async function editBotMessage(
+  place: PlaceId,
+  bot: number,
+  messageId: number,
+  text: string,
+  onChunk: (chunk: ChunkDto) => void,
+): Promise<void> {
+  await invoke("edit_bot_message", { place, bot, messageId, text, chunks: chunkChannel(onChunk) })
 }
 
 export async function queueBotMessage(place: PlaceId, bot: number, outgoing: Outgoing, steer: boolean): Promise<void> {

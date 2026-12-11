@@ -53,6 +53,7 @@ const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
 const NEEDS_LOGIN: &str = "it needs a login; Settings > Providers shows the command to run";
 const STOP_GRACE: Duration = Duration::from_secs(5);
+const REWIND_ATTEMPTS: usize = 5;
 const DEFAULT_RETRY_DELAYS: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(3)];
 const HISTORY: u32 = 100;
 const TURN_EVENT_CAPACITY: usize = 4096;
@@ -905,6 +906,11 @@ impl<H: Host> Service for BotsService<H> {
                 BotsResponse::Accepted
             }),
             BotsRequest::SteerQueued { bot, id } => shared.clone().steer_queued(bot, id),
+            BotsRequest::EditMessage {
+                bot,
+                message_id,
+                text,
+            } => shared.clone().edit(bot, message_id, text, events).await,
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
             BotsRequest::Refresh(bot) => shared.refresh(bot),
@@ -1386,6 +1392,7 @@ impl<H: Host> Shared<H> {
             )));
         }
         let entry = ChatMessage {
+            id: 0,
             role: Role::Agent {
                 session,
                 name: caller.info.name.clone(),
@@ -1451,6 +1458,7 @@ impl<H: Host> Shared<H> {
             live.waiting_alerts.insert(key, (detail.clone(), now));
         }
         let entry = ChatMessage {
+            id: 0,
             role: Role::Agent {
                 session,
                 name: name.to_owned(),
@@ -1482,7 +1490,10 @@ impl<H: Host> Shared<H> {
             {
                 self.apply_pending_boundary(&mut live, bot);
             }
-            self.store.add_message(bot, &entry)?;
+            let entry = ChatMessage {
+                id: self.store.add_message(bot, &entry)?,
+                ..entry
+            };
             let state = live.bots.entry(bot).or_default();
             state.unseen_reports.push(entry.clone());
             self.publish(BotEvent::Report {
@@ -1552,6 +1563,7 @@ impl<H: Host> Shared<H> {
         let bot_record = self.store.bot(bot)?;
         let sender_name = from.name.trim();
         let entry = ChatMessage {
+            id: 0,
             role: Role::PeerBot {
                 place: from.place.trim().to_owned(),
                 bot: from.bot,
@@ -1707,17 +1719,20 @@ impl<H: Host> Shared<H> {
             return None;
         }
         let entry = ChatMessage {
+            id: 0,
             role: Role::Compaction,
             parts: vec![Part::Text(
                 boundary.summary(previous.as_ref(), &uncompacted),
             )],
             sent_at_ms: now_ms(),
         };
-        if let Err(error) = self.store.add_message(bot, &entry) {
-            eprintln!("bots cannot store compaction for bot {}: {error:?}", bot.0);
-            return None;
+        match self.store.add_message(bot, &entry) {
+            Ok(id) => Some(ChatMessage { id, ..entry }),
+            Err(error) => {
+                eprintln!("bots cannot store compaction for bot {}: {error:?}", bot.0);
+                None
+            }
         }
-        Some(entry)
     }
 
     fn begin_session(&self, live: &mut Live, bot: BotId, boundary: Boundary) -> bool {
@@ -1747,7 +1762,10 @@ impl<H: Host> Shared<H> {
                 .unwrap_or_default();
             for message in unseen {
                 match self.store.add_message(bot, &message) {
-                    Ok(()) => self.publish(BotEvent::Report { bot, message }),
+                    Ok(id) => self.publish(BotEvent::Report {
+                        bot,
+                        message: ChatMessage { id, ..message },
+                    }),
                     Err(error) => {
                         eprintln!("bots cannot store a report of bot {}: {error:?}", bot.0);
                     }
@@ -1861,7 +1879,6 @@ impl<H: Host> Shared<H> {
         }
         let input = self.owner_input(bot.id, text, images, videos, files)?;
         let turn = Arc::new(Turn::new());
-        let (replay, rx) = turn.subscribe();
         {
             let mut live = self.live();
             let state = live.bots.entry(bot.id).or_default();
@@ -1878,9 +1895,188 @@ impl<H: Host> Shared<H> {
                 replying: true,
             });
         }
+        self.spawn_owner_turn(bot, input, turn, events);
+        Ok(BotsResponse::Accepted)
+    }
+
+    async fn edit(
+        self: Arc<Self>,
+        bot: BotId,
+        message_id: u64,
+        text: String,
+        events: EventSink<Bots>,
+    ) -> Result<BotsResponse, BotsError> {
+        let bot = self.store.bot(bot)?;
+        let parts = self.store.editable_parts(bot.id, message_id)?;
+        let input = self.preserved_input(bot.id, &parts, text)?;
+        let (turn, orphaned) = self.rewind(bot.id, message_id).await?;
+        self.remove_attachments(bot.id, &orphaned);
+        self.spawn_owner_turn(bot, input, turn, events);
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn preserved_input(
+        &self,
+        bot: BotId,
+        parts: &[Part],
+        text: String,
+    ) -> Result<MessageInput, BotsError> {
+        let mut images = Vec::new();
+        let (mut video_ids, mut videos) = (Vec::new(), Vec::new());
+        let (mut file_ids, mut files) = (Vec::new(), Vec::new());
+        for part in parts {
+            match part {
+                Part::Image {
+                    mime_type,
+                    name,
+                    data,
+                } => images.push(BotImage {
+                    mime_type: mime_type.clone(),
+                    name: name.clone(),
+                    data: data.clone(),
+                }),
+                Part::Video {
+                    mime_type,
+                    name,
+                    attachment_id,
+                    ..
+                } => {
+                    video_ids.push(attachment_id.as_str());
+                    videos.push(BotVideo {
+                        mime_type: mime_type.clone(),
+                        name: name.clone(),
+                        data: self.attachment_bytes(bot, attachment_id)?,
+                    });
+                }
+                Part::File {
+                    mime_type,
+                    name,
+                    attachment_id,
+                    ..
+                } => {
+                    file_ids.push(attachment_id.as_str());
+                    files.push(BotFile {
+                        mime_type: mime_type.clone(),
+                        name: name.clone(),
+                        data: self.attachment_bytes(bot, attachment_id)?,
+                    });
+                }
+                Part::Text(_) | Part::Reasoning(_) | Part::Tool { .. } | Part::Ui(_) => {}
+            }
+        }
+        validate_message_input(&text, &images, &videos, &files)?;
+        let dir = self.workspace(bot).join("attachments");
+        let stored = |id: &str, mime_type: String, name: Option<String>, data: Vec<u8>| {
+            PersistedAttachment {
+                mime_type,
+                name,
+                size: data.len() as u64,
+                attachment_id: id.to_owned(),
+                abs_path: dir.join(id),
+                data,
+            }
+        };
+        Ok(MessageInput {
+            text,
+            images,
+            videos: video_ids
+                .into_iter()
+                .zip(videos)
+                .map(|(id, video)| stored(id, video.mime_type, video.name, video.data))
+                .collect(),
+            files: file_ids
+                .into_iter()
+                .zip(files)
+                .map(|(id, file)| stored(id, file.mime_type, file.name, file.data))
+                .collect(),
+            steered: false,
+        })
+    }
+
+    async fn rewind(
+        &self,
+        bot: BotId,
+        message_id: u64,
+    ) -> Result<(Arc<Turn>, Vec<String>), BotsError> {
+        for _ in 0..REWIND_ATTEMPTS {
+            self.store.editable_parts(bot, message_id)?;
+            let running = self
+                .live()
+                .bots
+                .get(&bot)
+                .and_then(|state| state.turn.clone());
+            if let Some(turn) = running {
+                turn.discard.store(true, Ordering::Relaxed);
+                turn.stop.cancel();
+                tokio::time::timeout(STOP_GRACE + Duration::from_secs(2), turn.ended.cancelled())
+                    .await
+                    .map_err(|_| BotsError::Busy(bot))?;
+                continue;
+            }
+            let mut guard = self.live();
+            let live = &mut *guard;
+            let state = live.bots.entry(bot).or_default();
+            if state.turn.is_some() {
+                continue;
+            }
+            let orphaned = self.store.rewind_user_message(bot, message_id)?;
+            let mut dropped = state
+                .queue
+                .drain(..)
+                .map(|queued| queued.input)
+                .collect::<Vec<_>>();
+            dropped.extend(state.steer.take());
+            if !dropped.is_empty() {
+                for input in &dropped {
+                    input.discard();
+                }
+                self.publish(BotEvent::Queue {
+                    bot,
+                    queue: Vec::new(),
+                });
+            }
+            state.generation += 1;
+            state.pending_boundary = None;
+            state.unseen_reports.clear();
+            if let Some(running) = state.agent.take() {
+                live.keys.remove(&running.key);
+            }
+            let turn = Arc::new(Turn::new());
+            state.idle += 1;
+            state.turn = Some(turn.clone());
+            state.paused = false;
+            self.publish(BotEvent::Rewound {
+                bot,
+                from_id: message_id,
+            });
+            self.publish(BotEvent::Turn {
+                bot,
+                replying: true,
+            });
+            return Ok((turn, orphaned));
+        }
+        Err(BotsError::Busy(bot))
+    }
+
+    fn remove_attachments(&self, bot: BotId, ids: &[String]) {
+        let dir = self.workspace(bot).join("attachments");
+        for id in ids.iter().filter(|id| is_valid_attachment_id(id)) {
+            if let Err(error) = std::fs::remove_file(dir.join(id)) {
+                eprintln!("bots cannot remove attachment {id}: {error}");
+            }
+        }
+    }
+
+    fn spawn_owner_turn(
+        self: Arc<Self>,
+        bot: Bot,
+        input: MessageInput,
+        turn: Arc<Turn>,
+        events: EventSink<Bots>,
+    ) {
+        let (replay, rx) = turn.subscribe();
         tokio::spawn(forward_events(events, replay, rx));
         tokio::spawn(self.run_turn(bot, TurnInput::Owner(input), turn));
-        Ok(BotsResponse::Accepted)
     }
 
     fn enqueue(
@@ -1999,14 +2195,23 @@ impl<H: Host> Shared<H> {
 
     fn read_attachment(&self, bot: BotId, id: &str) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
-        if !is_valid_attachment_id(id) {
-            return Err(BotsError::Refused("invalid attachment id".to_owned()));
-        }
+        let data = self.attachment_bytes(bot, id)?;
         let mime_type = std::path::Path::new(id)
             .extension()
             .and_then(|ext| ext.to_str())
             .and_then(attachment_mime_from_extension)
             .unwrap_or("application/octet-stream");
+        Ok(BotsResponse::Attachment {
+            mime_type: mime_type.to_owned(),
+            name: Some(id.to_owned()),
+            data,
+        })
+    }
+
+    fn attachment_bytes(&self, bot: BotId, id: &str) -> Result<Vec<u8>, BotsError> {
+        if !is_valid_attachment_id(id) {
+            return Err(BotsError::Refused("invalid attachment id".to_owned()));
+        }
         let path = self.workspace(bot).join("attachments").join(id);
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -2032,11 +2237,7 @@ impl<H: Host> Shared<H> {
         }
         let mut data = Vec::new();
         io::Read::read_to_end(&mut { file }, &mut data).map_err(storage)?;
-        Ok(BotsResponse::Attachment {
-            mime_type: mime_type.to_owned(),
-            name: Some(id.to_owned()),
-            data,
-        })
+        Ok(data)
     }
 
     fn subscribe(&self, bot: BotId, events: EventSink<Bots>) -> Result<BotsResponse, BotsError> {
@@ -2087,14 +2288,15 @@ impl<H: Host> Shared<H> {
                     user_parts.push(Part::Text(message.text.clone()));
                 }
                 let user = ChatMessage {
+                    id: 0,
                     role: Role::User,
                     parts: user_parts,
                     sent_at_ms: now_ms(),
                 };
                 match self.store.add_message(bot.id, &user) {
-                    Ok(()) => self.publish(BotEvent::Message {
+                    Ok(id) => self.publish(BotEvent::Message {
                         bot: bot.id,
-                        message: user,
+                        message: ChatMessage { id, ..user },
                     }),
                     Err(error) => {
                         eprintln!("bots cannot store a message of bot {}: {error:?}", bot.id.0);
@@ -2133,14 +2335,15 @@ impl<H: Host> Shared<H> {
             }
             if !parts.is_empty() {
                 let reply = ChatMessage {
+                    id: 0,
                     role: Role::Bot,
                     parts,
                     sent_at_ms: now_ms(),
                 };
                 match self.store.add_message(bot.id, &reply) {
-                    Ok(()) => self.publish(BotEvent::Message {
+                    Ok(id) => self.publish(BotEvent::Message {
                         bot: bot.id,
-                        message: reply,
+                        message: ChatMessage { id, ..reply },
                     }),
                     Err(error) => {
                         eprintln!("bots cannot store a reply of bot {}: {error:?}", bot.id.0);
@@ -2270,6 +2473,7 @@ impl<H: Host> Shared<H> {
 
     fn begin_task(&self, task: &ScheduledTask) {
         let entry = ChatMessage {
+            id: 0,
             role: Role::Task {
                 task: task.id,
                 name: task.spec.name.clone(),
@@ -2277,15 +2481,19 @@ impl<H: Host> Shared<H> {
             parts: vec![Part::Text(task.spec.prompt.clone())],
             sent_at_ms: now_ms(),
         };
-        if let Err(error) = self.store.add_message(task.bot, &entry) {
-            eprintln!(
-                "bots cannot store scheduled task {} of bot {}: {error:?}",
-                task.id, task.bot.0
-            );
-        }
+        let id = self
+            .store
+            .add_message(task.bot, &entry)
+            .inspect_err(|error| {
+                eprintln!(
+                    "bots cannot store scheduled task {} of bot {}: {error:?}",
+                    task.id, task.bot.0
+                );
+            })
+            .unwrap_or_default();
         self.publish(BotEvent::Report {
             bot: task.bot,
-            message: entry,
+            message: ChatMessage { id, ..entry },
         });
         self.record_task(task, TaskRunStatus::Running, Some(now_ms()), None);
     }
@@ -4302,6 +4510,7 @@ fn start_fresh_sessions(store: &Store) {
         version,
         &context::instructions_digest(),
         |previous, messages| ChatMessage {
+            id: 0,
             role: Role::Compaction,
             parts: vec![Part::Text(context::update_summary(
                 version, previous, messages,

@@ -1191,11 +1191,13 @@ mod tests {
     fn the_first_prompt_carries_memory_and_the_recent_conversation() {
         let recent = vec![
             ChatMessage {
+                id: 0,
                 role: Role::User,
                 parts: vec![Part::Text("hello".to_owned())],
                 sent_at_ms: 1,
             },
             ChatMessage {
+                id: 0,
                 role: Role::Bot,
                 parts: vec![
                     Part::Reasoning("hmm".to_owned()),
@@ -1216,11 +1218,13 @@ mod tests {
     fn conversation_stops_at_the_latest_compaction_summary() {
         let recent = vec![
             ChatMessage {
+                id: 0,
                 role: Role::User,
                 parts: vec![Part::Text("old secret before compaction".to_owned())],
                 sent_at_ms: 1,
             },
             ChatMessage {
+                id: 0,
                 role: Role::Compaction,
                 parts: vec![Part::Text(
                     "Compacted 4 messages after inactivity: auth fix".to_owned(),
@@ -1228,6 +1232,7 @@ mod tests {
                 sent_at_ms: 2,
             },
             ChatMessage {
+                id: 0,
                 role: Role::User,
                 parts: vec![Part::Text("follow up".to_owned())],
                 sent_at_ms: 3,
@@ -1244,11 +1249,13 @@ mod tests {
     #[test]
     fn report_prompt_and_without_unseen_format_cleanly_without_duplication() {
         let older = ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![Part::Text("Delegate auth".to_owned())],
             sent_at_ms: 1,
         };
         let report = ChatMessage {
+            id: 0,
             role: Role::Agent {
                 session: mango_protocol::session::SessionId(12),
                 name: "worker".to_owned(),
@@ -1275,6 +1282,7 @@ mod tests {
     fn first_prompt_and_compaction_format_image_parts_without_raw_base64() {
         let raw = b"not-for-raw-dump-png-bytes".to_vec();
         let recent = vec![ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![
                 Part::Image {
@@ -1299,6 +1307,7 @@ mod tests {
     #[test]
     fn first_prompt_and_compaction_format_video_parts_with_workspace_path() {
         let recent = vec![ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![
                 Part::Video {
@@ -1326,6 +1335,7 @@ mod tests {
     #[test]
     fn first_prompt_and_compaction_format_file_parts_with_workspace_path_and_sanitize_names() {
         let recent = vec![ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![
                 Part::File {
@@ -1481,6 +1491,7 @@ mod tests {
     #[test]
     fn compaction_summary_prioritizes_recent_messages_and_preserves_earlier_context() {
         let earlier = ChatMessage {
+            id: 0,
             role: Role::Compaction,
             parts: vec![Part::Text(
                 "Earlier decision: stay on blue-green deploy".to_owned(),
@@ -1490,12 +1501,14 @@ mod tests {
         let mut messages = Vec::new();
         for idx in 0..30 {
             messages.push(ChatMessage {
+                id: 0,
                 role: Role::User,
                 parts: vec![Part::Text(format!("Message {idx}: {}", "x".repeat(180)))],
                 sent_at_ms: idx as u64 + 10,
             });
         }
         messages.push(ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![Part::Text(
                 "CRITICAL LATEST DECISION: freeze deploys until 15:00".to_owned(),
@@ -1571,6 +1584,7 @@ mod tests {
         assert_eq!(instructions_digest(), instructions_digest());
         assert_eq!(instructions_digest().len(), 16);
         let messages = [ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![Part::Text("ship it".to_owned())],
             sent_at_ms: 1,
@@ -1584,6 +1598,7 @@ mod tests {
     #[test]
     fn a_session_after_idle_compaction_starts_with_the_wake_up_memory_directive() {
         let compaction = ChatMessage {
+            id: 0,
             role: Role::Compaction,
             parts: vec![Part::Text(
                 "Compacted 6 messages after inactivity".to_owned(),
@@ -1591,6 +1606,7 @@ mod tests {
             sent_at_ms: 2,
         };
         let owner = ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![Part::Text("ship it".to_owned())],
             sent_at_ms: 1,
@@ -1615,6 +1631,7 @@ mod tests {
         let failed_start = [
             recent[1].clone(),
             ChatMessage {
+                id: 0,
                 role: Role::Bot,
                 parts: vec![Part::Text("[the provider needs a login]".to_owned())],
                 sent_at_ms: 3,

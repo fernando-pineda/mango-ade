@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { appendMessage, applyChunk, compactionSummary, outgoingFrom, previewLine, sinceLatestCompaction, withCompaction } from "./chat-model"
+import { appendMessage, applyChunk, compactionSummary, editedMessage, outgoingFrom, previewLine, rewindMessages, sinceLatestCompaction, withCompaction } from "./chat-model"
 import type { ChunkDto, MessageDto, PartDto } from "./ipc"
 
 function run(chunks: readonly ChunkDto[]): PartDto[] {
@@ -108,5 +108,32 @@ describe("chat helpers", () => {
       videos: [{ mimeType: "video/mp4", dataBase64: "BBB" }],
       files: [{ mimeType: "application/pdf", name: "c.pdf", dataBase64: "CCC" }],
     })
+  })
+
+  it("rewinds to the messages stored before an id and keeps only the optimistic one it is told to", () => {
+    const stored = (id: number): MessageDto => ({ id, role: "user", parts: [], sentAtMs: id })
+    const optimistic: MessageDto = { role: "user", parts: [], sentAtMs: 99 }
+    const messages = [stored(3), stored(5), stored(8), optimistic, { role: "user" as const, parts: [], sentAtMs: 100 }]
+    expect(rewindMessages(messages, 8).map((message) => message.sentAtMs)).toEqual([3, 5])
+    expect(rewindMessages(messages, 8, optimistic).map((message) => message.sentAtMs)).toEqual([3, 5, 99])
+    expect(rewindMessages(messages, 4).map((message) => message.sentAtMs)).toEqual([3])
+  })
+
+  it("rebuilds an edited message from the new text and the original attachments", () => {
+    const original: MessageDto = {
+      id: 4,
+      role: "user",
+      parts: [
+        { type: "file", mimeType: "text/plain", name: "notes.txt", size: 5, attachmentId: "1-notes.txt" },
+        { type: "text", text: "old" },
+      ],
+      sentAtMs: 1,
+    }
+    expect(editedMessage(original, "new", 7)).toEqual({
+      role: "user",
+      parts: [original.parts[0], { type: "text", text: "new" }],
+      sentAtMs: 7,
+    })
+    expect(editedMessage(original, "", 7).parts).toEqual([original.parts[0]])
   })
 })

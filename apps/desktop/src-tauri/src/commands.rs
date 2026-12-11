@@ -922,6 +922,20 @@ pub async fn send_to_bot(
 }
 
 #[tauri::command]
+pub async fn edit_bot_message(
+    places: State<'_, Places>,
+    keep_alive: State<'_, KeepAlive>,
+    place: PlaceId,
+    bot: u64,
+    message_id: u64,
+    text: String,
+    chunks: Channel<ChunkDto>,
+) -> Result<(), CommandError> {
+    let _guard = keep_alive.acquire();
+    bots::edit(&places.connector(place)?, bot, message_id, text, chunks).await
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn queue_bot_message(
     places: State<'_, Places>,

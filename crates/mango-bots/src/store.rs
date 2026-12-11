@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mango_protocol::bots::{
-    Avatar, Bot, BotId, BotSettings, BotSpec, BotsError, ChatMessage, Role, Schedule,
+    Avatar, Bot, BotId, BotSettings, BotSpec, BotsError, ChatMessage, Part, Role, Schedule,
     ScheduledTask, ScheduledTaskSpec, TaskRunStatus, WorkTask, WorkTaskPriority, WorkTaskSpec,
     WorkTaskStatus,
 };
@@ -229,8 +229,63 @@ impl Store {
         uncompacted(&self.connection(), id)
     }
 
-    pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<(), BotsError> {
+    pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<u64, BotsError> {
         insert_message(&self.connection(), id, message)
+    }
+
+    pub(crate) fn editable_parts(
+        &self,
+        id: BotId,
+        message_id: u64,
+    ) -> Result<Vec<Part>, BotsError> {
+        editable_parts(&self.connection(), id, message_id)
+    }
+
+    pub(crate) fn rewind_user_message(
+        &self,
+        id: BotId,
+        message_id: u64,
+    ) -> Result<Vec<String>, BotsError> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(storage)?;
+        let parts = editable_parts(&transaction, id, message_id)?;
+        let kept = attachment_ids(&parts);
+        let mut orphaned = Vec::new();
+        {
+            let mut statement = transaction
+                .prepare("SELECT parts FROM messages WHERE bot = ?1 AND id > ?2")
+                .map_err(storage)?;
+            let rows = statement
+                .query_map(params![id.0, message_id], |row| row.get::<_, String>(0))
+                .map_err(storage)?;
+            for row in rows {
+                let later: Vec<Part> =
+                    serde_json::from_str(&row.map_err(storage)?).map_err(storage)?;
+                orphaned.extend(
+                    attachment_ids(&later)
+                        .into_iter()
+                        .filter(|attachment| !kept.contains(attachment)),
+                );
+            }
+        }
+        orphaned.retain(|attachment| {
+            let referenced = transaction
+                .query_row(
+                    "SELECT 1 FROM messages WHERE bot = ?1 AND id < ?2 AND instr(parts, ?3) > 0 LIMIT 1",
+                    params![id.0, message_id, format!("\"{attachment}\"")],
+                    |_| Ok(()),
+                )
+                .optional();
+            !matches!(referenced, Ok(Some(())))
+        });
+        transaction
+            .execute(
+                "DELETE FROM messages WHERE bot = ?1 AND id >= ?2",
+                params![id.0, message_id],
+            )
+            .map_err(storage)?;
+        transaction.commit().map_err(storage)?;
+        Ok(orphaned)
     }
 
     pub(crate) fn begin_fresh_sessions(
@@ -701,7 +756,7 @@ fn messages_since(
 ) -> Result<Vec<ChatMessage>, BotsError> {
     let mut statement = connection
         .prepare(
-            "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
+            "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
              WHERE bot = ?1 AND id >= ?2 ORDER BY id DESC LIMIT ?3",
         )
         .map_err(storage)?;
@@ -725,17 +780,17 @@ fn uncompacted(
             "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar
              FROM messages WHERE bot = ?1 AND role = 3 ORDER BY id DESC LIMIT 1",
             [id.0],
-            |row| Ok((row.get::<_, i64>(0)?, message_row_from(row, 1)?)),
+            message_row,
         )
         .optional()
         .map_err(storage)?;
     let (after_id, previous) = match latest_compaction {
-        Some((row_id, row)) => (row_id, Some(decode_message(row)?)),
+        Some(row) => (row.0, Some(decode_message(row)?)),
         None => (0, None),
     };
     let mut statement = connection
         .prepare(
-            "SELECT role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
+            "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
              WHERE bot = ?1 AND id > ?2 ORDER BY id ASC",
         )
         .map_err(storage)?;
@@ -753,7 +808,7 @@ fn insert_message(
     connection: &Connection,
     id: BotId,
     message: &ChatMessage,
-) -> Result<(), BotsError> {
+) -> Result<u64, BotsError> {
     let peer_avatar = match &message.role {
         Role::PeerBot {
             avatar: Some(avatar),
@@ -805,7 +860,46 @@ fn insert_message(
             ],
         )
         .map_err(storage)?;
-    Ok(())
+    Ok(connection.last_insert_rowid() as u64)
+}
+
+fn editable_parts(
+    connection: &Connection,
+    id: BotId,
+    message_id: u64,
+) -> Result<Vec<Part>, BotsError> {
+    let (role, parts) = connection
+        .query_row(
+            "SELECT role, parts FROM messages WHERE bot = ?1 AND id = ?2",
+            params![id.0, message_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(storage)?
+        .ok_or_else(|| BotsError::Refused("that message no longer exists".to_owned()))?;
+    if role != 0 {
+        return Err(BotsError::Refused(
+            "only your own messages can be edited".to_owned(),
+        ));
+    }
+    if (message_id as i64) <= latest_compaction_id(connection, id)? {
+        return Err(BotsError::Refused(
+            "messages before a compaction or fresh session cannot be edited".to_owned(),
+        ));
+    }
+    serde_json::from_str(&parts).map_err(storage)
+}
+
+fn attachment_ids(parts: &[Part]) -> Vec<String> {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Video { attachment_id, .. } | Part::File { attachment_id, .. } => {
+                Some(attachment_id.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn meta_value(connection: &Connection, key: &str) -> Result<Option<String>, BotsError> {
@@ -981,6 +1075,7 @@ fn clear_legacy_defaults(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 type MessageRow = (
+    u64,
     i64,
     String,
     u64,
@@ -992,24 +1087,22 @@ type MessageRow = (
 );
 
 fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
-    message_row_from(row, 0)
-}
-
-fn message_row_from(row: &Row<'_>, first: usize) -> rusqlite::Result<MessageRow> {
     Ok((
-        row.get(first)?,
-        row.get(first + 1)?,
-        row.get(first + 2)?,
-        row.get(first + 3)?,
-        row.get(first + 4)?,
-        row.get(first + 5)?,
-        row.get(first + 6)?,
-        row.get(first + 7)?,
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
     ))
 }
 
 fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
     let (
+        id,
         role,
         parts,
         sent_at_ms,
@@ -1040,6 +1133,7 @@ fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
         _ => Role::Bot,
     };
     Ok(ChatMessage {
+        id,
         role,
         parts: serde_json::from_str(&parts).map_err(storage)?,
         sent_at_ms,
@@ -1222,6 +1316,11 @@ mod tests {
             serde_json::from_value::<Vec<Part>>(stored).unwrap(),
             vec![part]
         );
+    }
+
+    fn stored(store: &Store, bot: BotId, message: ChatMessage) -> ChatMessage {
+        let id = store.add_message(bot, &message).unwrap();
+        ChatMessage { id, ..message }
     }
 
     fn spec(name: &str) -> BotSpec {
@@ -1426,6 +1525,7 @@ mod tests {
         let kept = store.create(spec("kept")).unwrap();
         let gone = store.create(spec("gone")).unwrap();
         let message = ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![Part::Text("hi".to_owned())],
             sent_at_ms: 1,
@@ -1438,7 +1538,10 @@ mod tests {
         store.delete(gone.id).unwrap();
 
         assert_eq!(store.bots().unwrap(), vec![kept.clone()]);
-        assert_eq!(store.history(kept.id, 10).unwrap(), vec![message]);
+        assert_eq!(
+            store.history(kept.id, 10).unwrap(),
+            vec![ChatMessage { id: 1, ..message }]
+        );
         let connection = store.connection();
         let orphans: i64 = connection
             .query_row(
@@ -1583,6 +1686,7 @@ mod tests {
         let child = SessionId(43);
 
         let report = ChatMessage {
+            id: 0,
             role: Role::Agent {
                 session: child,
                 name: "sub-worker".to_owned(),
@@ -1591,7 +1695,7 @@ mod tests {
             parts: vec![Part::Text("PR #7 opened".to_owned())],
             sent_at_ms: 2000,
         };
-        store.add_message(bot.id, &report).unwrap();
+        let report = stored(&store, bot.id, report);
         assert_eq!(store.history(bot.id, 10).unwrap(), vec![report]);
     }
 
@@ -1604,6 +1708,7 @@ mod tests {
                 .add_message(
                     bot.id,
                     &ChatMessage {
+                        id: 0,
                         role: Role::Bot,
                         parts: Vec::new(),
                         sent_at_ms,
@@ -1780,6 +1885,7 @@ mod tests {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let bot = store.create(spec("caller")).unwrap();
         let placeholder = |sent_at_ms| ChatMessage {
+            id: 0,
             role: Role::Bot,
             parts: Vec::new(),
             sent_at_ms,
@@ -1862,6 +1968,7 @@ mod tests {
         let bot = store.create(spec("vision")).unwrap();
         let png = vec![137, 80, 78, 71, 13, 10, 26, 10];
         let message = ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![
                 Part::Image {
@@ -1873,7 +1980,7 @@ mod tests {
             ],
             sent_at_ms: 42,
         };
-        store.add_message(bot.id, &message).unwrap();
+        let message = stored(&store, bot.id, message);
         assert_eq!(store.history(bot.id, 10).unwrap(), vec![message]);
     }
 
@@ -1882,6 +1989,7 @@ mod tests {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let bot = store.create(spec("media")).unwrap();
         let message = ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![
                 Part::Video {
@@ -1894,7 +2002,7 @@ mod tests {
             ],
             sent_at_ms: 99,
         };
-        store.add_message(bot.id, &message).unwrap();
+        let message = stored(&store, bot.id, message);
         assert_eq!(store.history(bot.id, 10).unwrap(), vec![message]);
     }
 
@@ -1903,6 +2011,7 @@ mod tests {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let bot = store.create(spec("files")).unwrap();
         let message = ChatMessage {
+            id: 0,
             role: Role::User,
             parts: vec![
                 Part::File {
@@ -1915,7 +2024,7 @@ mod tests {
             ],
             sent_at_ms: 100,
         };
-        store.add_message(bot.id, &message).unwrap();
+        let message = stored(&store, bot.id, message);
         assert_eq!(store.history(bot.id, 10).unwrap(), vec![message]);
     }
 
@@ -1950,6 +2059,7 @@ mod tests {
         let bot = store.create(spec("pip")).unwrap().id;
         let text = |text: &str| vec![mango_protocol::bots::Part::Text(text.to_owned())];
         let peer = ChatMessage {
+            id: 0,
             role: Role::PeerBot {
                 place: "vps".to_owned(),
                 bot: BotId(9),
@@ -1963,18 +2073,19 @@ mod tests {
             sent_at_ms: 1,
         };
         let compaction = ChatMessage {
+            id: 0,
             role: Role::Compaction,
             parts: text("Compacted 1 messages after inactivity"),
             sent_at_ms: 2,
         };
         let owner = ChatMessage {
+            id: 0,
             role: Role::User,
             parts: text("hi"),
             sent_at_ms: 3,
         };
-        for message in [&peer, &compaction, &owner] {
-            store.add_message(bot, message).unwrap();
-        }
+        let [peer, compaction, owner] =
+            [peer, compaction, owner].map(|message| stored(&store, bot, message));
         assert_eq!(
             store.history(bot, 10).unwrap(),
             vec![peer, compaction.clone(), owner.clone()]
@@ -1991,6 +2102,7 @@ mod tests {
         let bot = store.create(spec("pip")).unwrap().id;
         let other = store.create(spec("pop")).unwrap().id;
         let message = |role: Role, text: &str, sent_at_ms: u64| ChatMessage {
+            id: 0,
             role,
             parts: vec![mango_protocol::bots::Part::Text(text.to_owned())],
             sent_at_ms,
@@ -2002,17 +2114,14 @@ mod tests {
         let after = message(Role::User, "after", 5);
         let untouched = message(Role::User, "other bot", 6);
         assert!(store.visible_history(bot, 10).unwrap().is_empty());
-        for entry in [&before, &first, &between] {
-            store.add_message(bot, entry).unwrap();
-        }
+        let [before, first, between] =
+            [before, first, between].map(|entry| stored(&store, bot, entry));
         assert_eq!(
             store.visible_history(bot, 10).unwrap(),
             vec![first.clone(), between.clone()]
         );
-        for entry in [&latest, &after] {
-            store.add_message(bot, entry).unwrap();
-        }
-        store.add_message(other, &untouched).unwrap();
+        let [latest, after] = [latest, after].map(|entry| stored(&store, bot, entry));
+        stored(&store, other, untouched);
         assert_eq!(
             store.visible_history(bot, 10).unwrap(),
             vec![latest.clone(), after.clone()]
@@ -2022,5 +2131,116 @@ mod tests {
             store.history(bot, 10).unwrap(),
             vec![before, first, between, latest, after]
         );
+    }
+
+    fn file_message(role: Role, text: &str, attachment: Option<&str>) -> ChatMessage {
+        let mut parts: Vec<Part> = attachment
+            .map(|attachment_id| Part::File {
+                mime_type: "text/plain".to_owned(),
+                name: None,
+                size: 1,
+                attachment_id: attachment_id.to_owned(),
+            })
+            .into_iter()
+            .collect();
+        parts.push(Part::Text(text.to_owned()));
+        ChatMessage {
+            id: 0,
+            role,
+            parts,
+            sent_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn add_message_returns_the_row_id_that_history_reports() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("ids")).unwrap().id;
+        let first = stored(&store, bot, file_message(Role::User, "one", None));
+        let second = stored(&store, bot, file_message(Role::Bot, "two", None));
+        assert!(second.id > first.id);
+        assert_eq!(store.history(bot, 10).unwrap(), vec![first, second]);
+    }
+
+    #[test]
+    fn rewinding_deletes_the_message_and_everything_after_it_and_lists_orphaned_files() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("rewind")).unwrap().id;
+        let other = store.create(spec("other")).unwrap().id;
+        let earlier = stored(
+            &store,
+            bot,
+            file_message(Role::User, "earlier", Some("old.txt")),
+        );
+        let target = stored(
+            &store,
+            bot,
+            file_message(Role::User, "target", Some("kept.txt")),
+        );
+        stored(
+            &store,
+            bot,
+            file_message(Role::Bot, "reply", Some("made.txt")),
+        );
+        stored(
+            &store,
+            bot,
+            file_message(Role::User, "later", Some("later.txt")),
+        );
+        let untouched = stored(&store, other, file_message(Role::User, "elsewhere", None));
+
+        assert_eq!(store.editable_parts(bot, target.id).unwrap(), target.parts);
+        let mut orphaned = store.rewind_user_message(bot, target.id).unwrap();
+        orphaned.sort();
+
+        assert_eq!(orphaned, ["later.txt", "made.txt"]);
+        assert_eq!(store.history(bot, 10).unwrap(), vec![earlier]);
+        assert_eq!(store.history(other, 10).unwrap(), vec![untouched]);
+    }
+
+    #[test]
+    fn rewinding_keeps_files_that_an_earlier_message_still_references() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("shared")).unwrap().id;
+        stored(
+            &store,
+            bot,
+            file_message(Role::User, "first", Some("shared.txt")),
+        );
+        let target = stored(&store, bot, file_message(Role::User, "target", None));
+        stored(
+            &store,
+            bot,
+            file_message(Role::User, "later", Some("shared.txt")),
+        );
+        assert!(
+            store
+                .rewind_user_message(bot, target.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn only_user_messages_after_the_latest_compaction_can_be_rewound() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("guarded")).unwrap().id;
+        let old = stored(&store, bot, file_message(Role::User, "old", None));
+        let reply = stored(&store, bot, file_message(Role::Bot, "reply", None));
+        let boundary = stored(&store, bot, file_message(Role::Compaction, "summary", None));
+        let fresh = stored(&store, bot, file_message(Role::User, "fresh", None));
+        for id in [old.id, reply.id, boundary.id, fresh.id + 100] {
+            assert!(matches!(
+                store.rewind_user_message(bot, id),
+                Err(BotsError::Refused(_))
+            ));
+        }
+        assert!(matches!(
+            store.rewind_user_message(BotId(bot.0 + 1), fresh.id),
+            Err(BotsError::Refused(_))
+        ));
+        assert_eq!(store.history(bot, 10).unwrap().len(), 4);
+        store.rewind_user_message(bot, fresh.id).unwrap();
+        assert_eq!(store.history(bot, 10).unwrap().len(), 3);
     }
 }
