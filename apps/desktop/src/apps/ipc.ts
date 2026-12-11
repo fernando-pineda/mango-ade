@@ -19,7 +19,17 @@ const appSchema = v.object({
   createdByBot: v.nullable(v.number()),
   fileCount: v.number(),
   totalBytes: v.number(),
+  background: v.boolean(),
+  hasBackend: v.boolean(),
 })
+
+const backendStatusSchema = v.object({
+  state: v.picklist(["building", "running", "stopped", "failed"]),
+  error: v.nullable(v.string()),
+  updatedAtMs: v.number(),
+})
+
+const backendLogsSchema = v.object({ build: v.string(), runtime: v.string() })
 
 const listingSchema = v.object({ apps: v.array(appSchema), unsupported: v.boolean() })
 
@@ -39,6 +49,8 @@ const eventSchema = v.variant("type", [
   v.object({ type: v.literal("removed"), slug: v.string() }),
   v.object({ type: v.literal("resync") }),
   v.object({ type: v.literal("ended"), reason: v.string() }),
+  v.object({ type: v.literal("backendStatus"), slug: v.string(), status: backendStatusSchema }),
+  v.object({ type: v.literal("backendEvent"), slug: v.string(), event: v.string(), data: v.string() }),
 ])
 
 export type App = v.InferOutput<typeof appSchema>
@@ -47,8 +59,10 @@ export type AppFile = v.InferOutput<typeof fileSchema>
 export type AppDetail = v.InferOutput<typeof detailSchema>
 export type KvEntry = v.InferOutput<typeof kvSchema>[number]
 export type AppsEvent = v.InferOutput<typeof eventSchema>
+export type BackendStatus = v.InferOutput<typeof backendStatusSchema>
+export type BackendLogs = v.InferOutput<typeof backendLogsSchema>
 export type FileInput = { path: string; text?: string; base64?: string }
-export type AppDraft = { slug: string; name: string; description?: string; icon?: string; files: FileInput[] }
+export type AppDraft = { slug: string; name: string; description?: string; icon?: string; files: FileInput[]; background?: boolean }
 export type AppPatch = {
   name?: string
   description?: string
@@ -57,6 +71,7 @@ export type AppPatch = {
   files?: FileInput[]
   remove?: string[]
   replaceFiles?: boolean
+  background?: boolean
 }
 
 export async function listApps(place: PlaceId): Promise<AppListing> {
@@ -97,6 +112,22 @@ export async function deleteAppValue(place: PlaceId, slug: string, key: string):
 
 export async function clearAppStorage(place: PlaceId, slug: string): Promise<void> {
   await invoke("app_kv_clear", { place, slug })
+}
+
+export async function getBackendStatus(place: PlaceId, slug: string): Promise<BackendStatus> {
+  return v.parse(backendStatusSchema, await invoke("app_backend_status", { place, slug }))
+}
+
+export async function getBackendLogs(place: PlaceId, slug: string): Promise<BackendLogs> {
+  return v.parse(backendLogsSchema, await invoke("app_backend_logs", { place, slug }))
+}
+
+export async function callBackend(place: PlaceId, slug: string, method: string, params: string): Promise<string> {
+  return v.parse(v.string(), await invoke("app_backend_call", { place, slug, method, params }))
+}
+
+export async function restartBackend(place: PlaceId, slug: string): Promise<BackendStatus> {
+  return v.parse(backendStatusSchema, await invoke("app_backend_restart", { place, slug }))
 }
 
 export async function watchApps(place: PlaceId, onEvent: (event: AppsEvent) => void): Promise<number> {

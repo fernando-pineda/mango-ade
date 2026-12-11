@@ -21,6 +21,8 @@ function setup(overrides: Partial<BridgeHandlers> = {}) {
     }),
     list: vi.fn(() => Promise.resolve([...store.keys()])),
     send: vi.fn(() => Promise.resolve()),
+    backendCall: vi.fn((method: string, params: string) => Promise.resolve(JSON.stringify({ method, params: JSON.parse(params) as unknown }))),
+    backendStatus: vi.fn(() => Promise.resolve({ state: "running" as const, error: null, updatedAtMs: 5 })),
     ...overrides,
   }
   const bridge = createBridge({ token: TOKEN, target: () => frame, handlers })
@@ -56,6 +58,37 @@ describe("frame message validation", () => {
     expect(bad("storage.set", { key: "a", value: "x".repeat(BRIDGE_LIMITS.valueBytes + 1) })).toMatchObject({ type: "invalid" })
     expect(bad("agent.send", { text: "x".repeat(BRIDGE_LIMITS.textChars + 1), botId: null })).toMatchObject({ type: "invalid" })
     expect(bad("agent.send", { text: "hi", botId: 1.5 })).toMatchObject({ type: "invalid" })
+    expect(bad("backend.call", { method: "quotes", params: "{}" })).toMatchObject({ type: "call", call: { method: "backend.call" } })
+    expect(bad("backend.call", { method: "", params: "{}" })).toMatchObject({ type: "invalid" })
+    expect(bad("backend.call", { method: "x".repeat(BRIDGE_LIMITS.methodChars + 1), params: "{}" })).toMatchObject({ type: "invalid" })
+    expect(bad("backend.call", { method: "quotes", params: "x".repeat(BRIDGE_LIMITS.paramsBytes + 1) })).toMatchObject({ type: "invalid" })
+    expect(bad("backend.call", { method: "quotes", params: {} })).toMatchObject({ type: "invalid" })
+    expect(bad("backend.call", { slug: "other-app", method: "quotes", params: "{}" })).toMatchObject({ type: "call", call: { params: { method: "quotes", params: "{}" } } })
+  })
+})
+
+describe("backend bridge", () => {
+  it("calls this frame's backend and forwards its status and events to the frame", async () => {
+    const { bridge, posted, handlers, call, settled } = setup()
+    call(1, "backend.call", { method: "quotes", params: '{"symbol":"AAPL"}' })
+    call(2, "backend.status", {})
+    await settled()
+    expect(handlers.backendCall).toHaveBeenCalledWith("quotes", '{"symbol":"AAPL"}')
+    expect(posted).toContainEqual({ mango: 1, token: TOKEN, type: "result", id: 1, ok: true, value: '{"method":"quotes","params":{"symbol":"AAPL"}}' })
+    expect(posted).toContainEqual({ mango: 1, token: TOKEN, type: "result", id: 2, ok: true, value: { state: "running", error: null, updatedAtMs: 5 } })
+    bridge.sendBackendEvent("tick", '{"n":1}')
+    bridge.sendBackendStatus({ state: "failed", error: "cargo build failed", updatedAtMs: 6 })
+    expect(posted.slice(-2)).toEqual([
+      { mango: 1, token: TOKEN, type: "backend-event", event: "tick", data: '{"n":1}' },
+      { mango: 1, token: TOKEN, type: "backend-status", status: { state: "failed", error: "cargo build failed", updatedAtMs: 6 } },
+    ])
+  })
+
+  it("passes backend errors back to the frame", async () => {
+    const { posted, call, settled } = setup({ backendCall: () => Promise.reject(new Error("the backend failed to build; read its logs")) })
+    call(3, "backend.call", { method: "quotes", params: "{}" })
+    await settled()
+    expect(posted).toContainEqual({ mango: 1, token: TOKEN, type: "result", id: 3, ok: false, error: "the backend failed to build; read its logs" })
   })
 })
 

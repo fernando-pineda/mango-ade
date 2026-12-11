@@ -9,7 +9,8 @@ import { cx } from "@/utils/cx"
 
 import { cancelAgentSend, requestAgentSend } from "./agent-send"
 import { createBridge } from "./bridge"
-import { appFrameUrl, closeAppFrame, deleteAppValue, getAppValue, listAppStorage, openAppFrame, setAppValue, type App } from "./ipc"
+import { appFrameUrl, callBackend, closeAppFrame, deleteAppValue, getAppValue, listAppStorage, openAppFrame, setAppValue, type App } from "./ipc"
+import { backendKey, backendStatusStore, loadBackendStatus, onBackendEvent } from "./store"
 import { readTheme, subscribeTheme } from "./theme-tokens"
 
 const FRAME_TIMEOUT_MS = 10_000
@@ -44,6 +45,7 @@ function FrameSession({
   const [token, setToken] = useState<string | null>(null)
   const [state, setState] = useState<FrameState>({ kind: "loading" })
   const [opening] = useState(() => ({ app }))
+  const hasBackend = app.hasBackend
 
   useEffect(() => {
     let alive = true
@@ -81,7 +83,20 @@ function FrameSession({
         },
         list: async () => (await listAppStorage(place, slug)).map((entry) => entry.key),
         send: (text, botId) => requestAgentSend(place, { slug, name }, text, botId),
+        backendCall: (method, params) => (hasBackend ? callBackend(place, slug, method, params) : Promise.reject(new Error("This app has no backend."))),
+        backendStatus: () => (hasBackend ? loadBackendStatus(place, slug) : Promise.resolve(null)),
       },
+    })
+    const key = backendKey(place, slug)
+    let lastStatus = backendStatusStore.get().get(key)
+    const stopStatus = backendStatusStore.subscribe(() => {
+      const status = backendStatusStore.get().get(key)
+      if (status === undefined || status === lastStatus) return
+      lastStatus = status
+      bridge.sendBackendStatus(status)
+    })
+    const stopEvents = onBackendEvent((eventPlace, eventSlug, event, data) => {
+      if (eventPlace === place && eventSlug === slug) bridge.sendBackendEvent(event, data)
     })
     const onMessage = (event: MessageEvent) => {
       if (bridge.handle(event) !== "ready") return
@@ -110,12 +125,14 @@ function FrameSession({
       window.removeEventListener("message", onMessage)
       element?.removeEventListener("load", onLoad)
       unsubscribe()
+      stopStatus()
+      stopEvents()
       clearTimeout(timer)
       if (graceTimer !== null) clearTimeout(graceTimer)
       bridge.dispose()
       cancelAgentSend(place, slug)
     }
-  }, [token, place, slug, name])
+  }, [token, place, slug, name, hasBackend])
 
   return (
     <div className={cx("relative min-h-0 min-w-0 flex-1 bg-background-full", className)} data-app-frame={slug}>

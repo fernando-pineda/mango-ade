@@ -7,13 +7,17 @@ vi.mock("./ipc", () => ({
   deleteApp: vi.fn(),
   watchApps: vi.fn(),
   unwatchApps: vi.fn(),
+  getBackendStatus: vi.fn(),
+  restartBackend: vi.fn(),
 }))
 
 import { appFixture } from "./fixtures"
-import { createApp, listApps, unwatchApps, watchApps, type AppsEvent } from "./ipc"
+import { createApp, getBackendStatus, listApps, unwatchApps, watchApps, type AppsEvent } from "./ipc"
 import {
   applyAppsEvent,
   appsStore,
+  backendStatusStore,
+  onBackendEvent,
   createApp as create,
   filterApps,
   liveWatchers,
@@ -138,5 +142,41 @@ describe("apps store", () => {
     await create("local", { slug: "fresh", name: "Fresh", files: [] })
     expect(selectedAppStore.get()).toEqual({ place: "local", slug: "fresh" })
     expect(placeApps("local").apps.map((app) => app.slug)).toEqual(["fresh"])
+  })
+})
+
+describe("backend events", () => {
+  it("tracks the newest backend status per app and forgets it with the backend", () => {
+    backendStatusStore.set(new Map())
+    applyAppsEvent("local", { type: "backendStatus", slug: "feed", status: { state: "running", error: null, updatedAtMs: 5 } })
+    applyAppsEvent("local", { type: "backendStatus", slug: "feed", status: { state: "building", error: null, updatedAtMs: 4 } })
+    applyAppsEvent("vps", { type: "backendStatus", slug: "feed", status: { state: "failed", error: "cargo build failed", updatedAtMs: 6 } })
+    expect(backendStatusStore.get().get("local/feed")?.state).toBe("running")
+    expect(backendStatusStore.get().get("vps/feed")?.state).toBe("failed")
+    applyAppsEvent("local", { type: "changed", app: appFixture("feed", { hasBackend: false, updatedAtMs: 7 }) })
+    expect(backendStatusStore.get().has("local/feed")).toBe(false)
+    applyAppsEvent("vps", { type: "removed", slug: "feed" })
+    expect(backendStatusStore.get().size).toBe(0)
+  })
+
+  it("reloads backend status after a resync so a lost event cannot leave it stale", async () => {
+    backendStatusStore.set(new Map([["local/feed", { state: "building" as const, error: null, updatedAtMs: 1 }]]))
+    vi.mocked(listApps).mockResolvedValue({ apps: [appFixture("feed", { hasBackend: true }), appFixture("notes")], unsupported: false })
+    vi.mocked(getBackendStatus).mockResolvedValue({ state: "running", error: null, updatedAtMs: 9 })
+    applyAppsEvent("local", { type: "resync" })
+    await flush()
+    await flush()
+    expect(getBackendStatus).toHaveBeenCalledTimes(1)
+    expect(getBackendStatus).toHaveBeenCalledWith("local", "feed")
+    expect(backendStatusStore.get().get("local/feed")?.state).toBe("running")
+  })
+
+  it("hands pushed backend events to listeners with their place and app", () => {
+    const seen: string[] = []
+    const stop = onBackendEvent((place, slug, event, data) => seen.push(`${place}/${slug}/${event}/${data}`))
+    applyAppsEvent("local", { type: "backendEvent", slug: "feed", event: "tick", data: '{"n":1}' })
+    stop()
+    applyAppsEvent("local", { type: "backendEvent", slug: "feed", event: "tick", data: '{"n":2}' })
+    expect(seen).toEqual(['local/feed/tick/{"n":1}'])
   })
 })

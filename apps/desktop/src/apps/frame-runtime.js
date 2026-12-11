@@ -5,6 +5,8 @@
   script.remove()
   const pending = new Map()
   const themeListeners = new Set()
+  const backendEventListeners = new Set()
+  const backendStatusListeners = new Set()
   let nextId = 0
   const app = { slug: boot.slug, name: boot.name, place: boot.place, theme: boot.theme }
   const host = window.parent
@@ -25,6 +27,19 @@
     root.classList.toggle("dark", theme === "dark")
     root.style.colorScheme = theme
   }
+  const notify = (listeners, ...args) => {
+    for (const listener of listeners) {
+      try {
+        listener(...args)
+      } catch (error) {
+        console.error(error)
+      }
+    }
+  }
+  const subscribe = (listeners, listener) => {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
   const encode = (value) => {
     const text = JSON.stringify(value)
     if (text === undefined) throw new TypeError("mango.storage.set needs a JSON value")
@@ -42,13 +57,11 @@
     } else if (data.type === "theme" && (data.theme === "light" || data.theme === "dark")) {
       app.theme = data.theme
       applyTheme(data.theme, data.tokens)
-      for (const listener of themeListeners) {
-        try {
-          listener(data.theme)
-        } catch (error) {
-          console.error(error)
-        }
-      }
+      notify(themeListeners, data.theme)
+    } else if (data.type === "backend-event" && typeof data.event === "string" && typeof data.data === "string") {
+      notify(backendEventListeners, data.event, JSON.parse(data.data))
+    } else if (data.type === "backend-status" && data.status && typeof data.status === "object") {
+      notify(backendStatusListeners, data.status)
     }
   })
   applyTheme(boot.theme)
@@ -87,14 +100,20 @@
           botId: options && Number.isInteger(options.botId) ? options.botId : null,
         }),
     }),
+    backend: Object.freeze({
+      call: async (method, params) => {
+        const raw = await call("backend.call", { method: String(method), params: JSON.stringify(params === undefined ? {} : params) })
+        return JSON.parse(raw)
+      },
+      status: () => call("backend.status", {}),
+      onEvent: (listener) => subscribe(backendEventListeners, listener),
+      onStatus: (listener) => subscribe(backendStatusListeners, listener),
+    }),
     theme: Object.freeze({
       get current() {
         return app.theme
       },
-      onChange: (listener) => {
-        themeListeners.add(listener)
-        return () => themeListeners.delete(listener)
-      },
+      onChange: (listener) => subscribe(themeListeners, listener),
     }),
   })
   Object.defineProperty(window, "mango", { value: mango, enumerable: true })

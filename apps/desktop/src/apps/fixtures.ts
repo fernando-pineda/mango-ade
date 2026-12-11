@@ -13,6 +13,8 @@ export function appFixture(slug: string, patch: Partial<App> = {}): App {
     createdByBot: null,
     fileCount: 1,
     totalBytes: 10,
+    background: false,
+    hasBackend: false,
     ...patch,
   }
 }

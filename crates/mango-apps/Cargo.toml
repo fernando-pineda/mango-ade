@@ -12,11 +12,12 @@ workspace = true
 [dependencies]
 mango-daemon.workspace = true
 mango-protocol.workspace = true
-rustix = { workspace = true, features = ["fs"] }
+ring.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
 mango-client.workspace = true

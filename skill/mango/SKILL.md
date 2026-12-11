@@ -154,11 +154,13 @@ Mango Apps are self-contained web apps (dashboards, trackers, calculators, small
 
 | tool | use |
 |---|---|
-| `app_list` | every app on this machine with its manifest |
-| `app_get` | one app: manifest, files (`contents`, default true) and saved storage (`storage: true`) |
+| `app_list` | every app on this machine with its manifest and backend status |
+| `app_get` | one app: manifest, files (`contents`, default true), backend status and build/runtime logs, and saved storage (`storage: true`) |
 | `app_create` | `slug` (lowercase, digits, single hyphens), `name`, optional `description`, `icon` (one emoji), `tags`, `entry` (default `index.html`), and `html` for one file or `files` `[{ path, content, encoding: "utf8" \| "base64" }]` |
-| `app_update` | same metadata fields, `files` to add or replace, `remove` paths, `replace_files: true` to drop everything not given |
-| `app_delete` | removes the app with its files and storage |
+| `app_update` | same metadata fields, `files` to add or replace, `remove` paths, `replace_files: true` to drop everything not given; `background` on both |
+| `app_backend_call` | `slug`, `method`, optional `params`: calls the app's Rust backend as the app would |
+| `app_backend_restart` | restarts the backend, or rebuilds it after a failed build |
+| `app_delete` | removes the app with its files, storage and backend |
 
 Rules: an app runs in a sandboxed frame with no network access, no parent access and no build step, so inline or bundle every script, style, font and image with relative paths. Only the entry is served as an HTML document: keep one page and use in-page or hash routing, and load other content as JS, JSON or CSS. Limits: 256 files, 4 MiB per file, 8 MiB per app. An open app reloads by itself after `app_update`; its storage is kept.
 
@@ -172,6 +174,20 @@ Inside the app, `window.mango` is ready before your scripts run:
 | `mango.app` | `{ slug, name, place, theme }` |
 | `mango.theme.current`, `mango.theme.onChange(cb)` | `"light"` or `"dark"`; `cb(theme)` runs when the owner switches, returns an unsubscribe function |
 | `await mango.agent.send(text, { botId })` | asks the owner to confirm, then sends the text to that agent (or one they pick); rejects when they decline |
+| `await mango.backend.call(method, params)` | calls the app's Rust backend; resolves with its `result` or rejects with its `error` |
+| `mango.backend.onEvent((event, data) => ...)`, `await mango.backend.status()`, `mango.backend.onStatus(cb)` | backend push events, and its status `{ state: "building" \| "running" \| "stopped" \| "failed", error }`; `on*` return an unsubscribe function |
+
+### Rust backends
+
+The frame never gets network access. For internet, external APIs (AWS and others), local or tailnet services, or data that refreshes without a cron, add a Rust crate under `backend/`: `backend/Cargo.toml` with exactly one binary, `backend/src/main.rs`, optional `backend/Cargo.lock` and more `.rs` files. Mango builds it with `cargo build --release` on the app's machine after every `backend/` change (a shared target dir keeps dependencies compiled once), without asking, and never serves `backend/` to the frame.
+
+The binary runs in its own process group with the owner's login environment plus `MANGO_APP_DATA_DIR` (writable, also the working directory), `MANGO_APP_SLUG` and `MANGO_APP_DIR`. It speaks NDJSON over stdio:
+
+- stdin, one request per line: `{"id": 1, "method": "name", "params": <json>}`
+- stdout, the answer: `{"id": 1, "ok": true, "result": <json>}` or `{"id": 1, "ok": false, "error": "message"}`
+- stdout, a push event with no id: `{"event": "name", "data": <json>}`
+
+Log to stderr (kept as the runtime log), never to stdout, and exit when stdin closes. With `background: false` (default) the backend starts on the first call and stops after 5 idle minutes; with `background: true` it starts after each build and with Mango, and restarts with backoff when it crashes.
 
 Theme: Mango injects CSS variables on `:root` and keeps them in sync with light and dark mode (`:root` also gets the `dark` class and `color-scheme`): `--mango-bg`, `--mango-surface`, `--mango-surface-2`, `--mango-surface-3`, `--mango-hover`, `--mango-text`, `--mango-text-muted`, `--mango-text-subtle`, `--mango-border`, `--mango-border-strong`, `--mango-accent`, `--mango-accent-hover`, `--mango-accent-text`, `--mango-focus`, `--mango-danger`, `--mango-success`, `--mango-warning`, `--mango-radius-sm`, `--mango-radius`, `--mango-radius-lg`, `--mango-font`, `--mango-mono`. The body already uses `--mango-bg`, `--mango-text` and `--mango-font`.
 

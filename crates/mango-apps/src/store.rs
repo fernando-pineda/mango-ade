@@ -19,6 +19,9 @@ use mango_protocol::bots::BotId;
 const MANIFEST: &str = "manifest.json";
 const FILES_PREFIX: &str = "files-";
 const KV: &str = "store.json";
+pub const CARGO_TARGET: &str = ".cargo-target";
+pub const BACKEND_PREFIX: &str = "backend/";
+const BACKEND_MANIFEST: &str = "backend/Cargo.toml";
 const DIR_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
 const MAX_NAME_CHARS: usize = 80;
@@ -29,7 +32,8 @@ const MAX_TAG_CHARS: usize = 32;
 const MAX_PATH_LENGTH: usize = 200;
 const MAX_PATH_DEPTH: usize = 8;
 const TEXT_EXTENSIONS: &[&str] = &[
-    "html", "htm", "js", "mjs", "css", "json", "svg", "txt", "md", "map", "csv", "xml",
+    "html", "htm", "js", "mjs", "css", "json", "svg", "txt", "md", "map", "csv", "xml", "rs",
+    "toml", "lock",
 ];
 
 pub struct Store {
@@ -50,9 +54,10 @@ impl Store {
             .create(root)?;
         for entry in fs::read_dir(root)? {
             let path = entry?.path();
-            let stray = path
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with('.'));
+            let stray = path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                name.starts_with('.') && name != CARGO_TARGET
+            });
             if stray && let Err(error) = remove_any(&path) {
                 eprintln!("cannot remove {}: {error}", path.display());
             }
@@ -105,6 +110,8 @@ impl Store {
             created_by_bot,
             file_count: 0,
             total_bytes: 0,
+            background: draft.background,
+            has_backend: files.contains_key(BACKEND_MANIFEST),
         };
         apply_metadata(
             &mut manifest,
@@ -185,6 +192,10 @@ impl Store {
         }
         validate_entry_kind(&entry)?;
         manifest.entry = entry;
+        manifest.has_backend = sizes.contains_key(BACKEND_MANIFEST);
+        if let Some(background) = patch.background {
+            manifest.background = background;
+        }
         count(&mut manifest, sizes.values().map(|bytes| *bytes as usize));
         manifest.updated_at_ms = now_ms().max(manifest.updated_at_ms + 1);
         let next = Stored {
@@ -257,6 +268,19 @@ impl Store {
             }
             Err(error) => Err(storage(error)),
         }
+    }
+
+    pub fn backend_files(&self, slug: &str) -> Result<BTreeMap<String, Vec<u8>>, AppsError> {
+        self.files(slug)?
+            .into_iter()
+            .filter_map(|info| {
+                let relative = info.path.strip_prefix(BACKEND_PREFIX)?.to_owned();
+                Some(
+                    self.file(slug, &info.path)
+                        .map(|file| (relative, file.content)),
+                )
+            })
+            .collect()
     }
 
     pub fn kv_list(&self, slug: &str) -> Result<Vec<KvEntry>, AppsError> {
@@ -754,6 +778,7 @@ mod tests {
             entry: None,
             tags: vec!["tools".to_owned()],
             files,
+            background: false,
         }
     }
 
@@ -887,6 +912,90 @@ mod tests {
             Err(AppsError::UnknownApp(_))
         ));
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn backend_sources_are_text_flag_the_app_and_survive_reopen() {
+        let dir = TempDir::new();
+        fs::create_dir_all(dir.0.join(CARGO_TARGET).join("release")).unwrap();
+        let store = Store::open(&dir.0).unwrap();
+        assert!(dir.0.join(CARGO_TARGET).join("release").is_dir());
+        let created = store
+            .create(
+                AppDraft {
+                    background: true,
+                    ..draft(
+                        "feed",
+                        vec![
+                            file("index.html", "x"),
+                            file("backend/Cargo.toml", "[package]"),
+                            file("backend/Cargo.lock", "version = 4"),
+                            file("backend/src/main.rs", "fn main() {}"),
+                        ],
+                    )
+                },
+                None,
+            )
+            .unwrap();
+        assert!(created.has_backend);
+        assert!(created.background);
+        assert_eq!(
+            store
+                .backend_files("feed")
+                .unwrap()
+                .into_keys()
+                .collect::<Vec<_>>(),
+            ["Cargo.lock", "Cargo.toml", "src/main.rs"]
+        );
+        assert!(matches!(
+            store.update(
+                "feed",
+                AppPatch {
+                    files: vec![AppFile {
+                        path: "backend/src/main.rs".to_owned(),
+                        content: vec![0xff],
+                    }],
+                    ..AppPatch::default()
+                },
+            ),
+            Err(AppsError::Invalid(_))
+        ));
+        let frontend = store
+            .update(
+                "feed",
+                AppPatch {
+                    files: vec![file("index.html", "y")],
+                    background: Some(false),
+                    ..AppPatch::default()
+                },
+            )
+            .unwrap();
+        assert!(frontend.has_backend);
+        assert!(!frontend.background);
+        let removed = store
+            .update(
+                "feed",
+                AppPatch {
+                    remove: vec!["backend/Cargo.toml".to_owned()],
+                    ..AppPatch::default()
+                },
+            )
+            .unwrap();
+        assert!(!removed.has_backend);
+
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.0.join("feed/manifest.json")).unwrap()).unwrap();
+        let manifest = saved["manifest"].as_object_mut().unwrap();
+        manifest.remove("background");
+        manifest.remove("has_backend");
+        fs::write(
+            dir.0.join("feed/manifest.json"),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+        let reopened = Store::open(&dir.0).unwrap().load_all().unwrap();
+        assert!(!reopened["feed"].background);
+        assert!(!reopened["feed"].has_backend);
     }
 
     #[test]

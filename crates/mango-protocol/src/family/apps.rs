@@ -8,7 +8,7 @@ pub enum Apps {}
 
 impl Family for Apps {
     const ID: FamilyId = FamilyId::APPS;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     type Request = AppsRequest;
     type Response = AppsResponse;
     type Event = AppsEvent;
@@ -37,6 +37,25 @@ pub struct AppManifest {
     pub created_by_bot: Option<BotId>,
     pub file_count: u32,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default)]
+    pub has_backend: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackendState {
+    Building,
+    Running,
+    Stopped,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendStatus {
+    pub state: BackendState,
+    pub error: Option<String>,
+    pub updated_at_ms: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +90,7 @@ pub struct AppDraft {
     pub entry: Option<String>,
     pub tags: Vec<String>,
     pub files: Vec<AppFile>,
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +103,7 @@ pub struct AppPatch {
     pub files: Vec<AppFile>,
     pub remove: Vec<String>,
     pub replace_files: bool,
+    pub background: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +154,20 @@ pub enum AppsRequest {
         slug: String,
     },
     Watch,
+    BackendStatus {
+        slug: String,
+    },
+    BackendLogs {
+        slug: String,
+    },
+    BackendCall {
+        slug: String,
+        method: String,
+        params: String,
+    },
+    BackendRestart {
+        slug: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,13 +186,30 @@ pub enum AppsResponse {
     Stored,
     Watching,
     Error(AppsError),
+    BackendStatus(BackendStatus),
+    BackendLogs {
+        build: String,
+        runtime: String,
+    },
+    BackendResult(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppsEvent {
     Changed(AppManifest),
-    Removed { slug: String },
+    Removed {
+        slug: String,
+    },
     Resync,
+    BackendStatus {
+        slug: String,
+        status: BackendStatus,
+    },
+    BackendEvent {
+        slug: String,
+        event: String,
+        data: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -178,6 +230,10 @@ pub enum AppsError {
     TooLarge(String),
     #[error("app storage failed: {0}")]
     Storage(String),
+    #[error("the app {0:?} has no backend")]
+    NoBackend(String),
+    #[error("{0}")]
+    Backend(String),
 }
 
 #[cfg(test)]
@@ -197,6 +253,8 @@ mod tests {
             created_by_bot: Some(BotId(7)),
             file_count: 2,
             total_bytes: 512,
+            background: true,
+            has_backend: true,
         }
     }
 
@@ -232,6 +290,7 @@ mod tests {
                     entry: None,
                     tags: Vec::new(),
                     files: vec![file.clone()],
+                    background: true,
                 },
                 created_by_bot: Some(BotId(3)),
             },
@@ -242,6 +301,7 @@ mod tests {
                     files: vec![file.clone()],
                     remove: vec!["old.js".to_owned()],
                     replace_files: true,
+                    background: Some(false),
                     ..AppPatch::default()
                 },
             },
@@ -268,6 +328,20 @@ mod tests {
                 slug: "a".to_owned(),
             },
             AppsRequest::Watch,
+            AppsRequest::BackendStatus {
+                slug: "a".to_owned(),
+            },
+            AppsRequest::BackendLogs {
+                slug: "a".to_owned(),
+            },
+            AppsRequest::BackendCall {
+                slug: "a".to_owned(),
+                method: "ping".to_owned(),
+                params: "{}".to_owned(),
+            },
+            AppsRequest::BackendRestart {
+                slug: "a".to_owned(),
+            },
         ] {
             round_trip(&request);
         }
@@ -292,6 +366,17 @@ mod tests {
             AppsResponse::Stored,
             AppsResponse::Watching,
             AppsResponse::Error(AppsError::UnknownApp("x".to_owned())),
+            AppsResponse::Error(AppsError::Backend("boom".to_owned())),
+            AppsResponse::BackendStatus(BackendStatus {
+                state: BackendState::Failed,
+                error: Some("cargo failed".to_owned()),
+                updated_at_ms: 3,
+            }),
+            AppsResponse::BackendLogs {
+                build: "error[E0308]".to_owned(),
+                runtime: "started".to_owned(),
+            },
+            AppsResponse::BackendResult("{\"n\":1}".to_owned()),
         ] {
             round_trip(&response);
         }
@@ -300,14 +385,34 @@ mod tests {
             slug: "a".to_owned(),
         });
         round_trip(&AppsEvent::Resync);
+        round_trip(&AppsEvent::BackendStatus {
+            slug: "a".to_owned(),
+            status: BackendStatus {
+                state: BackendState::Running,
+                error: None,
+                updated_at_ms: 4,
+            },
+        });
+        round_trip(&AppsEvent::BackendEvent {
+            slug: "a".to_owned(),
+            event: "tick".to_owned(),
+            data: "1".to_owned(),
+        });
     }
 
     #[test]
     fn apps_wire_tags_stay_stable() {
         assert_eq!(FamilyId::APPS, FamilyId(11));
-        assert_eq!(Apps::VERSION, 1);
+        assert_eq!(Apps::VERSION, 2);
         assert_eq!(postcard::to_allocvec(&AppsRequest::List).unwrap(), [0]);
         assert_eq!(postcard::to_allocvec(&AppsRequest::Watch).unwrap(), [11]);
         assert_eq!(postcard::to_allocvec(&AppsResponse::Watching).unwrap(), [8]);
+        assert_eq!(
+            postcard::to_allocvec(&AppsRequest::BackendRestart {
+                slug: String::new()
+            })
+            .unwrap(),
+            [15, 0]
+        );
     }
 }

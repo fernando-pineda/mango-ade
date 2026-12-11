@@ -7,7 +7,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::apps::{
-    AppDraft, AppFile, AppManifest, AppPatch, Apps, AppsError, AppsEvent, AppsRequest, AppsResponse,
+    AppDraft, AppFile, AppManifest, AppPatch, Apps, AppsError, AppsEvent, AppsRequest,
+    AppsResponse, BackendState, BackendStatus,
 };
 use mango_protocol::{FamilyId, RequestError};
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,7 @@ const FILE_TIMEOUT: Duration = Duration::from_secs(20);
 const RUNTIME: &str = include_str!("../../src/apps/frame-runtime.js");
 const BASE_STYLE: &str = "html,body{margin:0}body{background:var(--mango-bg);color:var(--mango-text);font-family:var(--mango-font)}";
 const UNSUPPORTED: &str = "this machine's daemon has no Mango Apps yet; update it";
+const BACKEND_DIR: &str = "backend";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +43,8 @@ pub struct AppDto {
     created_by_bot: Option<u64>,
     file_count: u32,
     total_bytes: u64,
+    background: bool,
+    has_backend: bool,
 }
 
 impl From<AppManifest> for AppDto {
@@ -57,8 +61,39 @@ impl From<AppManifest> for AppDto {
             created_by_bot: manifest.created_by_bot.map(|bot| bot.0),
             file_count: manifest.file_count,
             total_bytes: manifest.total_bytes,
+            background: manifest.background,
+            has_backend: manifest.has_backend,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendStatusDto {
+    state: &'static str,
+    error: Option<String>,
+    updated_at_ms: u64,
+}
+
+impl From<BackendStatus> for BackendStatusDto {
+    fn from(status: BackendStatus) -> Self {
+        Self {
+            state: match status.state {
+                BackendState::Building => "building",
+                BackendState::Running => "running",
+                BackendState::Stopped => "stopped",
+                BackendState::Failed => "failed",
+            },
+            error: status.error,
+            updated_at_ms: status.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct BackendLogsDto {
+    build: String,
+    runtime: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -101,6 +136,7 @@ pub struct DraftInput {
     entry: Option<String>,
     tags: Option<Vec<String>>,
     files: Vec<FileInput>,
+    background: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -114,6 +150,7 @@ pub struct PatchInput {
     files: Option<Vec<FileInput>>,
     remove: Option<Vec<String>>,
     replace_files: Option<bool>,
+    background: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -125,10 +162,25 @@ pub struct KvEntryDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AppsEventDto {
-    Changed { app: AppDto },
-    Removed { slug: String },
+    Changed {
+        app: AppDto,
+    },
+    Removed {
+        slug: String,
+    },
     Resync,
-    Ended { reason: String },
+    Ended {
+        reason: String,
+    },
+    BackendStatus {
+        slug: String,
+        status: BackendStatusDto,
+    },
+    BackendEvent {
+        slug: String,
+        event: String,
+        data: String,
+    },
 }
 
 impl From<AppsEvent> for AppsEventDto {
@@ -139,6 +191,13 @@ impl From<AppsEvent> for AppsEventDto {
             },
             AppsEvent::Removed { slug } => Self::Removed { slug },
             AppsEvent::Resync => Self::Resync,
+            AppsEvent::BackendStatus { slug, status } => Self::BackendStatus {
+                slug,
+                status: status.into(),
+            },
+            AppsEvent::BackendEvent { slug, event, data } => {
+                Self::BackendEvent { slug, event, data }
+            }
         }
     }
 }
@@ -275,6 +334,7 @@ pub async fn app_create(
             entry: draft.entry,
             tags: draft.tags.unwrap_or_default(),
             files: app_files(draft.files)?,
+            background: draft.background.unwrap_or(false),
         },
         created_by_bot: None,
     };
@@ -299,6 +359,7 @@ pub async fn app_update(
             files: app_files(patch.files.unwrap_or_default())?,
             remove: patch.remove.unwrap_or_default(),
             replace_files: patch.replace_files.unwrap_or(false),
+            background: patch.background,
         },
     };
     manifest(request(&places.connector(place)?, request_body).await?)
@@ -390,6 +451,67 @@ pub async fn app_kv_clear(
 }
 
 #[tauri::command]
+pub async fn app_backend_status(
+    places: State<'_, Places>,
+    place: PlaceId,
+    slug: String,
+) -> Result<BackendStatusDto, CommandError> {
+    backend_status(
+        request(
+            &places.connector(place)?,
+            AppsRequest::BackendStatus { slug },
+        )
+        .await?,
+    )
+}
+
+#[tauri::command]
+pub async fn app_backend_logs(
+    places: State<'_, Places>,
+    place: PlaceId,
+    slug: String,
+) -> Result<BackendLogsDto, CommandError> {
+    match request(&places.connector(place)?, AppsRequest::BackendLogs { slug }).await? {
+        AppsResponse::BackendLogs { build, runtime } => Ok(BackendLogsDto { build, runtime }),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+#[tauri::command]
+pub async fn app_backend_call(
+    places: State<'_, Places>,
+    place: PlaceId,
+    slug: String,
+    method: String,
+    params: String,
+) -> Result<String, CommandError> {
+    let body = AppsRequest::BackendCall {
+        slug,
+        method,
+        params,
+    };
+    match request(&places.connector(place)?, body).await? {
+        AppsResponse::BackendResult(result) => Ok(result),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+#[tauri::command]
+pub async fn app_backend_restart(
+    places: State<'_, Places>,
+    place: PlaceId,
+    slug: String,
+) -> Result<BackendStatusDto, CommandError> {
+    backend_status(
+        request(
+            &places.connector(place)?,
+            AppsRequest::BackendRestart { slug },
+        )
+        .await?,
+    )
+}
+
+#[tauri::command]
 pub async fn apps_watch(
     places: State<'_, Places>,
     watchers: State<'_, AppWatchers>,
@@ -462,6 +584,9 @@ pub async fn serve<R: Runtime>(app: &AppHandle<R>, request: Request<Vec<u8>>) ->
     let Some(file_request) = FileRequest::parse(request.uri()) else {
         return status(StatusCode::BAD_REQUEST);
     };
+    if is_backend(&file_request.path) {
+        return status(StatusCode::NOT_FOUND);
+    }
     let head = if is_html(&file_request.path) {
         let frames = app.state::<AppFrames>();
         match file_request.token.as_deref().and_then(|token| {
@@ -592,6 +717,12 @@ fn status(code: StatusCode) -> Response<Vec<u8>> {
     let mut response = Response::new(Vec::new());
     *response.status_mut() = code;
     response
+}
+
+fn is_backend(path: &str) -> bool {
+    path.split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(BACKEND_DIR))
 }
 
 fn is_html(path: &str) -> bool {
@@ -797,10 +928,13 @@ async fn request(connector: &Connector, body: AppsRequest) -> Result<AppsRespons
 }
 
 fn unsupported(error: &ClientError) -> bool {
-    matches!(
-        error,
-        ClientError::Failure(RequestError::UnsupportedFamily(FamilyId::APPS))
-    )
+    match error {
+        ClientError::Failure(RequestError::UnsupportedFamily(family)) => *family == FamilyId::APPS,
+        ClientError::Failure(RequestError::FamilyVersionMismatch(mismatch)) => {
+            mismatch.family == FamilyId::APPS
+        }
+        _ => false,
+    }
 }
 
 fn refused(response: AppsResponse) -> CommandError {
@@ -813,6 +947,13 @@ fn refused(response: AppsResponse) -> CommandError {
 fn manifest(response: AppsResponse) -> Result<AppDto, CommandError> {
     match response {
         AppsResponse::Manifest(manifest) => Ok(manifest.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+fn backend_status(response: AppsResponse) -> Result<BackendStatusDto, CommandError> {
+    match response {
+        AppsResponse::BackendStatus(status) => Ok(status.into()),
         _ => Err(CommandError::Unexpected),
     }
 }
@@ -940,6 +1081,34 @@ mod tests {
         assert_eq!(content_type("a/b.MJS"), "text/javascript; charset=utf-8");
         assert_eq!(content_type("data.bin"), "application/octet-stream");
         assert_eq!(content_type("noext"), "application/octet-stream");
+    }
+
+    #[test]
+    fn backend_sources_are_never_served_to_the_frame() {
+        for path in [
+            "backend",
+            "backend/Cargo.toml",
+            "backend/src/main.rs",
+            "Backend/Cargo.toml",
+            "BACKEND/src/main.rs",
+        ] {
+            assert!(is_backend(path), "{path}");
+        }
+        let uri: Uri = "mangoapp://localhost/local/feed/backend%2Fsrc/main.rs"
+            .parse()
+            .unwrap();
+        assert!(is_backend(&FileRequest::parse(&uri).unwrap().path));
+        for path in [
+            "index.html",
+            "backends/x.js",
+            "assets/backend/x.js",
+            "backend.js",
+        ] {
+            assert!(!is_backend(path), "{path}");
+        }
+        assert!(
+            frame_policy("mangoapp://localhost/local/feed/").starts_with("default-src 'none';")
+        );
     }
 
     #[test]
