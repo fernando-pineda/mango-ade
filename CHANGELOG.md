@@ -2,6 +2,22 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.4.0 (2026-12-11)
+
+### Features
+
+- **bots**: new persistent agents are made in a BoardUI agent creator with an eyes picker (16 expressions, shown while the agent is idle), a whole shape arc and a color picker for any `#rrggbb`; Edit and the chat header open a collapsible right sidebar on desktop (a sheet on mobile) with the editor, the browser preview with Open full screen, Scheduled tasks, Clear session and Delete agent, replacing the Actions dropdown (Bots protocol 19, SQLite `bots.eyes`) (#241)
+- **bots**: typing `@` in an agent's composer on desktop and mobile mentions another persistent agent with an avatar chip; the menu lists the agents the chat bot's daemon can reach, and the message carries `[@Name](agent:<place>:<id>)` so same-named agents on different machines never collide (#243)
+- **sidebar**: the desktop sidebar and mobile drawer footers are one row of Vault, Settings and Machines buttons; Machines opens a popover with every machine, live CPU, RAM and disk and inline host details, and its status dot shows green, orange or red machine health (#242)
+- **usage**: the footer usage hover shows a BoardUI limits card with one row per limit, its reset time, value and progress bar (#239)
+- **tasks**: Kanban columns and the mobile task list load 20 cards at a time as you scroll, keep the total counts and drag and drop, and hide their scrollbars (#240)
+
+### Fixes
+
+- **notifications**: macOS alerts are delivered through `UNUserNotificationCenter` (the legacy center was denied), desktop and push alerts are titled with the agent's name and carry its avatar, and bot OS alerts fire only while the window is unfocused; the iOS Notification Service Extension stays opt-in (`IOS_NOTIFICATION_SERVICE=1`) (#244)
+- **desktop**: switching from the Agents tab to Tasks, Apps, Design or Vault and back restores the previous Agents view, so an open agent chat is no longer lost; the mobile drawer tabs and Vault do the same (#238)
+- **design**: resizing a frame keeps the frame and its label in place on release, and a click on a resize handle no longer collapses the node (#245)
+
 ## v2.3.2 (2026-12-11)
 
 ### Features
