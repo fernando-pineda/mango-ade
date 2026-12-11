@@ -405,8 +405,9 @@ impl FakeAgent {
         std::fs::write(
             dir.join("providers.toml"),
             format!(
-                "[[provider]]\nid = \"fake\"\nlabel = \"Fake\"\ncommand = \"{}\"\ntransport = \"acp\"\nrestricted = true\nenabled = true\n",
-                agent.display()
+                "[[provider]]\nid = \"fake\"\nlabel = \"Fake\"\ncommand = \"{agent}\"\ntransport = \"acp\"\nrestricted = true\nenabled = true\n{flagged}",
+                agent = agent.display(),
+                flagged = flagged_provider(&agent)
             ),
         )
         .unwrap();
@@ -432,6 +433,10 @@ impl FakeAgent {
             .into_iter()
             .map(|prompt| prompt["text"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    pub fn sessions(&self) -> Vec<Value> {
+        self.logged("sessions.jsonl")
     }
 
     pub fn commands(&self) -> Vec<String> {
@@ -494,6 +499,40 @@ impl FakeAgent {
 const FAKE_MANGO: &str =
     "#!/usr/bin/env python3\nimport os, sys\nos.setsid()\nos.execv(sys.argv[2], sys.argv[2:])\n";
 
+fn flagged_provider(agent: &Path) -> String {
+    format!(
+        r#"
+[[provider]]
+id = "flagged"
+label = "Flagged"
+command = "{agent}"
+transport = "acp"
+restricted = false
+enabled = true
+
+[provider.env]
+FAKE_MODELS = "1"
+
+[provider.restricted_meta.agent.options]
+tools = []
+allowedTools = ["mcp__mango"]
+
+[provider.extra_args_meta]
+path = ["agent", "options"]
+rest = "extraArgs"
+
+[provider.extra_args_meta.flags]
+settings = "settings"
+model = "model"
+effort = "effort"
+
+[provider.extra_args_meta.lists]
+add-dir = "additionalDirectories"
+"#,
+        agent = agent.display()
+    )
+}
+
 const FAKE_AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
 
@@ -524,8 +563,11 @@ for line in sys.stdin:
                 if item.get("name") == "MANGO_BOT_KEY":
                     key = item.get("value", "")
         session = f"s-{os.getpid()}"
-        log("sessions.jsonl", {"session": session, "cwd": params.get("cwd", ""), "key": key})
-        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": session}})
+        log("sessions.jsonl", {"session": session, "cwd": params.get("cwd", ""), "key": key, "argv": sys.argv[1:], "meta": params.get("_meta")})
+        result = {"sessionId": session}
+        if os.environ.get("FAKE_MODELS"):
+            result["configOptions"] = [{"id": "model", "category": "model", "type": "select", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]}]
+        send({"jsonrpc": "2.0", "id": req_id, "result": result})
     elif method == "session/prompt":
         session = msg["params"]["sessionId"]
         text = "".join(block.get("text", "") for block in msg["params"]["prompt"])

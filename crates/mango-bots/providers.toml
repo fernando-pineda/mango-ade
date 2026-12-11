@@ -17,6 +17,19 @@ tools = []
 allowDangerouslySkipPermissions = false
 allowedTools = ["mcp__mango"]
 
+[provider.extra_args_meta]
+path = ["claudeCode", "options"]
+rest = "extraArgs"
+
+[provider.extra_args_meta.flags]
+settings = "settings"
+model = "model"
+effort = "effort"
+agent = "agent"
+
+[provider.extra_args_meta.lists]
+add-dir = "additionalDirectories"
+
 [[provider]]
 id = "codex"
 label = "Codex"

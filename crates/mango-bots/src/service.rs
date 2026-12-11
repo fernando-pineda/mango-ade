@@ -369,7 +369,7 @@ struct Probe {
     session: Value,
 }
 
-type ProbeKey = (String, Option<String>);
+type ProbeKey = (String, Option<String>, String);
 
 enum Choice {
     Model(String),
@@ -1015,7 +1015,7 @@ impl<H: Host> Shared<H> {
             .into_iter()
             .map(|spec| async {
                 let status = match self.status(&spec, &env).await {
-                    ProviderStatus::Ready => match self.probe(&spec.id, None).await {
+                    ProviderStatus::Ready => match self.probe(&spec.id, None, "").await {
                         Ok(Probe {
                             signed_out: Some(logins),
                             ..
@@ -1151,24 +1151,43 @@ impl<H: Host> Shared<H> {
         Ok(env)
     }
 
-    async fn probe(&self, provider: &str, model: Option<&str>) -> Result<Probe, String> {
-        let key = (provider.to_owned(), model.map(str::to_owned));
+    async fn probe(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+        extra_args: &str,
+    ) -> Result<Probe, String> {
+        let key = (
+            provider.to_owned(),
+            model.map(str::to_owned),
+            extra_args.to_owned(),
+        );
         if let Some(probe) = lock(&self.probes).get(&key) {
             return probe.clone();
         }
-        let probe = match tokio::time::timeout(PROBE_LIMIT, self.run_probe(provider, model)).await {
-            Ok(probe) => probe.map_err(|error| describe(&error)),
-            Err(_) => Err(format!(
-                "it did not answer within {}s",
-                PROBE_LIMIT.as_secs()
-            )),
-        };
+        let probe =
+            match tokio::time::timeout(PROBE_LIMIT, self.run_probe(provider, model, extra_args))
+                .await
+            {
+                Ok(probe) => probe.map_err(|error| describe(&error)),
+                Err(_) => Err(format!(
+                    "it did not answer within {}s",
+                    PROBE_LIMIT.as_secs()
+                )),
+            };
         lock(&self.probes).insert(key, probe.clone());
         probe
     }
 
-    async fn run_probe(&self, provider: &str, model: Option<&str>) -> Result<Probe, BotsError> {
+    async fn run_probe(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+        extra_args: &str,
+    ) -> Result<Probe, BotsError> {
         let Usable { spec, program, env } = self.usable_provider(provider).await?;
+        let extra = providers::split_args(extra_args).map_err(BotsError::Refused)?;
+        let args = spec.launch_args(&extra);
         let probe = self.config.state_dir.join("probe");
         private_dir(&probe).map_err(storage)?;
         let (agent, _updates) = acp::spawn_driver(
@@ -1176,7 +1195,7 @@ impl<H: Host> Shared<H> {
             Launch {
                 mango: &self.config.mango_program,
                 program: &program,
-                args: &spec.args,
+                args: &args,
                 env,
                 cwd: &probe,
                 runner: Runner::Probe,
@@ -1202,7 +1221,10 @@ impl<H: Host> Shared<H> {
             }
         }
         let mut params = json!({ "cwd": probe, "mcpServers": [] });
-        if let Some(meta) = spec.session_meta(true) {
+        if let Some(meta) = spec
+            .session_meta(true, &extra)
+            .map_err(BotsError::Refused)?
+        {
             params["_meta"] = meta;
         }
         match agent.request("session/new", params).await {
@@ -1246,7 +1268,7 @@ impl<H: Host> Shared<H> {
                 ..
             }
         ) {
-            lock(&self.probes).retain(|(probed, _), _| probed != provider);
+            lock(&self.probes).retain(|(probed, _, _), _| probed != provider);
             return BotsError::Unusable {
                 provider: provider.to_owned(),
                 reason: NEEDS_LOGIN.to_owned(),
@@ -1275,19 +1297,35 @@ impl<H: Host> Shared<H> {
         }
     }
 
+    fn check_extra_args(&self, spec: &BotSpec) -> Result<(), BotsError> {
+        let extra = providers::split_args(&spec.extra_args).map_err(BotsError::Refused)?;
+        if let Some(provider) = providers::load(&self.config.providers_file)
+            .into_iter()
+            .find(|provider| provider.id == spec.provider)
+        {
+            provider
+                .session_meta(false, &extra)
+                .map_err(BotsError::Refused)?;
+        }
+        Ok(())
+    }
+
     fn create(&self, mut spec: BotSpec) -> Result<BotsResponse, BotsError> {
         prepare_spec(&mut spec)?;
+        self.check_extra_args(&spec)?;
         Ok(BotsResponse::Bot(self.store.create(spec)?))
     }
 
     fn update(&self, bot: BotId, mut spec: BotSpec) -> Result<BotsResponse, BotsError> {
         prepare_spec(&mut spec)?;
+        self.check_extra_args(&spec)?;
         let stored = self.store.bot(bot)?.spec;
-        (spec.model, spec.effort) = if stored.provider == spec.provider {
-            (stored.model, stored.effort)
-        } else {
-            (None, None)
-        };
+        (spec.model, spec.effort) =
+            if stored.provider == spec.provider && stored.extra_args == spec.extra_args {
+                (stored.model, stored.effort)
+            } else {
+                (None, None)
+            };
         let updated = self.store.update(bot, spec)?;
         self.discard_agent(bot);
         if let Some(state) = self.live().bots.get_mut(&bot) {
@@ -3148,7 +3186,10 @@ impl<H: Host> Shared<H> {
             provider: spec.provider.clone(),
             reason,
         };
-        match self.probe(&spec.provider, spec.model.as_deref()).await {
+        match self
+            .probe(&spec.provider, spec.model.as_deref(), &spec.extra_args)
+            .await
+        {
             Ok(Probe {
                 signed_out: Some(_),
                 ..
@@ -3261,8 +3302,8 @@ impl<H: Host> Shared<H> {
             .store
             .settings()
             .map_err(|error| ReplyError::Fatal(describe(&error)))?;
-        let mut args = spec.args.clone();
-        args.extend(providers::split_args(&bot.spec.extra_args).map_err(ReplyError::Fatal)?);
+        let extra = providers::split_args(&bot.spec.extra_args).map_err(ReplyError::Fatal)?;
+        let args = spec.launch_args(&extra);
         let private = self.workspace(bot.id);
         private_dir(&private).map_err(|error| ReplyError::Fatal(describe(&storage(error))))?;
         let workspace = match bot.spec.workspace.as_deref() {
@@ -3317,7 +3358,10 @@ impl<H: Host> Shared<H> {
                 "content": [{ "type": "text", "text": context::system_prompt(bot, &self.workspace(bot.id), settings.generative_ui) }],
             });
         }
-        if let Some(meta) = spec.session_meta(spec.restricted) {
+        if let Some(meta) = spec
+            .session_meta(spec.restricted, &extra)
+            .map_err(ReplyError::Fatal)?
+        {
             params["_meta"] = meta;
         }
         let mut session = agent
@@ -5411,6 +5455,7 @@ mod tests {
             login,
             meta: None,
             restricted_meta: None,
+            extra_args_meta: None,
             restricted: false,
             enabled: true,
             compaction: false,
