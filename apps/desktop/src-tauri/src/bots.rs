@@ -7,7 +7,7 @@ use mango_protocol::RequestError;
 use mango_protocol::bots::{
     Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
     BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, ListedBot, MediaKind, MediaSource,
-    Metric, Outcome, Part, Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask,
+    Metric, Outcome, Part, PeerBot, Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask,
     ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone, UiChartKind,
     UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather, UiWeatherCondition,
     WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
@@ -1263,6 +1263,13 @@ pub struct AggregatedBotDto {
 pub async fn list(connector: &Connector) -> Result<Vec<ListedBot>, CommandError> {
     match request(connector, BotsRequest::List).await? {
         BotsResponse::Bots(bots) => Ok(bots),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn peers(connector: &Connector) -> Result<Vec<PeerBot>, CommandError> {
+    match request(connector, BotsRequest::ListPeers).await? {
+        BotsResponse::PeerBots(bots) => Ok(bots),
         _ => Err(CommandError::Unexpected),
     }
 }

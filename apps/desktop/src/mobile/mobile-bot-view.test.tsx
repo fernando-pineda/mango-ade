@@ -494,6 +494,7 @@ vi.mock("@/bots/ipc", () => ({
   checkBotProviders: vi.fn(),
   deleteBot: vi.fn(),
   setBotProviderEnabled: vi.fn(),
+  peerBots: vi.fn(() => Promise.resolve([])),
 }))
 
 vi.mock("@/bots/tasks-dialog", () => ({
@@ -503,6 +504,17 @@ vi.mock("@/bots/tasks-dialog", () => ({
 vi.mock("@/bots/screen-dialog", () => ({
   ScreenDialog: ({ open }: { open: boolean }) => (open ? <div data-mock-screen-open="" /> : null),
 }))
+
+vi.mock("@/bots/agent-mention-input", async (importOriginal) => {
+  const { PromptInputTextarea } = await import("@/components/ai-elements/prompt-input")
+  return {
+    ...(await importOriginal<typeof import("@/bots/agent-mention-input")>()),
+    PromptInputMentionField: ({ ariaLabel, placeholder }: { ariaLabel: string; placeholder: string }) => (
+      <PromptInputTextarea aria-label={ariaLabel} placeholder={placeholder} />
+    ),
+    AgentMentionInput: ({ ariaLabel, value }: { ariaLabel: string; value: string }) => <textarea readOnly aria-label={ariaLabel} value={value} />,
+  }
+})
 
 vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
 
@@ -514,6 +526,7 @@ import {
   botHistory,
   botProviders,
   editBotMessage,
+  peerBots,
   queueBotMessage,
   clearBot,
   steerQueuedBotMessage,
@@ -943,6 +956,7 @@ describe("MobileBotView header actions menu", () => {
         await flush()
       })
 
+      expect(peerBots).toHaveBeenCalledWith("host")
       expect(harness.container.querySelector('[data-queued-message="9"]')).not.toBeNull()
       expect(harness.container.textContent).toContain("Then tag the release")
       expect(harness.container.querySelector("[data-composer-queue]")).toBeNull()

@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use mango_design::{DesignRequest, DesignResponse, ProjectId};
 use mango_display::family::OwnerInput;
-use mango_protocol::bots::{Avatar, Bot, BotId, BotSpec, BotsRequest, ListedBot, SessionOptions};
+use mango_protocol::bots::{
+    Avatar, Bot, BotId, BotSpec, BotsRequest, ListedBot, PeerBot, SessionOptions,
+};
 use mango_protocol::session::{
     AgentProviderInfo, ProviderAuthStatus, ProviderTransport, Session, SessionId, SessionInfo,
     SessionRequest, SessionResponse,
@@ -833,6 +835,14 @@ pub async fn all_bots(
         }
     }
     Ok(aggregated)
+}
+
+#[tauri::command]
+pub async fn peer_bots(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<PeerBot>, CommandError> {
+    bots::peers(&places.connector(place)?).await
 }
 
 #[tauri::command]

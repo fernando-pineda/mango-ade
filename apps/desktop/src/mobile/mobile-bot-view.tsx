@@ -3,6 +3,7 @@ import { useEffect } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { botSubtitle, useBotPanels, useBotViewed } from "@/bots/bot-panels"
+import { useAgentSuggestions } from "@/bots/agent-mention-input"
 import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatActions } from "@/bots/chat"
 import { isChatBusy } from "@/bots/chat-store"
 import { useBotDraft } from "@/bots/drafts"
@@ -41,6 +42,7 @@ function LoadedBotPane({
   const draft = useBotDraft(place, bot.id)
   const { submit, stop, setDraft, unqueue, steerQueued } = useChatActions(place, bot.id)
   const { handlers, dialogs } = useBotPanels(place, bot)
+  const suggestions = useAgentSuggestions(place, bot.id)
   useBotViewed(place, bot.id)
   const state = chatAvatarState(chat)
   const busy = isChatBusy(chat)
@@ -61,6 +63,7 @@ function LoadedBotPane({
         above={<QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />}
         busy={busy}
         disabled={offline}
+        mentions={{ place, suggestions }}
         placeholder={offline ? "Offline — waiting to reconnect" : `Ask ${bot.spec.name}`}
         status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
         tools={offline ? null : <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />}

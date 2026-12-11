@@ -51,6 +51,21 @@ describe("MobileComposer floating overlay sheet", () => {
     expect(terminal).not.toContain("data-composer-send")
   })
 
+  it("uses the agent mention field when mentions are offered and keeps the plain textarea otherwise", () => {
+    const suggestions = [{ id: "mac:3", label: "Mac", avatar: { shape: "star", color: "#22c55e" } }]
+    const withMentions = renderToStaticMarkup(<MobileComposer mentions={{ place: "host", suggestions }} placeholder="Ask Ops Assistant" value="" onSubmit={() => {}} />)
+    const field = withMentions.indexOf("data-agent-mention-input")
+    expect(field).toBeGreaterThan(-1)
+    expect(field).toBeLessThan(withMentions.indexOf('data-slot="prompt-input-toolbar"'))
+    expect(withMentions).toMatch(/role="textbox"[^>]*aria-label="Ask Ops Assistant"[^>]*aria-placeholder="Ask Ops Assistant"/)
+    expect(withMentions).toContain("text-[15px]")
+    expect(withMentions).not.toContain('data-slot="prompt-input-textarea"')
+
+    const terminal = renderToStaticMarkup(<MobileComposer placeholder="Message shell" onSubmit={() => {}} />)
+    expect(terminal).toContain('data-slot="prompt-input-textarea"')
+    expect(terminal).not.toContain("data-agent-mention-input")
+  })
+
   it("gives the textarea its own full-width row above the toolbar that carries the model menu and send", () => {
     const html = renderToStaticMarkup(
       <MobileComposer

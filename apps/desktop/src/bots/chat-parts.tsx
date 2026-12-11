@@ -4,6 +4,7 @@ import { lazy, Suspense, type ReactNode } from "react"
 import { StreamedText } from "@/components/application/agent-chat/agent-chat-message"
 import { formatAttachmentSize } from "@/components/ai-elements/prompt-attachments"
 
+import { MentionText } from "./agent-mention-input"
 import { useMediaUrl } from "./attachment-url"
 import { GenerativeUiFallback } from "./generative-ui-fallback"
 import type { PartDto } from "./ipc"
@@ -92,7 +93,7 @@ export function UserParts({ owner, parts, children }: { owner: Owner; parts: rea
         </div>
       )}
       {text === "" ? null : (
-        <p className="w-fit max-w-full rounded-2xl bg-background-primary-default px-3 py-[11px] text-start text-body-regular whitespace-pre-wrap text-text-primary shadow-card [overflow-wrap:anywhere]">{text}</p>
+        <p className="w-fit max-w-full rounded-2xl bg-background-primary-default px-3 py-[11px] text-start text-body-regular whitespace-pre-wrap text-text-primary shadow-card [overflow-wrap:anywhere]"><MentionText place={owner.place} text={text} /></p>
       )}
       {children}
     </div>

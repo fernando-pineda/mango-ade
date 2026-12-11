@@ -10,7 +10,6 @@ import {
   PromptInputAttachButton,
   PromptInputBody,
   PromptInputSubmit,
-  PromptInputTextarea,
   PromptInputToolbar,
   PromptInputTools,
   type PromptInputMessage,
@@ -22,6 +21,8 @@ import type { PlaceId } from "@/lib/ipc"
 import { cx } from "@/utils/cx"
 
 import type { AvatarState } from "./avatar-model"
+import { PromptInputMentionField, useAgentSuggestions } from "./agent-mention-input"
+import { mentionLabels } from "./agent-mentions"
 import { BotAvatar } from "./bot-avatar"
 import { latestBoundaryIndex, outgoingFrom, persistedId } from "./chat-model"
 import { ChatEventNotice } from "./chat-notice"
@@ -314,8 +315,9 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
 
 function queuedLabel(item: QueuedDto): string {
   const attachments = item.attachments.length === 1 ? "1 attachment" : `${String(item.attachments.length)} attachments`
-  if (item.attachments.length === 0) return item.text
-  return item.text === "" ? attachments : `${item.text} · ${attachments}`
+  const text = mentionLabels(item.text)
+  if (item.attachments.length === 0) return text
+  return text === "" ? attachments : `${text} · ${attachments}`
 }
 
 export function QueuedMessages({
@@ -380,16 +382,19 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
   const draft = useBotDraft(place, bot.id)
   const { submit, stop, setDraft, unqueue, steerQueued } = useChatActions(place, bot.id)
   const busy = isChatBusy(chat)
+  const mentions = useAgentSuggestions(place, bot.id)
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-4" data-chat-composer="">
       <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
       <PromptInput allowSubmitWhileBusy busy={busy} value={draft} variant="pill" onSubmit={submit} onValueChange={setDraft}>
         <ComposerAttachmentTiles className="px-4 pt-3 pb-0" />
         <PromptInputBody>
-          <PromptInputTextarea
-            aria-label={`Ask ${bot.spec.name}`}
+          <PromptInputMentionField
+            ariaLabel={`Ask ${bot.spec.name}`}
             className="px-5 pt-4 pb-2"
+            place={place}
             placeholder={`Ask ${bot.spec.name}`}
+            suggestions={mentions}
           />
         </PromptInputBody>
         <PromptInputToolbar className="px-3 pt-0.5 pb-3">

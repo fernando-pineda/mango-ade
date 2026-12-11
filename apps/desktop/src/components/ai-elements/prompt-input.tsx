@@ -136,7 +136,7 @@ type PromptInputContextValue = {
 
 const PromptInputContext = createContext<PromptInputContextValue | null>(null)
 
-function usePromptInputContext(): PromptInputContextValue {
+export function usePromptInputContext(): PromptInputContextValue {
   const ctx = useContext(PromptInputContext)
   if (ctx === null) {
     throw new Error("PromptInput components must be rendered inside <PromptInput>")
