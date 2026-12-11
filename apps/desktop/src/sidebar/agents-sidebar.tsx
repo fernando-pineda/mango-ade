@@ -17,7 +17,7 @@ import { ModsMachines } from "@/mods/machines"
 import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
 import { hasDisplay, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
-import { viewStore, type View } from "@/state/view"
+import { toggleView, viewStore, type View } from "@/state/view"
 import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
 import { TasksSidebar } from "@/tasks/tasks-sidebar"
 import { showScheduledSection } from "@/tasks/tasks-view"
@@ -77,7 +77,7 @@ function NavItem({ icon, label, view }: { icon: React.ReactNode; label: string; 
       style={{ height: ROW_HEIGHT }}
       type="button"
       onClick={() => {
-        viewStore.set(active ? "terminals" : view)
+        toggleView(view)
       }}
     >
       {icon}

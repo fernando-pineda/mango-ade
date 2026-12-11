@@ -1,11 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it } from "vitest"
 
-import { viewStore } from "@/state/view"
+import { shownBotStore } from "@/bots/store"
+import { agentsViewStore, toggleView, viewStore } from "@/state/view"
 
 import { SidebarTabs, selectSidebarTab, sidebarTab, thumbOffset, thumbWidth } from "./sidebar-tabs"
 
 beforeEach(() => {
+  shownBotStore.set(null)
+  agentsViewStore.set("terminals")
   viewStore.set("terminals")
 })
 
@@ -51,9 +54,45 @@ describe("sidebar tabs", () => {
     viewStore.set("bots")
     selectSidebarTab("agents")
     expect(viewStore.get()).toBe("bots")
-    selectSidebarTab("design")
+  })
+
+  it.each(["tasks", "apps", "design"] as const)("restores the persistent agent chat after a round trip through %s", (tab) => {
+    viewStore.set("bots")
+    selectSidebarTab(tab)
+    expect(viewStore.get()).not.toBe("bots")
+    selectSidebarTab("agents")
+    expect(viewStore.get()).toBe("bots")
+  })
+
+  it.each(["tasks", "apps", "design"] as const)("restores the terminals workspace after a round trip through %s", (tab) => {
+    viewStore.set("bots")
+    viewStore.set("terminals")
+    selectSidebarTab(tab)
     selectSidebarTab("agents")
     expect(viewStore.get()).toBe("terminals")
+  })
+
+  it("restores the last Agents view after a round trip through Vault and another tab", () => {
+    viewStore.set("bots")
+    toggleView("vault")
+    selectSidebarTab("tasks")
+    selectSidebarTab("agents")
+    expect(viewStore.get()).toBe("bots")
+  })
+
+  it("leaves Vault for the last Agents view when its tab is picked", () => {
+    viewStore.set("bots")
+    toggleView("vault")
+    selectSidebarTab("agents")
+    expect(viewStore.get()).toBe("bots")
+  })
+
+  it("keeps the same shown agent across the round trip", () => {
+    shownBotStore.set({ place: "local", bot: 7 })
+    viewStore.set("bots")
+    selectSidebarTab("apps")
+    selectSidebarTab("agents")
+    expect(shownBotStore.get()).toEqual({ place: "local", bot: 7 })
   })
 
   it("sizes and moves the thumb for any number of tabs", () => {
