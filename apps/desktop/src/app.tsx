@@ -28,6 +28,7 @@ import { SettingsModal } from "@/settings/settings-modal"
 
 const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default: module.BotView })))
 const AppsView = lazy(() => import("@/apps/apps-view"))
+const DesignWorkspace = lazy(() => import("@/design/design-workspace"))
 
 function DesktopApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -69,6 +70,11 @@ function DesktopApp() {
           {view === "apps" ? (
             <Suspense fallback={null}>
               <AppsView />
+            </Suspense>
+          ) : null}
+          {view === "design" ? (
+            <Suspense fallback={null}>
+              <DesignWorkspace />
             </Suspense>
           ) : null}
           {view === "vault" ? <VaultScreen /> : null}

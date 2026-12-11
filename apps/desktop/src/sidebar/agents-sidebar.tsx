@@ -31,6 +31,8 @@ import { ROW_GAP, ROW_HEIGHT, rowClass, SessionRow } from "./session-row"
 
 const AppsPanel = lazy(() => import("@/apps/apps-panel"))
 
+const DesignSidebar = lazy(() => import("@/design/design-sidebar"))
+
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
 const DRAG_THRESHOLD_PX = 4
@@ -131,6 +133,10 @@ export function AgentsSidebar() {
         ) : tab === "apps" ? (
           <Suspense fallback={null}>
             <AppsPanel />
+          </Suspense>
+        ) : tab === "design" ? (
+          <Suspense fallback={null}>
+            <DesignSidebar />
           </Suspense>
         ) : (
           <AgentsPanel />

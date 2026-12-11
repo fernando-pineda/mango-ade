@@ -37,6 +37,7 @@ import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
 
 const MobileBotView = lazy(() => import("./mobile-bot-view").then((module) => ({ default: module.MobileBotView })))
 const MobileAppsView = lazy(() => import("@/apps/mobile-apps-view"))
+const MobileDesignView = lazy(() => import("@/design/mobile-design-view"))
 
 export function MobileApp() {
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -130,6 +131,10 @@ export function MobileApp() {
       ) : view === "apps" ? (
         <Suspense fallback={<div className="flex-1 bg-background-full" />}>
           <MobileAppsView places={remotes} onOpenDrawer={openDrawer} />
+        </Suspense>
+      ) : view === "design" ? (
+        <Suspense fallback={<div className="flex-1 bg-background-full" />}>
+          <MobileDesignView onOpenDrawer={openDrawer} />
         </Suspense>
       ) : view === "vault" ? (
         <MobileVaultScreen onOpenDrawer={openDrawer} />

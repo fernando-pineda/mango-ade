@@ -14,6 +14,7 @@ use mango_bus::BusService;
 use mango_daemon::{
     Callers, DaemonConfig, DaemonError, DuplicateFamily, Evidence, RestartSignal, Services,
 };
+use mango_design::DesignService;
 use mango_files::FilesService;
 use mango_host::{HostService, RunPath};
 use mango_protocol::session::{AgentState, SessionId, SessionKey, TimelineEvent};
@@ -130,7 +131,8 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
         .with(files.clone())?
         .with(HostService::with_run_path(run_path(sessions_for_run)))?
         .with(push.clone())?
-        .with(AppsService::open(&root.join("apps"))?)?;
+        .with(AppsService::open(&root.join("apps"))?)?
+        .with(DesignService::open(&root.join("design")))?;
     let (services, displays) = if args.local && !cfg!(target_os = "macos") {
         let services = services.with(VaultService::new(vault_dir.clone(), NoDisplay, timeline))?;
         (services, Displays::none())

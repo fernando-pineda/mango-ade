@@ -4,6 +4,7 @@ mod attach;
 mod bots;
 mod commands;
 mod config;
+mod design;
 mod display;
 mod files;
 mod host;
@@ -134,6 +135,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(places);
             app.manage(Attachments::default());
             app.manage(Viewers::default());
+            app.manage(design::Watches::default());
             app.manage(KeepAlive::default());
             app.manage(apps::AppWatchers::default());
             app.manage(apps::AppFrames::default());
@@ -195,6 +197,9 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::clipboard_write_text,
             commands::paste_clipboard,
             commands::paste_files,
+            commands::design_request,
+            commands::design_watch,
+            commands::design_unwatch,
             commands::vault_entries,
             commands::vault_reveal,
             commands::vault_copy_password,

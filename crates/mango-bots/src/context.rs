@@ -77,6 +77,22 @@ confirm before a message reaches an agent. Style with the injected CSS variables
 --mango-accent, --mango-accent-text, --mango-danger, --mango-success, --mango-radius, \
 --mango-font, --mango-mono) so the app follows Mango's light and dark mode.";
 
+pub(crate) const DESIGN_RULE: &str = "Mango Design: the owner's Design tab is an infinite \
+canvas of design projects. Each project has pages of frames (Desktop 1440x900, Tablet 768x1024, \
+Mobile 390x844 or custom) with layers: frames and groups (optionally with auto layout), rect, \
+ellipse and line shapes, text, code (HTML rendered without scripts, or JSX shown as code), \
+component instances from the project library and images from its assets. When the owner asks you \
+to design, mock up, wireframe or lay out a screen, or to change anything in Design, do it with the \
+design_* tools instead of describing it: find work with design_list_projects, design_get_project \
+and design_list_pages, read layers with design_get_page (detail outline first on big pages), start \
+with design_create_project or design_create_page, then insert, update (a JSON merge patch), move or \
+delete layers in one design_mutate_nodes batch. Reuse components with design_list_library and \
+design_save_component, add images with design_add_asset, and save a version with \
+design_create_version before a large change (design_restore_version brings any version back). \
+Your changes appear live in the owner's open Design tab. Color with the app's theme tokens, such as \
+var(--color-background-primary-default), var(--color-text-primary) or var(--color-accent-500), so \
+the Light and Dark canvas preview both work.";
+
 const FILE_SHARING: &str = "Sharing files: never paste file contents into a reply to show them. \
 Write the file to a temporary folder (mktemp -d), send it to the owner's device over the tailnet \
 with Taildrop (tailscale file cp <file> <device>:) or open it there over the tailnet, and tell the \
@@ -105,7 +121,8 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          schedule_run): prompts the daemon runs as your own turns on a 5-field cron or interval \
          schedule, even when nobody is chatting. Your tasks on the owner's Kanban board \
          (task_list, task_create, task_update, task_delete) have a status (backlog, \
-         in_progress, review, done), a priority and the worker assigned to them. You can also \
+         in_progress, review, done), a priority and the worker assigned to them. You design in \
+         the owner's Design tab with the design_* tools. You can also \
          use the owner's mango vault yourself: list entry names with `mango secret ls` and run \
          a command with a secret injected as an environment variable with `mango secret run \
          --env <VAR>=<entry> -- <command>`; never print secret values into your replies or \
@@ -135,6 +152,7 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
     if generative_ui {
         write!(prompt, "\n\n{GENERATIVE_UI_RULE}").ok();
     }
+    write!(prompt, "\n\n{DESIGN_RULE}").ok();
     if !spec.soul.trim().is_empty() {
         write!(prompt, "\n\nYour personality:\n{}", spec.soul.trim()).ok();
     }
@@ -1590,6 +1608,14 @@ mod tests {
         let off = system_prompt(&bot, Path::new("/state/7"), false);
         assert!(!off.contains(GENERATIVE_UI_RULE));
         assert!(!off.contains("Generative UI (required)"));
+    }
+
+    #[test]
+    fn every_bot_knows_how_to_use_mango_design() {
+        let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), false);
+        assert!(prompt.contains(DESIGN_RULE), "{prompt}");
+        assert!(prompt.contains("design_mutate_nodes"));
+        assert!(prompt.contains("You design in the owner's Design tab with the design_* tools."));
     }
 
     #[test]

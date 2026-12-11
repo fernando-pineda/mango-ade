@@ -2,6 +2,7 @@ mod app_tools;
 mod bot_tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod computer;
+mod design_tools;
 mod tools;
 
 use std::collections::HashMap;

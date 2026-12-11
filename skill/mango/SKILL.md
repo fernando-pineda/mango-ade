@@ -150,7 +150,7 @@ render_ui {"kind":"questionnaire","questions":[{"id":"scope","question":"Which p
 
 ## Mango Apps (bots)
 
-Mango Apps are self-contained web apps (dashboards, trackers, calculators, small tools) stored per machine by the daemon under `~/.local/state/mango/apps/<slug>/` and opened from the **Apps** tab (Agents | Tasks | Apps) on desktop and mobile, for local and remote machines alike. Bots manage them with MCP tools:
+Mango Apps are self-contained web apps (dashboards, trackers, calculators, small tools) stored per machine by the daemon under `~/.local/state/mango/apps/<slug>/` and opened from the **Apps** tab (Agents | Tasks | Apps | Design) on desktop and mobile, for local and remote machines alike. Bots manage them with MCP tools:
 
 | tool | use |
 |---|---|
@@ -179,6 +179,37 @@ Theme: Mango injects CSS variables on `:root` and keeps them in sync with light 
 app_create {"slug":"water-log","name":"Water log","icon":"💧","html":"<main><h1>Water</h1><button id=add>+1 glass</button><p id=n></p></main><style>button{background:var(--mango-accent);color:var(--mango-accent-text);border:0;border-radius:var(--mango-radius);padding:8px 14px}</style><script>const show=async()=>{n.textContent=(await mango.storage.get('glasses'))??0};add.onclick=async()=>{await mango.storage.set('glasses',((await mango.storage.get('glasses'))??0)+1);show()};show()</script>"}
 ```
 
+## Mango Design
+
+Mango Design is the **Design** tab (Agents | Tasks | Apps | Design) of the desktop and mobile app: an infinite canvas per design project. A project holds an ordered list of pages; each page holds frames (artboards: Desktop 1440x900, Tablet 768x1024, Mobile 390x844 or custom) and their layers. Projects, pages, library components, image assets and versions live on the daemon of each machine, so every device and every agent sees the same designs. Use it whenever the owner asks for a design, mockup, wireframe or screen layout, or for a change to one.
+
+Both MCP servers (`mango mcp` for sessions and the bot tools) expose the `design_*` tools:
+
+| tool | does |
+|---|---|
+| `design_list_projects`, `design_get_project` | projects, and one project with every page summary |
+| `design_create_project`, `design_update_project` | create (starts with Page 1 holding a Desktop frame with node id `desktop`), rename, set the default breakpoint or canvas theme |
+| `design_list_pages` | page summaries with `query`, `offset`, `limit` |
+| `design_get_page` | a page's nodes; `detail: "outline"` returns only ids, names, kinds and geometry |
+| `design_create_page`, `design_update_page`, `design_delete_page` | add (placed next to the other pages), rename or reorder, delete (an automatic version is saved first) |
+| `design_mutate_nodes` | one all-or-nothing batch of `insert`, `update`, `delete` and `move` ops |
+| `design_list_library`, `design_save_component` | reusable components; insert one as `{"kind":"instance","component":<id>}` |
+| `design_list_assets`, `design_add_asset` | PNG, JPEG, GIF, WebP or SVG images up to 12 MiB from an absolute path; show one as `{"kind":"image","asset":<id>}` |
+| `design_list_versions`, `design_create_version`, `design_restore_version` | versions of all pages and the library; a restore saves the current state first |
+
+Nodes are a flat list in z-order; `parent` links build the layer tree. Top-level nodes use canvas coordinates, children are relative to their parent. A node is `{id, parent, name, kind, x, y, width, height, visible, locked, style: {fill, stroke: {color, width}, radius, opacity}}` plus the settings of its kind: `frame: {breakpoint, clip}` for frames, `layout: {direction: row|column, gap, padding: [t, r, b, l], align, justify, wrap}` for frames and groups that lay out their children, `text: {content, fontSize, fontWeight, lineHeight, align}`, `code: {language: html|jsx, source}` (HTML renders without scripts or network), `component` or `asset`. Colors are CSS colors or theme tokens such as `var(--color-background-primary-default)`, `var(--color-text-primary)` and `var(--color-accent-500)`; tokens follow the canvas Light/Dark preview.
+
+`update` takes `set`, a JSON merge patch on the node (`null` clears a field); change the parent with `move`. Pass `expected_revision` to fail instead of overwriting edits made meanwhile. Edits appear live in the owner's open Design tab. The daemon saves automatic versions every 30 minutes of editing, before the first agent edit after the owner's, before page deletions and before restores. Only the owner deletes whole projects.
+
+```
+design_create_project {"name":"Pricing page"}
+design_mutate_nodes {"project":3,"page":7,"ops":[
+  {"op":"insert","node":{"id":"title","parent":"desktop","kind":"text","x":120,"y":96,"width":800,"height":64,"text":{"content":"Simple pricing","fontSize":48,"fontWeight":700},"style":{"fill":"var(--color-text-primary)"}}},
+  {"op":"insert","node":{"id":"card","parent":"desktop","kind":"frame","x":120,"y":200,"width":360,"height":420,"frame":{"breakpoint":"custom"},"style":{"fill":"var(--color-background-secondary-default)","radius":24},"layout":{"direction":"column","gap":16,"padding":[32,32,32,32]}}},
+  {"op":"update","id":"desktop","set":{"style":{"fill":"var(--color-background-primary-default)"}}}
+]}
+```
+
 ## Exit codes
 
 - 0: done.
@@ -197,7 +228,7 @@ mango mcp
 
 - `doctor` prints one line per check: `ok` or `missing`, the detail, and `fix:` with the command that repairs it. It checks the daemon (reachable, same version as the CLI), the state directory permissions, Tailscale, and the display stack (on a Linux host Xvfb, Chrome, XTEST, systemd scopes, user namespaces and ffmpeg; on a Mac Chrome and ffmpeg), the `mango.service` user unit and linger. It exits 1 only when the daemon or the state directory is missing; the other checks are optional and marked so.
 - `update` replaces the `mango` binary with the latest release and restarts `mango.service` when that unit runs it. Sessions survive the restart.
-- `mango mcp` is an MCP server over stdio with the same operations as these commands (sessions, status, send, inbox, read, layout, secrets, and where displays run browser and computer use with the Anthropic computer use actions). It acts as the `MANGO_SESSION` it starts in, under the same rules as the CLI, and never returns a secret value; `secret_run` output shows `[secret]` in place of every password. Register it from inside a session, for example `claude mcp add mango -- mango mcp`.
+- `mango mcp` is an MCP server over stdio with the same operations as these commands (sessions, status, send, inbox, read, layout, secrets, the `design_*` tools, and where displays run browser and computer use with the Anthropic computer use actions). It acts as the `MANGO_SESSION` it starts in, under the same rules as the CLI, and never returns a secret value; `secret_run` output shows `[secret]` in place of every password. Register it from inside a session, for example `claude mcp add mango -- mango mcp`.
 
 ## Launch aliases
 

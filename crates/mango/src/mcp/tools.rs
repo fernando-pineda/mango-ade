@@ -294,6 +294,7 @@ pub fn tools() -> Vec<Tool> {
     ];
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tools.extend(super::computer::tools());
+    tools.extend(super::design_tools::tools());
     tools
 }
 

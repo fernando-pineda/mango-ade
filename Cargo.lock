@@ -2660,6 +2660,7 @@ dependencies = [
  "mango-bus",
  "mango-client",
  "mango-daemon",
+ "mango-design",
  "mango-display",
  "mango-files",
  "mango-host",
@@ -2765,6 +2766,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mango-design"
+version = "2.2.2"
+dependencies = [
+ "mango-client",
+ "mango-daemon",
+ "mango-protocol",
+ "mango-transport",
+ "postcard",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "mango-desktop"
 version = "2.2.2"
 dependencies = [
@@ -2775,6 +2793,7 @@ dependencies = [
  "mango-bus",
  "mango-client",
  "mango-daemon",
+ "mango-design",
  "mango-display",
  "mango-files",
  "mango-host",

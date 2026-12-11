@@ -21,6 +21,7 @@ mango-bots.workspace = true
 mango-bus.workspace = true
 mango-client.workspace = true
 mango-daemon.workspace = true
+mango-design.workspace = true
 mango-files.workspace = true
 mango-host.workspace = true
 mango-protocol.workspace = true
