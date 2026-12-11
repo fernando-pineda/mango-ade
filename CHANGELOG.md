@@ -19,6 +19,7 @@ All notable changes to Mango ADE are documented in this file.
 - **bots**: the agent chat composer has two rows (a full-width text area over a toolbar with attach, the model and effort menu and Send), and the transcript stays pinned while typing, stays put when scrolled up and glides to the bottom on send (#223)
 - **tools**: conversation state is written atomically and damaged state files are tolerated, so concurrent hooks no longer corrupt it or crash every later hook and `mango-tools --stats` (#225)
 - **desktop**: the sidebar section tabs (Agents, Tasks, Apps, Design) are icon-only with an accessible label and a tooltip, on desktop and in the mobile drawer (#231)
+- **desktop**: the iOS app compiles again; Figma import by link stays on desktop (#232)
 
 ## v2.2.2 (2026-12-10)
 
