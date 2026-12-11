@@ -55,6 +55,10 @@ export function boardColumns(tasks: readonly WorkTask[], filter: TaskFilter): Re
   }
 }
 
+export function boardKey(place: PlaceId | null, filter: TaskFilter): string {
+  return JSON.stringify([place, filter.agent, filter.query])
+}
+
 export function agentCounts(tasks: readonly WorkTask[]): ReadonlyMap<number | null, number> {
   const counts = new Map<number | null, number>()
   for (const task of tasks) counts.set(task.botId, (counts.get(task.botId) ?? 0) + 1)

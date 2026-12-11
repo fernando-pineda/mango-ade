@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("open-bot-avatar/dom", () => ({
   mountAvatar: () => ({ update: () => {}, destroy: () => {} }),
@@ -12,22 +12,31 @@ vi.mock("@tauri-apps/api/core", () => ({
 import type { ScheduledTask } from "@/bots/scheduled-tasks"
 import { botsStore } from "@/bots/store"
 import { MobileDrawer } from "@/mobile/mobile-drawer"
-import { MobileTasksView } from "@/mobile/mobile-tasks-view"
+import { MobileTasksView, mobileTasksTabStore } from "@/mobile/mobile-tasks-view"
 import { SidebarTabs, selectSidebarTab, sidebarTab } from "@/sidebar/sidebar-tabs"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { workspaceStore } from "@/state/workspace"
 
-import { boardColumns } from "./board"
+import { boardColumns, type TaskFilter } from "./board"
 import { listedBot, session, workTask } from "./fixtures"
-import { KanbanBoard } from "./kanban-board"
+import { dropTargetAt, KanbanBoard } from "./kanban-board"
+import { PAGE_SIZE } from "./paged-list"
 import { ScheduledTasksPanel } from "./scheduled-tasks-panel"
 import { tasksStore } from "./store"
 import { placeWorkers } from "./task-dialog"
-import { openWorker } from "./tasks-view"
+import { openWorker, TasksView } from "./tasks-view"
 
 const noop = () => {}
+
+const allAgents: TaskFilter = { agent: "all", query: "" }
+
+const manyDone = Array.from({ length: 100 }, (_, index) => workTask(1000 + index, { title: `Shipped ${String(index)}`, status: "done" }))
+
+function cardIds(html: string): number[] {
+  return [...html.matchAll(/data-task-id="(\d+)"/g)].map((match) => Number(match[1]))
+}
 
 const host: PlaceSnapshot = {
   place: "host",
@@ -92,7 +101,8 @@ describe("kanban board", () => {
     const html = renderToStaticMarkup(
       <KanbanBoard
         bots={bots}
-        columns={boardColumns(tasks, { agent: "all", query: "" })}
+        columns={boardColumns(tasks, allAgents)}
+        filter={allAgents}
         place="host"
         sessions={placesStore.get().sessions}
         tasks={tasks}
@@ -130,6 +140,93 @@ describe("kanban board", () => {
   })
 })
 
+describe("paged kanban", () => {
+  const withDone = [...tasks, ...manyDone]
+
+  const board = (filter = allAgents) =>
+    renderToStaticMarkup(
+      <KanbanBoard
+        bots={bots}
+        columns={boardColumns(withDone, filter)}
+        filter={filter}
+        place="host"
+        sessions={placesStore.get().sessions}
+        tasks={withDone}
+        onAddTask={noop}
+        onMoveTask={noop}
+        onOpenTask={noop}
+        onOpenWorker={noop}
+      />,
+    )
+
+  const doneColumn = (html: string) => html.slice(html.indexOf('data-kanban-column="done"'))
+
+  it("mounts one page of a long column while the header counts every task", () => {
+    const done = doneColumn(board())
+    expect(done).toContain('data-column-count="">100<')
+    expect(cardIds(done)).toEqual(manyDone.slice(0, PAGE_SIZE).map((task) => task.id))
+    expect(done).toContain(`data-kanban-next="${String(manyDone[PAGE_SIZE]?.id)}"`)
+    expect(done).toContain('data-load-more=""')
+    expect(done).not.toContain(`Shipped ${String(PAGE_SIZE)}<`)
+  })
+
+  it("renders short columns whole with no load sentinel", () => {
+    const html = board()
+    const backlog = html.slice(html.indexOf('data-kanban-column="backlog"'), html.indexOf('data-kanban-column="in_progress"'))
+    expect(cardIds(backlog)).toEqual([1])
+    expect(backlog).not.toContain("data-load-more")
+    expect(backlog).not.toContain("data-kanban-next")
+  })
+
+  it("hides the scrollbar on every column", () => {
+    expect(board().match(/no-scrollbar[^"]*"[^>]*data-kanban-drop/g)).toHaveLength(4)
+  })
+
+  it("hides the scrollbar on the board scroller", () => {
+    expect(renderToStaticMarkup(<TasksView />)).toMatch(/no-scrollbar[^"]*"><div[^>]*data-kanban-board/)
+  })
+
+  it("narrows the paged columns with the filter", () => {
+    const done = doneColumn(board({ agent: "all", query: "Shipped 9" }))
+    expect(done).toContain('data-column-count="">11<')
+    expect(cardIds(done)).toHaveLength(11)
+    expect(done).not.toContain("data-load-more")
+  })
+
+  describe("dropping", () => {
+    const rect = (top: number) => ({ top, height: 100 }) as DOMRect
+    const card = (id: number, top: number) => ({ dataset: { taskId: String(id) }, getBoundingClientRect: () => rect(top) })
+    const stubZone = (cards: ReturnType<typeof card>[], next?: string) => {
+      const zone = { dataset: { kanbanDrop: "done", kanbanNext: next }, querySelectorAll: () => cards }
+      vi.stubGlobal("document", { elementFromPoint: () => ({ closest: () => zone }) })
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it("drops before the card under the pointer", () => {
+      stubZone([card(1, 0), card(2, 100)], "3")
+      expect(dropTargetAt(10, 120, 9)).toEqual({ status: "done", before: 2 })
+    })
+
+    it("drops below the last rendered card before the first hidden task", () => {
+      stubZone([card(1, 0), card(2, 100)], "3")
+      expect(dropTargetAt(10, 400, 9)).toEqual({ status: "done", before: 3 })
+    })
+
+    it("drops at the end of a column with nothing hidden", () => {
+      stubZone([card(1, 0), card(2, 100)])
+      expect(dropTargetAt(10, 400, 9)).toEqual({ status: "done", before: null })
+    })
+
+    it("skips the dragged card when measuring", () => {
+      stubZone([card(1, 0), card(2, 100)])
+      expect(dropTargetAt(10, 20, 1)).toEqual({ status: "done", before: 2 })
+    })
+  })
+})
+
 describe("scheduled tasks", () => {
   it("shows every agent's scheduled task with its controls", () => {
     const html = renderToStaticMarkup(<ScheduledTasksPanel bots={bots} error={null} place="host" tasks={[scheduled]} />)
@@ -146,6 +243,26 @@ describe("scheduled tasks", () => {
 })
 
 describe("mobile tasks", () => {
+  afterEach(() => {
+    mobileTasksTabStore.set("backlog")
+  })
+
+  it("mounts one page of a long column, keeps the pill count at the total and hides the scrollbar", () => {
+    tasksStore.set(new Map([["host", { tasks: [...tasks, ...manyDone], error: null, actionError: null, loaded: true }]]))
+    mobileTasksTabStore.set("done")
+    const html = renderToStaticMarkup(<MobileTasksView places={[host]} onOpenDrawer={noop} onSelectSession={noop} />)
+    expect(cardIds(html)).toEqual(manyDone.slice(0, PAGE_SIZE).map((task) => task.id))
+    expect(html).toMatch(/data-mobile-task-tab="done"[^>]*>Done<span[^>]*>100</)
+    expect(html).toContain('data-load-more=""')
+    expect(html).toMatch(/no-scrollbar[^"]*"[^>]*data-paged-scroll/)
+  })
+
+  it("shows a short column whole with no load sentinel", () => {
+    const html = renderToStaticMarkup(<MobileTasksView places={[host]} onOpenDrawer={noop} onSelectSession={noop} />)
+    expect(cardIds(html)).toEqual([1])
+    expect(html).not.toContain("data-load-more")
+  })
+
   it("shows column pills with counts including Scheduled, and the backlog cards", () => {
     const html = renderToStaticMarkup(<MobileTasksView places={[host]} onOpenDrawer={noop} onSelectSession={noop} />)
     for (const tab of ["backlog", "in_progress", "review", "done", "scheduled"]) {
