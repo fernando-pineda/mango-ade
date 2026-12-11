@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
-import { BotForm, botSpecFromForm, providerReason, type BotFormFields } from "./bot-dialog"
+import { AVATAR_COLORS } from "./avatar-model"
+import { BotForm, botSpecFromForm, providerReason, specChanged, type BotFormFields } from "./bot-dialog"
 import type { Bot, Provider } from "./ipc"
 
 const READY_PROVIDERS: readonly Provider[] = [
@@ -41,6 +42,7 @@ const FIELDS: BotFormFields = {
   name: "  Pip  ",
   shape: "mug",
   color: "#ff6a1a",
+  eyes: "wink",
   provider: "demo",
   soul: "Cheerful.",
   workspace: "",
@@ -74,31 +76,67 @@ describe("BotForm", () => {
     expect(html).not.toContain('role="switch"')
   })
 
-  it("offers the nine BoardUI silhouettes and palette colors, nothing the daemon does not store", () => {
+  it("offers the nine BoardUI silhouettes, palette colors and a custom color picker, nothing the daemon does not store", () => {
     const html = render(null)
 
-    expect(html.match(/role="radio"/g)).toHaveLength(18)
+    expect(html).toContain('data-agent-creator=""')
+    expect(html.match(/role="option"/g)).toHaveLength(9)
+    expect(html.match(/role="radio"/g)).toHaveLength(9)
     for (const shape of ["Slender", "Pocket", "Petal", "Flower", "Star", "Heart", "Cloud", "Diamond", "Shield"]) {
-      expect(html).toContain(`aria-label="${shape}"`)
+      expect(html).toContain(`aria-label="${shape} shape"`)
     }
     for (const color of ["Blue", "Teal", "Violet", "Pink", "Red", "Orange", "Cyan", "Lime", "Green"]) {
       expect(html).toContain(`aria-label="${color}"`)
     }
+    expect(html).toContain('aria-label="Custom avatar color"')
     for (const absent of ["Voice", "Language", "Emotion", "Speed"]) expect(html).not.toContain(absent)
+  })
+
+  it("offers the sixteen eye expressions around the avatar and presses the stored one", () => {
+    const html = render(bot({ avatar: { shape: "star", color: "#ff6a1a", eyes: "wink" } }))
+
+    expect(html).toContain('aria-label="Avatar eyes"')
+    expect(html.match(/data-eyes="/g)).toHaveLength(16)
+    expect(html).toContain('aria-pressed="true" data-eyes="wink"')
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1)
+  })
+
+  it.each([undefined, null, "sparkly"])("presses the neutral eyes when the stored eyes are %j", (eyes) => {
+    const html = render(bot({ avatar: { shape: "star", color: "#ff6a1a", eyes } }))
+
+    expect(html).toContain('aria-pressed="true" data-eyes="neutral"')
   })
 
   it("starts new agents on the default silhouette and color", () => {
     const html = render(null)
 
-    expect(html).toContain('aria-checked="true" aria-label="Slender"')
+    expect(html).toContain('aria-selected="true" aria-label="Slender shape"')
     expect(html).toContain('aria-checked="true" aria-label="Orange"')
+    expect(html).not.toContain('data-custom-color="active"')
   })
 
-  it("selects the silhouette a legacy shape maps to and keeps its stored color", () => {
+  it("selects the silhouette a legacy shape maps to and keeps its stored custom color", () => {
     const html = render(bot({ avatar: { shape: "mug", color: "#ff6a1a" } }))
 
-    expect(html).toContain('aria-checked="true" aria-label="Cloud"')
-    expect(html.match(/aria-checked="true"/g)).toHaveLength(1)
+    expect(html).toContain('aria-selected="true" aria-label="Cloud shape"')
+    expect(html.match(/aria-selected="true"/g)).toHaveLength(1)
+    expect(html).not.toContain('aria-checked="true"')
+    expect(html).toContain('data-custom-color="active"')
+    expect(html).toContain('aria-label="Custom avatar color #ff6a1a"')
+  })
+
+  it.each(["orange", "", "#abc"])("opens on the default color when the stored color %j is not a hex color", (color) => {
+    const html = render(bot({ avatar: { shape: "star", color } }))
+
+    expect(html).toContain('aria-checked="true" aria-label="Orange"')
+    expect(html).not.toContain('data-custom-color="active"')
+  })
+
+  it("checks the preset swatch that matches a stored color in any letter case", () => {
+    const html = render(bot({ avatar: { shape: "star", color: AVATAR_COLORS[0]?.color.toUpperCase() ?? "" } }))
+
+    expect(html).toContain('aria-checked="true" aria-label="Blue"')
+    expect(html).not.toContain('data-custom-color="active"')
   })
 
   it("shows the stored additional parameters when editing and an empty field otherwise", () => {
@@ -136,7 +174,7 @@ describe("botSpecFromForm", () => {
 
     expect(spec).toEqual({
       name: "Pip",
-      avatar: { shape: "mug", color: "#ff6a1a" },
+      avatar: { shape: "mug", color: "#ff6a1a", eyes: "wink" },
       provider: "demo",
       model: null,
       effort: null,
@@ -166,6 +204,19 @@ describe("botSpecFromForm", () => {
     const spec = botSpecFromForm(bot(), { ...FIELDS, provider: "other" })
     expect(spec.model).toBeNull()
     expect(spec.effort).toBeNull()
+  })
+})
+
+describe("specChanged", () => {
+  it("ignores an untouched form and notices each edited field", () => {
+    const saved = bot({ workspace: null }).spec
+    const fields = { name: saved.name, shape: saved.avatar.shape, color: saved.avatar.color, eyes: "neutral", provider: saved.provider, soul: saved.soul, workspace: "", extraArgs: "" }
+    expect(specChanged(saved, botSpecFromForm(bot({ workspace: null }), fields))).toBe(false)
+    expect(specChanged({ ...saved, workspace: undefined }, botSpecFromForm(bot(), fields))).toBe(false)
+    expect(specChanged({ ...saved, avatar: { ...saved.avatar, eyes: null } }, botSpecFromForm(bot(), fields))).toBe(false)
+    for (const edit of [{ name: "Other" }, { shape: "heart" }, { color: "#2f7d6b" }, { eyes: "happy" }, { provider: "other" }, { soul: "Loud." }, { workspace: "/srv" }, { extraArgs: "--x" }]) {
+      expect(specChanged(saved, botSpecFromForm(bot(), { ...fields, ...edit }))).toBe(true)
+    }
   })
 })
 

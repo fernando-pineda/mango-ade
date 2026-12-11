@@ -454,6 +454,7 @@ fn spec_with_effort(effort: Option<&str>) -> BotSpec {
         avatar: Avatar {
             shape: "mug".to_owned(),
             color: "#ff6a1a".to_owned(),
+            eyes: None,
         },
         provider: "fake".to_owned(),
         model: None,
@@ -3853,6 +3854,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         avatar: Avatar {
             shape: "mug".to_owned(),
             color: "#ff6a1a".to_owned(),
+            eyes: None,
         },
         provider: "capture-sys".to_owned(),
         model: None,
@@ -3982,6 +3984,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             avatar: Avatar {
                 shape: "mug".to_owned(),
                 color: "#38bdf8".to_owned(),
+                eyes: None,
             },
             provider: "capture-nosys".to_owned(),
             model: None,

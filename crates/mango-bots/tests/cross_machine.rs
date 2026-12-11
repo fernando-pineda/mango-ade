@@ -28,6 +28,7 @@ fn green_circle() -> Avatar {
     Avatar {
         shape: "circle".to_owned(),
         color: "#22c55e".to_owned(),
+        eyes: None,
     }
 }
 
@@ -305,6 +306,7 @@ impl MachineNode {
                 avatar: Avatar {
                     shape: "circle".to_owned(),
                     color: "#22c55e".to_owned(),
+                    eyes: None,
                 },
                 provider: "nonexistent-test-provider".to_owned(),
                 model: None,

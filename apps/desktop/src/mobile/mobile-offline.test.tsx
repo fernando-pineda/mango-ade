@@ -22,7 +22,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
 
 import { botProviders, listBots, type Bot } from "@/bots/ipc"
-import { botsStore, shownBotStore } from "@/bots/store"
+import { botSidebarStore, botsStore, shownBotStore } from "@/bots/store"
 import { reconnectPlace, type PlaceSnapshot } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
@@ -478,8 +478,13 @@ describe("mobile offline resilience", () => {
       expect(harness.find((el) => el.getAttribute("data-mobile-bot") === "host:1")).not.toBeNull()
       expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(false)
       expect(composer()?.disabled).toBe(false)
+      await act(async () => {
+        botSidebarStore.set(true)
+        await flush()
+      })
 
       await setHost({ kind: "lost", reason: "Wi-Fi switched to cellular" })
+      expect(botSidebarStore.get()).toBe(false)
 
       expect(botsStore.get().get("host")?.bots).toHaveLength(1)
       expect(harness.find((el) => el.getAttribute("data-screen") === "mobile-bot")).not.toBeNull()

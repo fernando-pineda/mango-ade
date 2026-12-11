@@ -1,5 +1,5 @@
 import { RiRobot2Line } from "@remixicon/react"
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 
 import type { PlaceId } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
@@ -8,40 +8,67 @@ import { BotBrowserPip } from "./bot-browser-pip"
 import { BotStatusAvatar } from "./bot-avatar"
 import { botSubtitle, useBotPanels, useBotViewed } from "./bot-panels"
 import { chatAvatarState, ChatTranscript, DesktopComposer, useBotChat } from "./chat"
-import { BotHeaderMenu, type BotHeaderMenuHandlers } from "./header-menu"
+import { BotSidebarPanel, BotSidebarRail, BotSidebarToggle } from "./bot-sidebar"
 import type { ListedBot, Provider } from "./ipc"
-import { botsStore, loadProviders, shownBotStore } from "./store"
+import { botSidebarStore, botsStore, loadProviders, shownBotStore } from "./store"
 
-export function BotHeaderActions({ onOpenTasks, onClearSession, onEditBot, onDeleteBot }: Omit<BotHeaderMenuHandlers, "onOpenScreen">) {
-  return (
-    <div className="flex shrink-0 items-center gap-1.5">
-      <BotHeaderMenu onDeleteBot={onDeleteBot} onEditBot={onEditBot} onOpenTasks={onOpenTasks} onClearSession={onClearSession} />
-    </div>
-  )
-}
-
-function BotPane({ place, listed, providers }: { place: PlaceId; listed: ListedBot; providers: readonly Provider[] | null }) {
+function BotPane({
+  place,
+  listed,
+  providers,
+  providersError,
+}: {
+  place: PlaceId
+  listed: ListedBot
+  providers: readonly Provider[] | null
+  providersError: string | null
+}) {
   const { bot } = listed
   const chat = useBotChat(place, bot.id, listed.replying)
   const { handlers, dialogs, openScreen, screenOpen } = useBotPanels(place, bot)
   useBotViewed(place, bot.id)
   const canBrowse = placesStore.use((state) => state.displays.has(place))
   const state = chatAvatarState(chat)
+  const sidebarOpen = botSidebarStore.use((open) => open)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const closeSidebar = () => {
+    botSidebarStore.set(false)
+    toggle.current?.focus()
+  }
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-bot-state={state}>
-      <div className="flex shrink-0 items-center gap-3 border-b border-separator-border px-4 py-2">
-        <BotStatusAvatar avatar={bot.spec.avatar} size={40} state={state} />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-body-medium text-text-primary">{bot.spec.name}</p>
-          <p className="truncate text-caption-1-regular text-text-secondary">{botSubtitle(bot, providers)}</p>
+    <div className="flex min-h-0 flex-1" data-bot-state={state}>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="flex shrink-0 items-center gap-3 border-b border-separator-border px-4 py-2">
+          <BotStatusAvatar avatar={bot.spec.avatar} size={40} state={state} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-body-medium text-text-primary">{bot.spec.name}</p>
+            <p className="truncate text-caption-1-regular text-text-secondary">{botSubtitle(bot, providers)}</p>
+          </div>
+          <BotSidebarToggle
+            ref={toggle}
+            open={sidebarOpen}
+            onToggle={() => {
+              botSidebarStore.set(!sidebarOpen)
+            }}
+          />
         </div>
-        <BotHeaderActions {...handlers} />
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <ChatTranscript bot={bot} chat={chat} place={place} />
+          <DesktopComposer bot={bot} chat={chat} place={place} />
+          {!screenOpen && !sidebarOpen && <BotBrowserPip bot={bot.id} paused={!canBrowse} place={place} onOpen={openScreen} />}
+        </div>
       </div>
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        <ChatTranscript bot={bot} chat={chat} place={place} />
-        <DesktopComposer bot={bot} chat={chat} place={place} />
-        {!screenOpen && <BotBrowserPip bot={bot.id} paused={!canBrowse} place={place} onOpen={openScreen} />}
-      </div>
+      <BotSidebarRail open={sidebarOpen}>
+        <BotSidebarPanel
+          bot={bot}
+          canBrowse={canBrowse && sidebarOpen && !screenOpen}
+          handlers={handlers}
+          place={place}
+          providers={providers}
+          providersError={providersError}
+          onClose={closeSidebar}
+        />
+      </BotSidebarRail>
       {dialogs}
     </div>
   )
@@ -69,6 +96,7 @@ export function BotView() {
           listed={listedBot}
           place={shown.place}
           providers={placeBots?.providers ?? null}
+          providersError={placeBots?.providersError ?? null}
         />
       )}
     </section>
