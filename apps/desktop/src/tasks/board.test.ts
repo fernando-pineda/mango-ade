@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { agentCounts, applyMove, boardColumns, liveWorker, moveIndex, specOf, taskPatch, workerLabel } from "./board"
+import { agentCounts, applyMove, boardColumns, boardKey, liveWorker, moveIndex, specOf, taskPatch, workerLabel } from "./board"
 import { session, workTask } from "./fixtures"
 
 const tasks = [
@@ -9,6 +9,24 @@ const tasks = [
   workTask(3, { status: "review", position: 0, botId: 1, workerSessionId: 9, workerName: "builder" }),
   workTask(4, { status: "done", position: 0 }),
 ]
+
+describe("board key", () => {
+  it("changes with the place, agent and search", () => {
+    const keys = [
+      boardKey("host", { agent: "all", query: "" }),
+      boardKey("local", { agent: "all", query: "" }),
+      boardKey("host", { agent: 1, query: "" }),
+      boardKey("host", { agent: "all", query: "release" }),
+    ]
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(boardKey("host", { agent: "all", query: "" })).toBe(keys[0])
+  })
+
+  it("drops below a paged column's last rendered card before its first hidden task", () => {
+    const column = Array.from({ length: 30 }, (_, index) => workTask(index + 1, { status: "done" }))
+    expect(moveIndex([...column, workTask(99)], 99, "done", 21)).toBe(20)
+  })
+})
 
 describe("board columns", () => {
   it("groups tasks by status in position order", () => {

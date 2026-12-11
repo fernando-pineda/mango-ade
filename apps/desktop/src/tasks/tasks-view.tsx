@@ -89,10 +89,11 @@ export function TasksView() {
           {board.actionError ?? board.error}
         </p>
       )}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+      <div className="no-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
         <KanbanBoard
           bots={board.bots}
           columns={board.columns}
+          filter={board.filter}
           place={place}
           sessions={sessions}
           tasks={board.tasks}
