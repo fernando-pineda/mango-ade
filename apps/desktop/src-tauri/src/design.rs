@@ -11,8 +11,11 @@ use tauri::ipc::Channel;
 
 use crate::place::{CommandError, Connector};
 
+#[cfg(desktop)]
 const FIGMA_API: &str = "https://api.figma.com/v1/files/";
+#[cfg(desktop)]
 const FIGMA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(desktop)]
 const MAX_FIGMA_BYTES: usize = 32 * 1024 * 1024;
 
 const OUTDATED: &str =
@@ -121,6 +124,7 @@ pub async fn watch(
     Ok(id)
 }
 
+#[cfg(desktop)]
 fn figma_url(file: &str, nodes: Option<&str>) -> Result<String, CommandError> {
     if !(8..=64).contains(&file.len()) || !file.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return Err(CommandError::Refused(
@@ -143,6 +147,20 @@ fn figma_url(file: &str, nodes: Option<&str>) -> Result<String, CommandError> {
     }
 }
 
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn design_figma_fetch(
+    file: String,
+    nodes: Option<String>,
+    token: String,
+) -> Result<String, CommandError> {
+    let _ = (file, nodes, token);
+    Err(CommandError::Refused(
+        "Figma import needs Mango Desktop".to_owned(),
+    ))
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn design_figma_fetch(
     file: String,
