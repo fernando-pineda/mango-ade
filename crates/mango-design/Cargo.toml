@@ -18,7 +18,7 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+tokio = { workspace = true, features = ["macros", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
 mango-client.workspace = true

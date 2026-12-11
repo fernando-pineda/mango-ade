@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value};
 
 use crate::document::{
-    DesignTokens, LayoutMode, LineHeightUnit, MotionSpec, Node, NodeKind, NodeOp, ShaderProps,
-    Style, TextProps, VectorProps,
+    DesignTokens, LayoutMode, LineHeightUnit, MotionSpec, Node, NodeKind, NodeOp, ProjectSettings,
+    ShaderProps, Style, TextProps, VectorProps,
 };
 use crate::family::{DesignError, Rect};
 
@@ -557,6 +557,46 @@ pub fn validate_tokens(tokens: &DesignTokens) -> Result<(), DesignError> {
     }
     if tokens.shadows.values().any(|shadow| !is_shadow(shadow)) {
         return bad("shadows are CSS box shadows of at most 256 characters");
+    }
+    Ok(())
+}
+
+pub const MAX_CUSTOM_SKILLS: usize = 16;
+pub const MAX_ENABLED_SKILLS: usize = 48;
+pub const MAX_SKILL_BODY: usize = 2000;
+
+pub fn validate_skills(settings: &ProjectSettings) -> Result<(), DesignError> {
+    let bad = |what: &str| Err(DesignError::Invalid(what.to_owned()));
+    if settings
+        .design_system
+        .as_ref()
+        .is_some_and(|id| !is_token_name(id))
+    {
+        return bad("designSystem must be 1 to 48 lowercase letters, digits or -");
+    }
+    let skills = &settings.skills;
+    if skills.custom.len() > MAX_CUSTOM_SKILLS || skills.enabled.len() > MAX_ENABLED_SKILLS {
+        return Err(DesignError::Limit(format!(
+            "a project has at most {MAX_CUSTOM_SKILLS} custom skills and {MAX_ENABLED_SKILLS} enabled skills"
+        )));
+    }
+    if skills.enabled.iter().any(|id| !is_token_name(id)) {
+        return bad("skill ids are 1 to 48 lowercase letters, digits or -");
+    }
+    let mut ids = HashSet::new();
+    for skill in &skills.custom {
+        if !is_token_name(&skill.id) || !ids.insert(skill.id.as_str()) {
+            return bad("custom skill ids are unique and 1 to 48 lowercase letters, digits or -");
+        }
+        let name = skill.name.trim().chars().count();
+        if name == 0 || name > 64 {
+            return bad("a custom skill name has 1 to 64 characters");
+        }
+        if skill.body.chars().count() > MAX_SKILL_BODY {
+            return Err(DesignError::Limit(format!(
+                "a custom skill has at most {MAX_SKILL_BODY} characters"
+            )));
+        }
     }
     Ok(())
 }

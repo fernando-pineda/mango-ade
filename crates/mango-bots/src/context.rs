@@ -98,7 +98,13 @@ decoration; vector layers carry editable Bezier paths; any layer can carry a Web
 liquid_glass, aurora, mesh_gradient, grain or custom GLSL) and a motion spec (preset, trigger, \
 duration, easing with spring overshoot, animated properties). Project design tokens, set with \
 design_update_project tokens, become var(--ds-color-<name>) and bindings on a node tie its gap, \
-padding, radius, font or shadow to a token. The node format is in the design_mutate_nodes schema.";
+padding, radius, font or shadow to a token. The node format is in the design_mutate_nodes schema. \
+A turn sent from the Agent panel inside the Design tab carries a design-context.md file naming the \
+project, the active page and the selected layers (ids, names, kinds, sizes), the active design \
+system and the enabled skills; act on that selection with design_mutate_nodes and follow those skills. \
+A project's settings (design_get_project) also carry designSystem and skills. design_repo_status \
+shows the Git repository linked to a project, its branch and changed files; syncing pages to .tsx, \
+committing, pushing and pull requests are the owner's buttons in the Design tab.";
 
 const FILE_SHARING: &str = "Sharing files: never paste file contents into a reply to show them. \
 Write the file to a temporary folder (mktemp -d), send it to the owner's device over the tailnet \

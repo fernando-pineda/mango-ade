@@ -44,7 +44,7 @@ import {
 } from "./chat-store"
 import { ComposerAttachmentTiles } from "./composer-attachments"
 import { getBotDraft, setBotDraft, useBotDraft } from "./drafts"
-import { stopBot, type Bot, type MessageDto, type QueuedDto } from "./ipc"
+import { stopBot, type Bot, type MessageDto, type Outgoing, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
 import { botKey } from "./store"
 import { UserMessage } from "./user-message"
@@ -69,7 +69,7 @@ export function useBotChat(place: PlaceId, bot: number, replying: boolean): BotC
   return chat
 }
 
-export function useChatActions(place: PlaceId, bot: number) {
+export function useChatActions(place: PlaceId, bot: number, decorate?: (outgoing: Outgoing) => Outgoing) {
   return {
     submit: async ({ text, files }: PromptInputMessage) => {
       const prepared = await prepareBotMessagePayload(text, files)
@@ -81,7 +81,8 @@ export function useChatActions(place: PlaceId, bot: number) {
       const draft = getBotDraft(place, bot)
       followTranscript(botKey(place, bot))
       setBotDraft(place, bot, "")
-      const outgoing = outgoingFrom(prepared.text, prepared.files)
+      const plain = outgoingFrom(prepared.text, prepared.files)
+      const outgoing = decorate === undefined ? plain : decorate(plain)
       try {
         if (queuesNext(place, bot)) await queueChat(place, bot, outgoing, false)
         else await sendChat(place, bot, outgoing)

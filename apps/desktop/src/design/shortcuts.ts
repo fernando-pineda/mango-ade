@@ -1,5 +1,6 @@
-import { copySelection, deleteSelection, duplicateSelection, nudge, pasteClipboard, selectAll } from "./actions"
+import { copySelection, deleteSelection, duplicateSelection, nudge, selectAll } from "./actions"
 import { editableTarget } from "./canvas"
+import { armPasteFallback } from "./paste"
 import { designStore, redo, select, setEditing, setTool, undo, type Tool } from "./store"
 import { fitAll } from "./tool-dock"
 import { absoluteRect, unionRect } from "./tree"
@@ -36,7 +37,6 @@ const MOD_KEYS: Record<string, (shift: boolean) => void> = {
   },
   y: redo,
   c: copySelection,
-  v: pasteClipboard,
   d: duplicateSelection,
   a: selectAll,
   "=": () => {
@@ -59,6 +59,10 @@ export function designKey(event: KeyboardEvent): boolean {
   if (editableTarget(event.target) || document.querySelector("[data-slot=modal], [data-design-preview]") !== null) return false
   const key = event.key.toLowerCase()
   if (!event.metaKey && !event.ctrlKey && vectorKey(event)) return true
+  if ((event.metaKey || event.ctrlKey) && key === "v" && !event.shiftKey && !event.altKey) {
+    armPasteFallback()
+    return false
+  }
   if (event.metaKey || event.ctrlKey) {
     const action = MOD_KEYS[key]
     if (action === undefined) return false

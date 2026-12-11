@@ -2,8 +2,10 @@ import { useEffect, useState } from "react"
 
 import { cx } from "@/utils/cx"
 
+import { AgentEditPill } from "./agent-edit-overlay"
 import { AssetsPanel } from "./assets-panel"
 import { CanvasBoundary } from "./boundary"
+import { ExportHost } from "./export-host"
 import { Canvas } from "./canvas"
 import { Inspector } from "./inspector"
 import { LayersPanel } from "./layers-panel"
@@ -11,6 +13,7 @@ import { LibraryPanel } from "./library-panel"
 import { PagesPanel } from "./pages-panel"
 import { Preview } from "./preview"
 import { useDesignPlace, useDesignWatch } from "./session"
+import { onDesignPaste } from "./paste"
 import { designKey } from "./shortcuts"
 import { ErrorToast, ProjectsHome, useOpenFirstProject } from "./shell"
 import { designStore, openProject } from "./store"
@@ -71,8 +74,10 @@ export default function DesignWorkspace() {
       if (designKey(event)) event.preventDefault()
     }
     window.addEventListener("keydown", onKey)
+    window.addEventListener("paste", onDesignPaste)
     return () => {
       window.removeEventListener("keydown", onKey)
+      window.removeEventListener("paste", onDesignPaste)
     }
   }, [])
   return (
@@ -100,6 +105,7 @@ export default function DesignWorkspace() {
               <Canvas />
             </CanvasBoundary>
             <ToolDock />
+            <AgentEditPill />
             <ErrorToast />
             {versions ? (
               <VersionsPanel
@@ -113,6 +119,7 @@ export default function DesignWorkspace() {
         </div>
       )}
       <Preview />
+      <ExportHost />
     </div>
   )
 }

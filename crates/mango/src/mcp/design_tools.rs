@@ -305,6 +305,18 @@ pub fn tools() -> Vec<Tool> {
             },
             call: |arguments| Box::pin(respond(arguments, restore_version)),
         },
+        Tool {
+            name: "design_repo_status",
+            description: "Return the Git repository linked to a Mango Design project, or null: its path, code folder (where Design pages sync as .tsx), current branch, local and remote branches, origin URL, unpushed commit count, and the changed files with added and deleted line counts. Linking, syncing, committing, pushing and pull requests stay with the owner in the Design tab.",
+            input_schema: || {
+                object(
+                    json!({ "project": { "type": "integer", "minimum": 1 } }),
+                    &["project"],
+                )
+            },
+            annotations: READS,
+            call: |arguments| Box::pin(respond(arguments, repo_status)),
+        },
     ]
 }
 
@@ -797,6 +809,13 @@ async fn add_asset(arguments: AddAsset) -> Result<Vec<Content>, CommandError> {
     .await?
     {
         DesignResponse::Asset(asset) => Ok(json_text(&json!(asset))),
+        _ => Err(CommandError::UnexpectedReply),
+    }
+}
+
+async fn repo_status(arguments: ProjectOnly) -> Result<Vec<Content>, CommandError> {
+    match design(DesignRequest::GetRepo(arguments.project)).await? {
+        DesignResponse::Repo(status) => Ok(json_text(&json!(status))),
         _ => Err(CommandError::UnexpectedReply),
     }
 }

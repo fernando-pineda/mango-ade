@@ -11,6 +11,10 @@ use tauri::ipc::Channel;
 
 use crate::place::{CommandError, Connector};
 
+const FIGMA_API: &str = "https://api.figma.com/v1/files/";
+const FIGMA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_FIGMA_BYTES: usize = 32 * 1024 * 1024;
+
 const OUTDATED: &str =
     "Mango on this machine is too old for Design; update it from Settings > Updates";
 
@@ -117,6 +121,75 @@ pub async fn watch(
     Ok(id)
 }
 
+fn figma_url(file: &str, nodes: Option<&str>) -> Result<String, CommandError> {
+    if !(8..=64).contains(&file.len()) || !file.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err(CommandError::Refused(
+            "that is not a Figma file key".to_owned(),
+        ));
+    }
+    match nodes.map(str::trim).filter(|ids| !ids.is_empty()) {
+        Some(ids)
+            if ids.len() <= 512
+                && ids
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || b":;,-".contains(&byte)) =>
+        {
+            Ok(format!("{FIGMA_API}{file}/nodes?ids={ids}&geometry=paths"))
+        }
+        Some(_) => Err(CommandError::Refused(
+            "those are not Figma node ids".to_owned(),
+        )),
+        None => Ok(format!("{FIGMA_API}{file}?geometry=paths")),
+    }
+}
+
+#[tauri::command]
+pub async fn design_figma_fetch(
+    file: String,
+    nodes: Option<String>,
+    token: String,
+) -> Result<String, CommandError> {
+    let url = figma_url(&file, nodes.as_deref())?;
+    let token = token.trim();
+    if token.is_empty() || token.len() > 256 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(CommandError::Refused(
+            "enter a Figma personal access token".to_owned(),
+        ));
+    }
+    let failed =
+        |error: reqwest::Error| CommandError::Refused(format!("Figma did not answer: {error}"));
+    let client = reqwest::Client::builder()
+        .user_agent(format!("mango-desktop/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(FIGMA_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(failed)?;
+    let mut response = client
+        .get(url)
+        .header("X-Figma-Token", token)
+        .send()
+        .await
+        .map_err(failed)?;
+    let status = response.status();
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        if body.len() + chunk.len() > MAX_FIGMA_BYTES {
+            return Err(CommandError::Refused(
+                "the Figma file is larger than 32 MiB; import a frame by its node id".to_owned(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&body).into_owned();
+    if !status.is_success() {
+        return Err(CommandError::Refused(format!(
+            "Figma answered {status}: {}",
+            text.chars().take(300).collect::<String>()
+        )));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -164,6 +237,20 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         (dir, socket, stop)
+    }
+
+    #[test]
+    fn figma_urls_accept_only_keys_and_node_ids() {
+        assert_eq!(
+            figma_url("AbC123xyz0", None).unwrap(),
+            "https://api.figma.com/v1/files/AbC123xyz0?geometry=paths"
+        );
+        assert_eq!(
+            figma_url("AbC123xyz0", Some("1:2,3-4")).unwrap(),
+            "https://api.figma.com/v1/files/AbC123xyz0/nodes?ids=1:2,3-4&geometry=paths"
+        );
+        assert!(figma_url("../../me", None).is_err());
+        assert!(figma_url("AbC123xyz0", Some("1:2&x=y")).is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

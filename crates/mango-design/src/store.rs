@@ -80,6 +80,11 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS repos (
+    project INTEGER PRIMARY KEY REFERENCES projects (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    dir TEXT NOT NULL
+);
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1');
 ";
 
@@ -92,7 +97,7 @@ pub const KEEP_AUTO_VERSIONS: usize = 20;
 pub const KEEP_NAMED_VERSIONS: usize = 100;
 const MAX_PAGES_PER_READ: usize = 64;
 const READ_BUDGET_BYTES: usize = 8 * 1024 * 1024;
-const MAX_SETTINGS_BYTES: usize = 16_384;
+const MAX_SETTINGS_BYTES: usize = 65_536;
 const MAX_DESCRIPTION: usize = 2000;
 const PAGE_GAP: f64 = 160.0;
 const ROW_WIDTH: f64 = 16_000.0;
@@ -146,12 +151,13 @@ pub(crate) fn encode_nodes(nodes: &[Node]) -> Result<String, DesignError> {
 fn settings(text: &str) -> Result<String, DesignError> {
     if text.len() > MAX_SETTINGS_BYTES {
         return Err(DesignError::Limit(
-            "project settings are larger than 16 KiB".to_owned(),
+            "project settings are larger than 64 KiB".to_owned(),
         ));
     }
     let parsed: ProjectSettings = serde_json::from_str(text)
         .map_err(|error| DesignError::Invalid(format!("settings: {error}")))?;
     crate::ops::validate_tokens(&parsed.tokens)?;
+    crate::ops::validate_skills(&parsed)?;
     serde_json::to_string(&parsed).map_err(storage)
 }
 
@@ -295,6 +301,45 @@ impl Store {
         self.connection
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn repo(&self, project: ProjectId) -> Result<Option<(String, String)>, DesignError> {
+        let connection = self.connection();
+        Self::project_in(&connection, project)?;
+        connection
+            .query_row(
+                "SELECT path, dir FROM repos WHERE project = ?1",
+                [project.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage)
+    }
+
+    pub(crate) fn link_repo(
+        &self,
+        project: ProjectId,
+        path: &str,
+        dir: &str,
+    ) -> Result<(), DesignError> {
+        let connection = self.connection();
+        Self::project_in(&connection, project)?;
+        connection
+            .execute(
+                "INSERT INTO repos (project, path, dir) VALUES (?1, ?2, ?3) ON CONFLICT (project) DO UPDATE SET path = excluded.path, dir = excluded.dir",
+                params![project.0, path, dir],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn unlink_repo(&self, project: ProjectId) -> Result<(), DesignError> {
+        let connection = self.connection();
+        Self::project_in(&connection, project)?;
+        connection
+            .execute("DELETE FROM repos WHERE project = ?1", [project.0])
+            .map_err(storage)?;
+        Ok(())
     }
 
     fn project_in(connection: &Connection, project: ProjectId) -> Result<Project, DesignError> {

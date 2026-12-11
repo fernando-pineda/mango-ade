@@ -10,7 +10,7 @@ use mango_daemon::{Callers, DaemonConfig, DaemonError, Evidence, Services, serve
 use mango_design::document::Node;
 use mango_design::{
     Design, DesignError, DesignEvent, DesignRequest, DesignResponse, DesignService, NewPage,
-    PageId, PageSummary, Project, ProjectId, ProjectSpec,
+    PageId, PageSummary, Project, ProjectId, ProjectSpec, RepoFile, RepoStatus,
 };
 use mango_protocol::session::{SessionId, SessionKey};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
@@ -86,9 +86,17 @@ impl Daemon {
     }
 
     async fn start_in(dir: TempDir) -> Self {
+        Self::start_with(dir, None).await
+    }
+
+    async fn start_with(dir: TempDir, gh: Option<PathBuf>) -> Self {
         let socket = dir.path().join("mango.sock");
+        let mut service = DesignService::open(&dir.path().join("design"));
+        if let Some(gh) = gh {
+            service = service.with_gh(gh);
+        }
         let services = Services::new()
-            .with(DesignService::open(&dir.path().join("design")))
+            .with(service)
             .unwrap()
             .identify_with(KeyedCallers);
         let (shutdown, stopped) = oneshot::channel();
@@ -621,5 +629,464 @@ async fn a_320_page_project_stays_fast_to_load_edit_and_snapshot() {
     );
     assert!(manifest < Duration::from_secs(1));
     assert!(edit < Duration::from_secs(1));
+    daemon.stop().await;
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn fake_gh(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("fake-gh");
+    let log = dir.join("gh-args");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho 'Creating pull request'\necho 'https://github.com/owner/repo/pull/42'\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+async fn repo_status(daemon: &mut Daemon, request: DesignRequest) -> RepoStatus {
+    match daemon.ask(request).await {
+        DesignResponse::Repo(Some(status)) => status,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn file(path: &str, text: &str) -> RepoFile {
+    RepoFile {
+        path: path.to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_repo_syncs_tsx_branches_commits_pushes_and_opens_a_pull_request() {
+    let scratch = TempDir::new();
+    let remote = scratch.path().join("remote.git");
+    let work = scratch.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(
+        scratch.path(),
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "-b",
+            "main",
+            remote.to_str().unwrap(),
+        ],
+    );
+    git(&work, &["init", "--quiet", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "Owner"),
+        ("user.email", "owner@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&work, &["config", key, value]);
+    }
+    std::fs::write(work.join("README.md"), "hello\n").unwrap();
+    git(&work, &["add", "README.md"]);
+    git(&work, &["commit", "--quiet", "-m", "chore: init"]);
+    git(
+        &work,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&work, &["push", "--quiet", "-u", "origin", "main"]);
+
+    let mut daemon = Daemon::start_with(TempDir::new(), Some(fake_gh(scratch.path()))).await;
+    let project = daemon.project("Repo").await.id;
+    assert_eq!(
+        daemon.ask(DesignRequest::GetRepo(project)).await,
+        DesignResponse::Repo(None)
+    );
+    let not_absolute = daemon
+        .ask(DesignRequest::LinkRepo {
+            project,
+            path: "work".to_owned(),
+            dir: "src".to_owned(),
+        })
+        .await;
+    assert!(
+        matches!(not_absolute, DesignResponse::Error(DesignError::Invalid(_))),
+        "{not_absolute:?}"
+    );
+    let escaping = daemon
+        .ask(DesignRequest::LinkRepo {
+            project,
+            path: work.display().to_string(),
+            dir: "../up".to_owned(),
+        })
+        .await;
+    assert!(
+        matches!(escaping, DesignResponse::Error(DesignError::Invalid(_))),
+        "{escaping:?}"
+    );
+
+    let linked = repo_status(
+        &mut daemon,
+        DesignRequest::LinkRepo {
+            project,
+            path: work.display().to_string(),
+            dir: "src/design".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(linked.branch, "main");
+    assert_eq!(linked.dir, "src/design");
+    assert_eq!(linked.remote_branches, vec!["origin/main".to_owned()]);
+    assert!(linked.upstream && linked.changes.is_empty() && linked.ahead == 0);
+
+    let mut agent = Client::connect_unix_as(&daemon.socket, Some(SessionKey("s".to_owned())))
+        .await
+        .unwrap();
+    assert!(
+        agent
+            .request::<Design>(DesignRequest::PushRepo(project))
+            .await
+            .is_err()
+    );
+    assert!(
+        agent
+            .request::<Design>(DesignRequest::WriteRepoFiles {
+                project,
+                files: vec![file("src/design/A.tsx", "x")]
+            })
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        agent
+            .request::<Design>(DesignRequest::GetRepo(project))
+            .await
+            .unwrap(),
+        DesignResponse::Repo(Some(_))
+    ));
+
+    for outside in [
+        "README.tsx",
+        "src/design/../../x.tsx",
+        "src/other/A.tsx",
+        "src/design/A.sh",
+    ] {
+        let refused = daemon
+            .ask(DesignRequest::WriteRepoFiles {
+                project,
+                files: vec![file(outside, "x")],
+            })
+            .await;
+        assert!(
+            matches!(refused, DesignResponse::Error(_)),
+            "{outside}: {refused:?}"
+        );
+    }
+    std::os::unix::fs::symlink(scratch.path(), work.join("src-link")).unwrap();
+    let through_link = daemon
+        .ask(DesignRequest::LinkRepo {
+            project,
+            path: work.display().to_string(),
+            dir: "src-link".to_owned(),
+        })
+        .await;
+    let DesignResponse::Repo(Some(_)) = through_link else {
+        panic!("{through_link:?}")
+    };
+    let escaped = daemon
+        .ask(DesignRequest::WriteRepoFiles {
+            project,
+            files: vec![file("src-link/evil.tsx", "x")],
+        })
+        .await;
+    assert!(
+        matches!(escaped, DesignResponse::Error(DesignError::Invalid(_))),
+        "{escaped:?}"
+    );
+    assert!(!scratch.path().join("evil.tsx").exists());
+    std::fs::remove_file(work.join("src-link")).unwrap();
+    repo_status(
+        &mut daemon,
+        DesignRequest::LinkRepo {
+            project,
+            path: work.display().to_string(),
+            dir: "src/design".to_owned(),
+        },
+    )
+    .await;
+
+    let home = "export default function Home() {\n  return <main className=\"p-4\">Hi</main>\n}\n";
+    let written = repo_status(
+        &mut daemon,
+        DesignRequest::WriteRepoFiles {
+            project,
+            files: vec![file("src/design/Home.tsx", home)],
+        },
+    )
+    .await;
+    assert_eq!((written.added, written.deleted), (3, 0));
+    assert_eq!(written.changes[0].path, "src/design/Home.tsx");
+    assert_eq!(written.changes[0].status, "untracked");
+    let DesignResponse::RepoFiles(files) = daemon.ask(DesignRequest::ListRepoFiles(project)).await
+    else {
+        panic!()
+    };
+    assert_eq!(files, vec!["src/design/Home.tsx".to_owned()]);
+    let DesignResponse::RepoFile(read) = daemon
+        .ask(DesignRequest::ReadRepoFile {
+            project,
+            path: "src/design/Home.tsx".to_owned(),
+        })
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!(read.text, home);
+    assert!(matches!(
+        daemon
+            .ask(DesignRequest::ReadRepoFile {
+                project,
+                path: "README.md".to_owned()
+            })
+            .await,
+        DesignResponse::Error(DesignError::Invalid(_))
+    ));
+
+    let refused_switch = daemon
+        .ask(DesignRequest::SwitchBranch {
+            project,
+            branch: "main".to_owned(),
+            create: false,
+        })
+        .await;
+    assert!(
+        matches!(&refused_switch, DesignResponse::Error(DesignError::Invalid(message)) if message.contains("uncommitted")),
+        "{refused_switch:?}"
+    );
+    for bad in ["-f", "a b", "bad..name"] {
+        let refused = daemon
+            .ask(DesignRequest::SwitchBranch {
+                project,
+                branch: bad.to_owned(),
+                create: true,
+            })
+            .await;
+        assert!(
+            matches!(refused, DesignResponse::Error(DesignError::Invalid(_))),
+            "{bad}: {refused:?}"
+        );
+    }
+    let branched = repo_status(
+        &mut daemon,
+        DesignRequest::SwitchBranch {
+            project,
+            branch: "feat/home".to_owned(),
+            create: true,
+        },
+    )
+    .await;
+    assert_eq!(branched.branch, "feat/home");
+    assert_eq!(
+        branched.branches,
+        vec!["feat/home".to_owned(), "main".to_owned()]
+    );
+    assert_eq!(branched.added, 3);
+
+    std::fs::write(work.join("README.md"), "work in progress\n").unwrap();
+    let committed = repo_status(
+        &mut daemon,
+        DesignRequest::CommitRepo {
+            project,
+            message: "feat(design): add home page".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(
+        committed
+            .changes
+            .iter()
+            .map(|change| change.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["README.md"]
+    );
+    git(&work, &["checkout", "--", "README.md"]);
+    assert_eq!(committed.ahead, 1);
+    assert!(!committed.upstream);
+    assert_eq!(
+        git(&work, &["log", "-1", "--format=%s%n%b"]),
+        "feat(design): add home page"
+    );
+    assert!(matches!(
+        daemon.ask(DesignRequest::CommitRepo { project, message: "again".to_owned() }).await,
+        DesignResponse::Error(DesignError::Invalid(message)) if message.contains("nothing to commit")
+    ));
+
+    let edited = home.replace("Hi", "Hello").replace("p-4", "p-8");
+    let modified = repo_status(
+        &mut daemon,
+        DesignRequest::WriteRepoFiles {
+            project,
+            files: vec![file("src/design/Home.tsx", &edited)],
+        },
+    )
+    .await;
+    assert_eq!((modified.added, modified.deleted), (1, 1));
+    assert_eq!(modified.changes[0].status, "modified");
+    repo_status(
+        &mut daemon,
+        DesignRequest::CommitRepo {
+            project,
+            message: "feat(design): greet".to_owned(),
+        },
+    )
+    .await;
+
+    let pushed = repo_status(&mut daemon, DesignRequest::PushRepo(project)).await;
+    assert!(pushed.upstream);
+    assert_eq!(pushed.ahead, 0);
+    assert_eq!(
+        git(&remote, &["rev-parse", "feat/home"]),
+        git(&work, &["rev-parse", "HEAD"])
+    );
+
+    let same_base = daemon
+        .ask(DesignRequest::CreatePullRequest {
+            project,
+            title: "t".to_owned(),
+            body: String::new(),
+            base: "feat/home".to_owned(),
+        })
+        .await;
+    assert!(
+        matches!(same_base, DesignResponse::Error(DesignError::Invalid(_))),
+        "{same_base:?}"
+    );
+    let untitled = daemon
+        .ask(DesignRequest::CreatePullRequest {
+            project,
+            title: " ".to_owned(),
+            body: String::new(),
+            base: "main".to_owned(),
+        })
+        .await;
+    assert!(matches!(
+        untitled,
+        DesignResponse::Error(DesignError::Invalid(_))
+    ));
+    let opened = daemon
+        .ask(DesignRequest::CreatePullRequest {
+            project,
+            title: "feat(design): home page".to_owned(),
+            body: "Body; $(rm -rf /) `x`".to_owned(),
+            base: "main".to_owned(),
+        })
+        .await;
+    assert_eq!(
+        opened,
+        DesignResponse::PullRequest("https://github.com/owner/repo/pull/42".to_owned())
+    );
+    let args = std::fs::read_to_string(scratch.path().join("gh-args")).unwrap();
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        [
+            "pr",
+            "create",
+            "--title",
+            "feat(design): home page",
+            "--body",
+            "Body; $(rm -rf /) `x`",
+            "--base",
+            "main",
+            "--head",
+            "feat/home"
+        ]
+    );
+
+    std::fs::write(work.join("README.md"), "changed\n").unwrap();
+    let clean_switch = daemon
+        .ask(DesignRequest::SwitchBranch {
+            project,
+            branch: "main".to_owned(),
+            create: false,
+        })
+        .await;
+    assert!(matches!(clean_switch, DesignResponse::Error(_)));
+    git(&work, &["checkout", "--", "README.md"]);
+    let back = repo_status(
+        &mut daemon,
+        DesignRequest::SwitchBranch {
+            project,
+            branch: "main".to_owned(),
+            create: false,
+        },
+    )
+    .await;
+    assert_eq!(back.branch, "main");
+    assert!(!work.join("src/design/Home.tsx").exists());
+
+    assert_eq!(
+        daemon.ask(DesignRequest::UnlinkRepo(project)).await,
+        DesignResponse::Repo(None)
+    );
+    assert!(matches!(
+        daemon.ask(DesignRequest::PushRepo(project)).await,
+        DesignResponse::Error(DesignError::Invalid(_))
+    ));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_missing_github_cli_is_reported_instead_of_failing_silently() {
+    let scratch = TempDir::new();
+    let work = scratch.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "--quiet", "-b", "main"]);
+    git(&work, &["config", "user.name", "Owner"]);
+    git(&work, &["config", "user.email", "owner@example.com"]);
+    git(&work, &["config", "commit.gpgsign", "false"]);
+    git(&work, &["commit", "--quiet", "--allow-empty", "-m", "init"]);
+    git(&work, &["switch", "--quiet", "-c", "feat/x"]);
+    let mut daemon =
+        Daemon::start_with(TempDir::new(), Some(scratch.path().join("no-such-gh"))).await;
+    let project = daemon.project("No gh").await.id;
+    repo_status(
+        &mut daemon,
+        DesignRequest::LinkRepo {
+            project,
+            path: work.display().to_string(),
+            dir: String::new(),
+        },
+    )
+    .await;
+    let refused = daemon
+        .ask(DesignRequest::CreatePullRequest {
+            project,
+            title: "t".to_owned(),
+            body: String::new(),
+            base: "main".to_owned(),
+        })
+        .await;
+    assert!(
+        matches!(&refused, DesignResponse::Error(DesignError::Invalid(message)) if message.contains("not installed")),
+        "{refused:?}"
+    );
+    let no_remote = daemon.ask(DesignRequest::PushRepo(project)).await;
+    assert!(
+        matches!(&no_remote, DesignResponse::Error(DesignError::Invalid(message)) if message.contains("no origin")),
+        "{no_remote:?}"
+    );
     daemon.stop().await;
 }

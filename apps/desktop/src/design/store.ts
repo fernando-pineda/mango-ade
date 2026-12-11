@@ -7,7 +7,8 @@ import * as ipc from "./ipc"
 import { DesignOpError, applyOps, subtreeIds } from "./ops"
 import { applyTokenPatch, mergeTokenPatch, tokenPatch, type TokenPatch } from "./tokens"
 import { indexNodes, type PageIndex } from "./tree"
-import { BREAKPOINT_SIZES, type Asset, type Breakpoint, type CanvasTheme, type DesignNode, type DesignTokens, type LibraryItem, type NodeOp, type PageSummary, type Project, type ProjectSettings, type Version } from "./types"
+import { noteAgentEdit, repoSignal } from "./signals"
+import { BREAKPOINT_SIZES, type Asset, type Breakpoint, type CanvasTheme, type DesignNode, type DesignTokens, type LibraryItem, type NodeOp, type PageSummary, type Project, type ProjectSettings, type Skills, type Version } from "./types"
 
 export type Tool = "select" | "frame" | "rect" | "ellipse" | "text" | "code" | "pen" | "hand"
 
@@ -52,6 +53,7 @@ const INITIAL: DesignState = {
 export const designStore = createStore<DesignState>(INITIAL)
 
 export const origin = newOrigin()
+export const AGENT_ORIGIN = "agent"
 const history = new History()
 const pending = new Map<number, number>()
 const stale = new Set<number>()
@@ -211,6 +213,27 @@ export async function setTokens(tokens: DesignTokens) {
   await patchSettings({ settings: {}, tokens: tokenPatch(project.settings.tokens, tokens) })
 }
 
+export async function setDesignSystem(id: string, tokens: DesignTokens) {
+  const project = designStore.get().project
+  if (project === null) return
+  await patchSettings({ settings: { designSystem: id }, tokens: tokenPatch(project.settings.tokens, tokens) })
+}
+
+export async function setSkills(skills: Skills) {
+  await patchSettings({ settings: { skills }, tokens: {} })
+}
+
+export async function addLibraryItems(items: readonly { name: string; category: string; nodes: DesignNode[] }[]) {
+  const target = context()
+  if (target === null) return
+  try {
+    for (const item of items) await ipc.saveLibraryItem(target.place, target.project, item.name, item.category, remapIds(item.nodes))
+    await loadLibrary()
+  } catch (error) {
+    reportError(error)
+  }
+}
+
 export async function removeProject(id: number) {
   const place = designStore.get().place
   if (place === null) return
@@ -367,6 +390,14 @@ export function redo() {
   )
 }
 
+function touchedIds(ops: string): string[] {
+  try {
+    return (JSON.parse(ops) as NodeOp[]).map((op) => (op.op === "insert" ? op.node.id : op.id))
+  } catch {
+    return []
+  }
+}
+
 export function handleEvent(event: ipc.DesignEvent) {
   const current = designStore.get().project?.id ?? null
   if (event === "resync") {
@@ -420,6 +451,7 @@ export function handleEvent(event: ipc.DesignEvent) {
     const page = change.page.id
     update((state) => ({ pages: upsertSummary(state.pages, change.page) }))
     if (change.origin === origin) return
+    if (change.origin === AGENT_ORIGIN) noteAgentEdit(page, change.ops === null ? [] : touchedIds(change.ops))
     const cached = designStore.get().cache.get(page)
     if (cached === undefined) return
     if ((pending.get(page) ?? 0) > 0) {
@@ -461,6 +493,10 @@ export function handleEvent(event: ipc.DesignEvent) {
   }
   if ("versions_changed" in event) {
     if (event.versions_changed === current) void loadVersions()
+    return
+  }
+  if ("repo_changed" in event) {
+    if (event.repo_changed === current) repoSignal.set(repoSignal.get() + 1)
     return
   }
   if (event.restored === current) {

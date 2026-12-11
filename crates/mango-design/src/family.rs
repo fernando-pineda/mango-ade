@@ -123,6 +123,37 @@ pub struct Version {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoChange {
+    pub path: String,
+    pub status: String,
+    pub added: u32,
+    pub deleted: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoStatus {
+    pub path: String,
+    pub dir: String,
+    pub branch: String,
+    pub branches: Vec<String>,
+    pub remote_branches: Vec<String>,
+    pub remote: Option<String>,
+    pub upstream: bool,
+    pub ahead: u32,
+    pub added: u32,
+    pub deleted: u32,
+    pub changes: Vec<RepoChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoFile {
+    pub path: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesignRequest {
     ListProjects,
@@ -198,6 +229,70 @@ pub enum DesignRequest {
         version: u64,
     },
     Watch(Option<ProjectId>),
+    GetRepo(ProjectId),
+    LinkRepo {
+        project: ProjectId,
+        path: String,
+        dir: String,
+    },
+    UnlinkRepo(ProjectId),
+    ListRepoFiles(ProjectId),
+    ReadRepoFile {
+        project: ProjectId,
+        path: String,
+    },
+    WriteRepoFiles {
+        project: ProjectId,
+        files: Vec<RepoFile>,
+    },
+    SwitchBranch {
+        project: ProjectId,
+        branch: String,
+        create: bool,
+    },
+    CommitRepo {
+        project: ProjectId,
+        message: String,
+    },
+    PushRepo(ProjectId),
+    CreatePullRequest {
+        project: ProjectId,
+        title: String,
+        body: String,
+        base: String,
+    },
+}
+
+impl DesignRequest {
+    pub fn repo_project(&self) -> Option<ProjectId> {
+        match self {
+            Self::GetRepo(project)
+            | Self::UnlinkRepo(project)
+            | Self::ListRepoFiles(project)
+            | Self::PushRepo(project)
+            | Self::LinkRepo { project, .. }
+            | Self::ReadRepoFile { project, .. }
+            | Self::WriteRepoFiles { project, .. }
+            | Self::SwitchBranch { project, .. }
+            | Self::CommitRepo { project, .. }
+            | Self::CreatePullRequest { project, .. } => Some(*project),
+            _ => None,
+        }
+    }
+
+    pub fn owner_only(&self) -> bool {
+        matches!(
+            self,
+            Self::DeleteProject(_)
+                | Self::LinkRepo { .. }
+                | Self::UnlinkRepo(_)
+                | Self::WriteRepoFiles { .. }
+                | Self::SwitchBranch { .. }
+                | Self::CommitRepo { .. }
+                | Self::PushRepo(_)
+                | Self::CreatePullRequest { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -218,6 +313,10 @@ pub enum DesignResponse {
     Version(Version),
     Done,
     Error(DesignError),
+    Repo(Option<RepoStatus>),
+    RepoFiles(Vec<String>),
+    RepoFile(RepoFile),
+    PullRequest(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -248,6 +347,7 @@ pub enum DesignEvent {
     VersionsChanged(ProjectId),
     Restored(ProjectId),
     Resync,
+    RepoChanged(ProjectId),
 }
 
 impl DesignEvent {
@@ -262,7 +362,8 @@ impl DesignEvent {
             | Self::LibraryChanged(project)
             | Self::AssetsChanged(project)
             | Self::VersionsChanged(project)
-            | Self::Restored(project) => Some(*project),
+            | Self::Restored(project)
+            | Self::RepoChanged(project) => Some(*project),
             Self::Resync => None,
         }
     }
@@ -382,6 +483,41 @@ mod tests {
                 version: 1,
             },
             DesignRequest::Watch(None),
+            DesignRequest::GetRepo(project),
+            DesignRequest::LinkRepo {
+                project,
+                path: "/r".to_owned(),
+                dir: "src".to_owned(),
+            },
+            DesignRequest::UnlinkRepo(project),
+            DesignRequest::ListRepoFiles(project),
+            DesignRequest::ReadRepoFile {
+                project,
+                path: "a.tsx".to_owned(),
+            },
+            DesignRequest::WriteRepoFiles {
+                project,
+                files: vec![RepoFile {
+                    path: "a.tsx".to_owned(),
+                    text: String::new(),
+                }],
+            },
+            DesignRequest::SwitchBranch {
+                project,
+                branch: "b".to_owned(),
+                create: true,
+            },
+            DesignRequest::CommitRepo {
+                project,
+                message: "m".to_owned(),
+            },
+            DesignRequest::PushRepo(project),
+            DesignRequest::CreatePullRequest {
+                project,
+                title: "t".to_owned(),
+                body: String::new(),
+                base: "develop".to_owned(),
+            },
         ];
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(tag(request)), expected, "{request:?}");
@@ -396,6 +532,43 @@ mod tests {
                 request
             );
         }
+    }
+
+    #[test]
+    fn phase_one_response_and_event_tags_keep_their_positions() {
+        let tag = |response: &DesignResponse| postcard::to_allocvec(response).unwrap()[0];
+        assert_eq!(tag(&DesignResponse::Done), 13);
+        assert_eq!(
+            tag(&DesignResponse::Error(DesignError::Invalid(String::new()))),
+            14
+        );
+        assert_eq!(tag(&DesignResponse::Repo(None)), 15);
+        assert_eq!(tag(&DesignResponse::PullRequest(String::new())), 18);
+        assert_eq!(postcard::to_allocvec(&DesignEvent::Resync).unwrap()[0], 10);
+        assert_eq!(
+            postcard::to_allocvec(&DesignEvent::RepoChanged(ProjectId(1))).unwrap()[0],
+            11
+        );
+    }
+
+    #[test]
+    fn repo_writes_are_owner_only_and_reads_are_not() {
+        let project = ProjectId(1);
+        assert!(DesignRequest::PushRepo(project).owner_only());
+        assert!(
+            DesignRequest::CommitRepo {
+                project,
+                message: String::new()
+            }
+            .owner_only()
+        );
+        assert!(!DesignRequest::GetRepo(project).owner_only());
+        assert!(!DesignRequest::ListRepoFiles(project).owner_only());
+        assert_eq!(
+            DesignRequest::PushRepo(project).repo_project(),
+            Some(project)
+        );
+        assert_eq!(DesignRequest::ListProjects.repo_project(), None);
     }
 
     #[test]
