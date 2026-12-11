@@ -1,5 +1,6 @@
-import { Fragment, useEffect } from "react"
+import { useEffect } from "react"
 
+import { AgentLimitsCard, LIMIT_VALUE_TONE, type LimitTone, type UsageLimit } from "@/components/application/agent-limits/agent-limits-card"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/base/hover-card/hover-card"
 import { report } from "@/lib/report"
 import { createStore } from "@/lib/store"
@@ -60,10 +61,24 @@ function useReadings(providers: readonly UsageProvider[]): ReadonlyMap<string, R
   return readingsStore.use((readings) => readings)
 }
 
+function usageTone(percent: number | undefined): LimitTone {
+  if (percent === undefined || percent < WARM) return "default"
+  if (percent < HOT) return "warm"
+  return "hot"
+}
+
 function usageColor(percent: number | undefined): string {
-  if (percent === undefined || percent < WARM) return "text-text-primary"
-  if (percent < HOT) return "text-status-yellow-text"
-  return "text-text-destructive"
+  return LIMIT_VALUE_TONE[usageTone(percent)]
+}
+
+function usageLimit(item: UsageItem): UsageLimit {
+  return {
+    label: item.title ?? item.detail ?? item.label,
+    value: item.text,
+    used: item.percent === undefined ? undefined : item.percent / 100,
+    resets: item.resets,
+    tone: usageTone(item.percent),
+  }
 }
 
 function Value({ item }: { item: UsageItem }) {
@@ -76,25 +91,10 @@ function Value({ item }: { item: UsageItem }) {
 }
 
 export function ProviderCard({ provider, reading }: { provider: UsageProvider; reading: Reading | undefined }) {
+  const updated = reading?.at === undefined ? "Reading…" : `Updated ${new Date(reading.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
   return (
-    <div className="flex flex-col gap-2 text-caption-1-regular" data-usage-card={provider.id}>
-      <span className="font-medium text-text-primary">{provider.name}</span>
-      {reading ? (
-        <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-1">
-          {reading.items?.map((item, index) => (
-            <Fragment key={index}>
-              <dt className="text-text-primary">{item.detail ?? item.label}</dt>
-              <dd className={cx("text-end whitespace-nowrap tabular-nums", usageColor(item.percent))}>{item.text}</dd>
-            </Fragment>
-          ))}
-          <dt className="text-text-secondary">Updated</dt>
-          <dd className="text-end whitespace-nowrap text-text-secondary tabular-nums">
-            {new Date(reading.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-          </dd>
-        </dl>
-      ) : (
-        <p className="text-text-secondary">Reading…</p>
-      )}
+    <div data-usage-card={provider.id}>
+      <AgentLimitsCard caption={updated} className="bg-transparent" limits={reading?.items?.map(usageLimit) ?? []} title={provider.name} />
     </div>
   )
 }
@@ -116,7 +116,7 @@ function ProviderUsage({ provider, reading }: { provider: UsageProvider; reading
         {reading === undefined ? <span className="text-text-secondary">…</span> : null}
         {reading?.items?.map((item, index) => <Value key={index} item={item} />)}
       </HoverCardTrigger>
-      <HoverCardContent className="w-auto min-w-64 max-w-sm" side="top">
+      <HoverCardContent className="w-96 max-w-[calc(100vw-1rem)] p-0" side="top">
         <ProviderCard provider={provider} reading={reading} />
       </HoverCardContent>
     </HoverCard>

@@ -63,14 +63,13 @@ function resets(at: v.InferOutput<typeof resetSchema>): string | undefined {
   const ms = typeof at === "number" ? at * 1000 : typeof at === "string" ? Date.parse(at) : Number.NaN
   if (!Number.isFinite(ms) || ms <= 0) return undefined
   const when = new Date(ms)
-  if (ms - Date.now() > WEEK_MS) return `resets ${when.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })}`
-  return `resets ${when.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
+  if (ms - Date.now() > WEEK_MS) return `Resets ${when.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })}`
+  return `Resets ${when.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
 }
 
 function percentItem(label: string, long: string, percent: number, resetsAt?: v.InferOutput<typeof resetSchema>): UsageItem {
   const rounded = Math.round(percent)
-  const reset = resets(resetsAt)
-  return { label, text: `${String(rounded)}%`, percent: rounded, detail: reset ? `${long}, ${reset}` : long }
+  return { label, text: `${String(rounded)}%`, percent: rounded, title: long, resets: resets(resetsAt) }
 }
 
 function money(amount: number, currency = "USD"): string {
@@ -116,7 +115,7 @@ function claudeLimit(limit: v.InferOutput<typeof claudeLimitSchema>, percent: nu
   const scopeName = limit.scope?.model?.display_name ?? limit.scope?.surface ?? null
   if (kind === "session") return percentItem("5h", "5-hour", percent, limit.resets_at)
   if (kind === "weekly_all") return percentItem("wk", "Weekly", percent, limit.resets_at)
-  if (kind === "weekly_scoped" && scopeName) return percentItem(scopeName, `Weekly, ${scopeName}`, percent, limit.resets_at)
+  if (kind === "weekly_scoped" && scopeName) return percentItem(scopeName, `Weekly · ${scopeName}`, percent, limit.resets_at)
   const name = scopeName ?? kind.replaceAll("_", " ")
   return percentItem(name, name, percent, limit.resets_at)
 }
@@ -188,7 +187,7 @@ export function parseAntigravity(stdout: string): UsageItem[] {
     return AGY_WINDOWS.flatMap(({ window, short, long }) => {
       const bucket = group.buckets?.find((candidate) => candidate.window === window && candidate.remaining_fraction != null)
       if (bucket?.remaining_fraction == null) return []
-      return [percentItem(`${prefix.short}${short}`, `${prefix.long}, ${long}`, (1 - bucket.remaining_fraction) * 100, bucket.reset_time)]
+      return [percentItem(`${prefix.short}${short}`, `${prefix.long} · ${long}`, (1 - bucket.remaining_fraction) * 100, bucket.reset_time)]
     })
   })
 }
@@ -309,7 +308,14 @@ export function parseZai(stdout: string): UsageItem[] {
 const genericReplySchema = jsonOf(
   v.object({
     items: v.array(
-      v.object({ label: v.string(), text: v.optional(v.string()), percent: v.optional(v.number()), detail: v.optional(v.string()) }),
+      v.object({
+        label: v.string(),
+        text: v.optional(v.string()),
+        percent: v.optional(v.number()),
+        detail: v.optional(v.string()),
+        title: v.optional(v.string()),
+        resets: v.optional(v.string()),
+      }),
     ),
   }),
 )
