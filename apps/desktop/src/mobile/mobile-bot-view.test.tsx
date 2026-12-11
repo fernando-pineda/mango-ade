@@ -481,6 +481,7 @@ const harness = vi.hoisted(() => {
 
 vi.mock("@/bots/ipc", () => ({
   botHistory: vi.fn(),
+  editBotMessage: vi.fn(),
   queueBotMessage: vi.fn(),
   steerQueuedBotMessage: vi.fn(),
   unqueueBotMessage: vi.fn(),
@@ -512,6 +513,7 @@ import { setBotDraft } from "@/bots/drafts"
 import {
   botHistory,
   botProviders,
+  editBotMessage,
   queueBotMessage,
   refreshBot,
   steerQueuedBotMessage,
@@ -666,6 +668,48 @@ describe("MobileBotView header actions menu", () => {
         harness.doc.querySelector('[data-bot-action="delete-bot"]')?.click()
       })
       expect(botDeletionStore.get()).toEqual({ place: "host", bot: TEST_BOT })
+    } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+    }
+  })
+
+  it("copies and edits only the owner's messages and resends the saved edit after a rewind", async () => {
+    vi.mocked(botHistory).mockResolvedValue({
+      messages: [
+        { id: 11, role: "user", parts: [{ type: "text", text: "Ship the release notes" }], sentAtMs: 1 },
+        { id: 12, role: "assistant", parts: [{ type: "text", text: "Drafted and posted them." }], sentAtMs: 2 },
+      ],
+      replying: null,
+      queue: [],
+    })
+    vi.mocked(editBotMessage).mockResolvedValue(undefined)
+    const root = createRoot(harness.container as unknown as HTMLElement)
+    try {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+
+      expect(harness.container.querySelectorAll('[aria-label="Copy message"]')).toHaveLength(1)
+      expect(harness.container.querySelectorAll('[aria-label="Edit message"]')).toHaveLength(1)
+      expect(harness.container.querySelectorAll("[data-message-actions]")).toHaveLength(1)
+
+      act(() => {
+        harness.container.querySelector('[aria-label="Edit message"]')?.click()
+      })
+      expect(harness.container.querySelector("[data-message-editor]")).not.toBeNull()
+      expect(harness.container.querySelector('[aria-label="Edit message"]')?.tagName).toBe("TEXTAREA")
+      expect(harness.container.textContent).toContain("Saving rewinds the chat to this message")
+
+      await act(async () => {
+        harness.container.querySelector("[data-message-save]")?.click()
+        await flush()
+      })
+      expect(editBotMessage).toHaveBeenCalledWith("host", TEST_BOT.id, 11, "Ship the release notes", expect.any(Function))
+      expect(harness.container.querySelector("[data-message-editor]")).toBeNull()
     } finally {
       await act(async () => {
         root.unmount()

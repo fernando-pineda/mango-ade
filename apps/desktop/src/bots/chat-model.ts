@@ -53,6 +53,23 @@ export function withNewerEvents(history: readonly MessageDto[], previous: readon
     .reduce<MessageDto[]>((messages, message) => appendMessage(messages, message), [...history])
 }
 
+export function persistedId(message: Pick<MessageDto, "id">): number {
+  return message.id ?? 0
+}
+
+export function rewindMessages(messages: readonly MessageDto[], fromId: number, keep?: MessageDto): MessageDto[] {
+  return messages.filter((message) => message === keep || (persistedId(message) > 0 && persistedId(message) < fromId))
+}
+
+export function editedMessage(original: MessageDto, text: string, sentAtMs: number): MessageDto {
+  const media = original.parts.filter((part) => part.type !== "text")
+  return { role: "user", parts: text === "" ? media : [...media, { type: "text", text }], sentAtMs }
+}
+
+export function hasMedia(message: Pick<MessageDto, "parts">): boolean {
+  return message.parts.some((part) => part.type !== "text")
+}
+
 export function sinceLatestCompaction(messages: readonly MessageDto[]): MessageDto[] {
   return messages.slice(Math.max(messages.findLastIndex((message) => message.kind === "compaction"), 0))
 }

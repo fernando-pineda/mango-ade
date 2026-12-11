@@ -23,13 +23,14 @@ import { cx } from "@/utils/cx"
 
 import type { AvatarState } from "./avatar-model"
 import { BotAvatar } from "./bot-avatar"
-import { outgoingFrom } from "./chat-model"
+import { outgoingFrom, persistedId } from "./chat-model"
 import { ChatEventNotice } from "./chat-notice"
-import { AssistantParts, UserParts } from "./chat-parts"
+import { AssistantParts } from "./chat-parts"
 import {
   attachChat,
   chatsStore,
   dismissChatError,
+  editChatMessage,
   EMPTY_CHAT,
   isChatBusy,
   loadChat,
@@ -46,6 +47,7 @@ import { getBotDraft, setBotDraft, useBotDraft } from "./drafts"
 import { stopBot, type Bot, type MessageDto, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
 import { botKey } from "./store"
+import { UserMessage } from "./user-message"
 import { followTranscript, registerStickTracker, trackStickToBottom, type StickTracker } from "./stick-to-bottom"
 
 export function chatAvatarState(chat: BotChatState): AvatarState {
@@ -87,6 +89,10 @@ export function useChatActions(place: PlaceId, bot: number) {
         setBotDraft(place, bot, draft)
       }
     },
+    edit: (messageId: number, text: string) => {
+      followTranscript(botKey(place, bot))
+      editChatMessage(place, bot, messageId, text).catch(() => undefined)
+    },
     unqueue: (id: number) => {
       void unqueueChat(place, bot, id)
     },
@@ -104,10 +110,50 @@ export function useChatActions(place: PlaceId, bot: number) {
   }
 }
 
-function MessageItem({ place, bot, message, messageKey }: { place: PlaceId; bot: number; message: MessageDto; messageKey: string }) {
+type MessageEditing = {
+  id: number | null
+  offline: boolean
+  start: (id: number) => void
+  cancel: () => void
+  save: (id: number, text: string) => void
+}
+
+function MessageItem({
+  place,
+  bot,
+  message,
+  messageKey,
+  hasLater,
+  editing,
+}: {
+  place: PlaceId
+  bot: number
+  message: MessageDto
+  messageKey: string
+  hasLater: boolean
+  editing: MessageEditing
+}) {
   const owner = { place, bot }
   if (message.kind !== undefined || message.role === "system") return <ChatEventNotice message={message} />
-  if (message.role === "user") return <UserParts owner={owner} parts={message.parts} />
+  if (message.role === "user") {
+    const id = persistedId(message)
+    return (
+      <UserMessage
+        editing={id > 0 && editing.id === id}
+        hasLater={hasLater}
+        message={message}
+        offline={editing.offline}
+        owner={owner}
+        onCancel={editing.cancel}
+        onEdit={() => {
+          editing.start(id)
+        }}
+        onSave={(text) => {
+          editing.save(id, text)
+        }}
+      />
+    )
+  }
   return <AssistantParts live={false} messageKey={messageKey} owner={owner} parts={message.parts} />
 }
 
@@ -135,8 +181,28 @@ function useStickToBottom(element: HTMLDivElement | null, content: unknown, key:
   }, [element, content])
 }
 
-function VirtualMessages({ place, bot, messages, scrollElement }: { place: PlaceId; bot: number; messages: readonly MessageDto[]; scrollElement: HTMLDivElement | null }) {
-  const itemKey = useCallback((index: number) => `${String(messages[index]?.sentAtMs)}-${String(index)}`, [messages])
+function VirtualMessages({
+  place,
+  bot,
+  messages,
+  editing,
+  trailing,
+  scrollElement,
+}: {
+  place: PlaceId
+  bot: number
+  messages: readonly MessageDto[]
+  editing: MessageEditing
+  trailing: boolean
+  scrollElement: HTMLDivElement | null
+}) {
+  const itemKey = useCallback(
+    (index: number) => {
+      const message = messages[index]
+      return message !== undefined && persistedId(message) > 0 ? `${String(persistedId(message))}-${String(message.sentAtMs)}` : `${String(message?.sentAtMs)}-${String(index)}`
+    },
+    [messages],
+  )
   const virtualizer = useVirtualizer({
     count: messages.length,
     estimateSize: () => MESSAGE_ESTIMATE_PX,
@@ -160,7 +226,7 @@ function VirtualMessages({ place, bot, messages, scrollElement }: { place: Place
             data-index={virtual.index}
             style={{ transform: `translateY(${String(virtual.start - TRANSCRIPT_TOP_PADDING_PX)}px)` }}
           >
-            <MessageItem bot={bot} message={message} messageKey={String(virtual.key)} place={place} />
+            <MessageItem bot={bot} editing={editing} hasLater={trailing || virtual.index < messages.length - 1} message={message} messageKey={String(virtual.key)} place={place} />
           </div>
         )
       })}
@@ -168,9 +234,23 @@ function VirtualMessages({ place, bot, messages, scrollElement }: { place: Place
   )
 }
 
-export function ChatTranscript({ place, bot, chat }: { place: PlaceId; bot: Bot; chat: BotChatState }) {
+export function ChatTranscript({ place, bot, chat, offline = false }: { place: PlaceId; bot: Bot; chat: BotChatState; offline?: boolean }) {
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const { edit } = useChatActions(place, bot.id)
   useStickToBottom(viewport, chat, botKey(place, bot.id))
+  const editing: MessageEditing = {
+    id: chat.messages.some((message) => persistedId(message) === editingId) ? editingId : null,
+    offline,
+    start: setEditingId,
+    cancel: () => {
+      setEditingId(null)
+    },
+    save: (id, text) => {
+      setEditingId(null)
+      edit(id, text)
+    },
+  }
   const busy = isChatBusy(chat)
   const empty = chat.messages.length === 0 && chat.live === null && chat.error === null
   if (chat.status === "loading" && chat.messages.length === 0) {
@@ -194,7 +274,7 @@ export function ChatTranscript({ place, bot, chat }: { place: PlaceId; bot: Bot;
   return (
     <ScrollSurface className="flex-1" contentClassName="px-4" fadeBottom label={`Conversation with ${bot.spec.name}`} scrollRef={setViewport} surface="secondary">
       <div aria-busy={busy} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 py-6 select-text" data-chat="messages">
-        {chat.messages.length === 0 ? null : <VirtualMessages bot={bot.id} messages={chat.messages} place={place} scrollElement={viewport} />}
+        {chat.messages.length === 0 ? null : <VirtualMessages bot={bot.id} editing={editing} messages={chat.messages} place={place} scrollElement={viewport} trailing={chat.live !== null || chat.queue.length > 0} />}
         {chat.live === null ? null : chat.live.length === 0 ? (
           <AgentThinking className="px-1" label={`${bot.spec.name} is thinking`} variant="wave" />
         ) : (

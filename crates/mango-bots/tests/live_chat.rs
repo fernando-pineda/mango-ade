@@ -10,8 +10,8 @@ use mango_bots::{
 };
 use mango_client::{Client, Events};
 use mango_protocol::bots::{
-    BotEvent, BotFile, BotId, Bots, BotsRequest, BotsResponse, ChatMessage, Part, QueuedMessage,
-    Role,
+    BotEvent, BotFile, BotId, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Part,
+    QueuedMessage, Role,
 };
 use support::{Daemon, FakeAgent, FakeHost, bot_spec};
 
@@ -142,6 +142,289 @@ fn owner(text: &str) -> (Role, String) {
 
 fn reply(text: &str) -> (Role, String) {
     (Role::Bot, format!("ok: {text}"))
+}
+
+fn edit(
+    daemon: &Daemon,
+    bot: BotId,
+    message_id: u64,
+    text: &str,
+) -> tokio::task::JoinHandle<BotsResponse> {
+    let socket = daemon.socket.clone();
+    let text = text.to_owned();
+    tokio::spawn(async move {
+        let mut client = Client::connect_unix(&socket).await.unwrap();
+        let (response, mut events) = client
+            .request_stream::<Bots>(BotsRequest::EditMessage {
+                bot,
+                message_id,
+                text,
+            })
+            .await
+            .unwrap();
+        while response == BotsResponse::Accepted
+            && let Some(event) = events.next().await
+        {
+            if matches!(event.unwrap(), BotEvent::Finished | BotEvent::Failed(_)) {
+                break;
+            }
+        }
+        response
+    })
+}
+
+fn attachments(dir: &Path, bot: BotId) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(
+        dir.join("bots")
+            .join("workspace")
+            .join(bot.0.to_string())
+            .join("attachments"),
+    )
+    .map(|entries| {
+        entries
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    })
+    .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn editing_a_message_rewinds_the_chat_resets_the_agent_and_resends_the_text() {
+    let dir = scratch("edit");
+    let daemon = open(&dir).await;
+    let bot = daemon.create_bot("Edited").await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    for text in ["alpha-keep", "beta-drop", "gamma-later"] {
+        send(&daemon, bot, text).await.unwrap();
+        until_idle(&mut events, bot).await;
+    }
+    let (stored, _) = history(&daemon, bot).await;
+    let target = stored[2].clone();
+    assert_eq!(texts(&stored)[2], owner("beta-drop"));
+
+    assert_eq!(
+        edit(&daemon, bot, target.id, "delta-edited").await.unwrap(),
+        BotsResponse::Accepted
+    );
+    let seen = until_idle(&mut events, bot).await;
+    let (stored, _) = history(&daemon, bot).await;
+    assert_eq!(
+        texts(&stored),
+        [
+            owner("alpha-keep"),
+            reply("alpha-keep"),
+            owner("delta-edited"),
+            reply("delta-edited"),
+        ]
+    );
+    assert_eq!(
+        seen,
+        vec![
+            BotEvent::Rewound {
+                bot,
+                from_id: target.id,
+            },
+            BotEvent::Turn {
+                bot,
+                replying: true,
+            },
+            BotEvent::Message {
+                bot,
+                message: stored[2].clone(),
+            },
+            BotEvent::Message {
+                bot,
+                message: stored[3].clone(),
+            },
+            BotEvent::Turn {
+                bot,
+                replying: false,
+            },
+        ]
+    );
+    assert!(stored.iter().all(|message| message.id > 0));
+    assert!(
+        stored
+            .iter()
+            .all(|message| message.role != Role::Compaction)
+    );
+    let prompts = daemon.agent.prompts();
+    let resent = prompts.last().unwrap();
+    assert!(resent.contains("alpha-keep"), "{resent}");
+    assert!(!resent.contains("beta-drop"), "{resent}");
+    assert!(!resent.contains("gamma-later"), "{resent}");
+    assert_eq!(daemon.agent.commands().last().unwrap(), "delta-edited");
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn editing_while_a_turn_runs_discards_it_and_clears_the_queue() {
+    let dir = scratch("edit-running");
+    let daemon = open(&dir).await;
+    let bot = daemon.create_bot("Interrupted").await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    send(&daemon, bot, "first-question").await.unwrap();
+    until_idle(&mut events, bot).await;
+    let target = history(&daemon, bot).await.0[0].clone();
+
+    let held = send(&daemon, bot, "hold");
+    daemon.agent.wait_commands(2).await;
+    assert_eq!(
+        daemon.request(queue(bot, "queued-away")).await,
+        BotsResponse::Accepted
+    );
+    assert_eq!(
+        edit(&daemon, bot, target.id, "second-question")
+            .await
+            .unwrap(),
+        BotsResponse::Accepted
+    );
+    held.await.unwrap();
+    until_idle(&mut events, bot).await;
+
+    let (stored, queued) = history(&daemon, bot).await;
+    assert_eq!(
+        texts(&stored),
+        [owner("second-question"), reply("second-question")]
+    );
+    assert!(queued.is_empty());
+    assert_eq!(
+        daemon.agent.commands(),
+        ["first-question", "hold", "second-question"]
+    );
+    let resent = daemon.agent.prompts().pop().unwrap();
+    assert!(!resent.contains("first-question"), "{resent}");
+    assert!(!resent.contains("hold"), "{resent}");
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn editing_keeps_the_attachments_of_the_message_and_removes_those_of_later_ones() {
+    let dir = scratch("edit-attachments");
+    let daemon = open(&dir).await;
+    let bot = daemon.create_bot("Attached").await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    for (text, name) in [("with notes", "notes.txt"), ("with later", "later.txt")] {
+        assert_eq!(
+            daemon
+                .request(BotsRequest::Send {
+                    bot,
+                    text: text.to_owned(),
+                    images: Vec::new(),
+                    videos: Vec::new(),
+                    files: vec![BotFile {
+                        mime_type: "text/plain".to_owned(),
+                        name: Some(name.to_owned()),
+                        data: name.as_bytes().to_vec(),
+                    }],
+                })
+                .await,
+            BotsResponse::Accepted
+        );
+        until_idle(&mut events, bot).await;
+    }
+    assert_eq!(attachments(&dir, bot).len(), 2);
+    let (stored, _) = history(&daemon, bot).await;
+    let original = stored[0].clone();
+    let Part::File { attachment_id, .. } = &original.parts[0] else {
+        panic!("expected the file first, got {:?}", original.parts);
+    };
+
+    assert_eq!(
+        edit(&daemon, bot, original.id, "see the file again")
+            .await
+            .unwrap(),
+        BotsResponse::Accepted
+    );
+    until_idle(&mut events, bot).await;
+
+    assert_eq!(attachments(&dir, bot), std::slice::from_ref(attachment_id));
+    let (stored, _) = history(&daemon, bot).await;
+    assert_eq!(stored.len(), 2);
+    assert_eq!(
+        stored[0].parts,
+        [
+            original.parts[0].clone(),
+            Part::Text("see the file again".to_owned()),
+        ]
+    );
+    assert!(daemon.agent.prompts().pop().unwrap().contains("notes.txt"));
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_refused_edit_leaves_the_running_turn_alone() {
+    let dir = scratch("edit-refused-running");
+    let daemon = open(&dir).await;
+    let bot = daemon.create_bot("Steady").await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    let held = send(&daemon, bot, "hold");
+    daemon.agent.wait_commands(1).await;
+    assert!(matches!(
+        edit(&daemon, bot, 999_999, "x").await.unwrap(),
+        BotsResponse::Error(BotsError::Refused(_))
+    ));
+    daemon.agent.release();
+    held.await.unwrap();
+    until_idle(&mut events, bot).await;
+    let (stored, _) = history(&daemon, bot).await;
+    assert_eq!(texts(&stored), [owner("hold"), reply("hold")]);
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn only_user_messages_after_the_latest_boundary_can_be_edited() {
+    let dir = scratch("edit-refused");
+    let daemon = open(&dir).await;
+    let bot = daemon.create_bot("Guarded").await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    send(&daemon, bot, "before-boundary").await.unwrap();
+    until_idle(&mut events, bot).await;
+    let (stored, _) = history(&daemon, bot).await;
+    let (user, assistant) = (stored[0].id, stored[1].id);
+
+    let refused =
+        |response: BotsResponse| matches!(response, BotsResponse::Error(BotsError::Refused(_)));
+    assert!(refused(edit(&daemon, bot, assistant, "x").await.unwrap()));
+    assert!(refused(edit(&daemon, bot, user + 1000, "x").await.unwrap()));
+    assert!(refused(edit(&daemon, bot, user, "  ").await.unwrap()));
+    assert_eq!(history(&daemon, bot).await.0.len(), 2);
+
+    assert_eq!(
+        daemon.request(BotsRequest::Refresh(bot)).await,
+        BotsResponse::Accepted
+    );
+    let (visible, _) = history(&daemon, bot).await;
+    assert_eq!(visible[0].role, Role::Compaction);
+    assert!(refused(edit(&daemon, bot, user, "x").await.unwrap()));
+    assert!(refused(
+        edit(&daemon, bot, visible[0].id, "x").await.unwrap()
+    ));
+    assert_eq!(history(&daemon, bot).await.0.len(), 1);
+    assert_eq!(daemon.agent.commands(), ["before-boundary"]);
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]

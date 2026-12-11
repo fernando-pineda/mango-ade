@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 16;
+    const VERSION: u16 = 17;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -138,6 +138,8 @@ pub enum Role {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
+    #[serde(default)]
+    pub id: u64,
     pub role: Role,
     pub parts: Vec<Part>,
     pub sent_at_ms: u64,
@@ -966,6 +968,11 @@ pub enum BotsRequest {
         bot: BotId,
         id: u64,
     },
+    EditMessage {
+        bot: BotId,
+        message_id: u64,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1035,6 +1042,10 @@ pub enum BotEvent {
     Queue {
         bot: BotId,
         queue: Vec<QueuedMessage>,
+    },
+    Rewound {
+        bot: BotId,
+        from_id: u64,
     },
 }
 
@@ -1488,11 +1499,19 @@ mod tests {
             queued_at_ms: 9,
         };
         let message = ChatMessage {
+            id: 7,
             role: Role::User,
             parts: vec![Part::Text("hi".to_owned())],
             sent_at_ms: 1,
         };
         for (event, index) in [
+            (
+                BotEvent::Rewound {
+                    bot: BotId(1),
+                    from_id: 7,
+                },
+                11,
+            ),
             (
                 BotEvent::Message {
                     bot: BotId(1),
@@ -1519,6 +1538,14 @@ mod tests {
             assert_eq!(encoded[0], index, "{event:?}");
             assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
         }
+        let edit = BotsRequest::EditMessage {
+            bot: BotId(1),
+            message_id: 7,
+            text: "fixed".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&edit).unwrap();
+        assert_eq!(encoded[0], 41);
+        assert_eq!(postcard::from_bytes::<BotsRequest>(&encoded).unwrap(), edit);
         let history = BotsResponse::History {
             messages: Vec::new(),
             replying: None,

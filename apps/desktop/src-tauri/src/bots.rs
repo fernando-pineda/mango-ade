@@ -654,6 +654,7 @@ pub struct PeerOriginDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageDto {
+    id: u64,
     role: &'static str,
     parts: Vec<PartDto>,
     sent_at_ms: u64,
@@ -708,6 +709,12 @@ pub enum BotReportDto {
         bot: u64,
         queue: Vec<QueuedMessageDto>,
     },
+    Rewound {
+        place: PlaceId,
+        bot: u64,
+        #[serde(rename = "fromId")]
+        from_id: u64,
+    },
 }
 
 impl BotReportDto {
@@ -732,6 +739,11 @@ impl BotReportDto {
                 place,
                 bot: bot.0,
                 queue: queue.into_iter().map(QueuedMessageDto::from).collect(),
+            },
+            BotEvent::Rewound { bot, from_id } => Self::Rewound {
+                place,
+                bot: bot.0,
+                from_id,
             },
             _ => return None,
         })
@@ -1122,7 +1134,8 @@ fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
         BotEvent::Report { .. }
         | BotEvent::Message { .. }
         | BotEvent::Turn { .. }
-        | BotEvent::Queue { .. } => return None,
+        | BotEvent::Queue { .. }
+        | BotEvent::Rewound { .. } => return None,
     })
 }
 
@@ -1226,6 +1239,7 @@ impl From<ChatMessage> for MessageDto {
             ),
         };
         Self {
+            id: message.id,
             role,
             parts: message.parts.into_iter().map(PartDto::from).collect(),
             sent_at_ms: message.sent_at_ms,
@@ -1499,6 +1513,25 @@ pub async fn send(
             images,
             videos,
             files,
+        })
+        .await?;
+    refuse(response)?;
+    forward_chunks(events, chunks).await
+}
+
+pub async fn edit(
+    connector: &Connector,
+    bot: u64,
+    message_id: u64,
+    text: String,
+    chunks: Channel<ChunkDto>,
+) -> Result<(), CommandError> {
+    let mut client = connector.connect().await?;
+    let (response, events) = client
+        .request_stream::<Bots>(BotsRequest::EditMessage {
+            bot: BotId(bot),
+            message_id,
+            text,
         })
         .await?;
     refuse(response)?;
@@ -2012,6 +2045,7 @@ mod tests {
             BotEvent::Message {
                 bot: BotId(2),
                 message: ChatMessage {
+                    id: 0,
                     role: Role::User,
                     parts: vec![Part::Text("hi".to_owned())],
                     sent_at_ms: 3,
@@ -2020,7 +2054,18 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(message).unwrap(),
-            serde_json::json!({"type": "message", "place": "local", "bot": 2, "message": {"role": "user", "parts": [{"type": "text", "text": "hi"}], "sentAtMs": 3}})
+            serde_json::json!({"type": "message", "place": "local", "bot": 2, "message": {"id": 0, "role": "user", "parts": [{"type": "text", "text": "hi"}], "sentAtMs": 3}})
+        );
+        let rewound = BotReportDto::from_event(
+            place.clone(),
+            BotEvent::Rewound {
+                bot: BotId(2),
+                from_id: 11,
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(rewound).unwrap(),
+            serde_json::json!({"type": "rewound", "place": "local", "bot": 2, "fromId": 11})
         );
         assert!(BotReportDto::from_event(place, BotEvent::Finished).is_none());
     }

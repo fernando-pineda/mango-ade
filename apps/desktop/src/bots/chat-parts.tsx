@@ -1,5 +1,5 @@
 import { RiFileTextLine } from "@remixicon/react"
-import { lazy, Suspense } from "react"
+import { lazy, Suspense, type ReactNode } from "react"
 
 import { StreamedText } from "@/components/application/agent-chat/agent-chat-message"
 import { formatAttachmentSize } from "@/components/ai-elements/prompt-attachments"
@@ -79,11 +79,11 @@ export function AssistantParts({ owner, parts, live, messageKey }: { owner: Owne
   )
 }
 
-export function UserParts({ owner, parts }: { owner: Owner; parts: readonly PartDto[] }) {
+export function UserParts({ owner, parts, children }: { owner: Owner; parts: readonly PartDto[]; children?: ReactNode }) {
   const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
   const media = parts.filter((part) => part.type !== "text")
   return (
-    <div className="ms-auto flex max-w-[80%] min-w-0 flex-col items-end gap-2" data-message="user">
+    <div className="group/message ms-auto flex max-w-[80%] min-w-0 flex-col items-end gap-2" data-message="user">
       {media.length === 0 ? null : (
         <div className="flex max-w-full min-w-0 flex-wrap justify-end gap-2">
           {media.map((part, index) => (
@@ -94,6 +94,7 @@ export function UserParts({ owner, parts }: { owner: Owner; parts: readonly Part
       {text === "" ? null : (
         <p className="w-fit max-w-full rounded-2xl bg-background-primary-default px-3 py-[11px] text-start text-body-regular whitespace-pre-wrap text-text-primary shadow-card [overflow-wrap:anywhere]">{text}</p>
       )}
+      {children}
     </div>
   )
 }

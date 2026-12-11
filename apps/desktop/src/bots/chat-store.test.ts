@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   queueBotMessage: vi.fn(),
   unqueueBotMessage: vi.fn(),
   steerQueuedBotMessage: vi.fn(),
+  editBotMessage: vi.fn(),
 }))
 
 vi.mock("./ipc", () => ({
@@ -20,7 +21,7 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-import { attachChat, chatsStore, loadChat, queueChat, receiveReport, sendChat, steerQueuedChat, takeSilentTurn, unqueueChat } from "./chat-store"
+import { attachChat, chatsStore, editChatMessage, forgetChat, loadChat, queueChat, receiveReport, sendChat, steerQueuedChat, takeSilentTurn, unqueueChat } from "./chat-store"
 import { botActivityStore, botsStore } from "./store"
 import type { ChunkDto, HistoryDto } from "./ipc"
 
@@ -311,5 +312,106 @@ describe("bot chat store", () => {
     await attachChat("host", 1)
     emit({ type: "text", delta: "still here" })
     expect(chat()).toMatchObject({ status: "streaming", live: [{ type: "text", text: "still here" }], error: "Could not load the conversation: offline" })
+  })
+
+  describe("editing a sent message", () => {
+    const stored: HistoryDto = {
+      messages: [
+        { id: 1, role: "user", parts: [{ type: "text", text: "first" }], sentAtMs: 1 },
+        { id: 2, role: "assistant", parts: [{ type: "text", text: "one" }], sentAtMs: 2 },
+        { id: 3, role: "user", parts: [{ type: "file", mimeType: "text/plain", name: "n.txt", size: 1, attachmentId: "3-n.txt" }, { type: "text", text: "second" }], sentAtMs: 3 },
+        { id: 4, role: "assistant", parts: [{ type: "text", text: "two" }], sentAtMs: 4 },
+      ],
+      replying: null,
+      queue: [],
+    }
+
+    beforeEach(async () => {
+      forgetChat("host", 1)
+      mocks.botHistory.mockResolvedValue(stored)
+      await loadChat("host", 1)
+    })
+
+    it("rewinds the local chat to before the message, keeps its attachments and streams the new reply", async () => {
+      let emit: OnChunk = () => {}
+      mocks.editBotMessage.mockImplementation((_place: string, _bot: number, _id: number, _text: string, onChunk: OnChunk) => {
+        emit = onChunk
+        return Promise.resolve()
+      })
+      await editChatMessage("host", 1, 3, "second, fixed")
+
+      expect(mocks.editBotMessage).toHaveBeenCalledWith("host", 1, 3, "second, fixed", expect.any(Function))
+      expect(chat()?.messages.map((message) => message.sentAtMs).slice(0, 2)).toEqual([1, 2])
+      expect(chat()?.messages).toHaveLength(3)
+      expect(chat()?.messages.at(-1)?.parts).toEqual([stored.messages[2]?.parts[0], { type: "text", text: "second, fixed" }])
+      expect(chat()).toMatchObject({ status: "sending", live: [] })
+
+      emit({ type: "text", delta: "fresh" })
+      expect(chat()).toMatchObject({ status: "streaming", live: [{ type: "text", text: "fresh" }] })
+      mocks.botHistory.mockResolvedValue({
+        messages: [...stored.messages.slice(0, 2), { id: 3, role: "user", parts: [{ type: "text", text: "second, fixed" }], sentAtMs: 9 }, { id: 4, role: "assistant", parts: [{ type: "text", text: "fresh" }], sentAtMs: 10 }],
+        replying: null,
+        queue: [],
+      })
+      emit({ type: "finished" })
+      await flush()
+      expect(chat()).toMatchObject({ status: "idle", live: null, error: null })
+      expect(chat()?.messages.map((message) => message.id)).toEqual([1, 2, 3, 4])
+    })
+
+    it("restores the previous conversation and shows the error when the edit is refused", async () => {
+      mocks.editBotMessage.mockRejectedValue("messages before a compaction cannot be edited")
+      await expect(editChatMessage("host", 1, 3, "x")).rejects.toBe("messages before a compaction cannot be edited")
+      expect(chat()?.messages).toEqual(stored.messages)
+      expect(chat()).toMatchObject({ status: "idle", live: null, error: "Could not edit: messages before a compaction cannot be edited" })
+    })
+
+    it("re-attaches to the reply that was running when the edit is refused", async () => {
+      mocks.subscribeBot.mockResolvedValue(true)
+      await attachChat("host", 1)
+      expect(chat()?.status).toBe("streaming")
+      mocks.editBotMessage.mockRejectedValue("refused")
+      mocks.subscribeBot.mockClear()
+      await expect(editChatMessage("host", 1, 3, "x")).rejects.toBe("refused")
+      await flush()
+      expect(mocks.subscribeBot).toHaveBeenCalledTimes(1)
+      expect(chat()?.messages).toEqual(stored.messages)
+      expect(chat()?.status).toBe("streaming")
+    })
+
+    it("refuses a message that is not in the chat", async () => {
+      await expect(editChatMessage("host", 1, 99, "x")).rejects.toThrow("no longer in the chat")
+      expect(mocks.editBotMessage).not.toHaveBeenCalled()
+    })
+
+    it("keeps its own optimistic message when the daemon announces the rewind", () => {
+      mocks.editBotMessage.mockImplementation(() => new Promise(() => {}))
+      void editChatMessage("host", 1, 3, "again")
+      receiveReport({ type: "rewound", place: "host", bot: 1, fromId: 3 })
+      expect(chat()?.messages.map((message) => message.sentAtMs).slice(0, 2)).toEqual([1, 2])
+      expect(chat()?.messages.at(-1)?.parts.at(-1)).toEqual({ type: "text", text: "again" })
+      expect(chat()?.status).toBe("sending")
+    })
+
+    it("prunes another device's chat and reloads it when the rewind arrives", async () => {
+      receiveReport({ type: "rewound", place: "host", bot: 1, fromId: 3 })
+      expect(chat()?.messages.map((message) => message.id)).toEqual([1, 2])
+      mocks.botHistory.mockResolvedValue({ messages: stored.messages.slice(0, 2), replying: null, queue: [] })
+      await flush()
+      expect(mocks.botHistory).toHaveBeenCalledTimes(2)
+      expect(chat()).toMatchObject({ status: "idle", live: null })
+    })
+
+    it("drops a stale history fetch that was in flight when the rewind arrived", async () => {
+      let resolve: (history: HistoryDto) => void = () => {}
+      mocks.botHistory.mockReturnValueOnce(new Promise<HistoryDto>((done) => { resolve = done }))
+      const settling = loadChat("host", 1)
+      mocks.botHistory.mockResolvedValue({ messages: stored.messages.slice(0, 2), replying: null, queue: [] })
+      receiveReport({ type: "rewound", place: "host", bot: 1, fromId: 3 })
+      resolve(stored)
+      await settling
+      await flush()
+      expect(chat()?.messages.map((message) => message.id)).toEqual([1, 2])
+    })
   })
 })
