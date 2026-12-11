@@ -9,6 +9,7 @@ import { HANDLES, rectFromPoints, resize, round, type Handle } from "./geometry"
 import { NodeView } from "./node-view"
 import { DEFAULT_SIZES, newNode } from "./presets"
 import { snap, type Guide } from "./snap"
+import { beginResizeDom, labelMaxWidth, labelTransform, paintResizeDom, restoreResizeDom, type ResizeDom } from "./resize-dom"
 import { SpatialGrid } from "./spatial"
 import { stopMotion } from "./motion-runtime"
 import { commit, designStore, ensurePages, select, setEditing, setTool, type PageEntry, type Tool } from "./store"
@@ -44,7 +45,7 @@ type Gesture =
       moved: boolean
       offset: { x: number; y: number }
     }
-  | { kind: "resize"; page: number; node: DesignNode; handle: Handle; origin: { x: number; y: number }; abs: Rect; element: HTMLElement | null; flex: boolean; next: Rect }
+  | { kind: "resize"; page: number; node: DesignNode; handle: Handle; origin: { x: number; y: number }; abs: Rect; dom: ResizeDom; flex: boolean; next: Rect }
   | { kind: "create"; page: number; tool: Exclude<Tool, "select" | "hand" | "pen">; parent: DesignNode | null; parentAbs: Rect; origin: { x: number; y: number }; current: { x: number; y: number } }
   | { kind: "pen" }
   | { kind: "vector" }
@@ -65,8 +66,8 @@ function rectStyle({ x, y, width, height }: Rect): React.CSSProperties {
 
 function labelPosition(x: number, y: number, width: number): React.CSSProperties {
   return {
-    transform: `translate3d(calc(${String(x)}px * var(--zoom) + var(--cam-x)), calc(${String(y)}px * var(--zoom) + var(--cam-y)), 0) translateY(-100%)`,
-    maxWidth: `calc(${String(width)}px * var(--zoom))`,
+    transform: labelTransform(x, y),
+    maxWidth: labelMaxWidth(width),
   }
 }
 
@@ -426,6 +427,8 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     return hit ?? designStore.get().activePage ?? pages[0]?.id ?? null
   }
 
+  const frameLabel = (page: number, id: string) => viewportRef.current?.querySelector<HTMLElement>(`[data-label-page="${String(page)}"][data-frame-label="${id}"]`) ?? null
+
   const startMove = (page: number, ids: readonly string[], origin: { x: number; y: number }) => {
     const entry = designStore.get().cache.get(page)
     const world = worldRef.current
@@ -447,7 +450,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     if (parent !== undefined && parent !== null) targets.push(absoluteRect(entry.index, parent.id) as Rect)
     const elements = nodes
       .map((node) => world.querySelector<HTMLElement>(`[data-page-id="${String(page)}"] [data-node-id="${node.id}"]`))
-      .concat(nodes.map((node) => viewportRef.current?.querySelector<HTMLElement>(`[data-label-page="${String(page)}"][data-frame-label="${node.id}"]`) ?? null))
+      .concat(nodes.map((node) => frameLabel(page, node.id)))
       .filter((element): element is HTMLElement => element !== null)
     live.current.gesture = { kind: "move", page, origin, nodes, starts, union, targets, elements, moved: false, offset: { x: 0, y: 0 } }
   }
@@ -492,7 +495,8 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       const node = entry?.index.byId.get(store.selection[0] ?? "")
       if (entry !== undefined && node !== undefined) {
         const element = worldRef.current?.querySelector<HTMLElement>(`[data-page-id="${String(store.activePage)}"] [data-node-id="${node.id}"]`) ?? null
-        state.gesture = { kind: "resize", page: store.activePage, node, handle, origin: point, abs: absoluteRect(entry.index, node.id) as Rect, element, flex: inAutoLayout(entry.index, node), next: node }
+        const flex = inAutoLayout(entry.index, node)
+        state.gesture = { kind: "resize", page: store.activePage, node, handle, origin: point, abs: absoluteRect(entry.index, node.id) as Rect, dom: beginResizeDom(element, frameLabel(store.activePage, node.id), flex), flex, next: node }
         return
       }
     }
@@ -600,14 +604,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     const next = resize(local, gesture.handle, point.x - gesture.origin.x, point.y - gesture.origin.y, event.shiftKey)
     const rounded = { x: round(next.x), y: round(next.y), width: round(next.width), height: round(next.height) }
     gesture.next = { ...gesture.node, ...rounded }
-    if (gesture.element !== null) {
-      gesture.element.style.width = `${String(rounded.width)}px`
-      gesture.element.style.height = `${String(rounded.height)}px`
-      if (!gesture.flex) {
-        gesture.element.style.left = `${String(rounded.x)}px`
-        gesture.element.style.top = `${String(rounded.y)}px`
-      }
-    }
+    paintResizeDom(gesture.dom, rounded)
     const abs = { x: gesture.abs.x + rounded.x - local.x, y: gesture.abs.y + rounded.y - local.y, width: rounded.width, height: rounded.height }
     setDraft({ rects: [abs], size: abs })
   }
@@ -661,9 +658,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       return
     }
     if (gesture.kind === "resize") {
-      if (gesture.element !== null) {
-        for (const key of ["width", "height", "left", "top"] as const) gesture.element.style[key] = ""
-      }
+      restoreResizeDom(gesture.dom)
       const { x, y, width, height } = gesture.next
       if (x === gesture.node.x && y === gesture.node.y && width === gesture.node.width && height === gesture.node.height) return
       const vector = gesture.node.vector == null ? {} : { vector: scaleVector(gesture.node.vector, width, height) }
