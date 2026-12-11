@@ -1,0 +1,313 @@
+use serde::{Deserialize, Serialize};
+
+use super::bots::BotId;
+use super::bytes_or_base64;
+use super::{Family, FamilyId};
+
+pub enum Apps {}
+
+impl Family for Apps {
+    const ID: FamilyId = FamilyId::APPS;
+    const VERSION: u16 = 1;
+    type Request = AppsRequest;
+    type Response = AppsResponse;
+    type Event = AppsEvent;
+}
+
+pub const MAX_SLUG_LENGTH: usize = 48;
+pub const MAX_FILES: usize = 256;
+pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_APP_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_KEY_BYTES: usize = 256;
+pub const MAX_VALUE_BYTES: usize = 256 * 1024;
+pub const MAX_KEYS: usize = 1024;
+pub const MAX_STORE_BYTES: usize = 4 * 1024 * 1024;
+pub const DEFAULT_ENTRY: &str = "index.html";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppManifest {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub entry: String,
+    pub tags: Vec<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub created_by_bot: Option<BotId>,
+    pub file_count: u32,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppFile {
+    pub path: String,
+    #[serde(with = "bytes_or_base64")]
+    pub content: Vec<u8>,
+}
+
+impl std::fmt::Debug for AppFile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AppFile")
+            .field("path", &self.path)
+            .field("bytes", &self.content.len())
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppFileInfo {
+    pub path: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppDraft {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub entry: Option<String>,
+    pub tags: Vec<String>,
+    pub files: Vec<AppFile>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppPatch {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub entry: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub files: Vec<AppFile>,
+    pub remove: Vec<String>,
+    pub replace_files: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KvEntry {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppsRequest {
+    List,
+    Get {
+        slug: String,
+        contents: bool,
+    },
+    File {
+        slug: String,
+        path: String,
+    },
+    Create {
+        draft: AppDraft,
+        created_by_bot: Option<BotId>,
+    },
+    Update {
+        slug: String,
+        patch: AppPatch,
+    },
+    Delete {
+        slug: String,
+    },
+    KvList {
+        slug: String,
+    },
+    KvGet {
+        slug: String,
+        key: String,
+    },
+    KvSet {
+        slug: String,
+        key: String,
+        value: String,
+    },
+    KvDelete {
+        slug: String,
+        key: String,
+    },
+    KvClear {
+        slug: String,
+    },
+    Watch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppsResponse {
+    Apps(Vec<AppManifest>),
+    App {
+        manifest: AppManifest,
+        files: Vec<AppFileInfo>,
+        contents: Vec<AppFile>,
+    },
+    File(AppFile),
+    Manifest(AppManifest),
+    Deleted,
+    Kv(Vec<KvEntry>),
+    Value(Option<String>),
+    Stored,
+    Watching,
+    Error(AppsError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppsEvent {
+    Changed(AppManifest),
+    Removed { slug: String },
+    Resync,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum AppsError {
+    #[error("no app named {0:?}")]
+    UnknownApp(String),
+    #[error("an app named {0:?} already exists")]
+    AppExists(String),
+    #[error("invalid app slug {0:?}: use 1 to 48 lowercase letters, digits and single hyphens")]
+    InvalidSlug(String),
+    #[error("invalid app file path {0:?}")]
+    InvalidPath(String),
+    #[error("no file {0:?} in this app")]
+    UnknownFile(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    TooLarge(String),
+    #[error("app storage failed: {0}")]
+    Storage(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest() -> AppManifest {
+        AppManifest {
+            slug: "habit-tracker".to_owned(),
+            name: "Habit tracker".to_owned(),
+            description: "Daily habits".to_owned(),
+            icon: "✅".to_owned(),
+            entry: DEFAULT_ENTRY.to_owned(),
+            tags: vec!["personal".to_owned()],
+            created_at_ms: 1,
+            updated_at_ms: 2,
+            created_by_bot: Some(BotId(7)),
+            file_count: 2,
+            total_bytes: 512,
+        }
+    }
+
+    fn round_trip<T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(
+        value: &T,
+    ) {
+        let bytes = postcard::to_allocvec(value).unwrap();
+        assert_eq!(&postcard::from_bytes::<T>(&bytes).unwrap(), value);
+    }
+
+    #[test]
+    fn apps_requests_responses_and_events_round_trip_postcard() {
+        let file = AppFile {
+            path: "assets/logo.png".to_owned(),
+            content: vec![0, 159, 146, 150, 255],
+        };
+        for request in [
+            AppsRequest::List,
+            AppsRequest::Get {
+                slug: "a".to_owned(),
+                contents: true,
+            },
+            AppsRequest::File {
+                slug: "a".to_owned(),
+                path: "index.html".to_owned(),
+            },
+            AppsRequest::Create {
+                draft: AppDraft {
+                    slug: "a".to_owned(),
+                    name: "A".to_owned(),
+                    description: String::new(),
+                    icon: String::new(),
+                    entry: None,
+                    tags: Vec::new(),
+                    files: vec![file.clone()],
+                },
+                created_by_bot: Some(BotId(3)),
+            },
+            AppsRequest::Update {
+                slug: "a".to_owned(),
+                patch: AppPatch {
+                    name: Some("B".to_owned()),
+                    files: vec![file.clone()],
+                    remove: vec!["old.js".to_owned()],
+                    replace_files: true,
+                    ..AppPatch::default()
+                },
+            },
+            AppsRequest::Delete {
+                slug: "a".to_owned(),
+            },
+            AppsRequest::KvList {
+                slug: "a".to_owned(),
+            },
+            AppsRequest::KvGet {
+                slug: "a".to_owned(),
+                key: "k".to_owned(),
+            },
+            AppsRequest::KvSet {
+                slug: "a".to_owned(),
+                key: "k".to_owned(),
+                value: "{\"n\":1}".to_owned(),
+            },
+            AppsRequest::KvDelete {
+                slug: "a".to_owned(),
+                key: "k".to_owned(),
+            },
+            AppsRequest::KvClear {
+                slug: "a".to_owned(),
+            },
+            AppsRequest::Watch,
+        ] {
+            round_trip(&request);
+        }
+        for response in [
+            AppsResponse::Apps(vec![manifest()]),
+            AppsResponse::App {
+                manifest: manifest(),
+                files: vec![AppFileInfo {
+                    path: "index.html".to_owned(),
+                    bytes: 10,
+                }],
+                contents: vec![file.clone()],
+            },
+            AppsResponse::File(file),
+            AppsResponse::Manifest(manifest()),
+            AppsResponse::Deleted,
+            AppsResponse::Kv(vec![KvEntry {
+                key: "k".to_owned(),
+                value: "1".to_owned(),
+            }]),
+            AppsResponse::Value(None),
+            AppsResponse::Stored,
+            AppsResponse::Watching,
+            AppsResponse::Error(AppsError::UnknownApp("x".to_owned())),
+        ] {
+            round_trip(&response);
+        }
+        round_trip(&AppsEvent::Changed(manifest()));
+        round_trip(&AppsEvent::Removed {
+            slug: "a".to_owned(),
+        });
+        round_trip(&AppsEvent::Resync);
+    }
+
+    #[test]
+    fn apps_wire_tags_stay_stable() {
+        assert_eq!(FamilyId::APPS, FamilyId(11));
+        assert_eq!(Apps::VERSION, 1);
+        assert_eq!(postcard::to_allocvec(&AppsRequest::List).unwrap(), [0]);
+        assert_eq!(postcard::to_allocvec(&AppsRequest::Watch).unwrap(), [11]);
+        assert_eq!(postcard::to_allocvec(&AppsResponse::Watching).unwrap(), [8]);
+    }
+}

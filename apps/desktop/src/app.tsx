@@ -27,6 +27,7 @@ import { VaultScreen } from "@/vault/vault-screen"
 import { SettingsModal } from "@/settings/settings-modal"
 
 const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default: module.BotView })))
+const AppsView = lazy(() => import("@/apps/apps-view"))
 
 function DesktopApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -65,6 +66,11 @@ function DesktopApp() {
             </Suspense>
           ) : null}
           {view === "tasks" ? <TasksView /> : null}
+          {view === "apps" ? (
+            <Suspense fallback={null}>
+              <AppsView />
+            </Suspense>
+          ) : null}
           {view === "vault" ? <VaultScreen /> : null}
         </div>
         <ModsFooter />

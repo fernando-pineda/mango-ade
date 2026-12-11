@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+mango-apps = { path = "crates/mango-apps" }
 mango-bots = { path = "crates/mango-bots" }
 mango-bus = { path = "crates/mango-bus" }
 mango-client = { path = "crates/mango-client" }

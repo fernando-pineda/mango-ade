@@ -772,6 +772,9 @@ pub fn tools() -> Vec<Tool> {
             },
         },
     ]
+    .into_iter()
+    .chain(super::app_tools::tools())
+    .collect()
 }
 
 fn act_with<A>(

@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 base64.workspace = true
 clap.workspace = true
+mango-apps.workspace = true
 mango-bots.workspace = true
 mango-bus.workspace = true
 mango-client.workspace = true
