@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Args;
+use mango_apps::AppsService;
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, Runners, read_compact_after,
     read_max_workers, read_refresh,
@@ -69,6 +70,8 @@ pub enum DaemonCommandError {
     #[error(transparent)]
     Push(#[from] mango_push::OpenError),
     #[error(transparent)]
+    Apps(#[from] mango_apps::OpenError),
+    #[error(transparent)]
     Registry(#[from] DuplicateFamily),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[error("cannot start the display service: {0}")]
@@ -126,7 +129,8 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
         .with(sessions.clone())?
         .with(files.clone())?
         .with(HostService::with_run_path(run_path(sessions_for_run)))?
-        .with(push.clone())?;
+        .with(push.clone())?
+        .with(AppsService::open(&root.join("apps"))?)?;
     let (services, displays) = if args.local && !cfg!(target_os = "macos") {
         let services = services.with(VaultService::new(vault_dir.clone(), NoDisplay, timeline))?;
         (services, Displays::none())

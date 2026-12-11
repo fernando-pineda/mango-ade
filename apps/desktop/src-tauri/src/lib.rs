@@ -1,4 +1,5 @@
 mod app_update;
+mod apps;
 mod attach;
 mod bots;
 mod commands;
@@ -64,6 +65,12 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             },
         )
+        .register_asynchronous_uri_scheme_protocol(apps::SCHEME, |context, request, responder| {
+            let app = context.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(apps::serve(&app, request).await);
+            });
+        })
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_mango_push::init())
         .plugin(tauri_plugin_opener::init())
@@ -128,6 +135,8 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(Attachments::default());
             app.manage(Viewers::default());
             app.manage(KeepAlive::default());
+            app.manage(apps::AppWatchers::default());
+            app.manage(apps::AppFrames::default());
             tauri::async_runtime::spawn(open_file::forget_opened(open_file::opened_dir(
                 app.handle(),
             )?));
@@ -255,6 +264,20 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::reconnect_place,
             commands::install_app_update,
             commands::update_daemon,
+            apps::apps_list,
+            apps::app_get,
+            apps::app_create,
+            apps::app_update,
+            apps::app_delete,
+            apps::app_kv_list,
+            apps::app_kv_get,
+            apps::app_kv_set,
+            apps::app_kv_delete,
+            apps::app_kv_clear,
+            apps::apps_watch,
+            apps::apps_unwatch,
+            apps::app_frame_open,
+            apps::app_frame_close,
         ])
         .run(tauri::generate_context!())
 }

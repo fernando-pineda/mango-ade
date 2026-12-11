@@ -1,3 +1,4 @@
+mod app_tools;
 mod bot_tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod computer;

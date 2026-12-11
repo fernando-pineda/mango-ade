@@ -61,6 +61,22 @@ owner; their answers come back to you as a chat message, so wait for them instea
 Pass local media as absolute file paths on this machine (they are copied into the chat for every \
 device) or http(s) URLs, and keep your text reply short around the component.";
 
+pub(crate) const MANGO_APPS: &str = "Mango Apps: the owner's Apps tab (desktop and mobile) runs \
+self-contained web apps stored on this machine, such as dashboards, trackers, calculators and \
+small tools. Build or change one when the owner asks for an app or a tool that would serve them \
+better than a chat reply: inspect with app_list and app_get, create with app_create (html for a \
+single file, or files with relative paths and an index.html entry), change with app_update, \
+remove with app_delete. An open app reloads by itself after an update. Apps run in a sandboxed \
+frame with no network and no build step, so inline or bundle every script, style and asset, \
+and keep a single HTML document (the entry) with in-page or hash routing. \
+Inside the app, window.mango gives async persistent storage (await mango.storage.get(key), \
+set(key, value) with JSON values, delete(key), list()), mango.app (slug, name, theme), \
+mango.theme.onChange(callback) and mango.agent.send(text, { botId }), which asks the owner to \
+confirm before a message reaches an agent. Style with the injected CSS variables (--mango-bg, \
+--mango-surface, --mango-surface-2, --mango-text, --mango-text-muted, --mango-border, \
+--mango-accent, --mango-accent-text, --mango-danger, --mango-success, --mango-radius, \
+--mango-font, --mango-mono) so the app follows Mango's light and dark mode.";
+
 const FILE_SHARING: &str = "Sharing files: never paste file contents into a reply to show them. \
 Write the file to a temporary folder (mktemp -d), send it to the owner's device over the tailnet \
 with Taildrop (tailscale file cp <file> <device>:) or open it there over the tailnet, and tell the \
@@ -115,6 +131,7 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
         bot.id.0,
         PROMPT_POLICY
     );
+    write!(prompt, "\n\n{MANGO_APPS}").ok();
     if generative_ui {
         write!(prompt, "\n\n{GENERATIVE_UI_RULE}").ok();
     }
@@ -1464,6 +1481,10 @@ mod tests {
             "task_create",
             "task_update",
             "mango secret run",
+            "app_create",
+            "app_update",
+            "window.mango",
+            "--mango-accent",
         ] {
             assert!(
                 empty_prompt.contains(capability),

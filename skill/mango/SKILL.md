@@ -148,6 +148,37 @@ render_ui {"kind":"callout","tone":"warning","title":"Deploy paused","body":"Sta
 render_ui {"kind":"questionnaire","questions":[{"id":"scope","question":"Which parts should change?","select":"multiple","options":[{"label":"API"},{"label":"UI"}],"other":true}]}
 ```
 
+## Mango Apps (bots)
+
+Mango Apps are self-contained web apps (dashboards, trackers, calculators, small tools) stored per machine by the daemon under `~/.local/state/mango/apps/<slug>/` and opened from the **Apps** tab (Agents | Tasks | Apps) on desktop and mobile, for local and remote machines alike. Bots manage them with MCP tools:
+
+| tool | use |
+|---|---|
+| `app_list` | every app on this machine with its manifest |
+| `app_get` | one app: manifest, files (`contents`, default true) and saved storage (`storage: true`) |
+| `app_create` | `slug` (lowercase, digits, single hyphens), `name`, optional `description`, `icon` (one emoji), `tags`, `entry` (default `index.html`), and `html` for one file or `files` `[{ path, content, encoding: "utf8" \| "base64" }]` |
+| `app_update` | same metadata fields, `files` to add or replace, `remove` paths, `replace_files: true` to drop everything not given |
+| `app_delete` | removes the app with its files and storage |
+
+Rules: an app runs in a sandboxed frame with no network access, no parent access and no build step, so inline or bundle every script, style, font and image with relative paths. Only the entry is served as an HTML document: keep one page and use in-page or hash routing, and load other content as JS, JSON or CSS. Limits: 256 files, 4 MiB per file, 8 MiB per app. An open app reloads by itself after `app_update`; its storage is kept.
+
+Inside the app, `window.mango` is ready before your scripts run:
+
+| API | behaviour |
+|---|---|
+| `await mango.storage.get(key)` | stored JSON value or `null` |
+| `await mango.storage.set(key, value)` | stores any JSON value (256 KiB per value, 1024 keys, 4 MiB per app); persists across reloads and devices |
+| `await mango.storage.delete(key)`, `await mango.storage.list()` | delete one key, list the keys |
+| `mango.app` | `{ slug, name, place, theme }` |
+| `mango.theme.current`, `mango.theme.onChange(cb)` | `"light"` or `"dark"`; `cb(theme)` runs when the owner switches, returns an unsubscribe function |
+| `await mango.agent.send(text, { botId })` | asks the owner to confirm, then sends the text to that agent (or one they pick); rejects when they decline |
+
+Theme: Mango injects CSS variables on `:root` and keeps them in sync with light and dark mode (`:root` also gets the `dark` class and `color-scheme`): `--mango-bg`, `--mango-surface`, `--mango-surface-2`, `--mango-surface-3`, `--mango-hover`, `--mango-text`, `--mango-text-muted`, `--mango-text-subtle`, `--mango-border`, `--mango-border-strong`, `--mango-accent`, `--mango-accent-hover`, `--mango-accent-text`, `--mango-focus`, `--mango-danger`, `--mango-success`, `--mango-warning`, `--mango-radius-sm`, `--mango-radius`, `--mango-radius-lg`, `--mango-font`, `--mango-mono`. The body already uses `--mango-bg`, `--mango-text` and `--mango-font`.
+
+```
+app_create {"slug":"water-log","name":"Water log","icon":"💧","html":"<main><h1>Water</h1><button id=add>+1 glass</button><p id=n></p></main><style>button{background:var(--mango-accent);color:var(--mango-accent-text);border:0;border-radius:var(--mango-radius);padding:8px 14px}</style><script>const show=async()=>{n.textContent=(await mango.storage.get('glasses'))??0};add.onclick=async()=>{await mango.storage.set('glasses',((await mango.storage.get('glasses'))??0)+1);show()};show()</script>"}
+```
+
 ## Exit codes
 
 - 0: done.

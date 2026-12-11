@@ -2655,6 +2655,7 @@ version = "2.2.2"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "mango-apps",
  "mango-bots",
  "mango-bus",
  "mango-client",
@@ -2671,6 +2672,21 @@ dependencies = [
  "reqwest",
  "ring",
  "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "mango-apps"
+version = "2.2.2"
+dependencies = [
+ "mango-client",
+ "mango-daemon",
+ "mango-protocol",
+ "mango-transport",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2755,6 +2771,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "block2",
+ "getrandom 0.4.3",
  "mango-bus",
  "mango-client",
  "mango-daemon",

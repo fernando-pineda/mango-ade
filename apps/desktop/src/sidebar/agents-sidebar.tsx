@@ -1,6 +1,6 @@
 import { RiKey2Line, RiRobot2Line, RiSettings3Line } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
 import { NoReadyProvider } from "@/bots/bot-dialog"
@@ -28,6 +28,8 @@ import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows }
 import { SectionHeader } from "./section-header"
 import { SidebarTabs, sidebarPanelId, sidebarTab, sidebarTabId } from "./sidebar-tabs"
 import { ROW_GAP, ROW_HEIGHT, rowClass, SessionRow } from "./session-row"
+
+const AppsPanel = lazy(() => import("@/apps/apps-panel"))
 
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
@@ -124,7 +126,15 @@ export function AgentsSidebar() {
         id={sidebarPanelId(tab)}
         role="tabpanel"
       >
-        {tab === "tasks" ? <TasksPanel /> : <AgentsPanel />}
+        {tab === "tasks" ? (
+          <TasksPanel />
+        ) : tab === "apps" ? (
+          <Suspense fallback={null}>
+            <AppsPanel />
+          </Suspense>
+        ) : (
+          <AgentsPanel />
+        )}
       </div>
       <footer className="flex shrink-0 flex-col border-t border-separator-border p-[7px]" style={{ gap: ROW_GAP }}>
         <NavItem icon={<RiKey2Line className="text-foreground-icon-secondary" size={16} />} label="Vault" view="vault" />

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mango_client::Client;
+use mango_protocol::apps::{Apps, AppsRequest, AppsResponse};
 use mango_protocol::bots::{
     Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Login,
     Outcome, Part, Provider, ProviderStatus, Role, Schedule, SessionOptions, Tone, UiComponent,
@@ -951,12 +952,58 @@ async fn bot_workers_cannot_create_files_others_can_write() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_bot_builds_and_updates_a_mango_app_with_its_tools() {
+    let host = Host::start();
+    let bot = create(&host).await;
+    let created = said(
+        &host
+            .turn(
+                bot,
+                "tool app_create {\"slug\":\"tea-timer\",\"name\":\"Tea timer\",\"icon\":\"🍵\",\"html\":\"<h1>Tea</h1>\"}",
+            )
+            .await,
+    );
+    assert!(
+        created.contains("\\\"slug\\\":\\\"tea-timer\\\""),
+        "{created}"
+    );
+    let updated = said(
+        &host
+            .turn(
+                bot,
+                "tool app_update {\"slug\":\"tea-timer\",\"files\":[{\"path\":\"app.js\",\"content\":\"1\"}]}",
+            )
+            .await,
+    );
+    assert!(updated.contains("\\\"file_count\\\":2"), "{updated}");
+    let mut client = host.client().await;
+    let AppsResponse::Apps(apps) = client.request::<Apps>(AppsRequest::List).await.unwrap() else {
+        panic!("expected apps");
+    };
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].name, "Tea timer");
+    assert_eq!(apps[0].created_by_bot, Some(bot));
+    let fetched = said(
+        &host
+            .turn(bot, "tool app_get {\"slug\":\"tea-timer\"}")
+            .await,
+    );
+    assert!(fetched.contains("<h1>Tea</h1>"), "{fetched}");
+    let deleted = said(
+        &host
+            .turn(bot, "tool app_delete {\"slug\":\"tea-timer\"}")
+            .await,
+    );
+    assert!(deleted.contains("Deleted app tea-timer."), "{deleted}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let host = Host::start();
     let bot = create(&host).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,task_list,task_create,task_update,task_delete"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,remember,forget,browser_open,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,task_list,task_create,task_update,task_delete,app_list,app_get,app_create,app_update,app_delete"
     );
 
     let agent = host.reporting_worker(bot).await;

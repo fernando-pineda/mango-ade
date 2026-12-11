@@ -3098,6 +3098,7 @@ impl<H: Host> Shared<H> {
                 "args": ["bot-tools"],
                 "env": [
                     { "name": "MANGO_BOT_KEY", "value": key },
+                    { "name": "MANGO_BOT_ID", "value": bot.id.0.to_string() },
                     { "name": "MANGO_SOCK", "value": self.config.daemon_socket },
                 ],
             }],

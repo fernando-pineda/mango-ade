@@ -1,6 +1,6 @@
 import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiKey2Line, RiSettings3Line, RiTerminalBoxLine } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
-import { Fragment, useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
@@ -48,6 +48,8 @@ import { MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
 import { useReconnectablePlaces } from "./mobile-reconnect"
 import { mobileTasksTabStore } from "./mobile-tasks-view"
+
+const DrawerApps = lazy(() => import("@/apps/mobile-apps-view").then((module) => ({ default: module.DrawerApps })))
 
 const DRAWER_WIDTH = 312
 const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
@@ -485,6 +487,12 @@ function MobileDrawerContent({
             {view === "tasks" ? (
               <div aria-labelledby={sidebarTabId("tasks")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("tasks")} role="tabpanel">
                 <DrawerTasks places={remotes} onClose={onClose} />
+              </div>
+            ) : view === "apps" ? (
+              <div aria-labelledby={sidebarTabId("apps")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("apps")} role="tabpanel">
+                <Suspense fallback={null}>
+                  <DrawerApps places={remotes} onClose={onClose} />
+                </Suspense>
               </div>
             ) : (
               <div
