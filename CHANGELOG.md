@@ -2,6 +2,16 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.3.1 (2026-12-11)
+
+### Features
+
+- **apps**: a Mango App can ship a Rust backend under `backend/` that the daemon builds with `cargo build --release` on every backend change and runs in its own process group with NDJSON over stdio; the frame stays without network access and calls it through `mango.backend.call`, `status` and `onEvent`, background backends start with the daemon and restart with backoff, the Apps tab shows a status chip and a Backend panel with logs, Restart and a background switch on desktop and mobile, and agents get `app_backend_call` and `app_backend_restart` (Apps protocol 2) (#234)
+
+### Fixes
+
+- **bots**: Claude Code agents honor their additional command line arguments again: `claude-agent-acp` ignores argv in ACP mode, so `--settings`, `--model`, `--effort`, `--agent` and `--add-dir` go to `session/new` options and other flags to `extraArgs`, restricted agents keep only the named flags, model probes run per agent arguments, and editing the arguments resets the saved model and effort (#233)
+
 ## v2.3.0 (2026-12-10)
 
 ### Features
