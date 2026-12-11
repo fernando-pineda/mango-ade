@@ -3,12 +3,15 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import type { NotificationAction, OsNotification } from "@/lib/ipc"
+
 const mocks = vi.hoisted(() => ({
   deleteBot: vi.fn(),
   listBots: vi.fn(),
   isPermissionGranted: vi.fn<() => Promise<boolean | null>>(),
   requestPermission: vi.fn<() => Promise<string>>(),
-  sendNotification: vi.fn<(options: unknown) => void>(),
+  showOsNotification: vi.fn<(notification: OsNotification) => Promise<void>>(),
+  onNotificationAction: vi.fn<(handler: (action: NotificationAction) => void) => Promise<() => void>>(),
   registerActionTypes: vi.fn<(types: unknown) => Promise<void>>(),
   onAction: vi.fn<(cb: (performed: ActionPerformed) => void) => Promise<{ unregister: () => Promise<void> }>>(),
   getCurrentWindow: vi.fn(),
@@ -32,7 +35,6 @@ vi.mock("@/bots/ipc", () => ({
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: mocks.isPermissionGranted,
   requestPermission: mocks.requestPermission,
-  sendNotification: mocks.sendNotification,
   registerActionTypes: mocks.registerActionTypes,
   onAction: mocks.onAction,
 }))
@@ -47,6 +49,8 @@ vi.mock("@/lib/ipc", async () => {
     ...actual,
     notificationPermissionStatus: mocks.notificationPermissionStatus,
     requestNativeNotificationPermission: mocks.requestNativeNotificationPermission,
+    showOsNotification: mocks.showOsNotification,
+    onNotificationAction: mocks.onNotificationAction,
   }
 })
 
@@ -102,6 +106,7 @@ async function flush() {
 describe("bot notifications", () => {
   let stop: (() => void) | null = null
   let actionCallback: ((performed: ActionPerformed) => void) | null = null
+  let nativeAction: ((action: NotificationAction) => void) | null = null
   let focusHandler: ((event: { payload: boolean }) => void) | null = null
   const windowMock = {
     isFocused: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
@@ -131,6 +136,12 @@ describe("bot notifications", () => {
     mocks.notificationPermissionStatus.mockResolvedValue("granted")
     mocks.requestPermission.mockResolvedValue("granted")
     mocks.registerActionTypes.mockResolvedValue(undefined)
+    mocks.showOsNotification.mockResolvedValue(undefined)
+    nativeAction = null
+    mocks.onNotificationAction.mockImplementation((handler) => {
+      nativeAction = handler
+      return Promise.resolve(() => undefined)
+    })
     mocks.onAction.mockImplementation((cb) => {
       actionCallback = cb
       return Promise.resolve({ unregister: () => Promise.resolve(undefined) })
@@ -146,6 +157,7 @@ describe("bot notifications", () => {
   it("notifies with OS banner + in-app toast when an unfocused agent finishes a reply and opens on click", async () => {
     setBots("host", [{ bot: makeBot(1, "Ops"), replying: true }])
     stop = await startNotifications(false, false)
+    focusHandler?.({ payload: false })
 
     setBots("host", [{ bot: makeBot(1, "Ops"), replying: false }])
     await flush()
@@ -161,16 +173,18 @@ describe("bot notifications", () => {
       detail: null,
     })
 
-    expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
-    const osCall = mocks.sendNotification.mock.calls[0]?.[0] as {
-      id: number
-      title: string
-      body: string
-      extra: { kind: string; place: string; bot: number }
-    }
-    expect(osCall.title).toBe("Mango needs you")
-    expect(osCall.body).toBe("Ops is done · vps")
-    expect(osCall.extra).toEqual({ kind: "bot", place: "host", bot: 1 })
+    expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
+    const osCall = mocks.showOsNotification.mock.calls[0]?.[0]
+    if (!osCall) throw new Error("expected an OS notification")
+    expect(osCall).toEqual({
+      id: expect.any(Number) as number,
+      title: "Ops",
+      body: "Finished · vps",
+      thread: "bot:host:1",
+      actionTypeId: null,
+      extra: { kind: "bot", place: "host", bot: 1 },
+      avatarPng: null,
+    })
 
     const html = renderToStaticMarkup(createElement(BotNotificationToasts))
     expect(html).toContain('data-bot-toast="host:1"')
@@ -190,6 +204,35 @@ describe("bot notifications", () => {
     expect(botToastsStore.get()).toHaveLength(0)
   })
 
+  it("shows only the in-app toast while the window is focused on another view", async () => {
+    setBots("host", [{ bot: makeBot(8, "Writer"), replying: true }])
+    stop = await startNotifications(false, false)
+
+    setBots("host", [{ bot: makeBot(8, "Writer"), replying: false }])
+    await flush()
+
+    expect(botToastsStore.get()).toHaveLength(1)
+    expect(mocks.showOsNotification).not.toHaveBeenCalled()
+  })
+
+  it("opens the agent from a native macOS notification action", async () => {
+    setBots("host", [{ bot: makeBot(9, "Mac"), replying: true }])
+    stop = await startNotifications(false, true)
+    focusHandler?.({ payload: false })
+
+    setBots("host", [{ bot: makeBot(9, "Mac"), replying: false }])
+    await flush()
+
+    const sent = mocks.showOsNotification.mock.calls[0]?.[0]
+    if (!sent || !nativeAction) throw new Error("expected a native notification and its action listener")
+    nativeAction({ actionId: "tap", extra: sent.extra })
+
+    await vi.waitFor(() => {
+      expect(shownBotStore.get()).toEqual({ place: "host", bot: 9 })
+    })
+    expect(viewStore.get()).toBe("bots")
+  })
+
   it("suppresses notifications when the user is actively viewing that agent, and notifies when unfocused", async () => {
     setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: true }])
     showBot("host", 2)
@@ -198,7 +241,7 @@ describe("bot notifications", () => {
     setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: false }])
     await flush()
     expect(botToastsStore.get()).toHaveLength(0)
-    expect(mocks.sendNotification).not.toHaveBeenCalled()
+    expect(mocks.showOsNotification).not.toHaveBeenCalled()
 
     focusHandler?.({ payload: false })
     setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: true }])
@@ -206,7 +249,7 @@ describe("bot notifications", () => {
     await flush()
 
     expect(botToastsStore.get()).toHaveLength(1)
-    expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
+    expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
 
     focusHandler?.({ payload: true })
     expect(botToastsStore.get()).toHaveLength(0)
@@ -222,7 +265,7 @@ describe("bot notifications", () => {
       await flush()
     }
     expect(botToastsStore.get()).toHaveLength(0)
-    expect(mocks.sendNotification).not.toHaveBeenCalled()
+    expect(mocks.showOsNotification).not.toHaveBeenCalled()
 
     setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: true }])
     setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: false }])
@@ -256,7 +299,7 @@ describe("bot notifications", () => {
     await flush()
 
     expect(botToastsStore.get()).toHaveLength(0)
-    expect(mocks.sendNotification).not.toHaveBeenCalled()
+    expect(mocks.showOsNotification).not.toHaveBeenCalled()
     markBotSeen("host", 5, Date.now())
     expect(isBotUnseen("host", 5, false)).toBe(false)
   })

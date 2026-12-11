@@ -8,6 +8,10 @@
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Mango connects to your private Mango daemon over Tailscale.</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

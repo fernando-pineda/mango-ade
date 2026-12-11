@@ -167,7 +167,7 @@ describe("focus and notifications together", () => {
 })
 
 describe("notification options", () => {
-  it("uses Mango needs you and includes main session details with statusText while running", () => {
+  it("titles the notification with the agent name and includes session details with statusText while running", () => {
     expect(
       notificationOptions(
         entry(1, "waiting", null, "approve the plan", {
@@ -176,10 +176,12 @@ describe("notification options", () => {
         }),
       ),
     ).toEqual({
-      title: "Mango needs you",
-      body: "api is waiting · vps\napprove the plan",
+      title: "api",
+      body: "Waiting for you · vps\napprove the plan",
+      thread: "session:host:1",
       actionTypeId: AGENT_ACTIONS,
       extra: { key: "host:1" },
+      avatarPng: null,
     })
   })
 
@@ -192,10 +194,12 @@ describe("notification options", () => {
       session: { name: "builder", cwd: "/Users/fernando/worktrees/mango-ade/", running: false },
     })
     expect(notificationOptions(exited)).toEqual({
-      title: "Mango needs you",
-      body: "builder is done · Local\nmango-ade",
-      actionTypeId: undefined,
+      title: "builder",
+      body: "Done · Local\nmango-ade",
+      thread: "session:local:1",
+      actionTypeId: null,
       extra: { key: "local:1" },
+      avatarPng: null,
     })
   })
 
@@ -205,8 +209,8 @@ describe("notification options", () => {
       session: { name: "Mango-ADE", cwd: "/Users/fernando/Documents/mango-ade" },
     })
     expect(notificationOptions(sameFolder)).toMatchObject({
-      title: "Mango needs you",
-      body: "Mango-ADE is done · Local",
+      title: "Mango-ADE",
+      body: "Done · Local",
     })
   })
 
@@ -217,9 +221,9 @@ describe("notification options", () => {
     })
     const options = notificationOptions(rootSession)
     expect(options).toMatchObject({
-      title: "Mango needs you",
-      body: "s1 is done · host",
-      actionTypeId: undefined,
+      title: "s1",
+      body: "Done · host",
+      actionTypeId: null,
     })
     expect(options.body).not.toMatch(/null|undefined/)
   })

@@ -10,12 +10,10 @@ type Focus = {
   tabs: Readonly<Record<SessionKey, AgentTabs>>
 }
 
-const NOTIFICATION_TITLE = "Mango needs you"
-
-const STATE_PHRASES: Record<Exclude<SessionEntry["session"]["state"], null>, string> = {
-  waiting: "is waiting",
-  done: "is done",
-  working: "is working",
+const STATE_HEADLINES: Record<Exclude<SessionEntry["session"]["state"], null>, string> = {
+  waiting: "Waiting for you",
+  done: "Done",
+  working: "Working",
 }
 
 function isMainSession(entry: SessionEntry): boolean {
@@ -31,16 +29,21 @@ function directoryLabel(cwd: string, sessionName: string): string | null {
   return folder
 }
 
+function sessionName(entry: SessionEntry): string {
+  return entry.session.name.trim() || "Agent"
+}
+
+export function notificationText(headline: string, placeLabel: string, detail: string | null): string {
+  const place = placeLabel.trim()
+  const summary = place === "" ? headline : `${headline} · ${place}`
+  return detail === null ? summary : `${summary}\n${detail}`
+}
+
 function notificationBody(entry: SessionEntry): string {
   const { session } = entry
-  const name = session.name.trim() || "Agent"
-  const statePhrase = session.state === null ? null : STATE_PHRASES[session.state]
-  const headline = statePhrase === null ? name : `${name} ${statePhrase}`
-  const place = entry.placeLabel.trim()
-  const summary = place === "" ? headline : `${headline} · ${place}`
   const status = session.statusText?.trim() ?? ""
-  const detail = status !== "" ? status : directoryLabel(session.cwd, name)
-  return detail === null ? summary : `${summary}\n${detail}`
+  const detail = status !== "" ? status : directoryLabel(session.cwd, sessionName(entry))
+  return notificationText(session.state === null ? "Updated" : STATE_HEADLINES[session.state], entry.placeLabel, detail)
 }
 
 export function focusedSession(workspace: Focus, view: View, windowFocused: boolean, mobile = false): SessionKey | null {
@@ -77,9 +80,11 @@ export const AGENT_ACTIONS = "agent"
 
 export function notificationOptions(entry: SessionEntry) {
   return {
-    title: NOTIFICATION_TITLE,
+    title: sessionName(entry),
     body: notificationBody(entry),
-    actionTypeId: entry.session.running ? AGENT_ACTIONS : undefined,
+    thread: `session:${entry.key}`,
+    actionTypeId: entry.session.running ? AGENT_ACTIONS : null,
     extra: { key: entry.key },
+    avatarPng: null,
   }
 }

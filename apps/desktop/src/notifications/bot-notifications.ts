@@ -7,6 +7,7 @@ import { createStore } from "@/lib/store"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 
+import { notificationText } from "./agent-changes"
 import { notificationsEnabledStore } from "./notification-setting"
 
 export type BotNotificationKind = "done"
@@ -29,6 +30,7 @@ export type BotOsNotification = {
   bot: number
   title: string
   body: string
+  avatar: Bot["spec"]["avatar"]
 }
 
 export type BotNotificationStartOptions = {
@@ -41,7 +43,6 @@ export type BotNotificationStartOptions = {
 
 const MAX_TOASTS = 3
 const DEFAULT_TOAST_TTL_MS = 7000
-const NOTIFICATION_TITLE = "Mango needs you"
 
 const HEADLINES: Record<BotNotificationKind, string> = { done: "Finished" }
 
@@ -144,11 +145,6 @@ function resolveBotInfo(place: PlaceId, botId: number): {
   }
 }
 
-function formatOsBody(kind: BotNotificationKind, botName: string, placeLabel: string, detail: string | null): string {
-  const summary = `${botName} is ${kind} · ${placeLabel}`
-  return detail === null ? summary : `${summary}\n${detail}`
-}
-
 function replyingByKey(byPlace: ReadonlyMap<PlaceId, PlaceBots>): Map<string, ShownBot> {
   return new Map(replyingBots(byPlace).map((target) => [botKey(target.place, target.bot), target]))
 }
@@ -197,12 +193,13 @@ export function startBotNotifications({
       headline: HEADLINES[kind],
       detail,
     })
-    if (canSendOsNotification()) {
+    if (canSendOsNotification() && !isWindowFocused()) {
       sendOsNotification({
         place,
         bot,
-        title: NOTIFICATION_TITLE,
-        body: formatOsBody(kind, info.botName, info.placeLabel, detail),
+        title: info.botName,
+        body: notificationText(HEADLINES[kind], info.placeLabel, detail),
+        avatar: info.avatar,
       })
     }
   }

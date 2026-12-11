@@ -152,6 +152,17 @@ function drawAvatar(canvas: HTMLCanvasElement, c: AvatarConfig, phase: number, r
   ctx.restore();
 }
 
+export function renderAvatarPng(config: AvatarConfig, size: number): string | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  if (!canvas.getContext("2d")) return null;
+  const appearance = faceAtSize(config, size);
+  const rig = expressionRig(appearance);
+  drawAvatar(canvas, appearance, 0, rig, gazeAngles(appearance, 0, rig), size);
+  return canvas.toDataURL("image/png");
+}
+
 export type AvatarProps = { config: AvatarConfig; size?: number; paused?: boolean; label?: string; interactive?: boolean; portrait?: boolean; entranceKey?: number; workingKey?: number; workingCycles?: number };
 export function AgentAvatar({ config, size = 64, paused = false, label = "Agent avatar", entranceKey, workingKey, workingCycles = 1 }: AvatarProps) {
   const ref = useRef<HTMLCanvasElement>(null);

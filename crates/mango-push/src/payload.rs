@@ -1,8 +1,7 @@
-use mango_protocol::bots::BotId;
+use mango_protocol::bots::{Avatar, BotId};
 use mango_protocol::session::{AgentState, ReportedStatus, SessionId};
 use serde::Serialize;
 
-pub const NOTIFICATION_TITLE: &str = "Mango needs you";
 pub const DEFAULT_PLACE: &str = "host";
 
 const MAX_DETAIL_CHARS: usize = 160;
@@ -30,6 +29,10 @@ pub struct ApnsPayload {
     pub session: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<Avatar>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,12 +54,11 @@ impl AgentNotification {
 
     pub fn to_apns_payload(&self) -> ApnsPayload {
         let name = trimmed_or(&self.name, "Agent");
-        let state_phrase = match self.status.state {
-            AgentState::Waiting => "is waiting",
-            AgentState::Done => "is done",
-            AgentState::Working => "is working",
+        let headline = match self.status.state {
+            AgentState::Waiting => "Waiting for you",
+            AgentState::Done => "Done",
+            AgentState::Working => "Working",
         };
-        let headline = format!("{name} {state_phrase}");
         let detail = self
             .status
             .text
@@ -65,12 +67,12 @@ impl AgentNotification {
             .or_else(|| directory_label(&self.cwd, name));
         let body = match detail {
             Some(detail) => format!("{headline}\n{detail}"),
-            None => headline,
+            None => headline.to_owned(),
         };
         ApnsPayload {
             aps: Aps {
                 alert: ApsAlert {
-                    title: NOTIFICATION_TITLE.to_owned(),
+                    title: name.to_owned(),
                     body,
                 },
                 sound: "default",
@@ -80,6 +82,8 @@ impl AgentNotification {
             place: DEFAULT_PLACE.to_owned(),
             session: Some(self.session.0),
             bot: None,
+            bot_name: None,
+            avatar: None,
         }
     }
 }
@@ -94,6 +98,7 @@ pub enum BotPushEvent {
 pub struct BotPushNotification {
     pub bot: BotId,
     pub bot_name: String,
+    pub avatar: Avatar,
     pub event: BotPushEvent,
 }
 
@@ -101,21 +106,20 @@ impl BotPushNotification {
     pub fn to_apns_payload(&self) -> ApnsPayload {
         let fallback = format!("Bot #{}", self.bot.0);
         let name = trimmed_or(&self.bot_name, &fallback);
-        let (headline, detail) = match &self.event {
-            BotPushEvent::Finished { snippet } => (
-                format!("{name} finished"),
-                snippet.as_deref().and_then(compact_snippet),
-            ),
-            BotPushEvent::Failed { error } => (format!("{name} failed"), compact_snippet(error)),
-        };
-        let body = match detail {
-            Some(detail) => format!("{headline}\n{detail}"),
-            None => headline,
+        let body = match &self.event {
+            BotPushEvent::Finished { snippet } => snippet
+                .as_deref()
+                .and_then(compact_snippet)
+                .unwrap_or_else(|| "Finished".to_owned()),
+            BotPushEvent::Failed { error } => match compact_snippet(error) {
+                Some(error) => format!("Failed: {error}"),
+                None => "Failed".to_owned(),
+            },
         };
         ApnsPayload {
             aps: Aps {
                 alert: ApsAlert {
-                    title: NOTIFICATION_TITLE.to_owned(),
+                    title: name.to_owned(),
                     body,
                 },
                 sound: "default",
@@ -125,6 +129,8 @@ impl BotPushNotification {
             place: DEFAULT_PLACE.to_owned(),
             session: None,
             bot: Some(self.bot.0),
+            bot_name: Some(name.to_owned()),
+            avatar: Some(self.avatar.clone()),
         }
     }
 }

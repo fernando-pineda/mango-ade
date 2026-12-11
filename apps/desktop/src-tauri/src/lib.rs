@@ -15,6 +15,7 @@ mod links;
 mod local_daemon;
 mod media;
 mod mods;
+mod notifications;
 mod open_file;
 mod paste;
 mod permissions;
@@ -139,6 +140,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(KeepAlive::default());
             app.manage(apps::AppWatchers::default());
             app.manage(apps::AppFrames::default());
+            notifications::install(app.handle());
             tauri::async_runtime::spawn(open_file::forget_opened(open_file::opened_dir(
                 app.handle(),
             )?));
@@ -214,6 +216,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::local_daemon_issue,
             commands::notification_permission_status,
             commands::request_notification_permission,
+            notifications::show_notification,
             commands::save_host,
             commands::add_remote_host,
             commands::update_remote_host,
