@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { accessSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync, W_OK } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -17,9 +18,40 @@ const MAX_SYMLINK_DEPTH = 40;
 export const tilde = (path: string) => path.replace(currentHome(), "~");
 export const slug = (p: string) => p.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
 export const readJson = (path: string, fallback: any) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : fallback);
+// Ephemeral state that concurrent hook processes rewrite: a torn or vanished file
+// falls back to the default instead of failing every hook. Never use this for
+// settings or config files: writing that fallback back would wipe the user's data.
+export const readJsonSafe = (path: string, fallback: any) => {
+  try {
+    return readJson(path, fallback);
+  } catch (error) {
+    if (error instanceof SyntaxError || isEnoent(error)) return fallback;
+    throw error;
+  }
+};
 export const writeJson = (path: string, value: any) => {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(value, null, 1));
+  const target = realPath(path);
+  const dir = dirname(target);
+  mkdirSync(dir, { recursive: true });
+  let mode: number | undefined;
+  if (existsSync(target)) {
+    try {
+      accessSync(target, W_OK);
+      mode = statSync(target).mode & 0o777;
+    } catch (error) {
+      if (!isEnoent(error)) throw error;
+    }
+  }
+  const tmp = join(dir, `${basename(target)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, JSON.stringify(value, null, 1), mode === undefined ? {} : { mode });
+    renameSync(tmp, target);
+  } catch (error) {
+    try {
+      unlinkSync(tmp);
+    } catch {}
+    throw error;
+  }
 };
 
 function isEnoent(error: unknown): boolean {

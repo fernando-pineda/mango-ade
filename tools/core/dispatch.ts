@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { STATE, readJson, writeJson } from "./paths.ts";
+import { STATE, readJsonSafe, writeJson } from "./paths.ts";
 import { clipLines } from "./store.ts";
 import { active, type Call, type Context } from "./tools.ts";
 
@@ -29,7 +29,7 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 export async function handle(event: Event): Promise<Result> {
   const tools = await active();
   const file = join(STATE, "conversations", `${event.conversation}.json`);
-  const conv = readJson(file, { id: event.conversation, cwd: event.cwd, started: Date.now(), turns: 0, invocations: 0, tools: {}, denied: 0, state: {} });
+  const conv = readJsonSafe(file, { id: event.conversation, cwd: event.cwd, started: Date.now(), turns: 0, invocations: 0, tools: {}, denied: 0, state: {} });
   conv.model = event.model;
   conv.active = tools.map((tool) => tool.name);
   conv.updated = Date.now();

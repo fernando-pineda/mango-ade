@@ -1,10 +1,13 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { STATE, readJson } from "./paths.ts";
+import { STATE, readJsonSafe } from "./paths.ts";
 
 export async function stats() {
   const dir = join(STATE, "conversations");
-  const all = (existsSync(dir) ? readdirSync(dir) : []).map((file) => readJson(join(dir, file), {})).filter((c) => c.turns > 0);
+  const all = (existsSync(dir) ? readdirSync(dir) : [])
+    .filter((file) => file.endsWith(".json"))
+    .map((file) => readJsonSafe(join(dir, file), {}))
+    .filter((c) => c.turns > 0);
   const sum = (list: any[], pick: (c: any) => number) => list.reduce((total, c) => total + (pick(c) ?? 0), 0);
   const groups = Map.groupBy(all, (c) => c.active.join(", ") || "none");
   console.table(
