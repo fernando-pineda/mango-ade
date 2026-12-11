@@ -13,7 +13,7 @@ import { cx } from "@/utils/cx"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { AVATAR_COLORS, DEFAULT_AVATAR, avatarConfig, avatarHex } from "./avatar-model"
-import { botEditorStore, usableProviders } from "./store"
+import { botEditorStore, botSidebarStore, usableProviders } from "./store"
 import { saveBot, type Bot, type BotSpec, type Provider } from "./ipc"
 
 export type BotFormFields = {
@@ -41,6 +41,18 @@ export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): Bot
   }
 }
 
+export function specChanged(saved: BotSpec, next: BotSpec): boolean {
+  return (
+    saved.name !== next.name ||
+    saved.avatar.shape !== next.avatar.shape ||
+    saved.avatar.color !== next.avatar.color ||
+    saved.provider !== next.provider ||
+    saved.soul !== next.soul ||
+    (saved.workspace ?? null) !== next.workspace ||
+    saved.extra_args !== next.extra_args
+  )
+}
+
 function FieldHint({ children }: { children: ReactNode }) {
   return <span className="text-body-2-regular text-text-tertiary">{children}</span>
 }
@@ -58,6 +70,7 @@ export function NoReadyProvider({ className }: { className?: string }) {
 
 function manageProviders() {
   botEditorStore.set(null)
+  botSidebarStore.set(false)
   settingsSectionStore.set("providers")
   viewStore.set("settings")
 }
@@ -85,17 +98,30 @@ export function providerReason(status: Provider["status"]): string | null {
   }
 }
 
+function PanelBody({ className, children }: { className?: string; children: ReactNode }) {
+  return <div className={className}>{children}</div>
+}
+
+function PanelFooter({ children }: { children: ReactNode }) {
+  return <div className="mt-3 flex justify-end">{children}</div>
+}
+
 export function BotForm({
   place,
   editing,
   providers,
+  variant = "modal",
   onSaved,
 }: {
   place: PlaceId
   editing: Bot | null
   providers: readonly Provider[]
+  variant?: "modal" | "panel"
   onSaved: (bot: Bot) => void
 }) {
+  const panel = variant === "panel"
+  const Body = panel ? PanelBody : ModalBody
+  const Footer = panel ? PanelFooter : ModalFooter
   const [name, setName] = useState(editing?.spec.name ?? "")
   const [shape, setShape] = useState(editing?.spec.avatar.shape ?? DEFAULT_AVATAR.shape)
   const [color, setColor] = useState(editing?.spec.avatar.color ?? DEFAULT_AVATAR.color)
@@ -111,14 +137,17 @@ export function BotForm({
   const home = usePlaceHome(place)
   const chosen = providers.find((candidate) => candidate.id === provider)
   const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
-  const ready = name.trim() !== "" && chosen?.status.state === "ready" && !busy
+  const spec = botSpecFromForm(editing, { name, shape, color, provider, soul, workspace, extraArgs })
+  const changed = editing === null || specChanged(editing.spec, spec)
+  const ready = name.trim() !== "" && chosen?.status.state === "ready" && changed && !busy
 
   const submit = async () => {
     if (!ready) return
     setBusy(true)
     setError(null)
     try {
-      onSaved(await saveBot(place, editing?.id ?? null, botSpecFromForm(editing, { name, shape, color, provider, soul, workspace, extraArgs })))
+      onSaved(await saveBot(place, editing?.id ?? null, spec))
+      if (panel) setBusy(false)
     } catch (failure) {
       setError(String(failure))
       setBusy(false)
@@ -133,7 +162,7 @@ export function BotForm({
         void submit()
       }}
     >
-      <ModalBody className="flex flex-col">
+      <Body className="flex flex-col">
         <AgentCreator
           color={avatarHex(color)}
           config={config}
@@ -144,7 +173,7 @@ export function BotForm({
         >
           <AgentCreatorCard>
             <AgentCreatorRow htmlFor={`${id}-name`} label="Name">
-              <Input autoFocus id={`${id}-name`} name="name" placeholder="Pip" size="small" value={name} onChange={setName} />
+              <Input autoFocus={!panel} id={`${id}-name`} name="name" placeholder="Pip" size="small" value={name} onChange={setName} />
             </AgentCreatorRow>
             <AgentCreatorRow label="Provider">
               <div className="flex flex-col items-start gap-1">
@@ -207,20 +236,22 @@ export function BotForm({
             />
           </AgentCreatorCard>
         </AgentCreator>
-      </ModalBody>
+      </Body>
       {error !== null ? (
-        <p className="break-words px-4 pt-2 text-text-destructive" role="alert">
+        <p className={cx("break-words pt-2 text-text-destructive", !panel && "px-4")} role="alert">
           {error}
         </p>
       ) : null}
-      <ModalFooter>
-        <Button variant="secondary" onClick={close}>
-          Cancel
-        </Button>
+      <Footer>
+        {panel ? null : (
+          <Button variant="secondary" onClick={close}>
+            Cancel
+          </Button>
+        )}
         <Button aria-busy={busy || undefined} disabled={!ready || busy} leadingIcon={busy ? PendingGlyph : undefined} type="submit">
           {busy ? "Saving…" : editing === null ? "Create agent" : "Save"}
         </Button>
-      </ModalFooter>
+      </Footer>
     </form>
   )
 }

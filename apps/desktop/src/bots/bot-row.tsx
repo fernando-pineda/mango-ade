@@ -19,11 +19,11 @@ import {
   BOTS_INTERVAL_MS,
   botActivityStore,
   botDeletionStore,
-  botEditorStore,
   botKey,
   botSeenStore,
   botsStore,
   botWorkerStore,
+  editBot,
   isBotUnseen,
   keepPlaces,
   refreshBots,
@@ -123,7 +123,7 @@ export function botMenuActions(place: PlaceId, bot: Bot, pinned: boolean): BotMe
       id: "edit",
       label: "Edit",
       run: () => {
-        botEditorStore.set({ place, bot })
+        editBot(place, bot.id)
       },
     },
     {

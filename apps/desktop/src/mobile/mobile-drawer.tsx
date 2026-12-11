@@ -269,7 +269,7 @@ function DrawerBotRow({
               variant={action.destructive ? "destructive" : undefined}
               onClick={() => {
                 action.run()
-                if (action.id === "worker") onClose()
+                if (action.id === "worker" || action.id === "edit") onClose()
               }}
             >
               {action.label}

@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import { AVATAR_COLORS } from "./avatar-model"
-import { BotForm, botSpecFromForm, providerReason, type BotFormFields } from "./bot-dialog"
+import { BotForm, botSpecFromForm, providerReason, specChanged, type BotFormFields } from "./bot-dialog"
 import type { Bot, Provider } from "./ipc"
 
 const READY_PROVIDERS: readonly Provider[] = [
@@ -188,6 +188,18 @@ describe("botSpecFromForm", () => {
     const spec = botSpecFromForm(bot(), { ...FIELDS, provider: "other" })
     expect(spec.model).toBeNull()
     expect(spec.effort).toBeNull()
+  })
+})
+
+describe("specChanged", () => {
+  it("ignores an untouched form and notices each edited field", () => {
+    const saved = bot({ workspace: null }).spec
+    const fields = { name: saved.name, shape: saved.avatar.shape, color: saved.avatar.color, provider: saved.provider, soul: saved.soul, workspace: "", extraArgs: "" }
+    expect(specChanged(saved, botSpecFromForm(bot({ workspace: null }), fields))).toBe(false)
+    expect(specChanged({ ...saved, workspace: undefined }, botSpecFromForm(bot(), fields))).toBe(false)
+    for (const edit of [{ name: "Other" }, { shape: "heart" }, { color: "#2f7d6b" }, { provider: "other" }, { soul: "Loud." }, { workspace: "/srv" }, { extraArgs: "--x" }]) {
+      expect(specChanged(saved, botSpecFromForm(bot(), { ...fields, ...edit }))).toBe(true)
+    }
   })
 })
 
