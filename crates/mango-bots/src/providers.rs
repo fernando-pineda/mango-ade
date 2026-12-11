@@ -7,6 +7,8 @@ use serde_json::Value;
 use toml::Table;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, value};
 
+use crate::flag_meta::FlagMeta;
+
 const BUNDLED: &str = include_str!("../providers.toml");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -54,6 +56,8 @@ pub(crate) struct ProviderSpec {
     pub meta: Option<Value>,
     #[serde(default)]
     pub restricted_meta: Option<Value>,
+    #[serde(default)]
+    pub extra_args_meta: Option<FlagMeta>,
     pub restricted: bool,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
@@ -78,15 +82,36 @@ impl ProviderSpec {
         self.id == name || self.cli() == name || self.aliases.iter().any(|alias| alias == name)
     }
 
-    pub(crate) fn session_meta(&self, restricted: bool) -> Option<Value> {
+    pub(crate) fn launch_args(&self, extra: &[String]) -> Vec<String> {
+        let mut args = self.args.clone();
+        if self.extra_args_meta.is_none() {
+            args.extend_from_slice(extra);
+        }
+        args
+    }
+
+    pub(crate) fn session_meta(
+        &self,
+        restricted: bool,
+        extra: &[String],
+    ) -> Result<Option<Value>, String> {
         let lockdown = self.restricted_meta.as_ref().filter(|_| restricted);
-        match (self.meta.clone(), lockdown) {
+        let mut meta = self.meta.clone();
+        if let Some(flags) = &self.extra_args_meta
+            && let Some(flagged) = flags.meta(extra, lockdown.is_some())?
+        {
+            match &mut meta {
+                Some(meta) => overlay(meta, &flagged),
+                None => meta = Some(flagged),
+            }
+        }
+        Ok(match (meta, lockdown) {
             (Some(mut meta), Some(lockdown)) => {
                 overlay(&mut meta, lockdown);
                 Some(meta)
             }
             (meta, lockdown) => meta.or_else(|| lockdown.cloned()),
-        }
+        })
     }
 }
 
@@ -327,7 +352,7 @@ mod tests {
         for provider in &providers {
             assert!(!provider.restricted, "{}", provider.id);
             assert_eq!(
-                provider.session_meta(provider.restricted),
+                provider.session_meta(provider.restricted, &[]).unwrap(),
                 provider.meta,
                 "{}",
                 provider.id
@@ -335,10 +360,48 @@ mod tests {
             if let Some(lockdown) = &provider.restricted_meta {
                 let open = provider.meta.clone().unwrap_or(Value::Null);
                 assert!(!covers(&open, lockdown), "{}", provider.id);
-                let locked = provider.session_meta(true).unwrap();
+                let locked = provider.session_meta(true, &[]).unwrap().unwrap();
                 assert!(covers(&locked, lockdown), "{}", provider.id);
             }
         }
+    }
+
+    #[test]
+    fn the_bundled_claude_flags_become_session_options_and_stay_out_of_argv() {
+        let providers = load(Path::new("/nonexistent/providers.toml"));
+        let provider = providers
+            .iter()
+            .find(|provider| provider.extra_args_meta.is_some())
+            .unwrap();
+        let extra = split_args(
+            "--settings /home/o/zai.json --model glm-5.3-flash --effort max --add-dir /a --agent reviewer --verbose --allowed-tools Bash",
+        )
+        .unwrap();
+        assert_eq!(provider.launch_args(&extra), provider.args);
+        let open = provider.session_meta(false, &extra).unwrap().unwrap();
+        assert_eq!(
+            open["claudeCode"]["options"],
+            serde_json::json!({
+                "settings": "/home/o/zai.json",
+                "model": "glm-5.3-flash",
+                "effort": "max",
+                "additionalDirectories": ["/a"],
+                "agent": "reviewer",
+                "extraArgs": { "verbose": null, "allowed-tools": "Bash" },
+            })
+        );
+        let locked = provider.session_meta(true, &extra).unwrap().unwrap();
+        assert!(covers(&locked, provider.restricted_meta.as_ref().unwrap()));
+        assert_eq!(locked["claudeCode"]["options"]["model"], "glm-5.3-flash");
+        assert_eq!(locked["claudeCode"]["options"]["extraArgs"], Value::Null);
+    }
+
+    #[test]
+    fn a_provider_without_a_flag_mapping_forwards_the_flags_as_argv() {
+        let plain = spec("plain", "plain", &[]);
+        let extra = split_args("--model x --verbose").unwrap();
+        assert_eq!(plain.launch_args(&extra), ["--model", "x", "--verbose"]);
+        assert_eq!(plain.session_meta(false, &extra).unwrap(), None);
     }
 
     #[test]
@@ -366,7 +429,10 @@ mod tests {
             .find(|provider| provider.id == target.id)
             .unwrap();
         assert!(provider.restricted);
-        let locked = provider.session_meta(provider.restricted).unwrap();
+        let locked = provider
+            .session_meta(provider.restricted, &[])
+            .unwrap()
+            .unwrap();
         assert!(covers(&locked, target.restricted_meta.as_ref().unwrap()));
         assert_eq!(locked["owner"]["model"], "x");
         assert!(
@@ -433,6 +499,7 @@ mod tests {
             login: Vec::new(),
             meta: None,
             restricted_meta: None,
+            extra_args_meta: None,
             restricted: false,
             enabled: true,
             compaction: false,
