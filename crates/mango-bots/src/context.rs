@@ -303,6 +303,7 @@ pub(crate) fn instructions_digest() -> String {
             avatar: mango_protocol::bots::Avatar {
                 shape: String::new(),
                 color: String::new(),
+                eyes: None,
             },
             provider: String::new(),
             model: None,
@@ -1225,6 +1226,7 @@ mod tests {
             avatar: mango_protocol::bots::Avatar {
                 shape: "mug".to_owned(),
                 color: "#ff6a1a".to_owned(),
+                eyes: None,
             },
             provider: "demo".to_owned(),
             model: Some(model.to_owned()),
@@ -1448,6 +1450,7 @@ mod tests {
                 avatar: mango_protocol::bots::Avatar {
                     shape: "mug".to_owned(),
                     color: "#ff6a1a".to_owned(),
+                    eyes: None,
                 },
                 provider: "demo".to_owned(),
                 model: None,

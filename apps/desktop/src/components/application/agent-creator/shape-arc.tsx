@@ -13,6 +13,10 @@ export function shapeArcPoint(distance: number) {
   const angle = distance * .34;
   return { x: Math.sin(angle) * 210, y: Math.cos(angle) * 210 - 176 };
 }
+export const SHAPE_ARC_REACH = 2.25;
+export function shapeArcOpacity(distance: number) {
+  return Math.max(0, Math.min(1, (SHAPE_ARC_REACH - Math.abs(distance)) * 4));
+}
 
 function Shape({ config, shape }: { config: AvatarConfig; shape: AvatarConfig["foldShape"] }) {
   const localize = useTemplateCopy();
@@ -36,10 +40,9 @@ export function ShapeArc({ config, onChange }: { config: AvatarConfig; onChange:
   const move = (next: number) => { target.set(next); if (reduceMotion) spring.jump(next); };
   const center = Math.round(position);
   const slots = Array.from({ length: 9 }, (_, i) => center + i - 4);
-  const selectedSlot = slots.find(slot => shapeAt(slot) === config.foldShape);
+  const selectedSlot = slots.find(slot => shapeAt(slot) === config.foldShape && shapeArcOpacity(slot - position) > 0);
   return localize(<div role="listbox" aria-label="Avatar shape" aria-activedescendant={selectedSlot === undefined ? undefined : `${id}-${selectedSlot}`} tabIndex={0}
-    className="pointer-events-auto relative h-[126px] w-full touch-pan-y select-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring"
-    style={{ maskImage: "linear-gradient(to right, transparent, black 8%, black 92%, transparent)", clipPath: "polygon(0 0, 15% 0, 30% 36%, 50% 50%, 70% 36%, 85% 0, 100% 0, 100% 100%, 0 100%)" }}
+    className="pointer-events-auto relative h-[126px] w-full touch-pan-y select-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring"
     onKeyDown={event => {
       const step = event.key === "ArrowRight" ? inlineSign : event.key === "ArrowLeft" ? -inlineSign : event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
       if (!step && event.key !== "Home" && event.key !== "End") return;
@@ -56,8 +59,8 @@ export function ShapeArc({ config, onChange }: { config: AvatarConfig; onChange:
     onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); drag.current = null; }}
     onPointerCancel={() => { drag.current = null; }}>
     {slots.map(slot => {
-      const shape = shapeAt(slot), point = shapeArcPoint(slot - position);
-      return <div key={slot} className="pointer-events-auto absolute left-1/2 top-[35px] -ml-7 size-14" style={{ transform: `translate(${point.x * inlineSign}px, ${point.y}px)` }}>
+      const shape = shapeAt(slot), point = shapeArcPoint(slot - position), opacity = shapeArcOpacity(slot - position);
+      return <div key={slot} className={cx("pointer-events-auto absolute left-1/2 top-[35px] -ml-7 size-14", opacity === 0 && "invisible")} style={{ transform: `translate(${point.x * inlineSign}px, ${point.y}px)`, opacity }}>
         <button type="button" id={`${id}-${slot}`} role="option" aria-selected={config.foldShape === shape} aria-label={`${shape.charAt(0).toUpperCase()}${shape.slice(1)} shape`} tabIndex={-1}
           onClick={() => { if (drag.current?.moved) return; move(slot); onChange(shape); }}
           className={cx("flex size-14 cursor-grab items-center justify-center rounded-2xl outline-none transition-colors hover:bg-background-secondary-default active:cursor-grabbing", config.foldShape === shape && "bg-background-secondary-default ring-1 ring-border-button-default")}>

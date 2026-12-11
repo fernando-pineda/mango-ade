@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { FOLD_SHAPES } from "@/components/application/agent-avatar/model"
+import { EYES as EYE_LIST, FOLD_SHAPES } from "@/components/application/agent-avatar/model"
 
 import {
   AVATAR_COLORS,
@@ -9,6 +9,7 @@ import {
   avatarHex,
   avatarConfig,
   isBotActiveAvatarState,
+  resolveEyes,
   resolveSilhouette,
   type AvatarState,
 } from "./avatar-model"
@@ -84,6 +85,20 @@ describe("colors", () => {
   })
 })
 
+describe("eyes", () => {
+  it.each(EYE_LIST)("keeps the stored %s eyes", (eyes) => {
+    expect(resolveEyes(eyes)).toBe(eyes)
+  })
+
+  it.each([undefined, null, "", "sparkly"])("falls back to neutral eyes for %j", (eyes) => {
+    expect(resolveEyes(eyes)).toBe("neutral")
+  })
+
+  it("starts new agents on neutral eyes", () => {
+    expect(DEFAULT_AVATAR.eyes).toBe("neutral")
+  })
+})
+
 describe("states", () => {
   const EYES: Record<AvatarState, string> = {
     idle: "neutral",
@@ -96,6 +111,15 @@ describe("states", () => {
 
   it.each(Object.entries(EYES))("shows the %s state with %s eyes", (state, eyes) => {
     expect(avatarConfig(DEFAULT_AVATAR, state as AvatarState)).toMatchObject({ eyes, family: "fold", lookAt: "wander" })
+  })
+
+  it("shows the chosen eyes while idle and keeps the active states expressive", () => {
+    const winking = { ...DEFAULT_AVATAR, eyes: "wink" }
+
+    expect(avatarConfig(winking, "idle").eyes).toBe("wink")
+    for (const [state, eyes] of Object.entries(EYES).filter(([state]) => state !== "idle")) {
+      expect(avatarConfig(winking, state as AvatarState).eyes).toBe(eyes)
+    }
   })
 
   it("counts thinking and working as active", () => {

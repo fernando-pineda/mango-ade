@@ -12,7 +12,7 @@ import type { PlaceId } from "@/lib/ipc"
 import { cx } from "@/utils/cx"
 import { settingsSectionStore, viewStore } from "@/state/view"
 
-import { AVATAR_COLORS, DEFAULT_AVATAR, avatarConfig, avatarHex } from "./avatar-model"
+import { AVATAR_COLORS, DEFAULT_AVATAR, avatarConfig, avatarHex, resolveEyes } from "./avatar-model"
 import { botEditorStore, botSidebarStore, usableProviders } from "./store"
 import { saveBot, type Bot, type BotSpec, type Provider } from "./ipc"
 
@@ -20,6 +20,7 @@ export type BotFormFields = {
   name: string
   shape: string
   color: string
+  eyes: string
   provider: string
   soul: string
   workspace: string
@@ -30,7 +31,7 @@ export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): Bot
   const kept = editing?.spec.provider === fields.provider ? editing.spec : null
   return {
     name: fields.name.trim(),
-    avatar: { shape: fields.shape, color: fields.color },
+    avatar: { shape: fields.shape, color: fields.color, eyes: fields.eyes },
     provider: fields.provider,
     model: kept?.model ?? null,
     effort: kept?.effort ?? null,
@@ -46,6 +47,7 @@ export function specChanged(saved: BotSpec, next: BotSpec): boolean {
     saved.name !== next.name ||
     saved.avatar.shape !== next.avatar.shape ||
     saved.avatar.color !== next.avatar.color ||
+    resolveEyes(saved.avatar.eyes) !== resolveEyes(next.avatar.eyes) ||
     saved.provider !== next.provider ||
     saved.soul !== next.soul ||
     (saved.workspace ?? null) !== next.workspace ||
@@ -125,6 +127,7 @@ export function BotForm({
   const [name, setName] = useState(editing?.spec.name ?? "")
   const [shape, setShape] = useState(editing?.spec.avatar.shape ?? DEFAULT_AVATAR.shape)
   const [color, setColor] = useState(editing?.spec.avatar.color ?? DEFAULT_AVATAR.color)
+  const [eyes, setEyes] = useState<string>(resolveEyes(editing?.spec.avatar.eyes))
   const [provider, setProvider] = useState(editing?.spec.provider ?? firstUsable(providers))
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
@@ -133,11 +136,11 @@ export function BotForm({
   const [error, setError] = useState<string | null>(null)
   const close = useModalClose()
   const id = useId()
-  const config = useMemo(() => avatarConfig({ shape, color }, "idle"), [shape, color])
+  const config = useMemo(() => avatarConfig({ shape, color, eyes }, "idle"), [shape, color, eyes])
   const home = usePlaceHome(place)
   const chosen = providers.find((candidate) => candidate.id === provider)
   const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
-  const spec = botSpecFromForm(editing, { name, shape, color, provider, soul, workspace, extraArgs })
+  const spec = botSpecFromForm(editing, { name, shape, color, eyes, provider, soul, workspace, extraArgs })
   const changed = editing === null || specChanged(editing.spec, spec)
   const ready = name.trim() !== "" && chosen?.status.state === "ready" && changed && !busy
 
@@ -169,6 +172,7 @@ export function BotForm({
           label={name.trim() === "" ? "New agent" : name.trim()}
           swatches={AVATAR_COLORS}
           onColorChange={setColor}
+          onEyesChange={setEyes}
           onShapeChange={setShape}
         >
           <AgentCreatorCard>

@@ -5,6 +5,7 @@ import type { AvatarConfig } from "@/components/application/agent-avatar/model"
 import { ColorWell } from "@/components/base/color-picker/color-picker"
 import { cx } from "@/utils/cx"
 
+import { EmotionPicker } from "./emotion-picker"
 import { ShapeArc } from "./shape-arc"
 
 const RAINBOW = "conic-gradient(from 90deg, hsl(0 85% 65%), hsl(60 85% 60%), hsl(120 70% 55%), hsl(180 75% 55%), hsl(240 80% 68%), hsl(300 75% 65%), hsl(360 85% 65%))"
@@ -17,6 +18,7 @@ export function AgentCreator({
   label,
   swatches,
   onShapeChange,
+  onEyesChange,
   onColorChange,
   children,
 }: {
@@ -25,6 +27,7 @@ export function AgentCreator({
   label: string
   swatches: readonly AgentCreatorSwatch[]
   onShapeChange: (shape: AvatarConfig["foldShape"]) => void
+  onEyesChange: (eyes: AvatarConfig["eyes"]) => void
   onColorChange: (color: string) => void
   children: ReactNode
 }) {
@@ -32,9 +35,12 @@ export function AgentCreator({
   const custom = !swatches.some((swatch) => swatch.color.toLowerCase() === chosen)
   return (
     <div className="flex flex-col" data-agent-creator="">
-      <div className="relative h-[280px] shrink-0 overflow-hidden">
-        <div className="pointer-events-none absolute left-1/2 top-[14px] -translate-x-1/2">
-          <AgentAvatar config={config} label={`${label}, live avatar preview`} size={150} />
+      <div className="relative -mx-4 h-[360px] shrink-0 overflow-hidden" data-agent-creator-stage="">
+        <div className="pointer-events-none absolute left-1/2 top-[30px] z-10 -translate-x-1/2">
+          <EmotionPicker config={config} onChange={onEyesChange} />
+        </div>
+        <div className="pointer-events-none absolute left-1/2 top-[83px] -translate-x-1/2">
+          <AgentAvatar config={config} label={`${label}, live avatar preview`} size={162} />
         </div>
         <div className="pointer-events-none absolute inset-x-0 bottom-0">
           <ShapeArc config={config} onChange={onShapeChange} />

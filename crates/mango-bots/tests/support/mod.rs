@@ -277,6 +277,7 @@ pub fn bot_spec(name: &str) -> BotSpec {
         avatar: Avatar {
             shape: "circle".to_owned(),
             color: "#22c55e".to_owned(),
+            eyes: None,
         },
         provider: "fake".to_owned(),
         model: None,

@@ -1,4 +1,4 @@
-import { FOLD_CONFIG, FOLD_SHAPES, type AvatarConfig } from "@/components/application/agent-avatar/model"
+import { EYES, FOLD_CONFIG, FOLD_SHAPES, type AvatarConfig } from "@/components/application/agent-avatar/model"
 
 import type { BotSpec } from "./ipc"
 
@@ -66,6 +66,10 @@ function isSilhouette(shape: string): shape is Silhouette {
   return (FOLD_SHAPES as readonly string[]).includes(shape)
 }
 
+function isEyes(eyes: string): eyes is AvatarConfig["eyes"] {
+  return (EYES as readonly string[]).includes(eyes)
+}
+
 function hashOf(text: string): number {
   let hash = 0x811c9dc5
   for (let index = 0; index < text.length; index++) {
@@ -79,6 +83,11 @@ export const AVATAR_COLORS = PALETTE.map(({ name, hue, saturation }) => ({ color
 export const DEFAULT_AVATAR: BotSpec["avatar"] = {
   shape: FOLD_CONFIG.foldShape,
   color: AVATAR_COLORS.find((swatch) => swatch.name === "Orange")?.color ?? "#ff9d4a",
+  eyes: EYES_BY_STATE.idle,
+}
+
+export function resolveEyes(eyes?: string | null): AvatarConfig["eyes"] {
+  return eyes != null && isEyes(eyes) ? eyes : EYES_BY_STATE.idle
 }
 
 export function resolveSilhouette(shape: string): Silhouette {
@@ -99,7 +108,7 @@ export function avatarConfig(avatar: BotSpec["avatar"], state: AvatarState): Ava
     ...FOLD_CONFIG,
     ...avatarAppearance(avatar.color),
     foldShape: resolveSilhouette(avatar.shape),
-    eyes: EYES_BY_STATE[state],
+    eyes: state === "idle" ? resolveEyes(avatar.eyes) : EYES_BY_STATE[state],
   }
 }
 

@@ -42,6 +42,7 @@ const FIELDS: BotFormFields = {
   name: "  Pip  ",
   shape: "mug",
   color: "#ff6a1a",
+  eyes: "wink",
   provider: "demo",
   soul: "Cheerful.",
   workspace: "",
@@ -89,6 +90,21 @@ describe("BotForm", () => {
     }
     expect(html).toContain('aria-label="Custom avatar color"')
     for (const absent of ["Voice", "Language", "Emotion", "Speed"]) expect(html).not.toContain(absent)
+  })
+
+  it("offers the sixteen eye expressions around the avatar and presses the stored one", () => {
+    const html = render(bot({ avatar: { shape: "star", color: "#ff6a1a", eyes: "wink" } }))
+
+    expect(html).toContain('aria-label="Avatar eyes"')
+    expect(html.match(/data-eyes="/g)).toHaveLength(16)
+    expect(html).toContain('aria-pressed="true" data-eyes="wink"')
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1)
+  })
+
+  it.each([undefined, null, "sparkly"])("presses the neutral eyes when the stored eyes are %j", (eyes) => {
+    const html = render(bot({ avatar: { shape: "star", color: "#ff6a1a", eyes } }))
+
+    expect(html).toContain('aria-pressed="true" data-eyes="neutral"')
   })
 
   it("starts new agents on the default silhouette and color", () => {
@@ -158,7 +174,7 @@ describe("botSpecFromForm", () => {
 
     expect(spec).toEqual({
       name: "Pip",
-      avatar: { shape: "mug", color: "#ff6a1a" },
+      avatar: { shape: "mug", color: "#ff6a1a", eyes: "wink" },
       provider: "demo",
       model: null,
       effort: null,
@@ -194,10 +210,11 @@ describe("botSpecFromForm", () => {
 describe("specChanged", () => {
   it("ignores an untouched form and notices each edited field", () => {
     const saved = bot({ workspace: null }).spec
-    const fields = { name: saved.name, shape: saved.avatar.shape, color: saved.avatar.color, provider: saved.provider, soul: saved.soul, workspace: "", extraArgs: "" }
+    const fields = { name: saved.name, shape: saved.avatar.shape, color: saved.avatar.color, eyes: "neutral", provider: saved.provider, soul: saved.soul, workspace: "", extraArgs: "" }
     expect(specChanged(saved, botSpecFromForm(bot({ workspace: null }), fields))).toBe(false)
     expect(specChanged({ ...saved, workspace: undefined }, botSpecFromForm(bot(), fields))).toBe(false)
-    for (const edit of [{ name: "Other" }, { shape: "heart" }, { color: "#2f7d6b" }, { provider: "other" }, { soul: "Loud." }, { workspace: "/srv" }, { extraArgs: "--x" }]) {
+    expect(specChanged({ ...saved, avatar: { ...saved.avatar, eyes: null } }, botSpecFromForm(bot(), fields))).toBe(false)
+    for (const edit of [{ name: "Other" }, { shape: "heart" }, { color: "#2f7d6b" }, { eyes: "happy" }, { provider: "other" }, { soul: "Loud." }, { workspace: "/srv" }, { extraArgs: "--x" }]) {
       expect(specChanged(saved, botSpecFromForm(bot(), { ...fields, ...edit }))).toBe(true)
     }
   })
