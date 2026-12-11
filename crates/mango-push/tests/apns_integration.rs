@@ -699,5 +699,6 @@ fn test_avatar() -> Avatar {
     Avatar {
         shape: "heart".to_owned(),
         color: "#7fa2f5".to_owned(),
+        eyes: None,
     }
 }

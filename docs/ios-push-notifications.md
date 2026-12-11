@@ -6,7 +6,7 @@ Push notifications are sent for:
 - Main agent sessions (`parent == None`) transitioning to `Waiting` or `Done` (skipped when actively viewed on mobile).
 - Bot replies to the owner: completion or failure of a turn that answers an owner message, and incoming bot calls. Worker reports (`mango report`), waiting-worker alerts, peer-bot messages and the bot turns they trigger never notify.
 
-Each alert is titled with the agent's name. Bot alerts also carry `bot_name`, `place`, `bot` and `avatar` (`{ shape, color }`) next to `aps`, with `mutable-content: 1`, so the Notification Service Extension can draw the agent's paper avatar.
+Each alert is titled with the agent's name. Bot alerts also carry `bot_name`, `place`, `bot` and `avatar` (`{ shape, color, eyes }`) next to `aps`, with `mutable-content: 1`, so the Notification Service Extension can draw the agent's paper avatar.
 
 If APNs is not configured, the daemon still accepts device registrations over `FamilyId::PUSH` (`FamilyId(8)`) and reports `configured: false`.
 
@@ -60,7 +60,7 @@ Any field can be overridden via environment variables (useful for deployments or
 
 ## 4. Agent avatar and name on the phone (Notification Service Extension)
 
-`apps/desktop/src-tauri/ios/MangoNotificationService` is a Notification Service Extension. For a bot alert it renders the agent's paper avatar (`AgentAvatarRenderer.swift`, the same silhouette, color and eyes as the app) and turns the alert into a Communication Notification (`INSendMessageIntent` with the agent as sender), so iOS shows the agent's avatar and name instead of the Mango icon. If iOS rejects the intent, it attaches the avatar as a thumbnail instead.
+`apps/desktop/src-tauri/ios/MangoNotificationService` is a Notification Service Extension. For a bot alert it renders the agent's paper avatar (`AgentAvatarRenderer.swift`, the same silhouette and color as the app, with the finished expression) and turns the alert into a Communication Notification (`INSendMessageIntent` with the agent as sender), so iOS shows the agent's avatar and name instead of the Mango icon. If iOS rejects the intent, it attaches the avatar as a thumbnail instead.
 
 The extension is off by default, so TestFlight builds signed with the single `app.mango.ios` profile keep working. Turn it on only after these Apple Developer Portal steps:
 
