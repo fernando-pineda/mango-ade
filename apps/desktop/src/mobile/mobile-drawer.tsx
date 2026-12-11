@@ -38,7 +38,7 @@ import { indicatorState } from "@/sidebar/session-row"
 import { SidebarTabs, sidebarPanelId, sidebarTabId } from "@/sidebar/sidebar-tabs"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
-import { viewStore, type View } from "@/state/view"
+import { toggleView, viewStore, type View } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 import { TasksSidebar } from "@/tasks/tasks-sidebar"
 import { useTaskBoard } from "@/tasks/use-task-board"
@@ -632,7 +632,8 @@ function MobileDrawerContent({
                       data-mobile-nav={id}
                       type="button"
                       onClick={() => {
-                        viewStore.set(id)
+                        if (id === "vault") toggleView(id)
+                        else viewStore.set(id)
                         onClose()
                       }}
                     >

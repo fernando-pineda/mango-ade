@@ -522,6 +522,44 @@ describe("mobile offline resilience", () => {
     }
   })
 
+  it("returns to the previous Agents view from Tasks and Vault in the drawer", async () => {
+    const harness = createDomHarness()
+    shownBotStore.set({ place: "host", bot: HOST_BOT.id })
+    viewStore.set("bots")
+    const root = createRoot(harness.container)
+    const press = async (predicate: (el: StubEl) => boolean) => {
+      await act(async () => {
+        harness.find(predicate)?.click()
+        await flush()
+      })
+    }
+    const tab = (id: string) => (el: StubEl) => el.getAttribute("data-sidebar-tab") === id
+    const nav = (id: string) => (el: StubEl) => el.getAttribute("data-mobile-nav") === id
+
+    try {
+      await act(async () => {
+        root.render(<MobileDrawer activeSessionKey={null} hostConfigured open onClose={() => {}} onSelectSession={() => {}} />)
+        await flush()
+      })
+
+      await press(tab("tasks"))
+      expect(viewStore.get()).toBe("tasks")
+      await press(tab("agents"))
+      expect(viewStore.get()).toBe("bots")
+      expect(shownBotStore.get()).toEqual({ place: "host", bot: HOST_BOT.id })
+
+      await press(nav("vault"))
+      expect(viewStore.get()).toBe("vault")
+      await press(nav("vault"))
+      expect(viewStore.get()).toBe("bots")
+    } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+    }
+  })
+
   it("shows a Reconnect action in the agent view and drawer when the Host drops or stalls, and asks the backend to reconnect", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     const harness = createDomHarness()
