@@ -254,6 +254,120 @@ pub struct Metric {
     pub tone: Option<Tone>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct UiNumber(pub f64);
+
+impl PartialEq for UiNumber {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for UiNumber {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiSky {
+    Sunny,
+    Cloudy,
+    Rain,
+    Snow,
+    Storm,
+    Fog,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiWeatherCondition {
+    Sunny,
+    PartlyCloudy,
+    Cloudy,
+    Rain,
+    Storm,
+    Snow,
+    Fog,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiWeatherDay {
+    pub day: String,
+    pub name: String,
+    pub condition: UiWeatherCondition,
+    pub high: UiNumber,
+    pub low: UiNumber,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiWeatherHour {
+    pub hour: u8,
+    pub temperature: UiNumber,
+    pub precipitation: u8,
+    pub wind: UiNumber,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiWeather {
+    pub sky: UiSky,
+    pub place: String,
+    pub time: String,
+    pub temperature: UiNumber,
+    pub summary: String,
+    pub high: UiNumber,
+    pub low: UiNumber,
+    pub precipitation: u8,
+    pub humidity: u8,
+    pub wind: UiNumber,
+    pub days: Vec<UiWeatherDay>,
+    pub hours: Vec<UiWeatherHour>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiPlace {
+    pub name: String,
+    pub lat: UiNumber,
+    pub lng: UiNumber,
+    pub address: Option<String>,
+    pub category: Option<String>,
+    pub rating: Option<UiNumber>,
+    pub description: Option<String>,
+    pub url: Option<String>,
+    pub photo: Option<MediaSource>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiSelect {
+    Single,
+    Multiple,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiOption {
+    pub value: String,
+    pub label: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiQuestion {
+    pub id: String,
+    pub question: String,
+    pub select: UiSelect,
+    pub options: Vec<UiOption>,
+    pub other: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiChartKind {
+    Area,
+    Bar,
+    Ranked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiSeries {
+    pub label: String,
+    pub values: Vec<UiNumber>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiComponent {
     Image {
@@ -281,17 +395,39 @@ pub enum UiComponent {
         title: String,
         body: String,
     },
+    Weather {
+        forecast: UiWeather,
+    },
+    PlacesMap {
+        title: Option<String>,
+        places: Vec<UiPlace>,
+    },
+    Questionnaire {
+        title: Option<String>,
+        questions: Vec<UiQuestion>,
+    },
+    Chart {
+        chart: UiChartKind,
+        title: Option<String>,
+        labels: Vec<String>,
+        series: Vec<UiSeries>,
+    },
+    Progress {
+        title: Option<String>,
+        steps: Vec<String>,
+        completed: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotSettings {
-    pub composable_ui: bool,
+    pub generative_ui: bool,
 }
 
 impl Default for BotSettings {
     fn default() -> Self {
         Self {
-            composable_ui: true,
+            generative_ui: true,
         }
     }
 }
@@ -1238,7 +1374,7 @@ mod tests {
             (BotsRequest::Settings, 32),
             (
                 BotsRequest::SetSettings(BotSettings {
-                    composable_ui: false,
+                    generative_ui: false,
                 }),
                 33,
             ),
@@ -1262,7 +1398,7 @@ mod tests {
                 response
             );
         }
-        assert!(BotSettings::default().composable_ui);
+        assert!(BotSettings::default().generative_ui);
         let component = UiComponent::Carousel {
             title: Some("Evidence".to_owned()),
             items: vec![UiMedia {
@@ -1439,5 +1575,106 @@ mod tests {
             assert_eq!(WorkTaskPriority::parse(priority.as_str()), Some(priority));
         }
         assert_eq!(WorkTaskStatus::parse("doing"), None);
+    }
+
+    #[test]
+    fn generative_ui_components_are_appended_after_the_callout() {
+        let callout = UiComponent::Callout {
+            tone: Tone::Info,
+            title: "t".to_owned(),
+            body: "b".to_owned(),
+        };
+        assert_eq!(postcard::to_stdvec(&callout).unwrap()[0], 5);
+        let components = [
+            UiComponent::Weather {
+                forecast: UiWeather {
+                    sky: UiSky::Rain,
+                    place: "Oslo".to_owned(),
+                    time: "Monday 15:32".to_owned(),
+                    temperature: UiNumber(-2.5),
+                    summary: "Light rain".to_owned(),
+                    high: UiNumber(1.0),
+                    low: UiNumber(-4.0),
+                    precipitation: 80,
+                    humidity: 91,
+                    wind: UiNumber(14.0),
+                    days: vec![UiWeatherDay {
+                        day: "Mon".to_owned(),
+                        name: "Monday".to_owned(),
+                        condition: UiWeatherCondition::PartlyCloudy,
+                        high: UiNumber(1.0),
+                        low: UiNumber(-4.0),
+                    }],
+                    hours: vec![UiWeatherHour {
+                        hour: 12,
+                        temperature: UiNumber(0.5),
+                        precipitation: 60,
+                        wind: UiNumber(12.0),
+                    }],
+                },
+            },
+            UiComponent::PlacesMap {
+                title: Some("Coffee".to_owned()),
+                places: vec![UiPlace {
+                    name: "Tim Wendelboe".to_owned(),
+                    lat: UiNumber(59.9233),
+                    lng: UiNumber(10.7564),
+                    address: Some("Grüners gate 1".to_owned()),
+                    category: Some("Cafe".to_owned()),
+                    rating: Some(UiNumber(4.7)),
+                    description: None,
+                    url: Some("https://timwendelboe.no".to_owned()),
+                    photo: Some(MediaSource::Attachment {
+                        id: "1-0-cafe.jpg".to_owned(),
+                        mime_type: "image/jpeg".to_owned(),
+                        size: 4,
+                    }),
+                }],
+            },
+            UiComponent::Questionnaire {
+                title: None,
+                questions: vec![UiQuestion {
+                    id: "scope".to_owned(),
+                    question: "Which scope?".to_owned(),
+                    select: UiSelect::Multiple,
+                    options: vec![UiOption {
+                        value: "api".to_owned(),
+                        label: "API".to_owned(),
+                        description: Some("Server only".to_owned()),
+                    }],
+                    other: true,
+                }],
+            },
+            UiComponent::Chart {
+                chart: UiChartKind::Bar,
+                title: Some("Builds".to_owned()),
+                labels: vec!["Mon".to_owned(), "Tue".to_owned()],
+                series: vec![UiSeries {
+                    label: "Minutes".to_owned(),
+                    values: vec![UiNumber(3.5), UiNumber(2.25)],
+                }],
+            },
+            UiComponent::Progress {
+                title: Some("Release".to_owned()),
+                steps: vec!["Build".to_owned(), "Ship".to_owned()],
+                completed: 1,
+            },
+        ];
+        for (offset, component) in components.into_iter().enumerate() {
+            let encoded = postcard::to_stdvec(&component).unwrap();
+            assert_eq!(usize::from(encoded[0]), 6 + offset, "{component:?}");
+            assert_eq!(
+                postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
+                component
+            );
+            let part = Part::Ui(component);
+            let encoded = postcard::to_stdvec(&part).unwrap();
+            assert_eq!(postcard::from_bytes::<Part>(&encoded).unwrap(), part);
+        }
+        let old = postcard::to_stdvec(&BotSettings {
+            generative_ui: false,
+        })
+        .unwrap();
+        assert_eq!(old, vec![0]);
     }
 }

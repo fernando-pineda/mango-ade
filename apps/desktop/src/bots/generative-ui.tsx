@@ -1,40 +1,41 @@
-import {
-  RiAlertLine,
-  RiCheckboxCircleLine,
-  RiErrorWarningLine,
-  RiImageLine,
-  RiInformationLine,
-  RiLightbulbLine,
-  type RemixiconComponentType,
-} from "@remixicon/react"
-import { useState, type ReactNode } from "react"
+import { RiAlertFill, RiBarChart2Line, RiImageLine } from "@remixicon/react"
+import { lazy, Suspense, useState, type ReactNode } from "react"
 
-import { Chip, type ChipColor } from "@/components/base/badges/chip"
+import { AgentProgress } from "@/components/application/agent-progress/agent-progress"
+import { StatCards, type Stat } from "@/components/application/dashboard/stat-cards"
+import { Questionnaire, type QuestionnaireAnswers } from "@/components/application/questionnaire/questionnaire"
 import { Carousel, CarouselItem } from "@/components/base/carousel/carousel"
 import { Modal, ModalBody, ModalHeader } from "@/components/base/modal/modal"
+import { Notification, type NotificationStatus } from "@/components/base/notification/notification"
 import { Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from "@/components/base/table/table"
-import { NoticeCard, type NoticeTone } from "@/components/notice-card"
 import type { PlaceId } from "@/lib/ipc"
 
 import { useMediaUrl } from "./attachment-url"
-import type { MediaSource, Tone, UiComponent, UiMedia } from "./ipc"
+import { chatsStore, isChatBusy, queueChat, sendChat } from "./chat-store"
+import { GenerativeUiFallback } from "./generative-ui-fallback"
+import type { MediaSource, Outgoing, Tone, UiComponent, UiMedia } from "./ipc"
+import { botKey } from "./store"
 
 type MediaOwner = { place: PlaceId; bot: number }
 
-const CHIP_TONES: Record<Tone, ChipColor> = {
+const GenerativeUiChart = lazy(() => import("./generative-ui-chart"))
+const GenerativeUiWeather = lazy(() => import("./generative-ui-weather"))
+const GenerativeUiPlaces = lazy(() => import("./generative-ui-places"))
+
+const DELTA_COLORS: Record<Tone, Stat["deltaColor"]> = {
   neutral: "neutral",
-  info: "blue",
+  info: "neutral",
   success: "lime",
-  warning: "yellow",
+  warning: "neutral",
   danger: "rose",
 }
 
-const NOTICE_TONES: Record<Tone, { tone: NoticeTone; icon: RemixiconComponentType }> = {
-  neutral: { tone: "neutral", icon: RiLightbulbLine },
-  info: { tone: "information", icon: RiInformationLine },
-  success: { tone: "success", icon: RiCheckboxCircleLine },
-  warning: { tone: "warning", icon: RiAlertLine },
-  danger: { tone: "error", icon: RiErrorWarningLine },
+const NOTIFICATION_STATUS: Record<Tone, NotificationStatus> = {
+  neutral: "neutral",
+  info: "information",
+  success: "success",
+  warning: "neutral",
+  danger: "error",
 }
 
 function Frame({ kind, title, caption, children }: { kind?: UiComponent["kind"]; title?: string; caption?: string; children: ReactNode }) {
@@ -116,21 +117,16 @@ function Metrics({ title, items }: Extract<UiComponent, { kind: "metrics" }>) {
   return (
     <section className="flex min-w-0 flex-col gap-2" data-ui="metrics">
       {title === undefined ? null : <h3 className="text-body-2-medium text-text-primary">{title}</h3>}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {items.map((item, index) => (
-          <div key={`${item.label}-${String(index)}`} className="flex min-w-0 flex-col gap-0.5 rounded-2xl bg-background-secondary-default p-3" data-metric={item.label}>
-            <p className="truncate text-body-2-medium text-text-secondary">{item.label}</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="min-w-0 text-title-3-medium text-text-primary tabular-nums [overflow-wrap:anywhere]">{item.value}</p>
-              {item.delta === undefined ? null : (
-                <Chip color={CHIP_TONES[item.tone ?? "neutral"]} variant="caption">
-                  {item.delta}
-                </Chip>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
+      <StatCards
+        columns={items.length === 1 ? 1 : 2}
+        stats={items.map((item) => ({
+          icon: RiBarChart2Line,
+          label: item.label,
+          value: item.value,
+          delta: item.delta ?? "",
+          deltaColor: DELTA_COLORS[item.tone ?? "neutral"],
+        }))}
+      />
     </section>
   )
 }
@@ -164,21 +160,85 @@ function DataTable({ title, columns, rows }: Extract<UiComponent, { kind: "table
 }
 
 function Callout({ tone, title, body }: Extract<UiComponent, { kind: "callout" }>) {
-  const look = NOTICE_TONES[tone]
   return (
-    <NoticeCard
-      className="shadow-card"
+    <Notification
+      className="max-w-full"
       data-ui="callout"
       data-ui-tone={tone}
       description={<span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{body}</span>}
-      icon={look.icon}
+      dismissible={false}
+      icon={tone === "warning" ? RiAlertFill : undefined}
+      status={NOTIFICATION_STATUS[tone]}
       title={title}
-      tone={look.tone}
     />
   )
 }
 
-export function ComposableUi({ place, bot, component }: MediaOwner & { component: UiComponent }) {
+export function answersText(questions: Questions["questions"], answers: QuestionnaireAnswers): string {
+  return questions
+    .map((question) => {
+      const answer = answers[question.id]
+      const labels = (answer?.values ?? []).map((value) => question.options.find((option) => option.value === value)?.label ?? value)
+      const other = answer?.other?.trim() ?? ""
+      const picked = other === "" ? labels : [...labels, other]
+      return `${question.question}\n${picked.length === 0 ? "(no answer)" : picked.join(", ")}`
+    })
+    .join("\n\n")
+}
+
+type Questions = Extract<UiComponent, { kind: "questionnaire" }>
+
+function useAnswered(owner: MediaOwner, component: Questions): boolean {
+  return chatsStore.use((chats) => {
+    const messages = chats.get(botKey(owner.place, owner.bot))?.messages ?? []
+    const index = messages.findIndex((message) => message.parts.some((part) => part.type === "ui" && part.component === component))
+    return index >= 0 && messages.slice(index + 1).some((message) => message.role === "user")
+  })
+}
+
+function submit(owner: MediaOwner, outgoing: Outgoing): Promise<void> {
+  const chat = chatsStore.get().get(botKey(owner.place, owner.bot))
+  return chat !== undefined && isChatBusy(chat) ? queueChat(owner.place, owner.bot, outgoing, false) : sendChat(owner.place, owner.bot, outgoing)
+}
+
+function QuestionnaireCard({ owner, component }: { owner: MediaOwner; component: Questions }) {
+  const answered = useAnswered(owner, component)
+  const [state, setState] = useState<{ sent: boolean; error: string | null }>({ sent: false, error: null })
+  if (answered || state.sent) {
+    return <Notification data-ui="questionnaire" description="Your answers went back to the agent." dismissible={false} status="success" title={component.title ?? "Answers sent"} />
+  }
+  return (
+    <section className="flex min-w-0 flex-col gap-2" data-ui="questionnaire">
+      {component.title === undefined ? null : <h3 className="text-body-2-medium text-text-primary">{component.title}</h3>}
+      <Questionnaire
+        questions={component.questions.map((question) => ({
+          id: question.id,
+          question: question.question,
+          select: question.select,
+          options: question.options,
+          other: question.other,
+        }))}
+        onComplete={(answers) => {
+          setState({ sent: true, error: null })
+          submit(owner, { text: answersText(component.questions, answers), images: [], videos: [], files: [] }).catch((failure: unknown) => {
+            setState({ sent: false, error: String(failure) })
+          })
+        }}
+      />
+      {state.error === null ? null : (
+        <p className="text-caption-1-regular text-text-destructive" role="alert">
+          Could not send your answers: {state.error}
+        </p>
+      )}
+    </section>
+  )
+}
+
+function Lazy({ kind, children }: { kind: UiComponent["kind"]; children: ReactNode }) {
+  return <Suspense fallback={<GenerativeUiFallback kind={kind} />}>{children}</Suspense>
+}
+
+export function GenerativeUi({ place, bot, component }: MediaOwner & { component: UiComponent }) {
   const owner = { place, bot }
   switch (component.kind) {
     case "image":
@@ -214,5 +274,36 @@ export function ComposableUi({ place, bot, component }: MediaOwner & { component
       return <DataTable {...component} />
     case "callout":
       return <Callout {...component} />
+    case "progress":
+      return (
+        <section className="flex min-w-0 flex-col gap-2" data-ui="progress">
+          {component.title === undefined ? null : <h3 className="text-body-2-medium text-text-primary">{component.title}</h3>}
+          <AgentProgress completed={component.completed} steps={component.steps} />
+        </section>
+      )
+    case "questionnaire":
+      return <QuestionnaireCard component={component} owner={owner} />
+    case "chart":
+      return (
+        <div className="min-w-0" data-ui="chart" data-ui-chart={component.chart}>
+          <Lazy kind="chart">
+            <GenerativeUiChart {...component} />
+          </Lazy>
+        </div>
+      )
+    case "weather":
+      return (
+        <div className="min-w-0" data-ui="weather">
+          <Lazy kind="weather">
+            <GenerativeUiWeather {...component} />
+          </Lazy>
+        </div>
+      )
+    case "places_map":
+      return (
+        <Lazy kind="places_map">
+          <GenerativeUiPlaces owner={owner} {...component} />
+        </Lazy>
+      )
   }
 }

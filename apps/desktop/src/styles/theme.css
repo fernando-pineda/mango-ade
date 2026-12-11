@@ -426,6 +426,23 @@
   --gradient-button-danger-hover:     linear-gradient(180deg, var(--color-red-400) 0%, var(--color-red-500) 100%);
   --gradient-button-danger-active:    linear-gradient(180deg, var(--color-red-600) 0%, var(--color-red-700) 100%);
   --gradient-button-danger-disabled:  linear-gradient(180deg, var(--color-red-100) 0%, var(--color-red-200) 100%);
+
+  --color-map-glass-background:   color-mix(in srgb, var(--color-white) 80%, transparent);
+  --color-map-glass-border:       var(--color-white);
+  --color-map-control-background: color-mix(in srgb, var(--color-white) 60%, transparent);
+  --color-map-control-foreground: var(--color-neutral-950);
+  --color-map-pin-background:     color-mix(in srgb, var(--color-accent-100) 42%, transparent);
+  --color-map-pin-foreground:     var(--color-black);
+  --color-map-pin-edge:           color-mix(in srgb, var(--color-white) 60%, transparent);
+  --color-map-action-foreground:  var(--color-accent-600);
+  --color-map-panel-background:   var(--color-white);
+  --color-map-panel-well:         var(--color-gray-100);
+  --color-map-panel-border:       var(--color-neutral-200);
+  --color-map-panel-border-hover: var(--color-neutral-300);
+  --color-map-panel-rule:         var(--color-neutral-200);
+  --color-map-rating:             var(--color-amber-400);
+  --color-map-rating-empty:       var(--color-gray-200);
+  --color-map-rating-ink:         var(--color-gray-800);
 }
 
 .dark {
@@ -638,6 +655,22 @@
   --color-chart-neutral: var(--color-neutral-800);
   --color-chart-agents-bar:        var(--color-purple-500);
   --color-chart-agents-bar-active: var(--color-purple-600);
+
+  --color-map-glass-background:   color-mix(in srgb, var(--color-neutral-900) 80%, transparent);
+  --color-map-glass-border:       color-mix(in srgb, var(--color-white) 10%, transparent);
+  --color-map-control-background: color-mix(in srgb, var(--color-neutral-900) 60%, transparent);
+  --color-map-control-foreground: var(--color-neutral-50);
+  --color-map-pin-background:     color-mix(in srgb, var(--color-neutral-900) 60%, transparent);
+  --color-map-pin-foreground:     var(--color-white);
+  --color-map-pin-edge:           color-mix(in srgb, var(--color-white) 28%, transparent);
+  --color-map-action-foreground:  var(--color-accent-300);
+  --color-map-panel-background:   var(--color-neutral-925);
+  --color-map-panel-well:         color-mix(in srgb, var(--color-neutral-800) 45%, var(--color-neutral-900));
+  --color-map-panel-border:       color-mix(in srgb, var(--color-white) 8%, transparent);
+  --color-map-panel-border-hover: color-mix(in srgb, var(--color-white) 16%, transparent);
+  --color-map-panel-rule:         color-mix(in srgb, var(--color-white) 5%, transparent);
+  --color-map-rating-empty:       var(--color-neutral-700);
+  --color-map-rating-ink:         var(--color-neutral-100);
 }
 
 /* Non-default accents (data-accent set by the accent engine) can land on a
@@ -840,6 +873,23 @@
   --color-chart-9-active: var(--color-chart-9-active);
   --color-chart-agents-bar:        var(--color-chart-agents-bar);
   --color-chart-agents-bar-active: var(--color-chart-agents-bar-active);
+
+  --color-map-glass-background: var(--color-map-glass-background);
+  --color-map-glass-border: var(--color-map-glass-border);
+  --color-map-control-background: var(--color-map-control-background);
+  --color-map-control-foreground: var(--color-map-control-foreground);
+  --color-map-pin-background: var(--color-map-pin-background);
+  --color-map-pin-foreground: var(--color-map-pin-foreground);
+  --color-map-pin-edge: var(--color-map-pin-edge);
+  --color-map-action-foreground: var(--color-map-action-foreground);
+  --color-map-panel-background: var(--color-map-panel-background);
+  --color-map-panel-well: var(--color-map-panel-well);
+  --color-map-panel-border: var(--color-map-panel-border);
+  --color-map-panel-border-hover: var(--color-map-panel-border-hover);
+  --color-map-panel-rule: var(--color-map-panel-rule);
+  --color-map-rating: var(--color-map-rating);
+  --color-map-rating-empty: var(--color-map-rating-empty);
+  --color-map-rating-ink: var(--color-map-rating-ink);
 }
 
 /* ---------------------------------------------------------------------------
@@ -964,3 +1014,4 @@
     display: none;
   }
 }
+

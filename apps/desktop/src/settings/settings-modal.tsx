@@ -5,6 +5,7 @@ import {
   RiCpuLine,
   RiDashboard3Line,
   RiDownloadCloud2Line,
+  RiLayoutMasonryLine,
   RiNotification3Line,
   RiPaletteLine,
   RiSparkling2Line,
@@ -18,6 +19,7 @@ import { settingsSectionStore, type SettingsSection } from "@/state/view"
 import { cx } from "@/utils/cx"
 
 import { AppearanceSection } from "./appearance-section"
+import { GenerativeUiSection } from "./generative-ui-section"
 import { MachinesSection } from "./machines-section"
 import { ModsSection } from "./mods-section"
 import { NotificationsSection } from "./notifications-section"
@@ -50,6 +52,7 @@ const GROUPS: readonly { label: string; items: readonly Entry[] }[] = [
     label: "Customize",
     items: [
       { id: "skill", title: "Skill", icon: RiSparkling2Line },
+      { id: "generative-ui", title: "Generative UI", icon: RiLayoutMasonryLine },
       { id: "mods", title: "Mods", icon: RiApps2Line },
     ],
   },
@@ -65,6 +68,8 @@ function SectionBody({ section, settings, reload }: { section: SettingsSection; 
       return <AppearanceSection />
     case "skill":
       return <SkillSection settings={settings} onSaved={reload} />
+    case "generative-ui":
+      return <GenerativeUiSection />
     case "machines":
       return <MachinesSection settings={settings} onSaved={reload} />
     case "providers":

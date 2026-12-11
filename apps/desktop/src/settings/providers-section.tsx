@@ -14,7 +14,6 @@ import { cx } from "@/utils/cx"
 import { placesStore } from "@/state/places"
 import { vaultRequestStore, viewStore } from "@/state/view"
 
-import { ComposableUiSetting } from "./composable-ui-setting"
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
 
@@ -229,7 +228,6 @@ export function ProvidersSection() {
           </Button>
         </SettingsRow>
       </SettingsGroup>
-      <ComposableUiSetting places={connected} />
       {connected.length === 0 ? <p className="text-text-secondary">No machine is connected.</p> : null}
       {connected.map((snapshot) => (
         <PlaceProviders

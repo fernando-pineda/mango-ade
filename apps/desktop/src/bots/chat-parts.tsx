@@ -1,15 +1,18 @@
 import { RiFileTextLine } from "@remixicon/react"
+import { lazy, Suspense } from "react"
 
 import { StreamedText } from "@/components/application/agent-chat/agent-chat-message"
 import { formatAttachmentSize } from "@/components/ai-elements/prompt-attachments"
 
 import { useMediaUrl } from "./attachment-url"
-import { ComposableUi } from "./composable-ui"
+import { GenerativeUiFallback } from "./generative-ui-fallback"
 import type { PartDto } from "./ipc"
 import { ReasoningBlock } from "./reasoning-block"
 import { ToolRow, type Owner } from "./tool-row"
 import { ToolStack } from "./tool-stack"
 import { groupParts, type PartGroup } from "./tool-parts"
+
+const GenerativeUi = lazy(() => import("./generative-ui").then((module) => ({ default: module.GenerativeUi })))
 
 function AttachmentChip({ name, mimeType, size }: { name: string | undefined; mimeType: string; size: number }) {
   return (
@@ -42,7 +45,11 @@ export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; l
     case "file":
       return <AttachmentChip mimeType={part.mimeType} name={part.name} size={part.size} />
     case "ui":
-      return <ComposableUi bot={owner.bot} component={part.component} place={owner.place} />
+      return (
+        <Suspense fallback={<GenerativeUiFallback kind={part.component.kind} />}>
+          <GenerativeUi bot={owner.bot} component={part.component} place={owner.place} />
+        </Suspense>
+      )
   }
 }
 

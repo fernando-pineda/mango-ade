@@ -11,7 +11,8 @@ use mango_bots::{
 use mango_client::Client;
 use mango_protocol::bots::{
     Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, ChatMessage, MediaKind,
-    MediaSource, Outcome, Part, Role, UiComponent, UiMedia,
+    MediaSource, Outcome, Part, Role, UiChartKind, UiComponent, UiMedia, UiNumber, UiOption,
+    UiPlace, UiQuestion, UiSelect, UiSeries,
 };
 use support::{Daemon, FakeAgent, FakeHost};
 
@@ -235,6 +236,121 @@ async fn zero_idle_minutes_never_compacts() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn place(photo: Option<MediaSource>, lat: f64) -> UiPlace {
+    UiPlace {
+        name: "Cafe".to_owned(),
+        lat: UiNumber(lat),
+        lng: UiNumber(10.7),
+        address: None,
+        category: None,
+        rating: Some(UiNumber(4.5)),
+        description: None,
+        url: None,
+        photo,
+    }
+}
+
+#[tokio::test]
+async fn render_ui_copies_place_photos_and_validates_generative_ui_cards() {
+    let (dir, daemon, _host) = start("genui", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Guide").await;
+    let photo = dir.join("cafe.jpg");
+    std::fs::write(&photo, b"jpeg").unwrap();
+    let shown = daemon
+        .act(
+            bot,
+            Action::RenderUi(UiComponent::PlacesMap {
+                title: Some("Coffee".to_owned()),
+                places: vec![place(
+                    Some(MediaSource::Path(photo.display().to_string())),
+                    59.9,
+                )],
+            }),
+        )
+        .await;
+    assert_eq!(
+        shown,
+        Outcome::Text("shown to the owner in the chat".to_owned())
+    );
+    let reply = history(&daemon, bot).await.pop().unwrap();
+    let Some(UiComponent::PlacesMap { places, .. }) =
+        reply.parts.iter().find_map(|part| match part {
+            Part::Ui(component) => Some(component),
+            _ => None,
+        })
+    else {
+        panic!("expected a places map, got {reply:?}");
+    };
+    assert!(
+        matches!(&places[0].photo, Some(MediaSource::Attachment { mime_type, size: 4, .. }) if mime_type == "image/jpeg"),
+        "{places:?}"
+    );
+
+    let chart = |chart, values: Vec<f64>| {
+        Action::RenderUi(UiComponent::Chart {
+            chart,
+            title: None,
+            labels: vec!["a".to_owned(), "b".to_owned()],
+            series: vec![UiSeries {
+                label: "s".to_owned(),
+                values: values.into_iter().map(UiNumber).collect(),
+            }],
+        })
+    };
+    for (action, reason) in [
+        (
+            Action::RenderUi(UiComponent::PlacesMap {
+                title: None,
+                places: vec![place(None, 120.0)],
+            }),
+            "lat is -90 to 90",
+        ),
+        (chart(UiChartKind::Area, vec![1.0]), "one value per label"),
+        (
+            Action::RenderUi(UiComponent::Questionnaire {
+                title: None,
+                questions: vec![UiQuestion {
+                    id: "q1".to_owned(),
+                    question: "Which?".to_owned(),
+                    select: UiSelect::Single,
+                    options: vec![
+                        UiOption {
+                            value: "a".to_owned(),
+                            label: "A".to_owned(),
+                            description: None,
+                        },
+                        UiOption {
+                            value: "a".to_owned(),
+                            label: "B".to_owned(),
+                            description: None,
+                        },
+                    ],
+                    other: false,
+                }],
+            }),
+            "unique values",
+        ),
+        (chart(UiChartKind::Bar, vec![1.0, f64::NAN]), "finite"),
+        (
+            Action::RenderUi(UiComponent::Progress {
+                title: None,
+                steps: vec!["one".to_owned()],
+                completed: 2,
+            }),
+            "cannot exceed",
+        ),
+    ] {
+        let refused = daemon.act(bot, action).await;
+        assert!(
+            matches!(&refused, Outcome::Failed(text) if text.contains(reason)),
+            "{reason}: {refused:?}"
+        );
+    }
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn render_ui_stores_media_as_attachments_and_the_setting_controls_the_rule() {
     let (dir, daemon, _host) = start("ui", Duration::from_secs(3600)).await;
@@ -252,7 +368,7 @@ async fn render_ui_stores_media_as_attachments_and_the_setting_controls_the_rule
         Outcome::Text("shown to the owner in the chat".to_owned())
     );
     let first = daemon.agent.prompts()[0].clone();
-    assert!(first.contains("Composable chat UI (required)"), "{first}");
+    assert!(first.contains("Generative UI (required)"), "{first}");
 
     let reply = history(&daemon, bot).await.pop().unwrap();
     assert_eq!(reply.role, Role::Bot);
@@ -312,13 +428,13 @@ async fn render_ui_stores_media_as_attachments_and_the_setting_controls_the_rule
 
     let off = daemon
         .request(BotsRequest::SetSettings(BotSettings {
-            composable_ui: false,
+            generative_ui: false,
         }))
         .await;
     assert_eq!(
         off,
         BotsResponse::Settings(BotSettings {
-            composable_ui: false,
+            generative_ui: false,
         })
     );
     let visible = history(&daemon, bot).await;
@@ -327,7 +443,7 @@ async fn render_ui_stores_media_as_attachments_and_the_setting_controls_the_rule
     assert_eq!(history(&daemon, bot).await[..visible.len()], visible);
     let fresh = daemon.agent.prompts()[sessions].clone();
     assert!(fresh.contains("<mango-context>"), "{fresh}");
-    assert!(!fresh.contains("Composable chat UI (required)"), "{fresh}");
+    assert!(!fresh.contains("Generative UI (required)"), "{fresh}");
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);

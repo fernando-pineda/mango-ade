@@ -17,8 +17,8 @@ use mango_protocol::bots::{
     BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, Key, KeysSent,
     ListedBot, Login, MAX_SENT_KEYS, MediaKind, MediaSource, Outcome, Part, PeerBot, PromptKind,
     Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
-    SessionOptions, TaskRunStatus, UiComponent, UiMedia, WorkTask, WorkTaskPatch, WorkTaskPriority,
-    WorkTaskSpec, WorkTaskStatus, present,
+    SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiMedia, UiNumber, UiPlace, WorkTask,
+    WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -71,6 +71,10 @@ const MAX_ATTACHMENT_ID_LEN: usize = 128;
 static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(0);
 const MAX_ACP_TOOLS: usize = 128;
 const MAX_UI_ITEMS: usize = 24;
+const MAX_FORECAST_DAYS: usize = 7;
+const MAX_QUESTIONS: usize = 10;
+const MAX_CHART_SERIES: usize = 6;
+const MAX_CHART_POINTS: usize = 60;
 const MAX_AVATAR_FIELD_BYTES: usize = 64;
 const MAX_UI_COMPONENT_BYTES: usize = 128 * 1024;
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
@@ -2588,7 +2592,7 @@ impl<H: Host> Shared<H> {
                 }
             };
             let mut system =
-                context::system_prompt(bot, &self.workspace(bot.id), settings.composable_ui);
+                context::system_prompt(bot, &self.workspace(bot.id), settings.generative_ui);
             if let Ok(workers) = self.workers(bot.id).await
                 && !workers.is_empty()
             {
@@ -3101,7 +3105,7 @@ impl<H: Host> Shared<H> {
         if let Some(mode) = mode {
             params["systemPrompt"] = json!({
                 "mode": mode,
-                "content": [{ "type": "text", "text": context::system_prompt(bot, &self.workspace(bot.id), settings.composable_ui) }],
+                "content": [{ "type": "text", "text": context::system_prompt(bot, &self.workspace(bot.id), settings.generative_ui) }],
             });
         }
         if let Some(meta) = spec.session_meta(spec.restricted) {
@@ -3315,6 +3319,152 @@ impl<H: Host> Shared<H> {
                 }
             }
             callout @ UiComponent::Callout { .. } => callout,
+            UiComponent::Weather { forecast } => {
+                let numbers = [
+                    forecast.temperature,
+                    forecast.high,
+                    forecast.low,
+                    forecast.wind,
+                ]
+                .into_iter()
+                .chain(forecast.days.iter().flat_map(|day| [day.high, day.low]))
+                .chain(
+                    forecast
+                        .hours
+                        .iter()
+                        .flat_map(|hour| [hour.temperature, hour.wind]),
+                );
+                if forecast.days.is_empty() || forecast.days.len() > MAX_FORECAST_DAYS {
+                    return Err(format!("a forecast shows 1 to {MAX_FORECAST_DAYS} days"));
+                }
+                if forecast.hours.len() < 2 || forecast.hours.len() > MAX_UI_ITEMS {
+                    return Err(format!("a forecast shows 2 to {MAX_UI_ITEMS} hours"));
+                }
+                if forecast
+                    .hours
+                    .windows(2)
+                    .any(|pair| pair[0].hour >= pair[1].hour)
+                {
+                    return Err("forecast hours must be in ascending order".to_owned());
+                }
+                if forecast.precipitation > 100
+                    || forecast.humidity > 100
+                    || forecast
+                        .hours
+                        .iter()
+                        .any(|hour| hour.hour > 24 || hour.precipitation > 100)
+                {
+                    return Err("hours run 0 to 24 and percentages 0 to 100".to_owned());
+                }
+                finite(numbers)?;
+                UiComponent::Weather { forecast }
+            }
+            UiComponent::PlacesMap { title, places } => {
+                if places.is_empty() || places.len() > MAX_UI_ITEMS {
+                    return Err(format!("a map shows 1 to {MAX_UI_ITEMS} places"));
+                }
+                finite(
+                    places
+                        .iter()
+                        .flat_map(|place| [place.lat, place.lng].into_iter().chain(place.rating)),
+                )?;
+                if places.iter().any(|place| {
+                    place.lat.0.abs() > 90.0
+                        || place.lng.0.abs() > 180.0
+                        || place
+                            .rating
+                            .is_some_and(|rating| !(0.0..=5.0).contains(&rating.0))
+                }) {
+                    return Err("lat is -90 to 90, lng -180 to 180 and a rating 0 to 5".to_owned());
+                }
+                UiComponent::PlacesMap {
+                    title,
+                    places: places
+                        .into_iter()
+                        .map(|place| {
+                            Ok(UiPlace {
+                                photo: place
+                                    .photo
+                                    .map(|photo| self.ui_source(bot, MediaKind::Image, photo))
+                                    .transpose()?,
+                                ..place
+                            })
+                        })
+                        .collect::<Result<_, String>>()?,
+                }
+            }
+            UiComponent::Questionnaire { title, questions } => {
+                if questions.is_empty() || questions.len() > MAX_QUESTIONS {
+                    return Err(format!(
+                        "a questionnaire asks 1 to {MAX_QUESTIONS} questions"
+                    ));
+                }
+                let mut ids = HashSet::new();
+                if questions.iter().any(|question| {
+                    let mut values = HashSet::new();
+                    question.id.trim().is_empty()
+                        || question.question.trim().is_empty()
+                        || !ids.insert(question.id.as_str())
+                        || question.options.len() > MAX_UI_ITEMS
+                        || (question.options.is_empty() && !question.other)
+                        || question.options.iter().any(|option| {
+                            option.label.trim().is_empty() || !values.insert(option.value.as_str())
+                        })
+                }) {
+                    return Err(format!(
+                        "every question needs a unique id, text and 1 to {MAX_UI_ITEMS} labelled options with unique values, or other"
+                    ));
+                }
+                UiComponent::Questionnaire { title, questions }
+            }
+            UiComponent::Chart {
+                chart,
+                title,
+                labels,
+                series,
+            } => {
+                let most = match chart {
+                    UiChartKind::Area => MAX_CHART_SERIES,
+                    UiChartKind::Bar => 2,
+                    UiChartKind::Ranked => 1,
+                };
+                if labels.is_empty() || labels.len() > MAX_CHART_POINTS {
+                    return Err(format!("a chart has 1 to {MAX_CHART_POINTS} labels"));
+                }
+                if series.is_empty() || series.len() > most {
+                    return Err(format!("this chart takes 1 to {most} series"));
+                }
+                if series.iter().any(|item| item.values.len() != labels.len()) {
+                    return Err("every series needs one value per label".to_owned());
+                }
+                finite(series.iter().flat_map(|item| item.values.iter().copied()))?;
+                UiComponent::Chart {
+                    chart,
+                    title,
+                    labels,
+                    series,
+                }
+            }
+            UiComponent::Progress {
+                title,
+                steps,
+                completed,
+            } => {
+                if steps.is_empty()
+                    || steps.len() > MAX_UI_ITEMS
+                    || steps.iter().any(|step| step.trim().is_empty())
+                {
+                    return Err(format!("progress shows 1 to {MAX_UI_ITEMS} named steps"));
+                }
+                if usize::try_from(completed).map_or(true, |done| done > steps.len()) {
+                    return Err("completed cannot exceed the number of steps".to_owned());
+                }
+                UiComponent::Progress {
+                    title,
+                    steps,
+                    completed,
+                }
+            }
         })
     }
 
@@ -4804,6 +4954,14 @@ fn check_workspace(dir: &str) -> Result<(), String> {
 
 fn random_key() -> Result<String, BotsError> {
     random_hex::<32>().map_err(|error| BotsError::Agent(error.to_string()))
+}
+
+fn finite(numbers: impl IntoIterator<Item = UiNumber>) -> Result<(), String> {
+    if numbers.into_iter().all(|number| number.0.is_finite()) {
+        Ok(())
+    } else {
+        Err("numbers must be finite".to_owned())
+    }
 }
 
 fn private_dir(path: &std::path::Path) -> io::Result<()> {

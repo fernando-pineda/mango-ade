@@ -1,0 +1,100 @@
+/* Liquid glass (landing nav + hero) — the rim light.
+ *
+ * A fixed conic gradient standing in for a bevel lit from a single direction:
+ * bright along the top edge where the light source is, dark down both sides
+ * where the glass turns away, and a weaker bounce along the bottom. It does
+ * not rotate — a travelling highlight reads as an animation playing on the
+ * control, where a real edge just sits there catching the room.
+ *
+ * Achromatic on purpose: highlights are white, shading is black, nothing in
+ * between carries a hue.
+ *
+ * The two-layer mask (padding-box XOR full box) keeps only the 1.5px ring,
+ * letting the gradient paint the stroke without covering the glass. */
+
+.landing-glass-stroke {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  /* Every value here is set inline by `LiquidGlassSurface` from the shared
+   * glass config; the fallbacks are only for a bare use of the class. */
+  padding: var(--lg-rim-width, 1.5px);
+  background: conic-gradient(
+    from var(--lg-rim-angle, 0deg),
+    var(--lg-rim-hi, rgb(255 255 255 / 0.9)) 0deg,
+    var(--lg-rim-sh, rgb(0 0 0 / 0.14)) 70deg,
+    var(--lg-rim-dim, rgb(255 255 255 / 0.1)) 140deg,
+    var(--lg-rim-bounce, rgb(255 255 255 / 0.55)) 180deg,
+    var(--lg-rim-dim, rgb(255 255 255 / 0.1)) 220deg,
+    var(--lg-rim-sh, rgb(0 0 0 / 0.14)) 290deg,
+    var(--lg-rim-hi, rgb(255 255 255 / 0.9)) 360deg
+  );
+  /* Shorthands first, composites last: `-webkit-mask` aliases `mask` in
+   * Chromium, so a shorthand placed after a composite silently resets it to
+   * `add` — and an un-composited mask paints the full conic wash over the
+   * button instead of a ring. */
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: var(--lg-rim-o, 1);
+  transition: opacity var(--lg-ms, 200ms) ease;
+}
+
+/* Liquid glass hover.
+ *
+ * Resting and hover values arrive together as inline custom properties, and
+ * the swap happens here in CSS rather than in React state — hover then costs
+ * a style recalculation instead of a re-render of everything inside the glass.
+ * `.lg-hover` is the opt-in: a surface without it keeps its resting value. */
+.lg-tint {
+  background-color: var(--lg-tint, transparent);
+  transition: background-color var(--lg-ms, 200ms) ease;
+}
+
+.lg-sheen {
+  opacity: var(--lg-sheen, 0.5);
+  transition: opacity var(--lg-ms, 200ms) ease;
+}
+
+.lg-host {
+  box-shadow: var(--lg-shadow, none);
+  transition:
+    box-shadow var(--lg-ms, 200ms) ease,
+    transform var(--lg-ms, 200ms) ease;
+}
+
+.lg-host:hover {
+  box-shadow: var(--lg-shadow-hover, var(--lg-shadow, none));
+  transform: translateY(var(--lg-lift, 0px)) scale(var(--lg-scale, 1));
+}
+
+.group:hover .lg-tint.lg-hover {
+  background-color: var(--lg-tint-hover, var(--lg-tint, transparent));
+}
+
+.group:hover .lg-sheen.lg-hover {
+  opacity: var(--lg-sheen-hover, var(--lg-sheen, 0.5));
+}
+
+.group:hover .landing-glass-stroke.lg-hover {
+  opacity: var(--lg-rim-o-hover, var(--lg-rim-o, 1));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-tint,
+  .lg-sheen,
+  .lg-host,
+  .landing-glass-stroke {
+    transition: none;
+  }
+
+  .lg-host:hover {
+    transform: none;
+  }
+}

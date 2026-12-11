@@ -1,4 +1,4 @@
-import { RiAddLine, RiCpuLine, RiDashboard3Line, RiDownloadCloud2Line, RiNotification3Line, RiPaletteLine, RiSearchLine, RiSparkling2Line, RiStackLine } from "@remixicon/react"
+import { RiAddLine, RiCpuLine, RiDashboard3Line, RiDownloadCloud2Line, RiLayoutMasonryLine, RiNotification3Line, RiPaletteLine, RiSearchLine, RiSparkling2Line, RiStackLine } from "@remixicon/react"
 import { useMemo, useState } from "react"
 
 import { newBotWorker, newTerminal } from "@/actions"
@@ -26,6 +26,7 @@ import { report } from "@/lib/report"
 import { cx } from "@/utils/cx"
 import type { Icon } from "@/mods/api"
 import { AppearanceSection } from "@/settings/appearance-section"
+import { GenerativeUiSection } from "@/settings/generative-ui-section"
 import { MachinesSection } from "@/settings/machines-section"
 import { NotificationsSection } from "@/settings/notifications-section"
 import { ProvidersSection } from "@/settings/providers-section"
@@ -401,11 +402,12 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   )
 }
 
-type MobileSettingsTab = "machines" | "skill" | "appearance" | "providers" | "notifications" | "updates" | "usage"
+type MobileSettingsTab = "machines" | "skill" | "generative-ui" | "appearance" | "providers" | "notifications" | "updates" | "usage"
 
 const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon }[] = [
   { id: "machines", label: "Machines", icon: RiCpuLine },
   { id: "skill", label: "Skill", icon: RiSparkling2Line },
+  { id: "generative-ui", label: "Generative UI", icon: RiLayoutMasonryLine },
   { id: "appearance", label: "Appearance", icon: RiPaletteLine },
   { id: "providers", label: "Providers", icon: RiStackLine },
   { id: "notifications", label: "Alerts", icon: RiNotification3Line },
@@ -416,6 +418,7 @@ const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon
 function mobileTabForSection(section: SettingsSection): MobileSettingsTab {
   switch (section) {
     case "appearance":
+    case "generative-ui":
     case "providers":
     case "notifications":
     case "updates":
@@ -488,6 +491,8 @@ export function MobileSettingsScreen({
             <p className="text-text-tertiary">Loading…</p>
           ) : tab === "skill" ? (
             <SkillSection settings={settings} onSaved={onSaved} />
+          ) : tab === "generative-ui" ? (
+            <GenerativeUiSection />
           ) : tab === "appearance" ? (
             <AppearanceSection />
           ) : tab === "providers" ? (

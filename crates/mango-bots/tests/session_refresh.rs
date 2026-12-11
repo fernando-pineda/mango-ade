@@ -269,11 +269,11 @@ impl TestNode {
         messages.iter().map(shown).collect()
     }
 
-    async fn set_composable_ui(&self, composable_ui: bool) {
+    async fn set_generative_ui(&self, generative_ui: bool) {
         let response = self
             .client()
             .await
-            .request::<Bots>(BotsRequest::SetSettings(BotSettings { composable_ui }))
+            .request::<Bots>(BotsRequest::SetSettings(BotSettings { generative_ui }))
             .await
             .unwrap();
         assert!(
@@ -606,7 +606,7 @@ async fn changing_settings_restarts_the_session_without_clearing_the_chat() {
     let node = TestNode::start("settings", true, OFF).await;
     let bot = node.create_bot().await;
     node.turn(bot, "one").await;
-    node.set_composable_ui(false).await;
+    node.set_generative_ui(false).await;
     assert_eq!(node.shown(bot).await, ["user: one", "bot: ok"]);
     std::fs::write(node.dir.join("mode"), "slow").unwrap();
     let running = tokio::spawn({
@@ -620,7 +620,7 @@ async fn changing_settings_restarts_the_session_without_clearing_the_chat() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(node.is_replying(bot).await);
-    node.set_composable_ui(true).await;
+    node.set_generative_ui(true).await;
     running.await.unwrap();
     node.turn(bot, "three").await;
     assert_eq!(node.sessions(), 3);

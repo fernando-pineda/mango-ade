@@ -35,7 +35,7 @@ describe("applyChunk", () => {
     ])
   })
 
-  it("keeps composable UI in order with the text around it", () => {
+  it("keeps generative UI in order with the text around it", () => {
     const parts = run([
       { type: "text", delta: "Before" },
       { type: "ui", component: { kind: "callout", tone: "info", title: "Note", body: "Body" } },
