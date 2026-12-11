@@ -857,6 +857,18 @@ export type PromptInputTextareaProps = Omit<ComponentProps<"textarea">, "value" 
   maxHeightPx?: number
 }
 
+export function fitTextareaHeight(
+  textarea: { style: Pick<CSSStyleDeclaration, "height">; scrollHeight: number; parentElement: { style: Pick<CSSStyleDeclaration, "minHeight"> } | null },
+  limit: number,
+  pinnedBodyHeight: number,
+) {
+  const body = textarea.parentElement
+  if (body !== null) body.style.minHeight = `${String(pinnedBodyHeight)}px`
+  textarea.style.height = "auto"
+  textarea.style.height = `${String(Math.min(textarea.scrollHeight, limit))}px`
+  if (body !== null) body.style.minHeight = ""
+}
+
 export function PromptInputTextarea({
   className,
   maxHeightPx,
@@ -888,12 +900,24 @@ export function PromptInputTextarea({
 
   const limit = maxHeightPx ?? (variant === "mobile" ? 128 : 192)
 
+  const bodyHeight = useRef(0)
+
+  useLayoutEffect(() => {
+    const body = textareaRef.current?.parentElement
+    if (!body) return
+    const observer = new ResizeObserver(() => {
+      bodyHeight.current = body.offsetHeight
+    })
+    observer.observe(body)
+    return () => {
+      observer.disconnect()
+    }
+  }, [textareaRef])
+
   useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    el.style.height = "auto"
-    const nextHeight = Math.min(el.scrollHeight, limit)
-    el.style.height = `${String(nextHeight)}px`
+    fitTextareaHeight(el, limit, bodyHeight.current)
   }, [limit, text, textareaRef])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

@@ -363,6 +363,7 @@ function createDomHarness() {
   vi.stubGlobal("ResizeObserver", MockResizeObserver)
   vi.stubGlobal("requestAnimationFrame", requestAnimationFrame)
   vi.stubGlobal("cancelAnimationFrame", cancelAnimationFrame)
+  vi.stubGlobal("matchMedia", () => ({ matches: false }))
   vi.stubGlobal("getComputedStyle", getComputedStyle)
 
   return {

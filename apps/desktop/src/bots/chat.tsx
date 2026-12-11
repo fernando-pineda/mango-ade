@@ -46,7 +46,7 @@ import { getBotDraft, setBotDraft, useBotDraft } from "./drafts"
 import { stopBot, type Bot, type MessageDto, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
 import { botKey } from "./store"
-import { trackStickToBottom, type StickTracker } from "./stick-to-bottom"
+import { followTranscript, registerStickTracker, trackStickToBottom, type StickTracker } from "./stick-to-bottom"
 
 export function chatAvatarState(chat: BotChatState): AvatarState {
   if (!isChatBusy(chat)) return "idle"
@@ -77,6 +77,7 @@ export function useChatActions(place: PlaceId, bot: number) {
       }
       if (prepared.text === "" && prepared.files.length === 0) return
       const draft = getBotDraft(place, bot)
+      followTranscript(botKey(place, bot))
       setBotDraft(place, bot, "")
       const outgoing = outgoingFrom(prepared.text, prepared.files)
       try {
@@ -116,16 +117,19 @@ const MESSAGE_OVERSCAN = 6
 const TRANSCRIPT_TOP_PADDING_PX = 24
 const INITIAL_VIEWPORT_PX = 800
 
-function useStickToBottom(element: HTMLDivElement | null, content: unknown) {
+function useStickToBottom(element: HTMLDivElement | null, content: unknown, key: string) {
   const tracker = useRef<StickTracker | null>(null)
   useLayoutEffect(() => {
     if (element === null) return
-    tracker.current = trackStickToBottom(element)
+    const tracked = trackStickToBottom(element)
+    const unregister = registerStickTracker(key, tracked)
+    tracker.current = tracked
     return () => {
-      tracker.current?.dispose()
+      unregister()
+      tracked.dispose()
       tracker.current = null
     }
-  }, [element])
+  }, [element, key])
   useLayoutEffect(() => {
     tracker.current?.pin()
   }, [element, content])
@@ -166,7 +170,7 @@ function VirtualMessages({ place, bot, messages, scrollElement }: { place: Place
 
 export function ChatTranscript({ place, bot, chat }: { place: PlaceId; bot: Bot; chat: BotChatState }) {
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
-  useStickToBottom(viewport, chat)
+  useStickToBottom(viewport, chat, botKey(place, bot.id))
   const busy = isChatBusy(chat)
   const empty = chat.messages.length === 0 && chat.live === null && chat.error === null
   if (chat.status === "loading" && chat.messages.length === 0) {
@@ -288,30 +292,32 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
       <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
       <PromptInput allowSubmitWhileBusy busy={busy} value={draft} variant="pill" onSubmit={submit} onValueChange={setDraft}>
         <ComposerAttachmentTiles className="px-4 pt-3 pb-0" />
-        <div className="flex items-end gap-1.5 px-2.5 py-2">
-          <div className="flex h-9 shrink-0 items-center">
+        <PromptInputBody>
+          <PromptInputTextarea
+            aria-label={`Ask ${bot.spec.name}`}
+            className="px-5 pt-4 pb-2"
+            placeholder={`Ask ${bot.spec.name}`}
+          />
+        </PromptInputBody>
+        <PromptInputToolbar className="px-3 pt-0.5 pb-3">
+          <PromptInputTools className="gap-1">
             <PromptInputAttachButton
               className="size-9 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
               icon={<RiAddLine size={18} />}
               size="small"
             />
-          </div>
-          <PromptInputBody>
-            <PromptInputTextarea aria-label={`Ask ${bot.spec.name}`} placeholder={`Ask ${bot.spec.name}`} />
-          </PromptInputBody>
-          <PromptInputToolbar className="shrink-0">
-            <PromptInputTools className="gap-1">
-              <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />
-              <PromptInputSubmit
-                busy={busy}
-                sendLabel="Send message"
-                status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
-                stopLabel="Stop response"
-                onStop={stop}
-              />
-            </PromptInputTools>
-          </PromptInputToolbar>
-        </div>
+          </PromptInputTools>
+          <PromptInputTools className="shrink-0 gap-1">
+            <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />
+            <PromptInputSubmit
+              busy={busy}
+              sendLabel="Send message"
+              status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
+              stopLabel="Stop response"
+              onStop={stop}
+            />
+          </PromptInputTools>
+        </PromptInputToolbar>
       </PromptInput>
     </div>
   )
