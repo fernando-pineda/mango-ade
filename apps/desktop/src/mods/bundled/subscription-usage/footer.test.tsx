@@ -50,25 +50,34 @@ describe("usage footer", () => {
     read: () => Promise.resolve([]),
   })
 
-  it("renders ProviderCard labels in white, threshold colors on percentages, and Updated time", () => {
+  it("renders ProviderCard as limit rows with clean labels, resets, threshold tones and the updated time", () => {
     const provider = stubProvider("antigravity", "Antigravity")
     const reading: Reading = {
       at: new Date(2026, 10, 30, 16, 30).getTime(),
       error: null,
       items: [
-        { label: "5h", text: "69%", percent: 69, detail: "Gemini, 5-hour" },
-        { label: "wk", text: "70%", percent: 70, detail: "Gemini, Weekly" },
+        { label: "5h", text: "69%", percent: 69, title: "Gemini · 5-hour", resets: "Resets Fri 03:00 PM" },
+        { label: "wk", text: "70%", percent: 70, title: "Gemini · Weekly" },
         { label: "3P 5h", text: "90%", percent: 90, detail: "Claude & GPT, 5-hour" },
         { label: "bal", text: "$1.20", detail: "Balance" },
       ],
     }
     const html = renderToStaticMarkup(<ProviderCard provider={provider} reading={reading} />)
-    expect(html).toContain("grid-cols-[minmax(0,1fr)_auto]")
-    expect(html).toContain('<dt class="text-text-primary">Gemini, 5-hour</dt><dd class="text-end whitespace-nowrap tabular-nums text-text-primary">69%</dd>')
-    expect(html).toContain('<dt class="text-text-primary">Gemini, Weekly</dt><dd class="text-end whitespace-nowrap tabular-nums text-status-yellow-text">70%</dd>')
-    expect(html).toContain('<dt class="text-text-primary">Claude &amp; GPT, 5-hour</dt><dd class="text-end whitespace-nowrap tabular-nums text-text-destructive">90%</dd>')
-    expect(html).toContain('<dt class="text-text-primary">Balance</dt><dd class="text-end whitespace-nowrap tabular-nums text-text-primary">$1.20</dd>')
-    expect(html).toContain('<dt class="text-text-secondary">Updated</dt>')
+    expect(html).toContain('data-usage-card="antigravity"')
+    expect(html).toContain("Antigravity")
+    expect(html).toContain("Updated 04:30 PM")
+    expect(html).toContain("Gemini · 5-hour")
+    expect(html).toContain("Resets Fri 03:00 PM")
+    expect(html).toContain("Gemini · Weekly")
+    expect(html).toContain("Claude &amp; GPT, 5-hour")
+    expect(html).toContain('tabular-nums text-text-primary">69%')
+    expect(html).toContain('tabular-nums text-status-yellow-text">70%')
+    expect(html).toContain('tabular-nums text-text-destructive">90%')
+    expect(html).toContain("width:69%")
+    expect(html).toContain("bg-chart-8")
+    expect(html).toContain("bg-text-destructive")
+    expect(html).toContain("$1.20")
+    expect(html.match(/bg-chart-track/g)).toHaveLength(3)
   })
 
   it("hides a provider whose latest read ended in an error, keeps reading and ok ones", () => {
@@ -91,6 +100,6 @@ describe("usage footer", () => {
     const provider = stubProvider("claude", "Claude")
     const html = renderToStaticMarkup(<ProviderCard provider={provider} reading={undefined} />)
     expect(html).toContain("Reading…")
-    expect(html).not.toContain("<dl")
+    expect(html).not.toContain("bg-chart-track")
   })
 })
