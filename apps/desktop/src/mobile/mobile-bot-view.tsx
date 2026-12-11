@@ -3,13 +3,14 @@ import { useEffect } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { botSubtitle, useBotPanels, useBotViewed } from "@/bots/bot-panels"
+import { useAgentSuggestions } from "@/bots/agent-mention-input"
 import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatActions } from "@/bots/chat"
 import { isChatBusy } from "@/bots/chat-store"
 import { useBotDraft } from "@/bots/drafts"
 import { BotModelMenu } from "@/bots/model-menu"
-import { BotHeaderMenu } from "@/bots/header-menu"
+import { BotSidebarPanel, BotSidebarSheet, BotSidebarToggle } from "@/bots/bot-sidebar"
 import type { ListedBot, Provider } from "@/bots/ipc"
-import { botsStore, loadProviders, shownBotStore } from "@/bots/store"
+import { botSidebarStore, botsStore, loadProviders, shownBotStore } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { placesStore } from "@/state/places"
@@ -23,6 +24,7 @@ function LoadedBotPane({
   place,
   listed,
   providers,
+  providersError,
   offline,
   offlineMessage,
   reconnect,
@@ -31,6 +33,7 @@ function LoadedBotPane({
   place: PlaceId
   listed: ListedBot
   providers: readonly Provider[] | null
+  providersError: string | null
   offline: boolean
   offlineMessage: string | null
   reconnect: readonly PlaceId[]
@@ -40,8 +43,14 @@ function LoadedBotPane({
   const chat = useBotChat(place, bot.id, listed.replying)
   const draft = useBotDraft(place, bot.id)
   const { submit, stop, setDraft, unqueue, steerQueued } = useChatActions(place, bot.id)
-  const { handlers, dialogs } = useBotPanels(place, bot)
+  const { handlers, dialogs, screenOpen, covered } = useBotPanels(place, bot)
+  const sidebarOpen = botSidebarStore.use((open) => open)
+  const canBrowse = placesStore.use((state) => state.displays.has(place))
+  const suggestions = useAgentSuggestions(place, bot.id)
   useBotViewed(place, bot.id)
+  useEffect(() => {
+    if (offline) botSidebarStore.set(false)
+  }, [offline])
   const state = chatAvatarState(chat)
   const busy = isChatBusy(chat)
   return (
@@ -50,7 +59,16 @@ function LoadedBotPane({
         leadingExtra={<BotStatusAvatar avatar={bot.spec.avatar} size={28} state={state} stillWhenIdle />}
         subtitle={botSubtitle(bot, providers)}
         title={bot.spec.name}
-        trailing={<BotHeaderMenu disabled={offline} tone="mobile" {...handlers} />}
+        trailing={
+          <BotSidebarToggle
+            className="size-9"
+            disabled={offline}
+            open={sidebarOpen}
+            onToggle={() => {
+              botSidebarStore.set(!sidebarOpen)
+            }}
+          />
+        }
         onOpenDrawer={onOpenDrawer}
       />
       <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
@@ -61,6 +79,7 @@ function LoadedBotPane({
         above={<QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />}
         busy={busy}
         disabled={offline}
+        mentions={{ place, suggestions }}
         placeholder={offline ? "Offline — waiting to reconnect" : `Ask ${bot.spec.name}`}
         status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
         tools={offline ? null : <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />}
@@ -69,6 +88,25 @@ function LoadedBotPane({
         onSubmit={submit}
         onValueChange={setDraft}
       />
+      <BotSidebarSheet
+        covered={covered}
+        open={sidebarOpen}
+        onOpenChange={(open) => {
+          botSidebarStore.set(open)
+        }}
+      >
+        <BotSidebarPanel
+          bot={bot}
+          canBrowse={canBrowse && sidebarOpen && !screenOpen}
+          handlers={handlers}
+          place={place}
+          providers={providers}
+          providersError={providersError}
+          onClose={() => {
+            botSidebarStore.set(false)
+          }}
+        />
+      </BotSidebarSheet>
       {dialogs}
     </div>
   )
@@ -127,6 +165,7 @@ export function MobileBotView({
       place={shown.place}
       reconnect={reconnect}
       providers={providers}
+      providersError={placeBots?.providersError ?? null}
       onOpenDrawer={onOpenDrawer}
     />
   )

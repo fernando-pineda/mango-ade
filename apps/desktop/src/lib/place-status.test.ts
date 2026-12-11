@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { PlaceSnapshot, Settings } from "@/lib/ipc"
 
-import { placeAddress, placeChoices, placeDot, placeText } from "./place-status"
+import { machinesDot, placeAddress, placeChoices, placeDot, placeText } from "./place-status"
 
 describe("place choices", () => {
   it("disables a place that is not connected and names its state", () => {
@@ -64,5 +64,27 @@ describe("placeAddress", () => {
 
   it("falls back to the legacy host address for the host place", () => {
     expect(placeAddress("host", { ...settings, hosts: [] })).toBe("100.64.0.7:4433")
+  })
+})
+
+describe("machines dot", () => {
+  const connected = (place: string): PlaceSnapshot => ({ place, label: place, status: { kind: "connected", daemonVersion: "1", display: false }, sessions: [] })
+  const lost = (place: string): PlaceSnapshot => ({ place, label: place, status: { kind: "lost", reason: "gone" }, sessions: [] })
+  const invalid = (place: string): PlaceSnapshot => ({ place, label: place, status: { kind: "invalid", reason: "bad" }, sessions: [] })
+
+  it("has no dot without machines", () => {
+    expect(machinesDot([])).toBeNull()
+  })
+
+  it("is green when every machine is connected", () => {
+    expect(machinesDot([connected("host"), connected("mac")])).toBe("bg-emerald-400")
+  })
+
+  it("is the transitional color when any machine is not connected", () => {
+    expect(machinesDot([connected("host"), lost("mac")])).toBe("bg-accent-500")
+  })
+
+  it("is red when any machine is misconfigured", () => {
+    expect(machinesDot([lost("host"), invalid("mac")])).toBe("bg-red-500")
   })
 })

@@ -4,7 +4,7 @@ import * as v from "valibot"
 
 import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 
-const avatarSchema = v.object({ shape: v.string(), color: v.string() })
+const avatarSchema = v.object({ shape: v.string(), color: v.string(), eyes: v.optional(v.nullable(v.string())) })
 
 const specSchema = v.object({
   name: v.string(),
@@ -27,6 +27,15 @@ const aggregatedBotSchema = v.object({
   placeLabel: v.string(),
   bot: botSchema,
   replying: v.boolean(),
+})
+
+const peerBotSchema = v.object({
+  place: v.string(),
+  bot: v.number(),
+  name: v.string(),
+  replying: v.boolean(),
+  local: v.boolean(),
+  avatar: v.nullable(avatarSchema),
 })
 
 const loginSchema = v.object({ name: v.string(), description: v.string(), command: v.array(v.string()) })
@@ -255,6 +264,7 @@ export type BotSpec = v.InferOutput<typeof specSchema>
 export type Bot = v.InferOutput<typeof botSchema>
 export type ListedBot = v.InferOutput<typeof listedSchema>
 export type AggregatedBot = v.InferOutput<typeof aggregatedBotSchema>
+export type PeerBot = v.InferOutput<typeof peerBotSchema>
 export type Provider = v.InferOutput<typeof providerSchema>
 export type ProviderStatus = v.InferOutput<typeof providerStatusSchema>
 export type SessionOptions = v.InferOutput<typeof sessionOptionsSchema>
@@ -282,6 +292,10 @@ export async function listBots(place: PlaceId): Promise<ListedBot[]> {
 
 export async function listAllBots(): Promise<AggregatedBot[]> {
   return v.parse(v.array(aggregatedBotSchema), await invoke("all_bots"))
+}
+
+export async function peerBots(place: PlaceId): Promise<PeerBot[]> {
+  return v.parse(v.array(peerBotSchema), await invoke("peer_bots", { place }))
 }
 
 export async function messageBot(

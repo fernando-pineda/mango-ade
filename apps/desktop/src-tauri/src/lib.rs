@@ -234,6 +234,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::session_timeline,
             commands::bots,
             commands::all_bots,
+            commands::peer_bots,
             commands::message_bot,
             commands::bot_providers,
             commands::check_bot_providers,

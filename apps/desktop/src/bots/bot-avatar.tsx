@@ -32,8 +32,8 @@ export function BotAvatar({
   className?: string
 }) {
   const visible = useDocumentVisible()
-  const { shape, color } = avatar
-  const config = useMemo(() => avatarConfig({ shape, color }, state), [shape, color, state])
+  const { shape, color, eyes } = avatar
+  const config = useMemo(() => avatarConfig({ shape, color, eyes }, state), [shape, color, eyes, state])
   const workingKey = useWorkingKey(state === "working")
 
   return (

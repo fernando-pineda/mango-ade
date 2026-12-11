@@ -5,13 +5,19 @@ import { useDocumentVisible } from "@/lib/visibility"
 import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
 
 import { showChatError } from "./chat-store"
-import type { BotHeaderMenuHandlers } from "./header-menu"
 import { clearBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
 import { botActivityStore, botDeletionStore, botEditorStore, botKey, markBotViewed } from "./store"
 import { TasksDialog } from "./tasks-dialog"
 
 type Panel = "screen" | "tasks"
+
+export type BotPanelHandlers = {
+  onOpenTasks: () => void
+  onOpenScreen: () => void
+  onClearSession: () => void
+  onDeleteBot: () => void
+}
 
 export function botSubtitle(bot: Bot, providers: readonly Provider[] | null): string {
   const provider = providers?.find((candidate) => candidate.id === bot.spec.provider)
@@ -45,16 +51,13 @@ export function useBotPanels(place: PlaceId, bot: Bot) {
     if (!open) setPanel(null)
   }
   const openScreen = opener("screen")
-  const handlers: BotHeaderMenuHandlers = {
+  const handlers: BotPanelHandlers = {
     onOpenTasks: opener("tasks"),
     onOpenScreen: openScreen,
     onClearSession: () => {
       clearBot(place, bot.id).catch((failure: unknown) => {
         showChatError(place, bot.id, `Could not clear the session: ${String(failure)}`)
       })
-    },
-    onEditBot: () => {
-      botEditorStore.set({ place, bot })
     },
     onDeleteBot: () => {
       botDeletionStore.set({ place, bot })

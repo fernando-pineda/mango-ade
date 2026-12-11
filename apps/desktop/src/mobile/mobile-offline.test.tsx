@@ -12,6 +12,7 @@ vi.mock("@/bots/ipc", () => ({
   checkBotProviders: vi.fn(),
   deleteBot: vi.fn(),
   setBotProviderEnabled: vi.fn(),
+  peerBots: vi.fn(() => Promise.resolve([])),
 }))
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
@@ -19,10 +20,21 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   reconnectPlace: vi.fn(() => Promise.resolve()),
 }))
 
+vi.mock("@/bots/agent-mention-input", async (importOriginal) => {
+  const { PromptInputTextarea } = await import("@/components/ai-elements/prompt-input")
+  return {
+    ...(await importOriginal<typeof import("@/bots/agent-mention-input")>()),
+    PromptInputMentionField: ({ ariaLabel, placeholder }: { ariaLabel: string; placeholder: string }) => (
+      <PromptInputTextarea aria-label={ariaLabel} placeholder={placeholder} />
+    ),
+    AgentMentionInput: ({ ariaLabel, value }: { ariaLabel: string; value: string }) => <textarea readOnly aria-label={ariaLabel} value={value} />,
+  }
+})
+
 vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
 
 import { botProviders, listBots, type Bot } from "@/bots/ipc"
-import { botsStore, shownBotStore } from "@/bots/store"
+import { botSidebarStore, botsStore, shownBotStore } from "@/bots/store"
 import { reconnectPlace, type PlaceSnapshot } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
@@ -478,8 +490,13 @@ describe("mobile offline resilience", () => {
       expect(harness.find((el) => el.getAttribute("data-mobile-bot") === "host:1")).not.toBeNull()
       expect(harness.find((el) => el.getAttribute("data-bot-actions-trigger") !== null)?.disabled).toBe(false)
       expect(composer()?.disabled).toBe(false)
+      await act(async () => {
+        botSidebarStore.set(true)
+        await flush()
+      })
 
       await setHost({ kind: "lost", reason: "Wi-Fi switched to cellular" })
+      expect(botSidebarStore.get()).toBe(false)
 
       expect(botsStore.get().get("host")?.bots).toHaveLength(1)
       expect(harness.find((el) => el.getAttribute("data-screen") === "mobile-bot")).not.toBeNull()
@@ -514,6 +531,44 @@ describe("mobile offline resilience", () => {
 
       expect(harness.find((el) => el.getAttribute("data-screen") === "mobile-bot-empty")).not.toBeNull()
       expect(harness.text()).toContain("Select an agent from the drawer to open its chat.")
+    } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+    }
+  })
+
+  it("returns to the previous Agents view from Tasks and Vault in the drawer", async () => {
+    const harness = createDomHarness()
+    shownBotStore.set({ place: "host", bot: HOST_BOT.id })
+    viewStore.set("bots")
+    const root = createRoot(harness.container)
+    const press = async (predicate: (el: StubEl) => boolean) => {
+      await act(async () => {
+        harness.find(predicate)?.click()
+        await flush()
+      })
+    }
+    const tab = (id: string) => (el: StubEl) => el.getAttribute("data-sidebar-tab") === id
+    const nav = (id: string) => (el: StubEl) => el.getAttribute("data-mobile-nav") === id
+
+    try {
+      await act(async () => {
+        root.render(<MobileDrawer activeSessionKey={null} hostConfigured open onClose={() => {}} onSelectSession={() => {}} />)
+        await flush()
+      })
+
+      await press(tab("tasks"))
+      expect(viewStore.get()).toBe("tasks")
+      await press(tab("agents"))
+      expect(viewStore.get()).toBe("bots")
+      expect(shownBotStore.get()).toEqual({ place: "host", bot: HOST_BOT.id })
+
+      await press(nav("vault"))
+      expect(viewStore.get()).toBe("vault")
+      await press(nav("vault"))
+      expect(viewStore.get()).toBe("bots")
     } finally {
       await act(async () => {
         root.unmount()

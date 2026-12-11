@@ -2,6 +2,9 @@ import { RiAddLine } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { useState, type ReactNode } from "react"
 
+import { PromptInputMentionField } from "@/bots/agent-mention-input"
+import type { AgentSuggestion } from "@/bots/agent-mentions"
+import type { PlaceId } from "@/lib/ipc"
 import { ComposerAttachmentTiles } from "@/bots/composer-attachments"
 import {
   PromptInput,
@@ -48,6 +51,7 @@ export function MobileComposer({
   initialHistory = [],
   tools = null,
   attachmentTiles = false,
+  mentions,
   above = null,
   onSubmit,
   onStop,
@@ -68,6 +72,7 @@ export function MobileComposer({
   initialHistory?: readonly string[]
   tools?: ReactNode
   attachmentTiles?: boolean
+  mentions?: { place: PlaceId; suggestions: readonly AgentSuggestion[] | null }
   above?: ReactNode
   onSubmit: (message: PromptInputMessage) => void | Promise<void>
   onStop?: () => void
@@ -171,13 +176,24 @@ export function MobileComposer({
       >
         <PromptInputBody>
           {attachmentTiles ? <ComposerAttachmentTiles /> : <PromptInputAttachments />}
-          <PromptInputTextarea
-            aria-label={placeholder}
-            className="px-3.5 pt-2.5 pb-1"
-            enterKeyHint="send"
-            maxHeightPx={128}
-            placeholder={placeholder}
-          />
+          {mentions === undefined ? (
+            <PromptInputTextarea
+              aria-label={placeholder}
+              className="px-3.5 pt-2.5 pb-1"
+              enterKeyHint="send"
+              maxHeightPx={128}
+              placeholder={placeholder}
+            />
+          ) : (
+            <PromptInputMentionField
+              touch
+              ariaLabel={placeholder}
+              className="px-3.5 pt-2.5 pb-1"
+              place={mentions.place}
+              placeholder={placeholder}
+              suggestions={mentions.suggestions}
+            />
+          )}
         </PromptInputBody>
         <PromptInputToolbar className="px-2 pt-0.5 pb-2">
           <PromptInputTools className="gap-1">

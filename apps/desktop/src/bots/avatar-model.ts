@@ -1,4 +1,4 @@
-import { FOLD_CONFIG, FOLD_SHAPES, type AvatarConfig } from "@/components/application/agent-avatar/model"
+import { EYES, FOLD_CONFIG, FOLD_SHAPES, type AvatarConfig } from "@/components/application/agent-avatar/model"
 
 import type { BotSpec } from "./ipc"
 
@@ -66,6 +66,10 @@ function isSilhouette(shape: string): shape is Silhouette {
   return (FOLD_SHAPES as readonly string[]).includes(shape)
 }
 
+function isEyes(eyes: string): eyes is AvatarConfig["eyes"] {
+  return (EYES as readonly string[]).includes(eyes)
+}
+
 function hashOf(text: string): number {
   let hash = 0x811c9dc5
   for (let index = 0; index < text.length; index++) {
@@ -74,13 +78,16 @@ function hashOf(text: string): number {
   return hash
 }
 
-export const AVATAR_SHAPES = FOLD_SHAPES.map((id) => ({ id, name: `${id[0]?.toUpperCase() ?? ""}${id.slice(1)}` }))
-
-export const AVATAR_COLORS = PALETTE.map(({ name, hue, saturation }) => ({ id: hslToHex(hue, saturation, PAPER_LIGHTNESS), name }))
+export const AVATAR_COLORS = PALETTE.map(({ name, hue, saturation }) => ({ color: hslToHex(hue, saturation, PAPER_LIGHTNESS), name }))
 
 export const DEFAULT_AVATAR: BotSpec["avatar"] = {
   shape: FOLD_CONFIG.foldShape,
-  color: AVATAR_COLORS.find((color) => color.name === "Orange")?.id ?? "#ff9d4a",
+  color: AVATAR_COLORS.find((swatch) => swatch.name === "Orange")?.color ?? "#ff9d4a",
+  eyes: EYES_BY_STATE.idle,
+}
+
+export function resolveEyes(eyes?: string | null): AvatarConfig["eyes"] {
+  return eyes != null && isEyes(eyes) ? eyes : EYES_BY_STATE.idle
 }
 
 export function resolveSilhouette(shape: string): Silhouette {
@@ -88,8 +95,12 @@ export function resolveSilhouette(shape: string): Silhouette {
   return FOLD_SHAPES[hashOf(shape) % FOLD_SHAPES.length] ?? FOLD_CONFIG.foldShape
 }
 
+export function avatarHex(color: string): string {
+  return HEX_COLOR.test(color) ? color : DEFAULT_AVATAR.color
+}
+
 export function avatarAppearance(color: string): Pick<AvatarConfig, "hue" | "saturation" | "lightness" | "lightEyes"> {
-  return hexToAppearance(HEX_COLOR.test(color) ? color : DEFAULT_AVATAR.color)
+  return hexToAppearance(avatarHex(color))
 }
 
 export function avatarConfig(avatar: BotSpec["avatar"], state: AvatarState): AvatarConfig {
@@ -97,12 +108,8 @@ export function avatarConfig(avatar: BotSpec["avatar"], state: AvatarState): Ava
     ...FOLD_CONFIG,
     ...avatarAppearance(avatar.color),
     foldShape: resolveSilhouette(avatar.shape),
-    eyes: EYES_BY_STATE[state],
+    eyes: state === "idle" ? resolveEyes(avatar.eyes) : EYES_BY_STATE[state],
   }
-}
-
-export function silhouetteConfig(avatar: BotSpec["avatar"]): AvatarConfig {
-  return { ...avatarConfig(avatar, "idle"), face: false, motion: 0, lookAt: "center" }
 }
 
 export function isBotActiveAvatarState(state: AvatarState): boolean {

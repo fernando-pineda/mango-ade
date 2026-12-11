@@ -5818,6 +5818,7 @@ mod tests {
             avatar: mango_protocol::bots::Avatar {
                 shape: "mug".to_owned(),
                 color: "#ff6a1a".to_owned(),
+                eyes: None,
             },
             provider: "demo".to_owned(),
             model: None,

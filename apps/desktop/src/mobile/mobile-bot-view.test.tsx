@@ -494,6 +494,7 @@ vi.mock("@/bots/ipc", () => ({
   checkBotProviders: vi.fn(),
   deleteBot: vi.fn(),
   setBotProviderEnabled: vi.fn(),
+  peerBots: vi.fn(() => Promise.resolve([])),
 }))
 
 vi.mock("@/bots/tasks-dialog", () => ({
@@ -504,7 +505,23 @@ vi.mock("@/bots/screen-dialog", () => ({
   ScreenDialog: ({ open }: { open: boolean }) => (open ? <div data-mock-screen-open="" /> : null),
 }))
 
+vi.mock("@/bots/agent-mention-input", async (importOriginal) => {
+  const { PromptInputTextarea } = await import("@/components/ai-elements/prompt-input")
+  return {
+    ...(await importOriginal<typeof import("@/bots/agent-mention-input")>()),
+    PromptInputMentionField: ({ ariaLabel, placeholder }: { ariaLabel: string; placeholder: string }) => (
+      <PromptInputTextarea aria-label={ariaLabel} placeholder={placeholder} />
+    ),
+    AgentMentionInput: ({ ariaLabel, value }: { ariaLabel: string; value: string }) => <textarea readOnly aria-label={ariaLabel} value={value} />,
+  }
+})
+
 vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
+
+vi.mock("@/bots/bot-dialog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/bots/bot-dialog")>()),
+  BotForm: () => <div data-mock-bot-form="" />,
+}))
 
 vi.mock("@/components/application/agent-thinking/agent-thinking", () => ({ AgentThinking: () => null }))
 
@@ -514,6 +531,7 @@ import {
   botHistory,
   botProviders,
   editBotMessage,
+  peerBots,
   queueBotMessage,
   clearBot,
   steerQueuedBotMessage,
@@ -521,7 +539,7 @@ import {
   unqueueBotMessage,
   type Bot,
 } from "@/bots/ipc"
-import { botDeletionStore, botEditorStore, botsStore, shownBotStore } from "@/bots/store"
+import { botDeletionStore, botEditorStore, botSidebarStore, botsStore, shownBotStore } from "@/bots/store"
 import { placesStore } from "@/state/places"
 
 import { MobileBotView } from "./mobile-bot-view"
@@ -550,6 +568,7 @@ describe("MobileBotView header actions menu", () => {
     chatsStore.set(new Map())
     botEditorStore.set(null)
     botDeletionStore.set(null)
+    botSidebarStore.set(false)
     placesStore.set({
       places: [
         {
@@ -619,55 +638,46 @@ describe("MobileBotView header actions menu", () => {
       expect(harness.container.textContent).toContain("Message from Scout")
       expect(harness.container.querySelector('[data-chat-notice="bot-message"]')).not.toBeNull()
 
-      const openMenu = () => {
-        const trigger = harness.container.querySelector("[data-bot-actions-trigger]")
-        expect(trigger).not.toBeNull()
-        act(() => {
-          trigger?.click()
-        })
-      }
-
-      openMenu()
-      expect(harness.doc.querySelector('[data-bot-action="scheduled-tasks"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="view-screen"]')).not.toBeNull()
+      const trigger = harness.container.querySelector("[data-bot-actions-trigger]")
+      expect(trigger?.getAttribute("aria-expanded")).toBe("false")
+      act(() => {
+        trigger?.click()
+      })
+      expect(botSidebarStore.get()).toBe(true)
+      expect(harness.container.querySelector("[data-bot-actions-trigger]")?.getAttribute("aria-expanded")).toBe("true")
+      expect(harness.doc.querySelector("[data-bot-sidebar-sheet]")).not.toBeNull()
+      expect([...harness.doc.querySelectorAll("[data-bot-sidebar-section]")].map((section) => section.getAttribute("data-bot-sidebar-section"))).toEqual([
+        "edit",
+        "browser",
+        "actions",
+      ])
+      expect(harness.doc.querySelector("[data-mock-bot-form]")).not.toBeNull()
       expect([...harness.doc.querySelectorAll("[data-bot-action]")].map((item) => item.getAttribute("data-bot-action"))).toEqual([
         "scheduled-tasks",
-        "view-screen",
         "clear-session",
-        "edit-bot",
         "delete-bot",
       ])
-      expect(harness.doc.querySelector('[data-bot-action="edit-bot"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="delete-bot"]')).not.toBeNull()
 
       act(() => {
         harness.doc.querySelector('[data-bot-action="scheduled-tasks"]')?.click()
       })
       expect(harness.container.querySelector("[data-mock-tasks-open]")).not.toBeNull()
 
-      openMenu()
       act(() => {
-        harness.doc.querySelector('[data-bot-action="view-screen"]')?.click()
+        harness.doc.querySelector('[aria-label="Open agent browser"]')?.click()
       })
       expect(harness.container.querySelector("[data-mock-screen-open]")).not.toBeNull()
 
-      openMenu()
       act(() => {
         harness.doc.querySelector('[data-bot-action="clear-session"]')?.click()
       })
       expect(clearBot).toHaveBeenCalledWith("host", TEST_BOT.id)
 
-      openMenu()
-      act(() => {
-        harness.doc.querySelector('[data-bot-action="edit-bot"]')?.click()
-      })
-      expect(botEditorStore.get()).toEqual({ place: "host", bot: TEST_BOT })
-
-      openMenu()
       act(() => {
         harness.doc.querySelector('[data-bot-action="delete-bot"]')?.click()
       })
       expect(botDeletionStore.get()).toEqual({ place: "host", bot: TEST_BOT })
+      expect(botEditorStore.get()).toBeNull()
     } finally {
       await act(async () => {
         root.unmount()
@@ -943,6 +953,7 @@ describe("MobileBotView header actions menu", () => {
         await flush()
       })
 
+      expect(peerBots).toHaveBeenCalledWith("host")
       expect(harness.container.querySelector('[data-queued-message="9"]')).not.toBeNull()
       expect(harness.container.textContent).toContain("Then tag the release")
       expect(harness.container.querySelector("[data-composer-queue]")).toBeNull()

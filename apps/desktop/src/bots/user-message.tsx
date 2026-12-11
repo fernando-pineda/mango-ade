@@ -1,9 +1,11 @@
 import { RiCheckLine, RiFileCopyLine, RiPencilLine } from "@remixicon/react"
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react"
+import { useEffect, useState, type KeyboardEvent } from "react"
 
 import { ActionButton } from "@/components/application/agent-chat/agent-chat-message"
 import { Button } from "@/components/base/buttons/button"
 
+import { AgentMentionInput, useAgentSuggestions } from "./agent-mention-input"
+import { mentionLabels } from "./agent-mentions"
 import { hasMedia, messageText } from "./chat-model"
 import { PartView, UserParts } from "./chat-parts"
 import type { MessageDto } from "./ipc"
@@ -68,33 +70,17 @@ function MessageEditor({
   onCancel: () => void
 }) {
   const [value, setValue] = useState(messageText(message))
-  const field = useRef<HTMLTextAreaElement>(null)
+  const suggestions = useAgentSuggestions(owner.place, owner.bot)
   const media = message.parts.filter((part) => part.type !== "text")
   const savable = value.trim() !== "" || hasMedia(message)
-  useEffect(() => {
-    const element = field.current
-    if (element === null) return
-    element.focus()
-    element.setSelectionRange(element.value.length, element.value.length)
-  }, [])
-  useLayoutEffect(() => {
-    const element = field.current
-    if (element === null) return
-    element.style.height = "auto"
-    element.style.height = `${String(element.scrollHeight)}px`
-  }, [value])
   const save = () => {
     if (savable) onSave(value.trim())
   }
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault()
-      event.stopPropagation()
-      onCancel()
-    } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault()
-      save()
-    }
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return
+    event.preventDefault()
+    event.stopPropagation()
+    onCancel()
   }
   return (
     <div
@@ -108,16 +94,16 @@ function MessageEditor({
           ))}
         </div>
       )}
-      <textarea
-        ref={field}
-        aria-label="Edit message"
-        className="max-h-72 min-h-6 w-full resize-none bg-transparent text-body-regular text-text-primary outline-none [overflow-wrap:anywhere]"
-        rows={1}
+      <AgentMentionInput
+        autoFocus
+        ariaLabel="Edit message"
+        className="max-h-72 min-h-6 [overflow-wrap:anywhere]"
+        place={owner.place}
+        suggestions={suggestions}
         value={value}
-        onChange={(event) => {
-          setValue(event.target.value)
-        }}
         onKeyDown={onKeyDown}
+        onSubmit={save}
+        onValueChange={setValue}
       />
       {hasLater ? <p className="text-caption-1-regular text-text-tertiary">Saving rewinds the chat to this message.</p> : null}
       <div className="flex justify-end gap-2">
@@ -156,7 +142,7 @@ export function UserMessage({
   if (editing) return <MessageEditor hasLater={hasLater} message={message} owner={owner} onCancel={onCancel} onSave={onSave} />
   return (
     <UserParts owner={owner} parts={message.parts}>
-      <UserActions editable={editable && (message.id ?? 0) > 0 && !offline} text={messageText(message)} onEdit={onEdit} />
+      <UserActions editable={editable && (message.id ?? 0) > 0 && !offline} text={mentionLabels(messageText(message))} onEdit={onEdit} />
     </UserParts>
   )
 }

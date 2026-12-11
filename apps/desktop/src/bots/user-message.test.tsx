@@ -2,8 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 
 vi.mock("./ipc", () => ({ botAttachment: vi.fn() }))
-vi.mock("@/lib/ipc", () => ({ openUrl: vi.fn() }))
+vi.mock("@/lib/ipc", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/ipc")>()), openUrl: vi.fn() }))
 
+import { peerAgentsStore } from "./agent-mention-input"
 import type { MessageDto } from "./ipc"
 import { UserMessage } from "./user-message"
 
@@ -54,10 +55,10 @@ describe("user message actions", () => {
 })
 
 describe("user message editor", () => {
-  it("pre-fills the text and warns that saving rewinds the chat only when later messages exist", () => {
+  it("edits in the mention field and warns that saving rewinds the chat only when later messages exist", () => {
     const withLater = render(text("fix me"), { editing: true, hasLater: true })
     expect(withLater).toContain("data-message-editor")
-    expect(withLater).toContain(">fix me</textarea>")
+    expect(withLater).toMatch(/role="textbox"[^>]*aria-label="Edit message"[^>]*contentEditable="true"/)
     expect(withLater).toContain("Saving rewinds the chat to this message")
     expect(withLater).toContain("Cancel")
     expect(withLater).toContain("Save")
@@ -72,5 +73,25 @@ describe("user message editor", () => {
     )
     expect(html).toContain("notes.txt")
     expect(/<button[^>]*data-message-save[^>]*>/.exec(html)?.[0]).not.toContain('disabled=""')
+  })
+})
+
+describe("agent mentions in sent messages", () => {
+  it("renders a mention as an inline avatar chip with the agent name instead of the raw token", () => {
+    peerAgentsStore.set(new Map([["host", [{ place: "mac", bot: 3, name: "Mac", replying: false, local: false, avatar: { shape: "star", color: "#22c55e" } }]]]))
+    const html = render(text("mándale mensaje a [@Mac](agent:mac:3) para x cosa"))
+    expect(html).toMatch(/mándale mensaje a <span[^>]*data-agent-mention="mac:3"[^>]*>.*Mac<\/span><\/span> para x cosa/)
+    expect(html).not.toContain("[@Mac]")
+    expect(html).not.toContain("agent:mac:3")
+    peerAgentsStore.set(new Map())
+  })
+
+  it("keeps a chip for an agent that is no longer listed and leaves plain text exactly as sent", () => {
+    const gone = render(text("ping [@Old](agent:vps:9)"))
+    expect(gone).toContain('data-agent-mention="vps:9"')
+    expect(gone).toContain("Old")
+    const plain = render(text("see [@docs](https://example.com) and [link](agent:x:1)"))
+    expect(plain).toContain("see [@docs](https://example.com) and [link](agent:x:1)")
+    expect(plain).not.toContain("data-agent-mention")
   })
 })

@@ -2,8 +2,9 @@ import { RiAddLine } from "@remixicon/react"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { placesStore, type SessionEntry } from "@/state/places"
-import { COLUMNS, liveWorker, moveIndex, ownerOf } from "@/tasks/board"
+import { COLUMNS, boardKey, liveWorker, moveIndex, ownerOf } from "@/tasks/board"
 import type { WorkTaskStatus } from "@/tasks/ipc"
+import { LoadMoreSentinel, usePagedList } from "@/tasks/paged-list"
 import { ScheduledTasksPanel } from "@/tasks/scheduled-tasks-panel"
 import { moveTask, openTaskEditor } from "@/tasks/store"
 import { TaskCard } from "@/tasks/task-card"
@@ -34,6 +35,7 @@ export function MobileTasksView({
     { id: "scheduled", label: "Scheduled", count: board.scheduled.length },
   ]
   const cards = tab === "scheduled" ? [] : board.columns[tab]
+  const { shown, next, count, loadMore } = usePagedList(cards, `${tab}:${boardKey(place, board.filter)}`)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-mobile-tasks="">
@@ -82,7 +84,7 @@ export function MobileTasksView({
           )
         })}
       </div>
-      <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-3 pb-6">
+      <div className="mobile-scroll no-scrollbar min-h-0 flex-1 touch-pan-y overflow-y-auto px-3 pb-6" data-paged-scroll="">
         {place === null ? (
           <p className="px-1 py-6 text-center text-body-2-regular text-text-secondary">Connect a machine to see its Tasks board.</p>
         ) : tab === "scheduled" ? (
@@ -97,7 +99,7 @@ export function MobileTasksView({
             {cards.length === 0 ? (
               <p className="px-1 py-10 text-center text-body-2-regular text-text-tertiary">No tasks in this column.</p>
             ) : (
-              cards.map((task) => (
+              shown.map((task) => (
                 <TaskCard
                   key={task.id}
                   owner={ownerOf(task, board.bots)}
@@ -113,6 +115,7 @@ export function MobileTasksView({
                 />
               ))
             )}
+            {next === undefined ? null : <LoadMoreSentinel key={count} onVisible={loadMore} />}
           </div>
         )}
       </div>
