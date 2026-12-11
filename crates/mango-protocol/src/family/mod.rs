@@ -11,7 +11,7 @@ use std::fmt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub(crate) mod bytes_or_base64 {
+pub mod bytes_or_base64 {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use serde::{Deserializer, Serializer};
@@ -74,6 +74,7 @@ impl FamilyId {
     pub const PUSH: Self = Self(8);
     pub const UPDATE: Self = Self(9);
     pub const APPS: Self = Self(11);
+    pub const DESIGN: Self = Self(12);
 }
 
 impl fmt::Display for FamilyId {

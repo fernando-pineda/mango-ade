@@ -51,6 +51,8 @@ import { mobileTasksTabStore } from "./mobile-tasks-view"
 
 const DrawerApps = lazy(() => import("@/apps/mobile-apps-view").then((module) => ({ default: module.DrawerApps })))
 
+const DrawerDesigns = lazy(() => import("@/design/design-sidebar").then((module) => ({ default: module.DesignProjectList })))
+
 const DRAWER_WIDTH = 312
 const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
 const IDLE_DRAG = { offset: 0, dragging: false }
@@ -492,6 +494,12 @@ function MobileDrawerContent({
               <div aria-labelledby={sidebarTabId("apps")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("apps")} role="tabpanel">
                 <Suspense fallback={null}>
                   <DrawerApps places={remotes} onClose={onClose} />
+                </Suspense>
+              </div>
+            ) : view === "design" ? (
+              <div aria-labelledby={sidebarTabId("design")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("design")} role="tabpanel">
+                <Suspense fallback={null}>
+                  <DrawerDesigns mobile onOpen={onClose} />
                 </Suspense>
               </div>
             ) : (

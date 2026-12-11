@@ -20,7 +20,7 @@ const DEFAULT_WAIT_SECONDS: u32 = 120;
 const DEFAULT_READ_LINES: u32 = 60;
 
 pub fn tools() -> Vec<Tool> {
-    vec![
+    let mut tools = vec![
         Tool {
             name: "agents",
             description: "List your workers: the terminal sessions you created, with id, name, program, directory and reported status.",
@@ -771,10 +771,10 @@ pub fn tools() -> Vec<Tool> {
                 })
             },
         },
-    ]
-    .into_iter()
-    .chain(super::app_tools::tools())
-    .collect()
+    ];
+    tools.extend(super::app_tools::tools());
+    tools.extend(super::design_tools::tools());
+    tools
 }
 
 fn act_with<A>(

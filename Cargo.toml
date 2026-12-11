@@ -15,6 +15,7 @@ mango-bots = { path = "crates/mango-bots" }
 mango-bus = { path = "crates/mango-bus" }
 mango-client = { path = "crates/mango-client" }
 mango-daemon = { path = "crates/mango-daemon" }
+mango-design = { path = "crates/mango-design" }
 mango-display = { path = "crates/mango-display" }
 mango-files = { path = "crates/mango-files" }
 mango-host = { path = "crates/mango-host" }

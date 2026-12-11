@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mango_design::{DesignRequest, DesignResponse, ProjectId};
 use mango_display::family::OwnerInput;
 use mango_protocol::bots::{Avatar, Bot, BotId, BotSpec, BotsRequest, ListedBot, SessionOptions};
 use mango_protocol::session::{
@@ -20,6 +21,7 @@ use crate::bots::{self, BotSettingsDto, ChunkDto, HistoryDto, ProviderDto};
 use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings, UsageCommand};
+use crate::design::{self, WatchMessage, Watches};
 use crate::display::{
     ControlOutcome, DisplaySize, InputOutcome, PasteOutcome, ViewTarget, Viewers,
 };
@@ -437,6 +439,37 @@ fn progress_sender(progress: Channel<PasteProgress>) -> impl Fn(PasteProgress) +
             eprintln!("paste progress not delivered: {error}");
         }
     }
+}
+
+#[tauri::command]
+pub async fn design_request(
+    places: State<'_, Places>,
+    place: PlaceId,
+    request: DesignRequest,
+) -> Result<DesignResponse, CommandError> {
+    design::request(&places.connector(place)?, request).await
+}
+
+#[tauri::command]
+pub async fn design_watch(
+    places: State<'_, Places>,
+    watches: State<'_, Watches>,
+    place: PlaceId,
+    project: Option<u64>,
+    messages: Channel<WatchMessage>,
+) -> Result<u64, CommandError> {
+    design::watch(
+        &places.connector(place)?,
+        watches.inner(),
+        project.map(ProjectId),
+        messages,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn design_unwatch(watches: State<'_, Watches>, id: u64) {
+    watches.stop(id);
 }
 
 #[tauri::command]
