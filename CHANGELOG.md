@@ -2,6 +2,24 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.3.0 (2026-12-10)
+
+### Features
+
+- **design**: a new Design tab designs screens with the owner and with agents on an infinite canvas backed by the daemon (new `mango-design` crate), shared live by desktop, phone and agents: projects, virtualized pages and layers, library components, assets, breakpoint frames with Play preview, version history, undo and redo, and a Style inspector on desktop; a read-only view on mobile; and `design_*` MCP tools for agents (#228)
+- **design**: Flex, Grid and Masonry layout, gradients, shadows, blur and blend modes, full typography, `--ds-*` design tokens bound to fills, spacing, radii, text and shadows, WebGL glass and custom GLSL shaders on one shared context, a pen tool with a vector editor and SVG import, and a Motion inspector with presets, triggers and spring easing (#229)
+- **design**: an Agent tab chats with a persistent agent and attaches the design context to every turn, with built-in and custom skills and design system presets (Mango, Tailwind Neutral, Shadcn Slate, Apple HIG, Material 3, custom); Git sync links a repository, imports `.tsx` and `.jsx`, syncs pages to React and Tailwind, switches and creates branches, commits, pushes and opens a pull request through `gh`; PNG, SVG and TSX export; Figma import (clipboard, SVG, link) and Copy for Figma (#230)
+- **apps**: Mango Apps are small web apps built by agents or the owner, stored per machine by the daemon (new `mango-apps` crate) and run in a sandboxed frame with no network access in a new Apps tab on desktop and mobile; a `window.mango` bridge gives them storage, the theme and owner-confirmed agent messages, and agents manage them with `app_list`, `app_get`, `app_create`, `app_update` and `app_delete` (#226)
+- **bots**: Composable chat UI becomes Generative UI, with its own Settings tab (one switch per machine) and BoardUI cards for weather, places maps, questionnaires whose answers go back to the agent, area, bar and ranked charts, progress, stat cards and callouts; the renderer, charts, weather and the map load lazily (#224)
+- **bots**: a sent message can be edited in place; saving rewinds the chat to that message and resends it with its original attachments, and a Copy button sits next to Edit on user messages (Bots protocol 17, so desktop, iOS and daemons update together) (#227)
+- **tools**: `mango-orchestration` sends workers to the best provider available on the machine (`claude`, `codex`, `opencode`, `antigravity`, `gemini`, `cursor`, `vibe`, skipping providers disabled in `providers.toml`), and an optional `~/.config/mango-tools/orchestration.json` roster replaces the built-in tables on every harness (#222)
+
+### Fixes
+
+- **bots**: the agent chat composer has two rows (a full-width text area over a toolbar with attach, the model and effort menu and Send), and the transcript stays pinned while typing, stays put when scrolled up and glides to the bottom on send (#223)
+- **tools**: conversation state is written atomically and damaged state files are tolerated, so concurrent hooks no longer corrupt it or crash every later hook and `mango-tools --stats` (#225)
+- **desktop**: the sidebar section tabs (Agents, Tasks, Apps, Design) are icon-only with an accessible label and a tooltip, on desktop and in the mobile drawer (#231)
+
 ## v2.2.2 (2026-12-10)
 
 ### Fixes

@@ -4,7 +4,7 @@
      ▄██▀██████▄
    ▄█▀ ▄█████████▄
    ██ ████████████▄
-   █  █████████████       mango-tools 0.6.0
+   █  █████████████       mango-tools 0.7.0
    ████████████████       skills, rules and hooks for coding agents
    ███████████████▀       github.com/fernando-pineda/mango-ade
    ██████████████▀
