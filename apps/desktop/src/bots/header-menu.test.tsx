@@ -507,7 +507,7 @@ describe("BotHeaderMenu", () => {
     expect(html).toContain('data-bot-action="scheduled-tasks"')
     expect(html).toContain("Scheduled tasks")
     expect(html).not.toContain('data-bot-action="view-screen"')
-    for (const removed of ["connect-mcps", "local-mcps", "refresh-session", "history"]) {
+    for (const removed of ["connect-mcps", "local-mcps", "refresh-session", "clear-session", "history"]) {
       expect(html).not.toContain(`data-bot-action="${removed}"`)
     }
     expect(html).not.toContain("Refresh session")
@@ -522,6 +522,20 @@ describe("BotHeaderMenu", () => {
     expect(html).toContain("Delete agent")
     expect(html).toContain('data-variant="destructive"')
     expect(html).toContain("data-[variant=destructive]:text-text-destructive")
+  })
+
+  it("offers Clear session instead of Refresh session when a handler is given", () => {
+    const html = renderToStaticMarkup(
+      <DropdownMenu open>
+        <BotHeaderMenuItems onClearSession={noop} onDeleteBot={noop} onEditBot={noop} onOpenTasks={noop} />
+      </DropdownMenu>,
+    )
+
+    expect(html).toContain('data-bot-action="clear-session"')
+    expect(html).toContain("Clear session")
+    expect(html).toContain("Fresh session after this reply with no earlier chat, workers kept")
+    expect(html).not.toContain("Refresh session")
+    expect(html).not.toContain('data-bot-action="refresh-session"')
   })
 
   it("opens on trigger click, closes cleanly on item select, and invokes each action handler", () => {

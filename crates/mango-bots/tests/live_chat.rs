@@ -5,9 +5,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mango_bots::{
-    BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, DEFAULT_REFRESH,
-};
+use mango_bots::{BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS};
 use mango_client::{Client, Events};
 use mango_protocol::bots::{
     BotEvent, BotFile, BotId, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Part,
@@ -39,7 +37,6 @@ async fn open(dir: &Path) -> Daemon {
             compact_after: Duration::from_secs(3600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
-            refresh: DEFAULT_REFRESH,
         },
         FakeHost::new("local"),
     )
@@ -411,11 +408,11 @@ async fn only_user_messages_after_the_latest_boundary_can_be_edited() {
     assert_eq!(history(&daemon, bot).await.0.len(), 2);
 
     assert_eq!(
-        daemon.request(BotsRequest::Refresh(bot)).await,
+        daemon.request(BotsRequest::Clear(bot)).await,
         BotsResponse::Accepted
     );
     let (visible, _) = history(&daemon, bot).await;
-    assert_eq!(visible[0].role, Role::Compaction);
+    assert_eq!(visible[0].role, Role::Clear);
     assert!(refused(edit(&daemon, bot, user, "x").await.unwrap()));
     assert!(refused(
         edit(&daemon, bot, visible[0].id, "x").await.unwrap()
@@ -686,8 +683,12 @@ async fn a_mango_update_starts_every_chat_on_a_fresh_session_once() {
 
     let daemon = open(&dir).await;
     let (stored, _) = history(&daemon, bot).await;
-    assert_eq!(stored.len(), 1);
-    let boundary = &stored[0];
+    assert_eq!(stored.len(), 3);
+    assert_eq!(
+        texts(&stored[..2]),
+        [owner("before the update"), reply("before the update")]
+    );
+    let boundary = &stored[2];
     assert_eq!(boundary.role, Role::Compaction);
     let Part::Text(summary) = &boundary.parts[0] else {
         panic!("expected a text boundary, got {boundary:?}");
@@ -736,7 +737,36 @@ async fn a_mango_update_starts_every_chat_on_a_fresh_session_once() {
         .into_iter()
         .map(|message| message.role)
         .collect();
-    assert_eq!(roles, [Role::Compaction]);
+    assert_eq!(
+        roles,
+        [
+            Role::User,
+            Role::Bot,
+            Role::Compaction,
+            Role::User,
+            Role::Bot,
+            Role::User,
+            Role::Bot,
+            Role::Compaction
+        ]
+    );
+    assert_eq!(
+        daemon.request(BotsRequest::Clear(bot)).await,
+        BotsResponse::Accepted
+    );
+    let cleared: Vec<Role> = history(&daemon, bot)
+        .await
+        .0
+        .into_iter()
+        .map(|message| message.role)
+        .collect();
+    assert_eq!(cleared, [Role::Clear]);
+    send(&daemon, bot, "after the clear").await.unwrap();
+    let clean = daemon.agent.prompts().last().unwrap().clone();
+    assert!(clean.contains("<mango-wake-up>"), "{clean}");
+    assert!(!clean.contains("Previous conversation summary"), "{clean}");
+    assert!(!clean.contains("Fresh session"), "{clean}");
+    assert!(!clean.contains("before the update"), "{clean}");
     daemon.stop().await;
     let database = rusqlite::Connection::open(dir.join("bots").join("bots.sqlite3")).unwrap();
     let stored: Vec<i64> = database

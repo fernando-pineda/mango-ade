@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   sendToBot: vi.fn(),
   subscribeBot: vi.fn(),
   stopBot: vi.fn(),
-  refreshBot: vi.fn(),
+  clearBot: vi.fn(),
   queueBotMessage: vi.fn(),
   unqueueBotMessage: vi.fn(),
   steerQueuedBotMessage: vi.fn(),
@@ -155,7 +155,7 @@ describe("bot chat store", () => {
     expect(takeSilentTurn("host", 1)).toBe(false)
   })
 
-  it("clears the messages before a compaction notice the moment it arrives and keeps the message being sent", async () => {
+  it("keeps the last ten messages before a compaction notice the moment it arrives and the message being sent", async () => {
     mocks.sendToBot.mockImplementation(() => new Promise(() => {}))
     mocks.botHistory.mockResolvedValue({
       messages: [
@@ -169,23 +169,48 @@ describe("bot chat store", () => {
     expect(chat()?.messages).toHaveLength(2)
     const notice = { role: "system" as const, parts: [{ type: "text" as const, text: "Fresh session: Owner: old question" }], sentAtMs: 30, kind: "compaction" as const }
 
+    const [question, answer] = chat()?.messages ?? []
     receiveReport({ place: "host", bot: 1, message: notice })
-    expect(chat()?.messages).toEqual([notice])
+    expect(chat()?.messages).toEqual([question, answer, notice])
 
     void sendChat("host", 1, { text: "Next", images: [], videos: [], files: [] })
     const sent = chat()?.messages.at(-1)
     expect(sent).toMatchObject({ role: "user" })
     const second = { ...notice, sentAtMs: 31, parts: [{ type: "text" as const, text: "Fresh session: Owner: Next" }] }
     receiveReport({ place: "host", bot: 1, message: second })
-    expect(chat()?.messages).toEqual([second, sent])
+    expect(chat()?.messages).toEqual([question, answer, notice, second, sent])
 
     const synced = { role: "user" as const, parts: [{ type: "text" as const, text: "Next" }], sentAtMs: 32 }
     receiveReport({ type: "message", place: "host", bot: 1, message: synced })
     receiveReport({ place: "host", bot: 1, message: second })
-    expect(chat()?.messages).toEqual([second, synced])
+    expect(chat()?.messages).toEqual([question, answer, notice, second, synced])
   })
 
-  it("drops the messages before the latest compaction when the history loads or settles", async () => {
+  it("wipes every message at a clear notice the moment it arrives and keeps the message being sent", async () => {
+    mocks.sendToBot.mockImplementation(() => new Promise(() => {}))
+    mocks.botHistory.mockResolvedValue({
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "old question" }], sentAtMs: 1 },
+        { role: "assistant", parts: [{ type: "text", text: "old answer" }], sentAtMs: 2 },
+      ],
+      replying: null,
+      queue: [],
+    })
+    await loadChat("host", 1)
+    const cleared = { role: "system" as const, parts: [{ type: "text" as const, text: "Session cleared" }], sentAtMs: 30, kind: "clear" as const }
+
+    receiveReport({ place: "host", bot: 1, message: cleared })
+    expect(chat()?.messages).toEqual([cleared])
+    expect(takeSilentTurn("host", 1)).toBe(false)
+
+    void sendChat("host", 1, { text: "Next", images: [], videos: [], files: [] })
+    const sent = chat()?.messages.at(-1)
+    const again = { ...cleared, sentAtMs: 31 }
+    receiveReport({ place: "host", bot: 1, message: again })
+    expect(chat()?.messages).toEqual([again, sent])
+  })
+
+  it("shows the history from the latest clear and the ten messages before the latest compaction when it loads or settles", async () => {
     const notice = { role: "system" as const, parts: [{ type: "text" as const, text: "Fresh session: x" }], sentAtMs: 10, kind: "compaction" as const }
     const after = { role: "user" as const, parts: [{ type: "text" as const, text: "after" }], sentAtMs: 11 }
     mocks.botHistory.mockResolvedValue({
@@ -194,7 +219,11 @@ describe("bot chat store", () => {
       queue: [],
     })
     await loadChat("host", 1)
-    expect(chat()?.messages).toEqual([notice, after])
+    expect(chat()?.messages).toEqual([
+      { role: "user", parts: [{ type: "text", text: "before" }], sentAtMs: 1 },
+      notice,
+      after,
+    ])
 
     let emit: OnChunk = () => {}
     mocks.sendToBot.mockImplementation((_place: string, _bot: number, _outgoing: unknown, onChunk: OnChunk) => {
@@ -210,7 +239,7 @@ describe("bot chat store", () => {
     })
     emit({ type: "finished" })
     await flush()
-    expect(chat()?.messages.map((message) => message.sentAtMs)).toEqual([10, 11, 12, 13])
+    expect(chat()?.messages.map((message) => message.sentAtMs)).toEqual([1, 10, 11, 12, 13])
   })
 
   it("does not silence an owner reply when a report lands while the agent is already replying", () => {

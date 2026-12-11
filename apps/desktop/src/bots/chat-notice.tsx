@@ -1,4 +1,4 @@
-import { RiArchiveStackLine, RiCalendarScheduleLine } from "@remixicon/react"
+import { RiArchiveStackLine, RiCalendarScheduleLine, RiEraserLine } from "@remixicon/react"
 import { useState, type ReactNode } from "react"
 
 import { ProgramIcon } from "@/sidebar/programs"
@@ -59,16 +59,30 @@ export function PeerMessageNotice({ message }: { message: MessageDto }) {
   )
 }
 
+function DividerHeadline({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex w-full items-center gap-3">
+      <span aria-hidden className="h-px flex-1 bg-separator-border" />
+      <NoticeHeadline icon={icon}>{children}</NoticeHeadline>
+      <span aria-hidden className="h-px flex-1 bg-separator-border" />
+    </div>
+  )
+}
+
 export function CompactionNotice({ message }: { message: MessageDto }) {
   const { headline, summary } = compactionSummary(messageText(message))
   return (
     <CenteredNotice kind="compaction">
-      <div className="flex w-full items-center gap-3">
-        <span aria-hidden className="h-px flex-1 bg-separator-border" />
-        <NoticeHeadline icon={<RiArchiveStackLine size={12} />}>{headline}</NoticeHeadline>
-        <span aria-hidden className="h-px flex-1 bg-separator-border" />
-      </div>
+      <DividerHeadline icon={<RiArchiveStackLine size={12} />}>{headline}</DividerHeadline>
       <ExpandablePreview label="compaction summary" text={summary} />
+    </CenteredNotice>
+  )
+}
+
+export function ClearNotice() {
+  return (
+    <CenteredNotice kind="clear">
+      <DividerHeadline icon={<RiEraserLine size={12} />}>Session cleared</DividerHeadline>
     </CenteredNotice>
   )
 }
@@ -99,6 +113,8 @@ export function ChatEventNotice({ message }: { message: MessageDto }) {
       return <PeerMessageNotice message={message} />
     case "compaction":
       return <CompactionNotice message={message} />
+    case "clear":
+      return <ClearNotice />
     case "scheduled-task":
       return <ScheduledTaskNotice message={message} />
     case "agent-report":

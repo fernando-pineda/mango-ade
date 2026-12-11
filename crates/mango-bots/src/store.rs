@@ -99,6 +99,9 @@ pub(crate) fn normalize_legacy_defaults(spec: &mut BotSpec) {
     }
 }
 
+const COMPACTION: i64 = 3;
+const CLEAR: i64 = 6;
+const KEPT_BEFORE_COMPACTION: u32 = 10;
 const GENERATIVE_UI_KEY: &str = "composable_ui_enabled";
 const MANGO_VERSION_KEY: &str = "mango_version";
 const MANGO_INSTRUCTIONS_KEY: &str = "mango_instructions_digest";
@@ -218,8 +221,14 @@ impl Store {
         last: u32,
     ) -> Result<Vec<ChatMessage>, BotsError> {
         let connection = self.connection();
-        let boundary = latest_compaction_id(&connection, id)?;
-        messages_since(&connection, id, boundary, last)
+        let clear = latest_id(&connection, id, CLEAR)?;
+        let compaction = latest_id(&connection, id, COMPACTION)?;
+        let first = if clear >= compaction {
+            clear
+        } else {
+            first_kept_id(&connection, id, clear, compaction)?
+        };
+        messages_since(&connection, id, first, last)
     }
 
     pub(crate) fn uncompacted(
@@ -738,14 +747,36 @@ impl Store {
     }
 }
 
-fn latest_compaction_id(connection: &Connection, id: BotId) -> Result<i64, BotsError> {
+fn latest_id(connection: &Connection, id: BotId, role: i64) -> Result<i64, BotsError> {
     connection
         .query_row(
-            "SELECT COALESCE(MAX(id), 0) FROM messages WHERE bot = ?1 AND role = 3",
-            [id.0],
+            "SELECT COALESCE(MAX(id), 0) FROM messages WHERE bot = ?1 AND role = ?2",
+            params![id.0, role],
             |row| row.get(0),
         )
         .map_err(storage)
+}
+
+fn latest_boundary_id(connection: &Connection, id: BotId) -> Result<i64, BotsError> {
+    Ok(latest_id(connection, id, CLEAR)?.max(latest_id(connection, id, COMPACTION)?))
+}
+
+fn first_kept_id(
+    connection: &Connection,
+    id: BotId,
+    clear: i64,
+    compaction: i64,
+) -> Result<i64, BotsError> {
+    let first: Option<i64> = connection
+        .query_row(
+            "SELECT MIN(id) FROM (
+                SELECT id FROM messages WHERE bot = ?1 AND id > ?2 AND id < ?3 ORDER BY id DESC LIMIT ?4
+             )",
+            params![id.0, clear, compaction, KEPT_BEFORE_COMPACTION],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    Ok(first.unwrap_or(compaction))
 }
 
 fn messages_since(
@@ -775,17 +806,20 @@ fn uncompacted(
     connection: &Connection,
     id: BotId,
 ) -> Result<(Option<ChatMessage>, Vec<ChatMessage>), BotsError> {
-    let latest_compaction = connection
+    let latest_boundary = connection
         .query_row(
             "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar
-             FROM messages WHERE bot = ?1 AND role = 3 ORDER BY id DESC LIMIT 1",
-            [id.0],
+             FROM messages WHERE bot = ?1 AND role IN (?2, ?3) ORDER BY id DESC LIMIT 1",
+            params![id.0, COMPACTION, CLEAR],
             message_row,
         )
         .optional()
         .map_err(storage)?;
-    let (after_id, previous) = match latest_compaction {
-        Some(row) => (row.0, Some(decode_message(row)?)),
+    let (after_id, previous) = match latest_boundary {
+        Some(row) => (
+            row.0,
+            Some(decode_message(row)?).filter(|message| message.role != Role::Clear),
+        ),
         None => (0, None),
     };
     let mut statement = connection
@@ -830,7 +864,8 @@ fn insert_message(
             program.as_deref(),
             None,
         ),
-        Role::Compaction => (3, None, None, None, None),
+        Role::Compaction => (COMPACTION, None, None, None, None),
+        Role::Clear => (CLEAR, None, None, None, None),
         Role::PeerBot {
             place, bot, name, ..
         } => (
@@ -882,9 +917,9 @@ fn editable_parts(
             "only your own messages can be edited".to_owned(),
         ));
     }
-    if (message_id as i64) <= latest_compaction_id(connection, id)? {
+    if (message_id as i64) <= latest_boundary_id(connection, id)? {
         return Err(BotsError::Refused(
-            "messages before a compaction or fresh session cannot be edited".to_owned(),
+            "messages before a compaction, clear or fresh session cannot be edited".to_owned(),
         ));
     }
     serde_json::from_str(&parts).map_err(storage)
@@ -1119,7 +1154,8 @@ fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
             name: agent_name.unwrap_or_default(),
             program: agent_program,
         },
-        3 => Role::Compaction,
+        COMPACTION => Role::Compaction,
+        CLEAR => Role::Clear,
         4 => Role::PeerBot {
             place: peer_place.unwrap_or_default(),
             bot: BotId(agent_session.unwrap_or_default()),
@@ -2097,7 +2133,7 @@ mod tests {
     }
 
     #[test]
-    fn visible_history_starts_at_the_latest_compaction_and_keeps_the_older_rows() {
+    fn visible_history_keeps_the_rows_before_the_latest_compaction_and_everything_after() {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let bot = store.create(spec("pip")).unwrap().id;
         let other = store.create(spec("pop")).unwrap().id;
@@ -2118,19 +2154,127 @@ mod tests {
             [before, first, between].map(|entry| stored(&store, bot, entry));
         assert_eq!(
             store.visible_history(bot, 10).unwrap(),
-            vec![first.clone(), between.clone()]
+            vec![before.clone(), first.clone(), between.clone()]
         );
         let [latest, after] = [latest, after].map(|entry| stored(&store, bot, entry));
         stored(&store, other, untouched);
         assert_eq!(
             store.visible_history(bot, 10).unwrap(),
-            vec![latest.clone(), after.clone()]
+            vec![
+                before.clone(),
+                first.clone(),
+                between.clone(),
+                latest.clone(),
+                after.clone()
+            ]
         );
         assert_eq!(store.visible_history(bot, 1).unwrap(), vec![after.clone()]);
         assert_eq!(
             store.history(bot, 10).unwrap(),
             vec![before, first, between, latest, after]
         );
+    }
+
+    fn note(store: &Store, bot: BotId, role: Role, text: &str) -> ChatMessage {
+        stored(
+            store,
+            bot,
+            ChatMessage {
+                id: 0,
+                role,
+                parts: vec![Part::Text(text.to_owned())],
+                sent_at_ms: 1,
+            },
+        )
+    }
+
+    fn texts(messages: &[ChatMessage]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| match &message.parts[..] {
+                [Part::Text(text)] => text.clone(),
+                other => panic!("expected one text part, got {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_compaction_keeps_only_the_last_ten_rows_before_it_visible() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("pip")).unwrap().id;
+        for number in 1..=12 {
+            note(&store, bot, Role::User, &format!("m{number}"));
+        }
+        note(&store, bot, Role::Compaction, "summary");
+        note(&store, bot, Role::User, "after");
+        let visible = texts(&store.visible_history(bot, 100).unwrap());
+        assert_eq!(visible.len(), 12);
+        assert_eq!(visible[0], "m3");
+        assert_eq!(visible[9], "m12");
+        assert_eq!(visible[10..], ["summary", "after"]);
+        assert_eq!(
+            texts(&store.visible_history(bot, 3).unwrap()),
+            ["m12", "summary", "after"]
+        );
+        assert_eq!(store.history(bot, 100).unwrap().len(), 14);
+    }
+
+    #[test]
+    fn a_clear_hides_every_earlier_row_and_stops_the_rows_kept_before_a_compaction() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("pip")).unwrap().id;
+        for number in 1..=4 {
+            note(&store, bot, Role::User, &format!("old{number}"));
+        }
+        note(&store, bot, Role::Compaction, "old summary");
+        note(&store, bot, Role::User, "pre-clear");
+        note(&store, bot, Role::Clear, "cleared");
+        assert_eq!(
+            texts(&store.visible_history(bot, 100).unwrap()),
+            ["cleared"]
+        );
+        note(&store, bot, Role::User, "a");
+        note(&store, bot, Role::Bot, "b");
+        assert_eq!(
+            texts(&store.visible_history(bot, 100).unwrap()),
+            ["cleared", "a", "b"]
+        );
+        note(&store, bot, Role::Compaction, "new summary");
+        note(&store, bot, Role::User, "c");
+        assert_eq!(
+            texts(&store.visible_history(bot, 100).unwrap()),
+            ["a", "b", "new summary", "c"]
+        );
+        note(&store, bot, Role::Clear, "cleared again");
+        assert_eq!(
+            texts(&store.visible_history(bot, 100).unwrap()),
+            ["cleared again"]
+        );
+    }
+
+    #[test]
+    fn a_clear_resets_the_summary_chain_and_blocks_edits_up_to_it() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("pip")).unwrap().id;
+        note(&store, bot, Role::User, "old");
+        let summary = note(&store, bot, Role::Compaction, "old summary");
+        let before_clear = note(&store, bot, Role::User, "before the clear");
+        assert_eq!(store.uncompacted(bot).unwrap().0, Some(summary));
+        let clear = note(&store, bot, Role::Clear, "cleared");
+        let (previous, after) = store.uncompacted(bot).unwrap();
+        assert_eq!((previous, after.len()), (None, 0));
+        let user = note(&store, bot, Role::User, "fresh");
+        let (previous, after) = store.uncompacted(bot).unwrap();
+        assert_eq!((previous, texts(&after)), (None, vec!["fresh".to_owned()]));
+        for id in [before_clear.id, clear.id] {
+            assert!(matches!(
+                store.editable_parts(bot, id),
+                Err(BotsError::Refused(_))
+            ));
+        }
+        assert_eq!(store.editable_parts(bot, user.id).unwrap(), user.parts);
+        let compaction = note(&store, bot, Role::Compaction, "new summary");
+        assert_eq!(store.uncompacted(bot).unwrap().0, Some(compaction));
     }
 
     fn file_message(role: Role, text: &str, attachment: Option<&str>) -> ChatMessage {

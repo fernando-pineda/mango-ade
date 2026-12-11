@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mango_bots::{
     BotNotification, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
-    DEFAULT_MAX_WORKERS, DEFAULT_REFRESH, Host, NewWorker,
+    DEFAULT_MAX_WORKERS, Host, NewWorker,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -148,7 +148,6 @@ impl TestNode {
                 compact_after: DEFAULT_COMPACT_AFTER,
                 compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
                 max_workers: DEFAULT_MAX_WORKERS,
-                refresh: DEFAULT_REFRESH,
             },
             host.clone(),
         )

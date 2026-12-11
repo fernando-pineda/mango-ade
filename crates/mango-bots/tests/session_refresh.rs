@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
-    DEFAULT_MAX_WORKERS, Host, NewWorker, RefreshPolicy,
+    DEFAULT_MAX_WORKERS, Host, NewWorker,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -125,7 +125,7 @@ struct TestNode {
 }
 
 impl TestNode {
-    async fn start(label: &str, compaction: bool, refresh: RefreshPolicy) -> Self {
+    async fn start(label: &str, compaction: bool) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "mango-bots-refresh-{label}-{}-{}",
@@ -173,7 +173,6 @@ impl TestNode {
                 compact_after: DEFAULT_COMPACT_AFTER,
                 compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
                 max_workers: DEFAULT_MAX_WORKERS,
-                refresh,
             },
             TestHost {
                 closed: closed.clone(),
@@ -248,15 +247,15 @@ impl TestNode {
         self.turn(bot, text).await
     }
 
-    async fn refresh(&self, bot: BotId) -> BotsResponse {
+    async fn clear(&self, bot: BotId) -> BotsResponse {
         self.client()
             .await
-            .request::<Bots>(BotsRequest::Refresh(bot))
+            .request::<Bots>(BotsRequest::Clear(bot))
             .await
             .unwrap()
     }
 
-    async fn shown(&self, bot: BotId) -> Vec<String> {
+    async fn history(&self, bot: BotId) -> Vec<ChatMessage> {
         let BotsResponse::History { messages, .. } = self
             .client()
             .await
@@ -266,7 +265,39 @@ impl TestNode {
         else {
             panic!("expected History response");
         };
-        messages.iter().map(shown).collect()
+        messages
+    }
+
+    async fn shown(&self, bot: BotId) -> Vec<String> {
+        self.history(bot).await.iter().map(shown).collect()
+    }
+
+    async fn peer_message(&self, bot: BotId, message: &str) {
+        let delivered = self
+            .client()
+            .await
+            .request::<Bots>(BotsRequest::ReceivePeerMessage {
+                bot,
+                from_place: "vps".to_owned(),
+                from_bot: BotId(7),
+                from_name: "Kinal".to_owned(),
+                from_avatar: None,
+                message: message.to_owned(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(delivered, BotsResponse::Accepted), "{delivered:?}");
+    }
+
+    async fn settled(&self, bot: BotId, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+        for _ in 0..500 {
+            let shown = self.shown(bot).await;
+            if !self.is_replying(bot).await && done(&shown) {
+                return shown;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never settled: {:?}", self.shown(bot).await);
     }
 
     async fn set_generative_ui(&self, generative_ui: bool) {
@@ -362,6 +393,7 @@ fn shown(message: &ChatMessage) -> String {
         Role::User => "user",
         Role::Bot => "bot",
         Role::Compaction => "compaction",
+        Role::Clear => "clear",
         Role::PeerBot { .. } => "peer",
         _ => "other",
     };
@@ -386,23 +418,11 @@ fn said(events: &[BotEvent]) -> String {
         .collect()
 }
 
-const OFF: RefreshPolicy = RefreshPolicy {
-    after_turns: 0,
-    after: Duration::ZERO,
-};
-
 #[tokio::test]
-async fn only_a_completed_compaction_starts_a_fresh_session() {
-    let node = TestNode::start(
-        "compaction",
-        true,
-        RefreshPolicy {
-            after_turns: 2,
-            ..OFF
-        },
-    )
-    .await;
+async fn only_a_completed_compaction_starts_a_fresh_session_and_keeps_the_last_ten_messages() {
+    let node = TestNode::start("compaction", true).await;
     let bot = node.create_bot().await;
+    node.turn(bot, "zero").await;
     node.turn(bot, "one").await;
     node.turn_with(bot, "compact-cancelled", "two").await;
     node.turn_with(bot, "compact-failed", "three").await;
@@ -412,18 +432,19 @@ async fn only_a_completed_compaction_starts_a_fresh_session() {
     node.turn_with(bot, "compact-completed", "five").await;
     assert_eq!(node.sessions(), 1);
     let readable = node.shown(bot).await;
-    assert_eq!(readable.len(), 10, "{readable:?}");
-    assert_eq!(readable[8..], ["user: five", "bot: ok"]);
+    assert_eq!(readable.len(), 12, "{readable:?}");
+    assert_eq!(readable[10..], ["user: five", "bot: ok"]);
     node.turn(bot, "six").await;
     assert_eq!(node.sessions(), 2);
-    let cleared = node.shown(bot).await;
-    assert_eq!(cleared.len(), 3, "{cleared:?}");
+    let kept = node.shown(bot).await;
+    assert_eq!(kept.len(), 13, "{kept:?}");
+    assert_eq!(kept[..2], ["user: one", "bot: ok"]);
+    assert_eq!(kept[8..10], ["user: five", "bot: ok"]);
     assert!(
-        cleared[0].starts_with("compaction: Conversation compacted: ")
-            && cleared[0].contains("five"),
-        "{cleared:?}"
+        kept[10].starts_with("compaction: Conversation compacted: ") && kept[10].contains("five"),
+        "{kept:?}"
     );
-    assert_eq!(cleared[1..], ["user: six", "bot: ok"]);
+    assert_eq!(kept[11..], ["user: six", "bot: ok"]);
     let fresh = node.first_prompt(1);
     assert!(fresh.contains("bot id: 1"), "{fresh}");
     assert!(fresh.contains("five") && fresh.contains("six"), "{fresh}");
@@ -436,74 +457,34 @@ async fn only_a_completed_compaction_starts_a_fresh_session() {
 }
 
 #[tokio::test]
-async fn providers_without_a_compaction_hook_refresh_after_the_turn_limit() {
-    let node = TestNode::start(
-        "turns",
-        false,
-        RefreshPolicy {
-            after_turns: 2,
-            ..OFF
-        },
-    )
-    .await;
+async fn a_chat_never_refreshes_on_its_own_after_many_turns() {
+    let node = TestNode::start("turns", false).await;
     let bot = node.create_bot().await;
-    let mut seen = Vec::new();
-    for turn in 1..=5 {
+    for turn in 1..=45 {
         node.turn(bot, &format!("turn {turn}")).await;
-        seen.push(node.sessions());
     }
-    assert_eq!(seen, [1, 1, 2, 2, 3]);
+    assert_eq!(node.sessions(), 1);
     let shown = node.shown(bot).await;
-    assert_eq!(shown.len(), 3, "{shown:?}");
-    assert!(
-        shown[0].starts_with("compaction: Fresh session: ") && shown[0].contains("turn 4"),
-        "{shown:?}"
-    );
-    assert_eq!(shown[1..], ["user: turn 5", "bot: ok"]);
+    assert_eq!(shown.len(), 90);
+    assert!(shown.iter().all(|line| !line.starts_with("compaction")));
     node.stop().await;
 }
 
 #[tokio::test]
-async fn the_time_limit_refreshes_after_the_turn_that_crosses_it() {
-    let node = TestNode::start(
-        "time",
-        true,
-        RefreshPolicy {
-            after: Duration::from_millis(600),
-            ..OFF
-        },
-    )
-    .await;
+async fn a_clear_never_cuts_a_running_turn_and_keeps_the_workers() {
+    let node = TestNode::start("clear", true).await;
+    assert!(matches!(node.clear(BotId(9)).await, BotsResponse::Error(_)));
     let bot = node.create_bot().await;
-    node.turn(bot, "one").await;
-    node.turn(bot, "two").await;
-    assert_eq!(node.sessions(), 1);
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    node.turn(bot, "three").await;
-    assert_eq!(node.sessions(), 1);
-    node.turn(bot, "four").await;
-    assert_eq!(node.sessions(), 2);
-    node.stop().await;
-}
-
-#[tokio::test]
-async fn a_manual_refresh_never_cuts_a_running_turn_and_keeps_the_workers() {
-    let node = TestNode::start("manual", true, OFF).await;
-    assert!(matches!(
-        node.refresh(BotId(9)).await,
-        BotsResponse::Error(_)
-    ));
-    let bot = node.create_bot().await;
-    assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
-    assert!(node.shown(bot).await.is_empty());
-    node.turn(bot, "one").await;
+    assert!(matches!(node.clear(bot).await, BotsResponse::Accepted));
+    assert_eq!(node.shown(bot).await, ["clear: Session cleared"]);
+    node.turn(bot, "lemon").await;
     assert_eq!(node.sessions(), 1);
     assert!(node.first_prompt(0).contains(WORKER));
 
     std::fs::write(node.dir.join("mode"), "slow").unwrap();
     let running = tokio::spawn({
         let socket = node.socket.clone();
-        async move { turn_at(&socket, bot, "two").await }
+        async move { turn_at(&socket, bot, "grape").await }
     });
     for _ in 0..200 {
         if node.is_replying(bot).await {
@@ -512,49 +493,112 @@ async fn a_manual_refresh_never_cuts_a_running_turn_and_keeps_the_workers() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(node.is_replying(bot).await);
-    assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
+    assert!(matches!(node.clear(bot).await, BotsResponse::Accepted));
     assert_eq!(said(&running.await.unwrap()), "ok");
     assert_eq!(node.sessions(), 1);
     assert_eq!(
         node.shown(bot).await,
-        ["user: one", "bot: ok", "user: two", "bot: ok"]
+        [
+            "clear: Session cleared",
+            "user: lemon",
+            "bot: ok",
+            "user: grape",
+            "bot: ok"
+        ]
     );
 
-    node.turn(bot, "three").await;
+    node.turn(bot, "melon").await;
     assert_eq!(node.sessions(), 2);
-    let cleared = node.shown(bot).await;
-    assert_eq!(cleared.len(), 3, "{cleared:?}");
-    assert!(
-        cleared[0].starts_with("compaction: Fresh session: ") && cleared[0].contains("two"),
-        "{cleared:?}"
+    assert_eq!(
+        node.shown(bot).await,
+        ["clear: Session cleared", "user: melon", "bot: ok"]
     );
-    assert_eq!(cleared[1..], ["user: three", "bot: ok"]);
     let fresh = node.first_prompt(1);
     assert!(
         fresh.contains(WORKER) && fresh.contains("bot id: 1"),
         "{fresh}"
     );
+    assert!(fresh.contains("melon"), "{fresh}");
+    for earlier in [
+        "lemon",
+        "grape",
+        "Previous conversation summary",
+        "Session cleared",
+    ] {
+        assert!(!fresh.contains(earlier), "{earlier}: {fresh}");
+    }
 
-    assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
-    let idle = node.shown(bot).await;
-    assert_eq!(idle.len(), 1, "{idle:?}");
-    assert!(
-        idle[0].starts_with("compaction: Fresh session: ") && idle[0].contains("three"),
-        "{idle:?}"
-    );
-    assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
-    assert_eq!(node.shown(bot).await, idle);
-    node.turn(bot, "four").await;
+    assert!(matches!(node.clear(bot).await, BotsResponse::Accepted));
+    assert_eq!(node.shown(bot).await, ["clear: Session cleared"]);
+    assert!(matches!(node.clear(bot).await, BotsResponse::Accepted));
+    assert_eq!(node.shown(bot).await, ["clear: Session cleared"]);
+    node.turn(bot, "olive").await;
     assert_eq!(node.sessions(), 3);
-    assert_eq!(node.shown(bot).await[1..], ["user: four", "bot: ok"]);
-    assert!(node.first_prompt(2).contains("<mango-wake-up>"));
+    assert_eq!(
+        node.shown(bot).await,
+        ["clear: Session cleared", "user: olive", "bot: ok"]
+    );
+    let woke = node.first_prompt(2);
+    assert!(woke.contains("<mango-wake-up>"), "{woke}");
+    assert!(!woke.contains("melon"), "{woke}");
     assert_eq!(node.closed.load(Ordering::Relaxed), 0);
     node.stop().await;
 }
 
 #[tokio::test]
-async fn a_report_that_lands_during_a_refreshed_turn_stays_visible_after_the_boundary() {
-    let node = TestNode::start("report", true, OFF).await;
+async fn a_clear_drops_the_summary_and_later_compactions_do_not_chain_it() {
+    let node = TestNode::start("chain", true).await;
+    let bot = node.create_bot().await;
+    node.turn(bot, "lemon").await;
+    node.turn_with(bot, "compact-completed", "grape").await;
+    node.turn(bot, "melon").await;
+    assert_eq!(node.sessions(), 2);
+    assert!(
+        node.shown(bot)
+            .await
+            .iter()
+            .any(|line| line.starts_with("compaction: Conversation compacted: ")),
+    );
+
+    assert!(matches!(node.clear(bot).await, BotsResponse::Accepted));
+    node.turn(bot, "olive").await;
+    assert_eq!(node.sessions(), 3);
+    let cleared = node.first_prompt(2);
+    assert!(cleared.contains("olive"), "{cleared}");
+    for earlier in ["lemon", "grape", "melon", "Previous conversation summary"] {
+        assert!(!cleared.contains(earlier), "{earlier}: {cleared}");
+    }
+
+    node.turn_with(bot, "compact-completed", "plum").await;
+    node.turn(bot, "peach").await;
+    assert_eq!(node.sessions(), 4);
+    let shown = node.shown(bot).await;
+    let summary = shown
+        .iter()
+        .find(|line| line.starts_with("compaction: "))
+        .unwrap();
+    assert!(
+        summary.contains("olive") && summary.contains("plum"),
+        "{shown:?}"
+    );
+    for earlier in ["lemon", "grape", "melon", "Earlier", "Session cleared"] {
+        assert!(!summary.contains(earlier), "{earlier}: {shown:?}");
+    }
+    assert_eq!(shown.first().map(String::as_str), Some("user: olive"));
+    let chained = node.first_prompt(3);
+    assert!(
+        chained.contains("Previous conversation summary: Conversation compacted"),
+        "{chained}"
+    );
+    for earlier in ["lemon", "grape", "melon", "Earlier"] {
+        assert!(!chained.contains(earlier), "{earlier}: {chained}");
+    }
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn a_report_that_lands_during_a_cleared_turn_stays_visible_after_the_boundary() {
+    let node = TestNode::start("report", true).await;
     let bot = node.create_bot().await;
     node.turn(bot, "one").await;
     std::fs::write(node.dir.join("mode"), "slow").unwrap();
@@ -569,41 +613,99 @@ async fn a_report_that_lands_during_a_refreshed_turn_stays_visible_after_the_bou
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(node.is_replying(bot).await);
-    assert!(matches!(node.refresh(bot).await, BotsResponse::Accepted));
-    let delivered = node
-        .client()
-        .await
-        .request::<Bots>(BotsRequest::ReceivePeerMessage {
-            bot,
-            from_place: "vps".to_owned(),
-            from_bot: BotId(7),
-            from_name: "Kinal".to_owned(),
-            from_avatar: None,
-            message: "ping".to_owned(),
-        })
-        .await
-        .unwrap();
-    assert!(matches!(delivered, BotsResponse::Accepted), "{delivered:?}");
+    assert!(matches!(node.clear(bot).await, BotsResponse::Accepted));
+    node.peer_message(bot, "ping").await;
     running.await.unwrap();
-    for _ in 0..500 {
-        if !node.is_replying(bot).await && node.shown(bot).await.len() == 3 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let shown = node.shown(bot).await;
+    let shown = node.settled(bot, |shown| shown.len() == 3).await;
     assert_eq!(shown.len(), 3, "{shown:?}");
-    assert!(
-        shown[0].starts_with("compaction: Fresh session: "),
-        "{shown:?}"
-    );
+    assert_eq!(shown[0], "clear: Session cleared");
     assert_eq!(shown[1..], ["peer: ping", "bot: ok"]);
     node.stop().await;
 }
 
 #[tokio::test]
+async fn a_report_that_lands_during_a_compacting_turn_is_not_shown_twice() {
+    let node = TestNode::start("compact-report", true).await;
+    let bot = node.create_bot().await;
+    node.turn(bot, "one").await;
+    std::fs::write(node.dir.join("mode"), "slow+compact-completed").unwrap();
+    let running = tokio::spawn({
+        let socket = node.socket.clone();
+        async move { turn_at(&socket, bot, "two").await }
+    });
+    for _ in 0..200 {
+        if node.is_replying(bot).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(node.is_replying(bot).await);
+    node.peer_message(bot, "ping").await;
+    running.await.unwrap();
+    let shown = node
+        .settled(bot, |shown| {
+            shown
+                .iter()
+                .any(|line| line.starts_with("compaction: Conversation compacted: "))
+        })
+        .await;
+    assert_eq!(
+        shown.iter().filter(|line| *line == "peer: ping").count(),
+        1,
+        "{shown:?}"
+    );
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn a_pending_clear_survives_editing_an_earlier_message() {
+    let node = TestNode::start("edit-clear", true).await;
+    let bot = node.create_bot().await;
+    node.turn(bot, "lemon").await;
+    std::fs::write(node.dir.join("mode"), "slow").unwrap();
+    let running = tokio::spawn({
+        let socket = node.socket.clone();
+        async move { turn_at(&socket, bot, "grape").await }
+    });
+    for _ in 0..200 {
+        if node.is_replying(bot).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(node.is_replying(bot).await);
+    assert!(matches!(node.clear(bot).await, BotsResponse::Accepted));
+    running.await.unwrap();
+    assert_eq!(
+        node.shown(bot).await,
+        ["user: lemon", "bot: ok", "user: grape", "bot: ok"]
+    );
+    let grape = node
+        .history(bot)
+        .await
+        .iter()
+        .find(|message| shown(message) == "user: grape")
+        .unwrap()
+        .id;
+    let edited = node
+        .client()
+        .await
+        .request::<Bots>(BotsRequest::EditMessage {
+            bot,
+            message_id: grape,
+            text: "melon".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(edited, BotsResponse::Accepted), "{edited:?}");
+    let shown = node.settled(bot, |shown| shown.len() == 3).await;
+    assert_eq!(shown, ["clear: Session cleared", "user: melon", "bot: ok"]);
+    node.stop().await;
+}
+
+#[tokio::test]
 async fn changing_settings_restarts_the_session_without_clearing_the_chat() {
-    let node = TestNode::start("settings", true, OFF).await;
+    let node = TestNode::start("settings", true).await;
     let bot = node.create_bot().await;
     node.turn(bot, "one").await;
     node.set_generative_ui(false).await;
@@ -682,11 +784,13 @@ for line in sys.stdin:
         current = mode()
         def update(body):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": body}})
-        if current == "slow":
+        flags = current.split("+")
+        if "slow" in flags:
             time.sleep(1.5)
-        if current.startswith("compact-"):
+        compaction = next((flag for flag in flags if flag.startswith("compact-")), None)
+        if compaction:
             update({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress"})
-            update({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": current[len("compact-"):]})
+            update({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": compaction[len("compact-"):]})
         update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}})
         send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
     elif req_id is not None:

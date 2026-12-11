@@ -137,6 +137,7 @@ export function UserMessage({
   message,
   hasLater,
   editing,
+  editable,
   offline,
   onEdit,
   onCancel,
@@ -146,6 +147,7 @@ export function UserMessage({
   message: MessageDto
   hasLater: boolean
   editing: boolean
+  editable: boolean
   offline: boolean
   onEdit: () => void
   onCancel: () => void
@@ -154,7 +156,7 @@ export function UserMessage({
   if (editing) return <MessageEditor hasLater={hasLater} message={message} owner={owner} onCancel={onCancel} onSave={onSave} />
   return (
     <UserParts owner={owner} parts={message.parts}>
-      <UserActions editable={(message.id ?? 0) > 0 && !offline} text={messageText(message)} onEdit={onEdit} />
+      <UserActions editable={editable && (message.id ?? 0) > 0 && !offline} text={messageText(message)} onEdit={onEdit} />
     </UserParts>
   )
 }

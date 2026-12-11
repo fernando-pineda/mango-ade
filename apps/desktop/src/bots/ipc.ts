@@ -226,7 +226,7 @@ const messageSchema = v.object({
   peer: v.optional(
     v.object({ place: v.string(), botId: v.number(), name: v.string(), avatar: v.nullable(avatarSchema) }),
   ),
-  kind: v.optional(v.picklist(["agent-report", "compaction", "scheduled-task", "bot-message"])),
+  kind: v.optional(v.picklist(["agent-report", "compaction", "clear", "scheduled-task", "bot-message"])),
 })
 
 const queuedSchema = v.object({ id: v.number(), text: v.string(), attachments: v.array(v.string()), queuedAtMs: v.number() })
@@ -366,8 +366,8 @@ export async function stopBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("stop_bot", { place, bot })
 }
 
-export async function refreshBot(place: PlaceId, bot: number): Promise<void> {
-  await invoke("refresh_bot", { place, bot })
+export async function clearBot(place: PlaceId, bot: number): Promise<void> {
+  await invoke("clear_bot", { place, bot })
 }
 
 export async function botAttachment(place: PlaceId, bot: number, id: string): Promise<AttachmentDto> {

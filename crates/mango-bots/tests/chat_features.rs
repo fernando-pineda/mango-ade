@@ -5,9 +5,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use mango_bots::{
-    BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, DEFAULT_REFRESH,
-};
+use mango_bots::{BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS};
 use mango_client::Client;
 use mango_protocol::bots::{
     Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, ChatMessage, MediaKind,
@@ -37,7 +35,6 @@ async fn start(label: &str, compact_after: Duration) -> (PathBuf, Daemon, FakeHo
             compact_after,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             max_workers: DEFAULT_MAX_WORKERS,
-            refresh: DEFAULT_REFRESH,
         },
         host.clone(),
     )
@@ -143,7 +140,9 @@ async fn idle_auto_compaction_posts_a_notice_and_the_fresh_session_re_reads_memo
         summary.starts_with("Compacted 4 messages after inactivity"),
         "{summary}"
     );
-    assert_eq!(history(&daemon, bot).await, vec![notice.1.clone()]);
+    let visible = history(&daemon, bot).await;
+    assert_eq!(visible.len(), 5, "{visible:?}");
+    assert_eq!(visible.last(), Some(&notice.1));
 
     let before = daemon.agent.prompts();
     assert!(

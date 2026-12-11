@@ -23,7 +23,7 @@ import { cx } from "@/utils/cx"
 
 import type { AvatarState } from "./avatar-model"
 import { BotAvatar } from "./bot-avatar"
-import { outgoingFrom, persistedId } from "./chat-model"
+import { latestBoundaryIndex, outgoingFrom, persistedId } from "./chat-model"
 import { ChatEventNotice } from "./chat-notice"
 import { AssistantParts } from "./chat-parts"
 import {
@@ -125,6 +125,7 @@ function MessageItem({
   message,
   messageKey,
   hasLater,
+  editable,
   editing,
 }: {
   place: PlaceId
@@ -132,6 +133,7 @@ function MessageItem({
   message: MessageDto
   messageKey: string
   hasLater: boolean
+  editable: boolean
   editing: MessageEditing
 }) {
   const owner = { place, bot }
@@ -140,6 +142,7 @@ function MessageItem({
     const id = persistedId(message)
     return (
       <UserMessage
+        editable={editable}
         editing={id > 0 && editing.id === id}
         hasLater={hasLater}
         message={message}
@@ -204,6 +207,7 @@ function VirtualMessages({
     },
     [messages],
   )
+  const boundary = latestBoundaryIndex(messages)
   const virtualizer = useVirtualizer({
     count: messages.length,
     estimateSize: () => MESSAGE_ESTIMATE_PX,
@@ -227,7 +231,15 @@ function VirtualMessages({
             data-index={virtual.index}
             style={{ transform: `translateY(${String(virtual.start - TRANSCRIPT_TOP_PADDING_PX)}px)` }}
           >
-            <MessageItem bot={bot} editing={editing} hasLater={trailing || virtual.index < messages.length - 1} message={message} messageKey={String(virtual.key)} place={place} />
+            <MessageItem
+              bot={bot}
+              editable={virtual.index > boundary}
+              editing={editing}
+              hasLater={trailing || virtual.index < messages.length - 1}
+              message={message}
+              messageKey={String(virtual.key)}
+              place={place}
+            />
           </div>
         )
       })}

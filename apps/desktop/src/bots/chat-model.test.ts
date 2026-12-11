@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { appendMessage, applyChunk, compactionSummary, editedMessage, outgoingFrom, previewLine, rewindMessages, sinceLatestCompaction, withCompaction } from "./chat-model"
+import { appendMessage, applyChunk, compactionSummary, editedMessage, outgoingFrom, previewLine, rewindMessages, sinceLatestBoundary, withBoundary } from "./chat-model"
 import type { ChunkDto, MessageDto, PartDto } from "./ipc"
 
 function run(chunks: readonly ChunkDto[]): PartDto[] {
@@ -72,24 +72,42 @@ describe("chat helpers", () => {
     expect(compactionSummary("Fresh session")).toEqual({ headline: "Fresh session", summary: "" })
   })
 
-  it("keeps only the messages from the latest compaction on", () => {
-    const text = (sentAtMs: number): MessageDto => ({ role: "user", parts: [{ type: "text", text: String(sentAtMs) }], sentAtMs })
-    const notice = (sentAtMs: number): MessageDto => ({ role: "system", parts: [{ type: "text", text: "Fresh session: x" }], sentAtMs, kind: "compaction" })
-    expect(sinceLatestCompaction([])).toEqual([])
-    expect(sinceLatestCompaction([text(1), text(2)])).toEqual([text(1), text(2)])
-    expect(sinceLatestCompaction([text(1), notice(2), text(3), notice(4), text(5)])).toEqual([notice(4), text(5)])
-    expect(sinceLatestCompaction([text(1), notice(2)])).toEqual([notice(2)])
+  const text = (sentAtMs: number): MessageDto => ({ role: "user", parts: [{ type: "text", text: String(sentAtMs) }], sentAtMs })
+  const notice = (sentAtMs: number, kind: "compaction" | "clear" = "compaction"): MessageDto => ({
+    role: "system",
+    parts: [{ type: "text", text: kind === "clear" ? "Session cleared" : "Fresh session: x" }],
+    sentAtMs,
+    kind,
+  })
+  const run = (from: number, to: number): MessageDto[] => Array.from({ length: to - from + 1 }, (_, index) => text(from + index))
+
+  it("keeps the last ten messages before the latest compaction and everything after it", () => {
+    expect(sinceLatestBoundary([])).toEqual([])
+    expect(sinceLatestBoundary([text(1), text(2)])).toEqual([text(1), text(2)])
+    expect(sinceLatestBoundary([text(1), notice(2), text(3)])).toEqual([text(1), notice(2), text(3)])
+    expect(sinceLatestBoundary([...run(1, 12), notice(20), text(21)])).toEqual([...run(3, 12), notice(20), text(21)])
+    expect(sinceLatestBoundary([...run(1, 3), notice(4), ...run(5, 14), notice(20), text(21)])).toEqual([...run(5, 14), notice(20), text(21)])
   })
 
-  it("starts over at a compaction notice, keeps a pending message and ignores a notice it already shows", () => {
-    const notice: MessageDto = { role: "system", parts: [{ type: "text", text: "Fresh session: x" }], sentAtMs: 5, kind: "compaction" }
-    const old: MessageDto = { role: "assistant", parts: [{ type: "text", text: "old" }], sentAtMs: 1 }
-    const pending: MessageDto = { role: "user", parts: [{ type: "text", text: "new" }], sentAtMs: 6 }
-    expect(withCompaction([old, pending], notice)).toEqual([notice])
-    expect(withCompaction([old, pending], notice, pending)).toEqual([notice, pending])
-    expect(withCompaction([old], notice, pending)).toEqual([notice])
-    const shown = [notice, pending]
-    expect(withCompaction(shown, { ...notice }, pending)).toEqual(shown)
+  it("starts at a clear and never reaches past it when a compaction follows", () => {
+    expect(sinceLatestBoundary([...run(1, 5), notice(6, "clear"), text(7)])).toEqual([notice(6, "clear"), text(7)])
+    expect(sinceLatestBoundary([...run(1, 5), notice(6, "clear"), text(7), text(8), notice(9), text(10)])).toEqual([text(7), text(8), notice(9), text(10)])
+    expect(sinceLatestBoundary([notice(1), text(2), notice(3, "clear")])).toEqual([notice(3, "clear")])
+  })
+
+  it("keeps ten messages and a pending one at a compaction notice, ignoring a notice it already shows", () => {
+    const pending: MessageDto = { role: "user", parts: [{ type: "text", text: "new" }], sentAtMs: 99 }
+    expect(withBoundary([...run(1, 12), pending], notice(50), pending)).toEqual([...run(3, 12), notice(50), pending])
+    expect(withBoundary(run(1, 3), notice(50))).toEqual([...run(1, 3), notice(50)])
+    expect(withBoundary([...run(1, 2), notice(3, "clear"), ...run(4, 6), pending], notice(50), pending)).toEqual([...run(4, 6), notice(50), pending])
+    const shown = [...run(1, 2), notice(50), pending]
+    expect(withBoundary(shown, { ...notice(50) }, pending)).toEqual(shown)
+  })
+
+  it("wipes every earlier message at a clear notice and keeps only a pending one", () => {
+    const pending: MessageDto = { role: "user", parts: [{ type: "text", text: "new" }], sentAtMs: 99 }
+    expect(withBoundary([...run(1, 12), notice(20), pending], notice(50, "clear"), pending)).toEqual([notice(50, "clear"), pending])
+    expect(withBoundary(run(1, 3), notice(50, "clear"), pending)).toEqual([notice(50, "clear")])
   })
 
   it("flattens whitespace for one-line previews", () => {

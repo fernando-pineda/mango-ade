@@ -44,10 +44,6 @@ const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
 pub const DEFAULT_COMPACT_AFTER: Duration = Duration::from_secs(30 * 60);
 pub const DEFAULT_COMPACT_MIN_MESSAGES: usize = 4;
 pub const DEFAULT_MAX_WORKERS: usize = 8;
-pub const DEFAULT_REFRESH: RefreshPolicy = RefreshPolicy {
-    after_turns: 40,
-    after: Duration::from_secs(120 * 60),
-};
 const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
@@ -271,13 +267,6 @@ pub struct BotsConfig {
     pub compact_after: Duration,
     pub compact_min_messages: usize,
     pub max_workers: usize,
-    pub refresh: RefreshPolicy,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RefreshPolicy {
-    pub after_turns: usize,
-    pub after: Duration,
 }
 
 #[derive(Default, Deserialize)]
@@ -289,8 +278,6 @@ struct BotsFile {
 struct BotsSection {
     max_workers: Option<usize>,
     idle_compact_minutes: Option<u64>,
-    refresh_after_turns: Option<usize>,
-    refresh_after_minutes: Option<u64>,
 }
 
 fn read_bots_section(config_path: &Path) -> BotsSection {
@@ -313,20 +300,6 @@ pub fn read_compact_after(config_path: &Path) -> Duration {
         .map_or(DEFAULT_COMPACT_AFTER, |minutes| {
             Duration::from_secs(minutes.saturating_mul(60))
         })
-}
-
-pub fn read_refresh(config_path: &Path) -> RefreshPolicy {
-    let section = read_bots_section(config_path);
-    RefreshPolicy {
-        after_turns: section
-            .refresh_after_turns
-            .unwrap_or(DEFAULT_REFRESH.after_turns),
-        after: section
-            .refresh_after_minutes
-            .map_or(DEFAULT_REFRESH.after, |minutes| {
-                Duration::from_secs(minutes.saturating_mul(60))
-            }),
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -409,15 +382,29 @@ struct Live {
 enum Boundary {
     Idle,
     Compacted,
-    Fresh,
+    Clear,
 }
 
 impl Boundary {
+    fn role(self) -> Role {
+        match self {
+            Self::Idle | Self::Compacted => Role::Compaction,
+            Self::Clear => Role::Clear,
+        }
+    }
+
+    fn min_messages(self) -> usize {
+        match self {
+            Self::Idle | Self::Compacted => 1,
+            Self::Clear => 0,
+        }
+    }
+
     fn summary(self, previous: Option<&ChatMessage>, messages: &[ChatMessage]) -> String {
         match self {
             Self::Idle => context::compaction_summary(previous, messages),
             Self::Compacted => context::compacted_summary(previous, messages),
-            Self::Fresh => context::fresh_session_summary(previous, messages),
+            Self::Clear => context::CLEARED.to_owned(),
         }
     }
 }
@@ -504,9 +491,6 @@ struct Running {
     key: String,
     primed: bool,
     caps: PromptCaps,
-    started: Instant,
-    turns: usize,
-    fallback: bool,
 }
 
 #[derive(Clone)]
@@ -913,7 +897,7 @@ impl<H: Host> Service for BotsService<H> {
             } => shared.clone().edit(bot, message_id, text, events).await,
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
-            BotsRequest::Refresh(bot) => shared.refresh(bot),
+            BotsRequest::Refresh(bot) | BotsRequest::Clear(bot) => shared.clear(bot),
             BotsRequest::Memory(bot) => shared.memory(bot),
             BotsRequest::Screen(bot) => shared.screen(bot).await,
             BotsRequest::Act { key, action } => shared.clone().act(&key, action).await,
@@ -1727,7 +1711,7 @@ impl<H: Host> Shared<H> {
         Ok(BotsResponse::Settings(settings.clone()))
     }
 
-    fn refresh(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
+    fn clear(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
         let mut live = self.live();
         let live = &mut *live;
@@ -1735,13 +1719,13 @@ impl<H: Host> Shared<H> {
         state.generation += 1;
         if state.turn.is_some() {
             state.refresh = true;
-            state.pending_boundary = Some(Boundary::Fresh);
+            state.pending_boundary = Some(Boundary::Clear);
         } else {
             state.pending_boundary = None;
             if let Some(running) = state.agent.take() {
                 live.keys.remove(&running.key);
             }
-            self.begin_session(live, bot, Boundary::Fresh);
+            self.begin_session(live, bot, Boundary::Clear);
         }
         Ok(BotsResponse::Accepted)
     }
@@ -1758,7 +1742,7 @@ impl<H: Host> Shared<H> {
         }
         let entry = ChatMessage {
             id: 0,
-            role: Role::Compaction,
+            role: boundary.role(),
             parts: vec![Part::Text(
                 boundary.summary(previous.as_ref(), &uncompacted),
             )],
@@ -1774,7 +1758,7 @@ impl<H: Host> Shared<H> {
     }
 
     fn begin_session(&self, live: &mut Live, bot: BotId, boundary: Boundary) -> bool {
-        let Some(message) = self.store_boundary(bot, boundary, 1) else {
+        let Some(message) = self.store_boundary(bot, boundary, boundary.min_messages()) else {
             return false;
         };
         if let Some(state) = live.bots.get_mut(&bot) {
@@ -1790,7 +1774,7 @@ impl<H: Host> Shared<H> {
             .get_mut(&bot)
             .and_then(|state| state.pending_boundary.take())
         {
-            if !self.begin_session(live, bot, boundary) {
+            if !self.begin_session(live, bot, boundary) || !matches!(boundary, Boundary::Clear) {
                 return;
             }
             let unseen = live
@@ -1825,12 +1809,6 @@ impl<H: Host> Shared<H> {
             }
         }
         Ok(BotsResponse::Accepted)
-    }
-
-    fn fallback_due(&self, running: &Running) -> bool {
-        let policy = self.config.refresh;
-        (running.fallback && policy.after_turns > 0 && running.turns >= policy.after_turns)
-            || (!policy.after.is_zero() && running.started.elapsed() >= policy.after)
     }
 
     fn discard_agent(&self, bot: BotId) -> Option<Arc<Turn>> {
@@ -2074,7 +2052,9 @@ impl<H: Host> Shared<H> {
                 });
             }
             state.generation += 1;
-            state.pending_boundary = None;
+            state.pending_boundary = state
+                .pending_boundary
+                .filter(|boundary| matches!(boundary, Boundary::Clear));
             state.unseen_reports.clear();
             if let Some(running) = state.agent.take() {
                 live.keys.remove(&running.key);
@@ -2866,21 +2846,16 @@ impl<H: Host> Shared<H> {
         let result = self.prompt(&mut running, blocks, turn).await;
         match result {
             Ok(()) if !turn.discard.load(Ordering::Relaxed) && !running.agent.is_stopped() => {
-                running.turns += 1;
                 let mut live = self.live();
-                let due = self.fallback_due(&running);
                 let refresh = live.bots.get_mut(&bot.id).is_some_and(|state| {
                     state.wake_up &= !priming;
                     if turn.compacted.load(Ordering::Relaxed) {
                         state.refresh = true;
                         state.pending_boundary.get_or_insert(Boundary::Compacted);
                     }
-                    if due {
-                        state.pending_boundary.get_or_insert(Boundary::Fresh);
-                    }
                     state.refresh
                 });
-                if refresh || due {
+                if refresh {
                     live.keys.remove(&running.key);
                 } else if live.keys.contains_key(&running.key) {
                     live.bots.entry(bot.id).or_default().agent = Some(running);
@@ -3290,14 +3265,14 @@ impl<H: Host> Shared<H> {
     }
 
     async fn start(&self, bot: &Bot) -> Result<Running, ReplyError> {
-        let Usable { spec, program, env } = self
-            .usable_provider(&bot.spec.provider)
-            .await
-            .map_err(|error| ReplyError::Fatal(describe(&error)))?;
         if let Some(state) = self.live().bots.get_mut(&bot.id) {
             state.refresh = false;
             state.pending_boundary = None;
         }
+        let Usable { spec, program, env } = self
+            .usable_provider(&bot.spec.provider)
+            .await
+            .map_err(|error| ReplyError::Fatal(describe(&error)))?;
         let settings = self
             .store
             .settings()
@@ -3396,9 +3371,6 @@ impl<H: Host> Shared<H> {
             key,
             primed: false,
             caps,
-            started: Instant::now(),
-            turns: 0,
-            fallback: !spec.compaction,
         })
     }
 
@@ -5465,30 +5437,26 @@ mod tests {
     }
 
     #[test]
-    fn refresh_limits_come_from_the_bots_section_and_zero_disables_them() {
+    fn bots_limits_come_from_the_bots_section_and_old_refresh_keys_are_ignored() {
         let dir = std::env::temp_dir().join(format!("mango-refresh-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.toml");
-        assert_eq!(read_refresh(&config), DEFAULT_REFRESH);
+        assert_eq!(read_max_workers(&config), DEFAULT_MAX_WORKERS);
         std::fs::write(
             &config,
             "[bots]\nmax_workers = 3\nrefresh_after_turns = 0\nrefresh_after_minutes = 15\n",
         )
         .unwrap();
-        let policy = read_refresh(&config);
         let workers = read_max_workers(&config);
         assert_eq!(read_compact_after(&config), DEFAULT_COMPACT_AFTER);
-        std::fs::write(&config, "[bots]\nidle_compact_minutes = 5\n").unwrap();
+        std::fs::write(
+            &config,
+            "[bots]\nidle_compact_minutes = 5\nrefresh_after_turns = 9\n",
+        )
+        .unwrap();
         let compact_after = read_compact_after(&config);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(compact_after, Duration::from_secs(5 * 60));
-        assert_eq!(
-            policy,
-            RefreshPolicy {
-                after_turns: 0,
-                after: Duration::from_secs(15 * 60),
-            }
-        );
         assert_eq!(workers, 3);
     }
 

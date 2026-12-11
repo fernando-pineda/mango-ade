@@ -8,7 +8,7 @@ use crate::command::{CommandError, connect};
 pub enum BotsCommand {
     List(ListArgs),
     Send(SendBotArgs),
-    Refresh(RefreshArgs),
+    Clear(ClearArgs),
 }
 
 #[derive(Args)]
@@ -29,7 +29,7 @@ pub struct SendBotArgs {
 }
 
 #[derive(Args)]
-pub struct RefreshArgs {
+pub struct ClearArgs {
     id: u64,
 }
 
@@ -54,7 +54,7 @@ pub async fn run(command: BotsCommand) -> Result<(), CommandError> {
     match command {
         BotsCommand::List(args) => list(args).await,
         BotsCommand::Send(args) => send(args).await,
-        BotsCommand::Refresh(args) => refresh(args).await,
+        BotsCommand::Clear(args) => clear(args).await,
     }
 }
 
@@ -113,14 +113,17 @@ async fn send(args: SendBotArgs) -> Result<(), CommandError> {
     }
 }
 
-async fn refresh(args: RefreshArgs) -> Result<(), CommandError> {
+async fn clear(args: ClearArgs) -> Result<(), CommandError> {
     let mut client = connect().await?;
     match client
-        .request::<Bots>(BotsRequest::Refresh(BotId(args.id)))
+        .request::<Bots>(BotsRequest::Clear(BotId(args.id)))
         .await?
     {
         BotsResponse::Accepted => {
-            println!("bot {} starts a fresh session on its next turn", args.id);
+            println!(
+                "agent {} starts a clean session without the earlier chat",
+                args.id
+            );
             Ok(())
         }
         BotsResponse::Error(error) => Err(CommandError::from(error)),

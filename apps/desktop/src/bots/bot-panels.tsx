@@ -6,7 +6,7 @@ import { dismissBotToastsForBot } from "@/notifications/bot-notifications"
 
 import { showChatError } from "./chat-store"
 import type { BotHeaderMenuHandlers } from "./header-menu"
-import { refreshBot, type Bot, type Provider } from "./ipc"
+import { clearBot, type Bot, type Provider } from "./ipc"
 import { ScreenDialog } from "./screen-dialog"
 import { botActivityStore, botDeletionStore, botEditorStore, botKey, markBotViewed } from "./store"
 import { TasksDialog } from "./tasks-dialog"
@@ -48,9 +48,9 @@ export function useBotPanels(place: PlaceId, bot: Bot) {
   const handlers: BotHeaderMenuHandlers = {
     onOpenTasks: opener("tasks"),
     onOpenScreen: openScreen,
-    onRefreshSession: () => {
-      refreshBot(place, bot.id).catch((failure: unknown) => {
-        showChatError(place, bot.id, `Could not refresh the session: ${String(failure)}`)
+    onClearSession: () => {
+      clearBot(place, bot.id).catch((failure: unknown) => {
+        showChatError(place, bot.id, `Could not clear the session: ${String(failure)}`)
       })
     },
     onEditBot: () => {

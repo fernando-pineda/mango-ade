@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("./ipc", () => ({
   botHistory: vi.fn(),
-  refreshBot: vi.fn(),
+  clearBot: vi.fn(),
   sendToBot: vi.fn(),
   stopBot: vi.fn(),
   subscribeBot: vi.fn(),
@@ -157,6 +157,32 @@ describe("BotView", () => {
     expect(html).toContain("builder sent a message")
     expect(html).not.toContain('data-message="user"')
     expect(html).not.toContain('data-message="assistant"')
+  })
+
+  it("shows a cleared session as a minimal centered notice without a summary", () => {
+    const cleared: MessageDto = { role: "system", parts: [{ type: "text", text: "Session cleared" }], sentAtMs: 60, kind: "clear" }
+    showAgent({ messages: [cleared] })
+
+    const html = renderToStaticMarkup(<BotView />)
+
+    expect(html).toContain('data-chat-notice="clear"')
+    expect(html).toContain("Session cleared")
+    expect(html).not.toContain("data-notice-preview")
+    expect(html).not.toContain('data-chat-notice="compaction"')
+  })
+
+  it("keeps messages before a compaction visible but only lets the user edit the ones after it", () => {
+    const owner = (id: number, value: string, sentAtMs: number): MessageDto => ({ id, role: "user", parts: [{ type: "text", text: value }], sentAtMs })
+    showAgent({ messages: [owner(1, "before the boundary", 1), { ...COMPACTION, id: 2 }, owner(3, "after the boundary", 41)] })
+
+    const html = renderToStaticMarkup(<BotView />)
+    const edits = [...html.matchAll(/<button[^>]*aria-label="Edit message"[^>]*>/g)].map((match) => match[0])
+
+    expect(html).toContain("before the boundary")
+    expect(html.indexOf("before the boundary")).toBeLessThan(html.indexOf('data-chat-notice="compaction"'))
+    expect(edits).toHaveLength(2)
+    expect(edits[0]).toContain('disabled=""')
+    expect(edits[1]).not.toContain('disabled=""')
   })
 
   it("streams a live reply with a stop control and a thinking state before the first part", () => {

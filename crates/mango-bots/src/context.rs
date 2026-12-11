@@ -282,9 +282,9 @@ pub(crate) fn system_prompt_mode(initialized: &Value) -> Option<&'static str> {
 }
 
 const WAKE_UP: &str = "You just woke up in a fresh session: your previous session was closed \
-after a compaction, a refresh or a Mango update. Before you answer, re-read your memories: \
+after a compaction, a clear or a Mango update. Before you answer, re-read your memories: \
 call knowledge_for on your project folder (or the absolute paths this turn is about) and \
-knowledge_search for the topic at hand, and use your saved memory and the summary and live \
+knowledge_search for the topic at hand, and use your saved memory, any summary and the live \
 workers below. Your workers kept running; manage them, do not start them again.";
 
 const STEER: &str = "The owner stopped your previous reply mid-turn to redirect you with the \
@@ -332,7 +332,7 @@ pub(crate) fn instructions_digest() -> String {
 pub(crate) fn woke_from_compaction(recent: &[ChatMessage]) -> bool {
     recent
         .last()
-        .is_some_and(|message| matches!(message.role, Role::Compaction))
+        .is_some_and(|message| matches!(message.role, Role::Compaction | Role::Clear))
 }
 
 pub(crate) fn first_prompt(
@@ -384,12 +384,7 @@ pub(crate) fn compacted_summary(
     summary("Conversation compacted".to_owned(), previous, messages)
 }
 
-pub(crate) fn fresh_session_summary(
-    previous: Option<&ChatMessage>,
-    messages: &[ChatMessage],
-) -> String {
-    summary("Fresh session".to_owned(), previous, messages)
-}
+pub(crate) const CLEARED: &str = "Session cleared";
 
 pub(crate) fn update_summary(
     version: &str,
@@ -419,7 +414,7 @@ fn summary(prefix: String, previous: Option<&ChatMessage>, messages: &[ChatMessa
     let mut kept = Vec::new();
     let mut used = 0;
     for message in messages.iter().rev() {
-        if matches!(message.role, Role::Compaction) {
+        if matches!(message.role, Role::Compaction | Role::Clear) {
             continue;
         }
         let text = collapse_whitespace(&compaction_message_text(message));
@@ -433,7 +428,7 @@ fn summary(prefix: String, previous: Option<&ChatMessage>, messages: &[ChatMessa
             Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
             Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
             Role::Task { name, .. } => format!("Scheduled task {name}: {excerpt}"),
-            Role::Compaction => continue,
+            Role::Compaction | Role::Clear => continue,
         };
         let extra = if kept.is_empty() {
             item.len()
@@ -639,6 +634,7 @@ fn conversation(recent: &[ChatMessage]) -> String {
             }
             Role::Task { name, .. } => format!("Scheduled task {name} started: {trimmed}"),
             Role::Compaction => format!("Previous conversation summary: {trimmed}"),
+            Role::Clear => break,
         };
         used += line.len();
         if used > RECENT_BYTES && !lines.is_empty() {
@@ -1301,6 +1297,34 @@ mod tests {
         ));
         assert!(prompt.contains("Owner: follow up"));
         assert!(!prompt.contains("old secret before compaction"));
+    }
+
+    #[test]
+    fn conversation_stops_at_a_clear_without_any_summary() {
+        let message = |role: Role, text: &str| ChatMessage {
+            id: 0,
+            role,
+            parts: vec![Part::Text(text.to_owned())],
+            sent_at_ms: 1,
+        };
+        let mut recent = vec![
+            message(Role::User, "old secret"),
+            message(Role::Compaction, "Compacted 4 messages: older summary"),
+            message(Role::User, "pre-clear secret"),
+            message(Role::Clear, CLEARED),
+        ];
+        assert!(woke_from_compaction(&recent));
+        let bare = first_prompt(None, true, &[], &recent, "now");
+        for hidden in ["secret", "older summary", CLEARED, "conversation so far"] {
+            assert!(!bare.contains(hidden), "{hidden}: {bare}");
+        }
+        recent.push(message(Role::User, "after the clear"));
+        let prompt = first_prompt(None, false, &[], &recent, "now");
+        assert!(prompt.contains("Owner: after the clear"));
+        for hidden in ["secret", "older summary", CLEARED] {
+            assert!(!prompt.contains(hidden), "{hidden}: {prompt}");
+        }
+        assert!(!compaction_summary(None, &recent).contains(CLEARED));
     }
 
     #[test]

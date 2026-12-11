@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 vi.mock("@/bots/ipc", () => ({
   botHistory: vi.fn(),
   botTerminal: vi.fn(),
-  refreshBot: vi.fn(),
+  clearBot: vi.fn(),
   listBots: vi.fn(),
   botProviders: vi.fn(),
   checkBotProviders: vi.fn(),
