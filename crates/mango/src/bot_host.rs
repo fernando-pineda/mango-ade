@@ -194,6 +194,7 @@ impl<I: IdentitySource> Host for BotHost<I> {
         self.push.notify_bot(BotPushNotification {
             bot: notification.bot,
             bot_name: notification.bot_name,
+            avatar: notification.avatar,
             event,
         });
     }

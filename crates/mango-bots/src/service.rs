@@ -121,6 +121,7 @@ pub enum BotNotificationKind {
 pub struct BotNotification {
     pub bot: BotId,
     pub bot_name: String,
+    pub avatar: Avatar,
     pub kind: BotNotificationKind,
 }
 
@@ -2450,6 +2451,7 @@ impl<H: Host> Shared<H> {
                 self.host.notify_bot(BotNotification {
                     bot: bot.id,
                     bot_name: bot.spec.name.clone(),
+                    avatar: bot.spec.avatar.clone(),
                     kind,
                 });
             }

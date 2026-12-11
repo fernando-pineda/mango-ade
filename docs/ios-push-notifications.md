@@ -6,6 +6,8 @@ Push notifications are sent for:
 - Main agent sessions (`parent == None`) transitioning to `Waiting` or `Done` (skipped when actively viewed on mobile).
 - Bot replies to the owner: completion or failure of a turn that answers an owner message, and incoming bot calls. Worker reports (`mango report`), waiting-worker alerts, peer-bot messages and the bot turns they trigger never notify.
 
+Each alert is titled with the agent's name. Bot alerts also carry `bot_name`, `place`, `bot` and `avatar` (`{ shape, color }`) next to `aps`, with `mutable-content: 1`, so the Notification Service Extension can draw the agent's paper avatar.
+
 If APNs is not configured, the daemon still accepts device registrations over `FamilyId::PUSH` (`FamilyId(8)`) and reports `configured: false`.
 
 ## 1. Enable Push Notifications on `app.mango.ios`
@@ -55,3 +57,17 @@ Any field can be overridden via environment variables (useful for deployments or
 | `MANGO_APNS_TEAM_ID` | `team_id` |
 | `MANGO_APNS_TOPIC` | `topic` |
 | `MANGO_APNS_ENDPOINT` | Base APNs URL (testing only) |
+
+## 4. Agent avatar and name on the phone (Notification Service Extension)
+
+`apps/desktop/src-tauri/ios/MangoNotificationService` is a Notification Service Extension. For a bot alert it renders the agent's paper avatar (`AgentAvatarRenderer.swift`, the same silhouette, color and eyes as the app) and turns the alert into a Communication Notification (`INSendMessageIntent` with the agent as sender), so iOS shows the agent's avatar and name instead of the Mango icon. If iOS rejects the intent, it attaches the avatar as a thumbnail instead.
+
+The extension is off by default, so TestFlight builds signed with the single `app.mango.ios` profile keep working. Turn it on only after these Apple Developer Portal steps:
+
+1. In [Identifiers](https://developer.apple.com/account/resources/identifiers/list), open `app.mango.ios` and enable **Communication Notifications**.
+2. Register a new App ID `app.mango.ios.NotificationService` for the extension.
+3. Create App Store distribution profiles for both App IDs (the `app.mango.ios` profile must be regenerated after step 1 so it carries `com.apple.developer.usernotifications.communication`).
+4. Build with `IOS_NOTIFICATION_SERVICE=1 pnpm --dir apps/desktop ios:testflight`. The script copies the extension into `gen/apple`, adds the `MangoNotificationService` target to `project.yml`, embeds it in the app, regenerates the Xcode project with `xcodegen`, adds the communication entitlement to the app and checks that the archive contains `PlugIns/MangoNotificationService.appex`. A later build without the variable removes the target and the entitlement again.
+5. When signing outside Xcode, sign `Payload/Mango.app/PlugIns/MangoNotificationService.appex` with the extension profile before signing the app.
+
+Without the extension, alerts still show the agent's name as the title, with the Mango icon.

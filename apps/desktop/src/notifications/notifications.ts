@@ -4,12 +4,19 @@ import {
   onAction,
   registerActionTypes,
   requestPermission,
-  sendNotification,
   type ActionPerformed,
 } from "@tauri-apps/plugin-notification"
 import * as v from "valibot"
 
-import { notificationPermissionStatus, placeIdSchema, requestNativeNotificationPermission, type PlaceId } from "@/lib/ipc"
+import {
+  notificationPermissionStatus,
+  onNotificationAction,
+  placeIdSchema,
+  requestNativeNotificationPermission,
+  showOsNotification,
+  type OsNotification,
+  type PlaceId,
+} from "@/lib/ipc"
 import { IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { placesStore, type SessionKey } from "@/state/places"
@@ -17,6 +24,7 @@ import { viewStore } from "@/state/view"
 import { openSession, workspaceStore } from "@/state/workspace"
 
 import { AGENT_ACTIONS, agentsToNotify, focusedSession, notificationOptions } from "./agent-changes"
+import { avatarPng } from "./avatar-image"
 import { openBotFromNotification, startBotNotifications } from "./bot-notifications"
 import {
   normalizeNotificationPermission,
@@ -52,12 +60,17 @@ function allocateNotificationId(target: NotificationTarget): number {
   return lastNotificationId
 }
 
-function targetForAction(performed: ActionPerformed): NotificationTarget | null {
-  const rawExtra = performed.notification?.extra
+function targetFromExtra(rawExtra: unknown): NotificationTarget | null {
   const botExtra = v.safeParse(botExtraSchema, rawExtra)
   if (botExtra.success) return { kind: "bot", place: botExtra.output.place, bot: botExtra.output.bot }
   const sessionExtra = v.safeParse(sessionExtraSchema, rawExtra)
   if (sessionExtra.success) return { kind: "session", key: sessionExtra.output.key }
+  return null
+}
+
+function targetForAction(performed: ActionPerformed): NotificationTarget | null {
+  const target = targetFromExtra(performed.notification?.extra)
+  if (target !== null) return target
   const id = performed.notification?.id
   if (typeof id === "number") return sentTargets.get(id) ?? null
   return null
@@ -186,38 +199,49 @@ async function startFocusTracker(mobile: boolean, onFocusChange?: (focused: bool
   }
 }
 
+function openTarget(target: NotificationTarget | null, actionId: string, mobile: boolean): void {
+  if (target === null || actionId === DISMISS) return
+  if (target.kind === "bot") {
+    bringBotForward(target.place, target.bot, mobile).catch(report)
+    return
+  }
+  bringForward(target.key, actionId === REPLY, mobile).catch(report)
+}
+
 async function registerNotificationActions(mobile: boolean): Promise<(() => void) | null> {
   try {
     await registerActionTypes([{ id: AGENT_ACTIONS, actions: [{ id: REPLY, title: "Reply", foreground: true }] }])
   } catch (error: unknown) {
     report(error)
   }
+  const stops: (() => void)[] = []
   try {
     const listener = await onAction((performed) => {
-      if (performed.actionId === DISMISS) return
-      const target = targetForAction(performed)
-      if (target === null) return
-      if (target.kind === "bot") {
-        bringBotForward(target.place, target.bot, mobile).catch(report)
-        return
-      }
-      bringForward(target.key, performed.actionId === REPLY, mobile).catch(report)
+      openTarget(targetForAction(performed), performed.actionId, mobile)
     })
-    return () => {
+    stops.push(() => {
       listener.unregister().catch(report)
-    }
+    })
   } catch (error: unknown) {
     report(error)
-    return null
+  }
+  try {
+    stops.push(
+      await onNotificationAction(({ actionId, extra }) => {
+        openTarget(targetFromExtra(extra), actionId, mobile)
+      }),
+    )
+  } catch (error: unknown) {
+    report(error)
+  }
+  if (stops.length === 0) return null
+  return () => {
+    for (const stop of stops) stop()
   }
 }
 
-function deliverOsNotification(options: Parameters<typeof sendNotification>[0]): void {
-  try {
-    sendNotification(options)
-  } catch (error: unknown) {
-    report(error)
-  }
+function deliverOsNotification(target: NotificationTarget, notification: Omit<OsNotification, "id">): void {
+  showOsNotification({ ...notification, id: allocateNotificationId(target) }).catch(report)
 }
 
 export async function startNotifications(mobile = IS_MOBILE, mac = IS_MAC): Promise<() => void> {
@@ -240,14 +264,18 @@ export async function startNotifications(mobile = IS_MOBILE, mac = IS_MAC): Prom
   const stopBotNotifications = startBotNotifications({
     isWindowFocused: () => tracker.isFocused(),
     canSendOsNotification,
-    sendOsNotification: ({ place, bot, title, body }) => {
-      const id = allocateNotificationId({ kind: "bot", place, bot })
-      deliverOsNotification({
-        id,
-        title,
-        body,
-        extra: { kind: "bot", place, bot },
-      })
+    sendOsNotification: ({ place, bot, title, body, avatar }) => {
+      deliverOsNotification(
+        { kind: "bot", place, bot },
+        {
+          title,
+          body,
+          thread: `bot:${place}:${String(bot)}`,
+          actionTypeId: null,
+          extra: { kind: "bot", place, bot },
+          avatarPng: avatarPng(avatar),
+        },
+      )
     },
     onFocusChangeSubscribe: (listener) => {
       focusListeners.add(listener)
@@ -262,8 +290,7 @@ export async function startNotifications(mobile = IS_MOBILE, mac = IS_MAC): Prom
     const focused = focusedSession(workspaceStore.get(), viewStore.get(), tracker.isFocused(), mobile)
     const canNotify = canSendOsNotification()
     for (const entry of agentsToNotify(previous, next, focused, canNotify)) {
-      const id = allocateNotificationId({ kind: "session", key: entry.key })
-      deliverOsNotification({ ...notificationOptions(entry), id })
+      deliverOsNotification({ kind: "session", key: entry.key }, notificationOptions(entry))
     }
     previous = next
   })

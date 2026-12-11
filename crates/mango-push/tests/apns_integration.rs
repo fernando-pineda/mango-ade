@@ -12,12 +12,12 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use mango_client::{Client, ClientError};
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::RequestError;
-use mango_protocol::bots::BotId;
+use mango_protocol::bots::{Avatar, BotId};
 use mango_protocol::push::{Push, PushEnvironment, PushRequest, PushResponse};
 use mango_protocol::session::{AgentState, ReportedStatus, SessionId};
 use mango_push::{
     AgentNotification, ApnsConfig, BotPushEvent, BotPushNotification, DEFAULT_PLACE, DEFAULT_TOPIC,
-    NOTIFICATION_TITLE, PushService,
+    PushService,
 };
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use ring::rand::SystemRandom;
@@ -430,10 +430,10 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
         "TESTKEY123",
         "TEAM456789",
     );
-    assert_eq!(req.body["aps"]["alert"]["title"], NOTIFICATION_TITLE);
+    assert_eq!(req.body["aps"]["alert"]["title"], "builder");
     assert_eq!(
         req.body["aps"]["alert"]["body"],
-        "builder is waiting\nNeed review on PR #115"
+        "Waiting for you\nNeed review on PR #115"
     );
     assert_eq!(req.body["aps"]["sound"], "default");
     assert_eq!(req.body["aps"]["mutable-content"], 1);
@@ -441,6 +441,7 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
     assert_eq!(req.body["place"], DEFAULT_PLACE);
     assert_eq!(req.body["session"], 42);
     assert!(req.body.get("bot").is_none());
+    assert!(req.body.get("avatar").is_none());
 
     // 2. Child worker session -> MUST NOT trigger push.
     let child_report = service
@@ -498,6 +499,7 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
         .dispatch_bot(BotPushNotification {
             bot: BotId(7),
             bot_name: "Ops Bot".to_owned(),
+            avatar: test_avatar(),
             event: BotPushEvent::Finished {
                 snippet: Some("Deployment completed cleanly.".to_owned()),
             },
@@ -510,20 +512,22 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
     assert_eq!(bot_reqs[0].body["place"], DEFAULT_PLACE);
     assert_eq!(bot_reqs[0].body["bot"], 7);
     assert!(bot_reqs[0].body.get("session").is_none());
-    assert_eq!(
-        bot_reqs[0].body["aps"]["alert"]["title"],
-        NOTIFICATION_TITLE
-    );
+    assert_eq!(bot_reqs[0].body["aps"]["alert"]["title"], "Ops Bot");
     assert_eq!(
         bot_reqs[0].body["aps"]["alert"]["body"],
-        "Ops Bot finished\nDeployment completed cleanly."
+        "Deployment completed cleanly."
     );
+    assert_eq!(bot_reqs[0].body["aps"]["mutable-content"], 1);
+    assert_eq!(bot_reqs[0].body["bot_name"], "Ops Bot");
+    assert_eq!(bot_reqs[0].body["avatar"]["shape"], "heart");
+    assert_eq!(bot_reqs[0].body["avatar"]["color"], "#7fa2f5");
 
     // 6. Bot failure notification.
     service
         .dispatch_bot(BotPushNotification {
             bot: BotId(7),
             bot_name: "Ops Bot".to_owned(),
+            avatar: test_avatar(),
             event: BotPushEvent::Failed {
                 error: "provider timeout".to_owned(),
             },
@@ -533,7 +537,7 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
     assert_eq!(extra_reqs.len(), 1);
     assert_eq!(
         extra_reqs[0].body["aps"]["alert"]["body"],
-        "Ops Bot failed\nprovider timeout"
+        "Failed: provider timeout"
     );
 
     let _ = stop.send(());
@@ -578,6 +582,7 @@ async fn auto_prunes_tokens_on_410_gone_and_400_bad_device_token_only() {
         .dispatch_bot(BotPushNotification {
             bot: BotId(1),
             bot_name: "Bot".to_owned(),
+            avatar: test_avatar(),
             event: BotPushEvent::Finished { snippet: None },
         })
         .await;
@@ -598,6 +603,7 @@ async fn auto_prunes_tokens_on_410_gone_and_400_bad_device_token_only() {
         .dispatch_bot(BotPushNotification {
             bot: BotId(1),
             bot_name: "Bot".to_owned(),
+            avatar: test_avatar(),
             event: BotPushEvent::Finished { snippet: None },
         })
         .await;
@@ -618,6 +624,7 @@ async fn auto_prunes_tokens_on_410_gone_and_400_bad_device_token_only() {
         .dispatch_bot(BotPushNotification {
             bot: BotId(1),
             bot_name: "Bot".to_owned(),
+            avatar: test_avatar(),
             event: BotPushEvent::Finished { snippet: None },
         })
         .await;
@@ -681,11 +688,16 @@ async fn notify_agent_dispatches_non_blocking_in_background() {
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].body["kind"], "agent");
     assert_eq!(received[0].body["session"], 99);
-    assert_eq!(
-        received[0].body["aps"]["alert"]["body"],
-        "release is done\nmango-ade"
-    );
+    assert_eq!(received[0].body["aps"]["alert"]["title"], "release");
+    assert_eq!(received[0].body["aps"]["alert"]["body"], "Done\nmango-ade");
 
     let _ = stop.send(());
     let _ = task.await;
+}
+
+fn test_avatar() -> Avatar {
+    Avatar {
+        shape: "heart".to_owned(),
+        color: "#7fa2f5".to_owned(),
+    }
 }

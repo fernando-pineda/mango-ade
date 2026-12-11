@@ -24,6 +24,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 build_number="${IOS_BUILD_NUMBER:-1}"
+notification_service="${IOS_NOTIFICATION_SERVICE:-0}"
 asc_key_id="${ASC_KEY_ID:-}"
 asc_issuer_id="${ASC_ISSUER_ID:-}"
 asc_key_path="${ASC_KEY_PATH:-}"
@@ -121,12 +122,13 @@ apply_entitlements() {
     echo "missing iOS entitlements file: $source_entitlements" >&2
     exit 1
   fi
-  python3 - "$source_entitlements" "$apple_dir" "$aps_env" <<'PY'
+  python3 - "$source_entitlements" "$apple_dir" "$aps_env" "$notification_service" <<'PY'
 import pathlib, plistlib, re, sys
 
 src = pathlib.Path(sys.argv[1]).resolve()
 apple_dir = pathlib.Path(sys.argv[2]).resolve()
 aps_env = sys.argv[3].strip()
+communication = sys.argv[4] == "1"
 target_dir = apple_dir / "mango-desktop_iOS"
 target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -141,6 +143,10 @@ if aps_env:
 if "aps-environment" not in entitlements:
     raise SystemExit(f"{src} missing aps-environment key")
 
+communication_key = "com.apple.developer.usernotifications.communication"
+if communication:
+    entitlements[communication_key] = True
+
 entitlements_rel = "mango-desktop_iOS/Mango.ios.entitlements"
 dst = target_dir / "Mango.ios.entitlements"
 with dst.open("wb") as fh:
@@ -151,6 +157,8 @@ if default_entitlements.exists():
     with default_entitlements.open("rb") as fh:
         existing = plistlib.load(fh)
     existing.update(entitlements)
+    if not communication:
+        existing.pop(communication_key, None)
     with default_entitlements.open("wb") as fh:
         plistlib.dump(existing, fh, fmt=plistlib.FMT_XML)
 
@@ -243,6 +251,85 @@ for pbxproj in sorted(apple_dir.glob("*.xcodeproj/project.pbxproj")):
 PY
 }
 
+apply_notification_service() {
+  python3 - "src-tauri/ios/MangoNotificationService" "src-tauri/gen/apple" "$build_number" "src-tauri/tauri.ios.conf.json" "${APPLE_DEVELOPMENT_TEAM:-}" "$notification_service" <<'PY'
+import json, pathlib, plistlib, re, shutil, subprocess, sys
+
+source = pathlib.Path(sys.argv[1]).resolve()
+apple_dir = pathlib.Path(sys.argv[2]).resolve()
+build_number = sys.argv[3]
+with open(sys.argv[4], "r", encoding="utf-8") as fh:
+    ios_config = json.load(fh)
+team = sys.argv[5].strip() or ios_config.get("bundle", {}).get("iOS", {}).get("developmentTeam", "")
+enabled = sys.argv[6] == "1"
+
+target_name = "MangoNotificationService"
+target_dir = apple_dir / target_name
+project_yml = apple_dir / "project.yml"
+original = project_yml.read_text(encoding="utf-8")
+text = re.sub(rf"^  {target_name}:[ \t]*\n(?:(?! {{0,2}}\S).*\n)*", "", original, flags=re.MULTILINE)
+text = re.sub(rf"^      - target: {target_name}[ \t]*\n", "", text, flags=re.MULTILINE)
+shutil.rmtree(target_dir, ignore_errors=True)
+
+if enabled:
+    shutil.copytree(source, target_dir)
+    info_path = target_dir / "Info.plist"
+    with info_path.open("rb") as fh:
+        info = plistlib.load(fh)
+    info["CFBundleShortVersionString"] = ios_config["version"]
+    info["CFBundleVersion"] = build_number
+    with info_path.open("wb") as fh:
+        plistlib.dump(info, fh, fmt=plistlib.FMT_XML)
+    team_line = f"        DEVELOPMENT_TEAM: {team}\n" if team else ""
+    target = (
+        f"  {target_name}:\n"
+        "    type: app-extension\n"
+        "    platform: iOS\n"
+        "    deploymentTarget: \"15.0\"\n"
+        "    sources:\n"
+        f"      - path: {target_name}\n"
+        "        excludes: [\"Info.plist\"]\n"
+        "    settings:\n"
+        "      base:\n"
+        f"        PRODUCT_NAME: {target_name}\n"
+        "        PRODUCT_BUNDLE_IDENTIFIER: app.mango.ios.NotificationService\n"
+        f"        INFOPLIST_FILE: {target_name}/Info.plist\n"
+        "        SWIFT_VERSION: \"5.0\"\n"
+        "        TARGETED_DEVICE_FAMILY: \"1,2\"\n"
+        + team_line
+    )
+    text, added = re.subn(r"^targets:[ \t]*\n", lambda match: match.group(0) + target, text, count=1, flags=re.MULTILINE)
+    if added != 1:
+        raise SystemExit(f"unable to add {target_name} to {project_yml}")
+    text, embedded = re.subn(
+        r"^(  mango-desktop_iOS:[ \t]*\n(?:(?! {0,2}\S).*\n)*?    dependencies:[ \t]*\n)",
+        lambda match: match.group(1) + f"      - target: {target_name}\n",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if embedded != 1:
+        raise SystemExit(f"unable to embed {target_name} in mango-desktop_iOS ({project_yml})")
+
+if text != original:
+    project_yml.write_text(text, encoding="utf-8")
+    subprocess.run(["xcodegen", "generate", "--spec", "project.yml"], cwd=apple_dir, check=True)
+PY
+}
+
+verify_notification_service() {
+  local archive_plist="$1"
+  if [[ "$notification_service" != "1" ]]; then
+    return
+  fi
+  local appex
+  appex="$(dirname "$archive_plist")/PlugIns/MangoNotificationService.appex"
+  if [[ ! -f "$appex/Info.plist" ]]; then
+    echo "missing Notification Service Extension: $appex" >&2
+    exit 1
+  fi
+}
+
 apply_build_number() {
   local plist="src-tauri/gen/apple/mango-desktop_iOS/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$plist"
@@ -292,6 +379,7 @@ ensure_ios_project
 apply_opaque_icons
 apply_dark_launch_screen
 apply_entitlements
+apply_notification_service
 apply_build_number
 
 config_override="$(build_config_override)"
@@ -305,6 +393,7 @@ pnpm "${build_args[@]}"
 archive_plist="$(find_archive_plist)"
 if [[ -n "$archive_plist" ]]; then
   verify_built_plist "$archive_plist"
+  verify_notification_service "$archive_plist"
 fi
 
 if [[ "$archive_only" -eq 1 ]]; then

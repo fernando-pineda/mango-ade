@@ -514,6 +514,30 @@ export async function requestNativeNotificationPermission(): Promise<NativeNotif
   return v.parse(notificationPermissionSchema, await invoke("request_notification_permission"))
 }
 
+export type OsNotification = {
+  id: number
+  title: string
+  body: string
+  thread: string
+  actionTypeId: string | null
+  extra: Record<string, unknown>
+  avatarPng: string | null
+}
+
+export async function showOsNotification(notification: OsNotification): Promise<void> {
+  await invoke("show_notification", { notification })
+}
+
+const notificationActionSchema = v.object({ actionId: v.string(), extra: v.unknown() })
+
+export type NotificationAction = v.InferOutput<typeof notificationActionSchema>
+
+export function onNotificationAction(handler: (action: NotificationAction) => void): Promise<UnlistenFn> {
+  return listen("notification-action", (event) => {
+    handler(v.parse(notificationActionSchema, event.payload))
+  })
+}
+
 export const pushEnvironmentSchema = v.picklist(["sandbox", "production"])
 
 export type PushEnvironment = v.InferOutput<typeof pushEnvironmentSchema>

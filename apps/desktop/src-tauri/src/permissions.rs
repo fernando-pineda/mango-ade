@@ -20,6 +20,11 @@ pub async fn notification_permission_status() -> NotificationPermission {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn has_app_bundle() -> bool {
+    macos::has_app_bundle()
+}
+
 pub async fn request_notification_permission() -> NotificationPermission {
     #[cfg(target_os = "macos")]
     {
@@ -108,7 +113,7 @@ mod macos {
         rx
     }
 
-    fn has_app_bundle() -> bool {
+    pub(super) fn has_app_bundle() -> bool {
         let bundle = NSBundle::mainBundle();
         let bundle_id = bundle.bundleIdentifier().map(|id| id.to_string());
         let bundle_path = PathBuf::from(bundle.bundlePath().to_string());
