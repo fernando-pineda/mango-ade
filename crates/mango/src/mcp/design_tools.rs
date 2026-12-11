@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mango_design::document::Node;
+use mango_design::document::{Node, ProjectSettings};
 use mango_design::{
     AGENT_ORIGIN, Design, DesignRequest, DesignResponse, NewPage, Page, PageId, PageSummary,
     Project, ProjectId, ProjectPatch, ProjectSpec, subtree,
@@ -11,7 +11,16 @@ use serde_json::{Map, Value, json};
 use super::tools::{Annotations, Content, READS, Tool, WRITES, object, respond, text};
 use crate::command::{CommandError, connect};
 
-const NODE_FORMAT: &str = "A node is {id, parent, name, kind, x, y, width, height, visible, locked, style: {fill, stroke: {color, width}, radius, opacity}, frame: {breakpoint: desktop|tablet|mobile|custom, clip}, layout: {direction: row|column, gap, padding: [top, right, bottom, left], align: start|center|end|stretch, justify: start|center|end|space_between, wrap}, text: {content, fontSize, fontWeight, lineHeight, align: left|center|right}, code: {language: html|jsx, source}, component: <library item id>, asset: <asset id>}. kind is frame, group, rect, ellipse, line, text, code, instance or image; frame needs frame, text needs text, code needs code, instance needs component, image needs asset; layout only on frame or group. Top-level nodes use canvas coordinates; children are relative to their parent. Colors are CSS colors or var(--token).";
+const NODE_FORMAT: &str = "A node is {id, parent, name, kind, x, y, width, height, visible, locked, style, frame, layout, text, code, component, asset, gridItem, bindings, shader, vector, motion}. kind is frame, group, rect, ellipse, line, text, code, instance, image or vector; frame needs frame, text needs text, code needs code, instance needs component (library item id), image needs asset (asset id), vector needs vector; layout only on frame or group. Top-level nodes use canvas coordinates; children are relative to their parent (layout parents place them). \
+style: {fill: CSS color, var(--ds-color-<token>) or linear-gradient(...)/radial-gradient(...), stroke: {color, width, style: solid|dashed|dotted}, radius, corners: [tl, tr, br, bl], opacity 0..1, shadows: [{x, y, blur, spread, color, inset}] (at most 8), blur, backdropBlur (0..250), blendMode: normal|multiply|screen|overlay|darken|lighten|color-dodge|difference}. \
+frame: {breakpoint: desktop|tablet|mobile|custom, clip}. \
+layout: {mode: flex|grid|masonry, direction: row|column, gap, rowGap, columnGap, padding: [top, right, bottom, left], align: start|center|end|stretch, justify: start|center|end|space_between, wrap, columns, rows, autoFlow: row|column|dense}; grid columns/rows are a count or a CSS track list like \"repeat(3, 1fr)\" or \"240px 1fr\"; masonry columns is a count 2..12 and places children in the shortest column using their heights; grid children may set gridItem: {colSpan, rowSpan}. \
+text: {content, fontSize, fontSizeUnit: px|rem|em|%|ch, fontWeight 100..900, lineHeight, lineHeightUnit: \"\" (unitless)|px|em|%, letterSpacing, letterSpacingUnit, fontFamily, align: left|center|right|justify, transform: none|uppercase|lowercase|capitalize, decoration: none|underline|line-through}. \
+code: {language: html|jsx, source}. \
+bindings: {gap|rowGap|columnGap|padding|radius|fontSize|lineHeight|letterSpacing|fontFamily|fontWeight|shadow: <token name>} binds a property to a project token (radius -> radii, gap/padding -> spacing, font* -> typography, shadow -> shadows); colors bind by writing var(--ds-color-<name>). \
+shader: {enabled, preset: glass|liquid_glass|aurora|mesh_gradient|grain|custom, refract, depth, chroma, frost (0..100), tint, opacity 0..1, speed 0..10, fragmentSource (GLSL ES 1.00 fragment shader for custom, at most 16 KiB; uniforms u_time, u_resolution, u_refract, u_depth, u_chroma, u_frost, u_tint and float u_<name>), uniforms: {<name>: number}}. \
+vector: {viewBox: {width, height}, paths: [{id, closed, points: [{x, y, inHandle: {x, y}, outHandle: {x, y}, pointType: corner|smooth|symmetric}]}], fillRule: nonzero|evenodd, strokeLinecap: butt|round|square, strokeLinejoin: miter|round|bevel, strokeDasharray, strokeDashoffset}; handles are absolute viewBox points; fill and stroke come from style. \
+motion: {name, preset: fade_in|slide_up|slide_down|pop_bouncy|float|pulse|spin|svg_draw|glass_shimmer|custom, trigger: mount|hover|click|loop, durationMs 50..10000, delayMs 0..5000, iterations (0 = infinite), direction: normal|reverse|alternate, easing: ease|ease_in|ease_out|ease_in_out|linear|bouncy|spring|custom_bezier, overshoot 0..100, cubicBezier: [x1, y1, x2, y2], opacity, scale, translateX, translateY, rotate, blur and svgDraw (vector only) as [from, to]}.";
 const MAX_PAGE_LIST: usize = 500;
 const DEFAULT_PAGE_LIST: usize = 100;
 const DEFAULT_NODE_LIMIT: usize = 400;
@@ -55,7 +64,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "design_update_project",
-            description: "Rename a Mango Design project or change its description, default breakpoint or canvas theme.",
+            description: "Rename a Mango Design project or change its description, default breakpoint, canvas theme or design tokens. tokens is a JSON merge patch on {colors: {name: color}, spacing: {name: px}, radii: {name: px}, typography: {name: {family, size, weight, lineHeight}}, shadows: {name: box-shadow}} (null removes a token); names are lowercase letters, digits and -. Tokens become CSS variables on every page: --ds-color-<name>, --ds-space-<name>, --ds-radius-<name>, --ds-shadow-<name>, --ds-font-<name>-family/-size/-weight/-line-height. design_get_project returns them in settings.tokens.",
             input_schema: || {
                 object(
                     json!({
@@ -64,6 +73,7 @@ pub fn tools() -> Vec<Tool> {
                         "description": { "type": "string", "maxLength": 2000 },
                         "breakpoint": { "type": "string", "enum": ["desktop", "tablet", "mobile", "custom"] },
                         "theme": { "type": "string", "enum": ["light", "dark"] },
+                        "tokens": { "type": "object" },
                     }),
                     &["project"],
                 )
@@ -407,13 +417,21 @@ struct UpdateProject {
     description: Option<String>,
     breakpoint: Option<String>,
     theme: Option<String>,
+    tokens: Option<Map<String, Value>>,
 }
 
 async fn update_project(arguments: UpdateProject) -> Result<Vec<Content>, CommandError> {
-    let settings = if arguments.breakpoint.is_some() || arguments.theme.is_some() {
+    let settings = if arguments.breakpoint.is_some()
+        || arguments.theme.is_some()
+        || arguments.tokens.is_some()
+    {
         let (current, _) = summaries(arguments.project).await?;
-        let mut settings: Value = serde_json::from_str(&current.settings)?;
+        let mut settings =
+            serde_json::to_value(serde_json::from_str::<ProjectSettings>(&current.settings)?)?;
         let mut patch = Map::new();
+        if let Some(tokens) = arguments.tokens {
+            patch.insert("tokens".to_owned(), Value::Object(tokens));
+        }
         if let Some(breakpoint) = arguments.breakpoint {
             patch.insert("breakpoint".to_owned(), Value::String(breakpoint));
         }

@@ -91,7 +91,14 @@ design_save_component, add images with design_add_asset, and save a version with
 design_create_version before a large change (design_restore_version brings any version back). \
 Your changes appear live in the owner's open Design tab. Color with the app's theme tokens, such as \
 var(--color-background-primary-default), var(--color-text-primary) or var(--color-accent-500), so \
-the Light and Dark canvas preview both work.";
+the Light and Dark canvas preview both work. Frames and groups lay out children as flex, grid \
+(columns, rows, spans) or masonry; style takes gradients, per-corner radii, multi-layer shadows, \
+blur, backdrop blur and blend modes; text takes units, font family, letter spacing, transform and \
+decoration; vector layers carry editable Bezier paths; any layer can carry a WebGL shader (glass, \
+liquid_glass, aurora, mesh_gradient, grain or custom GLSL) and a motion spec (preset, trigger, \
+duration, easing with spring overshoot, animated properties). Project design tokens, set with \
+design_update_project tokens, become var(--ds-color-<name>) and bindings on a node tie its gap, \
+padding, radius, font or shadow to a token. The node format is in the design_mutate_nodes schema.";
 
 const FILE_SHARING: &str = "Sharing files: never paste file contents into a reply to show them. \
 Write the file to a temporary folder (mktemp -d), send it to the owner's device over the tailnet \

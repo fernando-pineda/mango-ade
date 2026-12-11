@@ -2,7 +2,7 @@ import { RiAddLine, RiFullscreenLine, RiSubtractLine, type RemixiconComponentTyp
 
 import { cx } from "@/utils/cx"
 
-import { RiCheckboxBlankCircleLine, RiCodeSSlashLine, RiCursorLine, RiFocus3Line, RiHand, RiRectangleLine, RiText } from "./icons"
+import { RiCheckboxBlankCircleLine, RiCodeSSlashLine, RiCursorLine, RiFocus3Line, RiHand, RiPenNibLine, RiRectangleLine, RiText } from "./icons"
 import { designStore, setTool, type Tool } from "./store"
 import { unionRect } from "./tree"
 import { cameraStore, fitRect, zoomBy } from "./viewport"
@@ -14,6 +14,7 @@ export const TOOLS: readonly { tool: Tool; label: string; key: string; icon: Rem
   { tool: "ellipse", label: "Ellipse", key: "O", icon: RiCheckboxBlankCircleLine },
   { tool: "text", label: "Text", key: "T", icon: RiText },
   { tool: "code", label: "Code", key: "C", icon: RiCodeSSlashLine },
+  { tool: "pen", label: "Pen", key: "P", icon: RiPenNibLine },
   { tool: "hand", label: "Hand", key: "H", icon: RiHand },
 ]
 

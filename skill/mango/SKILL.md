@@ -188,7 +188,7 @@ Both MCP servers (`mango mcp` for sessions and the bot tools) expose the `design
 | tool | does |
 |---|---|
 | `design_list_projects`, `design_get_project` | projects, and one project with every page summary |
-| `design_create_project`, `design_update_project` | create (starts with Page 1 holding a Desktop frame with node id `desktop`), rename, set the default breakpoint or canvas theme |
+| `design_create_project`, `design_update_project` | create (starts with Page 1 holding a Desktop frame with node id `desktop`), rename, set the default breakpoint, canvas theme or design `tokens` (a merge patch on `{colors, spacing, radii, typography, shadows}`) |
 | `design_list_pages` | page summaries with `query`, `offset`, `limit` |
 | `design_get_page` | a page's nodes; `detail: "outline"` returns only ids, names, kinds and geometry |
 | `design_create_page`, `design_update_page`, `design_delete_page` | add (placed next to the other pages), rename or reorder, delete (an automatic version is saved first) |
@@ -198,6 +198,16 @@ Both MCP servers (`mango mcp` for sessions and the bot tools) expose the `design
 | `design_list_versions`, `design_create_version`, `design_restore_version` | versions of all pages and the library; a restore saves the current state first |
 
 Nodes are a flat list in z-order; `parent` links build the layer tree. Top-level nodes use canvas coordinates, children are relative to their parent. A node is `{id, parent, name, kind, x, y, width, height, visible, locked, style: {fill, stroke: {color, width}, radius, opacity}}` plus the settings of its kind: `frame: {breakpoint, clip}` for frames, `layout: {direction: row|column, gap, padding: [t, r, b, l], align, justify, wrap}` for frames and groups that lay out their children, `text: {content, fontSize, fontWeight, lineHeight, align}`, `code: {language: html|jsx, source}` (HTML renders without scripts or network), `component` or `asset`. Colors are CSS colors or theme tokens such as `var(--color-background-primary-default)`, `var(--color-text-primary)` and `var(--color-accent-500)`; tokens follow the canvas Light/Dark preview.
+
+Phase 2 node features (full format in the `design_mutate_nodes` schema):
+
+- `layout.mode`: `flex` (default), `grid` (`columns`/`rows` as a count or CSS track list, `autoFlow`, `rowGap`, `columnGap`, children set `gridItem: {colSpan, rowSpan}`) or `masonry` (`columns` 2..12, children placed in the shortest column by height).
+- `style`: gradient `fill` (`linear-gradient(...)`, `radial-gradient(...)`), `stroke.style` (`solid|dashed|dotted`), `corners: [tl, tr, br, bl]`, `shadows` (up to 8), `blur`, `backdropBlur`, `blendMode`.
+- `text`: `fontSizeUnit` (`px|rem|em|%|ch`), `lineHeightUnit`, `letterSpacing` + unit, `fontFamily`, `align: justify`, `transform`, `decoration`.
+- Project tokens become CSS variables `--ds-color-<name>`, `--ds-space-<name>`, `--ds-radius-<name>`, `--ds-shadow-<name>` and `--ds-font-<name>-family|size|weight|line-height`; `bindings: {gap|padding|radius|fontSize|...: <token>}` ties a property to a token.
+- `kind: "vector"` with `vector: {viewBox, paths: [{id, closed, points: [{x, y, inHandle, outHandle, pointType}]}], fillRule, strokeLinecap, strokeLinejoin, strokeDasharray}`.
+- `shader: {preset: glass|liquid_glass|aurora|mesh_gradient|grain|custom, refract, depth, chroma, frost, tint, opacity, speed, fragmentSource, uniforms}` (custom GLSL ES 1.00, one shared WebGL context, CSS fallback).
+- `motion: {preset, trigger: mount|hover|click|loop, durationMs, delayMs, iterations, direction, easing (incl. `bouncy`, `spring` with `overshoot`), opacity|scale|translateX|translateY|rotate|blur|svgDraw: [from, to]}`; the owner plays and scrubs it in the Motion tab.
 
 `update` takes `set`, a JSON merge patch on the node (`null` clears a field); change the parent with `move`. Pass `expected_revision` to fail instead of overwriting edits made meanwhile. Edits appear live in the owner's open Design tab. The daemon saves automatic versions every 30 minutes of editing, before the first agent edit after the owner's, before page deletions and before restores. Only the owner deletes whole projects.
 

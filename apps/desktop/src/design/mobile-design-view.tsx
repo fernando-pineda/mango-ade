@@ -1,7 +1,8 @@
 import { RiFullscreenLine, RiPlayFill } from "@remixicon/react"
 import { useEffect } from "react"
 
-import { RiMenuLine } from "./icons"
+import { RiFilmLine, RiMenuLine } from "./icons"
+import { playPage } from "./motion-runtime"
 import { CanvasBoundary } from "./boundary"
 import { Canvas } from "./canvas"
 import { ErrorToast, ProjectsHome, useOpenFirstProject } from "./shell"
@@ -71,6 +72,18 @@ export default function MobileDesignView({ onOpenDrawer }: { onOpenDrawer: () =>
             </select>
             <button aria-label="Fit to screen" className={ICON} type="button" onClick={fitAll}>
               <RiFullscreenLine aria-hidden size={18} />
+            </button>
+            <button
+              aria-label="Play page motion"
+              className={ICON}
+              data-mobile-play-page=""
+              disabled={activePage === null || entry === undefined || !entry.nodes.some((node) => node.motion != null)}
+              type="button"
+              onClick={() => {
+                if (activePage !== null) playPage(activePage)
+              }}
+            >
+              <RiFilmLine aria-hidden size={18} />
             </button>
             <button
               aria-label="Preview frame"
