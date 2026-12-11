@@ -5,6 +5,7 @@ import { Chip } from "@/components/base/badges/chip"
 import { decoderFor } from "@/display/decoder"
 import type { DisplayPage, PlaceId } from "@/lib/ipc"
 import { useDocumentVisible } from "@/lib/visibility"
+import { cx } from "@/utils/cx"
 
 import { previewDisplay } from "./browser-preview"
 
@@ -16,13 +17,17 @@ function labelOf(page: DisplayPage | null): string {
   return host ?? (page.title || "Browser")
 }
 
+const FLOATING = "absolute top-3 right-4 z-10 w-48 shadow-lg"
+
 export function BrowserPipWindow({
   onOpen,
   canvas,
   live,
   page,
+  className = FLOATING,
 }: {
   onOpen: () => void
+  className?: string
   canvas: RefObject<HTMLCanvasElement | null>
   live: boolean
   page: DisplayPage | null
@@ -30,7 +35,10 @@ export function BrowserPipWindow({
   return (
     <button
       aria-label="Open agent browser"
-      className="group/pip absolute top-3 right-4 z-10 w-48 cursor-pointer overflow-hidden rounded-xl border border-separator-border bg-background-primary-default text-start shadow-lg outline-none transition-colors hover:border-border-button-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+      className={cx(
+        "group/pip cursor-pointer overflow-hidden rounded-xl border border-separator-border bg-background-primary-default text-start outline-none transition-colors hover:border-border-button-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+        className,
+      )}
       data-bot-browser-pip={live ? "live" : "idle"}
       type="button"
       onClick={onOpen}
@@ -61,7 +69,19 @@ export function BrowserPipWindow({
   )
 }
 
-export function BotBrowserPip({ onOpen, place, bot, paused }: { onOpen: () => void; place: PlaceId; bot: number; paused: boolean }) {
+export function BotBrowserPip({
+  onOpen,
+  place,
+  bot,
+  paused,
+  className,
+}: {
+  onOpen: () => void
+  place: PlaceId
+  bot: number
+  paused: boolean
+  className?: string
+}) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const visible = useDocumentVisible()
   const [live, setLive] = useState(false)
@@ -88,5 +108,5 @@ export function BotBrowserPip({ onOpen, place, bot, paused }: { onOpen: () => vo
     }
   }, [watching, place, bot])
 
-  return <BrowserPipWindow canvas={canvas} live={live && watching} page={page} onOpen={onOpen} />
+  return <BrowserPipWindow canvas={canvas} className={className} live={live && watching} page={page} onOpen={onOpen} />
 }

@@ -312,6 +312,7 @@ pub(crate) fn instructions_digest() -> String {
             avatar: mango_protocol::bots::Avatar {
                 shape: String::new(),
                 color: String::new(),
+                eyes: None,
             },
             provider: String::new(),
             model: None,
@@ -1234,6 +1235,7 @@ mod tests {
             avatar: mango_protocol::bots::Avatar {
                 shape: "mug".to_owned(),
                 color: "#ff6a1a".to_owned(),
+                eyes: None,
             },
             provider: "demo".to_owned(),
             model: Some(model.to_owned()),
@@ -1457,6 +1459,7 @@ mod tests {
                 avatar: mango_protocol::bots::Avatar {
                     shape: "mug".to_owned(),
                     color: "#ff6a1a".to_owned(),
+                    eyes: None,
                 },
                 provider: "demo".to_owned(),
                 model: None,
@@ -1681,7 +1684,9 @@ mod tests {
         let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), false);
         assert!(prompt.contains(AGENT_MENTIONS), "{prompt}");
         assert!(prompt.contains("[@Name](agent:<place>:<id>)"));
-        assert!(prompt.contains("pass <place>:<id> (here macbook:3) as the message_bot target exactly as written"));
+        assert!(prompt.contains(
+            "pass <place>:<id> (here macbook:3) as the message_bot target exactly as written"
+        ));
     }
 
     #[test]

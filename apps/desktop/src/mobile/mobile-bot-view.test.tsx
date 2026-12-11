@@ -518,6 +518,11 @@ vi.mock("@/bots/agent-mention-input", async (importOriginal) => {
 
 vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
 
+vi.mock("@/bots/bot-dialog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/bots/bot-dialog")>()),
+  BotForm: () => <div data-mock-bot-form="" />,
+}))
+
 vi.mock("@/components/application/agent-thinking/agent-thinking", () => ({ AgentThinking: () => null }))
 
 import { chatsStore } from "@/bots/chat-store"
@@ -534,7 +539,7 @@ import {
   unqueueBotMessage,
   type Bot,
 } from "@/bots/ipc"
-import { botDeletionStore, botEditorStore, botsStore, shownBotStore } from "@/bots/store"
+import { botDeletionStore, botEditorStore, botSidebarStore, botsStore, shownBotStore } from "@/bots/store"
 import { placesStore } from "@/state/places"
 
 import { MobileBotView } from "./mobile-bot-view"
@@ -563,6 +568,7 @@ describe("MobileBotView header actions menu", () => {
     chatsStore.set(new Map())
     botEditorStore.set(null)
     botDeletionStore.set(null)
+    botSidebarStore.set(false)
     placesStore.set({
       places: [
         {
@@ -632,55 +638,46 @@ describe("MobileBotView header actions menu", () => {
       expect(harness.container.textContent).toContain("Message from Scout")
       expect(harness.container.querySelector('[data-chat-notice="bot-message"]')).not.toBeNull()
 
-      const openMenu = () => {
-        const trigger = harness.container.querySelector("[data-bot-actions-trigger]")
-        expect(trigger).not.toBeNull()
-        act(() => {
-          trigger?.click()
-        })
-      }
-
-      openMenu()
-      expect(harness.doc.querySelector('[data-bot-action="scheduled-tasks"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="view-screen"]')).not.toBeNull()
+      const trigger = harness.container.querySelector("[data-bot-actions-trigger]")
+      expect(trigger?.getAttribute("aria-expanded")).toBe("false")
+      act(() => {
+        trigger?.click()
+      })
+      expect(botSidebarStore.get()).toBe(true)
+      expect(harness.container.querySelector("[data-bot-actions-trigger]")?.getAttribute("aria-expanded")).toBe("true")
+      expect(harness.doc.querySelector("[data-bot-sidebar-sheet]")).not.toBeNull()
+      expect([...harness.doc.querySelectorAll("[data-bot-sidebar-section]")].map((section) => section.getAttribute("data-bot-sidebar-section"))).toEqual([
+        "edit",
+        "browser",
+        "actions",
+      ])
+      expect(harness.doc.querySelector("[data-mock-bot-form]")).not.toBeNull()
       expect([...harness.doc.querySelectorAll("[data-bot-action]")].map((item) => item.getAttribute("data-bot-action"))).toEqual([
         "scheduled-tasks",
-        "view-screen",
         "clear-session",
-        "edit-bot",
         "delete-bot",
       ])
-      expect(harness.doc.querySelector('[data-bot-action="edit-bot"]')).not.toBeNull()
-      expect(harness.doc.querySelector('[data-bot-action="delete-bot"]')).not.toBeNull()
 
       act(() => {
         harness.doc.querySelector('[data-bot-action="scheduled-tasks"]')?.click()
       })
       expect(harness.container.querySelector("[data-mock-tasks-open]")).not.toBeNull()
 
-      openMenu()
       act(() => {
-        harness.doc.querySelector('[data-bot-action="view-screen"]')?.click()
+        harness.doc.querySelector('[aria-label="Open agent browser"]')?.click()
       })
       expect(harness.container.querySelector("[data-mock-screen-open]")).not.toBeNull()
 
-      openMenu()
       act(() => {
         harness.doc.querySelector('[data-bot-action="clear-session"]')?.click()
       })
       expect(clearBot).toHaveBeenCalledWith("host", TEST_BOT.id)
 
-      openMenu()
-      act(() => {
-        harness.doc.querySelector('[data-bot-action="edit-bot"]')?.click()
-      })
-      expect(botEditorStore.get()).toEqual({ place: "host", bot: TEST_BOT })
-
-      openMenu()
       act(() => {
         harness.doc.querySelector('[data-bot-action="delete-bot"]')?.click()
       })
       expect(botDeletionStore.get()).toEqual({ place: "host", bot: TEST_BOT })
+      expect(botEditorStore.get()).toBeNull()
     } finally {
       await act(async () => {
         root.unmount()

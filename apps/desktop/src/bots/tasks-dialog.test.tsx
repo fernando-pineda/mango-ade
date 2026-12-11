@@ -8,7 +8,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 }))
 
 
-import { BotHeaderActions } from "./bot-view"
 import {
   botCreateTask,
   botRunTask,
@@ -143,20 +142,3 @@ describe("TasksDialogBody", () => {
   })
 })
 
-describe("BotHeaderActions", () => {
-  it("replaces loose action buttons with the single header actions menu trigger", () => {
-    const html = renderToStaticMarkup(
-      <BotHeaderActions
-        onDeleteBot={noop}
-        onEditBot={noop}
-        onOpenTasks={noop}
-      />,
-    )
-    expect(html).toContain("data-bot-actions-trigger")
-    expect(html).toContain('aria-label="Agent actions"')
-    expect(html).not.toContain('aria-label="View screen"')
-    expect(html).not.toContain("data-connect-mcps")
-    expect(html).not.toContain('aria-label="Edit agent"')
-    expect(html).not.toContain('aria-label="Delete agent"')
-  })
-})

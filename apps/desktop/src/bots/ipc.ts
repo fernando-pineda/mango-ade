@@ -4,7 +4,7 @@ import * as v from "valibot"
 
 import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 
-const avatarSchema = v.object({ shape: v.string(), color: v.string() })
+const avatarSchema = v.object({ shape: v.string(), color: v.string(), eyes: v.optional(v.nullable(v.string())) })
 
 const specSchema = v.object({
   name: v.string(),

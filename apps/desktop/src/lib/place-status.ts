@@ -33,6 +33,12 @@ export function placeDot(snapshot: PlaceSnapshot): string {
   }
 }
 
+export function machinesDot(places: readonly PlaceSnapshot[]): string | null {
+  if (places.length === 0) return null
+  if (places.some((snapshot) => placeDot(snapshot) === "bg-red-500")) return "bg-red-500"
+  return places.every(isConnected) ? "bg-emerald-400" : "bg-accent-500"
+}
+
 export function placeText(snapshot: PlaceSnapshot): string {
   switch (snapshot.status.kind) {
     case "connected":

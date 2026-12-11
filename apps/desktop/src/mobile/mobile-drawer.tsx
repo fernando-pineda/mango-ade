@@ -1,4 +1,4 @@
-import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiKey2Line, RiSettings3Line, RiTerminalBoxLine } from "@remixicon/react"
+import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiSettings3Line, RiTerminalBoxLine } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 
@@ -30,15 +30,17 @@ import type { PlaceSnapshot, Session } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { isConnected, placeDot, placeText } from "@/lib/place-status"
 import { cx } from "@/utils/cx"
-import type { Icon } from "@/mods/api"
 import { useDocumentVisible } from "@/lib/visibility"
 import { ProgramIcon } from "@/sidebar/programs"
 import { botRollupIndicator, botRollupSection, botRowKey, sidebarRows, visibleSessionRowKey, type BotEntry } from "@/sidebar/rows"
 import { indicatorState } from "@/sidebar/session-row"
+import { modApi } from "@/mods/api"
+import { Machines } from "@/mods/bundled/host-usage/machines"
+import { SidebarFooterNav } from "@/sidebar/sidebar-footer"
 import { SidebarTabs, sidebarPanelId, sidebarTabId } from "@/sidebar/sidebar-tabs"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
-import { viewStore, type View } from "@/state/view"
+import { toggleView, viewStore } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 import { TasksSidebar } from "@/tasks/tasks-sidebar"
 import { useTaskBoard } from "@/tasks/use-task-board"
@@ -52,6 +54,8 @@ import { mobileTasksTabStore } from "./mobile-tasks-view"
 const DrawerApps = lazy(() => import("@/apps/mobile-apps-view").then((module) => ({ default: module.DrawerApps })))
 
 const DrawerDesigns = lazy(() => import("@/design/design-sidebar").then((module) => ({ default: module.DesignProjectList })))
+
+const MOBILE_MODS = modApi({}, () => undefined)
 
 const DRAWER_WIDTH = 312
 const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
@@ -269,7 +273,7 @@ function DrawerBotRow({
               variant={action.destructive ? "destructive" : undefined}
               onClick={() => {
                 action.run()
-                if (action.id === "worker") onClose()
+                if (action.id === "worker" || action.id === "edit") onClose()
               }}
             >
               {action.label}
@@ -280,11 +284,6 @@ function DrawerBotRow({
     </div>
   )
 }
-
-const FOOTER_ITEMS: readonly { id: Extract<View, "vault" | "settings">; label: string; icon: Icon }[] = [
-  { id: "vault", label: "Vault", icon: RiKey2Line },
-  { id: "settings", label: "Settings", icon: RiSettings3Line },
-]
 
 function useRemoteBotsRefresh(remotes: readonly PlaceSnapshot[], hostConfigured: boolean, fast: boolean) {
   const visible = useDocumentVisible()
@@ -618,30 +617,16 @@ function MobileDrawerContent({
             )}
 
             <nav aria-label="Primary sections" className="shrink-0 border-t border-separator-border px-2 pt-2 pb-1">
-              <div className="grid grid-cols-2 gap-1">
-                {FOOTER_ITEMS.map(({ id, label, icon: Icon }) => {
-                  const active = view === id
-                  return (
-                    <button
-                      key={id}
-                      aria-current={active ? "page" : undefined}
-                      className={cx(
-                        "flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-caption-2-medium transition-colors active:bg-background-tertiary-default",
-                        active ? "bg-background-tertiary-default text-text-primary" : "text-text-secondary hover:text-text-primary",
-                      )}
-                      data-mobile-nav={id}
-                      type="button"
-                      onClick={() => {
-                        viewStore.set(id)
-                        onClose()
-                      }}
-                    >
-                      <Icon size={17} />
-                      <span>{label}</span>
-                    </button>
-                  )
-                })}
-              </div>
+              <SidebarFooterNav
+                machines={<Machines mango={MOBILE_MODS} places={remotes} />}
+                places={remotes}
+                touch
+                onSelect={(id) => {
+                  if (id === "vault") toggleView(id)
+                  else viewStore.set(id)
+                  onClose()
+                }}
+              />
             </nav>
           </motion.aside>
         </div>

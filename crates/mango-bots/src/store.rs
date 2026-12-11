@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS bots (
     instructions TEXT NOT NULL,
     turn_reminder TEXT NOT NULL DEFAULT '',
     workspace TEXT,
-    extra_args TEXT NOT NULL DEFAULT ''
+    extra_args TEXT NOT NULL DEFAULT '',
+    eyes TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -106,7 +107,7 @@ const GENERATIVE_UI_KEY: &str = "composable_ui_enabled";
 const MANGO_VERSION_KEY: &str = "mango_version";
 const MANGO_INSTRUCTIONS_KEY: &str = "mango_instructions_digest";
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes";
 const TASK_COLUMNS: &str =
     "id, bot, name, prompt, schedule, enabled, anchor_ms, last_run_ms, last_status, last_output";
 const WORK_TASK_COLUMNS: &str = "id, title, description, status, priority, bot, worker_session, worker_name, position, created_at_ms, updated_at_ms";
@@ -152,8 +153,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -164,7 +165,8 @@ impl Store {
                     spec.instructions,
                     spec.workspace,
                     spec.extra_args,
-                    spec.model
+                    spec.model,
+                    spec.avatar.eyes
                 ],
             )
             .map_err(storage)?;
@@ -178,7 +180,7 @@ impl Store {
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5,
                  effort = ?6, soul = ?7, instructions = ?8,
-                 workspace = ?9, extra_args = ?10, acp_model = ?11 WHERE id = ?1",
+                 workspace = ?9, extra_args = ?10, acp_model = ?11, eyes = ?12 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -190,7 +192,8 @@ impl Store {
                     spec.instructions,
                     spec.workspace,
                     spec.extra_args,
-                    spec.model
+                    spec.model,
+                    spec.avatar.eyes
                 ],
             )
             .map_err(storage)?;
@@ -963,6 +966,7 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "turn_reminder", "TEXT")?;
     add_column_if_missing(connection, "bots", "workspace", "TEXT")?;
     add_column_if_missing(connection, "bots", "extra_args", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(connection, "bots", "eyes", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
@@ -1223,6 +1227,7 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             avatar: Avatar {
                 shape: row.get(2)?,
                 color: row.get(3)?,
+                eyes: row.get(11)?,
             },
             provider: row.get(4)?,
             model: row.get(10)?,
@@ -1365,6 +1370,7 @@ mod tests {
             avatar: Avatar {
                 shape: "mug".to_owned(),
                 color: "#ff6a1a".to_owned(),
+                eyes: None,
             },
             provider: "p".to_owned(),
             model: None,
@@ -1497,6 +1503,57 @@ mod tests {
         with_folder.workspace = None;
         store.update(created.id, with_folder).unwrap();
         assert_eq!(store.bot(created.id).unwrap().spec.workspace, None);
+    }
+
+    #[test]
+    fn peer_avatars_stored_without_eyes_still_decode() {
+        let legacy: Avatar =
+            serde_json::from_str(r##"{"shape":"mug","color":"#ff6a1a"}"##).unwrap();
+        assert_eq!(legacy.eyes, None);
+        let winking = Avatar {
+            eyes: Some("wink".to_owned()),
+            ..legacy
+        };
+        let stored = serde_json::to_string(&winking).unwrap();
+        assert_eq!(serde_json::from_str::<Avatar>(&stored).unwrap(), winking);
+    }
+
+    #[test]
+    fn a_legacy_database_without_eyes_migrates_and_the_eyes_persist() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-store-eyes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        let legacy = {
+            let store = Store::open(&path).unwrap();
+            let id = store.create(spec("Legacy")).unwrap().id;
+            store
+                .connection()
+                .execute_batch("ALTER TABLE bots DROP COLUMN eyes;")
+                .unwrap();
+            id
+        };
+        let store = Store::open(&path).unwrap();
+        assert!(
+            table_columns(&store.connection(), "bots")
+                .unwrap()
+                .contains(&"eyes".to_owned())
+        );
+        assert_eq!(store.bot(legacy).unwrap().spec.avatar.eyes, None);
+
+        let mut winking = spec("Winky");
+        winking.avatar.eyes = Some("wink".to_owned());
+        let created = store.create(winking.clone()).unwrap();
+        assert_eq!(store.bot(created.id).unwrap().spec.avatar, winking.avatar);
+
+        winking.avatar.eyes = Some("happy".to_owned());
+        store.update(created.id, winking.clone()).unwrap();
+        assert_eq!(
+            store.bot(created.id).unwrap().spec.avatar.eyes.as_deref(),
+            Some("happy")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2103,6 +2160,7 @@ mod tests {
                 avatar: Some(Avatar {
                     shape: "bolt".to_owned(),
                     color: "#22aa88".to_owned(),
+                    eyes: None,
                 }),
             },
             parts: text("ping"),

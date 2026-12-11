@@ -7,10 +7,11 @@ use mango_protocol::RequestError;
 use mango_protocol::bots::{
     Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
     BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, ListedBot, MediaKind, MediaSource,
-    Metric, Outcome, Part, PeerBot, Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask,
-    ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone, UiChartKind,
-    UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather, UiWeatherCondition,
-    WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
+    Metric, Outcome, Part, PeerBot, Provider, ProviderStatus, QueuedMessage, Role, Schedule,
+    ScheduledTask, ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone,
+    UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather,
+    UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
+    present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde::{Deserialize, Serialize};

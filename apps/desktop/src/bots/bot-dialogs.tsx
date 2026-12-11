@@ -8,7 +8,7 @@ import { ownedSessionCount, placesStore } from "@/state/places"
 
 import { BotDialog } from "./bot-dialog"
 import { forgetChat } from "./chat-store"
-import { botDeletionStore, botEditorStore, botsStore, loadProviders, refreshBots, removeBot, showBot } from "./store"
+import { botDeletionStore, botEditorStore, botSidebarStore, botsStore, loadProviders, refreshBots, removeBot, showBot } from "./store"
 
 function EditorDialog() {
   const editor = botEditorStore.use((current) => current)
@@ -71,6 +71,7 @@ function DeletionDialog() {
           run: () =>
             removeBot(shown.place, shown.bot.id).then(() => {
               forgetChat(shown.place, shown.bot.id)
+              botSidebarStore.set(false)
             }),
         }
       }

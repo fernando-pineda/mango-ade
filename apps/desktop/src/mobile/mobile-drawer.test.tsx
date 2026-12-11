@@ -132,4 +132,15 @@ describe("mobile drawer multi-host", () => {
     expect(html).toContain("VPS Bot")
     expect(html).toContain("Mac Bot")
   })
+
+  it("ends in the Vault, Settings and Machines footer", () => {
+    const html = renderToStaticMarkup(
+      <MobileDrawer activeSessionKey={null} open places={[HOST, MAC, LOCAL]} sessions={new Map()} onClose={() => {}} onSelectSession={() => {}} />,
+    )
+    const footer = html.slice(html.indexOf('aria-label="Primary sections"'))
+    const order = ["vault", "settings"].map((id) => footer.indexOf(`data-mobile-nav="${id}"`))
+    expect(order.every((index) => index >= 0)).toBe(true)
+    expect(footer.indexOf('aria-label="Machines"')).toBeGreaterThan(order[1] ?? Infinity)
+    expect(footer).toContain('data-footer-machines="bg-emerald-400"')
+  })
 })
