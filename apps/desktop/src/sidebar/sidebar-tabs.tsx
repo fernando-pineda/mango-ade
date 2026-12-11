@@ -87,9 +87,10 @@ export function SidebarTabs({ className, onSelect }: { className?: string; onSel
             <button
               key={tab.id}
               aria-controls={selected ? sidebarPanelId(tab.id) : undefined}
+              aria-label={tab.label}
               aria-selected={selected}
               className={cx(
-                "group flex h-8 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-2xl px-1 outline-none transition-[background-color]",
+                "group flex h-8 flex-1 cursor-pointer items-center justify-center rounded-2xl outline-none transition-[background-color]",
                 MORPH,
                 "focus-visible:ring-2 focus-visible:ring-border-focus-ring focus-visible:ring-inset",
                 !selected && "hover:bg-background-tertiary-hover/55",
@@ -98,6 +99,7 @@ export function SidebarTabs({ className, onSelect }: { className?: string; onSel
               id={sidebarTabId(tab.id)}
               role="tab"
               tabIndex={selected ? 0 : -1}
+              title={tab.label}
               type="button"
               onClick={() => {
                 pick(tab.id)
@@ -110,14 +112,6 @@ export function SidebarTabs({ className, onSelect }: { className?: string; onSel
                   selected ? "text-foreground-icon-sidebar-tab" : "text-foreground-icon-tertiary group-hover:text-foreground-icon-secondary",
                 )}
               />
-              <span
-                className={cx(
-                  "truncate text-body-medium transition-colors duration-150 ease",
-                  selected ? "text-text-primary" : "text-text-secondary group-hover:text-text-primary",
-                )}
-              >
-                {tab.label}
-              </span>
             </button>
           )
         })}

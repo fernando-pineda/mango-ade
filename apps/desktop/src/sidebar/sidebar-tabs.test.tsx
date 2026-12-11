@@ -17,6 +17,19 @@ describe("sidebar tabs", () => {
     expect(order).toEqual([...order].sort((left, right) => left - right))
   })
 
+  it("renders icon-only tabs with accessible labels", () => {
+    const html = renderToStaticMarkup(<SidebarTabs />)
+    for (const [tab, label] of [
+      ["agents", "Agents"],
+      ["tasks", "Tasks"],
+      ["apps", "Apps"],
+      ["design", "Design"],
+    ] as const) {
+      expect(html).toMatch(new RegExp(`<button(?=[^>]*data-sidebar-tab="${tab}")(?=[^>]*aria-label="${label}")(?=[^>]*title="${label}")[^>]*>`))
+      expect(html).not.toContain(`>${label}<`)
+    }
+  })
+
   it("maps views to tabs, with every other view under Agents", () => {
     expect(sidebarTab("terminals")).toBe("agents")
     expect(sidebarTab("bots")).toBe("agents")
@@ -31,7 +44,8 @@ describe("sidebar tabs", () => {
     expect(viewStore.get()).toBe("apps")
     selectSidebarTab("design")
     expect(viewStore.get()).toBe("design")
-    expect(renderToStaticMarkup(<SidebarTabs />)).toContain('aria-controls="sidebar-panel-design" aria-selected="true"')
+    const design = renderToStaticMarkup(<SidebarTabs />)
+    expect(design).toMatch(/<button(?=[^>]*aria-controls="sidebar-panel-design")(?=[^>]*aria-selected="true")[^>]*>/)
     selectSidebarTab("tasks")
     expect(viewStore.get()).toBe("tasks")
     viewStore.set("bots")
