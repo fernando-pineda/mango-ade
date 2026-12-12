@@ -7,12 +7,12 @@ import { Questionnaire, type QuestionnaireAnswers } from "@/components/applicati
 import { Carousel, CarouselItem } from "@/components/base/carousel/carousel"
 import { Modal, ModalBody, ModalHeader } from "@/components/base/modal/modal"
 import { Notification, type NotificationStatus } from "@/components/base/notification/notification"
-import { Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from "@/components/base/table/table"
 import type { PlaceId } from "@/lib/ipc"
 
 import { useMediaUrl } from "./attachment-url"
 import { chatsStore, isChatBusy, queueChat, sendChat } from "./chat-store"
 import { GenerativeUiFallback } from "./generative-ui-fallback"
+import { DataTable } from "./generative-ui-table"
 import type { MediaSource, Outgoing, Tone, UiComponent, UiMedia } from "./ipc"
 import { botKey } from "./store"
 
@@ -21,6 +21,7 @@ type MediaOwner = { place: PlaceId; bot: number }
 const GenerativeUiChart = lazy(() => import("./generative-ui-chart"))
 const GenerativeUiWeather = lazy(() => import("./generative-ui-weather"))
 const GenerativeUiPlaces = lazy(() => import("./generative-ui-places"))
+const CustomUiView = lazy(() => import("./custom-ui/custom-ui-view").then((module) => ({ default: module.CustomUiView })))
 
 const DELTA_COLORS: Record<Tone, Stat["deltaColor"]> = {
   neutral: "neutral",
@@ -131,34 +132,6 @@ function Metrics({ title, items }: Extract<UiComponent, { kind: "metrics" }>) {
   )
 }
 
-function DataTable({ title, columns, rows }: Extract<UiComponent, { kind: "table" }>) {
-  return (
-    <section className="flex min-w-0 flex-col gap-2" data-ui="table">
-      {title === undefined ? null : <h3 className="text-body-2-medium text-text-primary">{title}</h3>}
-      <div className="max-w-full overflow-x-auto rounded-2xl border border-separator-border bg-background-primary-default">
-        <Table aria-label={title ?? "Table"} size="sm">
-          <TableHeader>
-            {columns.map((column, index) => (
-              <TableColumn key={`${column}-${String(index)}`} isRowHeader={index === 0}>
-                {column}
-              </TableColumn>
-            ))}
-          </TableHeader>
-          <TableBody>
-            {rows.map((row, rowIndex) => (
-              <TableRow key={String(rowIndex)}>
-                {columns.map((column, index) => (
-                  <TableCell key={`${column}-${String(index)}`}>{row[index] ?? ""}</TableCell>
-                ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-    </section>
-  )
-}
-
 function Callout({ tone, title, body }: Extract<UiComponent, { kind: "callout" }>) {
   return (
     <Notification
@@ -188,7 +161,7 @@ export function answersText(questions: Questions["questions"], answers: Question
 
 type Questions = Extract<UiComponent, { kind: "questionnaire" }>
 
-function useAnswered(owner: MediaOwner, component: Questions): boolean {
+function useAnswered(owner: MediaOwner, component: UiComponent): boolean {
   return chatsStore.use((chats) => {
     const messages = chats.get(botKey(owner.place, owner.bot))?.messages ?? []
     const index = messages.findIndex((message) => message.parts.some((part) => part.type === "ui" && part.component === component))
@@ -232,6 +205,38 @@ function QuestionnaireCard({ owner, component }: { owner: MediaOwner; component:
       )}
     </section>
   )
+}
+
+type Custom = Extract<UiComponent, { kind: "custom" }>
+
+const pressed = new WeakSet<UiComponent>()
+
+function CustomView({ owner, component, sent }: { owner: MediaOwner; component: Custom; sent: boolean }) {
+  return (
+    <Lazy kind="custom">
+      <CustomUiView
+        data={component.data}
+        format={component.format}
+        name={component.name}
+        sent={sent || pressed.has(component)}
+        slug={component.slug}
+        template={component.template}
+        onSend={(text) =>
+          submit(owner, { text, images: [], videos: [], files: [] }).then(() => {
+            pressed.add(component)
+          })
+        }
+      />
+    </Lazy>
+  )
+}
+
+function CustomWithButtons({ owner, component }: { owner: MediaOwner; component: Custom }) {
+  return <CustomView component={component} owner={owner} sent={useAnswered(owner, component)} />
+}
+
+function CustomCard({ owner, component }: { owner: MediaOwner; component: Custom }) {
+  return component.template.includes('"button"') ? <CustomWithButtons component={component} owner={owner} /> : <CustomView component={component} owner={owner} sent={false} />
 }
 
 function Lazy({ kind, children }: { kind: UiComponent["kind"]; children: ReactNode }) {
@@ -305,5 +310,7 @@ export function GenerativeUi({ place, bot, component }: MediaOwner & { component
           <GenerativeUiPlaces owner={owner} {...component} />
         </Lazy>
       )
+    case "custom":
+      return <CustomCard component={component} owner={owner} />
   }
 }
