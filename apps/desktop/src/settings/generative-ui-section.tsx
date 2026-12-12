@@ -12,7 +12,7 @@ import {
   RiVideoLine,
   type RemixiconComponentType,
 } from "@remixicon/react"
-import { useEffect } from "react"
+import { lazy, Suspense, useEffect } from "react"
 
 import { botSettings, setBotSettings, type UiComponent } from "@/bots/ipc"
 import { Chip } from "@/components/base/badges/chip"
@@ -24,6 +24,8 @@ import { placesStore } from "@/state/places"
 
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
+
+const CustomComponentsPanel = lazy(() => import("./custom-components-panel"))
 
 export const GENERATIVE_UI_LABEL = "Generative UI"
 
@@ -121,7 +123,10 @@ export function GenerativeUiSection() {
           connected.map((snapshot) => <MachineRow key={snapshot.place} snapshot={snapshot} />)
         )}
       </SettingsGroup>
-      <SettingsGroup data-generative-ui-catalog="" title="Components">
+      <Suspense fallback={<div aria-busy className="mb-6 h-24 animate-pulse rounded-2xl bg-background-secondary-default motion-reduce:animate-none" />}>
+        <CustomComponentsPanel places={connected} />
+      </Suspense>
+      <SettingsGroup data-generative-ui-catalog="" title="Built-in components">
         {GENERATIVE_UI_CATALOG.map((entry) => (
           <SettingsRow key={entry.kind} data-generative-ui-kind={entry.kind} detail={entry.detail} icon={<entry.icon size={16} />} title={entry.title}>
             <Chip color="neutral" variant="caption">

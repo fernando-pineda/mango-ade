@@ -6,12 +6,12 @@ use mango_client::ClientError;
 use mango_protocol::RequestError;
 use mango_protocol::bots::{
     Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
-    BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, ListedBot, MediaKind, MediaSource,
-    Metric, Outcome, Part, PeerBot, Provider, ProviderStatus, QueuedMessage, Role, Schedule,
-    ScheduledTask, ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone,
-    UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather,
-    UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
-    present,
+    BotsError, BotsRequest, BotsResponse, ChatMessage, ComponentProp, Computer, CustomComponent,
+    CustomComponentSpec, ListedBot, MediaKind, MediaSource, Metric, Outcome, Part, PeerBot,
+    PropKind, Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask,
+    ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone, UiChartKind,
+    UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather, UiWeatherCondition,
+    WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde::{Deserialize, Serialize};
@@ -280,6 +280,13 @@ pub enum UiComponentDto {
         title: Option<String>,
         steps: Vec<String>,
         completed: u32,
+    },
+    Custom {
+        slug: String,
+        name: String,
+        format: u16,
+        template: String,
+        data: String,
     },
 }
 
@@ -716,6 +723,9 @@ pub enum BotReportDto {
         #[serde(rename = "fromId")]
         from_id: u64,
     },
+    CustomComponents {
+        place: PlaceId,
+    },
 }
 
 impl BotReportDto {
@@ -746,6 +756,7 @@ impl BotReportDto {
                 bot: bot.0,
                 from_id,
             },
+            BotEvent::CustomComponentsChanged => Self::CustomComponents { place },
             _ => return None,
         })
     }
@@ -778,6 +789,159 @@ impl From<BotSettings> for BotSettingsDto {
             generative_ui_enabled: settings.generative_ui,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComponentPropDto {
+    name: String,
+    kind: String,
+    required: bool,
+    description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomComponentSpecDto {
+    slug: String,
+    name: String,
+    description: String,
+    props: Vec<ComponentPropDto>,
+    template: String,
+    sample_data: String,
+    enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomComponentDto {
+    #[serde(flatten)]
+    spec: CustomComponentSpecDto,
+    created_by_bot: Option<u64>,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+}
+
+impl From<CustomComponent> for CustomComponentDto {
+    fn from(component: CustomComponent) -> Self {
+        let spec = component.spec;
+        Self {
+            spec: CustomComponentSpecDto {
+                slug: spec.slug,
+                name: spec.name,
+                description: spec.description,
+                props: spec
+                    .props
+                    .into_iter()
+                    .map(|prop| ComponentPropDto {
+                        name: prop.name,
+                        kind: prop.kind.as_str().to_owned(),
+                        required: prop.required,
+                        description: prop.description,
+                    })
+                    .collect(),
+                template: spec.template,
+                sample_data: spec.sample_data,
+                enabled: spec.enabled,
+            },
+            created_by_bot: component.created_by_bot.map(|bot| bot.0),
+            created_at_ms: component.created_at_ms,
+            updated_at_ms: component.updated_at_ms,
+        }
+    }
+}
+
+impl TryFrom<CustomComponentSpecDto> for CustomComponentSpec {
+    type Error = CommandError;
+
+    fn try_from(spec: CustomComponentSpecDto) -> Result<Self, CommandError> {
+        Ok(Self {
+            slug: spec.slug,
+            name: spec.name,
+            description: spec.description,
+            props: spec
+                .props
+                .into_iter()
+                .map(|prop| {
+                    Ok(ComponentProp {
+                        kind: PropKind::parse(&prop.kind).ok_or_else(|| {
+                            CommandError::Refused(format!("unknown prop kind {}", prop.kind))
+                        })?,
+                        name: prop.name,
+                        required: prop.required,
+                        description: prop.description,
+                    })
+                })
+                .collect::<Result<_, CommandError>>()?,
+            template: spec.template,
+            sample_data: spec.sample_data,
+            enabled: spec.enabled,
+        })
+    }
+}
+
+const CUSTOM_COMPONENTS: &str = "manage custom components";
+
+pub async fn custom_components(
+    connector: &Connector,
+    place: &PlaceId,
+) -> Result<Vec<CustomComponentDto>, CommandError> {
+    match request(connector, BotsRequest::ListCustomComponents)
+        .await
+        .map_err(needs_update(place, CUSTOM_COMPONENTS))?
+    {
+        BotsResponse::CustomComponents(components) => {
+            Ok(components.into_iter().map(Into::into).collect())
+        }
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn save_custom_component(
+    connector: &Connector,
+    place: &PlaceId,
+    spec: CustomComponentSpecDto,
+    base_updated_at_ms: Option<u64>,
+) -> Result<CustomComponentDto, CommandError> {
+    let body = BotsRequest::SaveCustomComponent {
+        spec: spec.try_into()?,
+        base_updated_at_ms,
+    };
+    custom_component(connector, place, body).await
+}
+
+pub async fn set_custom_component_enabled(
+    connector: &Connector,
+    place: &PlaceId,
+    slug: String,
+    enabled: bool,
+) -> Result<CustomComponentDto, CommandError> {
+    let body = BotsRequest::SetCustomComponentEnabled { slug, enabled };
+    custom_component(connector, place, body).await
+}
+
+async fn custom_component(
+    connector: &Connector,
+    place: &PlaceId,
+    body: BotsRequest,
+) -> Result<CustomComponentDto, CommandError> {
+    match request(connector, body)
+        .await
+        .map_err(needs_update(place, CUSTOM_COMPONENTS))?
+    {
+        BotsResponse::CustomComponent(component) => Ok(component.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn delete_custom_component(
+    connector: &Connector,
+    place: &PlaceId,
+    slug: String,
+) -> Result<(), CommandError> {
+    accepted(connector, BotsRequest::DeleteCustomComponent(slug))
+        .await
+        .map_err(needs_update(place, CUSTOM_COMPONENTS))
 }
 
 impl From<BotSettingsDto> for BotSettings {
@@ -1111,6 +1275,19 @@ impl From<UiComponent> for UiComponentDto {
                 steps,
                 completed,
             },
+            UiComponent::Custom {
+                slug,
+                name,
+                format,
+                template,
+                data,
+            } => Self::Custom {
+                slug,
+                name,
+                format,
+                template,
+                data,
+            },
         }
     }
 }
@@ -1136,7 +1313,8 @@ fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
         | BotEvent::Message { .. }
         | BotEvent::Turn { .. }
         | BotEvent::Queue { .. }
-        | BotEvent::Rewound { .. } => return None,
+        | BotEvent::Rewound { .. }
+        | BotEvent::CustomComponentsChanged => return None,
     })
 }
 
@@ -2077,6 +2255,54 @@ mod tests {
             serde_json::json!({"type": "rewound", "place": "local", "bot": 2, "fromId": 11})
         );
         assert!(BotReportDto::from_event(place, BotEvent::Finished).is_none());
+    }
+
+    #[test]
+    fn custom_components_and_cards_keep_their_json_shape() {
+        let card = serde_json::to_value(UiComponentDto::from(UiComponent::Custom {
+            slug: "deploy-status".to_owned(),
+            name: "Deploy status".to_owned(),
+            format: 1,
+            template: r#"{"type":"divider"}"#.to_owned(),
+            data: "{}".to_owned(),
+        }))
+        .unwrap();
+        assert_eq!(
+            card,
+            serde_json::json!({"kind": "custom", "slug": "deploy-status", "name": "Deploy status", "format": 1, "template": "{\"type\":\"divider\"}", "data": "{}"})
+        );
+        let spec = CustomComponentSpec {
+            slug: "deploy-status".to_owned(),
+            name: "Deploy status".to_owned(),
+            description: String::new(),
+            props: vec![ComponentProp {
+                name: "service".to_owned(),
+                kind: PropKind::List,
+                required: true,
+                description: String::new(),
+            }],
+            template: "{}".to_owned(),
+            sample_data: "{}".to_owned(),
+            enabled: false,
+        };
+        let dto = CustomComponentDto::from(CustomComponent {
+            spec: spec.clone(),
+            created_by_bot: Some(BotId(3)),
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        });
+        let json = serde_json::to_value(&dto).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"slug": "deploy-status", "name": "Deploy status", "description": "", "props": [{"name": "service", "kind": "list", "required": true, "description": ""}], "template": "{}", "sampleData": "{}", "enabled": false, "createdByBot": 3, "createdAtMs": 1, "updatedAtMs": 2})
+        );
+        let input: CustomComponentSpecDto = serde_json::from_value(serde_json::json!({"slug": "deploy-status", "name": "Deploy status", "description": "", "props": [{"name": "service", "kind": "list", "required": true, "description": ""}], "template": "{}", "sampleData": "{}", "enabled": false})).unwrap();
+        assert_eq!(CustomComponentSpec::try_from(input).unwrap(), spec);
+        assert!(
+            BotReportDto::from_event(PlaceId::local(), BotEvent::CustomComponentsChanged)
+                .is_some_and(|report| serde_json::to_value(report).unwrap()
+                    == serde_json::json!({"type": "custom-components", "place": "local"}))
+        );
     }
 
     #[test]
