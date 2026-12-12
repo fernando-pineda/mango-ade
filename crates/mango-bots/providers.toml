@@ -39,6 +39,7 @@ install = "npm install -g @zed-industries/codex-acp"
 login = ["codex", "login"]
 transport = "acp"
 restricted = false
+image_generation = true
 
 [[provider]]
 id = "antigravity"
@@ -48,6 +49,7 @@ args = ["acp"]
 install = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
 transport = "acp"
 restricted = false
+image_generation = true
 
 [[provider]]
 id = "opencode"
@@ -58,3 +60,4 @@ install = "curl -fsSL https://opencode.ai/install.sh | bash"
 login = ["opencode", "auth", "login"]
 transport = "acp"
 restricted = false
+image_generation = true

@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -14,9 +14,10 @@ use chrono::Local;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
-    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, Key, KeysSent,
-    ListedBot, Login, MAX_SENT_KEYS, MediaKind, MediaSource, Outcome, Part, PeerBot, PromptKind,
-    Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
+    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, Feedback,
+    GeneratedImage, GenerationStatus, ImageGeneration, Key, KeysSent, ListedBot, Login,
+    MAX_SENT_KEYS, MediaKind, MediaSource, Outcome, Part, PeerBot, PromptKind, Provider,
+    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
     SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiMedia, UiNumber, UiPlace, WorkTask,
     WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
@@ -30,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::acp::{self, AcpError, AgentDriver, Launch};
 use crate::address::public_web_address;
 use crate::context;
+use crate::generation::{self, Image};
 use crate::knowledge;
 use crate::peers::{format_peer_bots, resolve_target};
 use crate::provider_error::{is_transient_provider_error, sanitize_provider_error};
@@ -60,6 +62,9 @@ const MAX_VIDEOS_PER_MESSAGE: usize = 4;
 const MAX_VIDEO_BYTES: usize = 12 * 1024 * 1024;
 const MAX_DOCUMENTS_PER_MESSAGE: usize = 8;
 const MAX_DOCUMENT_BYTES: usize = 12 * 1024 * 1024;
+const MAX_GENERATED_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+const PATH_FALLBACK_SLACK_MS: u64 = 2_000;
+const IMAGE_NOT_RETURNED: &str = "the image did not come back in this reply";
 const MAX_EMBEDDED_TEXT_BYTES: usize = 256 * 1024;
 const MAX_EMBEDDED_TEXT_TOTAL_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES: usize = 12 * 1024 * 1024;
@@ -533,8 +538,29 @@ struct AcpTool {
     ended: bool,
 }
 
+#[derive(Default)]
+struct TurnImages {
+    calls: HashMap<String, u64>,
+    claimed: HashSet<u64>,
+    digests: HashMap<u64, u64>,
+    closed: bool,
+}
+
+struct ImageImport {
+    id: u64,
+    payloads: Vec<String>,
+    paths: Vec<PathBuf>,
+}
+
+struct StoredImage {
+    image: GeneratedImage,
+    digest: u64,
+}
+
 struct Turn {
     log: Mutex<TurnLog>,
+    request: OnceLock<String>,
+    images: Mutex<TurnImages>,
     acp_tools: Mutex<HashMap<String, AcpTool>>,
     ignored_acp_tools: Mutex<HashSet<String>>,
     stop: CancellationToken,
@@ -554,6 +580,8 @@ impl Turn {
                 terminal: None,
                 events,
             }),
+            request: OnceLock::new(),
+            images: Mutex::new(TurnImages::default()),
             acp_tools: Mutex::new(HashMap::new()),
             ignored_acp_tools: Mutex::new(HashSet::new()),
             stop: CancellationToken::new(),
@@ -581,7 +609,8 @@ impl Turn {
             | Part::Image { .. }
             | Part::Video { .. }
             | Part::File { .. }
-            | Part::Ui(_) => true,
+            | Part::Ui(_)
+            | Part::Generation(_) => true,
         })
     }
 
@@ -655,6 +684,43 @@ impl Turn {
         let _ = log.events.send(BotEvent::Ui(component));
     }
 
+    fn push_generation(&self, generation: ImageGeneration) {
+        let mut log = lock(&self.log);
+        log.parts.push(Part::Generation(generation.clone()));
+        let _ = log.events.send(BotEvent::Generation(generation));
+    }
+
+    fn replace_generation(&self, generation: &ImageGeneration) {
+        let mut log = lock(&self.log);
+        for part in &mut log.parts {
+            if let Part::Generation(existing) = part
+                && existing.id == generation.id
+            {
+                *existing = generation.clone();
+            }
+        }
+        let _ = log.events.send(BotEvent::Generation(generation.clone()));
+    }
+
+    fn generation(&self, id: u64) -> Option<ImageGeneration> {
+        lock(&self.log).parts.iter().find_map(|part| match part {
+            Part::Generation(generation) if generation.id == id => Some(generation.clone()),
+            _ => None,
+        })
+    }
+
+    fn texts_after_generation(&self, id: u64) -> Vec<String> {
+        let log = lock(&self.log);
+        log.parts
+            .iter()
+            .skip_while(|part| !matches!(part, Part::Generation(generation) if generation.id == id))
+            .filter_map(|part| match part {
+                Part::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn finish(&self, terminal: BotEvent) {
         let mut log = lock(&self.log);
         log.terminal = Some(terminal.clone());
@@ -685,6 +751,7 @@ fn parts_to_events(parts: &[Part]) -> Vec<BotEvent> {
                 }
             }
             Part::Ui(component) => events.push(BotEvent::Ui(component.clone())),
+            Part::Generation(generation) => events.push(BotEvent::Generation(generation.clone())),
             Part::Image { .. } | Part::Video { .. } | Part::File { .. } => {}
         }
     }
@@ -748,6 +815,7 @@ impl<H: Host> BotsService<H> {
         })?;
         let store = Store::open(&config.state_dir.join(DATABASE))?;
         store.fail_unfinished_tasks()?;
+        store.fail_unfinished_generations()?;
         start_fresh_sessions(&store);
         let poll_interval = config.task_poll_interval.unwrap_or(DEFAULT_TASK_POLL);
         let shared = Arc::new(Shared {
@@ -899,6 +967,15 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::Subscribe(bot) => shared.subscribe(bot, events),
             BotsRequest::Stop(bot) => Ok(shared.stop(bot).await),
             BotsRequest::Refresh(bot) | BotsRequest::Clear(bot) => shared.clear(bot),
+            BotsRequest::Gallery(bot) => shared
+                .store
+                .bot(bot)
+                .and_then(|_| shared.store.generations(bot))
+                .map(BotsResponse::Gallery),
+            BotsRequest::RateGeneration { bot, id, feedback } => {
+                shared.rate_generation(bot, id, feedback)
+            }
+            BotsRequest::DeleteGeneration { bot, id } => shared.delete_generation(bot, id),
             BotsRequest::Memory(bot) => shared.memory(bot),
             BotsRequest::Screen(bot) => shared.screen(bot).await,
             BotsRequest::Act { key, action } => shared.clone().act(&key, action).await,
@@ -1014,6 +1091,7 @@ impl<H: Host> Shared<H> {
                     status,
                     id: spec.id,
                     label: spec.label,
+                    image_generation: spec.image_generation,
                 }
             });
         futures_util::future::join_all(listed).await
@@ -1978,7 +2056,11 @@ impl<H: Host> Shared<H> {
                         data: self.attachment_bytes(bot, attachment_id)?,
                     });
                 }
-                Part::Text(_) | Part::Reasoning(_) | Part::Tool { .. } | Part::Ui(_) => {}
+                Part::Text(_)
+                | Part::Reasoning(_)
+                | Part::Tool { .. }
+                | Part::Ui(_)
+                | Part::Generation(_) => {}
             }
         }
         validate_message_input(&text, &images, &videos, &files)?;
@@ -2282,6 +2364,7 @@ impl<H: Host> Shared<H> {
                 self.begin_task(task);
             }
             if let TurnInput::Owner(message) = &input {
+                let _ = turn.request.set(message.text.clone());
                 let mut user_parts: Vec<Part> = message
                     .images
                     .iter()
@@ -2341,6 +2424,7 @@ impl<H: Host> Shared<H> {
                     MAX_TURN.as_secs() / 60
                 ));
             }
+            self.finalize_generations(bot.id, &turn).await;
             let mut parts = turn.snapshot_parts();
             let reply_snippet = parts.iter().rev().find_map(|part| match part {
                 Part::Text(text) => {
@@ -3078,7 +3162,9 @@ impl<H: Host> Shared<H> {
                     if context::absorb_update(&mut running.options, &update) {
                         self.publish_options(running);
                     }
-                    self.apply(turn, &update);
+                    if let Some(import) = self.apply(running.bot, turn, &update) {
+                        self.import_tool_images(running.bot, turn, import).await;
+                    }
                 }
                 result = &mut request => break result.map(|_| ()),
                 () = turn.stop.cancelled(), if cancelled_at.is_none() => {
@@ -3092,7 +3178,9 @@ impl<H: Host> Shared<H> {
             if context::absorb_update(&mut running.options, &update) {
                 self.publish_options(running);
             }
-            self.apply(turn, &update);
+            if let Some(import) = self.apply(running.bot, turn, &update) {
+                self.import_tool_images(running.bot, turn, import).await;
+            }
         }
         result
     }
@@ -3376,29 +3464,312 @@ impl<H: Host> Shared<H> {
         })
     }
 
-    fn apply(&self, turn: &Turn, update: &Value) {
+    fn apply(&self, bot: BotId, turn: &Turn, update: &Value) -> Option<ImageImport> {
         let update = &update["update"];
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => {
-                let Some(delta) = update["content"]["text"].as_str() else {
-                    return;
-                };
-                turn.push_text(false, delta);
+                turn.push_text(false, update["content"]["text"].as_str()?);
             }
             Some("agent_thought_chunk") => {
-                let Some(delta) = update["content"]["text"].as_str() else {
-                    return;
-                };
-                turn.push_text(true, delta);
+                turn.push_text(true, update["content"]["text"].as_str()?);
             }
             Some("tool_call" | "tool_call_update") => {
                 self.apply_tool_update(turn, update);
+                return self.track_generation(bot, turn, update);
             }
             Some("compaction_update") if update["status"] == "completed" => {
                 turn.compacted.store(true, Ordering::Relaxed);
             }
             _ => {}
         }
+        None
+    }
+
+    fn track_generation(&self, bot: BotId, turn: &Turn, update: &Value) -> Option<ImageImport> {
+        let call_id = update["toolCallId"].as_str()?;
+        let known = lock(&turn.images).calls.get(call_id).copied();
+        let id = match known {
+            Some(id) => id,
+            None if generation::is_generation_tool(update) => {
+                let draft = ImageGeneration {
+                    id: 0,
+                    prompt: generation::tool_prompt(update)
+                        .or_else(|| turn.request.get().cloned())
+                        .unwrap_or_default(),
+                    revised_prompt: None,
+                    tool: generation::tool_label(update),
+                    status: GenerationStatus::Generating,
+                    image: None,
+                    feedback: None,
+                    started_at_ms: now_ms(),
+                    finished_at_ms: None,
+                };
+                let generation = match self.store.add_generation(bot, &draft) {
+                    Ok(generation) => generation,
+                    Err(error) => {
+                        eprintln!("bots cannot record an image of bot {}: {error:?}", bot.0);
+                        return None;
+                    }
+                };
+                lock(&turn.images)
+                    .calls
+                    .insert(call_id.to_owned(), generation.id);
+                turn.push_generation(generation.clone());
+                self.publish(BotEvent::Generated { bot, generation });
+                return None;
+            }
+            None => return None,
+        };
+        let status = update["status"].as_str();
+        if !matches!(status, Some("completed" | "failed")) {
+            return None;
+        }
+        let mut generation = turn.generation(id)?;
+        if let Some(revised) = generation::revised_prompt(update) {
+            generation.revised_prompt = Some(revised);
+            self.save_generation(bot, Some(turn), generation.clone());
+        }
+        if status == Some("failed") {
+            if !lock(&turn.images).claimed.insert(id) {
+                return None;
+            }
+            generation.status = GenerationStatus::Failed(
+                extract_tool_output(update).unwrap_or_else(|| "image generation failed".to_owned()),
+            );
+            generation.finished_at_ms = Some(now_ms());
+            self.save_generation(bot, Some(turn), generation);
+            return None;
+        }
+        let payloads = generation::tool_payloads(update);
+        let paths = generation::tool_image_paths(update);
+        (!payloads.is_empty() || !paths.is_empty()).then_some(ImageImport {
+            id,
+            payloads,
+            paths,
+        })
+    }
+
+    fn save_generation(&self, bot: BotId, turn: Option<&Turn>, generation: ImageGeneration) {
+        if let Err(error) = self.store.save_generation(bot, &generation) {
+            eprintln!(
+                "bots cannot save image {} of bot {}: {error:?}",
+                generation.id, bot.0
+            );
+        }
+        if let Some(turn) = turn {
+            turn.replace_generation(&generation);
+        }
+        self.publish(BotEvent::Generated { bot, generation });
+    }
+
+    async fn import_tool_images(&self, bot: BotId, turn: &Turn, import: ImageImport) {
+        let dir = self.workspace(bot).join("attachments");
+        let ImageImport {
+            id,
+            payloads,
+            paths,
+        } = import;
+        let saved = tokio::task::spawn_blocking(move || {
+            if payloads.is_empty() {
+                paths
+                    .iter()
+                    .map(|path| {
+                        store_image(
+                            &dir,
+                            generation::read_image(path, MAX_GENERATED_IMAGE_BYTES),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                payloads
+                    .iter()
+                    .map(|payload| {
+                        store_image(
+                            &dir,
+                            generation::decode_image(payload, MAX_GENERATED_IMAGE_BYTES),
+                        )
+                    })
+                    .collect()
+            }
+        })
+        .await
+        .unwrap_or_else(|error| vec![Err(error.to_string())]);
+        for result in saved {
+            match result {
+                Ok(stored) => {
+                    self.place_image(bot, turn, Some(id), None, stored);
+                }
+                Err(error) => eprintln!("bots cannot keep an image of bot {}: {error}", bot.0),
+            }
+        }
+    }
+
+    fn place_image(
+        &self,
+        bot: BotId,
+        turn: &Turn,
+        preferred: Option<u64>,
+        prompt: Option<&str>,
+        stored: StoredImage,
+    ) -> Option<ImageGeneration> {
+        let (target, closed) = {
+            let mut images = lock(&turn.images);
+            if let Some(existing) = images.digests.get(&stored.digest).copied() {
+                drop(images);
+                self.remove_attachments(bot, std::slice::from_ref(&stored.image.attachment_id));
+                return turn.generation(existing);
+            }
+            let target = if images.closed {
+                None
+            } else {
+                let mut open: Vec<u64> = images
+                    .calls
+                    .values()
+                    .copied()
+                    .filter(|id| !images.claimed.contains(id))
+                    .collect();
+                open.sort_unstable();
+                preferred
+                    .filter(|id| open.contains(id))
+                    .or_else(|| {
+                        prompt.and_then(|prompt| {
+                            open.iter().copied().find(|id| {
+                                turn.generation(*id)
+                                    .is_some_and(|generation| generation.prompt == prompt)
+                            })
+                        })
+                    })
+                    .or_else(|| open.first().copied())
+            };
+            if let Some(id) = target {
+                images.claimed.insert(id);
+                images.digests.insert(stored.digest, id);
+            }
+            (target, images.closed)
+        };
+        let finished = now_ms();
+        if let Some(mut generation) = target.and_then(|id| turn.generation(id)) {
+            generation.status = GenerationStatus::Done;
+            generation.image = Some(stored.image);
+            generation.finished_at_ms = Some(finished);
+            self.save_generation(bot, Some(turn), generation.clone());
+            return Some(generation);
+        }
+        let draft = ImageGeneration {
+            id: 0,
+            prompt: prompt
+                .map(str::to_owned)
+                .or_else(|| turn.request.get().cloned())
+                .unwrap_or_default(),
+            revised_prompt: None,
+            tool: "publish_image".to_owned(),
+            status: GenerationStatus::Done,
+            image: Some(stored.image),
+            feedback: None,
+            started_at_ms: finished,
+            finished_at_ms: Some(finished),
+        };
+        let generation = match self.store.add_generation(bot, &draft) {
+            Ok(generation) => generation,
+            Err(error) => {
+                eprintln!("bots cannot record an image of bot {}: {error:?}", bot.0);
+                return None;
+            }
+        };
+        let mut images = lock(&turn.images);
+        images.digests.insert(stored.digest, generation.id);
+        if !closed && !images.closed {
+            drop(images);
+            turn.push_generation(generation.clone());
+        }
+        self.publish(BotEvent::Generated {
+            bot,
+            generation: generation.clone(),
+        });
+        Some(generation)
+    }
+
+    async fn finalize_generations(&self, bot: BotId, turn: &Turn) {
+        let pending: Vec<u64> = {
+            let mut images = lock(&turn.images);
+            images.closed = true;
+            let mut pending: Vec<u64> = images
+                .calls
+                .values()
+                .copied()
+                .filter(|id| !images.claimed.contains(id))
+                .collect();
+            pending.sort_unstable();
+            images.claimed.extend(pending.iter().copied());
+            pending
+        };
+        for id in pending {
+            let Some(mut generation) = turn.generation(id) else {
+                continue;
+            };
+            let mut candidates: Vec<PathBuf> = turn
+                .texts_after_generation(id)
+                .iter()
+                .flat_map(|text| generation::image_paths(text))
+                .collect();
+            candidates.reverse();
+            let used: HashSet<u64> = lock(&turn.images).digests.keys().copied().collect();
+            let dir = self.workspace(bot).join("attachments");
+            let since = generation
+                .started_at_ms
+                .saturating_sub(PATH_FALLBACK_SLACK_MS);
+            let found = tokio::task::spawn_blocking(move || {
+                candidates.iter().find_map(|path| {
+                    let modified = std::fs::symlink_metadata(path)
+                        .and_then(|metadata| metadata.modified())
+                        .ok()?
+                        .duration_since(UNIX_EPOCH)
+                        .ok()?;
+                    if u64::try_from(modified.as_millis()).unwrap_or(u64::MAX) < since {
+                        return None;
+                    }
+                    let image = generation::read_image(path, MAX_GENERATED_IMAGE_BYTES).ok()?;
+                    if used.contains(&image.digest()) {
+                        return None;
+                    }
+                    store_image(&dir, Ok(image)).ok()
+                })
+            })
+            .await
+            .ok()
+            .flatten();
+            generation.finished_at_ms = Some(now_ms());
+            match found {
+                Some(stored) => {
+                    lock(&turn.images).digests.insert(stored.digest, id);
+                    generation.status = GenerationStatus::Done;
+                    generation.image = Some(stored.image);
+                }
+                None => {
+                    generation.status = GenerationStatus::Failed(IMAGE_NOT_RETURNED.to_owned());
+                }
+            }
+            self.save_generation(bot, Some(turn), generation);
+        }
+    }
+
+    fn rate_generation(
+        &self,
+        bot: BotId,
+        id: u64,
+        feedback: Option<Feedback>,
+    ) -> Result<BotsResponse, BotsError> {
+        let generation = self.store.rate_generation(bot, id, feedback)?;
+        self.publish(BotEvent::Generated { bot, generation });
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn delete_generation(&self, bot: BotId, id: u64) -> Result<BotsResponse, BotsError> {
+        if let Some(image) = self.store.delete_generation(bot, id)? {
+            self.remove_attachments(bot, &[image.attachment_id]);
+        }
+        self.publish(BotEvent::GenerationRemoved { bot, id });
+        Ok(BotsResponse::Accepted)
     }
 
     fn apply_tool_update(&self, turn: &Turn, update: &Value) {
@@ -3475,8 +3846,8 @@ impl<H: Host> Shared<H> {
                 .ok_or_else(|| BotsError::Refused("no reply is running".to_owned()))?;
             (bot, turn)
         };
-        let call =
-            (!matches!(action, Action::RenderUi(_))).then(|| turn.start_tool(action.clone()));
+        let call = (!matches!(action, Action::RenderUi(_) | Action::PublishImage { .. }))
+            .then(|| turn.start_tool(action.clone()));
         let outcome = tokio::select! {
             outcome = self.clone().perform(bot, action, &turn) => outcome.unwrap_or_else(Outcome::Failed),
             () = turn.stop.cancelled() => Outcome::Failed("stopped by the owner".to_owned()),
@@ -3965,6 +4336,25 @@ impl<H: Host> Shared<H> {
                     .map_err(|error| error.to_string())??;
                 turn.show_ui(shown);
                 done("shown to the owner in the chat")
+            }
+            Action::PublishImage { path, prompt } => {
+                let dir = self.workspace(bot).join("attachments");
+                let path = PathBuf::from(path);
+                let stored = tokio::task::spawn_blocking(move || {
+                    store_image(
+                        &dir,
+                        generation::read_image(&path, MAX_GENERATED_IMAGE_BYTES),
+                    )
+                })
+                .await
+                .map_err(|error| error.to_string())??;
+                let generation = self
+                    .place_image(bot, turn, None, prompt.as_deref(), stored)
+                    .ok_or_else(|| "the image could not be recorded".to_owned())?;
+                done(&format!(
+                    "image {} is shown in the owner's chat and gallery",
+                    generation.id
+                ))
             }
             Action::AgentPrompt { agent } => {
                 self.worker(bot, agent).await?;
@@ -5192,6 +5582,30 @@ fn finite(numbers: impl IntoIterator<Item = UiNumber>) -> Result<(), String> {
     }
 }
 
+fn store_image(dir: &Path, image: Result<Image, String>) -> Result<StoredImage, String> {
+    let image = image?;
+    private_dir(dir).map_err(|error| error.to_string())?;
+    let id = safe_attachment_filename(
+        now_ms(),
+        ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed),
+        None,
+        image.extension,
+        "image",
+    );
+    std::fs::write(dir.join(&id), &image.data)
+        .map_err(|error| format!("cannot keep the image: {error}"))?;
+    Ok(StoredImage {
+        digest: image.digest(),
+        image: GeneratedImage {
+            attachment_id: id,
+            mime_type: image.mime_type.to_owned(),
+            size: image.data.len() as u64,
+            width: image.width,
+            height: image.height,
+        },
+    })
+}
+
 fn private_dir(path: &std::path::Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
@@ -5433,6 +5847,7 @@ mod tests {
             restricted: false,
             enabled: true,
             compaction: false,
+            image_generation: false,
             cli: None,
             aliases: Vec::new(),
         }

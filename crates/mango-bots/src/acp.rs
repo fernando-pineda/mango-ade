@@ -42,6 +42,7 @@ const MANGO_TOOLS: &[&str] = &[
     "agent_prompt",
     "send_keys",
     "render_ui",
+    "publish_image",
     "remember",
     "forget",
     "browser_open",

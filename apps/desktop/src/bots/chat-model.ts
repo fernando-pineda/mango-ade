@@ -1,6 +1,42 @@
 import type { FileUIPart } from "ai"
 
-import type { ChunkDto, MediaInput, MessageDto, Outgoing, PartDto } from "./ipc"
+import type { ChunkDto, GenerationDto, MediaInput, MessageDto, Outgoing, PartDto } from "./ipc"
+
+export const REMOVED_GENERATION = "removed from the gallery"
+
+export function withGeneration(parts: readonly PartDto[], generation: GenerationDto): PartDto[] {
+  const index = parts.findIndex((part) => part.type === "generation" && part.generation.id === generation.id)
+  if (index < 0) return [...parts, { type: "generation", generation }]
+  return parts.map((part, at) => (at === index ? { type: "generation", generation } : part))
+}
+
+export function updateGenerations(
+  messages: readonly MessageDto[],
+  id: number,
+  change: (generation: GenerationDto) => GenerationDto,
+): readonly MessageDto[] {
+  const holds = (part: PartDto) => part.type === "generation" && part.generation.id === id
+  if (!messages.some((message) => message.parts.some(holds))) return messages
+  return messages.map((message) =>
+    message.parts.some(holds)
+      ? { ...message, parts: message.parts.map((part) => (part.type === "generation" && holds(part) ? { type: "generation" as const, generation: change(part.generation) } : part)) }
+      : message,
+  )
+}
+
+export function removedGeneration(generation: GenerationDto): GenerationDto {
+  const next: GenerationDto = { ...generation, status: "failed", error: REMOVED_GENERATION }
+  delete next.image
+  delete next.feedback
+  return next
+}
+
+export function withFeedback(generation: GenerationDto, feedback: GenerationDto["feedback"] | null): GenerationDto {
+  const next = { ...generation }
+  if (feedback === null || feedback === undefined) delete next.feedback
+  else next.feedback = feedback
+  return next
+}
 
 export function applyChunk(parts: readonly PartDto[], chunk: ChunkDto): PartDto[] {
   switch (chunk.type) {
@@ -16,6 +52,8 @@ export function applyChunk(parts: readonly PartDto[], chunk: ChunkDto): PartDto[
       return parts.map((part) => (part.type === "tool" && part.call === chunk.call ? { ...part, outcome: chunk.outcome } : part))
     case "ui":
       return [...parts, { type: "ui", component: chunk.component }]
+    case "generation":
+      return withGeneration(parts, chunk.generation)
     case "finished":
     case "failed":
       return [...parts]

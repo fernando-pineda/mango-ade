@@ -2,7 +2,8 @@ use std::fmt::Write;
 use std::path::Path;
 
 use mango_protocol::bots::{
-    Bot, BotSpec, ChatMessage, Effort, Model, Part, Role, SessionOptions, UiComponent,
+    Bot, BotSpec, ChatMessage, Effort, GenerationStatus, ImageGeneration, Model, Part, Role,
+    SessionOptions, UiComponent,
 };
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
@@ -60,6 +61,11 @@ callout (a status notice), weather (a forecast: now, the week and today's hours)
 owner; their answers come back to you as a chat message, so wait for them instead of guessing). \
 Pass local media as absolute file paths on this machine (they are copied into the chat for every \
 device) or http(s) URLs, and keep your text reply short around the component.";
+
+pub(crate) const IMAGE_RULE: &str = "Images: when you generate or edit an image and your tool \
+saves it to a file instead of returning it to the chat, call publish_image with its absolute path \
+and the prompt, once per image, so it reaches the owner's chat and image gallery on every device. \
+Images your tools already return to the chat need no publish_image.";
 
 pub(crate) const MANGO_APPS: &str = "Mango Apps: the owner's Apps tab (desktop and mobile) runs \
 self-contained web apps stored on this machine, such as dashboards, trackers, calculators and \
@@ -179,6 +185,7 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
         PROMPT_POLICY
     );
     write!(prompt, "\n\n{MANGO_APPS}").ok();
+    write!(prompt, "\n\n{IMAGE_RULE}").ok();
     if generative_ui {
         write!(prompt, "\n\n{GENERATIVE_UI_RULE}").ok();
     }
@@ -563,6 +570,20 @@ fn ui_label(component: &UiComponent) -> String {
     }
 }
 
+fn generation_label(generation: &ImageGeneration) -> String {
+    let prompt = sanitize_display_name(&generation.prompt);
+    match (&generation.status, &generation.image) {
+        (GenerationStatus::Done, Some(image)) => format!(
+            "[generated image: {prompt} (attachments/{})]",
+            image.attachment_id
+        ),
+        (GenerationStatus::Failed(reason), _) => {
+            format!("[image generation failed: {prompt} ({reason})]")
+        }
+        _ => format!("[image generation: {prompt}]"),
+    }
+}
+
 fn message_text(message: &ChatMessage) -> String {
     let mut chunks = Vec::new();
     for part in &message.parts {
@@ -589,6 +610,7 @@ fn message_text(message: &ChatMessage) -> String {
                 attachment_id,
             } => chunks.push(file_label(name.as_deref(), mime_type, *size, attachment_id)),
             Part::Ui(component) => chunks.push(ui_label(component)),
+            Part::Generation(generation) => chunks.push(generation_label(generation)),
             Part::Text(_) | Part::Reasoning(_) | Part::Tool { .. } => {}
         }
     }
@@ -1669,6 +1691,8 @@ mod tests {
         let off = system_prompt(&bot, Path::new("/state/7"), false);
         assert!(!off.contains(GENERATIVE_UI_RULE));
         assert!(!off.contains("Generative UI (required)"));
+        assert!(on.contains(IMAGE_RULE) && off.contains(IMAGE_RULE));
+        assert!(off.contains("publish_image"));
     }
 
     #[test]

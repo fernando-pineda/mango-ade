@@ -2,9 +2,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mango_protocol::bots::{
-    Avatar, Bot, BotId, BotSettings, BotSpec, BotsError, ChatMessage, Part, Role, Schedule,
-    ScheduledTask, ScheduledTaskSpec, TaskRunStatus, WorkTask, WorkTaskPriority, WorkTaskSpec,
-    WorkTaskStatus,
+    Avatar, Bot, BotId, BotSettings, BotSpec, BotsError, ChatMessage, Feedback, GeneratedImage,
+    GenerationStatus, ImageGeneration, Part, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
+    TaskRunStatus, WorkTask, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
 };
 
 use crate::schedule;
@@ -81,7 +81,25 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS generations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    prompt TEXT NOT NULL,
+    revised_prompt TEXT,
+    tool TEXT NOT NULL,
+    status TEXT NOT NULL,
+    image TEXT,
+    feedback TEXT,
+    started_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS generations_by_bot ON generations (bot, id);
 ";
+const GALLERY_LIMIT: usize = 200;
+const REMOVED_GENERATION: &str = "removed from the gallery";
+const UNFINISHED_GENERATION: &str = "the daemon restarted before the image came back";
+const GENERATION_COLUMNS: &str =
+    "id, prompt, revised_prompt, tool, status, image, feedback, started_at_ms, finished_at_ms";
 
 pub(crate) const LEGACY_DEFAULT_INSTRUCTIONS: &[&str] = &[
     "You are a Mango bot assisting the owner across their workspace.\n\nCapabilities:\n- Per-bot Composio MCP connectors (`composio_list`, `composio_execute`): each bot has its own scoped connections.\n- Automated tasks: scheduled or manually triggered Composio tasks configured for this bot.\n- Orchestration of your own workers: launch terminal workers in a project directory (`create_agent`, you pick the coding agent program), list them (`agents`), send non-blocking tasks (`prompt_agent`), inspect or wait when asked (`read_agent`, `wait_agent`), and close finished or unneeded workers (`close_agent`). You see and act only on your own workers. Workers cannot start sessions of their own; they may use their own in-process subagents.\n- Critical-only reporting: your workers report back via `mango report` only on failures, opened PRs, or blockers.\n- Built-in tools: `web_search`, `web_fetch`, `browser_open`, `screenshot`, `computer`, `show_artifact`, `remember`/`forget`, and cross-machine bot discovery and messaging (`bots`, `message_bot`).\n\nWorkflow preference:\n- Prefer delegating coding and implementation work to your workers (`create_agent`, `prompt_agent`) rather than doing it directly, unless the owner explicitly instructs you to do it directly.",
@@ -565,6 +583,134 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(storage)
     }
 
+    pub(crate) fn add_generation(
+        &self,
+        bot: BotId,
+        generation: &ImageGeneration,
+    ) -> Result<ImageGeneration, BotsError> {
+        let connection = self.connection();
+        connection
+            .execute(
+                "INSERT INTO generations (bot, prompt, revised_prompt, tool, status, image, feedback, started_at_ms, finished_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    bot.0,
+                    generation.prompt,
+                    generation.revised_prompt,
+                    generation.tool,
+                    json_text(&generation.status)?,
+                    generation.image.as_ref().map(json_text).transpose()?,
+                    generation.feedback.as_ref().map(json_text).transpose()?,
+                    generation.started_at_ms,
+                    generation.finished_at_ms,
+                ],
+            )
+            .map_err(storage)?;
+        let id = u64::try_from(connection.last_insert_rowid()).map_err(storage)?;
+        Ok(ImageGeneration {
+            id,
+            ..generation.clone()
+        })
+    }
+
+    pub(crate) fn save_generation(
+        &self,
+        bot: BotId,
+        generation: &ImageGeneration,
+    ) -> Result<(), BotsError> {
+        self.connection()
+            .execute(
+                "UPDATE generations
+                 SET prompt = ?3, revised_prompt = ?4, status = ?5, image = ?6, finished_at_ms = ?7
+                 WHERE bot = ?1 AND id = ?2",
+                params![
+                    bot.0,
+                    generation.id,
+                    generation.prompt,
+                    generation.revised_prompt,
+                    json_text(&generation.status)?,
+                    generation.image.as_ref().map(json_text).transpose()?,
+                    generation.finished_at_ms,
+                ],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn rate_generation(
+        &self,
+        bot: BotId,
+        id: u64,
+        feedback: Option<Feedback>,
+    ) -> Result<ImageGeneration, BotsError> {
+        let connection = self.connection();
+        let changed = connection
+            .execute(
+                "UPDATE generations SET feedback = ?3 WHERE bot = ?1 AND id = ?2",
+                params![bot.0, id, feedback.as_ref().map(json_text).transpose()?],
+            )
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::Refused(format!("there is no image {id}")));
+        }
+        connection
+            .query_row(
+                &format!("SELECT {GENERATION_COLUMNS} FROM generations WHERE bot = ?1 AND id = ?2"),
+                params![bot.0, id],
+                generation_row,
+            )
+            .map_err(storage)
+    }
+
+    pub(crate) fn delete_generation(
+        &self,
+        bot: BotId,
+        id: u64,
+    ) -> Result<Option<GeneratedImage>, BotsError> {
+        let connection = self.connection();
+        let image: Option<Option<String>> = connection
+            .query_row(
+                "DELETE FROM generations WHERE bot = ?1 AND id = ?2 RETURNING image",
+                params![bot.0, id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        let Some(image) = image else {
+            return Err(BotsError::Refused(format!("there is no image {id}")));
+        };
+        image
+            .map(|text| serde_json::from_str(&text).map_err(storage))
+            .transpose()
+    }
+
+    pub(crate) fn fail_unfinished_generations(&self) -> rusqlite::Result<()> {
+        let generating = serde_json::to_string(&GenerationStatus::Generating)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let failed =
+            serde_json::to_string(&GenerationStatus::Failed(UNFINISHED_GENERATION.to_owned()))
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        self.connection().execute(
+            "UPDATE generations SET status = ?2 WHERE status = ?1",
+            params![generating, failed],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn generations(&self, bot: BotId) -> Result<Vec<ImageGeneration>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT {GENERATION_COLUMNS} FROM generations
+                 WHERE bot = ?1 ORDER BY id DESC LIMIT ?2"
+            ))
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(params![bot.0, GALLERY_LIMIT], generation_row)
+            .map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
     pub(crate) fn work_task(&self, id: u64) -> Result<WorkTask, BotsError> {
         self.connection()
             .query_row(
@@ -802,7 +948,48 @@ fn messages_since(
         messages.push(decode_message(row.map_err(storage)?)?);
     }
     messages.reverse();
+    hydrate_generations(connection, id, &mut messages)?;
     Ok(messages)
+}
+
+fn hydrate_generations(
+    connection: &Connection,
+    id: BotId,
+    messages: &mut [ChatMessage],
+) -> Result<(), BotsError> {
+    let mut statement = None;
+    for part in messages
+        .iter_mut()
+        .flat_map(|message| message.parts.iter_mut())
+    {
+        let Part::Generation(generation) = part else {
+            continue;
+        };
+        if statement.is_none() {
+            statement = Some(
+                connection
+                    .prepare(&format!(
+                        "SELECT {GENERATION_COLUMNS} FROM generations WHERE bot = ?1 AND id = ?2"
+                    ))
+                    .map_err(storage)?,
+            );
+        }
+        let Some(statement) = statement.as_mut() else {
+            continue;
+        };
+        match statement
+            .query_row(params![id.0, generation.id], generation_row)
+            .optional()
+            .map_err(storage)?
+        {
+            Some(current) => *generation = current,
+            None => {
+                generation.status = GenerationStatus::Failed(REMOVED_GENERATION.to_owned());
+                generation.image = None;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn uncompacted(
@@ -1320,6 +1507,45 @@ fn work_task_row(row: &Row<'_>) -> rusqlite::Result<WorkTask> {
     })
 }
 
+fn json_text(value: &impl serde::Serialize) -> Result<String, BotsError> {
+    serde_json::to_string(value).map_err(storage)
+}
+
+fn json_column<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    column: usize,
+) -> rusqlite::Result<Option<T>> {
+    row.get::<_, Option<String>>(column)?
+        .map(|text| {
+            serde_json::from_str(&text).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    column,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
+}
+
+fn generation_row(row: &Row<'_>) -> rusqlite::Result<ImageGeneration> {
+    Ok(ImageGeneration {
+        id: row.get(0)?,
+        prompt: row.get(1)?,
+        revised_prompt: row.get(2)?,
+        tool: row.get(3)?,
+        status: json_column(row, 4)?.ok_or(rusqlite::Error::InvalidColumnType(
+            4,
+            "status".to_owned(),
+            rusqlite::types::Type::Null,
+        ))?,
+        image: json_column(row, 5)?,
+        feedback: json_column(row, 6)?,
+        started_at_ms: row.get(7)?,
+        finished_at_ms: row.get(8)?,
+    })
+}
+
 fn storage(error: impl std::fmt::Display) -> BotsError {
     eprintln!("bots storage failed: {error}");
     BotsError::Storage(error.to_string())
@@ -1357,6 +1583,94 @@ mod tests {
             serde_json::from_value::<Vec<Part>>(stored).unwrap(),
             vec![part]
         );
+    }
+
+    #[test]
+    fn generations_round_trip_survive_restarts_as_failed_and_go_with_their_bot() {
+        let path =
+            std::env::temp_dir().join(format!("mango-generations-{}.sqlite3", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        let bot = store.create(spec("Painter")).unwrap().id;
+        let draft = ImageGeneration {
+            id: 0,
+            prompt: "a red apple".to_owned(),
+            revised_prompt: None,
+            tool: "image tool".to_owned(),
+            status: GenerationStatus::Generating,
+            image: None,
+            feedback: None,
+            started_at_ms: 10,
+            finished_at_ms: None,
+        };
+        let pending = store.add_generation(bot, &draft).unwrap();
+        let mut done = store.add_generation(bot, &draft).unwrap();
+        done.status = GenerationStatus::Done;
+        done.image = Some(GeneratedImage {
+            attachment_id: "1-0-image.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            size: 68,
+            width: 1,
+            height: 2,
+        });
+        done.finished_at_ms = Some(20);
+        store.save_generation(bot, &done).unwrap();
+        let rated = store
+            .rate_generation(bot, done.id, Some(Feedback::Bad))
+            .unwrap();
+        assert_eq!(
+            rated,
+            ImageGeneration {
+                feedback: Some(Feedback::Bad),
+                ..done.clone()
+            }
+        );
+        stored(
+            &store,
+            bot,
+            ChatMessage {
+                id: 0,
+                role: Role::Bot,
+                parts: vec![Part::Generation(done.clone())],
+                sent_at_ms: 30,
+            },
+        );
+        assert_eq!(
+            store.history(bot, 10).unwrap()[0].parts,
+            vec![Part::Generation(rated.clone())]
+        );
+        drop(store);
+
+        let reopened = Store::open(&path).unwrap();
+        reopened.fail_unfinished_generations().unwrap();
+        let listed = reopened.generations(bot).unwrap();
+        assert_eq!(listed[0], rated);
+        assert!(
+            matches!(&listed[1].status, GenerationStatus::Failed(reason) if reason.contains("restarted")),
+            "{listed:?}"
+        );
+        assert_eq!(listed[1].id, pending.id);
+        assert_eq!(
+            reopened.delete_generation(bot, done.id).unwrap(),
+            rated.image
+        );
+        assert!(reopened.delete_generation(bot, done.id).is_err());
+        let legacy: Vec<Part> = serde_json::from_value(serde_json::json!([{ "Generation": {
+            "id": pending.id, "prompt": "p", "tool": "t", "status": "Generating", "started_at_ms": 5,
+        }}]))
+        .unwrap();
+        assert!(matches!(
+            &legacy[0],
+            Part::Generation(ImageGeneration {
+                image: None,
+                feedback: None,
+                ..
+            })
+        ));
+        reopened.delete(bot).unwrap();
+        assert!(reopened.generations(bot).unwrap().is_empty());
+        drop(reopened);
+        let _ = std::fs::remove_file(&path);
     }
 
     fn stored(store: &Store, bot: BotId, message: ChatMessage) -> ChatMessage {

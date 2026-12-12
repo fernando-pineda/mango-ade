@@ -13,7 +13,7 @@ import type { Owner } from "./tool-row"
 
 const COPIED_MS = 1600
 
-function useCopied(text: string): { copied: boolean; copy: () => void } {
+export function useCopied(text: string): { copied: boolean; copy: () => void } {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return

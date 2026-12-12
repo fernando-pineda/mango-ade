@@ -14,6 +14,7 @@ import { ToolStack } from "./tool-stack"
 import { groupParts, type PartGroup } from "./tool-parts"
 
 const GenerativeUi = lazy(() => import("./generative-ui").then((module) => ({ default: module.GenerativeUi })))
+const ImageGenerationFrame = lazy(() => import("./image-generation-frame").then((module) => ({ default: module.ImageGenerationFrame })))
 
 function AttachmentChip({ name, mimeType, size }: { name: string | undefined; mimeType: string; size: number }) {
   return (
@@ -49,6 +50,12 @@ export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; l
       return (
         <Suspense fallback={<GenerativeUiFallback kind={part.component.kind} />}>
           <GenerativeUi bot={owner.bot} component={part.component} place={owner.place} />
+        </Suspense>
+      )
+    case "generation":
+      return (
+        <Suspense fallback={<div aria-hidden className="aspect-[4/5] w-[min(100%,288px)] rounded-2xl bg-background-secondary-default" data-part="generation" />}>
+          <ImageGenerationFrame generation={part.generation} owner={owner} />
         </Suspense>
       )
   }

@@ -81,7 +81,7 @@ describe("mobile drawer multi-host", () => {
           "host",
           {
             bots: [{ bot: bot(1, "VPS Bot"), replying: false }],
-            providers: [{ id: "demo", label: "Demo", status: { state: "ready" } }],
+            providers: [{ id: "demo", label: "Demo", status: { state: "ready" }, imageGeneration: false }],
             error: null,
             providersError: null,
           },
@@ -90,7 +90,7 @@ describe("mobile drawer multi-host", () => {
           "mac",
           {
             bots: [{ bot: bot(2, "Mac Bot"), replying: false }],
-            providers: [{ id: "demo", label: "Demo", status: { state: "ready" } }],
+            providers: [{ id: "demo", label: "Demo", status: { state: "ready" }, imageGeneration: false }],
             error: null,
             providersError: null,
           },

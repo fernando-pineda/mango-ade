@@ -8,11 +8,15 @@ import {
   INTERNAL_KINDS,
   isLastChunk,
   messageText,
+  removedGeneration,
   rewindMessages,
   sinceLatestBoundary,
+  updateGenerations,
   withBoundary,
+  withGeneration,
   withNewerEvents,
 } from "./chat-model"
+import { dropFromGallery, upsertGallery } from "./generations"
 import {
   botHistory,
   editBotMessage,
@@ -24,6 +28,7 @@ import {
   type BotLiveEvent,
   type BotReport,
   type ChunkDto,
+  type GenerationDto,
   type MessageDto,
   type Outgoing,
   type PartDto,
@@ -288,10 +293,43 @@ function receiveTurn(place: PlaceId, bot: number, replying: boolean): void {
   markBotReplying(place, bot, replying)
 }
 
+function patchGeneration(place: PlaceId, bot: number, id: number, change: (generation: GenerationDto) => GenerationDto): void {
+  const key = botKey(place, bot)
+  if (!chatsStore.get().has(key)) return
+  patch(key, (previous) => {
+    const messages = updateGenerations(previous.messages, id, change)
+    const live = previous.live?.some((part) => part.type === "generation" && part.generation.id === id) ? applyGenerationTo(previous.live, id, change) : previous.live
+    return messages === previous.messages && live === previous.live ? previous : { ...previous, messages, live }
+  })
+}
+
+function applyGenerationTo(parts: readonly PartDto[], id: number, change: (generation: GenerationDto) => GenerationDto): PartDto[] {
+  const current = parts.find((part): part is Extract<PartDto, { type: "generation" }> => part.type === "generation" && part.generation.id === id)
+  return current === undefined ? [...parts] : withGeneration(parts, change(current.generation))
+}
+
+export function applyGeneration(place: PlaceId, bot: number, generation: GenerationDto): void {
+  upsertGallery(place, bot, generation)
+  patchGeneration(place, bot, generation.id, () => generation)
+}
+
+export function applyGenerationRemoved(place: PlaceId, bot: number, id: number): void {
+  dropFromGallery(place, bot, id)
+  patchGeneration(place, bot, id, removedGeneration)
+}
+
 function receiveLive(event: BotLiveEvent): void {
   const key = botKey(event.place, event.bot)
   if (event.type === "turn") {
     receiveTurn(event.place, event.bot, event.replying)
+    return
+  }
+  if (event.type === "generation") {
+    applyGeneration(event.place, event.bot, event.generation)
+    return
+  }
+  if (event.type === "generation-removed") {
+    applyGenerationRemoved(event.place, event.bot, event.id)
     return
   }
   if (!chatsStore.get().has(key)) return

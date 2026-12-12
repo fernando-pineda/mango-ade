@@ -10,6 +10,7 @@ const READY_PROVIDERS: readonly Provider[] = [
     id: "demo",
     label: "Demo Provider",
     status: { state: "ready" },
+    imageGeneration: false,
   },
 ]
 

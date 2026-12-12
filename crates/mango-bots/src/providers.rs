@@ -64,6 +64,8 @@ pub(crate) struct ProviderSpec {
     #[serde(default)]
     #[allow(dead_code)]
     pub compaction: bool,
+    #[serde(default)]
+    pub image_generation: bool,
 }
 
 fn enabled_by_default() -> bool {
@@ -504,6 +506,7 @@ mod tests {
             restricted: false,
             enabled: true,
             compaction: false,
+            image_generation: false,
         }
     }
 
@@ -625,6 +628,11 @@ mod tests {
         assert_eq!(commands[3], ("opencode", &["acp".to_owned()][..]));
         assert_eq!(bundled[1].login, ["codex", "login"]);
         assert_eq!(bundled[3].login, ["opencode", "auth", "login"]);
+        let images: Vec<bool> = bundled
+            .iter()
+            .map(|provider| provider.image_generation)
+            .collect();
+        assert_eq!(images, [false, true, true, true]);
     }
 
     #[test]

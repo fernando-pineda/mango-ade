@@ -361,6 +361,28 @@ pub fn tools() -> Vec<Tool> {
             call: |arguments| act_with(arguments, render_ui),
         },
         Tool {
+            name: "publish_image",
+            description: "Show an image you generated or edited in the owner's chat and image gallery when your tool saved it to a file instead of returning it. One image per call; images your tools already return to the chat need no call.",
+            input_schema: || {
+                object(
+                    json!({
+                        "path": { "type": "string", "minLength": 1, "description": "Absolute path of the PNG, JPEG, WebP or GIF file on this machine." },
+                        "prompt": { "type": "string", "description": "The prompt the image was made from." },
+                    }),
+                    &["path"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |image: PublishImage| {
+                    Ok(Action::PublishImage {
+                        path: image.path,
+                        prompt: image.prompt.filter(|prompt| !prompt.trim().is_empty()),
+                    })
+                })
+            },
+        },
+        Tool {
             name: "remember",
             description: "Keep a short fact in your memory; it is given back to you in later conversations.",
             input_schema: || {
@@ -1313,6 +1335,13 @@ fn render_ui(input: RenderUi) -> Result<Action, CommandError> {
 #[serde(deny_unknown_fields)]
 struct Remember {
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishImage {
+    path: String,
+    prompt: Option<String>,
 }
 
 #[derive(Deserialize)]
