@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 19;
+    const VERSION: u16 = 20;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -422,6 +422,73 @@ pub enum UiComponent {
         steps: Vec<String>,
         completed: u32,
     },
+    Custom {
+        slug: String,
+        name: String,
+        format: u16,
+        template: String,
+        data: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropKind {
+    Text,
+    Number,
+    Boolean,
+    List,
+    Object,
+}
+
+impl PropKind {
+    pub const ALL: [Self; 5] = [
+        Self::Text,
+        Self::Number,
+        Self::Boolean,
+        Self::List,
+        Self::Object,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Number => "number",
+            Self::Boolean => "boolean",
+            Self::List => "list",
+            Self::Object => "object",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentProp {
+    pub name: String,
+    pub kind: PropKind,
+    pub required: bool,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomComponentSpec {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub props: Vec<ComponentProp>,
+    pub template: String,
+    pub sample_data: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomComponent {
+    pub spec: CustomComponentSpec,
+    pub created_by_bot: Option<BotId>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -977,6 +1044,16 @@ pub enum BotsRequest {
         text: String,
     },
     Clear(BotId),
+    ListCustomComponents,
+    SaveCustomComponent {
+        spec: CustomComponentSpec,
+        base_updated_at_ms: Option<u64>,
+    },
+    DeleteCustomComponent(String),
+    SetCustomComponentEnabled {
+        slug: String,
+        enabled: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1014,6 +1091,8 @@ pub enum BotsResponse {
     },
     Settings(BotSettings),
     SessionOptions(SessionOptions),
+    CustomComponents(Vec<CustomComponent>),
+    CustomComponent(CustomComponent),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1051,6 +1130,7 @@ pub enum BotEvent {
         bot: BotId,
         from_id: u64,
     },
+    CustomComponentsChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1742,5 +1822,87 @@ mod tests {
         })
         .unwrap();
         assert_eq!(old, vec![0]);
+    }
+
+    #[test]
+    fn custom_components_are_appended_after_every_earlier_variant() {
+        let spec = CustomComponentSpec {
+            slug: "deploy-status".to_owned(),
+            name: "Deploy status".to_owned(),
+            description: "One deploy".to_owned(),
+            props: vec![ComponentProp {
+                name: "service".to_owned(),
+                kind: PropKind::Text,
+                required: true,
+                description: String::new(),
+            }],
+            template: r#"{"type":"text","text":"{{service}}"}"#.to_owned(),
+            sample_data: r#"{"service":"api"}"#.to_owned(),
+            enabled: true,
+        };
+        let component = CustomComponent {
+            spec: spec.clone(),
+            created_by_bot: Some(BotId(2)),
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        };
+        for (request, index) in [
+            (BotsRequest::ListCustomComponents, 43),
+            (
+                BotsRequest::SaveCustomComponent {
+                    spec,
+                    base_updated_at_ms: Some(2),
+                },
+                44,
+            ),
+            (
+                BotsRequest::DeleteCustomComponent("deploy-status".to_owned()),
+                45,
+            ),
+            (
+                BotsRequest::SetCustomComponentEnabled {
+                    slug: "deploy-status".to_owned(),
+                    enabled: false,
+                },
+                46,
+            ),
+        ] {
+            let encoded = postcard::to_stdvec(&request).unwrap();
+            assert_eq!(encoded[0], index, "{request:?}");
+            assert_eq!(
+                postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
+                request
+            );
+        }
+        for (response, index) in [
+            (BotsResponse::CustomComponents(vec![component.clone()]), 19),
+            (BotsResponse::CustomComponent(component), 20),
+        ] {
+            let encoded = postcard::to_stdvec(&response).unwrap();
+            assert_eq!(encoded[0], index, "{response:?}");
+            assert_eq!(
+                postcard::from_bytes::<BotsResponse>(&encoded).unwrap(),
+                response
+            );
+        }
+        let event = postcard::to_stdvec(&BotEvent::CustomComponentsChanged).unwrap();
+        assert_eq!(event, vec![12]);
+        let custom = UiComponent::Custom {
+            slug: "deploy-status".to_owned(),
+            name: "Deploy status".to_owned(),
+            format: 1,
+            template: "{}".to_owned(),
+            data: "{}".to_owned(),
+        };
+        let encoded = postcard::to_stdvec(&custom).unwrap();
+        assert_eq!(encoded[0], 11);
+        assert_eq!(
+            postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
+            custom
+        );
+        for kind in PropKind::ALL {
+            assert_eq!(PropKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(Bots::VERSION, 20);
     }
 }

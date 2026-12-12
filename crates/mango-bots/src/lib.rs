@@ -1,6 +1,7 @@
 mod acp;
 mod address;
 mod context;
+mod custom_ui;
 mod flag_meta;
 mod knowledge;
 mod peers;
