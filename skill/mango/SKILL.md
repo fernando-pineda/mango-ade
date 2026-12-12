@@ -160,6 +160,14 @@ ui_component_save {"slug":"deploy-status","name":"Deploy status","props":[{"name
 render_ui {"kind":"custom","component":"deploy-status","data":{"service":"api","progress":75}}
 ```
 
+### Images
+
+Images your tools return to the chat (inline image blocks) show up in the owner's chat as a generation frame and in the agent's Images gallery on every device. When your tool saves an image to a file instead, call `publish_image` once per image with its absolute path and the prompt. It accepts regular PNG, JPEG, WebP or GIF files (no symlinks) up to 12 MiB.
+
+```
+publish_image {"path":"/home/me/out/pear.png","prompt":"a single green pear"}
+```
+
 ## Mango Apps (bots)
 
 Mango Apps are self-contained web apps (dashboards, trackers, calculators, small tools) stored per machine by the daemon under `~/.local/state/mango/apps/<slug>/` and opened from the **Apps** tab (Agents | Tasks | Apps | Design) on desktop and mobile, for local and remote machines alike. Bots manage them with MCP tools:

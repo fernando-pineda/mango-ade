@@ -2,6 +2,17 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.5.0 (2026-12-11)
+
+### Features
+
+- **bots**: agents generate images inside persistent chats: image tool calls show a live frame that the finished image replaces, with good and bad feedback, copy prompt, download, full size and regenerate, and each agent gets an Images gallery (desktop rail, mobile sheet) with a prompt box, full-size preview and delete; images arrive as inline ACP image blocks, as files the reply links to (Antigravity's image generator) or through the new `publish_image` MCP tool, and the capability comes from `image_generation` in `providers.toml` (Codex, Antigravity and OpenCode on, Claude Code off) (Bots protocol 20, shared with #248, so desktop, iOS and daemons update together; SQLite `generations`) (#249)
+- **bots**: reusable custom Generative UI components: agents save declarative BoardUI node trees with `ui_component_list`, `ui_component_get`, `ui_component_save` and `ui_component_delete` and render them with `render_ui` kind `custom`; each chat card keeps the template it was rendered with, buttons send only after the owner confirms the exact message, and Settings > Generative UI lists, searches, edits with a live Light/Dark preview, turns off and deletes them on desktop and mobile (Bots protocol 20; SQLite `custom_components`) (#248)
+
+### Fixes
+
+- **dashboard**: Generative UI stat cards wrap long values, URLs, hashes and delta chips inside the card instead of clipping them on mobile (#247)
+
 ## v2.4.0 (2026-12-11)
 
 ### Features
