@@ -1,0 +1,78 @@
+.image-generation-dots {
+  background-image: radial-gradient(circle, var(--color-foreground-icon-quaternary) 1px, transparent 1.25px);
+  background-position: center;
+  background-size: 9px 9px;
+}
+
+.image-generation-wave {
+  background-image: radial-gradient(circle, var(--color-foreground-icon-primary) 1.1px, transparent 1.35px);
+  background-position: center;
+  background-size: 9px 9px;
+  mask-image: radial-gradient(circle at 50% 50%, transparent 36%, #000 45%, transparent 54%);
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 36%, #000 45%, transparent 54%);
+  opacity: 0;
+  transform: scale(0.15);
+  will-change: transform, opacity;
+  animation: image-generation-wave 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.image-generation-wave[data-late] {
+  animation-delay: 1.3s;
+}
+
+@keyframes image-generation-wave {
+  0% {
+    opacity: 0;
+    transform: scale(0.15);
+  }
+  14% {
+    opacity: 0.9;
+  }
+  70% {
+    opacity: 0.3;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+.image-generation-reveal {
+  opacity: 0;
+  transform: scale(1.04);
+  transition:
+    opacity 0.6s ease-out,
+    transform 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.image-generation-reveal[data-shown] {
+  opacity: 1;
+  transform: none;
+}
+
+.image-generation-rise {
+  animation: image-generation-rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes image-generation-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-generation-wave {
+    animation: none;
+    opacity: 0.3;
+    transform: none;
+    mask-image: none;
+    -webkit-mask-image: none;
+  }
+
+  .image-generation-reveal,
+  .image-generation-rise {
+    transition: none;
+    animation: none;
+  }
+}

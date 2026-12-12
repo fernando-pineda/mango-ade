@@ -2,6 +2,7 @@ import { RiRobot2Line } from "@remixicon/react"
 import { useEffect } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
+import { BotGalleryToggle, BotImageGallery, GALLERY_PANEL_ID } from "@/bots/bot-image-gallery"
 import { botSubtitle, useBotPanels, useBotViewed } from "@/bots/bot-panels"
 import { useAgentSuggestions } from "@/bots/agent-mention-input"
 import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatActions } from "@/bots/chat"
@@ -10,7 +11,7 @@ import { useBotDraft } from "@/bots/drafts"
 import { BotModelMenu } from "@/bots/model-menu"
 import { BotSidebarPanel, BotSidebarSheet, BotSidebarToggle } from "@/bots/bot-sidebar"
 import type { ListedBot, Provider } from "@/bots/ipc"
-import { botSidebarStore, botsStore, loadProviders, shownBotStore } from "@/bots/store"
+import { botGalleryStore, botSidebarStore, botsStore, loadProviders, shownBotStore } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { placesStore } from "@/state/places"
@@ -45,11 +46,14 @@ function LoadedBotPane({
   const { submit, stop, setDraft, unqueue, steerQueued } = useChatActions(place, bot.id)
   const { handlers, dialogs, screenOpen, covered } = useBotPanels(place, bot)
   const sidebarOpen = botSidebarStore.use((open) => open)
+  const galleryOpen = botGalleryStore.use((open) => open) && !sidebarOpen
   const canBrowse = placesStore.use((state) => state.displays.has(place))
   const suggestions = useAgentSuggestions(place, bot.id)
   useBotViewed(place, bot.id)
   useEffect(() => {
-    if (offline) botSidebarStore.set(false)
+    if (!offline) return
+    botSidebarStore.set(false)
+    botGalleryStore.set(false)
   }, [offline])
   const state = chatAvatarState(chat)
   const busy = isChatBusy(chat)
@@ -60,14 +64,26 @@ function LoadedBotPane({
         subtitle={botSubtitle(bot, providers)}
         title={bot.spec.name}
         trailing={
-          <BotSidebarToggle
-            className="size-9"
-            disabled={offline}
-            open={sidebarOpen}
-            onToggle={() => {
-              botSidebarStore.set(!sidebarOpen)
-            }}
-          />
+          <>
+            <BotGalleryToggle
+              className="size-9"
+              disabled={offline}
+              open={galleryOpen}
+              onToggle={() => {
+                botSidebarStore.set(false)
+                botGalleryStore.set(!galleryOpen)
+              }}
+            />
+            <BotSidebarToggle
+              className="size-9"
+              disabled={offline}
+              open={sidebarOpen}
+              onToggle={() => {
+                botGalleryStore.set(false)
+                botSidebarStore.set(!sidebarOpen)
+              }}
+            />
+          </>
         }
         onOpenDrawer={onOpenDrawer}
       />
@@ -88,6 +104,26 @@ function LoadedBotPane({
         onSubmit={submit}
         onValueChange={setDraft}
       />
+      <BotSidebarSheet
+        covered={covered}
+        id={GALLERY_PANEL_ID}
+        label="Images"
+        open={galleryOpen}
+        onOpenChange={(open) => {
+          botGalleryStore.set(open)
+        }}
+      >
+        <BotImageGallery
+          bot={bot}
+          columns={2}
+          disabled={offline}
+          place={place}
+          providers={providers}
+          onClose={() => {
+            botGalleryStore.set(false)
+          }}
+        />
+      </BotSidebarSheet>
       <BotSidebarSheet
         covered={covered}
         open={sidebarOpen}

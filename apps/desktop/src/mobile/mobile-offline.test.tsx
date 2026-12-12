@@ -60,7 +60,7 @@ const HOST_BOT: Bot = {
 }
 
 const DEMO_PROVIDERS = [
-  { id: "demo", label: "Demo", status: { state: "ready" as const } },
+  { id: "demo", label: "Demo", status: { state: "ready" as const }, imageGeneration: false },
 ]
 
 function hostSnapshot(status: PlaceSnapshot["status"]): PlaceSnapshot {

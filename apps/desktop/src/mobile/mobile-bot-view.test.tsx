@@ -588,7 +588,7 @@ describe("MobileBotView header actions menu", () => {
           {
             bots: [{ bot: TEST_BOT, replying: false }],
             providers: [
-              { id: "anthropic", label: "Claude", status: { state: "ready" } },
+              { id: "anthropic", label: "Claude", status: { state: "ready" }, imageGeneration: false },
             ],
             error: null,
             providersError: null,
@@ -614,7 +614,7 @@ describe("MobileBotView header actions menu", () => {
     })
     vi.mocked(clearBot).mockResolvedValue(undefined)
     vi.mocked(botProviders).mockResolvedValue([
-      { id: "anthropic", label: "Claude", status: { state: "ready" } },
+      { id: "anthropic", label: "Claude", status: { state: "ready" }, imageGeneration: false },
     ])
   })
 

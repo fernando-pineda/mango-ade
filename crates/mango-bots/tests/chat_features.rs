@@ -9,8 +9,9 @@ use mango_bots::{BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_
 use mango_client::Client;
 use mango_protocol::bots::{
     Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, ChatMessage,
-    ComponentProp, CustomComponentSpec, MediaKind, MediaSource, Outcome, Part, PropKind, Role,
-    UiChartKind, UiComponent, UiMedia, UiNumber, UiOption, UiPlace, UiQuestion, UiSelect, UiSeries,
+    ComponentProp, CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration, MediaKind,
+    MediaSource, Outcome, Part, PropKind, Role, UiChartKind, UiComponent, UiMedia, UiNumber,
+    UiOption, UiPlace, UiQuestion, UiSelect, UiSeries,
 };
 use serde_json::{Value, json};
 use support::{Daemon, FakeAgent, FakeHost};
@@ -742,5 +743,250 @@ async fn custom_components_are_saved_rendered_as_snapshots_and_guarded_by_owner(
     );
 
     daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const PNG_1X2: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 2, 8, 2, 0,
+    0, 0, 22, 227, 33, 112, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207, 0, 2, 255, 1, 8,
+    0, 1, 255, 217, 144, 187, 53, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+async fn gallery(daemon: &Daemon, bot: BotId) -> Vec<ImageGeneration> {
+    match daemon.request(BotsRequest::Gallery(bot)).await {
+        BotsResponse::Gallery(items) => items,
+        other => panic!("expected Gallery, got {other:?}"),
+    }
+}
+
+fn generations(messages: &[ChatMessage]) -> Vec<ImageGeneration> {
+    messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .filter_map(|part| match part {
+            Part::Generation(generation) => Some(generation.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn native_image_blocks_land_in_the_chat_and_gallery_and_sync_feedback() {
+    let (dir, daemon, _host) = start("images", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Painter").await;
+    let mut watcher = Client::connect_unix(&daemon.socket).await.unwrap();
+    let (accepted, mut reports) = watcher
+        .request_stream::<Bots>(BotsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(accepted, BotsResponse::Accepted);
+    turn(&daemon, bot, "draw").await;
+    let shown = generations(&history(&daemon, bot).await);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let drawn = &shown[0];
+    assert_eq!(drawn.status, GenerationStatus::Done);
+    assert_eq!(drawn.prompt, "draw");
+    assert_eq!(drawn.revised_prompt.as_deref(), Some("a red apple"));
+    assert_eq!(drawn.tool, "Image generation");
+    let image = drawn.image.clone().unwrap();
+    assert_eq!(
+        (image.mime_type.as_str(), image.width, image.height),
+        ("image/png", 1, 2)
+    );
+    match daemon
+        .request(BotsRequest::Attachment {
+            bot,
+            id: image.attachment_id.clone(),
+        })
+        .await
+    {
+        BotsResponse::Attachment {
+            mime_type, data, ..
+        } => {
+            assert_eq!(mime_type, "image/png");
+            assert_eq!(data.len() as u64, image.size);
+        }
+        other => panic!("expected Attachment, got {other:?}"),
+    }
+    assert_eq!(gallery(&daemon, bot).await, shown);
+    let done = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = reports.next().await {
+            if let BotEvent::Generated { generation, .. } = event.unwrap()
+                && generation.status == GenerationStatus::Done
+            {
+                return generation;
+            }
+        }
+        panic!("the watch stream ended");
+    })
+    .await
+    .unwrap();
+    assert_eq!(done.id, drawn.id);
+
+    assert_eq!(
+        daemon
+            .request(BotsRequest::RateGeneration {
+                bot,
+                id: drawn.id,
+                feedback: Some(Feedback::Good),
+            })
+            .await,
+        BotsResponse::Accepted
+    );
+    assert_eq!(
+        gallery(&daemon, bot).await[0].feedback,
+        Some(Feedback::Good)
+    );
+    assert_eq!(
+        generations(&history(&daemon, bot).await)[0].feedback,
+        Some(Feedback::Good)
+    );
+
+    assert_eq!(
+        daemon
+            .request(BotsRequest::DeleteGeneration { bot, id: drawn.id })
+            .await,
+        BotsResponse::Accepted
+    );
+    assert!(gallery(&daemon, bot).await.is_empty());
+    let removed = generations(&history(&daemon, bot).await);
+    assert!(
+        matches!(&removed[0].status, GenerationStatus::Failed(_)),
+        "{removed:?}"
+    );
+    assert!(removed[0].image.is_none());
+    assert!(matches!(
+        daemon
+            .request(BotsRequest::Attachment {
+                bot,
+                id: image.attachment_id
+            })
+            .await,
+        BotsResponse::Error(_)
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extra_and_broken_tool_images_stay_with_their_own_call() {
+    let (dir, daemon, _host) = start("image-calls", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Painter").await;
+    turn(&daemon, bot, "draw-pair").await;
+    let shown = generations(&history(&daemon, bot).await);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    let first = shown
+        .iter()
+        .find(|generation| {
+            generation
+                .image
+                .as_ref()
+                .is_some_and(|image| image.mime_type == "image/png")
+        })
+        .unwrap();
+    let sibling = shown
+        .iter()
+        .find(|generation| {
+            generation
+                .image
+                .as_ref()
+                .is_some_and(|image| image.mime_type == "image/gif")
+        })
+        .unwrap();
+    assert_eq!(
+        (first.status.clone(), sibling.status.clone()),
+        (GenerationStatus::Done, GenerationStatus::Done)
+    );
+    assert_eq!(
+        (sibling.tool.as_str(), sibling.prompt.as_str()),
+        (first.tool.as_str(), first.prompt.as_str())
+    );
+    let other = shown
+        .iter()
+        .find(|generation| generation.image.is_none())
+        .unwrap();
+    assert!(
+        matches!(other.status, GenerationStatus::Failed(_)),
+        "{other:?}"
+    );
+
+    turn(&daemon, bot, "draw-broken").await;
+    let broken = generations(&history(&daemon, bot).await).pop().unwrap();
+    assert_eq!(
+        broken.status,
+        GenerationStatus::Failed("the file is not a PNG, JPEG, WebP or GIF image".to_owned())
+    );
+    assert!(broken.finished_at_ms.is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn saved_file_generations_complete_from_the_reply_or_fail_honestly() {
+    let (dir, daemon, _host) = start("saved-images", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Sketcher").await;
+    turn(&daemon, bot, "subagent").await;
+    turn(&daemon, bot, "subagent-lost").await;
+    let shown = generations(&history(&daemon, bot).await);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert_eq!(shown[0].status, GenerationStatus::Done);
+    assert_eq!(shown[0].prompt, "an apple");
+    assert_eq!(shown[0].tool, "image-generator");
+    assert_eq!(shown[0].image.as_ref().map(|image| image.height), Some(2));
+    assert_eq!(
+        shown[1].status,
+        GenerationStatus::Failed("the image did not come back in this reply".to_owned())
+    );
+    let listed = gallery(&daemon, bot).await;
+    assert_eq!(
+        listed.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![shown[1].id, shown[0].id]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn publish_image_brings_saved_files_in_and_refuses_unsafe_ones() {
+    let (dir, daemon, _host) = start("publish-image", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Framer").await;
+    let source = dir.join("pear.png");
+    std::fs::write(&source, PNG_1X2).unwrap();
+    let published = daemon
+        .act(
+            bot,
+            Action::PublishImage {
+                path: source.display().to_string(),
+                prompt: Some("a pear".to_owned()),
+            },
+        )
+        .await;
+    assert!(
+        matches!(&published, Outcome::Text(text) if text.contains("chat and gallery")),
+        "{published:?}"
+    );
+    let listed = gallery(&daemon, bot).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].prompt, "a pear");
+    assert_eq!(listed[0].status, GenerationStatus::Done);
+    assert_eq!(generations(&history(&daemon, bot).await), listed);
+
+    let link = dir.join("link.png");
+    std::os::unix::fs::symlink(&source, &link).unwrap();
+    let script = dir.join("notes.png");
+    std::fs::write(&script, b"#!/bin/sh").unwrap();
+    for path in [link, script, PathBuf::from("relative.png")] {
+        let refused = daemon
+            .act(
+                bot,
+                Action::PublishImage {
+                    path: path.display().to_string(),
+                    prompt: None,
+                },
+            )
+            .await;
+        assert!(
+            matches!(refused, Outcome::Failed(_)),
+            "{path:?}: {refused:?}"
+        );
+    }
+    assert_eq!(gallery(&daemon, bot).await.len(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }

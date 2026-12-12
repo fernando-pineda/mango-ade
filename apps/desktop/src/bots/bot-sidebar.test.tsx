@@ -478,7 +478,7 @@ const BOT: Bot = {
   },
 }
 
-const PROVIDERS: readonly Provider[] = [{ id: "demo", label: "Demo Provider", status: { state: "ready" } }]
+const PROVIDERS: readonly Provider[] = [{ id: "demo", label: "Demo Provider", status: { state: "ready" }, imageGeneration: false }]
 
 function handlers() {
   return { onOpenTasks: vi.fn(), onOpenScreen: vi.fn(), onClearSession: vi.fn(), onDeleteBot: vi.fn() }

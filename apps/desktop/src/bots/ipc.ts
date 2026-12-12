@@ -54,6 +54,7 @@ const providerSchema = v.object({
   id: v.string(),
   label: v.string(),
   status: providerStatusSchema,
+  imageGeneration: v.optional(v.boolean(), false),
 })
 
 const choiceSchema = v.object({ id: v.string(), name: v.string(), description: v.optional(v.nullable(v.string()), null) })
@@ -195,12 +196,28 @@ const uiComponentSchema = v.variant("kind", [
   v.object({ kind: v.literal("custom"), slug: v.string(), name: v.string(), format: v.number(), template: v.string(), data: v.string() }),
 ])
 
+const generationSchema = v.object({
+  id: v.number(),
+  prompt: v.string(),
+  revisedPrompt: v.optional(v.string()),
+  tool: v.string(),
+  status: v.picklist(["generating", "done", "failed"]),
+  error: v.optional(v.string()),
+  image: v.optional(
+    v.object({ attachmentId: v.string(), mimeType: v.string(), size: v.number(), width: v.number(), height: v.number() }),
+  ),
+  feedback: v.optional(v.picklist(["good", "bad"])),
+  startedAtMs: v.number(),
+  finishedAtMs: v.optional(v.number()),
+})
+
 const chunkSchema = v.variant("type", [
   v.object({ type: v.literal("text"), delta: v.string() }),
   v.object({ type: v.literal("reasoning"), delta: v.string() }),
   v.object({ type: v.literal("tool-started"), call: v.number(), action: actionSchema }),
   v.object({ type: v.literal("tool-ended"), call: v.number(), outcome: outcomeSchema }),
   v.object({ type: v.literal("ui"), component: uiComponentSchema }),
+  v.object({ type: v.literal("generation"), generation: generationSchema }),
   v.object({ type: v.literal("finished") }),
   v.object({ type: v.literal("failed"), message: v.string() }),
 ])
@@ -225,6 +242,7 @@ const partSchema = v.variant("type", [
     attachmentId: v.string(),
   }),
   v.object({ type: v.literal("ui"), component: uiComponentSchema }),
+  v.object({ type: v.literal("generation"), generation: generationSchema }),
 ])
 
 const messageSchema = v.object({
@@ -281,6 +299,8 @@ const liveSchema = v.variant("type", [
   v.object({ type: v.literal("turn"), place: placeIdSchema, bot: v.number(), replying: v.boolean() }),
   v.object({ type: v.literal("queue"), place: placeIdSchema, bot: v.number(), queue: v.array(queuedSchema) }),
   v.object({ type: v.literal("rewound"), place: placeIdSchema, bot: v.number(), fromId: v.number() }),
+  v.object({ type: v.literal("generation"), place: placeIdSchema, bot: v.number(), generation: generationSchema }),
+  v.object({ type: v.literal("generation-removed"), place: placeIdSchema, bot: v.number(), id: v.number() }),
 ])
 
 export type Avatar = v.InferOutput<typeof avatarSchema>
@@ -298,6 +318,8 @@ export type MediaSource = v.InferOutput<typeof mediaSourceSchema>
 export type Tone = v.InferOutput<typeof toneSchema>
 export type UiMedia = v.InferOutput<typeof uiMediaSchema>
 export type UiComponent = v.InferOutput<typeof uiComponentSchema>
+export type GenerationDto = v.InferOutput<typeof generationSchema>
+export type Feedback = NonNullable<GenerationDto["feedback"]>
 export type ChunkDto = v.InferOutput<typeof chunkSchema>
 export type PartDto = v.InferOutput<typeof partSchema>
 export type MessageDto = v.InferOutput<typeof messageSchema>
@@ -414,6 +436,18 @@ export async function clearBot(place: PlaceId, bot: number): Promise<void> {
 
 export async function botAttachment(place: PlaceId, bot: number, id: string): Promise<AttachmentDto> {
   return v.parse(attachmentSchema, await invoke("bot_attachment", { place, bot, id }))
+}
+
+export async function botGallery(place: PlaceId, bot: number): Promise<GenerationDto[]> {
+  return v.parse(v.array(generationSchema), await invoke("bot_gallery", { place, bot }))
+}
+
+export async function rateBotGeneration(place: PlaceId, bot: number, id: number, feedback: Feedback | null): Promise<void> {
+  await invoke("rate_bot_generation", { place, bot, id, feedback })
+}
+
+export async function deleteBotGeneration(place: PlaceId, bot: number, id: number): Promise<void> {
+  await invoke("delete_bot_generation", { place, bot, id })
 }
 
 export async function botSessionOptions(place: PlaceId, bot: number): Promise<SessionOptions> {

@@ -7,11 +7,12 @@ use mango_protocol::RequestError;
 use mango_protocol::bots::{
     Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
     BotsError, BotsRequest, BotsResponse, ChatMessage, ComponentProp, Computer, CustomComponent,
-    CustomComponentSpec, ListedBot, MediaKind, MediaSource, Metric, Outcome, Part, PeerBot,
-    PropKind, Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask,
-    ScheduledTaskSpec, ScrollDirection, SessionOptions, TaskRunStatus, Tone, UiChartKind,
-    UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather, UiWeatherCondition,
-    WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
+    CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration, ListedBot, MediaKind,
+    MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider, ProviderStatus, QueuedMessage,
+    Role, Schedule, ScheduledTask, ScheduledTaskSpec, ScrollDirection, SessionOptions,
+    TaskRunStatus, Tone, UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky,
+    UiWeather, UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec,
+    WorkTaskStatus, present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde::{Deserialize, Serialize};
@@ -32,8 +33,86 @@ pub enum ChunkDto {
     ToolStarted { call: u64, action: ActionDto },
     ToolEnded { call: u64, outcome: OutcomeDto },
     Ui { component: UiComponentDto },
+    Generation { generation: GenerationDto },
     Finished,
     Failed { message: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedImageDto {
+    attachment_id: String,
+    mime_type: String,
+    size: u64,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationDto {
+    id: u64,
+    prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revised_prompt: Option<String>,
+    tool: String,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<GeneratedImageDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feedback: Option<FeedbackInput>,
+    started_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finished_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FeedbackInput {
+    Good,
+    Bad,
+}
+
+impl From<FeedbackInput> for Feedback {
+    fn from(feedback: FeedbackInput) -> Self {
+        match feedback {
+            FeedbackInput::Good => Self::Good,
+            FeedbackInput::Bad => Self::Bad,
+        }
+    }
+}
+
+impl From<ImageGeneration> for GenerationDto {
+    fn from(generation: ImageGeneration) -> Self {
+        let (status, error) = match generation.status {
+            GenerationStatus::Generating => ("generating", None),
+            GenerationStatus::Done => ("done", None),
+            GenerationStatus::Failed(reason) => ("failed", Some(reason)),
+        };
+        Self {
+            id: generation.id,
+            prompt: generation.prompt,
+            revised_prompt: generation.revised_prompt,
+            tool: generation.tool,
+            status,
+            error,
+            image: generation.image.map(|image| GeneratedImageDto {
+                attachment_id: image.attachment_id,
+                mime_type: image.mime_type,
+                size: image.size,
+                width: image.width,
+                height: image.height,
+            }),
+            feedback: generation.feedback.map(|feedback| match feedback {
+                Feedback::Good => FeedbackInput::Good,
+                Feedback::Bad => FeedbackInput::Bad,
+            }),
+            started_at_ms: generation.started_at_ms,
+            finished_at_ms: generation.finished_at_ms,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -332,6 +411,9 @@ pub enum PartDto {
     Ui {
         component: UiComponentDto,
     },
+    Generation {
+        generation: GenerationDto,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,6 +421,8 @@ pub struct ProviderDto {
     id: String,
     label: String,
     status: ProviderStatusDto,
+    #[serde(rename = "imageGeneration")]
+    image_generation: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -399,6 +483,7 @@ impl From<Provider> for ProviderDto {
             id: provider.id,
             label: provider.label,
             status,
+            image_generation: provider.image_generation,
         }
     }
 }
@@ -726,6 +811,16 @@ pub enum BotReportDto {
     CustomComponents {
         place: PlaceId,
     },
+    Generation {
+        place: PlaceId,
+        bot: u64,
+        generation: GenerationDto,
+    },
+    GenerationRemoved {
+        place: PlaceId,
+        bot: u64,
+        id: u64,
+    },
 }
 
 impl BotReportDto {
@@ -757,6 +852,16 @@ impl BotReportDto {
                 from_id,
             },
             BotEvent::CustomComponentsChanged => Self::CustomComponents { place },
+            BotEvent::Generated { bot, generation } => Self::Generation {
+                place,
+                bot: bot.0,
+                generation: generation.into(),
+            },
+            BotEvent::GenerationRemoved { bot, id } => Self::GenerationRemoved {
+                place,
+                bot: bot.0,
+                id,
+            },
             _ => return None,
         })
     }
@@ -1018,6 +1123,10 @@ impl From<Action> for ActionDto {
             Action::RenderUi(component) => Self::ToolCall {
                 tool: "render_ui".to_owned(),
                 input: serde_json::to_string(&UiComponentDto::from(component)).unwrap_or_default(),
+            },
+            Action::PublishImage { path, .. } => Self::ToolCall {
+                tool: "publish_image".to_owned(),
+                input: path,
             },
         }
     }
@@ -1307,6 +1416,9 @@ fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
         BotEvent::Ui(component) => ChunkDto::Ui {
             component: component.into(),
         },
+        BotEvent::Generation(generation) => ChunkDto::Generation {
+            generation: generation.into(),
+        },
         BotEvent::Finished => ChunkDto::Finished,
         BotEvent::Failed(message) => ChunkDto::Failed { message },
         BotEvent::Report { .. }
@@ -1314,7 +1426,9 @@ fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
         | BotEvent::Turn { .. }
         | BotEvent::Queue { .. }
         | BotEvent::Rewound { .. }
-        | BotEvent::CustomComponentsChanged => return None,
+        | BotEvent::CustomComponentsChanged
+        | BotEvent::Generated { .. }
+        | BotEvent::GenerationRemoved { .. } => return None,
     })
 }
 
@@ -1365,6 +1479,9 @@ impl From<Part> for PartDto {
             },
             Part::Ui(component) => Self::Ui {
                 component: component.into(),
+            },
+            Part::Generation(generation) => Self::Generation {
+                generation: generation.into(),
             },
         }
     }
@@ -1592,6 +1709,20 @@ pub async fn settings(
         .map_err(needs_update(place, "change agent settings"))?
     {
         BotsResponse::Settings(settings) => Ok(settings.into()),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn gallery(
+    connector: &Connector,
+    place: &PlaceId,
+    bot: u64,
+) -> Result<Vec<GenerationDto>, CommandError> {
+    match request(connector, BotsRequest::Gallery(BotId(bot)))
+        .await
+        .map_err(needs_update(place, "show generated images"))?
+    {
+        BotsResponse::Gallery(items) => Ok(items.into_iter().map(GenerationDto::from).collect()),
         _ => Err(CommandError::Unexpected),
     }
 }
@@ -2253,6 +2384,62 @@ mod tests {
         assert_eq!(
             serde_json::to_value(rewound).unwrap(),
             serde_json::json!({"type": "rewound", "place": "local", "bot": 2, "fromId": 11})
+        );
+        let generation = ImageGeneration {
+            id: 4,
+            prompt: "a red apple".to_owned(),
+            revised_prompt: Some("a glossy red apple".to_owned()),
+            tool: "image tool".to_owned(),
+            status: GenerationStatus::Done,
+            image: Some(mango_protocol::bots::GeneratedImage {
+                attachment_id: "1-0-image.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                size: 68,
+                width: 1,
+                height: 2,
+            }),
+            feedback: Some(Feedback::Good),
+            started_at_ms: 5,
+            finished_at_ms: Some(6),
+        };
+        let wire = serde_json::json!({"id": 4, "prompt": "a red apple", "revisedPrompt": "a glossy red apple", "tool": "image tool", "status": "done", "image": {"attachmentId": "1-0-image.png", "mimeType": "image/png", "size": 68, "width": 1, "height": 2}, "feedback": "good", "startedAtMs": 5, "finishedAtMs": 6});
+        let generated = BotReportDto::from_event(
+            place.clone(),
+            BotEvent::Generated {
+                bot: BotId(2),
+                generation: generation.clone(),
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(generated).unwrap(),
+            serde_json::json!({"type": "generation", "place": "local", "bot": 2, "generation": wire.clone()})
+        );
+        let removed = BotReportDto::from_event(
+            place.clone(),
+            BotEvent::GenerationRemoved {
+                bot: BotId(2),
+                id: 4,
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(removed).unwrap(),
+            serde_json::json!({"type": "generation-removed", "place": "local", "bot": 2, "id": 4})
+        );
+        assert_eq!(
+            serde_json::to_value(event_chunk(BotEvent::Generation(generation.clone()))).unwrap(),
+            serde_json::json!({"type": "generation", "generation": wire.clone()})
+        );
+        assert_eq!(
+            serde_json::to_value(PartDto::from(Part::Generation(ImageGeneration {
+                status: GenerationStatus::Failed("lost".to_owned()),
+                image: None,
+                feedback: None,
+                revised_prompt: None,
+                finished_at_ms: None,
+                ..generation
+            })))
+            .unwrap(),
+            serde_json::json!({"type": "generation", "generation": {"id": 4, "prompt": "a red apple", "tool": "image tool", "status": "failed", "error": "lost", "startedAtMs": 5}})
         );
         assert!(BotReportDto::from_event(place, BotEvent::Finished).is_none());
     }

@@ -67,6 +67,8 @@ pub struct Provider {
     pub id: String,
     pub label: String,
     pub status: ProviderStatus,
+    #[serde(default)]
+    pub image_generation: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +186,47 @@ pub struct BotFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GenerationStatus {
+    Generating,
+    Done,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Feedback {
+    Good,
+    Bad,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedImage {
+    pub attachment_id: String,
+    pub mime_type: String,
+    pub size: u64,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageGeneration {
+    pub id: u64,
+    pub prompt: String,
+    #[serde(default)]
+    pub revised_prompt: Option<String>,
+    pub tool: String,
+    pub status: GenerationStatus,
+    #[serde(default)]
+    pub image: Option<GeneratedImage>,
+    #[serde(default)]
+    pub feedback: Option<Feedback>,
+    pub started_at_ms: u64,
+    #[serde(default)]
+    pub finished_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Part {
     Text(String),
     Reasoning(String),
@@ -214,6 +257,7 @@ pub enum Part {
         attachment_id: String,
     },
     Ui(UiComponent),
+    Generation(ImageGeneration),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -734,6 +778,10 @@ pub enum Action {
         keys: Vec<Key>,
     },
     RenderUi(UiComponent),
+    PublishImage {
+        path: String,
+        prompt: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1054,6 +1102,16 @@ pub enum BotsRequest {
         slug: String,
         enabled: bool,
     },
+    Gallery(BotId),
+    RateGeneration {
+        bot: BotId,
+        id: u64,
+        feedback: Option<Feedback>,
+    },
+    DeleteGeneration {
+        bot: BotId,
+        id: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1093,6 +1151,7 @@ pub enum BotsResponse {
     SessionOptions(SessionOptions),
     CustomComponents(Vec<CustomComponent>),
     CustomComponent(CustomComponent),
+    Gallery(Vec<ImageGeneration>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1131,6 +1190,15 @@ pub enum BotEvent {
         from_id: u64,
     },
     CustomComponentsChanged,
+    Generation(ImageGeneration),
+    Generated {
+        bot: BotId,
+        generation: ImageGeneration,
+    },
+    GenerationRemoved {
+        bot: BotId,
+        id: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1300,6 +1368,75 @@ mod tests {
             let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
             assert_eq!(decoded, request);
         }
+
+        let generation = ImageGeneration {
+            id: 7,
+            prompt: "a red apple".to_owned(),
+            revised_prompt: None,
+            tool: "image tool".to_owned(),
+            status: GenerationStatus::Done,
+            image: Some(GeneratedImage {
+                attachment_id: "1-0-image.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                size: 68,
+                width: 1,
+                height: 2,
+            }),
+            feedback: Some(Feedback::Good),
+            started_at_ms: 1,
+            finished_at_ms: Some(2),
+        };
+        for (encoded, tag) in [
+            (
+                postcard::to_stdvec(&Part::Generation(generation.clone())).unwrap(),
+                7,
+            ),
+            (
+                postcard::to_stdvec(&Action::PublishImage {
+                    path: "/tmp/a.png".to_owned(),
+                    prompt: None,
+                })
+                .unwrap(),
+                20,
+            ),
+            (
+                postcard::to_stdvec(&BotsRequest::Gallery(BotId(1))).unwrap(),
+                47,
+            ),
+            (
+                postcard::to_stdvec(&BotsRequest::DeleteGeneration {
+                    bot: BotId(1),
+                    id: 7,
+                })
+                .unwrap(),
+                49,
+            ),
+            (
+                postcard::to_stdvec(&BotsResponse::Gallery(Vec::new())).unwrap(),
+                21,
+            ),
+            (
+                postcard::to_stdvec(&BotEvent::Generation(generation.clone())).unwrap(),
+                13,
+            ),
+            (
+                postcard::to_stdvec(&BotEvent::GenerationRemoved {
+                    bot: BotId(1),
+                    id: 7,
+                })
+                .unwrap(),
+                15,
+            ),
+        ] {
+            assert_eq!(encoded[0], tag);
+        }
+        let watched = BotEvent::Generated {
+            bot: BotId(3),
+            generation,
+        };
+        let decoded: BotEvent =
+            postcard::from_bytes(&postcard::to_stdvec(&watched).unwrap()).unwrap();
+        assert_eq!(decoded, watched);
 
         let image_part = Part::Image {
             mime_type: "image/png".to_owned(),

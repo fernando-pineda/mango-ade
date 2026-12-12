@@ -6,11 +6,12 @@ import { placesStore } from "@/state/places"
 
 import { BotBrowserPip } from "./bot-browser-pip"
 import { BotStatusAvatar } from "./bot-avatar"
+import { BotGalleryToggle, BotImageGallery, GALLERY_PANEL_ID } from "./bot-image-gallery"
 import { botSubtitle, useBotPanels, useBotViewed } from "./bot-panels"
 import { chatAvatarState, ChatTranscript, DesktopComposer, useBotChat } from "./chat"
 import { BotSidebarPanel, BotSidebarRail, BotSidebarToggle } from "./bot-sidebar"
 import type { ListedBot, Provider } from "./ipc"
-import { botSidebarStore, botsStore, loadProviders, shownBotStore } from "./store"
+import { botGalleryStore, botSidebarStore, botsStore, loadProviders, shownBotStore } from "./store"
 
 function BotPane({
   place,
@@ -30,6 +31,7 @@ function BotPane({
   const canBrowse = placesStore.use((state) => state.displays.has(place))
   const state = chatAvatarState(chat)
   const sidebarOpen = botSidebarStore.use((open) => open)
+  const galleryOpen = botGalleryStore.use((open) => open) && !sidebarOpen
   const toggle = useRef<HTMLButtonElement>(null)
   const closeSidebar = () => {
     botSidebarStore.set(false)
@@ -44,10 +46,18 @@ function BotPane({
             <p className="truncate text-body-medium text-text-primary">{bot.spec.name}</p>
             <p className="truncate text-caption-1-regular text-text-secondary">{botSubtitle(bot, providers)}</p>
           </div>
+          <BotGalleryToggle
+            open={galleryOpen}
+            onToggle={() => {
+              botSidebarStore.set(false)
+              botGalleryStore.set(!galleryOpen)
+            }}
+          />
           <BotSidebarToggle
             ref={toggle}
             open={sidebarOpen}
             onToggle={() => {
+              botGalleryStore.set(false)
               botSidebarStore.set(!sidebarOpen)
             }}
           />
@@ -55,9 +65,20 @@ function BotPane({
         <div className="relative flex min-h-0 flex-1 flex-col">
           <ChatTranscript bot={bot} chat={chat} place={place} />
           <DesktopComposer bot={bot} chat={chat} place={place} />
-          {!screenOpen && !sidebarOpen && <BotBrowserPip bot={bot.id} paused={!canBrowse} place={place} onOpen={openScreen} />}
+          {!screenOpen && !sidebarOpen && !galleryOpen && <BotBrowserPip bot={bot.id} paused={!canBrowse} place={place} onOpen={openScreen} />}
         </div>
       </div>
+      <BotSidebarRail id={GALLERY_PANEL_ID} label="Images" open={galleryOpen}>
+        <BotImageGallery
+          bot={bot}
+          columns={3}
+          place={place}
+          providers={providers}
+          onClose={() => {
+            botGalleryStore.set(false)
+          }}
+        />
+      </BotSidebarRail>
       <BotSidebarRail open={sidebarOpen}>
         <BotSidebarPanel
           bot={bot}

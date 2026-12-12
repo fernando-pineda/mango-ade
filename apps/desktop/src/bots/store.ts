@@ -368,8 +368,11 @@ export function showBot(place: PlaceId, bot: number) {
 
 export const botSidebarStore = createStore(false)
 
+export const botGalleryStore = createStore(false)
+
 export function editBot(place: PlaceId, bot: number) {
   showBot(place, bot)
+  botGalleryStore.set(false)
   botSidebarStore.set(true)
 }
 

@@ -3,6 +3,7 @@ mod address;
 mod context;
 mod custom_ui;
 mod flag_meta;
+mod generation;
 mod knowledge;
 mod peers;
 mod provider_error;

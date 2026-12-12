@@ -535,9 +535,11 @@ add-dir = "additionalDirectories"
 }
 
 const FAKE_AGENT: &str = r#"#!/usr/bin/env python3
-import json, os, sys, time
+import base64, json, os, sys, time
 
 DIR = r"__DIR__"
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg=="
+GIF = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
 
 def log(name, value):
     with open(os.path.join(DIR, name), "a", encoding="utf-8") as fh:
@@ -546,6 +548,37 @@ def log(name, value):
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
+
+def update(session, body):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": body}})
+
+def draw(session, command):
+    if command == "draw":
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "ig_1", "title": "Image generation", "kind": "other", "status": "in_progress", "rawInput": {"call_id": "ig_1"}})
+        update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "ig_1", "status": "completed", "content": [
+            {"type": "content", "content": {"type": "text", "text": "Revised prompt: a red apple"}},
+            {"type": "content", "content": {"type": "image", "data": PNG, "mimeType": "image/png"}},
+        ]})
+    if command == "draw-pair":
+        for call in ("ig_a", "ig_b"):
+            update(session, {"sessionUpdate": "tool_call", "toolCallId": call, "title": "Image generation", "kind": "other", "status": "in_progress", "rawInput": {"call_id": call}})
+        update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "ig_a", "status": "completed", "content": [
+            {"type": "content", "content": {"type": "image", "data": PNG, "mimeType": "image/png"}},
+            {"type": "content", "content": {"type": "image", "data": GIF, "mimeType": "image/gif"}},
+        ]})
+    if command == "draw-broken":
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "ig_x", "title": "Image generation", "kind": "other", "status": "completed", "rawInput": {"call_id": "ig_x"}, "content": [
+            {"type": "content", "content": {"type": "image", "data": "aGVsbG8gd29ybGQ=", "mimeType": "image/png"}},
+        ]})
+    if command in ("subagent", "subagent-lost"):
+        call = {"sessionUpdate": "tool_call", "toolCallId": "sa_1", "name": "invoke_subagent", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress", "rawInput": {"TypeName": "image-generator", "Prompt": "an apple"}}
+        update(session, call)
+        update(session, dict(call, sessionUpdate="tool_call_update", status="completed"))
+        if command == "subagent":
+            path = os.path.join(DIR, "apple.png")
+            with open(path, "wb") as fh:
+                fh.write(base64.b64decode(PNG))
+            update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"Saved [apple](file://{path})\n"}})
 
 for line in sys.stdin:
     line = line.strip()
@@ -585,6 +618,7 @@ for line in sys.stdin:
         if command == "fail":
             send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "task exploded"}})
             continue
+        draw(session, command)
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"ok: {command}"}}}})
         send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
     elif req_id is not None:

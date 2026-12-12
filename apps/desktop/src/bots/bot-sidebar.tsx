@@ -167,18 +167,28 @@ export function BotSidebarPanel({
   )
 }
 
-export function BotSidebarRail({ open, children }: { open: boolean; children: ReactNode }) {
+export function BotSidebarRail({
+  open,
+  label = "Agent panel",
+  id = PANEL_ID,
+  children,
+}: {
+  open: boolean
+  label?: string
+  id?: string
+  children: ReactNode
+}) {
   const reduced = useReducedMotion()
   const transition = { duration: reduced ? 0 : 0.36, ease: EASE }
   return (
     <AnimatePresence initial={false}>
       {open ? (
         <motion.aside
-          key="bot-sidebar"
+          key={id}
           animate={{ width: SIDEBAR_WIDTH }}
-          aria-label="Agent panel"
+          aria-label={label}
           className="min-h-0 shrink-0 overflow-hidden border-s border-separator-border"
-          id={PANEL_ID}
+          id={id}
           exit={{ width: 0 }}
           initial={{ width: 0 }}
           transition={transition}
@@ -202,11 +212,15 @@ export function BotSidebarRail({ open, children }: { open: boolean; children: Re
 export function BotSidebarSheet({
   open,
   covered,
+  label = "Agent panel",
+  id = PANEL_ID,
   onOpenChange,
   children,
 }: {
   open: boolean
   covered: boolean
+  label?: string
+  id?: string
   onOpenChange: (open: boolean) => void
   children: ReactNode
 }) {
@@ -224,10 +238,10 @@ export function BotSidebarSheet({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Backdrop className="fixed inset-0 z-100 bg-black/50 transition-opacity duration-300 ease-out data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
         <DialogPrimitive.Popup
-          aria-label="Agent panel"
+          aria-label={label}
           className="mobile-safe-top mobile-safe-bottom fixed inset-y-0 end-0 z-100 flex h-dvh w-full max-w-[420px] flex-col bg-background-full outline-none transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] data-[ending-style]:translate-x-full data-[starting-style]:translate-x-full"
-          data-bot-sidebar-sheet=""
-          id={PANEL_ID}
+          data-bot-sidebar-sheet={id}
+          id={id}
         >
           {children}
         </DialogPrimitive.Popup>

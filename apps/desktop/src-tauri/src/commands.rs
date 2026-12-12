@@ -1071,6 +1071,53 @@ pub async fn stop_bot(
 }
 
 #[tauri::command]
+pub async fn bot_gallery(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+) -> Result<Vec<bots::GenerationDto>, CommandError> {
+    bots::gallery(&places.connector(place.clone())?, &place, bot).await
+}
+
+#[tauri::command]
+pub async fn rate_bot_generation(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    id: u64,
+    feedback: Option<bots::FeedbackInput>,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place.clone())?,
+        BotsRequest::RateGeneration {
+            bot: BotId(bot),
+            id,
+            feedback: feedback.map(Into::into),
+        },
+    )
+    .await
+    .map_err(bots::needs_update(&place, "rate generated images"))
+}
+
+#[tauri::command]
+pub async fn delete_bot_generation(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    id: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place.clone())?,
+        BotsRequest::DeleteGeneration {
+            bot: BotId(bot),
+            id,
+        },
+    )
+    .await
+    .map_err(bots::needs_update(&place, "delete generated images"))
+}
+
+#[tauri::command]
 pub async fn clear_bot(
     places: State<'_, Places>,
     place: PlaceId,
