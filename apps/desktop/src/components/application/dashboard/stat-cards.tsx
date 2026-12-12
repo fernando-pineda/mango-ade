@@ -240,16 +240,16 @@ function StatHint({ label, hint }: { label: string; hint: string }) {
 function PlainStatCard({ stat }: { stat: Stat }) {
   const localize = useTemplateCopy();
   return localize((
-    <section className="flex h-[132px] min-w-0 flex-col items-start justify-between rounded-2xl bg-background-secondary-default p-4">
+    <section className="flex min-h-[132px] min-w-0 flex-col items-start justify-between gap-3 rounded-2xl bg-background-secondary-default p-4 [overflow-wrap:anywhere]">
       <span className="flex items-center rounded-md bg-stat-card-icon-background p-1.5">
         <stat.icon className="size-5 shrink-0 text-foreground-icon-primary" aria-hidden />
       </span>
       <div className="flex w-full flex-col gap-0.5">
         <p className="w-full text-body-medium text-text-secondary">{stat.label}</p>
         <div className="flex w-full flex-wrap items-center gap-2">
-          <p className="text-title-1-medium whitespace-nowrap text-text-primary">{stat.value}</p>
+          <p className="min-w-0 text-title-1-medium text-text-primary">{stat.value}</p>
           {stat.delta === "" ? null : (
-            <Chip variant="bold" color={stat.deltaColor}>
+            <Chip variant="bold" color={stat.deltaColor} className="max-w-full whitespace-normal">
               {stat.delta}
             </Chip>
           )}
@@ -262,7 +262,7 @@ function PlainStatCard({ stat }: { stat: Stat }) {
 function FooterStatCard({ stat }: { stat: Stat }) {
   const localize = useTemplateCopy();
   return localize((
-    <section className="flex min-w-0 flex-col rounded-2xl bg-background-secondary-default p-2">
+    <section className="flex min-w-0 flex-col rounded-2xl bg-background-secondary-default p-2 [overflow-wrap:anywhere]">
       {/* Icon tile + optional info glyph, both hanging from the same top inset */}
       <div className="flex w-full items-start justify-between gap-2.5 p-2">
         <span
@@ -279,7 +279,7 @@ function FooterStatCard({ stat }: { stat: Stat }) {
       {/* Label sits directly over the number, as on the plain cards */}
       <div className="flex flex-col gap-0.5 px-2 pt-2.5 pb-3.5">
         <p className="truncate text-body-medium text-text-secondary">{stat.label}</p>
-        <p className="text-display-4-medium whitespace-nowrap text-text-primary tabular-nums">
+        <p className="text-display-4-medium text-text-primary tabular-nums">
           {stat.value}
         </p>
       </div>
