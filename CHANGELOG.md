@@ -2,6 +2,15 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.5.1 (2026-12-12)
+
+### Features
+
+- **display**: agent displays stream at 60 fps on x11 without `mpdecimate` (libx264 `ultrafast` + `zerolatency`, sliced, a key frame every second), so a still screen keeps sending frames and a viewer that joins never waits frozen for a key frame (#251)
+- **display**: the WebCodecs viewer keeps decoding delta frames through bursts instead of dropping them until the next key frame, skips ahead only past 75 queued frames, paints the newest frame on each animation frame and rebuilds the decoder after a decode error (#251)
+- **display**: owner input goes in batches (`DisplayRequest::Inputs`, one batch in flight, coalesced pointer moves, every wheel notch in one message); an older daemon answers `Malformed` and the desktop falls back to one `Input` per item until it reconnects, so `Display::VERSION` is unchanged (#251)
+- **mobile**: while in control of a display, a one-finger drag scrolls, a tap clicks and a second finger is ignored (#251)
+
 ## v2.5.0 (2026-12-11)
 
 ### Features
