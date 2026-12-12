@@ -2,6 +2,7 @@ import "./image-generation.css"
 
 import {
   RiCheckLine,
+  RiDeleteBinFill,
   RiDeleteBinLine,
   RiDownload2Line,
   RiErrorWarningLine,
@@ -29,6 +30,7 @@ import { useCopied } from "./user-message"
 
 const DEFAULT_RATIO = 4 / 5
 const TOAST_MS = 2200
+const CONFIRM_MS = 3000
 
 export type GenerationOwner = { place: PlaceId; bot: number }
 
@@ -38,6 +40,7 @@ export function ratioOf(generation: GenerationDto): number {
 }
 
 export function useElapsedSeconds(startedAtMs: number, running: boolean): number {
+  const [origin] = useState(() => Math.min(startedAtMs, Date.now()))
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!running) return
@@ -48,7 +51,31 @@ export function useElapsedSeconds(startedAtMs: number, running: boolean): number
       clearInterval(timer)
     }
   }, [running])
-  return Math.max(0, Math.floor((now - startedAtMs) / 1000))
+  return Math.max(0, Math.floor((now - origin) / 1000))
+}
+
+export function useConfirm(): [boolean, (action: () => void) => void] {
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    if (!armed) return
+    const timer = setTimeout(() => {
+      setArmed(false)
+    }, CONFIRM_MS)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [armed])
+  return [
+    armed,
+    (action) => {
+      if (!armed) {
+        setArmed(true)
+        return
+      }
+      setArmed(false)
+      action()
+    },
+  ]
 }
 
 export function useVisible<T extends Element>(): [React.RefObject<T | null>, boolean] {
@@ -56,18 +83,18 @@ export function useVisible<T extends Element>(): [React.RefObject<T | null>, boo
   const [visible, setVisible] = useState(typeof IntersectionObserver === "undefined")
   useEffect(() => {
     const node = ref.current
-    if (visible || node === null) return
+    if (node === null || typeof IntersectionObserver === "undefined") return
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) setVisible(true)
+        setVisible(entries.some((entry) => entry.isIntersecting))
       },
-      { rootMargin: "200px" },
+      { rootMargin: "400px" },
     )
     observer.observe(node)
     return () => {
       observer.disconnect()
     }
-  }, [visible])
+  }, [])
   return [ref, visible]
 }
 
@@ -185,6 +212,7 @@ export function GenerationActions({
   deletable?: boolean
 }) {
   const { copied, copy } = useCopied(generation.revisedPrompt ?? generation.prompt)
+  const [armed, confirm] = useConfirm()
   const done = generation.status === "done"
   const rate = (feedback: "good" | "bad") => {
     const next = generation.feedback === feedback ? null : feedback
@@ -205,7 +233,7 @@ export function GenerationActions({
       {generation.status !== "generating" && generation.prompt !== "" ? (
         <ActionButton icon={RiRefreshLine} label={done ? "Regenerate" : "Try again"} onPress={() => void sendImagePrompt(owner.place, owner.bot, regeneratePrompt(generation))} />
       ) : null}
-      {deletable && generation.status !== "generating" ? <ActionButton icon={RiDeleteBinLine} label="Delete" onPress={() => void deleteGeneration(owner.place, owner.bot, generation)} /> : null}
+      {deletable && generation.status !== "generating" ? <ActionButton icon={armed ? RiDeleteBinFill : RiDeleteBinLine} label={armed ? "Confirm delete" : "Delete"} pressed={armed} onPress={() => { confirm(() => void deleteGeneration(owner.place, owner.bot, generation)) }} /> : null}
     </div>
   )
 }
@@ -234,7 +262,7 @@ export function useToast(): [string | null, (message: string) => void] {
 export function Toast({ message }: { message: string | null }) {
   if (message === null) return null
   return (
-    <div className="image-generation-rise pointer-events-none absolute inset-x-3 bottom-3 rounded-lg bg-neutral-950/80 px-2.5 py-1.5 text-center text-body-2-medium text-white backdrop-blur-sm" key={message} role="status">
+    <div className="image-generation-rise pointer-events-none absolute inset-x-3 bottom-3 rounded-lg bg-neutral-950/80 px-2.5 py-1.5 text-center text-body-2-medium text-white" role="status">
       {message}
     </div>
   )

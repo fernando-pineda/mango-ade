@@ -119,7 +119,12 @@ describe("gallery layout and copy", () => {
 
 describe("ImageGenerationFrame", () => {
   it("shows a live frame with elapsed time while the image is generating", () => {
-    const html = renderToStaticMarkup(<ImageGenerationFrame generation={generation(1, { status: "generating", image: undefined, startedAtMs: Date.now() - 3200 })} owner={OWNER} />)
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+    const html = renderToStaticMarkup(<ImageGenerationFrame generation={generation(1, { status: "generating", image: undefined, startedAtMs: 996_800 })} owner={OWNER} />)
+    const ahead = renderToStaticMarkup(<ImageGenerationFrame generation={generation(2, { status: "generating", image: undefined, startedAtMs: 1_005_000 })} owner={OWNER} />)
+    vi.useRealTimers()
+    expect(ahead).toMatch(/data-generation-elapsed="">0s</)
     expect(html).toContain('data-generation-status="generating"')
     expect(html).toContain("Generating image")
     expect(html).toContain("image-generation-wave")

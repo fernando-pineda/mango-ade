@@ -372,6 +372,7 @@ export const botGalleryStore = createStore(false)
 
 export function editBot(place: PlaceId, bot: number) {
   showBot(place, bot)
+  botGalleryStore.set(false)
   botSidebarStore.set(true)
 }
 

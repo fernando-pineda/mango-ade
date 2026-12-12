@@ -569,6 +569,58 @@ async fn native_image_blocks_land_in_the_chat_and_gallery_and_sync_feedback() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn extra_and_broken_tool_images_stay_with_their_own_call() {
+    let (dir, daemon, _host) = start("image-calls", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Painter").await;
+    turn(&daemon, bot, "draw-pair").await;
+    let shown = generations(&history(&daemon, bot).await);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    let first = shown
+        .iter()
+        .find(|generation| {
+            generation
+                .image
+                .as_ref()
+                .is_some_and(|image| image.mime_type == "image/png")
+        })
+        .unwrap();
+    let sibling = shown
+        .iter()
+        .find(|generation| {
+            generation
+                .image
+                .as_ref()
+                .is_some_and(|image| image.mime_type == "image/gif")
+        })
+        .unwrap();
+    assert_eq!(
+        (first.status.clone(), sibling.status.clone()),
+        (GenerationStatus::Done, GenerationStatus::Done)
+    );
+    assert_eq!(
+        (sibling.tool.as_str(), sibling.prompt.as_str()),
+        (first.tool.as_str(), first.prompt.as_str())
+    );
+    let other = shown
+        .iter()
+        .find(|generation| generation.image.is_none())
+        .unwrap();
+    assert!(
+        matches!(other.status, GenerationStatus::Failed(_)),
+        "{other:?}"
+    );
+
+    turn(&daemon, bot, "draw-broken").await;
+    let broken = generations(&history(&daemon, bot).await).pop().unwrap();
+    assert_eq!(
+        broken.status,
+        GenerationStatus::Failed("the file is not a PNG, JPEG, WebP or GIF image".to_owned())
+    );
+    assert!(broken.finished_at_ms.is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn saved_file_generations_complete_from_the_reply_or_fail_honestly() {
     let (dir, daemon, _host) = start("saved-images", Duration::from_secs(3600)).await;

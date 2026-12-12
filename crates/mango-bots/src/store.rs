@@ -617,8 +617,9 @@ impl Store {
         &self,
         bot: BotId,
         generation: &ImageGeneration,
-    ) -> Result<(), BotsError> {
-        self.connection()
+    ) -> Result<bool, BotsError> {
+        let changed = self
+            .connection()
             .execute(
                 "UPDATE generations
                  SET prompt = ?3, revised_prompt = ?4, status = ?5, image = ?6, finished_at_ms = ?7
@@ -634,7 +635,7 @@ impl Store {
                 ],
             )
             .map_err(storage)?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     pub(crate) fn rate_generation(
@@ -684,15 +685,15 @@ impl Store {
             .transpose()
     }
 
-    pub(crate) fn fail_unfinished_generations(&self) -> rusqlite::Result<()> {
+    pub(crate) fn fail_unfinished_generations(&self, now_ms: u64) -> rusqlite::Result<()> {
         let generating = serde_json::to_string(&GenerationStatus::Generating)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         let failed =
             serde_json::to_string(&GenerationStatus::Failed(UNFINISHED_GENERATION.to_owned()))
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         self.connection().execute(
-            "UPDATE generations SET status = ?2 WHERE status = ?1",
-            params![generating, failed],
+            "UPDATE generations SET status = ?2, finished_at_ms = ?3 WHERE status = ?1",
+            params![generating, failed, now_ms],
         )?;
         Ok(())
     }
@@ -1614,7 +1615,7 @@ mod tests {
             height: 2,
         });
         done.finished_at_ms = Some(20);
-        store.save_generation(bot, &done).unwrap();
+        assert!(store.save_generation(bot, &done).unwrap());
         let rated = store
             .rate_generation(bot, done.id, Some(Feedback::Bad))
             .unwrap();
@@ -1642,7 +1643,7 @@ mod tests {
         drop(store);
 
         let reopened = Store::open(&path).unwrap();
-        reopened.fail_unfinished_generations().unwrap();
+        reopened.fail_unfinished_generations(9).unwrap();
         let listed = reopened.generations(bot).unwrap();
         assert_eq!(listed[0], rated);
         assert!(
@@ -1650,11 +1651,13 @@ mod tests {
             "{listed:?}"
         );
         assert_eq!(listed[1].id, pending.id);
+        assert_eq!(listed[1].finished_at_ms, Some(9));
         assert_eq!(
             reopened.delete_generation(bot, done.id).unwrap(),
             rated.image
         );
         assert!(reopened.delete_generation(bot, done.id).is_err());
+        assert!(!reopened.save_generation(bot, &done).unwrap());
         let legacy: Vec<Part> = serde_json::from_value(serde_json::json!([{ "Generation": {
             "id": pending.id, "prompt": "p", "tool": "t", "status": "Generating", "started_at_ms": 5,
         }}]))

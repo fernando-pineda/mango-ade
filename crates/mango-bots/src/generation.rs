@@ -1,6 +1,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -12,8 +13,6 @@ const TOOL_MARKERS: &[&str] = &[
     "imagegeneration",
     "imagegenerator",
     "texttoimage",
-    "createimage",
-    "editimage",
 ];
 const EXACT_TITLES: &[&str] = &[
     "imagegeneration",
@@ -140,13 +139,23 @@ pub(crate) fn read_image(path: &Path, cap: usize) -> Result<Image, String> {
     if !path.is_absolute() {
         return Err(format!("{shown} is not an absolute path"));
     }
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|error| format!("cannot read {shown}: {error}"))?;
-    if !metadata.file_type().is_file() {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+        .map_err(|error| {
+            if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
+                format!("{shown} is not a regular file")
+            } else {
+                format!("cannot read {shown}: {error}")
+            }
+        })?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("cannot read {shown}: {error}"))?;
+    if !metadata.is_file() {
         return Err(format!("{shown} is not a regular file"));
     }
-    let file =
-        std::fs::File::open(path).map_err(|error| format!("cannot read {shown}: {error}"))?;
     let mut data = Vec::new();
     file.take(cap as u64 + 1)
         .read_to_end(&mut data)

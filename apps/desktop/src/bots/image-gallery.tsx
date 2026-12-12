@@ -1,4 +1,4 @@
-import { RiDeleteBinLine, RiDownload2Line, RiGalleryLine, RiSparkling2Line } from "@remixicon/react"
+import { RiDeleteBinFill, RiDeleteBinLine, RiDownload2Line, RiGalleryLine, RiSparkling2Line } from "@remixicon/react"
 import { useEffect, useMemo, useState, type SyntheticEvent } from "react"
 
 import { Button } from "@/components/base/buttons/button"
@@ -7,7 +7,7 @@ import { cx } from "@/utils/cx"
 
 import { deleteGeneration, downloadGeneration, generatePrompt, sendImagePrompt } from "./generation-actions"
 import { loadGallery, useGallery } from "./generations"
-import { GenerationImage, ImageLightbox, ratioOf, useVisible, type GenerationOwner } from "./image-generation-ui"
+import { GenerationImage, ImageLightbox, ratioOf, useConfirm, useVisible, type GenerationOwner } from "./image-generation-ui"
 import type { GenerationDto, Provider } from "./ipc"
 
 type Placed = { generation: GenerationDto; order: number }
@@ -33,7 +33,9 @@ export function capabilityNote(provider: Provider | undefined): string {
 function Tile({ owner, placed, onOpen }: { owner: GenerationOwner; placed: Placed; onOpen: () => void }) {
   const { generation, order } = placed
   const [ref, visible] = useVisible<HTMLElement>()
+  const [armed, confirm] = useConfirm()
   const done = generation.status === "done"
+  const name = generation.prompt === "" ? "image" : generation.prompt
   return (
     <figure
       ref={ref}
@@ -43,7 +45,7 @@ function Tile({ owner, placed, onOpen }: { owner: GenerationOwner; placed: Place
     >
       {visible ? <GenerationImage compact generation={generation} owner={owner} /> : null}
       <button
-        aria-label={`Open ${generation.prompt === "" ? "image" : generation.prompt}`}
+        aria-label={`Open ${name}`}
         className="absolute inset-0 cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring"
         type="button"
         onClick={onOpen}
@@ -52,8 +54,8 @@ function Tile({ owner, placed, onOpen }: { owner: GenerationOwner; placed: Place
         <span className="pointer-events-auto flex justify-end gap-1">
           {done ? (
             <button
-              aria-label={`Download ${generation.prompt}`}
-              className="flex cursor-pointer items-center rounded-md bg-neutral-950/45 p-1 backdrop-blur-sm transition-colors hover:bg-neutral-950/65"
+              aria-label={`Download ${name}`}
+              className="flex cursor-pointer items-center rounded-md bg-neutral-950/60 p-1 transition-colors hover:bg-neutral-950/80"
               type="button"
               onClick={() => void downloadGeneration(owner.place, owner.bot, generation)}
             >
@@ -62,12 +64,16 @@ function Tile({ owner, placed, onOpen }: { owner: GenerationOwner; placed: Place
           ) : null}
           {generation.status === "generating" ? null : (
             <button
-              aria-label={`Delete ${generation.prompt}`}
-              className="flex cursor-pointer items-center rounded-md bg-neutral-950/45 p-1 backdrop-blur-sm transition-colors hover:bg-neutral-950/65"
+              aria-label={armed ? `Confirm delete ${name}` : `Delete ${name}`}
+              aria-pressed={armed}
+              className="flex cursor-pointer items-center gap-1 rounded-md bg-neutral-950/60 p-1 text-caption-2-regular text-white transition-colors hover:bg-neutral-950/80"
               type="button"
-              onClick={() => void deleteGeneration(owner.place, owner.bot, generation)}
+              onClick={() => {
+                confirm(() => void deleteGeneration(owner.place, owner.bot, generation))
+              }}
             >
-              <RiDeleteBinLine aria-hidden className="size-3.5 text-white" />
+              {armed ? <RiDeleteBinFill aria-hidden className="size-3.5" /> : <RiDeleteBinLine aria-hidden className="size-3.5" />}
+              {armed ? <span className="pr-0.5">Delete?</span> : null}
             </button>
           )}
         </span>

@@ -539,6 +539,7 @@ import base64, json, os, sys, time
 
 DIR = r"__DIR__"
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg=="
+GIF = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
 
 def log(name, value):
     with open(os.path.join(DIR, name), "a", encoding="utf-8") as fh:
@@ -557,6 +558,17 @@ def draw(session, command):
         update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "ig_1", "status": "completed", "content": [
             {"type": "content", "content": {"type": "text", "text": "Revised prompt: a red apple"}},
             {"type": "content", "content": {"type": "image", "data": PNG, "mimeType": "image/png"}},
+        ]})
+    if command == "draw-pair":
+        for call in ("ig_a", "ig_b"):
+            update(session, {"sessionUpdate": "tool_call", "toolCallId": call, "title": "Image generation", "kind": "other", "status": "in_progress", "rawInput": {"call_id": call}})
+        update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "ig_a", "status": "completed", "content": [
+            {"type": "content", "content": {"type": "image", "data": PNG, "mimeType": "image/png"}},
+            {"type": "content", "content": {"type": "image", "data": GIF, "mimeType": "image/gif"}},
+        ]})
+    if command == "draw-broken":
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "ig_x", "title": "Image generation", "kind": "other", "status": "completed", "rawInput": {"call_id": "ig_x"}, "content": [
+            {"type": "content", "content": {"type": "image", "data": "aGVsbG8gd29ybGQ=", "mimeType": "image/png"}},
         ]})
     if command in ("subagent", "subagent-lost"):
         call = {"sessionUpdate": "tool_call", "toolCallId": "sa_1", "name": "invoke_subagent", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress", "rawInput": {"TypeName": "image-generator", "Prompt": "an apple"}}

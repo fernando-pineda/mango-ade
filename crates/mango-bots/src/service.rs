@@ -62,7 +62,6 @@ const MAX_VIDEOS_PER_MESSAGE: usize = 4;
 const MAX_VIDEO_BYTES: usize = 12 * 1024 * 1024;
 const MAX_DOCUMENTS_PER_MESSAGE: usize = 8;
 const MAX_DOCUMENT_BYTES: usize = 12 * 1024 * 1024;
-const MAX_GENERATED_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const PATH_FALLBACK_SLACK_MS: u64 = 2_000;
 const IMAGE_NOT_RETURNED: &str = "the image did not come back in this reply";
 const MAX_EMBEDDED_TEXT_BYTES: usize = 256 * 1024;
@@ -815,7 +814,7 @@ impl<H: Host> BotsService<H> {
         })?;
         let store = Store::open(&config.state_dir.join(DATABASE))?;
         store.fail_unfinished_tasks()?;
-        store.fail_unfinished_generations()?;
+        store.fail_unfinished_generations(now_ms())?;
         start_fresh_sessions(&store);
         let poll_interval = config.task_poll_interval.unwrap_or(DEFAULT_TASK_POLL);
         let shared = Arc::new(Shared {
@@ -3514,9 +3513,10 @@ impl<H: Host> Shared<H> {
                 lock(&turn.images)
                     .calls
                     .insert(call_id.to_owned(), generation.id);
+                let id = generation.id;
                 turn.push_generation(generation.clone());
                 self.publish(BotEvent::Generated { bot, generation });
-                return None;
+                id
             }
             None => return None,
         };
@@ -3550,16 +3550,17 @@ impl<H: Host> Shared<H> {
     }
 
     fn save_generation(&self, bot: BotId, turn: Option<&Turn>, generation: ImageGeneration) {
-        if let Err(error) = self.store.save_generation(bot, &generation) {
-            eprintln!(
-                "bots cannot save image {} of bot {}: {error:?}",
-                generation.id, bot.0
-            );
-        }
         if let Some(turn) = turn {
             turn.replace_generation(&generation);
         }
-        self.publish(BotEvent::Generated { bot, generation });
+        match self.store.save_generation(bot, &generation) {
+            Ok(true) => self.publish(BotEvent::Generated { bot, generation }),
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "bots cannot save image {} of bot {}: {error:?}",
+                generation.id, bot.0
+            ),
+        }
     }
 
     async fn import_tool_images(&self, bot: BotId, turn: &Turn, import: ImageImport) {
@@ -3573,34 +3574,38 @@ impl<H: Host> Shared<H> {
             if payloads.is_empty() {
                 paths
                     .iter()
-                    .map(|path| {
-                        store_image(
-                            &dir,
-                            generation::read_image(path, MAX_GENERATED_IMAGE_BYTES),
-                        )
-                    })
+                    .map(|path| store_image(&dir, generation::read_image(path, MAX_DOCUMENT_BYTES)))
                     .collect::<Vec<_>>()
             } else {
                 payloads
                     .iter()
                     .map(|payload| {
-                        store_image(
-                            &dir,
-                            generation::decode_image(payload, MAX_GENERATED_IMAGE_BYTES),
-                        )
+                        store_image(&dir, generation::decode_image(payload, MAX_DOCUMENT_BYTES))
                     })
                     .collect()
             }
         })
         .await
         .unwrap_or_else(|error| vec![Err(error.to_string())]);
+        let mut failure = None;
         for result in saved {
             match result {
                 Ok(stored) => {
                     self.place_image(bot, turn, Some(id), None, stored);
                 }
-                Err(error) => eprintln!("bots cannot keep an image of bot {}: {error}", bot.0),
+                Err(error) => failure = Some(error),
             }
+        }
+        let Some(error) = failure else {
+            return;
+        };
+        if !lock(&turn.images).claimed.insert(id) {
+            return;
+        }
+        if let Some(mut generation) = turn.generation(id) {
+            generation.status = GenerationStatus::Failed(error);
+            generation.finished_at_ms = Some(now_ms());
+            self.save_generation(bot, Some(turn), generation);
         }
     }
 
@@ -3629,17 +3634,17 @@ impl<H: Host> Shared<H> {
                     .filter(|id| !images.claimed.contains(id))
                     .collect();
                 open.sort_unstable();
-                preferred
-                    .filter(|id| open.contains(id))
-                    .or_else(|| {
-                        prompt.and_then(|prompt| {
+                match preferred {
+                    Some(id) => open.contains(&id).then_some(id),
+                    None => prompt
+                        .and_then(|prompt| {
                             open.iter().copied().find(|id| {
                                 turn.generation(*id)
                                     .is_some_and(|generation| generation.prompt == prompt)
                             })
                         })
-                    })
-                    .or_else(|| open.first().copied())
+                        .or_else(|| open.first().copied()),
+                }
             };
             if let Some(id) = target {
                 images.claimed.insert(id);
@@ -3655,14 +3660,18 @@ impl<H: Host> Shared<H> {
             self.save_generation(bot, Some(turn), generation.clone());
             return Some(generation);
         }
+        let sibling = preferred.and_then(|id| turn.generation(id));
         let draft = ImageGeneration {
             id: 0,
             prompt: prompt
                 .map(str::to_owned)
+                .or_else(|| sibling.as_ref().map(|generation| generation.prompt.clone()))
                 .or_else(|| turn.request.get().cloned())
                 .unwrap_or_default(),
-            revised_prompt: None,
-            tool: "publish_image".to_owned(),
+            revised_prompt: sibling
+                .as_ref()
+                .and_then(|generation| generation.revised_prompt.clone()),
+            tool: sibling.map_or_else(|| "publish_image".to_owned(), |generation| generation.tool),
             status: GenerationStatus::Done,
             image: Some(stored.image),
             feedback: None,
@@ -3673,6 +3682,9 @@ impl<H: Host> Shared<H> {
             Ok(generation) => generation,
             Err(error) => {
                 eprintln!("bots cannot record an image of bot {}: {error:?}", bot.0);
+                if let Some(image) = draft.image {
+                    self.remove_attachments(bot, &[image.attachment_id]);
+                }
                 return None;
             }
         };
@@ -3728,7 +3740,7 @@ impl<H: Host> Shared<H> {
                     if u64::try_from(modified.as_millis()).unwrap_or(u64::MAX) < since {
                         return None;
                     }
-                    let image = generation::read_image(path, MAX_GENERATED_IMAGE_BYTES).ok()?;
+                    let image = generation::read_image(path, MAX_DOCUMENT_BYTES).ok()?;
                     if used.contains(&image.digest()) {
                         return None;
                     }
@@ -4341,10 +4353,7 @@ impl<H: Host> Shared<H> {
                 let dir = self.workspace(bot).join("attachments");
                 let path = PathBuf::from(path);
                 let stored = tokio::task::spawn_blocking(move || {
-                    store_image(
-                        &dir,
-                        generation::read_image(&path, MAX_GENERATED_IMAGE_BYTES),
-                    )
+                    store_image(&dir, generation::read_image(&path, MAX_DOCUMENT_BYTES))
                 })
                 .await
                 .map_err(|error| error.to_string())??;
