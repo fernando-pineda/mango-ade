@@ -79,7 +79,7 @@ function GeneratingField({ startedAtMs, compact = false }: { startedAtMs: number
       <div aria-hidden className="image-generation-wave absolute inset-0" />
       <div aria-hidden className="image-generation-wave absolute inset-0" data-late="" />
       {compact ? null : (
-        <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-3 text-body-2-medium text-text-tertiary">
+        <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-3 bg-linear-to-t from-background-primary-default via-background-primary-default/85 to-transparent px-3 pt-6 pb-3 text-body-2-medium text-text-tertiary">
           <span className="agent-progress-loading-text inline-block">Generating image</span>
           <span className="shrink-0 tabular-nums" data-generation-elapsed="">
             {seconds}s

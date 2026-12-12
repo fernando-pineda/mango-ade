@@ -20,10 +20,12 @@ export function ImageGenerationFrame({ owner, generation }: { owner: GenerationO
   const done = generation.status === "done"
   return (
     <div className="image-generation-rise flex w-full max-w-full flex-col items-start gap-2" data-generation-status={generation.status} data-part="generation">
-      <p className="text-body-regular text-text-primary">
-        {HEADLINES[generation.status]}
-        <span className="text-text-tertiary"> · {generation.tool}</span>
-      </p>
+      {generation.status === "generating" ? null : (
+        <p className="text-body-regular text-text-primary">
+          {HEADLINES[generation.status]}
+          <span className="text-text-tertiary"> · {generation.tool}</span>
+        </p>
+      )}
       <div
         aria-label={done ? `Generated image: ${generation.prompt}` : HEADLINES[generation.status]}
         aria-live="polite"
