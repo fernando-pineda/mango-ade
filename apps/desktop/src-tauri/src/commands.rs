@@ -251,12 +251,12 @@ pub async fn display_control(
 }
 
 #[tauri::command]
-pub async fn display_input(
+pub async fn display_inputs(
     viewers: State<'_, Viewers>,
     viewer: u64,
-    input: OwnerInput,
+    inputs: Vec<OwnerInput>,
 ) -> Result<InputOutcome, CommandError> {
-    viewers.input(viewer, input).await
+    viewers.inputs(viewer, inputs).await
 }
 
 #[tauri::command]

@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 use mango_client::Client;
 use mango_display::family::{
     Action, ActionOutput, Display, DisplayError, DisplayEvent, DisplayRequest, DisplayResponse,
-    OwnerInput, Point, PointerButton, Target, VideoFrame, WatchId,
+    OwnerInput, Point, PointerButton, ScrollDirection, Target, VideoFrame, WatchId,
 };
 
-use crate::browser::{FIELD, click, open_page};
+use crate::browser::{BODY, FIELD, click, open_page};
 use crate::support::{
     Harness, IDLE_NEVER, TempDir, TestPage, Watcher, agent, cgroup_of, encoders_in, pids_in,
     pointer_mask, wait_until,
@@ -30,8 +30,12 @@ const BUTTON1_MASK: u16 = 1 << 8;
 const SHIFT_MASK: u16 = 1;
 const COST_WINDOW: Duration = Duration::from_secs(10);
 const MOTION_STEP: Duration = Duration::from_millis(50);
+const FAST_MOTION_STEP: Duration = Duration::from_millis(4);
 const LATENCY_SAMPLES: usize = 30;
 const USER_HZ: f64 = 100.0;
+const GOP_FRAMES: usize = 60;
+const SCROLL_NOTCHES: usize = 3;
+const INPUT_SAMPLES: usize = 500;
 
 #[tokio::test]
 async fn watcher_frames_decode_as_h264() {
@@ -66,6 +70,27 @@ async fn watcher_frames_decode_as_h264() {
     assert_eq!(
         String::from_utf8(probe.stdout).unwrap().trim(),
         format!("h264,1280,800,{FRAMES}")
+    );
+}
+
+#[tokio::test]
+async fn a_still_screen_keeps_streaming_key_frames() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_video_stack().await {
+        return;
+    }
+    let mut watcher = harness.watch(agent(1)).await;
+    assert!(watcher.frame().await.key);
+    while !watcher.frame().await.key {}
+
+    let mut between_keys = 1;
+    while !watcher.frame().await.key {
+        between_keys += 1;
+    }
+
+    assert!(
+        between_keys <= GOP_FRAMES,
+        "{between_keys} frames between key frames"
     );
 }
 
@@ -343,6 +368,55 @@ async fn owner_text_types_at_and_pasted_text_while_modifiers_are_held() {
 }
 
 #[tokio::test]
+async fn owner_inputs_in_one_request_click_then_scroll_in_order() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_stack(true).await || !harness.has_video_stack().await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    open_page(&mut harness, &mut page).await;
+    let watcher = harness.watch(agent(1)).await;
+    let mut owner = harness.another_client().await;
+    control(&mut owner, watcher.id, true).await;
+    let notch = vec![
+        OwnerInput::PointerMove(BODY),
+        OwnerInput::Scroll(ScrollDirection::Down),
+    ];
+    assert_eq!(
+        inputs(&mut owner, watcher.id, notch).await,
+        DisplayResponse::Delivered
+    );
+    let step = page.next_value("scrollend").await;
+    let (_, step) = step.split_once(',').unwrap();
+    let step: u32 = step.parse().unwrap();
+    assert!(step > 0);
+    let mut batch = vec![
+        OwnerInput::Button {
+            button: PointerButton::Left,
+            pressed: true,
+        },
+        OwnerInput::Button {
+            button: PointerButton::Left,
+            pressed: false,
+        },
+    ];
+    batch.extend(std::iter::repeat_n(
+        OwnerInput::Scroll(ScrollDirection::Down),
+        SCROLL_NOTCHES,
+    ));
+
+    assert_eq!(
+        inputs(&mut owner, watcher.id, batch).await,
+        DisplayResponse::Delivered
+    );
+
+    page.expect("click", "640,600").await;
+    let notches = u32::try_from(SCROLL_NOTCHES).unwrap() + 1;
+    page.expect("scrollend", &format!("0,{}", step * notches))
+        .await;
+}
+
+#[tokio::test]
 async fn input_requires_control_and_a_known_watch() {
     let mut harness = Harness::start(IDLE_NEVER).await;
     if !harness.has_video_stack().await {
@@ -354,6 +428,15 @@ async fn input_requires_control_and_a_known_watch() {
 
     assert_eq!(
         input(&mut owner, watcher.id, OwnerInput::PointerMove(OWNER_POINT)).await,
+        DisplayResponse::Error(DisplayError::NotInControl(watcher.id))
+    );
+    assert_eq!(
+        inputs(
+            &mut owner,
+            watcher.id,
+            vec![OwnerInput::PointerMove(OWNER_POINT)]
+        )
+        .await,
         DisplayResponse::Error(DisplayError::NotInControl(watcher.id))
     );
     assert_eq!(
@@ -407,11 +490,15 @@ async fn video_cost() {
     let mut watcher = harness.watch(agent(1)).await;
     watcher.frame().await;
     let encoder = encoders_in(&cgroup)[0];
+    watcher.drain_frames();
     let static_cpu = cpu_percent(encoder, async {
         tokio::time::sleep(COST_WINDOW).await;
     })
     .await;
-    println!("watched, static screen: {static_cpu:.1}% of one core");
+    println!(
+        "watched, static screen: {static_cpu:.1}% of one core, {}",
+        tally(&watcher.drain_frames())
+    );
 
     let mut mover = harness.another_client().await;
     let moving_cpu = cpu_percent(encoder, async {
@@ -424,7 +511,25 @@ async fn video_cost() {
         }
     })
     .await;
-    println!("watched, pointer moving every 50 ms: {moving_cpu:.1}% of one core");
+    println!(
+        "watched, pointer moving every 50 ms: {moving_cpu:.1}% of one core, {}",
+        tally(&watcher.drain_frames())
+    );
+
+    let busy_cpu = cpu_percent(encoder, async {
+        let started = Instant::now();
+        let mut step = 0;
+        while started.elapsed() < COST_WINDOW {
+            act(&mut mover, agent(1), Action::MouseMove(wiggle(step))).await;
+            step += 1;
+            tokio::time::sleep(FAST_MOTION_STEP).await;
+        }
+    })
+    .await;
+    println!(
+        "watched, pointer moving every 4 ms: {busy_cpu:.1}% of one core, {}",
+        tally(&watcher.drain_frames())
+    );
 
     tokio::time::sleep(SETTLE).await;
     watcher.drain_frames();
@@ -442,6 +547,37 @@ async fn video_cost() {
         "input to frame event: median {:?}, p95 {:?}",
         latencies[LATENCY_SAMPLES / 2],
         latencies[LATENCY_SAMPLES * 95 / 100]
+    );
+}
+
+#[tokio::test]
+#[ignore = "measurement, run by hand with --nocapture"]
+async fn input_cost() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    assert!(harness.has_video_stack().await);
+    let watcher = harness.watch(agent(1)).await;
+    let mut owner = harness.another_client().await;
+    control(&mut owner, watcher.id, true).await;
+    let moves: Vec<OwnerInput> = (0..INPUT_SAMPLES)
+        .map(|step| OwnerInput::PointerMove(wiggle(step)))
+        .collect();
+
+    let started = Instant::now();
+    for owner_input in moves.clone() {
+        input(&mut owner, watcher.id, owner_input).await;
+    }
+    let serial = started.elapsed();
+    let started = Instant::now();
+    inputs(&mut owner, watcher.id, moves).await;
+    let batched = started.elapsed();
+
+    let rate = |elapsed: Duration| {
+        f64::from(u32::try_from(INPUT_SAMPLES).unwrap()) / elapsed.as_secs_f64()
+    };
+    println!(
+        "{INPUT_SAMPLES} pointer moves: one request each {serial:?} ({:.0}/s), one batch {batched:?} ({:.0}/s)",
+        rate(serial),
+        rate(batched)
     );
 }
 
@@ -501,6 +637,13 @@ async fn input(client: &mut Client, watch: WatchId, input: OwnerInput) -> Displa
         .unwrap()
 }
 
+async fn inputs(client: &mut Client, watch: WatchId, inputs: Vec<OwnerInput>) -> DisplayResponse {
+    client
+        .request::<Display>(DisplayRequest::Inputs { watch, inputs })
+        .await
+        .unwrap()
+}
+
 async fn act(client: &mut Client, target: Target, action: Action) {
     let response = client
         .request::<Display>(DisplayRequest::Act { target, action })
@@ -515,6 +658,24 @@ async fn is_open(harness: &mut Harness, target: Target) -> bool {
         .await
         .iter()
         .any(|display| display.target == target)
+}
+
+fn tally(frames: &[VideoFrame]) -> String {
+    let window = COST_WINDOW.as_secs_f64();
+    let bytes: usize = frames.iter().map(|frame| frame.data.len()).sum();
+    let keys = frames.iter().filter(|frame| frame.key).count();
+    let largest_key = frames
+        .iter()
+        .filter(|frame| frame.key)
+        .map(|frame| frame.data.len())
+        .max()
+        .unwrap_or(0);
+    format!(
+        "{:.1} frames/s, {keys} key frames (largest {} KiB), {:.0} kbit/s",
+        f64::from(u32::try_from(frames.len()).unwrap()) / window,
+        largest_key / 1024,
+        f64::from(u32::try_from(bytes).unwrap()) * 8.0 / 1000.0 / window
+    )
 }
 
 async fn cpu_percent(pid: u32, during: impl Future<Output = ()>) -> f64 {

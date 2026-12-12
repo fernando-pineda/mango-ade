@@ -112,6 +112,13 @@ async fn session_may_act_only_on_its_own_display() {
             OWNER_ONLY,
         ),
         (
+            DisplayRequest::Inputs {
+                watch: WatchId(1),
+                inputs: vec![OwnerInput::PointerMove(Point { x: 1, y: 1 })],
+            },
+            OWNER_ONLY,
+        ),
+        (
             DisplayRequest::CloseTab {
                 target: Target::Agent(SESSION),
                 tab: TabId(1),

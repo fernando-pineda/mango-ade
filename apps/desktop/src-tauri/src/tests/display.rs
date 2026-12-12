@@ -1,16 +1,21 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mango_client::Client;
+use mango_daemon::{EventSink, Service};
 use mango_display::DisplayService;
 use mango_display::family::{
-    Action, ActionOutput, Check, Display, DisplayInfo, DisplayRequest, DisplayResponse, OwnerInput,
-    Point, Surface, Target,
+    Action, ActionOutput, Check, Display, DisplayError, DisplayEvent, DisplayInfo, DisplayRequest,
+    DisplayResponse, OwnerInput, Point, PointerButton, Surface, Target, WatchId,
 };
 use mango_protocol::bots::BotId;
 use mango_protocol::session::SessionId;
+use mango_protocol::{Family, FamilyId};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::sync::mpsc;
 
 use super::{Daemon, Frames, Host, Served, within};
@@ -32,6 +37,71 @@ fn host_session() -> ViewTarget {
 }
 const POLL: Duration = Duration::from_millis(50);
 const POINTER: OwnerInput = OwnerInput::PointerMove(Point { x: 10, y: 10 });
+const PRESS: OwnerInput = OwnerInput::Button {
+    button: PointerButton::Left,
+    pressed: true,
+};
+const LIFT: OwnerInput = OwnerInput::Button {
+    button: PointerButton::Left,
+    pressed: false,
+};
+static UNDECODED_BATCHES: AtomicUsize = AtomicUsize::new(0);
+static DELIVERED_ONE_BY_ONE: Mutex<Vec<OwnerInput>> = Mutex::new(Vec::new());
+
+pub(super) enum DisplayBeforeBatches {}
+
+impl Family for DisplayBeforeBatches {
+    const ID: FamilyId = Display::ID;
+    const VERSION: u16 = Display::VERSION;
+    type Request = RequestBeforeBatches;
+    type Response = DisplayResponse;
+    type Event = DisplayEvent;
+}
+
+pub(super) struct RequestBeforeBatches(DisplayRequest);
+
+impl Serialize for RequestBeforeBatches {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestBeforeBatches {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match DisplayRequest::deserialize(deserializer)? {
+            DisplayRequest::Inputs { .. } => {
+                UNDECODED_BATCHES.fetch_add(1, Ordering::SeqCst);
+                Err(D::Error::custom("unknown variant"))
+            }
+            request => Ok(Self(request)),
+        }
+    }
+}
+
+pub(super) struct DisplayWithoutBatches;
+
+impl Service for DisplayWithoutBatches {
+    type Family = DisplayBeforeBatches;
+
+    async fn handle(
+        &self,
+        RequestBeforeBatches(request): RequestBeforeBatches,
+        _events: EventSink<DisplayBeforeBatches>,
+    ) -> DisplayResponse {
+        match request {
+            DisplayRequest::Watch { .. } => DisplayResponse::Watching(WatchId(1)),
+            DisplayRequest::Control { take: true, .. } => DisplayResponse::Controlled,
+            DisplayRequest::Input { input, .. } => {
+                DELIVERED_ONE_BY_ONE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(input);
+                DisplayResponse::Delivered
+            }
+            other => DisplayResponse::Error(DisplayError::Failed(format!("{other:?}"))),
+        }
+    }
+}
 
 pub(super) async fn service(
     state: &Path,
@@ -220,6 +290,13 @@ async fn display_viewer_reconnects_after_the_daemon_restarts() {
     );
     assert_eq!(
         viewers.input(viewer, POINTER).await.unwrap(),
+        InputOutcome::Delivered
+    );
+    assert_eq!(
+        viewers
+            .inputs(viewer, vec![POINTER, PRESS, LIFT])
+            .await
+            .unwrap(),
         InputOutcome::Delivered
     );
     viewers.unwatch(viewer);
@@ -505,5 +582,53 @@ async fn a_session_is_watched_through_its_own_place() {
     ));
     let mut client = Client::connect_unix(&host.socket()).await.unwrap();
     assert!(displays(&mut client).await.is_empty());
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inputs_go_one_request_each_to_a_daemon_without_batches_until_it_reconnects() {
+    let host = Host::new();
+    let daemon = Daemon::start(&host, Served::DisplayWithoutBatches).await;
+    let places = host_places(&host.socket());
+    let viewers = Viewers::default();
+    let (viewer, mut frames) = watch(&viewers, &places, host_session());
+    frames.until_tag(display::LIVE).await;
+    assert_eq!(
+        viewers.control(viewer, true).await.unwrap(),
+        ControlOutcome::Controlled
+    );
+
+    for batch in [vec![POINTER, PRESS, LIFT], vec![POINTER]] {
+        assert_eq!(
+            viewers.inputs(viewer, batch).await.unwrap(),
+            InputOutcome::Delivered
+        );
+    }
+
+    assert_eq!(
+        *DELIVERED_ONE_BY_ONE.lock().unwrap(),
+        [POINTER, PRESS, LIFT, POINTER]
+    );
+    assert_eq!(UNDECODED_BATCHES.load(Ordering::SeqCst), 1);
+
+    daemon.stop().await;
+    frames.until_tag(display::LOST).await;
+    let daemon = Daemon::start(&host, Served::DisplayWithoutBatches).await;
+    frames.until_tag(display::LIVE).await;
+    assert_eq!(
+        viewers.control(viewer, true).await.unwrap(),
+        ControlOutcome::Controlled
+    );
+    assert_eq!(
+        viewers.inputs(viewer, vec![PRESS, LIFT]).await.unwrap(),
+        InputOutcome::Delivered
+    );
+
+    assert_eq!(UNDECODED_BATCHES.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *DELIVERED_ONE_BY_ONE.lock().unwrap(),
+        [POINTER, PRESS, LIFT, POINTER, PRESS, LIFT]
+    );
+    viewers.unwatch(viewer);
     daemon.stop().await;
 }

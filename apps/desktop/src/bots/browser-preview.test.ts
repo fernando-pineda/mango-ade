@@ -7,7 +7,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   unwatchDisplay: vi.fn(),
   resizeDisplay: vi.fn(),
   controlDisplay: vi.fn(),
-  sendDisplayInput: vi.fn(),
+  sendDisplayInputs: vi.fn(),
 }))
 
 import {
@@ -21,7 +21,7 @@ import {
   controlDisplay,
   isDisplayActive,
   resizeDisplay,
-  sendDisplayInput,
+  sendDisplayInputs,
   unwatchDisplay,
   watchDisplay,
   type DisplayTarget,
@@ -109,7 +109,7 @@ describe("previewDisplay", () => {
     expect(handlers.onPage).toHaveBeenCalledWith({ title: "Example", url: "https://example.com/" })
     expect(resizeDisplay).not.toHaveBeenCalled()
     expect(controlDisplay).not.toHaveBeenCalled()
-    expect(sendDisplayInput).not.toHaveBeenCalled()
+    expect(sendDisplayInputs).not.toHaveBeenCalled()
     stop()
   })
 

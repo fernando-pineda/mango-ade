@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mango_client::{Client, ClientError};
@@ -95,6 +95,7 @@ struct Viewer {
     watching: watch::Receiver<Option<WatchId>>,
     size: watch::Sender<Option<DisplaySize>>,
     seat: Seat,
+    batches: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
 
@@ -119,6 +120,7 @@ impl Viewers {
         let (publish, watching) = watch::channel(None);
         let (size, sizes) = watch::channel(size);
         let seat = Seat::default();
+        let batches = Arc::new(AtomicBool::new(true));
         let task = tokio::spawn(stream(
             connector.clone(),
             target,
@@ -127,6 +129,7 @@ impl Viewers {
             Watching {
                 publish,
                 seat: seat.clone(),
+                batches: batches.clone(),
                 size: sizes,
             },
             sink,
@@ -140,6 +143,7 @@ impl Viewers {
                 watching,
                 size,
                 seat,
+                batches,
                 task,
             },
         );
@@ -268,6 +272,36 @@ impl Viewers {
         }
     }
 
+    pub async fn inputs(
+        &self,
+        id: u64,
+        inputs: Vec<OwnerInput>,
+    ) -> Result<InputOutcome, CommandError> {
+        let (connector, seat, watch) = self.seat(id)?;
+        let Some(watch) = watch else {
+            return Ok(InputOutcome::Released);
+        };
+        let batches = self.batches(id)?;
+        if batches.load(Ordering::Relaxed) {
+            let batch = DisplayRequest::Inputs {
+                watch,
+                inputs: inputs.clone(),
+            };
+            match deliver(&connector, &seat, batch).await {
+                Err(CommandError::Client(ClientError::Failure(RequestError::Malformed))) => {
+                    batches.store(false, Ordering::Relaxed);
+                }
+                delivered => return delivered,
+            }
+        }
+        for input in inputs {
+            if self.input(id, input).await? == InputOutcome::Released {
+                return Ok(InputOutcome::Released);
+            }
+        }
+        Ok(InputOutcome::Delivered)
+    }
+
     pub async fn paste<R: tauri::Runtime>(
         &self,
         app: tauri::AppHandle<R>,
@@ -294,6 +328,12 @@ impl Viewers {
             viewer.seat.clone(),
             *viewer.watching.borrow(),
         ))
+    }
+
+    fn batches(&self, id: u64) -> Result<Arc<AtomicBool>, CommandError> {
+        let live = self.lock();
+        let viewer = live.get(&id).ok_or(CommandError::UnknownViewer(id))?;
+        Ok(viewer.batches.clone())
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<u64, Viewer>> {
@@ -325,7 +365,15 @@ async fn send_input(
     watch: WatchId,
     input: OwnerInput,
 ) -> Result<InputOutcome, CommandError> {
-    match request(connector, seat, DisplayRequest::Input { watch, input }).await? {
+    deliver(connector, seat, DisplayRequest::Input { watch, input }).await
+}
+
+async fn deliver(
+    connector: &Connector,
+    seat: &Seat,
+    input: DisplayRequest,
+) -> Result<InputOutcome, CommandError> {
+    match request(connector, seat, input).await? {
         DisplayResponse::Delivered => Ok(InputOutcome::Delivered),
         DisplayResponse::Error(DisplayError::NotInControl(_) | DisplayError::UnknownWatch(_)) => {
             Ok(InputOutcome::Released)
@@ -399,12 +447,14 @@ async fn request(
 struct Watching {
     publish: watch::Sender<Option<WatchId>>,
     seat: Seat,
+    batches: Arc<AtomicBool>,
     size: watch::Receiver<Option<DisplaySize>>,
 }
 
 impl Watching {
     async fn started(&self, watch: WatchId) {
         *self.seat.lock().await = None;
+        self.batches.store(true, Ordering::Relaxed);
         self.publish.send_replace(Some(watch));
     }
 }

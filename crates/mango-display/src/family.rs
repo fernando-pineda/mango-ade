@@ -156,6 +156,10 @@ pub enum DisplayRequest {
         width: u16,
         height: u16,
     },
+    Inputs {
+        watch: WatchId,
+        inputs: Vec<OwnerInput>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -310,8 +310,8 @@ export async function controlDisplay(viewer: number, take: boolean): Promise<Con
 const inputOutcomeSchema = v.picklist(["delivered", "released"])
 const pasteOutcomeSchema = v.picklist(["delivered", "released", "empty"])
 
-export async function sendDisplayInput(viewer: number, input: OwnerInput): Promise<v.InferOutput<typeof inputOutcomeSchema>> {
-  return v.parse(inputOutcomeSchema, await invoke("display_input", { viewer, input }))
+export async function sendDisplayInputs(viewer: number, inputs: OwnerInput[]): Promise<v.InferOutput<typeof inputOutcomeSchema>> {
+  return v.parse(inputOutcomeSchema, await invoke("display_inputs", { viewer, inputs }))
 }
 
 export async function pasteDisplay(viewer: number): Promise<v.InferOutput<typeof pasteOutcomeSchema>> {
