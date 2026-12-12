@@ -1,0 +1,358 @@
+{
+  "props": [
+    {
+      "name": "service",
+      "kind": "text",
+      "required": true,
+      "description": "Service name"
+    },
+    {
+      "name": "env",
+      "kind": "text",
+      "required": false,
+      "description": ""
+    },
+    {
+      "name": "when",
+      "kind": "text",
+      "required": false,
+      "description": ""
+    },
+    {
+      "name": "status",
+      "kind": "text",
+      "required": true,
+      "description": ""
+    },
+    {
+      "name": "status_tone",
+      "kind": "text",
+      "required": false,
+      "description": "success, warning or danger"
+    },
+    {
+      "name": "version",
+      "kind": "text",
+      "required": false,
+      "description": ""
+    },
+    {
+      "name": "progress",
+      "kind": "number",
+      "required": false,
+      "description": "Rollout percent"
+    },
+    {
+      "name": "errors",
+      "kind": "text",
+      "required": false,
+      "description": ""
+    },
+    {
+      "name": "latency",
+      "kind": "text",
+      "required": false,
+      "description": ""
+    },
+    {
+      "name": "checks",
+      "kind": "list",
+      "required": false,
+      "description": "[{ name, result }]"
+    },
+    {
+      "name": "dashboard",
+      "kind": "text",
+      "required": false,
+      "description": "https URL"
+    },
+    {
+      "name": "rows",
+      "kind": "list",
+      "required": false,
+      "description": ""
+    }
+  ],
+  "sample": {
+    "service": "api",
+    "env": "production",
+    "when": "14:02",
+    "status": "Healthy",
+    "status_tone": "success",
+    "version": "2.4.1",
+    "progress": 75,
+    "errors": "0.02%",
+    "latency": "182 ms",
+    "checks": [
+      {
+        "name": "Smoke tests",
+        "result": "passed"
+      },
+      {
+        "name": "Migrations",
+        "result": "applied"
+      }
+    ],
+    "dashboard": "https://grafana.example.com/d/api"
+  },
+  "valid": [
+    {
+      "name": "deploy status card",
+      "template": {
+        "type": "card",
+        "title": "{{service}} deploy",
+        "subtitle": "{{env}} · {{when}}",
+        "children": [
+          {
+            "type": "stack",
+            "direction": "horizontal",
+            "gap": "sm",
+            "wrap": true,
+            "children": [
+              {
+                "type": "badge",
+                "text": "{{status}}",
+                "tone": "{{status_tone}}"
+              },
+              {
+                "type": "badge",
+                "text": "v{{version}}",
+                "tone": "muted"
+              }
+            ]
+          },
+          {
+            "type": "progress",
+            "value": "{{progress}}",
+            "max": 100,
+            "label": "Rollout"
+          },
+          {
+            "type": "stack",
+            "direction": "horizontal",
+            "gap": "md",
+            "children": [
+              {
+                "type": "metric",
+                "label": "Error rate",
+                "value": "{{errors}}",
+                "tone": "success"
+              },
+              {
+                "type": "metric",
+                "label": "p95 latency",
+                "value": "{{latency}}"
+              }
+            ]
+          },
+          {
+            "type": "each",
+            "items": "{{checks}}",
+            "as": "check",
+            "children": [
+              {
+                "type": "stack",
+                "direction": "horizontal",
+                "align": "between",
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "{{check.name}}"
+                  },
+                  {
+                    "type": "badge",
+                    "text": "{{check.result}}",
+                    "tone": "muted"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "link",
+            "label": "Open dashboard",
+            "href": "{{dashboard}}",
+            "when": "{{dashboard}}"
+          },
+          {
+            "type": "button",
+            "label": "Roll back",
+            "send": "Roll back {{service}} to the previous version",
+            "style": "secondary"
+          }
+        ]
+      }
+    },
+    {
+      "name": "table bound to a list",
+      "template": {
+        "type": "table",
+        "columns": [
+          "Name",
+          "Result"
+        ],
+        "rows": "{{rows}}"
+      }
+    },
+    {
+      "name": "fields with literal items",
+      "template": {
+        "type": "fields",
+        "items": [
+          {
+            "label": "Service",
+            "value": "{{service}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "index binding inside each",
+      "template": {
+        "type": "each",
+        "items": "{{checks}}",
+        "children": [
+          {
+            "type": "text",
+            "text": "{{$index}}. {{item.name}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "divider and image",
+      "template": {
+        "type": "stack",
+        "children": [
+          {
+            "type": "divider"
+          },
+          {
+            "type": "image",
+            "src": "https://example.com/a.png",
+            "alt": "chart"
+          }
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown node type",
+      "template": {
+        "type": "script",
+        "text": "alert(1)"
+      },
+      "error": "not a valid node tree"
+    },
+    {
+      "name": "unknown field",
+      "template": {
+        "type": "text",
+        "text": "a",
+        "html": "<b>"
+      },
+      "error": "not a valid node tree"
+    },
+    {
+      "name": "undeclared prop",
+      "template": {
+        "type": "text",
+        "text": "{{secret}}"
+      },
+      "error": "not a declared prop"
+    },
+    {
+      "name": "prototype path",
+      "template": {
+        "type": "text",
+        "text": "{{service.constructor}}"
+      },
+      "error": "not a data path"
+    },
+    {
+      "name": "javascript link",
+      "template": {
+        "type": "link",
+        "label": "x",
+        "href": "javascript:alert(1)"
+      },
+      "error": "https:// URL"
+    },
+    {
+      "name": "http image",
+      "template": {
+        "type": "image",
+        "src": "http://example.com/a.png",
+        "alt": "a"
+      },
+      "error": "https:// URL"
+    },
+    {
+      "name": "unclosed binding",
+      "template": {
+        "type": "text",
+        "text": "{{service"
+      },
+      "error": "never closed"
+    },
+    {
+      "name": "each needs one binding",
+      "template": {
+        "type": "each",
+        "items": "list {{checks}}",
+        "children": []
+      },
+      "error": "must be one binding"
+    },
+    {
+      "name": "multi-line button send",
+      "template": {
+        "type": "button",
+        "label": "Go",
+        "send": "line one\nline two"
+      },
+      "error": "one-line send"
+    },
+    {
+      "name": "unknown tone",
+      "template": {
+        "type": "badge",
+        "text": "a",
+        "tone": "neon"
+      },
+      "error": "tone"
+    },
+    {
+      "name": "deep each nesting",
+      "template": {
+        "type": "each",
+        "items": "{{checks}}",
+        "as": "a",
+        "children": [
+          {
+            "type": "each",
+            "items": "{{a.x}}",
+            "as": "b",
+            "children": [
+              {
+                "type": "each",
+                "items": "{{b.x}}",
+                "as": "c",
+                "children": [
+                  {
+                    "type": "each",
+                    "items": "{{c.x}}",
+                    "as": "d",
+                    "children": []
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "error": "each nests at most"
+    }
+  ]
+}

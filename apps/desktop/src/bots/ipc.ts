@@ -193,6 +193,7 @@ const uiComponentSchema = v.variant("kind", [
     series: v.array(v.object({ label: v.string(), values: v.array(v.number()) })),
   }),
   v.object({ kind: v.literal("progress"), title: v.optional(v.string()), steps: v.array(v.string()), completed: v.number() }),
+  v.object({ kind: v.literal("custom"), slug: v.string(), name: v.string(), format: v.number(), template: v.string(), data: v.string() }),
 ])
 
 const generationSchema = v.object({
@@ -268,6 +269,29 @@ const attachmentSchema = v.object({ mimeType: v.string(), dataBase64: v.string()
 
 const settingsSchema = v.object({ generativeUiEnabled: v.boolean() })
 
+const propKindSchema = v.picklist(["text", "number", "boolean", "list", "object"])
+
+const componentPropSchema = v.object({ name: v.string(), kind: propKindSchema, required: v.boolean(), description: v.string() })
+
+const customComponentSpecSchema = v.object({
+  slug: v.string(),
+  name: v.string(),
+  description: v.string(),
+  props: v.array(componentPropSchema),
+  template: v.string(),
+  sampleData: v.string(),
+  enabled: v.boolean(),
+})
+
+const customComponentSchema = v.object({
+  ...customComponentSpecSchema.entries,
+  createdByBot: v.nullable(v.number()),
+  createdAtMs: v.number(),
+  updatedAtMs: v.number(),
+})
+
+const customComponentsEventSchema = v.object({ type: v.literal("custom-components"), place: placeIdSchema })
+
 const reportSchema = v.object({ place: placeIdSchema, bot: v.number(), message: messageSchema })
 
 const liveSchema = v.variant("type", [
@@ -303,6 +327,10 @@ export type QueuedDto = v.InferOutput<typeof queuedSchema>
 export type HistoryDto = v.InferOutput<typeof historySchema>
 export type AttachmentDto = v.InferOutput<typeof attachmentSchema>
 export type BotSettings = v.InferOutput<typeof settingsSchema>
+export type PropKind = v.InferOutput<typeof propKindSchema>
+export type ComponentProp = v.InferOutput<typeof componentPropSchema>
+export type CustomComponentSpec = v.InferOutput<typeof customComponentSpecSchema>
+export type CustomComponent = v.InferOutput<typeof customComponentSchema>
 export type BotReport = v.InferOutput<typeof reportSchema>
 export type BotLiveEvent = v.InferOutput<typeof liveSchema>
 export type MediaInput = { mimeType: string; name?: string; dataBase64: string }
@@ -440,6 +468,29 @@ export async function botSettings(place: PlaceId): Promise<BotSettings> {
 
 export async function setBotSettings(place: PlaceId, settings: BotSettings): Promise<BotSettings> {
   return v.parse(settingsSchema, await invoke("set_bot_settings", { place, settings }))
+}
+
+export async function customComponents(place: PlaceId): Promise<CustomComponent[]> {
+  return v.parse(v.array(customComponentSchema), await invoke("custom_components", { place }))
+}
+
+export async function saveCustomComponent(place: PlaceId, spec: CustomComponentSpec, baseUpdatedAtMs: number | null): Promise<CustomComponent> {
+  return v.parse(customComponentSchema, await invoke("save_custom_component", { place, spec, baseUpdatedAtMs }))
+}
+
+export async function setCustomComponentEnabled(place: PlaceId, slug: string, enabled: boolean): Promise<CustomComponent> {
+  return v.parse(customComponentSchema, await invoke("set_custom_component_enabled", { place, slug, enabled }))
+}
+
+export async function deleteCustomComponent(place: PlaceId, slug: string): Promise<void> {
+  await invoke("delete_custom_component", { place, slug })
+}
+
+export function onCustomComponentsChanged(handler: (place: PlaceId) => void): Promise<UnlistenFn> {
+  return listen("bot-report", (event) => {
+    const parsed = v.safeParse(customComponentsEventSchema, event.payload)
+    if (parsed.success) handler(parsed.output.place)
+  })
 }
 
 export function onBotReport(handler: (report: BotReport | BotLiveEvent) => void): Promise<UnlistenFn> {

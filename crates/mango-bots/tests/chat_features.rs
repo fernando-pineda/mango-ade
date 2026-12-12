@@ -8,10 +8,12 @@ use std::time::Duration;
 use mango_bots::{BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS};
 use mango_client::Client;
 use mango_protocol::bots::{
-    Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, ChatMessage, Feedback,
-    GenerationStatus, ImageGeneration, MediaKind, MediaSource, Outcome, Part, Role, UiChartKind,
-    UiComponent, UiMedia, UiNumber, UiOption, UiPlace, UiQuestion, UiSelect, UiSeries,
+    Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, ChatMessage,
+    ComponentProp, CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration, MediaKind,
+    MediaSource, Outcome, Part, PropKind, Role, UiChartKind, UiComponent, UiMedia, UiNumber,
+    UiOption, UiPlace, UiQuestion, UiSelect, UiSeries,
 };
+use serde_json::{Value, json};
 use support::{Daemon, FakeAgent, FakeHost};
 
 async fn start(label: &str, compact_after: Duration) -> (PathBuf, Daemon, FakeHost) {
@@ -443,6 +445,302 @@ async fn render_ui_stores_media_as_attachments_and_the_setting_controls_the_rule
     let fresh = daemon.agent.prompts()[sessions].clone();
     assert!(fresh.contains("<mango-context>"), "{fresh}");
     assert!(!fresh.contains("Generative UI (required)"), "{fresh}");
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn tool(name: &str, input: &Value) -> Action {
+    Action::ToolCall {
+        name: name.to_owned(),
+        input: input.to_string(),
+    }
+}
+
+fn render_custom(slug: &str, data: &Value) -> Action {
+    Action::RenderUi(UiComponent::Custom {
+        slug: slug.to_owned(),
+        name: String::new(),
+        format: 0,
+        template: String::new(),
+        data: data.to_string(),
+    })
+}
+
+fn said(outcome: &Outcome) -> &str {
+    match outcome {
+        Outcome::Text(text) | Outcome::Failed(text) => text,
+        Outcome::Image { .. } => "",
+    }
+}
+
+async fn components(daemon: &Daemon) -> Vec<mango_protocol::bots::CustomComponent> {
+    match daemon.request(BotsRequest::ListCustomComponents).await {
+        BotsResponse::CustomComponents(components) => components,
+        other => panic!("expected CustomComponents, got {other:?}"),
+    }
+}
+
+fn last_custom(messages: &[ChatMessage]) -> UiComponent {
+    messages
+        .iter()
+        .rev()
+        .flat_map(|message| message.parts.iter())
+        .find_map(|part| match part {
+            Part::Ui(component @ UiComponent::Custom { .. }) => Some(component.clone()),
+            _ => None,
+        })
+        .expect("a custom card in the history")
+}
+
+#[tokio::test]
+async fn custom_components_are_saved_rendered_as_snapshots_and_guarded_by_owner() {
+    let (dir, daemon, _host) = start("custom-ui", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Reporter").await;
+    let other = daemon.create_bot("Other").await;
+    let mut watcher = Client::connect_unix(&daemon.socket).await.unwrap();
+    let (accepted, mut reports) = watcher
+        .request_stream::<Bots>(BotsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(accepted, BotsResponse::Accepted);
+
+    let saved = daemon
+        .act(
+            bot,
+            tool(
+                "ui_component_save",
+                &json!({
+                    "slug": "deploy-status",
+                    "name": "Deploy status",
+                    "props": [{ "name": "service", "kind": "text", "required": true }],
+                    "template": { "type": "text", "text": "{{service}} is live" },
+                    "sample_data": { "service": "api" },
+                }),
+            ),
+        )
+        .await;
+    assert!(
+        said(&saved).contains("\"saved\":\"deploy-status\""),
+        "{saved:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(
+            reports.next().await.unwrap().unwrap(),
+            BotEvent::CustomComponentsChanged
+        ) {}
+    })
+    .await
+    .expect("watchers hear about the new component");
+
+    let shown = daemon
+        .act(
+            bot,
+            render_custom("deploy-status", &json!({ "service": "api" })),
+        )
+        .await;
+    assert_eq!(said(&shown), "shown to the owner in the chat");
+    let first = last_custom(&history(&daemon, bot).await);
+    assert_eq!(
+        first,
+        UiComponent::Custom {
+            slug: "deploy-status".to_owned(),
+            name: "Deploy status".to_owned(),
+            format: 1,
+            template: r#"{"text":"{{service}} is live","type":"text"}"#.to_owned(),
+            data: r#"{"service":"api"}"#.to_owned(),
+        }
+    );
+
+    let edited = daemon
+        .act(
+            bot,
+            tool(
+                "ui_component_save",
+                &json!({ "slug": "deploy-status", "template": { "type": "badge", "text": "{{service}}" } }),
+            ),
+        )
+        .await;
+    assert!(said(&edited).contains("saved"), "{edited:?}");
+    let messages = history(&daemon, bot).await;
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.parts.contains(&Part::Ui(first.clone()))),
+        "the earlier card keeps the template it was rendered with"
+    );
+
+    for (action, reason) in [
+        (
+            render_custom("deploy-status", &json!({})),
+            "missing the required prop service",
+        ),
+        (
+            render_custom("nope", &json!({})),
+            "there is no custom component nope",
+        ),
+    ] {
+        let refused = daemon.act(bot, action).await;
+        assert!(
+            matches!(&refused, Outcome::Failed(text) if text.contains(reason)),
+            "{reason}: {refused:?}"
+        );
+    }
+
+    let listed = daemon
+        .act(other, tool("ui_component_list", &json!({})))
+        .await;
+    let listed: Value = serde_json::from_str(said(&listed)).unwrap();
+    assert_eq!(listed[0]["editable"], json!(false));
+    assert_eq!(listed[0]["created_by"], json!(format!("bot {}", bot.0)));
+    let foreign = daemon
+        .act(
+            other,
+            tool("ui_component_delete", &json!({ "slug": "deploy-status" })),
+        )
+        .await;
+    assert!(
+        said(&foreign).contains("belongs to another agent"),
+        "{foreign:?}"
+    );
+    let reused = daemon
+        .act(
+            other,
+            render_custom("deploy-status", &json!({ "service": "web" })),
+        )
+        .await;
+    assert_eq!(said(&reused), "shown to the owner in the chat");
+
+    let edited = components(&daemon).await.remove(0);
+    let stale = daemon
+        .request(BotsRequest::SaveCustomComponent {
+            spec: edited.spec.clone(),
+            base_updated_at_ms: Some(edited.updated_at_ms - 1),
+        })
+        .await;
+    assert!(
+        matches!(&stale, BotsResponse::Error(mango_protocol::bots::BotsError::Refused(text)) if text.contains("changed since you opened it")),
+        "{stale:?}"
+    );
+    match daemon
+        .request(BotsRequest::SetCustomComponentEnabled {
+            slug: "deploy-status".to_owned(),
+            enabled: false,
+        })
+        .await
+    {
+        BotsResponse::CustomComponent(component) => {
+            assert_eq!(component.created_by_bot, Some(bot));
+            assert!(!component.spec.enabled);
+            assert_eq!(component.spec.template, edited.spec.template);
+        }
+        other => panic!("expected CustomComponent, got {other:?}"),
+    }
+    let kept = daemon
+        .act(
+            bot,
+            tool("ui_component_delete", &json!({ "slug": "deploy-status" })),
+        )
+        .await;
+    assert!(
+        said(&kept).contains("only the owner can delete it"),
+        "{kept:?}"
+    );
+    daemon
+        .act(
+            bot,
+            tool(
+                "ui_component_save",
+                &json!({ "slug": "deploy-status", "name": "Deploys" }),
+            ),
+        )
+        .await;
+    assert!(
+        !components(&daemon).await[0].spec.enabled,
+        "agents cannot turn it back on"
+    );
+    let off = daemon
+        .act(
+            bot,
+            render_custom("deploy-status", &json!({ "service": "api" })),
+        )
+        .await;
+    assert!(said(&off).contains("turned off"), "{off:?}");
+
+    let owned = CustomComponentSpec {
+        slug: "owner-card".to_owned(),
+        name: "Owner card".to_owned(),
+        description: String::new(),
+        props: vec![ComponentProp {
+            name: "title".to_owned(),
+            kind: PropKind::Text,
+            required: false,
+            description: String::new(),
+        }],
+        template: r#"{"type":"text","text":"{{title}}"}"#.to_owned(),
+        sample_data: String::new(),
+        enabled: true,
+    };
+    match daemon
+        .request(BotsRequest::SaveCustomComponent {
+            spec: owned,
+            base_updated_at_ms: None,
+        })
+        .await
+    {
+        BotsResponse::CustomComponent(component) => assert_eq!(component.created_by_bot, None),
+        other => panic!("expected CustomComponent, got {other:?}"),
+    }
+    let theirs = daemon
+        .act(
+            bot,
+            tool(
+                "ui_component_save",
+                &json!({ "slug": "owner-card", "name": "Mine" }),
+            ),
+        )
+        .await;
+    assert!(said(&theirs).contains("belongs to the owner"), "{theirs:?}");
+    let invalid = daemon
+        .request(BotsRequest::SaveCustomComponent {
+            base_updated_at_ms: None,
+            spec: CustomComponentSpec {
+                slug: "bad".to_owned(),
+                name: "Bad".to_owned(),
+                description: String::new(),
+                props: Vec::new(),
+                template: r#"{"type":"link","label":"x","href":"javascript:alert(1)"}"#.to_owned(),
+                sample_data: String::new(),
+                enabled: true,
+            },
+        })
+        .await;
+    assert!(
+        matches!(&invalid, BotsResponse::Error(mango_protocol::bots::BotsError::Refused(text)) if text.contains("https://")),
+        "{invalid:?}"
+    );
+
+    assert_eq!(
+        daemon.request(BotsRequest::Delete(bot)).await,
+        BotsResponse::Accepted
+    );
+    let left = components(&daemon).await;
+    assert_eq!(left.len(), 2);
+    assert!(
+        left.iter()
+            .all(|component| component.created_by_bot.is_none())
+    );
+    assert_eq!(
+        daemon
+            .request(BotsRequest::DeleteCustomComponent(
+                "deploy-status".to_owned()
+            ))
+            .await,
+        BotsResponse::Accepted
+    );
+    assert!(
+        matches!(last_custom(&history(&daemon, other).await), UiComponent::Custom { slug, .. } if slug == "deploy-status")
+    );
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);

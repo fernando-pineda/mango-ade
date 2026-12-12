@@ -18,6 +18,7 @@ use crate::command::{CommandError, connect};
 const KEY_VARIABLE: &str = "MANGO_BOT_KEY";
 const DEFAULT_WAIT_SECONDS: u32 = 120;
 const DEFAULT_READ_LINES: u32 = 60;
+const COMPONENT_SAVE_DESCRIPTION: &str = "Save a reusable custom Generative UI component: create one, or update one you created (omitted fields keep their value). The template is a JSON node tree drawn with the app's design system in light and dark mode; it never runs code. Nodes: stack {direction: vertical|horizontal, gap: none|sm|md|lg, align: start|center|end|stretch|between, wrap, children}, card {title, subtitle, children}, text {text, style: title|heading|body|caption|mono, tone}, badge {text, tone}, metric {label, value, delta, tone}, progress {value, max (default 100), label}, fields {items: [{label, value}] or one binding}, table {columns, rows: [[cells]] or one binding to a list of rows}, image {src: https URL, alt}, divider, link {label, href: https URL}, button {label, send, style: primary|secondary} (the owner confirms, then send comes back to you as a chat message), each {items: one binding to a list, as: a name (default item), children}. tone is default, muted, accent, info, success, warning, danger or one binding. Any node takes when: one binding, drawn only when truthy. Strings bind data with {{prop}}, {{prop.field}}, {{item.field}} inside each and {{$index}}; a binding starts with a declared prop or an each name. Limits: 200 nodes, 12 levels, 3 nested each, 16 KiB template, 24 KiB render data.";
 
 pub fn tools() -> Vec<Tool> {
     let mut tools = vec![
@@ -218,7 +219,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "render_ui",
-            description: "Show the owner a Generative UI card in the chat, rendered with the app's design system. One card per call, by kind: image (a screenshot or evidence picture), carousel (several images or videos), video, metrics (stat cards), table, chart (area: trends over labels; bar: per-label comparison, a second series draws as a line; ranked: one series as a sorted breakdown), progress (multi-step task status), callout (a status notice), weather (a forecast card), places_map (places on a map) or questionnaire (questions the owner answers in the card; their answers come back as a chat message). Media src and place photos are absolute local file paths on this machine or http(s) URLs; local files are copied into the chat so the owner sees them on every device.",
+            description: "Show the owner a Generative UI card in the chat, rendered with the app's design system. One card per call, by kind: image (a screenshot or evidence picture), carousel (several images or videos), video, metrics (stat cards), table, chart (area: trends over labels; bar: per-label comparison, a second series draws as a line; ranked: one series as a sorted breakdown), progress (multi-step task status), callout (a status notice), weather (a forecast card), places_map (places on a map), questionnaire (questions the owner answers in the card; their answers come back as a chat message) or custom (a saved custom component by slug, with data for its props). Media src and place photos are absolute local file paths on this machine or http(s) URLs; local files are copied into the chat so the owner sees them on every device.",
             input_schema: || {
                 let media = json!({
                     "type": "object",
@@ -319,7 +320,7 @@ pub fn tools() -> Vec<Tool> {
                 });
                 object(
                     json!({
-                        "kind": { "type": "string", "enum": ["image", "carousel", "video", "metrics", "table", "chart", "progress", "callout", "weather", "places_map", "questionnaire"] },
+                        "kind": { "type": "string", "enum": ["image", "carousel", "video", "metrics", "table", "chart", "progress", "callout", "weather", "places_map", "questionnaire", "custom"] },
                         "title": { "type": "string", "description": "Optional heading (required for callout)." },
                         "src": { "type": "string", "minLength": 1, "description": "image and video: absolute local file path or http(s) URL." },
                         "alt": { "type": "string", "description": "image and video: short description of the media." },
@@ -353,12 +354,96 @@ pub fn tools() -> Vec<Tool> {
                         "forecast": forecast,
                         "places": places,
                         "questions": questions,
+                        "component": { "type": "string", "minLength": 1, "description": "custom: the slug of a saved custom component (ui_component_list)." },
+                        "data": { "type": "object", "description": "custom: values for the component's props." },
                     }),
                     &["kind"],
                 )
             },
             annotations: WRITES,
             call: |arguments| act_with(arguments, render_ui),
+        },
+        Tool {
+            name: "ui_component_list",
+            description: "List the saved custom Generative UI components on this machine (slug, name, description, props, enabled, who created them and whether you may edit them) as JSON. Render one with render_ui kind custom.",
+            input_schema: || object(json!({}), &[]),
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |_: NoArguments| {
+                    knowledge_action("ui_component_list", &json!({}))
+                })
+            },
+        },
+        Tool {
+            name: "ui_component_get",
+            description: "Read one custom Generative UI component with its props, template and sample data as JSON.",
+            input_schema: || {
+                object(
+                    json!({ "slug": { "type": "string", "minLength": 1 } }),
+                    &["slug"],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |args: ComponentSlugArgs| {
+                    knowledge_action("ui_component_get", &args)
+                })
+            },
+        },
+        Tool {
+            name: "ui_component_save",
+            description: COMPONENT_SAVE_DESCRIPTION,
+            input_schema: || {
+                let props = json!({
+                    "type": "array",
+                    "maxItems": 30,
+                    "description": "The data the component takes; render_ui data must match them.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+                            "kind": { "type": "string", "enum": ["text", "number", "boolean", "list", "object"] },
+                            "required": { "type": "boolean" },
+                            "description": { "type": "string" },
+                        },
+                        "required": ["name", "kind"],
+                        "additionalProperties": false,
+                    },
+                });
+                object(
+                    json!({
+                        "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$", "description": "Stable id, such as deploy-status." },
+                        "name": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Name shown to the owner." },
+                        "description": { "type": "string", "maxLength": 500, "description": "When to use it." },
+                        "props": props,
+                        "template": { "type": "object", "description": "Root node, such as {\"type\": \"card\", \"title\": \"{{service}} deploy\", \"children\": [...]}." },
+                        "sample_data": { "type": "object", "description": "Example data the owner previews it with in Settings." },
+                    }),
+                    &["slug"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: ComponentSaveArgs| {
+                    knowledge_action("ui_component_save", &args)
+                })
+            },
+        },
+        Tool {
+            name: "ui_component_delete",
+            description: "Delete a custom Generative UI component you created, unless the owner turned it off. Cards already shown in chats keep rendering.",
+            input_schema: || {
+                object(
+                    json!({ "slug": { "type": "string", "minLength": 1 } }),
+                    &["slug"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |args: ComponentSlugArgs| {
+                    knowledge_action("ui_component_delete", &args)
+                })
+            },
         },
         Tool {
             name: "publish_image",
@@ -1102,6 +1187,32 @@ enum RenderUi {
         steps: Vec<String>,
         completed: Option<u32>,
     },
+    Custom {
+        component: String,
+        data: Option<Map<String, Value>>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentSlugArgs {
+    slug: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentSaveArgs {
+    slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    props: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sample_data: Option<Value>,
 }
 
 fn weather(forecast: ForecastArg) -> UiWeather {
@@ -1327,6 +1438,13 @@ fn render_ui(input: RenderUi) -> Result<Action, CommandError> {
             title,
             steps,
             completed: completed.unwrap_or_default(),
+        },
+        RenderUi::Custom { component, data } => UiComponent::Custom {
+            slug: component,
+            name: String::new(),
+            format: 0,
+            template: String::new(),
+            data: Value::Object(data.unwrap_or_default()).to_string(),
         },
     }))
 }
@@ -1649,6 +1767,18 @@ mod tests {
                     label: "Hits".to_owned(),
                     values: vec![UiNumber(3.0), UiNumber(1.5)],
                 }],
+            }
+        );
+        assert_eq!(
+            parse(
+                json!({ "kind": "custom", "component": "deploy-status", "data": { "service": "api" } })
+            ),
+            UiComponent::Custom {
+                slug: "deploy-status".to_owned(),
+                name: String::new(),
+                format: 0,
+                template: String::new(),
+                data: r#"{"service":"api"}"#.to_owned(),
             }
         );
         assert_eq!(

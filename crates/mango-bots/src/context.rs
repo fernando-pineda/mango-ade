@@ -60,7 +60,14 @@ callout (a status notice), weather (a forecast: now, the week and today's hours)
 (places on a map with name, lat, lng and optional photo) and questionnaire (questions for the \
 owner; their answers come back to you as a chat message, so wait for them instead of guessing). \
 Pass local media as absolute file paths on this machine (they are copied into the chat for every \
-device) or http(s) URLs, and keep your text reply short around the component.";
+device) or http(s) URLs, and keep your text reply short around the component. Custom components: \
+for a card you show again and again (a daily report, a deploy status, a PR summary), reuse a saved \
+custom component instead of rebuilding it: check ui_component_list (ui_component_get shows its \
+props and template) and render it with render_ui kind custom, component (its slug) and data \
+matching its props. When a card shape repeats and none fits, save a generic, data-driven one with \
+ui_component_save; the owner can edit, test and turn it off in Settings > Generative UI. A chat \
+message that starts with [Button \"<label>\" in <component>] is the owner pressing that button in \
+a custom component card.";
 
 pub(crate) const IMAGE_RULE: &str = "Images: when you generate or edit an image and your tool \
 saves it to a file instead of returning it to the chat, call publish_image with its absolute path \
@@ -563,6 +570,7 @@ fn ui_label(component: &UiComponent) -> String {
         UiComponent::Questionnaire { title, .. } => ("questionnaire", title.as_deref()),
         UiComponent::Chart { title, .. } => ("chart", title.as_deref()),
         UiComponent::Progress { title, .. } => ("progress", title.as_deref()),
+        UiComponent::Custom { name, .. } => ("custom", Some(name.as_str())),
     };
     match title.map(str::trim).filter(|title| !title.is_empty()) {
         Some(title) => format!("[shown {kind}: {}]", sanitize_display_name(title)),

@@ -2,12 +2,13 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mango_protocol::bots::{
-    Avatar, Bot, BotId, BotSettings, BotSpec, BotsError, ChatMessage, Feedback, GeneratedImage,
-    GenerationStatus, ImageGeneration, Part, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
-    TaskRunStatus, WorkTask, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
+    Avatar, Bot, BotId, BotSettings, BotSpec, BotsError, ChatMessage, CustomComponent,
+    CustomComponentSpec, Feedback, GeneratedImage, GenerationStatus, ImageGeneration, Part, Role,
+    Schedule, ScheduledTask, ScheduledTaskSpec, TaskRunStatus, WorkTask, WorkTaskPriority,
+    WorkTaskSpec, WorkTaskStatus,
 };
 
-use crate::schedule;
+use crate::{custom_ui, schedule};
 use mango_protocol::session::SessionId;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -81,6 +82,18 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS custom_components (
+    slug TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    props TEXT NOT NULL,
+    template TEXT NOT NULL,
+    sample_data TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    created_by INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS generations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
@@ -128,6 +141,7 @@ const MANGO_INSTRUCTIONS_KEY: &str = "mango_instructions_digest";
 const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes";
 const TASK_COLUMNS: &str =
     "id, bot, name, prompt, schedule, enabled, anchor_ms, last_run_ms, last_status, last_output";
+const CUSTOM_COMPONENT_COLUMNS: &str = "slug, name, description, props, template, sample_data, enabled, created_by, created_at_ms, updated_at_ms";
 const WORK_TASK_COLUMNS: &str = "id, title, description, status, priority, bot, worker_session, worker_name, position, created_at_ms, updated_at_ms";
 
 pub(crate) struct Store(Mutex<Connection>);
@@ -222,13 +236,184 @@ impl Store {
     }
 
     pub(crate) fn delete(&self, id: BotId) -> Result<(), BotsError> {
-        let changed = self
-            .connection()
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(storage)?;
+        let changed = transaction
             .execute("DELETE FROM bots WHERE id = ?1", [id.0])
             .map_err(storage)?;
         if changed == 0 {
             return Err(BotsError::NotFound(id));
         }
+        transaction
+            .execute(
+                "UPDATE custom_components SET created_by = NULL WHERE created_by = ?1",
+                [id.0],
+            )
+            .map_err(storage)?;
+        transaction.commit().map_err(storage)
+    }
+
+    pub(crate) fn custom_components(&self) -> Result<Vec<CustomComponent>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT {CUSTOM_COMPONENT_COLUMNS} FROM custom_components ORDER BY name COLLATE NOCASE, slug"
+            ))
+            .map_err(storage)?;
+        let rows = statement
+            .query_map([], custom_component_row)
+            .map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn custom_component(
+        &self,
+        slug: &str,
+    ) -> Result<Option<CustomComponent>, BotsError> {
+        custom_component(&self.connection(), slug)
+    }
+
+    pub(crate) fn save_custom_component(
+        &self,
+        slug: &str,
+        author: Option<BotId>,
+        base_updated_at_ms: Option<u64>,
+        now_ms: u64,
+        build: impl FnOnce(Option<&CustomComponentSpec>) -> Result<CustomComponentSpec, BotsError>,
+    ) -> Result<CustomComponent, BotsError> {
+        let connection = self.connection();
+        let current = custom_component(&connection, slug)?;
+        if let Some(current) = current {
+            check_author(&current, author)?;
+            match (author, base_updated_at_ms) {
+                (None, None) => {
+                    return Err(BotsError::Refused(format!(
+                        "a custom component {slug} already exists; pick another slug"
+                    )));
+                }
+                (None, Some(base)) if base != current.updated_at_ms => {
+                    return Err(BotsError::Refused(format!(
+                        "{} changed since you opened it; open it again to see the latest",
+                        current.spec.name
+                    )));
+                }
+                _ => {}
+            }
+            let mut spec = build(Some(&current.spec))?;
+            if author.is_some() {
+                spec.enabled = current.spec.enabled;
+            }
+            let props = serde_json::to_string(&spec.props).map_err(storage)?;
+            connection
+                .execute(
+                    "UPDATE custom_components SET name = ?2, description = ?3, props = ?4, template = ?5,
+                     sample_data = ?6, enabled = ?7, updated_at_ms = ?8 WHERE slug = ?1",
+                    params![
+                        spec.slug,
+                        spec.name,
+                        spec.description,
+                        props,
+                        spec.template,
+                        spec.sample_data,
+                        spec.enabled,
+                        now_ms
+                    ],
+                )
+                .map_err(storage)?;
+            return Ok(CustomComponent {
+                spec,
+                updated_at_ms: now_ms,
+                ..current
+            });
+        }
+        let mut spec = build(None)?;
+        if author.is_some() {
+            spec.enabled = true;
+        }
+        let count = |filter: &str, bot: Option<u64>| -> Result<usize, BotsError> {
+            connection
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM custom_components{filter}"),
+                    rusqlite::params_from_iter(bot),
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(storage)
+                .map(|count| usize::try_from(count).unwrap_or(usize::MAX))
+        };
+        if count("", None)? >= custom_ui::MAX_COMPONENTS {
+            return Err(BotsError::Refused(format!(
+                "this machine already keeps {} custom components; delete one first",
+                custom_ui::MAX_COMPONENTS
+            )));
+        }
+        if let Some(bot) = author
+            && count(" WHERE created_by = ?1", Some(bot.0))? >= custom_ui::MAX_COMPONENTS_PER_BOT
+        {
+            return Err(BotsError::Refused(format!(
+                "you already created {} custom components; reuse or delete one first",
+                custom_ui::MAX_COMPONENTS_PER_BOT
+            )));
+        }
+        let props = serde_json::to_string(&spec.props).map_err(storage)?;
+        connection
+            .execute(
+                "INSERT INTO custom_components (slug, name, description, props, template, sample_data, enabled, created_by, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                params![
+                    spec.slug,
+                    spec.name,
+                    spec.description,
+                    props,
+                    spec.template,
+                    spec.sample_data,
+                    spec.enabled,
+                    author.map(|bot| bot.0),
+                    now_ms
+                ],
+            )
+            .map_err(storage)?;
+        Ok(CustomComponent {
+            spec,
+            created_by_bot: author,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        })
+    }
+
+    pub(crate) fn set_custom_component_enabled(
+        &self,
+        slug: &str,
+        enabled: bool,
+        now_ms: u64,
+    ) -> Result<CustomComponent, BotsError> {
+        let connection = self.connection();
+        connection
+            .execute(
+                "UPDATE custom_components SET enabled = ?2, updated_at_ms = ?3 WHERE slug = ?1",
+                params![slug, enabled, now_ms],
+            )
+            .map_err(storage)?;
+        custom_component(&connection, slug)?
+            .ok_or_else(|| BotsError::Refused(format!("there is no custom component {slug}")))
+    }
+
+    pub(crate) fn delete_custom_component(
+        &self,
+        slug: &str,
+        author: Option<BotId>,
+    ) -> Result<(), BotsError> {
+        let connection = self.connection();
+        let current = custom_component(&connection, slug)?
+            .ok_or_else(|| BotsError::Refused(format!("there is no custom component {slug}")))?;
+        check_author(&current, author)?;
+        if author.is_some() && !current.spec.enabled {
+            return Err(BotsError::Refused(format!(
+                "the owner turned off the custom component {slug}; only the owner can delete it"
+            )));
+        }
+        connection
+            .execute("DELETE FROM custom_components WHERE slug = ?1", [slug])
+            .map_err(storage)?;
         Ok(())
     }
 
@@ -1481,6 +1666,59 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<(ScheduledTask, u64)> {
     ))
 }
 
+fn custom_component(
+    connection: &Connection,
+    slug: &str,
+) -> Result<Option<CustomComponent>, BotsError> {
+    connection
+        .query_row(
+            &format!("SELECT {CUSTOM_COMPONENT_COLUMNS} FROM custom_components WHERE slug = ?1"),
+            [slug],
+            custom_component_row,
+        )
+        .optional()
+        .map_err(storage)
+}
+
+fn check_author(current: &CustomComponent, author: Option<BotId>) -> Result<(), BotsError> {
+    match author {
+        Some(bot) if current.created_by_bot != Some(bot) => Err(BotsError::Refused(format!(
+            "the custom component {} belongs to {}; render it, or save yours under another slug",
+            current.spec.slug,
+            if current.created_by_bot.is_some() {
+                "another agent"
+            } else {
+                "the owner"
+            }
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn custom_component_row(row: &Row<'_>) -> rusqlite::Result<CustomComponent> {
+    let props: String = row.get(3)?;
+    Ok(CustomComponent {
+        spec: CustomComponentSpec {
+            slug: row.get(0)?,
+            name: row.get(1)?,
+            description: row.get(2)?,
+            props: serde_json::from_str(&props).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
+            template: row.get(4)?,
+            sample_data: row.get(5)?,
+            enabled: row.get(6)?,
+        },
+        created_by_bot: row.get::<_, Option<u64>>(7)?.map(BotId),
+        created_at_ms: row.get(8)?,
+        updated_at_ms: row.get(9)?,
+    })
+}
+
 fn work_task_row(row: &Row<'_>) -> rusqlite::Result<WorkTask> {
     let text_error = |column: usize, value: String| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -1557,6 +1795,68 @@ mod tests {
     use mango_protocol::bots::{Action, Outcome, Part};
 
     use super::*;
+
+    fn component_spec(slug: &str) -> CustomComponentSpec {
+        CustomComponentSpec {
+            slug: slug.to_owned(),
+            name: slug.to_owned(),
+            description: String::new(),
+            props: Vec::new(),
+            template: r#"{"type":"divider"}"#.to_owned(),
+            sample_data: "{}".to_owned(),
+            enabled: false,
+        }
+    }
+
+    #[test]
+    fn custom_components_cap_each_agent_and_refuse_owner_overwrites() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-custom-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("bots.sqlite3")).unwrap();
+        let bot = Some(BotId(7));
+        for index in 0..custom_ui::MAX_COMPONENTS_PER_BOT {
+            let slug = format!("card-{index}");
+            let saved = store
+                .save_custom_component(&slug, bot, None, 1, |_| Ok(component_spec(&slug)))
+                .unwrap();
+            assert!(saved.spec.enabled, "agents create enabled components");
+        }
+        let refused = store
+            .save_custom_component("one-more", bot, None, 1, |_| Ok(component_spec("one-more")))
+            .unwrap_err();
+        assert!(
+            matches!(&refused, BotsError::Refused(text) if text.contains("already created 50")),
+            "{refused:?}"
+        );
+        let owner = store
+            .save_custom_component("card-0", None, None, 2, |_| Ok(component_spec("card-0")))
+            .unwrap_err();
+        assert!(
+            matches!(&owner, BotsError::Refused(text) if text.contains("already exists")),
+            "{owner:?}"
+        );
+        let stale = store
+            .save_custom_component("card-0", None, Some(0), 2, |_| Ok(component_spec("card-0")))
+            .unwrap_err();
+        assert!(
+            matches!(&stale, BotsError::Refused(text) if text.contains("changed since you opened it")),
+            "{stale:?}"
+        );
+        let edited = store
+            .save_custom_component("card-0", None, Some(1), 3, |_| Ok(component_spec("card-0")))
+            .unwrap();
+        assert_eq!(
+            (
+                edited.spec.enabled,
+                edited.created_by_bot,
+                edited.updated_at_ms
+            ),
+            (false, bot, 3)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_create_agent_part_stored_before_gh_user_still_loads() {

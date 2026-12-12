@@ -14,12 +14,12 @@ use chrono::Local;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
-    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, Feedback,
-    GeneratedImage, GenerationStatus, ImageGeneration, Key, KeysSent, ListedBot, Login,
-    MAX_SENT_KEYS, MediaKind, MediaSource, Outcome, Part, PeerBot, PromptKind, Provider,
-    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
-    SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiMedia, UiNumber, UiPlace, WorkTask,
-    WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
+    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, CustomComponent,
+    CustomComponentSpec, Feedback, GeneratedImage, GenerationStatus, ImageGeneration, Key,
+    KeysSent, ListedBot, Login, MAX_SENT_KEYS, MediaKind, MediaSource, Outcome, Part, PeerBot,
+    PromptKind, Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask,
+    ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiMedia, UiNumber,
+    UiPlace, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::acp::{self, AcpError, AgentDriver, Launch};
 use crate::address::public_web_address;
 use crate::context;
+use crate::custom_ui;
 use crate::generation::{self, Image};
 use crate::knowledge;
 use crate::peers::{format_peer_bots, resolve_target};
@@ -935,6 +936,22 @@ impl<H: Host> Service for BotsService<H> {
                 shared.set_choice(bot, Choice::Effort(effort)).await
             }
             BotsRequest::SetSettings(settings) => shared.set_settings(&settings),
+            BotsRequest::ListCustomComponents => shared
+                .store
+                .custom_components()
+                .map(BotsResponse::CustomComponents),
+            BotsRequest::SaveCustomComponent {
+                spec,
+                base_updated_at_ms,
+            } => shared.save_custom_component(spec, base_updated_at_ms),
+            BotsRequest::DeleteCustomComponent(slug) => shared.delete_custom_component(&slug),
+            BotsRequest::SetCustomComponentEnabled { slug, enabled } => shared
+                .store
+                .set_custom_component_enabled(&slug, enabled, now_ms())
+                .map(|component| {
+                    shared.publish(BotEvent::CustomComponentsChanged);
+                    BotsResponse::CustomComponent(component)
+                }),
             BotsRequest::Queue {
                 bot,
                 text,
@@ -1787,6 +1804,84 @@ impl<H: Host> Shared<H> {
             self.refresh_runtime(bot.id)?;
         }
         Ok(BotsResponse::Settings(settings.clone()))
+    }
+
+    fn save_custom_component(
+        &self,
+        spec: CustomComponentSpec,
+        base_updated_at_ms: Option<u64>,
+    ) -> Result<BotsResponse, BotsError> {
+        let slug = spec.slug.clone();
+        let saved =
+            self.store
+                .save_custom_component(&slug, None, base_updated_at_ms, now_ms(), |_| {
+                    custom_ui::check_spec(spec).map_err(BotsError::Refused)
+                })?;
+        self.publish(BotEvent::CustomComponentsChanged);
+        Ok(BotsResponse::CustomComponent(saved))
+    }
+
+    fn delete_custom_component(&self, slug: &str) -> Result<BotsResponse, BotsError> {
+        self.store.delete_custom_component(slug, None)?;
+        self.publish(BotEvent::CustomComponentsChanged);
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn custom_component_tool(&self, bot: BotId, name: &str, input: &str) -> Result<String, String> {
+        let input = custom_ui::parse_input(name, input)?;
+        let editable = |component: &CustomComponent| component.created_by_bot == Some(bot);
+        match name {
+            "ui_component_list" => {
+                let components = self
+                    .store
+                    .custom_components()
+                    .map_err(|error| describe(&error))?;
+                Ok(Value::Array(
+                    components
+                        .iter()
+                        .map(|component| custom_ui::summary_json(component, editable(component)))
+                        .collect(),
+                )
+                .to_string())
+            }
+            "ui_component_get" => {
+                let slug = input.slug()?;
+                let component = self
+                    .store
+                    .custom_component(slug)
+                    .map_err(|error| describe(&error))?
+                    .ok_or_else(|| format!("there is no custom component {slug}"))?;
+                Ok(custom_ui::detail_json(&component, editable(&component)).to_string())
+            }
+            "ui_component_save" => {
+                let slug = input.slug()?.to_owned();
+                let saved = self
+                    .store
+                    .save_custom_component(&slug, Some(bot), None, now_ms(), |current| {
+                        input
+                            .into_spec(current)
+                            .and_then(custom_ui::check_spec)
+                            .map_err(BotsError::Refused)
+                    })
+                    .map_err(|error| describe(&error))?;
+                self.publish(BotEvent::CustomComponentsChanged);
+                Ok(json!({
+                    "saved": saved.spec.slug,
+                    "enabled": saved.spec.enabled,
+                    "render": format!("render_ui with kind custom, component {} and data", saved.spec.slug),
+                })
+                .to_string())
+            }
+            "ui_component_delete" => {
+                let slug = input.slug()?;
+                self.store
+                    .delete_custom_component(slug, Some(bot))
+                    .map_err(|error| describe(&error))?;
+                self.publish(BotEvent::CustomComponentsChanged);
+                Ok(format!("deleted custom component {slug}"))
+            }
+            _ => Err(format!("unknown custom component tool {name}")),
+        }
     }
 
     fn clear(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
@@ -4075,6 +4170,27 @@ impl<H: Host> Shared<H> {
                     completed,
                 }
             }
+            UiComponent::Custom { slug, data, .. } => {
+                let component = self
+                    .store
+                    .custom_component(&slug)
+                    .map_err(|error| describe(&error))?
+                    .ok_or_else(|| {
+                        format!("there is no custom component {slug}; ui_component_list shows the saved ones")
+                    })?;
+                if !component.spec.enabled {
+                    return Err(format!("the owner turned off the custom component {slug}"));
+                }
+                let data = custom_ui::check_render_data(&data, &component.spec.props)
+                    .map_err(|error| format!("{slug}: {error}"))?;
+                UiComponent::Custom {
+                    slug,
+                    name: component.spec.name,
+                    format: custom_ui::FORMAT,
+                    template: component.spec.template,
+                    data,
+                }
+            }
         })
     }
 
@@ -4233,6 +4349,14 @@ impl<H: Host> Shared<H> {
                     self.work_task_tool(bot, &name, &input)
                         .await
                         .map(Outcome::Text)
+                } else if custom_ui::TOOLS.contains(&name.as_str()) {
+                    let shared = self.clone();
+                    tokio::task::spawn_blocking(move || {
+                        shared.custom_component_tool(bot, &name, &input)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map(Outcome::Text)
                 } else {
                     Err("external tool calls cannot be invoked through mango".to_owned())
                 }

@@ -19,7 +19,10 @@ use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::attach::{Attachments, Size};
-use crate::bots::{self, BotSettingsDto, ChunkDto, HistoryDto, ProviderDto};
+use crate::bots::{
+    self, BotSettingsDto, ChunkDto, CustomComponentDto, CustomComponentSpecDto, HistoryDto,
+    ProviderDto,
+};
 use crate::config::ConfigError;
 use crate::config::PlaceId;
 use crate::config::{self as settings_file, Settings, UsageCommand};
@@ -1207,6 +1210,50 @@ pub async fn set_bot_settings(
         BotsRequest::SetSettings(settings.into()),
     )
     .await
+}
+
+#[tauri::command]
+pub async fn custom_components(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<Vec<CustomComponentDto>, CommandError> {
+    bots::custom_components(&places.connector(place.clone())?, &place).await
+}
+
+#[tauri::command]
+pub async fn save_custom_component(
+    places: State<'_, Places>,
+    place: PlaceId,
+    spec: CustomComponentSpecDto,
+    base_updated_at_ms: Option<u64>,
+) -> Result<CustomComponentDto, CommandError> {
+    bots::save_custom_component(
+        &places.connector(place.clone())?,
+        &place,
+        spec,
+        base_updated_at_ms,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_custom_component_enabled(
+    places: State<'_, Places>,
+    place: PlaceId,
+    slug: String,
+    enabled: bool,
+) -> Result<CustomComponentDto, CommandError> {
+    bots::set_custom_component_enabled(&places.connector(place.clone())?, &place, slug, enabled)
+        .await
+}
+
+#[tauri::command]
+pub async fn delete_custom_component(
+    places: State<'_, Places>,
+    place: PlaceId,
+    slug: String,
+) -> Result<(), CommandError> {
+    bots::delete_custom_component(&places.connector(place.clone())?, &place, slug).await
 }
 
 #[tauri::command]

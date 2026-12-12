@@ -158,7 +158,8 @@
  * blue/red primitives that each Button/{type}/{state} style references in
  * Figma. Direction inferred — confirm visually against Figma.
  * --------------------------------------------------------------------------- */
-:root {
+:root,
+.light {
   /* Foreground (icons + on-fill content) */
   --color-foreground-full:               var(--color-white);
   --color-foreground-icon-primary:       var(--color-neutral-950);

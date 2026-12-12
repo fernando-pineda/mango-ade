@@ -135,6 +135,7 @@ When **Generative UI** is on for a machine in the desktop app's Settings > Gener
 | `weather` | `forecast` (required): `sky`, `place`, `time`, `temperature`, `summary`, `high`, `low`, `days` (1 to 7 `{ day, condition, high, low }`), `hours` (2 or more `{ hour, temperature, precipitation, wind }`), optional `precipitation`, `humidity`, `wind`; °C, km/h and % |
 | `places_map` | `places` (required): `{ name, lat, lng, address, category, rating, description, url, photo }`; `title` |
 | `questionnaire` | `questions` (required, 1 to 10): `{ id, question, select: "single" \| "multiple", options: [{ value, label, description }], other }`; `title` |
+| `custom` | `component` (required): the slug of a saved custom component; `data`: values for its props |
 
 `tone` is `neutral`, `info`, `success`, `warning` or `danger`. `sky` is `sunny`, `cloudy`, `rain`, `snow`, `storm` or `fog`; a day's `condition` also allows `partly-cloudy`. Media `src` and place `photo` are absolute local file paths on the bot's machine or http(s) URLs. Local images (png, jpeg, gif, webp, svg) and videos (mp4, webm, mov, mkv, ogv) up to 12 MiB are copied into the chat, so the owner sees them on every device. A card holds at most 24 items and 128 KiB. When the owner completes a questionnaire, their answers arrive as their next chat message: wait for it instead of guessing.
 
@@ -146,6 +147,17 @@ render_ui {"kind":"chart","chart":"bar","title":"Build minutes","labels":["Mon",
 render_ui {"kind":"progress","title":"Release","steps":["Build","Test","Ship"],"completed":1}
 render_ui {"kind":"callout","tone":"warning","title":"Deploy paused","body":"Staging is red; I am waiting for the fix before production."}
 render_ui {"kind":"questionnaire","questions":[{"id":"scope","question":"Which parts should change?","select":"multiple","options":[{"label":"API"},{"label":"UI"}],"other":true}]}
+```
+
+### Custom components
+
+For a card you show again and again (a daily report, a deploy status, a PR summary), save a reusable custom component once and render it with data afterwards. Components live on the machine, are shared by every bot on it and appear in Settings > Generative UI, where the owner can edit them with a live Light/Dark preview, turn them off or delete them. `ui_component_list` and `ui_component_get` show every component (with `editable` for the ones you created); `ui_component_save` creates one or updates one you created; `ui_component_delete` removes one you created while it is on. Owner components and other bots' components are render-only for you, and only the owner turns a component on or off. Cards already in a chat keep the template they were rendered with.
+
+A template is a JSON node tree drawn with the app's design system; it never runs code. Nodes: `stack` (`direction`, `gap`, `align`, `wrap`, `children`), `card` (`title`, `subtitle`, `children`), `text` (`text`, `style`, `tone`), `badge`, `metric` (`label`, `value`, `delta`, `tone`), `progress` (`value`, `max`, `label`), `fields`, `table` (`columns`, `rows`), `image` and `link` (https only), `divider`, `button` (`label`, `send`: after the owner confirms, it arrives as a chat message starting with `[Button "<label>" in <component>]`) and `each` (`items`, `as`, `children`). Any node takes `when`. Strings bind data with `{{prop}}`, `{{prop.field}}`, `{{item.field}}` inside `each` and `{{$index}}`; every binding starts with a declared prop. Limits: 200 nodes, 3 nested `each`, 16 KiB template, 24 KiB render data.
+
+```
+ui_component_save {"slug":"deploy-status","name":"Deploy status","props":[{"name":"service","kind":"text","required":true},{"name":"progress","kind":"number"}],"template":{"type":"card","title":"{{service}} deploy","children":[{"type":"progress","value":"{{progress}}","label":"Rollout"}]},"sample_data":{"service":"api","progress":75}}
+render_ui {"kind":"custom","component":"deploy-status","data":{"service":"api","progress":75}}
 ```
 
 ## Mango Apps (bots)
